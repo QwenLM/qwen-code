@@ -50,9 +50,14 @@
 useSuspendDaemonSessionEventStream(
   currentSessionId !== undefined &&
     paneIds.includes(currentSessionId) &&
-    livePaneIds.has(currentSessionId),
+    livePaneIds.has(currentSessionId) &&
+    connection.status === 'connected' &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp,
 );
 ```
+
+最后三个子句是承重的：若挂起一个仍处于 `connecting`、正在加载转录或正在追平的外层流，会把它永久困在该过渡态。侧栏的会话过渡门禁正是由这几个标志派生，因此被困住的外层会话会锁死 `refreshPaused` 并拖停无关加载器（由分屏 scoped-settings smoke 用例见证：卡在侧栏 `Loading...` 占位）。
 
 该精确判定覆盖全部场景边界：
 
@@ -61,6 +66,7 @@ useSuspendDaemonSessionEventStream(
 | 普通聊天 / 概览 / 任务视图（`mainView !== 'split'`）                   | `false`           | `SplitView` 未挂载；外层 SSE 保持正常活跃。                                                                                                                          |
 | 处于分屏视图，外层主会话窗格已挂载且已连接（`livePaneIds` 包含该会话） | `true`            | 外层 SSE 挂起（消除重复订阅与双份转录更新）。对应分屏窗格负责实时渲染与审批弹窗，外层已有 store 状态不清空。                                                         |
 | 处于分屏视图，外层窗格仍在建连、已断开或崩溃进入 `<ErrorBoundary>`     | `false`           | `PaneLiveReporter` 未上报存活（或在 `<ErrorBoundary>` 内被卸载），外层 SSE 保持活跃或立即凭 `Last-Event-ID` 恢复，即使窗格渲染崩溃也绝不丢失 `splitApprovalNotice`。 |
+| 处于分屏视图，外层会话自身仍在建连 / 加载转录 / 追平                   | `false`           | 挂起会等待外层会话完全 settled，因此绝不会把它停在握手中途并锁死侧栏的会话过渡门禁。                                                                                 |
 | 处于分屏视图，用户关闭了外层主会话对应的窗格                           | `true` → `false`  | 外层 SSE 立即凭 `Last-Event-ID` + `eventEpoch` 增量恢复，继续接收后续事件与审批提醒。                                                                                |
 | 处于分屏视图，外层主会话**不在** `splitSessionIds` 中                  | `false`           | 外层 SSE 保持订阅，后台审批照常触发 `splitApprovalNotice`。在启用第二层多路复用后，外层会话与分屏窗格复用同一条物理 SSE 连接，零额外 HTTP/1.1 连接成本。             |
 | 用户退出分屏（`mainView` 离开 `'split'`）                              | `true` → `false`  | `SplitView` 卸载清理立即解除挂起；外层 SSE 以 `Last-Event-ID`（`connectReason: 'resume'`）增量追平分屏期间事件，避免触发完整 `/load`。                               |
@@ -68,7 +74,7 @@ useSuspendDaemonSessionEventStream(
 #### `DaemonSessionProvider` 内实现机制
 
 - 在 `packages/web-shell/client/daemon/session/session-event-stream.ts` 新增轻量 `SessionEventStreamSuspension` 控制器与包内 React Context（`DaemonSessionEventStreamSuspensionProvider` / `useSuspendDaemonSessionEventStream`）。
-- 同时在 `DaemonSessionProvider` 上支持可选属性 `suspendEventStream?: boolean`，将外部属性与内部 Context 挂起状态合并求值。
+- Context 是唯一的挂起驱动源，不再另设 prop 输入，因此每次挂起都有真实生产调用方（`SplitView`）。
 - 挂起状态**不进入**主连接 `useEffect` 的依赖数组，因此切换挂起不会销毁已附着的 `DaemonSessionClient`、不会触发 `detach`、也不会清空转录 store。
 - 挂起时：
   - 仅以 `suspended = true` 标记中止内层 `eventStreamController`。
@@ -107,9 +113,10 @@ useSuspendDaemonSessionEventStream(
 `POST /events/multiplex/:streamId/subscriptions` 对每条逻辑订阅执行严格隔离解析，**绝不回退到 primary runtime**：
 
 1. **携带 `workspace` 选择器（`selected-runtime`）：**
-   - 先识别是否匹配托管内部对话 runtime（`entry.internal === true`）：未激活返回 `503 conversation_runtime_unavailable`，激活则严格绑定至该内部 runtime（并通过 `conversationRuntimeActivity` 门控订阅开启）。
+   - 先识别是否匹配托管内部对话 runtime（`entry.internal === true`）：未激活返回 `503 conversation_runtime_unavailable`；激活则严格绑定至该内部 runtime，并在 `conversationRuntimeActivity` 门控下开启订阅（该门控未接线时同样返回 `503 conversation_runtime_unavailable`）。
    - 否则经 `resolveWorkspaceEntryBySelector(workspaceRegistry, workspace)` 解析：
-     - 未注册 / 未知 / 格式非法 → `400 workspace_mismatch`
+     - 非字符串 / 空串 / 超长（> 4096 字符）→ `400 invalid_workspace_selector`
+     - 未注册 / 未知选择器 → `400 workspace_mismatch`
      - `entry.state !== 'active'`（`transitioning`、`draining`、`blocked`、`removed`）或缺失 runtime → `503 workspace_runtime_unavailable`
      - `!runtime.primary && !runtime.trusted` → `403 untrusted_workspace`
    - **仅**在已解析出的 `runtime` 内查找并订阅 `sessionId`（含该 runtime 下的虚拟子代理）。若不存在则返回 `404 session_not_found`。
@@ -147,24 +154,24 @@ useSuspendDaemonSessionEventStream(
   }
   ```
   当发生 `event_bus_evicted` 时，服务端先向该 `subscriptionId` 下发 `client_evicted` `mux_event`，再下发 `mux_subscription_closed`，并仅移除该订阅。当收到 `session_closed` 或 `session_died` 时，服务端转发该事件后以 `reason: "session_terminal"` 干净结束该订阅（区别于 `iterator_error`，客户端将其视为正常会话终结而非传输错误）。
-- **订阅同步响应**（`POST /events/multiplex/:streamId/subscriptions` → `200 OK`）：
+- **订阅同步响应**（`POST /events/multiplex/:streamId/subscriptions` → `200 OK`）。`eventEpoch` 是**条件字段**：真实会话且 epoch 可用时存在，虚拟子代理订阅及 epoch 查询失败时缺省：
   ```json
   {
     "subscriptionId": "<subId>",
     "sessionId": "<sid>",
     "streamId": "<uuid>",
-    "eventEpoch": "<epoch>"
+    "eventEpoch": "<epoch，可用时才有>"
   }
   ```
 - **客户端零竞态注册顺序：**
   1. 客户端先生成 `subscriptionId = randomUUID()`，在发起 `POST` **之前**先在 `RestSseMultiplexer` 本地 Map 注册该订阅的异步队列。
   2. 服务端挂载 `EventBus` 订阅者并开始向 SSE 推送 `mux_event`，同时返回包含 `eventEpoch` 的 `200 OK`。
-  3. 在 `POST` 返回前先到达的 `mux_event` 会被暂存在本地队列；`POST` 成功后客户端先同步回调 `onEpoch(eventEpoch)`、`onSseStreamAccepted(streamId)`、`onEventStreamReady()`，再按严格线序 yield 暂存与后续事件。
+  3. 在 `POST` 返回前先到达的 `mux_event` 会被暂存在本地队列；`POST` 成功后客户端先同步回调 `onSseStreamAccepted(streamId)`、**该字段存在时**的 `onEpoch(eventEpoch)`、`onEventStreamReady()`，再按严格线序 yield 暂存与后续事件。这三个回调运行在负责 teardown 的 `try` 内，因此调用方回调抛错时仍会释放订阅并让共享流正常空闲关闭。
   4. 若 `POST` 返回业务失败（`404`、`403`、`429`、`503`），客户端清理本地队列并原样抛出 `DaemonHttpError`。若因极窄断连竞态命中 `404 mux_stream_not_found`，客户端自动重建一条新复用流并重试一次。
 
 #### 背压、心跳、准入记账与资源回收
 
-- **串行写入、背压回收与遥测对齐：** 每条物理复用流维护单一串行写队列与共享 `drain` / 60 秒 `writer_idle_timeout` 回收器（对齐 `sse-events.ts`：排队写出 `client_evicted` 帧后调用优雅 `res.end()` 并配 5 秒兜底强关，让恢复中的读端可收到驱逐帧）；整条物理流只需 1 个 15 秒 `: heartbeat\n\n` 定时器。全生命周期遥测（`qwen-code.daemon.sse.opened` / `.closed`）、慢消费诊断（`qwen-code.daemon.sse.slow_client_warning` / `.client_evicted`）及工作区归属打点（`setDaemonTelemetryWorkspace`）与 `GET /session/:id/events` 保持一致。
+- **串行写入、背压回收与遥测对齐：** 每条物理复用流维护单一串行写队列与共享 `drain` / 60 秒 `writer_idle_timeout` 回收器（对齐 `sse-events.ts`：排队写出 `client_evicted` 帧后调用优雅 `res.end()` 并配 5 秒兜底强关，让恢复中的读端可收到驱逐帧）；整条物理流只需 1 个 15 秒 `: heartbeat\n\n` 定时器。全生命周期遥测（`qwen-code.daemon.sse.opened` / `.closed`）与慢消费诊断（`qwen-code.daemon.sse.slow_client_warning` / `.client_evicted`）与 `GET /session/:id/events` 保持一致。工作区归属按订阅计：两条订阅路由声明 `attribution: 'handler_resolved'`，使 `setDaemonTelemetryWorkspace` 记录解析出的属主 runtime；共享的 `GET /events/multiplex` span 仍为 process-global（它可服务多个工作区，因此保留按请求派生的归属）。
 - **双端单会话队列隔离（服务端与客户端）：** 每个已订阅会话在服务端保持独立的 `EventBus` 队列与 `maxQueued` 上限，同时在客户端 `RestSseMultiplexer` 内也保持独立的单订阅缓冲上限（`opts.maxQueued ?? 256`）；单个停滞或高频窗格会被独立驱逐（抛 `Session event queue overflow` 并发送 `DELETE`），防止客户端内存无界增长且不影响同流上其余健康窗格。
 - **准入与占用记账：** `GET /events/multiplex` 调用 `checkSseAdmission` 与 `countSseStream('restEvents', req, res)`。6 个并发分屏窗格仅记为 **1 个** `restEvents` 槽位。当 socket 发生 `close` / `error` / `writer_idle_timeout` 时，服务端一次性 abort 该流上的所有子订阅并归还这 1 个槽位。
 - **客户端单飞合并与空闲关闭：** `RestSseMultiplexer` 通过单飞 Promise 合并并发的流建连请求（6 个窗格同时首次打开或同时断线重连均只发起 **1 次** `GET /events/multiplex`）。当活跃订阅数与在途订阅请求均归零时，若 `document.visibilityState === 'hidden'` 立即关闭底层连接，否则在 1.5 秒短宽限后关闭释放 TCP 与 daemon 槽位；`RestSseTransport.dispose()` 立即关闭并清空全部定时器。

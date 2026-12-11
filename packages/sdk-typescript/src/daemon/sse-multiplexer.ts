@@ -324,7 +324,20 @@ export function createRestSseMultiplexer(
   const connect = async (timeoutMs: number | undefined): Promise<MuxStream> => {
     const ctrl = new AbortController();
     openCtrl = ctrl;
-    const timer = startConnectTimer(ctrl, timeoutMs);
+    // Our own connect-phase deadline aborts ctrl too, so track it separately:
+    // a deadline expiry must degrade to per-session SSE, while a caller cancel
+    // or dispose must propagate unchanged.
+    let connectTimedOut = false;
+    const timer =
+      timeoutMs && Number.isFinite(timeoutMs)
+        ? setTimeout(() => {
+            connectTimedOut = true;
+            ctrl.abort(
+              new DOMException('Initial connect timed out', 'TimeoutError'),
+            );
+          }, timeoutMs)
+        : undefined;
+    if (timer !== undefined) unref(timer);
     let res: Response;
     try {
       res = await fetchFn(`${baseUrl}${MUX_PATH}`, {
@@ -335,7 +348,15 @@ export function createRestSseMultiplexer(
         signal: ctrl.signal,
       });
     } catch (e) {
-      if (!ctrl.signal.aborted && e instanceof TypeError) {
+      // A CORS/network TypeError or our own connect deadline means this
+      // daemon/intermediary cannot serve the mux endpoint right now; mark it
+      // unavailable so the caller degrades instead of erroring every pane.
+      if (
+        connectTimedOut ||
+        (!ctrl.signal.aborted &&
+          (e instanceof TypeError ||
+            (e instanceof DOMException && e.name === 'TimeoutError')))
+      ) {
         unavailable = true;
         throw new SseMultiplexUnavailableError();
       }
@@ -580,13 +601,15 @@ export function createRestSseMultiplexer(
     if (!bound) throw new Error('Mux SSE subscribe failed');
 
     const { s, sub, epoch } = bound;
-    opts.onSseStreamAccepted?.(s.id);
-    if (epoch) opts.onEpoch?.(epoch);
-    opts.onEventStreamReady?.();
-
     const onAbort = () => wakeSub(sub);
     opts.signal?.addEventListener('abort', onAbort, { once: true });
     try {
+      // Callbacks run inside the teardown-owning try: a caller callback that
+      // throws must still release the subscription and let the shared stream
+      // idle-close, otherwise it pins the stream open and leaks daemon slots.
+      opts.onSseStreamAccepted?.(s.id);
+      if (epoch) opts.onEpoch?.(epoch);
+      opts.onEventStreamReady?.();
       while (true) {
         while (sub.buffer.length > 0) {
           if (opts.signal?.aborted) return;

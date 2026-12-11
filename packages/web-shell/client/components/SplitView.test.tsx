@@ -2606,5 +2606,55 @@ describe('SplitView', () => {
         consoleErrorSpy.mockRestore();
       }
     });
+
+    it('never suspends the outer stream while the outer session is still connecting, loading its transcript, or catching up', async () => {
+      // Pausing a still-settling outer stream strands it in that transient
+      // state, which latches the sidebar's session-transition gate and stalls
+      // unrelated loaders (regression witnessed by the split-view smoke test).
+      const cases: Array<Partial<typeof connectionState>> = [
+        { status: 'connecting' },
+        { loadingTranscript: true },
+        { catchingUp: true },
+      ];
+      for (const patch of cases) {
+        connectionState = {
+          ...connectionState,
+          sessionId: 's1',
+          status: 'connected',
+          loadingTranscript: false,
+          catchingUp: false,
+          ...patch,
+        };
+        sessionsState = [
+          { sessionId: 's1', displayName: 'Outer Session' },
+          { sessionId: 's2', displayName: 'Other Session' },
+        ];
+        let outerSuspended = false;
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+        act(() => {
+          root!.render(
+            <I18nProvider language="en">
+              <DaemonSessionEventStreamSuspensionProvider
+                value={(next) => {
+                  outerSuspended = next;
+                }}
+              >
+                <SplitView sessionIds={['s1', 's2']} />
+              </DaemonSessionEventStreamSuspensionProvider>
+            </I18nProvider>,
+          );
+        });
+        await flushAsync();
+        expect(outerSuspended).toBe(false);
+        act(() => {
+          root!.unmount();
+        });
+        root = null;
+        container.remove();
+        container = null;
+      }
+    });
   });
 });

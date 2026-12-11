@@ -305,12 +305,6 @@ export interface DaemonSessionProviderProps {
   prefetchSkills?: boolean;
   /** Connect to the daemon automatically on mount. */
   autoConnect?: boolean;
-  /**
-   * Suspend the live SSE subscription while keeping the attached session handle,
-   * transcript store, and `Last-Event-ID` cursor intact. Resuming catches up
-   * incrementally without reloading.
-   */
-  suspendEventStream?: boolean;
   /** Reconnect automatically after recoverable daemon/session failures. */
   autoReconnect?: boolean;
   /**

@@ -50,9 +50,19 @@ PR #15815 (`fix(web-shell): cap concurrent session SSE streams and resubscribe v
 useSuspendDaemonSessionEventStream(
   currentSessionId !== undefined &&
     paneIds.includes(currentSessionId) &&
-    livePaneIds.has(currentSessionId),
+    livePaneIds.has(currentSessionId) &&
+    connection.status === 'connected' &&
+    !connection.loadingTranscript &&
+    !connection.catchingUp,
 );
 ```
+
+The last three clauses are load-bearing: pausing an outer stream that is still
+`connecting`, loading its transcript, or catching up would strand it in that
+transient state permanently. The sidebar derives its session-transition gate
+from those same flags, so a stranded outer session latches `refreshPaused` and
+stalls unrelated loaders (witnessed by the split-view scoped-settings smoke
+test, which hung on the sidebar's `Loading...` placeholder).
 
 Why this exact predicate:
 
@@ -61,6 +71,7 @@ Why this exact predicate:
 | Normal chat / overview / tasks (`mainView !== 'split'`)                                   | `false`                | `SplitView` is unmounted; outer SSE active as usual.                                                                                                                                                         |
 | Split View open; outer session pane is mounted and connected (`livePaneIds` has it)       | `true`                 | Outer SSE pauses (no duplicate subscription or duplicate transcript churn). The mounted pane renders live output and approvals. Existing outer store state is preserved.                                     |
 | Split View open; outer pane is attaching, disconnected, or crashed into `<ErrorBoundary>` | `false`                | `PaneLiveReporter` is inactive or unmounted inside `<ErrorBoundary>`, so outer SSE stays active or immediately resumes via `Last-Event-ID`, preserving `splitApprovalNotice` even after a pane render crash. |
+| Split View open; the outer session itself is still connecting / loading / catching up     | `false`                | Suspension waits for the outer session to settle, so it can never be parked mid-handshake and latch the sidebar's session-transition gate.                                                                   |
 | Split View open; user closes the pane showing the outer session                           | flips `true` → `false` | Outer SSE immediately resumes with `Last-Event-ID` + `eventEpoch`, catching any subsequent events or approvals.                                                                                              |
 | Split View open; outer session is **not** in `splitSessionIds`                            | `false`                | Outer SSE stays active so background approvals still trigger `splitApprovalNotice`. With Layer 2 multiplexing enabled, it rides on the same 1 physical SSE stream with zero extra HTTP/1.1 socket cost.      |
 | User exits Split View (`mainView` leaves `'split'`)                                       | flips `true` → `false` | `SplitView` unmount cleanup lifts suspension; outer SSE resumes incrementally via `Last-Event-ID` (`connectReason: 'resume'`), avoiding a full `/load`.                                                      |
@@ -68,7 +79,7 @@ Why this exact predicate:
 #### Mechanism in `DaemonSessionProvider`
 
 - Add a lightweight `SessionEventStreamSuspension` controller and internal React context (`DaemonSessionEventStreamSuspensionProvider` / `useSuspendDaemonSessionEventStream`) in `packages/web-shell/client/daemon/session/session-event-stream.ts`.
-- Expose an optional `suspendEventStream?: boolean` prop on `DaemonSessionProvider` as well, combining prop-driven and context-driven suspension.
+- The context is the single suspension driver; there is no separate prop input, so every suspension has a live production caller (`SplitView`).
 - Keep suspension **outside** the main connection `useEffect` dependency array so toggling suspension never tears down the attached `DaemonSessionClient`, never detaches the session, and never clears the transcript store.
 - When suspended:
   - Abort only the active inner `eventStreamController` with a `suspended = true` flag.
@@ -107,9 +118,10 @@ All new routes are implemented in `packages/cli/src/serve/routes/sse-events-mult
 Per-subscription runtime resolution in `POST /events/multiplex/:streamId/subscriptions` strictly obeys workspace isolation and **never falls back to the primary runtime**:
 
 1. **When `workspace` is provided (`selected-runtime`):**
-   - Check whether `workspace` matches a managed internal conversation entry (`entry.internal === true`): if inactive, return `503 conversation_runtime_unavailable`; if active, bind strictly to that internal runtime (gating subscription opening through `conversationRuntimeActivity`).
+   - Check whether `workspace` matches a managed internal conversation entry (`entry.internal === true`): if inactive, return `503 conversation_runtime_unavailable`; if active, bind strictly to that internal runtime and open the subscription under `conversationRuntimeActivity` (also `503 conversation_runtime_unavailable` when that gate is not wired).
    - Otherwise resolve via `resolveWorkspaceEntryBySelector(workspaceRegistry, workspace)`:
-     - Unregistered / unknown / malformed selector → `400 workspace_mismatch`
+     - Non-string / empty / over-long (> 4096 chars) selector → `400 invalid_workspace_selector`
+     - Unregistered / unknown selector → `400 workspace_mismatch`
      - `entry.state !== 'active'` (`transitioning`, `draining`, `blocked`, `removed`) or missing runtime → `503 workspace_runtime_unavailable`
      - `!runtime.primary && !runtime.trusted` → `403 untrusted_workspace`
    - Look up `sessionId` (or virtual subagent under `runtime`) **exclusively** inside the resolved `runtime`. If absent, return `404 session_not_found`.
@@ -147,24 +159,24 @@ Per-subscription runtime resolution in `POST /events/multiplex/:streamId/subscri
   }
   ```
   On `event_bus_evicted`, the server first emits the `client_evicted` `mux_event` for that `subscriptionId`, then `mux_subscription_closed`, and removes only that subscription. On `session_closed` or `session_died`, the server forwards that event and closes the subscription cleanly with `reason: "session_terminal"` (distinct from `iterator_error`, so clients treat it as normal end-of-session rather than a transport failure).
-- **Subscribe response** (`POST /events/multiplex/:streamId/subscriptions` → `200 OK`):
+- **Subscribe response** (`POST /events/multiplex/:streamId/subscriptions` → `200 OK`). `eventEpoch` is **conditional**: present for a real session whose epoch is available, absent for virtual-subagent subscriptions and when the epoch lookup fails:
   ```json
   {
     "subscriptionId": "<subId>",
     "sessionId": "<sid>",
     "streamId": "<uuid>",
-    "eventEpoch": "<epoch>"
+    "eventEpoch": "<epoch, when available>"
   }
   ```
 - **Zero-race client registration order:**
   1. Client generates `subscriptionId = randomUUID()` and registers its local per-subscription queue in `RestSseMultiplexer` **before** sending `POST`.
   2. Server attaches the `EventBus` subscriber and begins writing `mux_event` frames immediately while sending `200 OK` with `eventEpoch`.
-  3. Client buffers any early `mux_event` frames arriving before `POST` resolves, invokes `onEpoch(eventEpoch)`, `onSseStreamAccepted(streamId)`, and `onEventStreamReady()` once `POST` succeeds, and then yields buffered and subsequent events in exact wire order.
+  3. Client buffers any early `mux_event` frames arriving before `POST` resolves, then invokes `onSseStreamAccepted(streamId)`, `onEpoch(eventEpoch)` **when that field is present**, and `onEventStreamReady()` once `POST` succeeds, before yielding buffered and subsequent events in exact wire order. These callbacks run inside the teardown-owning `try`, so a throwing caller callback still releases the subscription and lets the shared stream idle-close.
   4. On `POST` failure (e.g. `404`, `403`, `429`, `503`), client removes the local queue and throws the exact `DaemonHttpError`. If `POST` hits `404 mux_stream_not_found` due to a narrow disconnect race, client reopens one fresh multiplexed stream and retries once.
 
 #### Backpressure, Heartbeats, Occupancy & Cleanup
 
-- **Serialized writer, backpressure & telemetry:** Each physical multiplexed stream maintains a single serialized write queue and shared `drain` / 60s `writer_idle_timeout` reaper (matching `sse-events.ts`: queues `client_evicted` frames, calls graceful `res.end()` with a 5s forced-close backstop so recovering readers observe the eviction frame). Only one 15s `: heartbeat\n\n` interval runs per physical stream rather than N intervals. Lifecycle telemetry (`qwen-code.daemon.sse.opened` / `.closed`), slow-consumer diagnostics (`qwen-code.daemon.sse.slow_client_warning` / `.client_evicted`), and selected-runtime workspace attribution (`setDaemonTelemetryWorkspace`) match `GET /session/:id/events`.
+- **Serialized writer, backpressure & telemetry:** Each physical multiplexed stream maintains a single serialized write queue and shared `drain` / 60s `writer_idle_timeout` reaper (matching `sse-events.ts`: queues `client_evicted` frames, calls graceful `res.end()` with a 5s forced-close backstop so recovering readers observe the eviction frame). Only one 15s `: heartbeat\n\n` interval runs per physical stream rather than N intervals. Lifecycle telemetry (`qwen-code.daemon.sse.opened` / `.closed`) and slow-consumer diagnostics (`qwen-code.daemon.sse.slow_client_warning` / `.client_evicted`) match `GET /session/:id/events`. Workspace attribution is per-subscription: the two subscription routes are declared `attribution: 'handler_resolved'` so `setDaemonTelemetryWorkspace` records the resolved owning runtime, while the shared `GET /events/multiplex` span stays process-global (it can serve several workspaces and therefore keeps request-derived attribution).
 - **Per-session queue isolation (server & client):** Each subscribed session keeps its own server-side `EventBus` subscriber queue and `maxQueued` bound, AND its own client-side per-subscription buffer cap (`opts.maxQueued ?? 256`) inside `RestSseMultiplexer`; a slow or stalled pane is evicted individually (`Session event queue overflow` + `DELETE`) without unbounded client memory growth or disrupting healthy sibling panes.
 - **Admission & occupancy accounting:** `GET /events/multiplex` calls `checkSseAdmission` and `countSseStream('restEvents', req, res)`. Six concurrent Split View panes count as **1** `restEvents` connection instead of 6. On socket `close` / `error` / `writer_idle_timeout`, the stream aborts all child subscription `AbortController`s and releases its single occupancy slot.
 - **Client single-flight & idle teardown:** `RestSseMultiplexer` coalesces concurrent stream opens (including simultaneous reconnect of 6 panes after a network blip) into **1** `GET /events/multiplex` request. When active subscriptions and in-flight subscribes drop to 0, it closes the stream immediately if `document.visibilityState === 'hidden'` or after a short 1.5s grace window otherwise; `RestSseTransport.dispose()` closes immediately with no lingering timers.

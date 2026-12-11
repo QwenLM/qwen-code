@@ -60,7 +60,7 @@ export const MUX_STREAM_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
 export const MAX_SUBSCRIPTIONS_PER_MUX_STREAM = 64;
 
 const SUBSCRIPTION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-const HEARTBEAT_INTERVAL_MS = 15_000;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const WRITER_IDLE_FORCE_CLOSE_GRACE_MS = 5_000;
 
 interface ActiveMuxSubscription {
@@ -564,7 +564,7 @@ export function registerSseMultiplexRoutes(
       void write(': heartbeat\n\n').catch(() => {
         cleanup('socket_error');
       });
-    }, HEARTBEAT_INTERVAL_MS);
+    }, deps.muxHeartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS);
     heartbeat.unref();
 
     const writerIdleBudgetMs = resolveWriterIdleBudgetMs(writerIdleTimeoutMs);

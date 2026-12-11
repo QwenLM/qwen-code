@@ -192,6 +192,8 @@ export interface RegisterSseEventsRoutesDeps {
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   writerIdleTimeoutMs?: number;
+  /** Test seam: shorten the multiplexed stream heartbeat interval. */
+  muxHeartbeatIntervalMs?: number;
   /**
    * Admission caps shared by every stream surface (issue #17554). Absent
    * means unlimited. Enforced BEFORE the subscription handshake so a

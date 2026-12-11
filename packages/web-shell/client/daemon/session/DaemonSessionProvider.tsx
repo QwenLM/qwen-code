@@ -1032,7 +1032,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     prefetchGitBranch = true,
     prefetchSkills = true,
     autoConnect = true,
-    suspendEventStream = false,
     autoReconnect = true,
     restartEventStreamOnPrompt = false,
     reconnectDelayMs = 1_000,
@@ -1416,7 +1415,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
     SessionEventStreamSuspension | undefined
   >(undefined);
   const setEventStreamContextSuspended = useSessionEventStreamSuspension(
-    suspendEventStream,
     eventStreamRef,
     eventStreamSuspensionRef,
   );

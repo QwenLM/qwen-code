@@ -560,7 +560,6 @@ export function useSessionPageHideTeardown(opts: {
 
 export interface SessionEventStreamSuspension {
   isSuspended(): boolean;
-  setPropSuspended(suspended: boolean): void;
   setContextSuspended(suspended: boolean): void;
   waitWhileSuspended(signal: AbortSignal): Promise<void>;
 }
@@ -590,47 +589,34 @@ export function useSuspendDaemonSessionEventStream(suspended: boolean): void {
   );
 }
 
-export function createSessionEventStreamSuspension(
-  eventStreamRef: { current: SessionEventStreamHandle | undefined },
-  initialPropSuspended = false,
-): SessionEventStreamSuspension {
-  let propSuspended = initialPropSuspended;
+export function createSessionEventStreamSuspension(eventStreamRef: {
+  current: SessionEventStreamHandle | undefined;
+}): SessionEventStreamSuspension {
   let contextSuspended = false;
   const waiters = new Set<() => void>();
 
-  const applyChange = (wasSuspended: boolean) => {
-    const nowSuspended = propSuspended || contextSuspended;
-    if (nowSuspended === wasSuspended) return;
-    if (nowSuspended) {
-      const active = eventStreamRef.current;
-      if (active) {
-        active.suspended = true;
-        active.controller.abort();
-      }
-      return;
-    }
-    for (const wake of waiters) {
-      wake();
-    }
-    waiters.clear();
-  };
-
   return {
     isSuspended() {
-      return propSuspended || contextSuspended;
-    },
-    setPropSuspended(next: boolean) {
-      const prev = propSuspended || contextSuspended;
-      propSuspended = next;
-      applyChange(prev);
+      return contextSuspended;
     },
     setContextSuspended(next: boolean) {
-      const prev = propSuspended || contextSuspended;
+      if (next === contextSuspended) return;
       contextSuspended = next;
-      applyChange(prev);
+      if (next) {
+        const active = eventStreamRef.current;
+        if (active) {
+          active.suspended = true;
+          active.controller.abort();
+        }
+        return;
+      }
+      for (const wake of waiters) {
+        wake();
+      }
+      waiters.clear();
     },
     waitWhileSuspended(signal: AbortSignal): Promise<void> {
-      if (!(propSuspended || contextSuspended) || signal.aborted) {
+      if (!contextSuspended || signal.aborted) {
         return Promise.resolve();
       }
       return new Promise<void>((resolve) => {
@@ -647,19 +633,12 @@ export function createSessionEventStreamSuspension(
 }
 
 export function useSessionEventStreamSuspension(
-  propSuspended: boolean,
   eventStreamRef: { current: SessionEventStreamHandle | undefined },
   suspensionRef: { current: SessionEventStreamSuspension | undefined },
 ): (suspended: boolean) => void {
   if (!suspensionRef.current) {
-    suspensionRef.current = createSessionEventStreamSuspension(
-      eventStreamRef,
-      propSuspended,
-    );
+    suspensionRef.current = createSessionEventStreamSuspension(eventStreamRef);
   }
-  useEffect(() => {
-    suspensionRef.current?.setPropSuspended(propSuspended);
-  }, [propSuspended, suspensionRef]);
   return useCallback(
     (next: boolean) => {
       suspensionRef.current?.setContextSuspended(next);

@@ -453,12 +453,18 @@ export function SplitView({
     });
   }, []);
   // Suspend the outer session's duplicate SSE stream only while a healthy,
-  // connected split pane owns the same session; pane crash, disconnect, close,
-  // or SplitView unmount automatically resumes the outer stream via Last-Event-ID.
+  // connected split pane owns the same session AND the outer session has fully
+  // settled. Pausing a still-connecting/catching-up outer stream would strand it
+  // in that transient state forever, which keeps the sidebar's session-transition
+  // gate latched and stalls unrelated loaders. Pane crash, disconnect, close, or
+  // SplitView unmount resumes the outer stream via Last-Event-ID.
   useSuspendDaemonSessionEventStream(
     currentSessionId !== undefined &&
       paneIds.includes(currentSessionId) &&
-      livePaneIds.has(currentSessionId),
+      livePaneIds.has(currentSessionId) &&
+      connection.status === 'connected' &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
   );
   // Which pane, if any, is maximized to fill the whole split. Purely visual and
   // ephemeral (not deep-linked via `?split=`, like the dialog fullscreen toggle

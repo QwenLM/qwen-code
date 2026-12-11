@@ -131,6 +131,18 @@ async function startWireServer() {
     const method = (req.method ?? 'GET').toUpperCase();
     requests.push(`${method} ${url.pathname}`);
 
+    // Only sess-outer exists on this wire. A stale/foreign session id must 404
+    // rather than silently resolve to sess-outer, so a re-subscribe regression
+    // that targets the wrong session cannot pass unnoticed.
+    const sessionRoute = /^\/session\/([^/]+)\//.exec(url.pathname);
+    if (sessionRoute && decodeURIComponent(sessionRoute[1]!) !== 'sess-outer') {
+      res.writeHead(404, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({ error: 'Unknown session', code: 'session_not_found' }),
+      );
+      return;
+    }
+
     if (method === 'GET' && url.pathname === '/capabilities') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(
@@ -413,9 +425,15 @@ describe('DaemonSessionProvider event stream suspension', () => {
     expect(collectText(latestBlocks)).toContain('hello before split');
     expect(collectText(latestBlocks)).toContain(' resumed!');
     expect(latestConnection?.status).toBe('connected');
+    // Every session-scoped request must target sess-outer only.
+    const foreignSessionRequests = wire.requests.filter((r) => {
+      const m = /^[A-Z]+ \/session\/([^/]+)\//.exec(r);
+      return m !== null && decodeURIComponent(m[1]!) !== 'sess-outer';
+    });
+    expect(foreignSessionRequests).toEqual([]);
   });
 
-  it('supports prop-driven suspendEventStream without opening an initial SSE stream until resumed', async () => {
+  it('holds the stream closed while a context suspender is mounted from the first render, then opens on resume', async () => {
     wire = await startWireServer();
     globalThis.fetch = createNodeHttpFetch();
 
@@ -423,16 +441,20 @@ describe('DaemonSessionProvider event stream suspension', () => {
     document.body.appendChild(container);
     root = createRoot(container);
 
-    const renderWith = (suspendEventStream: boolean) => (
+    function Suspender({ suspended }: { suspended: boolean }) {
+      useSuspendDaemonSessionEventStream(suspended);
+      return null;
+    }
+
+    const renderWith = (suspended: boolean) => (
       <DaemonSessionProvider
         baseUrl={wire!.baseUrl}
         workspaceCwd="/work/primary"
         sessionId="sess-outer"
-        suspendEventStream={suspendEventStream}
         prefetchGitBranch={false}
         prefetchSkills={false}
       >
-        <div />
+        <Suspender suspended={suspended} />
       </DaemonSessionProvider>
     );
 
@@ -452,6 +474,53 @@ describe('DaemonSessionProvider event stream suspension', () => {
     await waitFor(() => wire!.streams.length === 1);
     expect(wire.loadCount).toBe(1);
     expect(wire.streams[0]!.lastEventId).toBe(1);
+  });
+
+  it('releases the parked suspension loop when the provider unmounts while still suspended', async () => {
+    wire = await startWireServer();
+    globalThis.fetch = createNodeHttpFetch();
+
+    function Suspender() {
+      useSuspendDaemonSessionEventStream(true);
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <DaemonSessionProvider
+          baseUrl={wire!.baseUrl}
+          workspaceCwd="/work/primary"
+          sessionId="sess-outer"
+          prefetchGitBranch={false}
+          prefetchSkills={false}
+        >
+          <Suspender />
+        </DaemonSessionProvider>,
+      );
+    });
+
+    // The suspender mounts before any stream opens, so the loop parks with no
+    // socket. Unmounting must settle that parked wait via the abort listener;
+    // without it the effect closure would stay reachable for the tab's life.
+    await waitFor(() => wire!.loadCount === 1);
+    const streamsBefore = wire.streams.length;
+    const requestsBefore = wire.requests.length;
+
+    await act(async () => {
+      root!.unmount();
+    });
+    root = null;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 120));
+    });
+
+    // No stream is opened and no further requests are issued after teardown.
+    expect(wire.streams).toHaveLength(streamsBefore);
+    expect(wire.requests).toHaveLength(requestsBefore);
   });
 
   it('auto-resumes when the child calling useSuspendDaemonSessionEventStream unmounts', async () => {

@@ -1026,13 +1026,19 @@ function computeDaemonTelemetryRoute(
     return { route: 'GET /daemon/status' };
   }
   if (method === 'GET' && path === '/events/multiplex') {
+    // The physical stream is process-global and may carry subscriptions for
+    // several workspaces, so it keeps request-derived attribution; only the
+    // per-subscription routes resolve a single owning runtime.
     return { route: 'GET /events/multiplex' };
   }
   if (
     method === 'POST' &&
     /^\/events\/multiplex\/[^/]+\/subscriptions$/.test(path)
   ) {
-    return { route: 'POST /events/multiplex/:streamId/subscriptions' };
+    return {
+      route: 'POST /events/multiplex/:streamId/subscriptions',
+      attribution: 'handler_resolved',
+    };
   }
   if (
     method === 'DELETE' &&
@@ -1040,6 +1046,7 @@ function computeDaemonTelemetryRoute(
   ) {
     return {
       route: 'DELETE /events/multiplex/:streamId/subscriptions/:subscriptionId',
+      attribution: 'handler_resolved',
     };
   }
   if (method === 'GET' && /^\/workspace\/[^/]+\/sessions$/.test(path)) {
