@@ -6,6 +6,7 @@
 
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { listFiles, PackageManager } from '@vscode/vsce';
 import { describe, expect, it } from 'vitest';
 
 describe('package.json command metadata', () => {
@@ -62,7 +63,13 @@ describe('package.json command metadata', () => {
   });
 
   it('resolves every manifest placeholder in all three catalogs', () => {
-    const required = placeholders(readManifest());
+    const manifest = readManifest();
+    for (const command of manifest.contributes.commands) {
+      expect(command).toMatchObject({
+        title: expect.stringMatching(/^%[^%]+%$/),
+      });
+    }
+    const required = placeholders(manifest);
     expect(required.size).toBeGreaterThan(0);
 
     for (const file of [
@@ -131,6 +138,17 @@ describe('package.json command metadata', () => {
     expect(
       Object.values(readCatalog('../package.nls.zh-tw.json')).join(''),
     ).not.toMatch(glyphs);
+  });
+
+  it('includes the manifest language catalogs in the extension package', async () => {
+    const files = await listFiles({
+      cwd: resolve(import.meta.dirname, '..'),
+      packageManager: PackageManager.None,
+    });
+
+    expect(files).toContain('package.nls.json');
+    expect(files).toContain('package.nls.zh-cn.json');
+    expect(files).toContain('package.nls.zh-tw.json');
   });
 
   it('keeps the Activity Bar chat entry visible without runtime context', () => {
