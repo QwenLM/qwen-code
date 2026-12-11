@@ -134,15 +134,11 @@ function collectLiveSessionIds(
   const ids = new Set<string>();
   for (const ws of workspaces) {
     if (!ws.liveSessionIds) continue;
-    try {
-      for (const id of ws.liveSessionIds()) {
-        if (id) ids.add(id);
-      }
-    } catch (err) {
-      debugLogger.error(
-        `daemon housekeeping failed to read live sessions for ${ws.workspaceCwd}`,
-        err,
-      );
+    // Let a throwing reader propagate: the caller runs inside runIsolatedSweep,
+    // so the sweep is skipped and its marker stays absent. Sweeping with a
+    // partial exclusion set would delete a live session's auxiliary data.
+    for (const id of ws.liveSessionIds()) {
+      if (id) ids.add(id);
     }
   }
   return ids;
@@ -211,10 +207,11 @@ export async function runDaemonHousekeepingPass(
   if (workspaces.length === 0) return;
 
   const qwenDir = Storage.getGlobalQwenDir();
-  // Re-collected immediately before each destructive sweep: a restore that
-  // registers mid-pass reuses an old sessionId whose backup/transcript dir
-  // mtime is already past retention, so a pass-start snapshot would delete it.
-  const liveSessionIds = () => collectLiveSessionIds(workspaces);
+  // Re-collected immediately before each destructive sweep, from the current
+  // registry: a restore that registers mid-pass reuses an old sessionId whose
+  // backup/transcript dir mtime is already past retention, and a workspace
+  // added mid-pass owns live sessions the pass-start snapshot never saw.
+  const liveSessionIds = () => collectLiveSessionIds(options.getWorkspaces());
   const runtimeGroups = collectRuntimeGroups(workspaces);
 
   // Global/runtime-base tasks (file-history, shared debug logs, empty project
@@ -534,10 +531,7 @@ export function attachServeDaemonHousekeeping(
         trusted: runtime.trusted,
         sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,
         openAILoggingDir,
-        liveSessionIds: () => {
-          const snapshot = runtime.bridge.getDaemonStatusSnapshot?.();
-          return snapshot?.sessions?.map((session) => session.sessionId) ?? [];
-        },
+        liveSessionIds: () => runtime.bridge.getLiveAndPendingSessionIds(),
       })),
     loadSettings,
   });

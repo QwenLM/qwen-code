@@ -2212,6 +2212,52 @@ describe('maxSessions LRU idle session eviction', () => {
     await runScenario(3);
     await runScenario(2);
   });
+
+  it('enumerates a cold restore id before it registers, so housekeeping can exclude its auxiliary dirs', async () => {
+    const loadStarted = deferred<void>();
+    const loadFinish = deferred<void>();
+    const handle = makeChannel({
+      loadSessionImpl: async () => {
+        loadStarted.resolve();
+        await loadFinish.promise;
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 4,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const restoring = bridge.loadSession({
+        sessionId: 'cold-restore-pending',
+        workspaceCwd: WS_A,
+        clientId: 'restore-client',
+      });
+      await loadStarted.promise;
+
+      // The daemon status snapshot only lists registered sessions; the
+      // housekeeping accessor must also cover the pending registration.
+      expect(
+        bridge
+          .getDaemonStatusSnapshot()
+          .sessions.map((session) => session.sessionId),
+      ).not.toContain('cold-restore-pending');
+      expect(bridge.getLiveAndPendingSessionIds()).toContain(
+        'cold-restore-pending',
+      );
+
+      loadFinish.resolve();
+      await restoring;
+      expect(bridge.getLiveAndPendingSessionIds()).toContain(
+        'cold-restore-pending',
+      );
+    } finally {
+      loadFinish.resolve();
+      await bridge.shutdown();
+    }
+  });
 });
 
 describe('idle eviction local eligibility clauses', () => {

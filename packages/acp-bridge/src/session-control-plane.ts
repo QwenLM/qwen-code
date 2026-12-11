@@ -14507,6 +14507,15 @@ export function createSessionControlPlane(
       return toSessionSummary(entry);
     },
 
+    getLiveAndPendingSessionIds() {
+      return [
+        ...new Set([
+          ...byId.keys(),
+          ...inFlightRestores.keys(),
+          ...inFlightSessionIdReservations.keys(),
+        ]),
+      ];
+    },
     hasSessionOrPendingRegistration(sessionId) {
       const id = sessionId.toLowerCase();
       for (const sessions of [

@@ -751,6 +751,7 @@ describe('daemon-housekeeping', () => {
               getDaemonStatusSnapshot: () => ({
                 sessions: [{ sessionId: UUID_LIVE }],
               }),
+              getLiveAndPendingSessionIds: () => [UUID_LIVE],
             },
           } as unknown as ReturnType<
             Parameters<typeof attachServeDaemonHousekeeping>[2]['listManaged']
@@ -889,6 +890,7 @@ describe('daemon-housekeeping', () => {
           getDaemonStatusSnapshot: () => ({
             sessions: sessionIds.map((sessionId) => ({ sessionId })),
           }),
+          getLiveAndPendingSessionIds: () => sessionIds,
         },
         ...(provenance ? { provenance } : {}),
       }) as unknown as WorkspaceRuntime;
@@ -1368,6 +1370,94 @@ describe('daemon-housekeeping', () => {
           },
         ],
         loadSettings,
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(oldHistory)).toBe(true);
+  });
+
+  it('re-collects live exclusions for every sweep, not once after the settings load', async () => {
+    const staleDebug = path.join(fakeQwenDir, 'debug', `${UUID_STALE}.txt`);
+    seedFileWithAge(staleDebug, 100 * MS_PER_DAY, 'debug');
+    const projectDir = new Storage(wsA, fakeQwenDir).getProjectDir();
+    const staleSubagent = path.join(
+      getSubagentsRootDir(projectDir),
+      UUID_STALE,
+    );
+    seedDirWithAge(staleSubagent, 100 * MS_PER_DAY, 'agent-x.jsonl');
+    let reads = 0;
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+            // The session becomes live after the first sweep read the set;
+            // every later sweep must re-read and protect it.
+            liveSessionIds: () => (++reads <= 1 ? [] : [UUID_STALE]),
+          },
+        ],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(staleDebug)).toBe(true);
+    expect(fs.existsSync(staleSubagent)).toBe(true);
+  });
+
+  it('skips a destructive sweep when a live-session reader throws instead of sweeping with a partial set', async () => {
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+            liveSessionIds: () => {
+              throw new Error('snapshot unavailable');
+            },
+          },
+        ],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(oldHistory)).toBe(true);
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
+  });
+
+  it('excludes live sessions of a workspace registered after the pass started', async () => {
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    let reads = 0;
+    const wsAWorkspace = {
+      workspaceCwd: wsA,
+      trusted: true,
+      sessionRuntimeBaseDir: fakeQwenDir,
+    };
+    const wsLate = {
+      workspaceCwd: wsB,
+      trusted: true,
+      sessionRuntimeBaseDir: fakeQwenDir,
+      liveSessionIds: () => [UUID_STALE],
+    };
+
+    await runDaemonHousekeepingPass(
+      {
+        // The registry gains a workspace after the pass captured its list.
+        getWorkspaces: () =>
+          ++reads <= 1 ? [wsAWorkspace] : [wsAWorkspace, wsLate],
+        loadSettings: () => makeSettings({}),
       },
       new AbortController().signal,
     );
