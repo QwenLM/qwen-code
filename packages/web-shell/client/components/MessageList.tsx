@@ -84,6 +84,7 @@ import {
   type TurnOutputOpenRequest,
   type TurnOutputScheduledTask,
 } from './artifacts/TurnOutputs';
+import type { WebShellSessionArtifact } from './artifacts/session-artifact-contract';
 import { ParallelAgentsGroup } from './messages/tools/ParallelAgentsGroup';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
@@ -230,7 +231,7 @@ export interface MessageListProps {
   onBranchSession?: (branchRecordId?: string) => void | Promise<void>;
   onCanScrollToBottomChange?: (canScrollToBottom: boolean) => void;
   turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>;
-  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
+  turnArtifacts?: ReadonlyMap<string, readonly WebShellSessionArtifact[]>;
   sourceEntries?: readonly WebShellSource[];
   sourceSessionId?: string;
   mcpAppSessionId?: string;
@@ -241,6 +242,7 @@ export interface MessageListProps {
     selectedPath?: string,
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
+  onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask?: (task: TurnOutputScheduledTask) => void;
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
   onToolResultOpen?: (itemId: string) => void;
@@ -317,7 +319,7 @@ export type DisplayItem =
       key: string;
       turnId: string;
       changes: readonly TurnOutputFileChange[];
-      artifacts: readonly DaemonSessionArtifact[];
+      artifacts: readonly WebShellSessionArtifact[];
       scheduledTasks: readonly TurnOutputScheduledTask[];
     };
 
@@ -618,7 +620,7 @@ export function attachTurnOutputs(
   items: DisplayItem[],
   isResponding: boolean,
   turnFileChanges?: ReadonlyMap<string, readonly TurnOutputFileChange[]>,
-  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>,
+  turnArtifacts?: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
   turnScheduledTasks?: ReadonlyMap<string, readonly TurnOutputScheduledTask[]>,
 ): DisplayItem[] {
   if (
@@ -3803,6 +3805,7 @@ export const MessageList = memo(
       turnScheduledTasks,
       onReviewChanges,
       onOpenArtifact,
+      onDownloadArtifact,
       onOpenScheduledTask,
       onTurnOutputOpen,
       onToolResultOpen,
@@ -6764,6 +6767,7 @@ export const MessageList = memo(
                 onOpenRequest={onTurnOutputOpen}
                 onReviewChanges={onReviewChanges ?? noopTurnOutputAction}
                 onOpenArtifact={onOpenArtifact}
+                onDownloadArtifact={onDownloadArtifact}
                 onOpenScheduledTask={
                   onOpenScheduledTask ?? noopTurnOutputAction
                 }
@@ -7037,6 +7041,7 @@ export const MessageList = memo(
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,
+        onDownloadArtifact,
         onOpenScheduledTask,
         onReviewChanges,
         onTurnOutputOpen,

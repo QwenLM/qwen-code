@@ -27,6 +27,13 @@ import type {
   ManagedToolResultResponse,
 } from './managed-tool-result-types';
 import type {
+  ManagedDeliverableArtifact,
+  ManagedDeliverableArtifactPage,
+  ManagedDeliverableContentOptions,
+  ManagedDeliverableCreateRequest,
+  ManagedDeliverableQueryRequest,
+} from './managed-deliverables-types';
+import type {
   ManagedSideQuery,
   ManagedSideQueryContext,
   ManagedSideQueryCreate,
@@ -990,6 +997,76 @@ export class JavaManagedAgentClient {
       { sessionId, artifactId },
       signal,
     );
+  }
+
+  queryDeliverables(
+    request: ManagedDeliverableQueryRequest,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifactPage>(
+      '/deliverables/query',
+      request,
+      signal,
+    );
+  }
+
+  getDeliverable(
+    sessionId: string,
+    deliverableId: string,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifact>(
+      '/deliverables/get',
+      { sessionId, deliverableId },
+      signal,
+    );
+  }
+
+  createDeliverable(
+    request: ManagedDeliverableCreateRequest,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifact>(
+      '/deliverables/create',
+      request,
+      signal,
+    );
+  }
+
+  deleteDeliverable(
+    sessionId: string,
+    deliverableId: string,
+    turnId?: string,
+    signal?: AbortSignal,
+  ) {
+    return this.post<ManagedDeliverableArtifact>(
+      '/deliverables/delete',
+      { sessionId, deliverableId, ...(turnId ? { turnId } : {}) },
+      signal,
+    );
+  }
+
+  async fetchDeliverableContent(
+    sessionId: string,
+    deliverableId: string,
+    options?: ManagedDeliverableContentOptions,
+  ): Promise<Blob> {
+    const headers = new Headers(await this.options.getHeaders?.());
+    headers.set('accept', 'application/octet-stream');
+    const path = `/v1/agents/sessions/${encodeURIComponent(sessionId)}/deliverables/${encodeURIComponent(deliverableId)}/content`;
+    const query =
+      options?.revision !== undefined
+        ? `?revision=${encodeURIComponent(String(options.revision))}`
+        : '';
+    const response = await this.fetchImpl(`${this.baseUrl}${path}${query}`, {
+      method: 'GET',
+      headers,
+      credentials: this.credentials,
+      signal: options?.signal,
+      redirect: 'error',
+    });
+    if (!response.ok) throw await toHttpError(response);
+    return response.blob();
   }
 
   async readArtifactRange(

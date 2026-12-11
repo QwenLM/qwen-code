@@ -147,6 +147,10 @@ function eventType(
       return 'stream_gap';
     case 'action.updated':
       return 'action_updated';
+    case 'artifact.created':
+    case 'artifact.updated':
+    case 'artifact.removed':
+      return 'artifact_changed';
     case 'session.context.changed':
     case 'session.approval.changed':
     case 'session.updated':

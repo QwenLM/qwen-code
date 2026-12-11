@@ -23,7 +23,16 @@ import {
 import type { ManagedAgentProvider } from './components/managed/managed-agent-provider';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { WindowToastHost } from './components/ToastHost';
-import { WebShellCustomizationProvider } from './customization';
+import {
+  WebShellCustomizationProvider,
+  type WebShellArtifactCustomization,
+  type WebShellCustomization,
+} from './customization';
+import type {
+  ArtifactFilter,
+  TurnOutputOpenRequest,
+} from './components/artifacts/TurnOutputs';
+import type { WebShellArtifactsProvider } from './components/artifacts/session-artifact-contract';
 import {
   I18nProvider,
   languageDirection,
@@ -107,6 +116,10 @@ export interface ManagedAgentWebShellProps
   language?: WebShellLanguage | 'zh' | 'zh-cn' | 'ru-ru' | 'ar-sa';
   theme?: WebShellTheme;
   brand?: WebShellBrand;
+  filterArtifact?: ArtifactFilter;
+  artifact?: WebShellArtifactCustomization;
+  artifactsProvider?: WebShellArtifactsProvider;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   className?: string;
   style?: CSSProperties;
 }
@@ -154,6 +167,10 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     language,
     theme = WebShellThemeId.Dark,
     brand = {},
+    filterArtifact,
+    artifact,
+    artifactsProvider,
+    onRightPanelOpen,
     className,
     style,
     baseUrl,
@@ -358,6 +375,15 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
     }
   }, [syncSlot, navigationTarget, archivedNavigationTarget]);
   useLayoutEffect(syncHostSlots, [syncHostSlots, style, portalRoot]);
+  const customizationValue = useMemo<WebShellCustomization>(
+    () => ({
+      ...(filterArtifact ? { filterArtifact } : {}),
+      ...(artifact ? { artifact } : {}),
+      ...(artifactsProvider ? { artifactsProvider } : {}),
+      ...(onRightPanelOpen ? { hostOwnsArtifactPreview: true } : {}),
+    }),
+    [artifact, artifactsProvider, filterArtifact, onRightPanelOpen],
+  );
   const emptyMap = useMemo(() => new Map(), []);
   if (acpConversationCwd !== undefined && baseUrl == null) {
     throw new Error(
@@ -384,7 +410,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
         <BrandProvider value={brand}>
           <I18nProvider language={resolvedLanguage}>
             <WebShellPortalRootContext.Provider value={portalRoot}>
-              <WebShellCustomizationProvider value={{}}>
+              <WebShellCustomizationProvider value={customizationValue}>
                 <TodoContextsProvider timeline={emptyMap} details={emptyMap}>
                   <CompactModeContext.Provider value={false}>
                     <div
@@ -447,6 +473,7 @@ function ManagedAgentWebShellRoot(props: ManagedAgentWebShellProps) {
                           }
                           navigationActive={navigationActive}
                           navigationSearch={navigationSearch}
+                          onRightPanelOpen={onRightPanelOpen}
                         />
                       )}
                       {/* The managed-only shell has no App toast state; host

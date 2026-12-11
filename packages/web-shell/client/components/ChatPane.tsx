@@ -57,6 +57,14 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './artifacts/session-artifact-contract';
+import {
+  artifactDisplayName,
+  downloadBlobFile,
+} from './artifacts/artifactUtils';
 import { useWebShellCustomization } from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
@@ -396,6 +404,7 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    artifactsProvider,
   } = useWebShellCustomization();
   const connection = useConnection();
   const modelRefresh = useModelRefresh(onRefreshModels);
@@ -493,6 +502,17 @@ export function ChatPane({
     connectionGoalComplete,
   ]);
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const handleProviderArtifactDownload = useMemo(() => {
+    const readContent = artifactsProvider?.readArtifactContent;
+    if (!readContent) return undefined;
+    return async (artifact: WebShellSessionArtifact) => {
+      if (isArtifactContentReadBlocked(artifact)) return;
+      const blob = await readContent(artifact, {
+        sessionId: connection.sessionId,
+      });
+      downloadBlobFile(blob, artifactDisplayName(artifact));
+    };
+  }, [artifactsProvider, connection.sessionId]);
   const openSubagentDetails = useCallback(
     (tool: ACPToolCall, parentSessionId = connection.sessionId) => {
       if (
@@ -2419,6 +2439,7 @@ export function ChatPane({
                         ? scheduledTasksByTurn
                         : undefined,
                       onTurnOutputOpen: handleRightPanelOpen,
+                      onDownloadArtifact: handleProviderArtifactDownload,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,

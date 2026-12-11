@@ -175,9 +175,13 @@ function appendManagedEvents(
     textMessage = undefined;
   };
   for (const event of events) {
-    // Approval updates carry no Turn and render outside the transcript, so
-    // they must not settle or split the Turn being streamed.
-    if (event.type === 'action_updated' || event.type === 'context_changed')
+    // Approval and deliverable updates carry no Turn transcript row, so they
+    // must not settle or split the Turn being streamed.
+    if (
+      event.type === 'action_updated' ||
+      event.type === 'artifact_changed' ||
+      event.type === 'context_changed'
+    )
       continue;
     if (
       BOUNDARY_SETTLE_TYPES.has(event.type) &&
@@ -253,6 +257,7 @@ function appendManagedEvents(
       messages.push({
         id,
         role: 'user',
+        ...(event.turnId ? { promptId: event.turnId } : {}),
         content: prompt
           .map((block: unknown) => record(block)['text'])
           .filter((text): text is string => typeof text === 'string')

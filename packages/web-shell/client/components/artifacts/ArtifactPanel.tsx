@@ -136,6 +136,10 @@ import {
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import { ArtifactIcon } from './ArtifactIcon';
 import DocxPreview from './DocxPreview';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
@@ -4123,7 +4127,9 @@ export function ArtifactDetail({
   const safeUrl = isSafeHref(artifact.url) ? artifact.url : undefined;
   const isAutomationSnapshot = isAutomationSnapshotArtifact(artifact);
   const isCodeReview = isCodeReviewArtifact(artifact);
-  const canPreviewWorkspaceFile = canPreviewWorkspaceArtifact(artifact);
+  const canPreviewWorkspaceFile =
+    !isArtifactContentReadBlocked(artifact as WebShellSessionArtifact) &&
+    canPreviewWorkspaceArtifact(artifact);
   const imageMimeType = getArtifactImageMimeType(artifact);
 
   if (isWebPreviewSnapshotArtifact(artifact)) {
@@ -4244,6 +4250,17 @@ export function ArtifactDetail({
               value={artifact.toolCallId}
             />
           )}
+          {'turnId' in artifact &&
+            typeof artifact.turnId === 'string' &&
+            artifact.turnId && <Field label="Turn" value={artifact.turnId} />}
+          {'revision' in artifact && typeof artifact.revision === 'number' && (
+            <Field label="Revision" value={`v${artifact.revision}`} />
+          )}
+          {'contentStatus' in artifact &&
+            (artifact.contentStatus === 'oversized' ||
+              artifact.contentStatus === 'unavailable') && (
+              <Field label="Content" value={artifact.contentStatus} />
+            )}
         </div>
       </div>
 

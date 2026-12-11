@@ -858,6 +858,35 @@ export function createJavaManagedAgentProvider(
     },
     runUserShell: (sessionId, command, request) =>
       client.runUserShell(sessionId, command, request.signal),
+    deliverables: {
+      query: (sessionId, request) =>
+        client.queryDeliverables(
+          {
+            sessionId,
+            ...(request.turnId ? { turnId: request.turnId } : {}),
+            ...(request.turnIds ? { turnIds: [...request.turnIds] } : {}),
+            ...(request.includeRemoved !== undefined
+              ? { includeRemoved: request.includeRemoved }
+              : {}),
+            ...(request.cursor ? { cursor: request.cursor } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        ),
+      get: (sessionId, deliverableId, request) =>
+        client.getDeliverable(sessionId, deliverableId, request.signal),
+      create: (request, options) =>
+        client.createDeliverable(request, options.signal),
+      delete: (sessionId, deliverableId, options) =>
+        client.deleteDeliverable(
+          sessionId,
+          deliverableId,
+          options.turnId,
+          options.signal,
+        ),
+      downloadContent: (sessionId, deliverableId, options) =>
+        client.fetchDeliverableContent(sessionId, deliverableId, options),
+    },
     toolResults: {
       canDownload: saveArtifact !== undefined,
       getResult: (sessionId, itemId, request) =>

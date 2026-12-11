@@ -358,6 +358,21 @@ export async function downloadWorkspaceFile(
   }
 }
 
+export function downloadBlobFile(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  // Prevent embedding hosts from replacing the native download with navigation.
+  link.addEventListener('click', (event) => event.stopPropagation());
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export function getArtifactLocation(artifact: DaemonSessionArtifact): string {
   return artifact.workspacePath ?? artifact.url ?? artifact.managedId ?? '';
 }

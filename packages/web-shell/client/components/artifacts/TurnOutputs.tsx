@@ -3,6 +3,10 @@ import type {
   DaemonBackgroundTurn,
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract';
 import type { ACPToolCall } from '../../adapters/types';
 import { DownloadIcon, EyeIcon, SquareArrowOutUpRightIcon } from 'lucide-react';
 import {
@@ -143,7 +147,7 @@ export type TurnOutputOpenRequest = (
       turnId: string;
       artifactId: string;
       managedId?: string;
-      artifact: DaemonSessionArtifact;
+      artifact: WebShellSessionArtifact;
       workspaceCwd?: string;
       workspaceId?: string;
       previewContent?: string;
@@ -172,7 +176,7 @@ export type TurnOutputOpenRequest = (
 };
 
 export type ArtifactFilter = (
-  artifact: DaemonSessionArtifact,
+  artifact: WebShellSessionArtifact,
   context: { turnId: string; sourceSessionId?: string },
 ) => boolean;
 
@@ -180,7 +184,7 @@ interface TurnOutputsProps {
   sourceSessionId?: string;
   turnId: string;
   changes: readonly TurnOutputFileChange[];
-  artifacts: readonly DaemonSessionArtifact[];
+  artifacts: readonly WebShellSessionArtifact[];
   scheduledTasks: readonly TurnOutputScheduledTask[];
   workspaceCwd?: string;
   onOpenRequest?: (request: TurnOutputOpenRequest) => void;
@@ -189,6 +193,7 @@ interface TurnOutputsProps {
     selectedPath?: string,
   ) => void;
   onOpenArtifact?: (artifactId: string, previewContent?: string) => void;
+  onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onOpenScheduledTask: (task: TurnOutputScheduledTask) => void;
   onError?: (error: unknown, fallback: string) => void;
 }
@@ -203,6 +208,7 @@ function TurnOutputsComponent({
   onOpenRequest,
   onReviewChanges,
   onOpenArtifact,
+  onDownloadArtifact,
   onOpenScheduledTask,
   onError,
 }: TurnOutputsProps) {
@@ -228,7 +234,7 @@ function TurnOutputsComponent({
   const [showAllChanges, setShowAllChanges] = useState(false);
   const [showAllArtifacts, setShowAllArtifacts] = useState(false);
   const openArtifact = useCallback(
-    (artifact: DaemonSessionArtifact) => {
+    (artifact: WebShellSessionArtifact) => {
       const previewContent = getArtifactPreviewContent(
         artifact,
         changes,
@@ -432,6 +438,7 @@ function TurnOutputsComponent({
             onOpenArtifact={
               onOpenRequest || onOpenArtifact ? openArtifact : undefined
             }
+            onDownloadArtifact={onDownloadArtifact}
             onError={onError}
           />
         );
@@ -466,13 +473,14 @@ function TurnOutputsComponent({
 }
 
 interface ArtifactCardProps {
-  artifact: DaemonSessionArtifact;
+  artifact: WebShellSessionArtifact;
   turnId: string;
   sourceSessionId?: string;
   workspaceCwd?: string;
   externalUrl?: string;
   workspaceActions?: ArtifactWorkspaceActions;
-  onOpenArtifact?: (artifact: DaemonSessionArtifact) => void;
+  onOpenArtifact?: (artifact: WebShellSessionArtifact) => void;
+  onDownloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onError?: (error: unknown, fallback: string) => void;
 }
 
@@ -484,12 +492,19 @@ const ArtifactCard = memo(function ArtifactCard({
   externalUrl,
   workspaceActions,
   onOpenArtifact,
+  onDownloadArtifact,
   onError,
 }: ArtifactCardProps) {
   const { t } = useI18n();
   const { artifact: artifactCustomization, hostOwnsArtifactPreview = false } =
     useWebShellCustomization();
   const renderActions = artifactCustomization?.renderActions;
+  const resolveMeta = artifactCustomization?.resolveMeta;
+  const onHostArtifactClick = artifactCustomization?.onClick;
+  const resolvedMeta = useMemo(
+    () => resolveMeta?.(artifact, { turnId, sourceSessionId }) ?? undefined,
+    [artifact, resolveMeta, sourceSessionId, turnId],
+  );
   const openExternalLink = useExternalLinkOpener();
   const [downloading, setDownloading] = useState(false);
   const downloadingRef = useRef(false);
@@ -504,31 +519,40 @@ const ArtifactCard = memo(function ArtifactCard({
   }, []);
   const size = formatArtifactSize(artifact.sizeBytes);
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
-  const displayName = artifactDisplayName(artifact);
+  const displayName =
+    resolvedMeta?.title?.trim() || artifactDisplayName(artifact);
+  const canCustomDownload =
+    Boolean(onDownloadArtifact) &&
+    artifact.canReadContent === true &&
+    !isArtifactContentReadBlocked(artifact);
   const downloadable =
-    canDownloadArtifact(artifact) && Boolean(workspaceActions);
+    canCustomDownload ||
+    (canDownloadArtifact(artifact) && Boolean(workspaceActions));
+  const hostClickable = resolvedMeta?.clickable;
   const canOpenInternal =
+    hostClickable !== false &&
     !externalUrl &&
-    Boolean(onOpenArtifact) &&
+    Boolean(onOpenArtifact || onHostArtifactClick) &&
     canOpenWorkspaceArtifact(artifact);
-  const canOpen = Boolean(externalUrl) || canOpenInternal;
+  const canOpen =
+    hostClickable !== false && (Boolean(externalUrl) || canOpenInternal);
   const handleDownload = useCallback(async () => {
-    if (
-      !workspaceActions ||
-      !canDownloadArtifact(artifact) ||
-      downloadingRef.current
-    ) {
+    if (downloadingRef.current || !downloadable) {
       return;
     }
     downloadingRef.current = true;
     setDownloading(true);
     try {
-      await downloadWorkspaceFile(
-        workspaceActions,
-        artifact.workspacePath,
-        artifact.mimeType,
-        () => !mountedRef.current,
-      );
+      if (canCustomDownload && onDownloadArtifact) {
+        await onDownloadArtifact(artifact);
+      } else if (workspaceActions && canDownloadArtifact(artifact)) {
+        await downloadWorkspaceFile(
+          workspaceActions,
+          artifact.workspacePath,
+          artifact.mimeType,
+          () => !mountedRef.current,
+        );
+      }
     } catch (error) {
       if (!mountedRef.current) return;
       const message = t('common.downloadFailed', {
@@ -545,8 +569,20 @@ const ArtifactCard = memo(function ArtifactCard({
         setDownloading(false);
       }
     }
-  }, [artifact, onError, t, workspaceActions]);
+  }, [
+    artifact,
+    canCustomDownload,
+    downloadable,
+    onDownloadArtifact,
+    onError,
+    t,
+    workspaceActions,
+  ]);
   const handleOpen = useCallback(() => {
+    if (hostClickable === false) return;
+    if (onHostArtifactClick?.(artifact, { turnId, sourceSessionId }) === true) {
+      return;
+    }
     if (externalUrl) {
       if (
         !openExternalLink(undefined, externalUrl) &&
@@ -563,8 +599,12 @@ const ArtifactCard = memo(function ArtifactCard({
     artifact,
     canOpenInternal,
     externalUrl,
+    hostClickable,
+    onHostArtifactClick,
     onOpenArtifact,
     openExternalLink,
+    sourceSessionId,
+    turnId,
   ]);
   const openIcon = (
     <SquareArrowOutUpRightIcon size={16} strokeWidth={1.8} aria-hidden="true" />
@@ -597,39 +637,49 @@ const ArtifactCard = memo(function ArtifactCard({
       {t(downloading ? 'common.downloading' : 'common.download')}
     </button>
   ) : null;
-  const defaultOpenAction = (
-    <span
-      className={styles.openButtonWrapper}
-      title={blockedReason ?? displayName}
-    >
-      {externalUrl ? (
-        <a
-          className={styles.reviewButton}
-          href={externalUrl}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(event) => openExternalLink(event, externalUrl)}
-        >
-          {openIcon}
-          {t('common.open')}
-        </a>
-      ) : (
-        <button
-          type="button"
-          className={styles.reviewButton}
-          onClick={canOpenInternal ? handleOpen : undefined}
-          disabled={!canOpenInternal}
-        >
-          {rendered ? (
-            <EyeIcon size={16} strokeWidth={1.8} aria-hidden="true" />
-          ) : (
-            openIcon
-          )}
-          {t(rendered ? 'turnOutputs.preview' : 'common.open')}
-        </button>
-      )}
-    </span>
-  );
+  const defaultOpenAction =
+    hostClickable === false ? null : (
+      <span
+        className={styles.openButtonWrapper}
+        title={blockedReason ?? displayName}
+      >
+        {externalUrl ? (
+          <a
+            className={styles.reviewButton}
+            href={externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => {
+              if (
+                onHostArtifactClick?.(artifact, { turnId, sourceSessionId }) ===
+                true
+              ) {
+                event.preventDefault();
+                return;
+              }
+              openExternalLink(event, externalUrl);
+            }}
+          >
+            {openIcon}
+            {t('common.open')}
+          </a>
+        ) : (
+          <button
+            type="button"
+            className={styles.reviewButton}
+            onClick={canOpenInternal ? handleOpen : undefined}
+            disabled={!canOpenInternal}
+          >
+            {rendered ? (
+              <EyeIcon size={16} strokeWidth={1.8} aria-hidden="true" />
+            ) : (
+              openIcon
+            )}
+            {t(rendered ? 'turnOutputs.preview' : 'common.open')}
+          </button>
+        )}
+      </span>
+    );
   let actionsContent: ReactNode;
   if (renderActions) {
     const defaultActions = (
@@ -681,7 +731,11 @@ const ArtifactCard = memo(function ArtifactCard({
           .join(' ')}
       >
         <span className={styles.icon} aria-hidden="true">
-          <ArtifactIcon artifact={artifact} className={styles.iconSvg} />
+          <ArtifactIcon
+            artifact={artifact}
+            iconKey={resolvedMeta?.iconKey}
+            className={styles.iconSvg}
+          />
         </span>
         <div className={styles.artifactInfo}>
           <div className={`${styles.title} ${styles.artifactTitle}`}>
@@ -689,11 +743,18 @@ const ArtifactCard = memo(function ArtifactCard({
           </div>
           <div className={styles.artifactMeta}>
             {[
-              artifact.metadata?.['artifactType'] === 'web_preview_snapshot'
-                ? t('webPreview.saved')
-                : getArtifactTypeLabel(artifact),
+              resolvedMeta?.badge ||
+                (artifact.metadata?.['artifactType'] === 'web_preview_snapshot'
+                  ? t('webPreview.saved')
+                  : getArtifactTypeLabel(artifact)),
+              !resolvedMeta?.badge &&
+                artifact.role === 'reference' &&
+                'Reference',
+              resolvedMeta?.subtitle,
               size,
               artifact.status === 'changed' && t('turnOutputs.artifactChanged'),
+              artifact.contentStatus === 'oversized' && 'oversized',
+              artifact.contentStatus === 'unavailable' && 'unavailable',
             ]
               .filter(Boolean)
               .join(' · ')}
@@ -864,8 +925,11 @@ export function isDownloadableReviewFilePath(value: string) {
 }
 
 function canDownloadArtifact(
-  artifact: DaemonSessionArtifact,
-): artifact is DaemonSessionArtifact & { workspacePath: string } {
+  artifact: WebShellSessionArtifact,
+): artifact is WebShellSessionArtifact & { workspacePath: string } {
+  if (isArtifactContentReadBlocked(artifact)) {
+    return false;
+  }
   return (
     artifact.storage === 'workspace' &&
     (artifact.status === 'available' || artifact.status === 'changed') &&
