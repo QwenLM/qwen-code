@@ -856,4 +856,28 @@ describe('cleanupEmptyProjectDirs', () => {
     });
     expect(fs.existsSync(oldEmpty)).toBe(true);
   });
+
+  it('returns completed=false when aborted while opendir reports ENOENT', async () => {
+    const missingDir = path.join(path.dirname(projectsDir), 'missing-projects');
+    const abort = new AbortController();
+    const realOpendir = fs.promises.opendir;
+    vi.spyOn(fs.promises, 'opendir').mockImplementationOnce(async (p, opts) => {
+      abort.abort();
+      return realOpendir(p, opts);
+    });
+
+    const result = await cleanupEmptyProjectDirs({
+      projectsDir: missingDir,
+      cutoffDate: oldDate,
+      signal: abort.signal,
+    });
+
+    expect(result).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 0,
+      completed: false,
+    });
+  });
 });

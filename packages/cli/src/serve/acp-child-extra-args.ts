@@ -19,7 +19,7 @@ export function acpChildExtraArgs(opts: {
       ? ['--restore-ask-user-question']
       : []),
     ...(opts.openaiLoggingDir
-      ? ['--openai-logging-dir', opts.openaiLoggingDir]
+      ? [`--openai-logging-dir=${opts.openaiLoggingDir}`]
       : []),
   ];
   return extraArgs.length > 0 ? extraArgs : undefined;

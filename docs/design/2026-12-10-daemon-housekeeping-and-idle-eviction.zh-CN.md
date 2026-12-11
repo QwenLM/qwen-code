@@ -33,7 +33,7 @@
   - 所有定时器均调用 `.unref()`，绝不阻止进程正常退出。
 - **优雅停止（`stop(): Promise<void>`）：**
   - 幂等可重入；将 `stopped = true`、清除已武装的定时器、触发内部 `AbortController.abort()`，并给首轮延迟探测与正在运行的 pass 最多 250ms（与同类调度器一致）的停止宽限来落定。若协作式文件 I/O 超过该宽限仍在执行，则记录警告并继续关停，不声称底层 I/O 已被取消；竞速失败的定时器会被清理或 `.unref()`，不会产生未处理拒绝。
-  - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记，包括停止宽限先耗尽的情况。
+  - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupEmptyProjectDirs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记，包括停止宽限先耗尽的情况。
 - **生命周期挂载：**
   - `packages/cli/src/serve/run-qwen-serve.ts` 在 `loadServeRuntimeModules()` 中通过动态 `import()` 加载 `daemon-housekeeping.ts`（守住 `fast-path.test.ts` 验证的 serve fast-path 静态导入边界）。
   - 在 `opts.profile !== 'hosted-harness'` 时调用 `attachServeDaemonHousekeeping` 启动控制器、向 `serveAppLifecycle.addAppDrain(() => controller.stop())` 注册优雅停止钩子，并把 `stopDaemonHousekeeping` 挂到 `app.locals`，确保创建 app 后启动失败走 `disposeRuntimeAppResources` 时也能立即停机零泄漏。
@@ -83,7 +83,7 @@
    - `entry.midTurnMessageQueue.length === 0`；
    - `!entry.attachments.hasRetirementHold()` 且 `!retiringSessions.has(entry.sessionId)`。
 4. **最小空闲宽限窗（`effectiveMinIdleMs`）：**
-   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
+   - `lastActiveAt = max(createdMs, entry.sessionLastSeenAt ?? createdMs, entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)`，其中 `createdMs = Date.parse(entry.createdAt)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
    - `now - lastActiveAt >= effectiveMinIdleMs`，其中 `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms（Web Shell 30 秒心跳间隔的 2 倍）；当 `0 < sessionIdleTimeoutMs < 60_000` 时取 `sessionIdleTimeoutMs`。
    - **取舍依据：** 刚创建/加载的会话在 `POST /session` 与 `GET /session/:id/events` 之间天然有短暂 `subscriberCount === 0` 窗口，移动端重连也会出现瞬断。60 秒最小空闲门槛既能保护刚创建与刚断线的会话、守住 `#4175` 突发创建回压防线，又能在 30 分钟空闲回收器之前 29 分钟及时释放闲置槽位。
 

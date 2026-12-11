@@ -1416,4 +1416,59 @@ describe('daemon-housekeeping', () => {
       }
     },
   );
+
+  it('preserves the untrusted workspace confinement when trusted and untrusted workspaces collide on one OpenAI log dir', async () => {
+    const nestedUntrusted = fs.realpathSync(
+      fs.mkdtempSync(path.join(wsA, 'nested-untrusted-')),
+    );
+    const sharedLogDir = path.join(nestedUntrusted, 'logs', 'openai');
+    const outside = fs.realpathSync(
+      fs.mkdtempSync(path.join(tempRoot, 'outside-collision-')),
+    );
+    const outsideLog = path.join(
+      outside,
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(outsideLog, 45 * MS_PER_DAY, 'must-survive-collision');
+    fs.mkdirSync(path.join(nestedUntrusted, 'logs'), { recursive: true });
+
+    const originalCleanup = housekeepingCleanup.cleanupOldOpenAILogs;
+    const seenConfinedTo: Array<string | undefined> = [];
+    vi.spyOn(
+      housekeepingCleanup,
+      'cleanupOldOpenAILogs',
+    ).mockImplementationOnce(async (opts) => {
+      seenConfinedTo.push(opts.confinedToDir);
+      fs.symlinkSync(outside, sharedLogDir, 'dir');
+      return originalCleanup(opts);
+    });
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: nestedUntrusted,
+            trusted: false,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) =>
+          cwd === wsA
+            ? makeSettings({
+                openAILoggingDir: sharedLogDir,
+                openAILogRetentionDays: 30,
+              })
+            : makeSettings({ openAILogRetentionDays: 7, isTrusted: false }),
+      },
+      new AbortController().signal,
+    );
+
+    expect(seenConfinedTo).toEqual([nestedUntrusted]);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-collision');
+  });
 });

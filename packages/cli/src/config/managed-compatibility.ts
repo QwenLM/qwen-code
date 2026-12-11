@@ -98,11 +98,20 @@ export async function evaluateManagedCompatibility(
     // unclassifiable one.
     if (arg === '--experimental-lsp') continue;
     if (
+      arg.startsWith('--openai-logging-dir=') &&
+      arg.length > '--openai-logging-dir='.length
+    ) {
+      continue;
+    }
+    if (
       arg === '--openai-logging-dir' &&
       i + 1 < runtime.forwardedArgs.length
     ) {
-      i++;
-      continue;
+      const value = runtime.forwardedArgs[i + 1];
+      if (value && !value.startsWith('-')) {
+        i++;
+        continue;
+      }
     }
     unclassifiedArgs.push(arg);
   }

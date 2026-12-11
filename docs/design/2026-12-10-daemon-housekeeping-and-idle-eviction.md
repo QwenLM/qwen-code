@@ -33,7 +33,7 @@ A dedicated serve-side module `packages/cli/src/serve/daemon-housekeeping.ts` ex
   - All timers call `.unref()` so housekeeping never keeps a shutting-down process alive.
 - **Graceful shutdown (`stop(): Promise<void>`):**
   - Idempotent; flips `stopped = true`, clears any armed timer, aborts an internal `AbortController`, and allows initial delay discovery and any in-flight pass up to the sibling-compatible 250 ms grace to settle. If cooperative filesystem work outlives that grace, shutdown continues with a warning rather than claiming the underlying I/O was cancelled; the losing timer is cleared or `.unref()`'d and cannot reject unhandled.
-  - `cleanupOldFileHistoryBackups`, `cleanupOldDebugLogs`, `cleanupOldSubagentTranscripts`, and `cleanupOldOpenAILogs` honor `AbortSignal` between batches; aborted tasks return `false` to `runThrottledOnce` so the 24-hour throttle marker is not advanced prematurely, including when stop grace expires first.
+  - `cleanupOldFileHistoryBackups`, `cleanupOldDebugLogs`, `cleanupEmptyProjectDirs`, `cleanupOldSubagentTranscripts`, and `cleanupOldOpenAILogs` honor `AbortSignal` between batches; aborted tasks return `false` to `runThrottledOnce` so the 24-hour throttle marker is not advanced prematurely, including when stop grace expires first.
 - **Lifecycle wiring:**
   - `packages/cli/src/serve/run-qwen-serve.ts` dynamically imports `daemon-housekeeping.ts` inside `loadServeRuntimeModules()` (preserving the serve fast-path static import boundary verified by `fast-path.test.ts`).
   - When `opts.profile !== 'hosted-harness'`, `attachServeDaemonHousekeeping` starts the controller, registers `serveAppLifecycle.addAppDrain(() => controller.stop())`, and stores `app.locals.stopDaemonHousekeeping` so `disposeRuntimeAppResources` also tears it down on post-creation startup failures.
@@ -83,7 +83,7 @@ Before throwing `SessionLimitExceededError`, the bridge searches live sessions i
    - `entry.midTurnMessageQueue.length === 0`;
    - `!entry.attachments.hasRetirementHold()` and `!retiringSessions.has(entry.sessionId)`.
 4. **Minimum idle grace window (`effectiveMinIdleMs`):**
-   - `lastActiveAt = max(entry.sessionLastSeenAt ?? Date.parse(entry.createdAt), entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)` (unparseable `createdAt` fails closed and is never evicted).
+   - `lastActiveAt = max(createdMs, entry.sessionLastSeenAt ?? createdMs, entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)` where `createdMs = Date.parse(entry.createdAt)` (unparseable `createdAt` fails closed and is never evicted).
    - `now - lastActiveAt >= effectiveMinIdleMs`, where `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms (2× Web Shell's 30 s heartbeat interval), capped to `sessionIdleTimeoutMs` when `0 < sessionIdleTimeoutMs < 60_000`.
    - **Rationale:** Freshly created sessions have `subscriberCount === 0` between `POST /session` and `GET /session/:id/events`, and mobile clients can experience brief SSE reconnects. A 60 s minimum idle age protects newly-spawned and recently-disconnected sessions, preserves the `#4175` rapid-spawn amplification backpressure guard, and still reclaims truly idle sessions 29 minutes ahead of the 30-minute idle reaper.
 
