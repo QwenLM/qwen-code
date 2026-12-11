@@ -164,6 +164,7 @@ import type {
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -1169,6 +1170,14 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
       }
     | undefined
   >();
+});
+
+it('mirrors runtime.channel quarantine fields as additive optional members', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['channel']>().toEqualTypeOf<{
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  }>();
 });
 
 it('exposes DaemonCapabilities.policy as an optional mediation policy namespace', () => {

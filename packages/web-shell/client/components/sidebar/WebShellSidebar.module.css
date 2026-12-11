@@ -1096,7 +1096,7 @@ button.livePendingSession:hover {
 
 .showAllSessions {
   align-self: flex-start;
-  margin-inline-start: 26px;
+  margin-inline-start: 30px;
   padding: 1px 0;
   border: 0;
   background: transparent;
@@ -1123,7 +1123,7 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 2px;
   padding-block: 2px;
-  padding-inline: 26px 0;
+  padding-inline: 30px 0;
   border-radius: 8px;
   color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   cursor: pointer;
@@ -1144,38 +1144,137 @@ button.livePendingSession:hover {
   }
 }
 
-/* A parent row keeps its chevron at the start of the title; a child row aligns its
-   title under the parent's, so the lineage reads as one block. */
-.sessionRow.sessionTreeRow {
-  padding-inline-start: 40px;
+/* Parent rows keep the exact 30px leading text axis shared with workspace
+   folder names (8px padding + 16px folder icon + 6px gap) because their
+   expand/collapse toggle lives inline after the title. Only depth-1 child rows
+   indent further, with an ::after vertical guide rail aligned to the parent
+   title's leading edge and a shifted status slot. */
+.sessionRow.sessionTreeRow[data-session-tree-depth='1'] {
+  padding-inline-start: 44px;
+  color: color-mix(in srgb, var(--sidebar-foreground) 68%, transparent);
+}
+
+.sessionRow.sessionTreeRow[data-session-tree-depth='1']:hover,
+.sessionRow.sessionTreeRow[data-session-tree-depth='1']:focus-visible,
+.sessionRow.sessionTreeRow[data-session-tree-depth='1'].currentSession {
+  color: var(--sidebar-foreground);
+}
+
+/* Paint the guide rail through ::after so .currentSession::before keeps
+   exclusive ownership of the 2px primary active-session bar on selected
+   child rows. */
+.sessionRow.sessionTreeRow[data-session-tree-depth='1']::after {
+  content: '';
+  position: absolute;
+  inset-inline-start: 31px;
+  inset-block: 0;
+  width: 1px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 16%, transparent);
+  pointer-events: none;
+}
+
+.sessionRow.sessionTreeRow[data-session-tree-depth='1'][data-session-tree-last-child='true']::after {
+  inset-block-end: 6px;
+}
+
+.sessionRow.sessionTreeRow[data-session-tree-depth='1'] .sessionStatusSlot {
+  inset-inline-start: 32px;
+  width: 12px;
 }
 
 .sessionTreeToggle {
-  position: absolute;
-  top: 50%;
-  inset-inline-start: 25px;
-  width: 14px;
-  height: 14px;
+  flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: color-mix(in srgb, currentColor 70%, transparent);
+  gap: 3px;
+  height: 20px;
+  padding-inline: 6px 4px;
+  margin-inline-start: 2px;
+  border: 1px solid
+    color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sidebar-foreground) 6%, transparent);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
   cursor: pointer;
-  transform: translateY(-50%);
 }
 
 .sessionTreeToggle:hover {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  color: currentColor;
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 22%, transparent);
+  background: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+  color: var(--sidebar-foreground);
 }
 
 .sessionTreeToggle:focus-visible {
   outline: 2px solid var(--sidebar-ring, currentColor);
   outline-offset: 1px;
+}
+
+.sessionTreeToggle[data-child-status='approval'],
+.sessionTreeToggle[data-child-status='input'] {
+  border-color: color-mix(
+    in srgb,
+    var(--warning-color, #d29922) 45%,
+    transparent
+  );
+  background: color-mix(
+    in srgb,
+    var(--warning-color, #d29922) 14%,
+    transparent
+  );
+  color: var(--warning-color, #d29922);
+}
+
+.sessionTreeToggle[data-child-status='error'] {
+  border-color: color-mix(
+    in srgb,
+    var(--destructive, #f85149) 45%,
+    transparent
+  );
+  background: color-mix(in srgb, var(--destructive, #f85149) 14%, transparent);
+  color: var(--destructive, #f85149);
+}
+
+.sessionTreeToggle[data-child-status='running'] {
+  border-color: color-mix(
+    in srgb,
+    var(--success-color, #3fb950) 40%,
+    transparent
+  );
+  background: color-mix(
+    in srgb,
+    var(--success-color, #3fb950) 12%,
+    transparent
+  );
+  color: var(--success-color, #3fb950);
+}
+
+.sessionTreeToggle[data-child-status='unread'] {
+  border-color: color-mix(in srgb, var(--agent-blue-500) 40%, transparent);
+  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
+  color: var(--agent-blue-500);
+}
+
+.sessionTreeCountBadgeDot {
+  width: 5px;
+  height: 5px;
+  flex: 0 0 auto;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
+  animation: sidebarPulse 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
+    animation: none;
+  }
 }
 
 .collapsedSessionPopover {
@@ -1617,8 +1716,8 @@ button.livePendingSession:hover {
 .sessionStatusSlot {
   position: absolute;
   top: 50%;
-  inset-inline-start: 7px;
-  width: 18px;
+  inset-inline-start: 8px;
+  width: 16px;
   height: 18px;
   display: inline-flex;
   align-items: center;
@@ -1940,14 +2039,7 @@ button.livePendingSession:hover {
       .sessionMetaSlotReserved .sessionContinuation,
       .sessionMetaSlotReserved .sessionLoading
     )
-    .sessionStatusSlot,
-  .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(.archivedRow):has(
-      .sessionMetaSlotReserved .sessionAttention,
-      .sessionMetaSlotReserved .sessionContinuation,
-      .sessionMetaSlotReserved .sessionLoading
-    )
-    .sessionTreeToggle {
+    .sessionStatusSlot {
     top: 12px;
   }
 
@@ -2093,16 +2185,41 @@ button.livePendingSession:hover {
     user-select: none;
   }
 
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow):not(.sessionTreeRow) {
-    padding-left: 16px;
+  .sessionRow .sessionStatusSlot {
+    pointer-events: none;
   }
 
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow):not(.sessionTreeRow)
+  .sidebar:not([data-narrow]) .sessionRow:not(.archivedRow) .sessionTreeToggle {
+    min-height: 28px;
+    min-width: 38px;
+    padding-inline: 8px 6px;
+    gap: 4px;
+    font-size: 12px;
+  }
+
+  .sidebar.mobileOpen[data-narrow]
+    .sessionRow:not(.archivedRow)
+    .sessionTreeToggle {
+    min-height: 24px;
+    padding-inline: 6px 4px;
+  }
+
+  .sidebar.mobileOpen[data-narrow]
+    .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
+    padding-inline-start: 42px;
+  }
+
+  .sidebar.mobileOpen[data-narrow]
+    .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
     .sessionStatusSlot {
-    left: 1px;
-    width: 14px;
+    inset-inline-start: 32px;
+    width: 10px;
+  }
+
+  /* In-flow touch actions sit flush at the trailing edge on every row so the
+     More button column aligns regardless of whether a row carries a marker. */
+  .sidebar .sessionRow:not(.archivedRow) .sessionMetaSlot {
+    padding-inline-end: 0;
   }
 
   .sidebar:not([data-narrow]) .sessionRow:not(.archivedRow) .sessionMetaSlot {
@@ -2176,15 +2293,17 @@ button.livePendingSession:hover {
 }
 
 .sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow) {
-  padding-left: 16px;
+  .sessionRow:not(.archivedRow)
+  .sessionTreeToggle {
+  min-height: 28px;
+  min-width: 38px;
+  padding-inline: 8px 6px;
+  gap: 4px;
+  font-size: 12px;
 }
 
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow)
-  .sessionStatusSlot {
-  left: 1px;
-  width: 14px;
+.sidebar.mobileOpen .sessionRow:not(.archivedRow) .sessionMetaSlot {
+  padding-inline-end: 0;
 }
 
 .sidebar.mobileOpen:not([data-narrow])
@@ -2528,7 +2647,7 @@ button.livePendingSession:hover {
 
 .notice {
   padding-block: 4px;
-  padding-inline: 26px 8px;
+  padding-inline: 30px 8px;
 }
 
 .retry {

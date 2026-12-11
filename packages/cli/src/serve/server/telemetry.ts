@@ -1238,6 +1238,9 @@ function computeDaemonTelemetryRoute(
         };
       }
     }
+    if (method === 'DELETE' && suffix === '/workspace/settings') {
+      return { route: 'DELETE /workspace/settings' };
+    }
     if (
       method === 'DELETE' &&
       /^\/workspace\/mcp\/servers\/[^/]+$/.test(suffix)
@@ -1302,6 +1305,7 @@ function computeDaemonTelemetryRoute(
   if (path === '/workspace/settings') {
     if (method === 'GET') return { route: 'GET /workspace/settings' };
     if (method === 'POST') return { route: 'POST /workspace/settings' };
+    if (method === 'DELETE') return { route: 'DELETE /workspace/settings' };
   }
   if (path === '/workspace/permissions') {
     if (method === 'GET') return { route: 'GET /workspace/permissions' };
