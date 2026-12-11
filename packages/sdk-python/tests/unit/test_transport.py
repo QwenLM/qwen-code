@@ -685,10 +685,10 @@ async def test_stderr_callback_exceptions_do_not_fail_transport(
 
     class FakeStderr:
         def __init__(self) -> None:
-            self._lines = iter([b"error message\n", b""])
+            self._chunks = iter([b"error message\n", b""])
 
-        async def readline(self) -> bytes:
-            return next(self._lines, b"")
+        async def read(self, n: int = -1) -> bytes:
+            return next(self._chunks, b"")
 
     transport_module = __import__(
         "qwen_code_sdk.transport",
@@ -775,3 +775,132 @@ async def test_stderr_callback_exceptions_do_not_fail_transport(
                 await result.aclose()
             else:
                 result.cancel()
+
+
+@pytest.mark.asyncio
+async def test_forward_stderr_decodes_split_utf8_and_exact_chunk_boundaries() -> None:
+    from qwen_code_sdk.transport import _STDERR_MAX_LINE_LENGTH
+
+    utf8_bytes = "中文".encode()
+    exact_long = b"a" * _STDERR_MAX_LINE_LENGTH
+    chunks = [
+        b"first\n" + utf8_bytes[:2],
+        utf8_bytes[2:] + b"\n",
+        exact_long,
+        b"\n\n",
+        b"trailing",
+        b"",
+    ]
+
+    class ChunkedStderr:
+        def __init__(self) -> None:
+            self._iter = iter(chunks)
+
+        async def read(self, n: int = -1) -> bytes:
+            return next(self._iter, b"")
+
+    captured: list[str] = []
+    transport = ProcessTransport(QueryOptions(stderr=captured.append))
+
+    class FakeProcess:
+        returncode = 0
+        stdin = None
+        stdout = None
+
+        def __init__(self) -> None:
+            self.stderr = ChunkedStderr()
+
+        async def wait(self) -> int:
+            return 0
+
+    transport._process = FakeProcess()  # type: ignore[assignment]
+    transport._stderr_task = asyncio.create_task(transport._forward_stderr())
+    await transport.wait_for_exit()
+
+    assert captured == ["first", "中文", "a" * _STDERR_MAX_LINE_LENGTH, "", "trailing"]
+
+
+@pytest.mark.asyncio
+async def test_transport_drains_long_stderr_line_without_blocking_stdout(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "long_stderr_peer.py"
+    script.write_text(
+        "import json, sys\n"
+        "chunk = 'e' * (64 * 1024)\n"
+        "for _ in range(128):\n"
+        "    sys.stderr.write(chunk)\n"
+        "sys.stderr.write('\\n')\n"
+        "sys.stderr.flush()\n"
+        "print(json.dumps({'type': 'ok', 'bytes': 128 * 64 * 1024}), flush=True)\n",
+        encoding="utf-8",
+    )
+
+    total_chars = 0
+
+    def on_stderr(line: str) -> None:
+        nonlocal total_chars
+        total_chars += len(line)
+
+    transport = ProcessTransport(
+        QueryOptions(
+            path_to_qwen_executable=str(script),
+            stderr=on_stderr,
+            timeout=TimeoutOptions(),
+        )
+    )
+    try:
+        await transport.start()
+        messages = await asyncio.wait_for(
+            _collect_transport_messages(transport), timeout=15
+        )
+    finally:
+        await transport.close()
+
+    assert messages == [{"type": "ok", "bytes": 8 * 1024 * 1024}]
+    assert total_chars == 8 * 1024 * 1024
+
+
+@pytest.mark.asyncio
+async def test_forward_stderr_reader_exception_does_not_fail_close() -> None:
+    class FailingStderr:
+        async def read(self, n: int = -1) -> bytes:
+            raise OSError("stderr read broken")
+
+    transport = ProcessTransport(QueryOptions(debug=True))
+
+    class FakeProcess(DummyProcess):
+        def __init__(self) -> None:
+            super().__init__()
+            self.stderr = FailingStderr()
+
+    transport._process = FakeProcess()  # type: ignore[assignment]
+    transport._stderr_task = asyncio.create_task(transport._forward_stderr())
+
+    await transport.close()
+    assert transport._stderr_task is None
+
+
+@pytest.mark.asyncio
+async def test_transport_close_during_pending_start_terminates_child(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "idle_peer.py"
+    script.write_text("import time\ntime.sleep(60)\n", encoding="utf-8")
+
+    transport = ProcessTransport(QueryOptions(path_to_qwen_executable=str(script)))
+    starter = asyncio.create_task(transport.start())
+    try:
+        await asyncio.sleep(0)
+        await asyncio.wait_for(transport.close(), timeout=10)
+        with pytest.raises(RuntimeError, match="Transport is closed"):
+            await asyncio.wait_for(starter, timeout=5)
+        assert transport.is_closed is True
+        if transport._process is not None:
+            assert transport._process.returncode is not None
+        await transport.close()
+    finally:
+        if not starter.done():
+            starter.cancel()
+        await asyncio.gather(starter, return_exceptions=True)
+        await transport.close()

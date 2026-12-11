@@ -12,8 +12,10 @@ from .types import (
     Effort,
     PermissionMode,
     QueryOptions,
+    TimeoutOptions,
     _validate_can_use_tool_callable,
     _validate_stderr_callable,
+    _validate_timeout_seconds,
 )
 
 _VALID_PERMISSION_MODES = set(get_args(PermissionMode))
@@ -109,6 +111,14 @@ def validate_query_options(options: QueryOptions) -> None:
     _validate_optional_callable(options.can_use_tool, _validate_can_use_tool_callable)
     _validate_optional_callable(options.stderr, _validate_stderr_callable)
 
+    if not isinstance(options.timeout, TimeoutOptions):
+        raise ValidationError("timeout must be a TimeoutOptions instance")
+    for field_name in ("can_use_tool", "control_request", "stream_close"):
+        try:
+            _validate_timeout_seconds(field_name, getattr(options.timeout, field_name))
+        except (TypeError, ValueError) as exc:
+            raise ValidationError(str(exc)) from exc
+
     if options.resume and options.continue_session:
         raise ValidationError(
             "Cannot use resume together with continue_session. "
@@ -116,11 +126,12 @@ def validate_query_options(options: QueryOptions) -> None:
             "or resume for a specific session ID."
         )
 
-    if (
-        options.session_id
-        and (options.resume or options.continue_session)
-        and not options.fork_session
-    ):
+    if options.session_id and (options.resume or options.continue_session):
+        if options.fork_session:
+            raise ValidationError(
+                "Cannot use session_id with fork_session. "
+                "The CLI assigns a generated session ID when forking a session."
+            )
         raise ValidationError(
             "Cannot use session_id with resume or continue_session. "
             "session_id starts a new session, "
