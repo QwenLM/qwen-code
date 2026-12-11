@@ -68,6 +68,9 @@ describe('generateSessionRecap', () => {
         'Apply the output language preference to the text inside the tags.',
       );
       expect(systemInstruction).toContain(preference);
+      expect(systemInstruction).toContain(
+        'Wrap your recap in <recap>...</recap> tags.',
+      );
     },
   );
 
