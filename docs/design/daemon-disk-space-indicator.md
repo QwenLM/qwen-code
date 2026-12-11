@@ -1,0 +1,138 @@
+# Daemon Disk Space Indicator in Web Shell
+
+[English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
+
+Status: Proposed / Implementing (2026-12-10).
+
+## Problem
+
+Web Shell currently alerts the user in the top-left sidebar when the daemon is CPU- or event-loop-overloaded (`runtime.loadAdmission`), pausing new session allocations until pressure subsides. Disk exhaustion (`ENOSPC`) is more destructive than transient CPU load: once a filesystem holding `~/.qwen`, a registered workspace, or `os.tmpdir()` runs out of bytes or inodes, transcript persistence, git worktrees, dependency installs, and daemon logging fail together. Today `qwen serve` performs no proactive disk-space monitoring, and Web Shell surfaces no warning in the sidebar or mobile header — at best a hidden `daemon_log_degraded` issue appears inside Daemon Status after file logging has already broken.
+
+## Goals
+
+- Monitor free bytes and free inodes asynchronously in `qwen serve` across `~/.qwen`, all registered local workspaces, and `os.tmpdir()`, deduplicated by filesystem device (`stat().dev`).
+- Apply adaptive, monotonic two-tier thresholds with hysteresis so neither small container disks nor multi-terabyte development drives trigger false alarms or flicker at boundaries.
+- Expose cached disk-space readings additively via `GET /daemon/status?detail=summary` (`runtime.diskSpace`) and corresponding `DaemonStatusReport.issues` entries (`daemon_disk_low` / `daemon_disk_critical`), reusing the existing 5-second summary poll with zero extra HTTP requests.
+- Render a clickable disk-space warning/critical strip in the Web Shell top-left sidebar (coexisting with the overload strip up to two strips, plus a compact rail icon when collapsed) and a lightweight severity dot on the mobile top-bar menu button when the drawer is closed.
+- Clicking the disk strip opens `DaemonStatusDialog` with a dedicated localized Disk Space Diagnostics card (affected mounts, roles, free/total bytes & inodes, thresholds, and one-click copy).
+- Keep the indicator strictly advisory: neither warning nor critical state blocks creating new sessions, creating worktrees, restoring cold sessions, or sending prompts, so users can always open or use sessions to inspect and reclaim disk space.
+
+## Scope Boundaries
+
+- **No operation blocking or 503 refusals.** Unlike `loadAdmission`, disk alerts never disable "New session", never reject worktree creation, and need no reactive 503 cooldown state machine.
+- **No extra polling loop.** Web Shell reads `runtime.diskSpace` from the existing `useDaemonOverloadPause` summary poll (which already stops on hidden tabs and guards in-flight requests).
+- **Zero export-bundle growth.** All five-language disk-space copy (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) lives in an interactive-only module (`daemon-disk-copy.ts`), never imported by the HTML transcript export bundle.
+- **Managed-mode exemption.** Consistent with `overloadPaused`, hosted `managedMode` hides local-daemon disk-space indicators and mobile menu alert badges.
+- **Backward compatibility.** Older daemons omit `runtime.diskSpace`; Web Shell treats missing or `enabled: false` snapshots as inactive.
+- **Fail-open probing.** Platforms or filesystems where `statfs` is unavailable, throws, or reports zero capacity (`totalBytes <= 0`) are skipped silently instead of inventing false alerts.
+
+## Design
+
+### Monitoring Scope & Sampling
+
+`packages/cli/src/serve/disk-space-monitor.ts` implements `createDiskSpaceMonitor(...)`:
+
+1. **Dynamic target collection.** Each tick collects targets via `getTargets()`:
+   - Global Qwen data root (`Storage.getGlobalQwenDir()`, role `qwen_home`), covering transcripts, artifacts, logs, caches, and default worktrees.
+   - Every non-internal registered local workspace `workspaceCwd` from `workspaceRegistry.listAll()` (role `workspace`); before the runtime registry is available (e.g. bootstrap phase or single-workspace direct embed), falls back to `boundWorkspace`.
+   - `os.tmpdir()` (role `tmpdir`), where builds and installers frequently exhaust space first.
+2. **Ancestor fallback & device deduplication.** For each normalized path, `fs.promises.stat` walks up to the nearest existing ancestor if the leaf does not exist yet. Targets sharing the same `String(stat.dev)` are merged into a single mount group recording the deduplicated `paths` and ordered `roles` (`qwen_home`, `workspace`, `tmpdir`), and `fs.promises.statfs` is called once per unique filesystem.
+3. **Async interval & single-flight.** Sampling runs asynchronously on startup and every `DISK_SPACE_SAMPLE_MS = 30_000` ms on an `unref()`'d interval, with an `inFlight` guard so slow mounts cannot overlap ticks. `snapshot()` is synchronous and returns the latest cached `DiskSpaceSnapshot` (never doing disk I/O on `/daemon/status`). `dispose()` clears the timer and freezes the last snapshot so late in-flight completions cannot mutate disposed state.
+4. **Lifecycle ownership.**
+   - In `run-qwen-serve.ts`, one `diskSpaceMonitor` is created early before the bootstrap app and passed to both the bootstrap `/daemon/status` route and the runtime `createServeApp` deps; `getTargets` dynamically reads the active `workspaceRegistry` once built. It is disposed on shutdown/rebuild.
+   - In direct `createServeApp` calls (`server.ts`) without an injected `getDiskSpaceSnapshot`, a default monitor is created alongside `loadAdmissionMonitor` (via a shared `server/health-monitors.ts` helper) and disposed on `serveAppLifecycle` drain.
+
+### Thresholds & Hysteresis
+
+Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey` (pruning vanished device keys after each tick):
+
+- **Bytes** (`freeBytes = bavail * bsize`, `totalBytes = blocks * bsize`; skipped if `totalBytes <= 0` or non-finite):
+  - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
+  - `warnExitBytes  = Math.min(6 GiB, totalBytes * 0.12)`
+  - `critEnterBytes = Math.min(1 GiB, totalBytes * 0.02)`
+  - `critExitBytes  = Math.min(1.5 GiB, totalBytes * 0.03)`
+  - Monotonicity `critEnter < critExit < warnEnter < warnExit` holds for all `totalBytes > 0`.
+- **Inodes** (`freeInodes = ffree`, `totalInodes = files`; enabled only when `totalInodes >= 1_000` and `0 <= freeInodes <= totalInodes` so APFS/NTFS/FUSE/virtual filesystems reporting `files === 0` never false-alarm):
+  - `warnEnterInodes = Math.min(50_000, Math.floor(totalInodes * 0.05))`
+  - `warnExitInodes  = Math.min(60_000, Math.floor(totalInodes * 0.06))`
+  - `critEnterInodes = Math.min(10_000, Math.floor(totalInodes * 0.01))`
+  - `critExitInodes  = Math.min(15_000, Math.floor(totalInodes * 0.015))`
+- **State transitions per metric**:
+  - From `ok`: `< critEnter` -> `critical`; `< warnEnter` -> `warning`; else `ok`.
+  - From `warning`: `< critEnter` -> `critical`; `>= warnExit` -> `ok`; else `warning`.
+  - From `critical`: `>= warnExit` -> `ok`; `>= critExit` -> `warning`; else `critical`.
+- **Mount & aggregate rollup**:
+  - A mount's `level` is `max(bytesLevel, inodesLevel)` (`critical > warning > ok`); `reason` is `'both'` when both are non-`ok`, `'bytes'` or `'inodes'` when only one is non-`ok`, or `null` when `ok`.
+  - `mounts` are sorted deterministically by severity descending (`critical` > `warning` > `ok`), then `freeBytes` ascending, then `probePath` ascending.
+  - Snapshot `level` is the highest level across all measured mounts (`ok` when empty).
+
+### Status Contract
+
+- `GET /daemon/status?detail=summary` and `?detail=full` include optional `runtime.diskSpace?: DaemonDiskSpaceSnapshot` (types defined in `packages/sdk-typescript/src/daemon/disk-space-types.ts` and re-exported from `@qwen-code/sdk`, `@qwen-code/sdk/daemon`, and `@qwen-code/web-shell`).
+- When `diskSpace.enabled && diskSpace.level !== 'ok'`, `buildDiskSpaceIssue` appends an issue to `report.issues`:
+  - `warning`: `{ code: 'daemon_disk_low', severity: 'warning', message }`
+  - `critical`: `{ code: 'daemon_disk_critical', severity: 'error', message }`
+
+### Sidebar & Mobile Indicator
+
+- `useDaemonOverloadPause` derives `diskSpace` from the same `summary` response (gated by `enabled && error === undefined && rawDiskSpace?.enabled === true`).
+- `SidebarHealthStrips.tsx` encapsulates the top-left health indicators rendered in `WebShellSidebar`:
+  - Expanded sidebar (above the "New session" row): renders up to two strips — the existing overload strip (`data-web-shell-overload-strip`) and/or the disk-space strip (`data-web-shell-disk-strip`, `data-level="warning"|"critical"`). Warning uses warning amber styling; critical uses error/destructive red styling.
+  - Label summarizes the worst mount (e.g., `Low disk space · 2.1 GB free`, `Disk almost full · 420 MB free`, or `Low disk inodes · 12k free`), appending `(+N)` when additional mounts are also alerting.
+  - Compact navigation rail (when home panel is hidden or collapsed): renders up to two compact icon buttons at the top of `railPrimary`, adjusting `railNavAvailableWithoutExtraMore` for both slots (`(overloadInRail ? 38 : 0) + (diskInRail ? 38 : 0)`), and suppressing duplicate hover tooltips while keeping keyboard focus hints.
+  - Clicking the disk strip calls `onInspectDiskSpace` (opening `DaemonStatusDialog` on `overview` and closing the mobile drawer).
+- **Mobile header alert badge.** When `!managedMode && !mobileDrawerOpen` and either `diskSpace` is `warning`/`critical` or `overloadPaused` is active, the non-managed compact hamburger buttons in `App.tsx` render a corner status dot (`data-web-shell-mobile-alert-badge="error"|"warning"`, red for critical disk, amber for disk warning or overload) and append the alert state to `aria-label`.
+- **Live announcement.** `App.tsx`'s existing `aria-live="polite"` portal node announces a stable non-volatile onset string when disk space enters `warning` or `critical` (without fluctuating byte numbers).
+
+### Diagnostics Card & Freshness Arbitration
+
+- `DiskSpaceDiagnosticsCard.tsx` renders above the tabs in `DaemonStatusDialog` whenever `liveDiskSpace?.enabled && liveDiskSpace.level !== 'ok'`, displaying:
+  - Header with severity badge (`Low` / `Critical`) and one-click `Copy diagnostics` (using `writeClipboardText` + `useCopiedFlash`).
+  - Non-blocking note explaining sessions remain usable so users can reclaim space.
+  - Per-mount breakdown listing roles (`~/.qwen`, `Workspace`, `Temp dir`), affected paths (isolated LTR via `<MachineText>` / `.diskMountPath` with `direction: ltr`), free/total bytes and percentage with trigger/recover thresholds, and inode figures/thresholds when reported.
+- The Overview `Runtime` card adds a `Disk space` row showing `Healthy (min X free)`, `Low (X free)`, `Critical (X free)`, `Sampling…`, or `Disabled`.
+- `SUMMARY_REDERIVED_ISSUE_CODES` adds `'daemon_disk_low'` and `'daemon_disk_critical'` so fresher summary polls cleanly replace/clear stale full-report disk issues; duplicate raw English `daemon_disk_*` rows are suppressed while `DiskSpaceDiagnosticsCard` is displayed, and `effectiveStatus` accounts for live disk severity (`critical` -> `'error'`, `warning` -> `'warning'`).
+
+### Localization & Bundle Budget
+
+- `daemon-disk-copy.ts` provides complete five-language copy (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with LTR isolation helpers (`LRI`…`PDI`) for Arabic strings and Traditional Chinese glyph hygiene.
+- Because `daemon-disk-copy.ts` is imported only by interactive shell/dialog modules, the HTML export renderer bundle grows by 0 bytes.
+
+## Design Decisions & Rationale
+
+- **Adaptive capped thresholds (`min(absCap, ratio * total)`) instead of pure percentage or pure absolute.** Pure percentage alarms at 100 GiB free on a 2 TiB drive; pure absolute alarms at 50% full on a 10 GiB container. Taking `min` behaves sensibly across all disk sizes while keeping all four hysteresis points strictly monotonic.
+- **Advisory-only even at critical.** Blocking new sessions when disk is full traps users who rely on a session to inspect disk usage and clean up worktrees or caches.
+- **Shared summary poll and shared `SidebarHealthStrips` extraction.** Reusing the existing 5-second `summary` poll adds zero network overhead; extracting `SidebarHealthStrips.tsx` and `DiskSpaceDiagnosticsCard.tsx` keeps `WebShellSidebar.tsx`, `App.tsx`, and `DaemonStatusDialog.tsx` modular and safely below the TypeScript file-size ratchet.
+- **Device deduplication with role aggregation.** On single-partition hosts `~/.qwen`, workspaces, and `/tmp` all live on `/`; deduplicating by `stat.dev` avoids three duplicate rows while still listing all affected roles/paths.
+
+## Constraints & Risks
+
+- **Network mounts / stale NFS.** `fs.promises.statfs` on a hung network mount could stall one sampling pass. Mitigated by async probing, single-flight guard, and never invoking `statfs` on HTTP request paths.
+- **Cross-platform inode semantics.** Filesystems without fixed inode tables (`files === 0` or `< 1000`) skip inode evaluation to avoid false alerts.
+- **TS file-size ratchet.** `server.ts`, `run-qwen-serve.ts`, `types.ts`, `App.tsx`, and `WebShellSidebar.tsx` sit near their ratchet ceilings; new logic must live in extracted modules.
+
+## Validation Plan
+
+- **Daemon monitor unit tests (`disk-space-monitor.test.ts`)**: byte & inode thresholds across small (10 GiB) and large (2 TiB) volumes, full hysteresis transitions (`ok -> warning -> critical -> warning -> ok`, direct `critical -> ok`, boundary hold), `dev` deduplication and role/path aggregation, ancestor fallback on missing leaf paths, fail-open on `statfs` failure and `totalBytes === 0` / `files === 0`, deterministic sorting, single-flight overlap prevention, stale device pruning, and `dispose()` freeze semantics.
+- **Daemon status & wiring tests (`daemon-status.test.ts`, `server-default-bridge-wiring.test.ts`, `run-qwen-serve` bootstrap/runtime)**: `runtime.diskSpace` projection, `daemon_disk_low` (`warning`) and `daemon_disk_critical` (`error`) issue generation, bootstrap status inclusion, and monitor disposal.
+- **SDK public surface test (`daemon-public-surface.test.ts`)**: compile-time type fence for `DaemonDiskSpaceSnapshot`, `DaemonDiskSpaceMountSnapshot`, `DaemonDiskSpaceLevel`, and `DaemonStatusReport['runtime']['diskSpace']`.
+- **Web Shell unit tests**:
+  - `useDaemonOverloadPause.test.ts`: exposes `diskSpace`, gates on `enabled && error === undefined`, clears on poll failure/disabled.
+  - `daemon-disk-copy.test.ts`: all 5 locales complete, no simplified-only glyphs in `zh-TW`, strip label formatting (bytes/inodes/`+N`), plain-text diagnostic formatter.
+  - `WebShellSidebar.overload-strip.test.tsx`: disk warning/critical strips, coexistence with overload strip (2 stacked strips), compact rail icons & hover/focus hint behavior, non-blocking ("New session" remains enabled when only disk alerts), click navigation.
+  - `DaemonStatusDialog.test.tsx`: Disk Space Diagnostics card rendering, copy diagnostics, Runtime row states, `daemon_disk_*` suppression/dedup, freshness arbitration between summary and full reports, toolbar badge sync.
+  - `AppPresentation.test.tsx`: mobile hamburger alert badge (hidden when drawer open or managed mode, amber for warning/overload, red for critical disk, accessible `aria-label`), live region onset announcement.
+  - `rtl-code-direction.css.test.ts`: `.diskMountPath` pinned to `direction: ltr`.
+- **Build & gate checks**: `npm run build`, `npm run typecheck`, `node scripts/ts-file-size-ratchet.mjs`, `packages/web-templates` export bundle check.
+
+## Acceptance Criteria
+
+- `qwen serve` asynchronously samples `~/.qwen`, registered local workspaces, and `os.tmpdir()` every 30 s, deduplicated by filesystem device, and exposes cached `runtime.diskSpace` on `GET /daemon/status`.
+- When any monitored filesystem crosses the adaptive warning or critical threshold (bytes or inodes), Web Shell displays a clickable disk strip in the top-left sidebar (or compact rail icon when collapsed), stacking cleanly with the overload strip when both are active, without disabling new sessions or blocking work.
+- When the mobile drawer is closed, the top-bar menu button displays an amber or red corner dot with an accessible alert label; opening the drawer reveals the full strip.
+- Clicking the disk strip opens `DaemonStatusDialog` showing the localized Disk Space Diagnostics card with per-mount paths, roles, byte/inode figures, thresholds, and working plain-HTTP clipboard copy, while suppressing duplicate raw `daemon_disk_*` issue rows.
+- Recovery past hysteresis exits clears the strip, badge, diagnostics card, and status issue automatically; older daemons omitting `runtime.diskSpace` remain unaffected.
+
+## Open Questions
+
+- None. All threshold, non-blocking, monitoring-scope, and mobile-badge policy choices are finalized.

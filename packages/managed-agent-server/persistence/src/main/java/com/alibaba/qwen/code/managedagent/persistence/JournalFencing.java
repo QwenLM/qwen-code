@@ -211,13 +211,17 @@ final class JournalFencing {
         return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
     }
 
-    private boolean transactional() {
+    static boolean isTransactional(JdbcTemplate jdbc) {
         Boolean transactional = jdbc.execute((ConnectionCallback<Boolean>) connection -> {
             var target = DataSourceUtils.getTargetConnection(connection);
             return !target.getAutoCommit() && DataSourceUtils
                     .isConnectionTransactional(target, jdbc.getDataSource());
         });
         return Boolean.TRUE.equals(transactional);
+    }
+
+    boolean transactional() {
+        return isTransactional(jdbc);
     }
 
     // An ordinary write against a v2-claimed Session must fail with the
@@ -312,14 +316,22 @@ final class JournalFencing {
 
     JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
             String tenantId, String sessionId) {
-        if (!transactional()) {
-            return storeRows.requireHeadForUpdate(tenantId, sessionId);
-        }
-        JournalStoreRows.HeadRow head = storeRows.lockHead(tenantId, sessionId);
+        return !transactional() ? storeRows.requireHeadForUpdate(tenantId, sessionId)
+                : verifyHeadUnderRoot(root, storeRows.lockHead(tenantId, sessionId));
+    }
+
+    JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            JournalStoreRows.HeadRow head, String tenantId, String sessionId) {
+        return !transactional() ? storeRows.requireHeadForUpdate(tenantId, sessionId)
+                : verifyHeadUnderRoot(root, head);
+    }
+
+    private static JournalStoreRows.HeadRow verifyHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
+            JournalStoreRows.HeadRow head) {
         if (root.retired()) {
             throw ToolPublicationRetentionStore.retired();
         }
-        if (head == null) {
+        if (head == null || !"MANAGED_SESSION".equals(head.headKind())) {
             throw JournalStoreRows.sessionNotFound();
         }
         return head;

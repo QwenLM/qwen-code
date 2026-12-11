@@ -1055,6 +1055,9 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsListContainerRef: null as {
+        current: HTMLElement | null;
+      } | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1126,6 +1129,7 @@ const {
         }) => Promise<boolean | void> | boolean | void;
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+        hostLiveStateWorkspaceCwds?: readonly string[];
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1703,6 +1707,9 @@ const overloadPauseStub = vi.hoisted(() => ({
         sampledAtMs: number;
       }
     | undefined,
+  diskSpace: undefined as
+    | import('../daemon/index.js').DaemonDiskSpaceSnapshot
+    | undefined,
   refusalMessage: undefined as string | undefined,
 }));
 
@@ -1717,6 +1724,7 @@ vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
       paused: overloadPauseStub.paused || reactiveActive,
       pollOverloaded: overloadPauseStub.pollOverloaded,
       loadAdmission: overloadPauseStub.loadAdmission,
+      diskSpace: overloadPauseStub.diskSpace,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
     };
   },
@@ -2247,6 +2255,8 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       onOpenLive?: () => void;
       onOpenDaemonStatus?: () => void;
       onInspectOverload?: () => void;
+      diskSpace?: import('../daemon/index.js').DaemonDiskSpaceSnapshot;
+      onInspectDiskSpace?: () => void;
       onOpenScheduledTasks?: () => void;
       onOpenPrWatches?: () => void;
       onOpenArtifacts?: () => void;
@@ -2587,6 +2597,16 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
         React.createElement(
           'button',
           {
+            'data-testid': 'inspect-disk-space',
+            type: 'button',
+            'data-disk-level': props.diskSpace?.level ?? '',
+            onClick: props.onInspectDiskSpace,
+          },
+          'inspect disk space',
+        ),
+        React.createElement(
+          'button',
+          {
             'data-testid': 'open-sessions-overview',
             type: 'button',
             onClick: props.onOpenSessions,
@@ -2691,24 +2711,31 @@ vi.mock('../session-catalog/session-catalog-store', async (importOriginal) => {
   };
 });
 
-vi.mock('../session-catalog/session-catalog-hooks', () => ({
-  useSessionCatalogController: () => sessionCatalogController,
-  useSessionActivePromptState: () => ({
-    hasActivePrompt: testState.sessionHasActivePrompt,
-    authoritative: true,
-  }),
-  useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
-  useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
-  // The Workspaces overview panel's per-row session counts; inert here.
-  useSessionCatalogQuery: () => ({
-    page: undefined,
-    sessions: [],
-    truncated: false,
-    loading: false,
-    stale: false,
-    reload: vi.fn(),
-  }),
-}));
+vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../session-catalog/session-catalog-hooks')
+    >();
+  return {
+    useWorkspaceLiveStateCoverage: actual.useWorkspaceLiveStateCoverage,
+    useSessionCatalogController: () => sessionCatalogController,
+    useSessionActivePromptState: () => ({
+      hasActivePrompt: testState.sessionHasActivePrompt,
+      authoritative: true,
+    }),
+    useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
+    useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
+    // The Workspaces overview panel's per-row session counts; inert here.
+    useSessionCatalogQuery: () => ({
+      page: undefined,
+      sessions: [],
+      truncated: false,
+      loading: false,
+      stale: false,
+      reload: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('../components/dialogs/AddWorkspaceDialog', async () => {
   const React = await import('react');
@@ -2744,6 +2771,7 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
+      listContainerRef?: { current: HTMLElement | null };
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
@@ -2751,6 +2779,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsListContainerRef =
+        props.listContainerRef ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -2904,6 +2934,7 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
       }) => Promise<boolean | void> | boolean | void;
       manageLiveState?: boolean;
       onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+      hostLiveStateWorkspaceCwds?: readonly string[];
     }) => {
       testState.latestSessionOverviewProps = props;
       return React.createElement('div', {
@@ -4247,6 +4278,7 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;
@@ -4293,6 +4325,7 @@ beforeEach(() => {
   overloadPauseStub.paused = false;
   overloadPauseStub.pollOverloaded = false;
   overloadPauseStub.loadAdmission = undefined;
+  overloadPauseStub.diskSpace = undefined;
   overloadPauseStub.refusalMessage = undefined;
   testState.latestPrWatchesProps = null;
   testState.latestGoalsProps = null;
