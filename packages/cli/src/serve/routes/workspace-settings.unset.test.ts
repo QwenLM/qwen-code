@@ -284,8 +284,18 @@ describe('DELETE /workspace/settings', () => {
   });
 
   it('serializes DELETE mcpServers with concurrent same-scope POST writes', async () => {
+    // Deterministic arrival signal: resolves once the POST has passed the
+    // mutate middleware and is therefore queued on the lock DELETE holds,
+    // instead of hoping a fixed delay was long enough on a loaded runner.
+    let postArrived!: () => void;
+    const postQueued = new Promise<void>((resolve) => {
+      postArrived = resolve;
+    });
     const { app, persistSetting } = makeApp({
       workspaceSettings: { mcpServers: { existing: { command: 'node' } } },
+      onArrive: (method, path) => {
+        if (method === 'POST' && path === '/workspace/settings') postArrived();
+      },
     });
     let releaseFirst!: () => void;
     const firstEntered = new Promise<void>((resolve) => {
@@ -315,8 +325,12 @@ describe('DELETE /workspace/settings', () => {
         mcpServerMutation: { operation: 'set', name: 'added' },
       })
       .then((r) => r);
-    // Let the POST request reach the lock queue while DELETE holds it.
-    await new Promise((r) => setTimeout(r, 25));
+    await postQueued;
+    // POST reaches its own lock call through `previous.catch().then(operation)`,
+    // so arrival alone does not prove it has tried to enter the critical
+    // section. Yield one macrotask to drain that microtask chain before
+    // asserting — a deterministic event-loop flush, not a wall-clock guess.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(persistSetting).toHaveBeenCalledTimes(1);
     expect(persistSetting).toHaveBeenCalledWith(
       '/workspace',
@@ -618,7 +632,16 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         settings: scope === SettingScope.Workspace ? wsSettings : {},
       }),
     } as unknown as ReturnType<typeof loadSettings>);
-    const { app, persistSetting } = makeQualifiedApp();
+    let postArrived!: () => void;
+    const postQueued = new Promise<void>((resolve) => {
+      postArrived = resolve;
+    });
+    const { app, persistSetting } = makeQualifiedApp({
+      onArrive: (method, path) => {
+        if (method === 'POST' && path === '/workspaces/secondary/settings')
+          postArrived();
+      },
+    });
     let releaseFirst!: () => void;
     const firstEntered = new Promise<void>((resolve) => {
       persistSetting.mockImplementationOnce(async () => {
@@ -647,7 +670,8 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         mcpServerMutation: { operation: 'set', name: 'added' },
       })
       .then((r) => r);
-    await new Promise((r) => setTimeout(r, 25));
+    await postQueued;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(persistSetting).toHaveBeenCalledTimes(1);
 
     order.push('release-delete');

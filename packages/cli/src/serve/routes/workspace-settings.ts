@@ -419,6 +419,64 @@ function parseMcpServerMutation(
   return { operation, name };
 }
 
+// Shared by the primary and workspace-qualified mutation handlers: both SDK
+// clients send the same DELETE contract, so target resolution lives in one
+// place. Each field is read from a body own-property when present, otherwise
+// from the query, so a mixed body/query request behaves identically on both
+// routes. A present-but-null value is returned as-is and refused downstream.
+function parseSettingMutationTarget(
+  req: Request,
+  body: Record<string, unknown>,
+  mode: 'set' | 'unset',
+) {
+  const scope =
+    mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
+      ? req.query['scope']
+      : body['scope'];
+  const key =
+    mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
+      ? req.query['key']
+      : body['key'];
+  const value = mode === 'set' ? body['value'] : undefined;
+  return { scope, key, value };
+}
+
+function needsMcpServerMutationLock(
+  mcpServerMutation: McpServerSettingMutation | undefined,
+  mode: 'set' | 'unset',
+  key: string,
+): boolean {
+  return (
+    mcpServerMutation !== undefined ||
+    (mode === 'unset' && key === 'mcpServers')
+  );
+}
+
+function settingUpdateResponse(params: {
+  key: string;
+  scope: string;
+  mode: 'set' | 'unset';
+  publicValue: unknown;
+  requiresRestart: boolean;
+  restartCheckCoversAllWorkspaces?: boolean;
+}) {
+  const {
+    key,
+    scope,
+    mode,
+    publicValue,
+    requiresRestart,
+    restartCheckCoversAllWorkspaces,
+  } = params;
+  return {
+    key,
+    scope,
+    ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+    requiresRestart,
+    restartCheckCoversAllWorkspaces,
+  };
+}
+
 export async function withMcpServerMutationLock<T>(
   workspace: string,
   scope: SettingScope,
@@ -693,15 +751,7 @@ export function registerWorkspaceSettingsRoutes(
     const assertGenerationOpen =
       deps.captureGenerationAssertion?.() ?? (() => {});
     const body = safeBody(req);
-    const scope =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
-        ? req.query['scope']
-        : body['scope'];
-    const key =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
-        ? req.query['key']
-        : body['key'];
-    const value = mode === 'set' ? body['value'] : undefined;
+    const { scope, key, value } = parseSettingMutationTarget(req, body, mode);
     let mcpServerMutation: McpServerSettingMutation | undefined;
     if (mode === 'set') {
       try {
@@ -837,7 +887,7 @@ export function registerWorkspaceSettingsRoutes(
               );
             }
           };
-          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+          if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
               boundWorkspace,
               settingScope,
@@ -953,16 +1003,19 @@ export function registerWorkspaceSettingsRoutes(
         throw error;
       }
     }
-    res.status(200).json({
-      key,
-      scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
-      requiresRestart:
-        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-        imageSyncFailed,
-      restartCheckCoversAllWorkspaces:
-        generatedUiReload?.restartCheckCoversAllWorkspaces,
-    });
+    res.status(200).json(
+      settingUpdateResponse({
+        key,
+        scope,
+        mode,
+        publicValue,
+        requiresRestart:
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
+      }),
+    );
   };
 
   app.post(
@@ -1055,15 +1108,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     );
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     const body = deps.safeBody(req);
-    const scope =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
-        ? req.query['scope']
-        : body['scope'];
-    const key =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
-        ? req.query['key']
-        : body['key'];
-    const value = mode === 'set' ? body['value'] : undefined;
+    const { scope, key, value } = parseSettingMutationTarget(req, body, mode);
     let mcpServerMutation: McpServerSettingMutation | undefined;
     if (mode === 'set') {
       try {
@@ -1181,7 +1226,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               assertGenerationOpen,
             );
           };
-          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+          if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
               runtime.workspaceCwd,
               settingScope,
@@ -1296,16 +1341,19 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         throw error;
       }
     }
-    res.status(200).json({
-      key,
-      scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
-      requiresRestart:
-        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-        imageSyncFailed,
-      restartCheckCoversAllWorkspaces:
-        generatedUiReload?.restartCheckCoversAllWorkspaces,
-    });
+    res.status(200).json(
+      settingUpdateResponse({
+        key,
+        scope,
+        mode,
+        publicValue,
+        requiresRestart:
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
+      }),
+    );
   };
 
   app.post(

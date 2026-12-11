@@ -24,6 +24,7 @@ export function makeApp(
     isWorkspaceTrusted?: () => boolean;
     clientId?: string;
     mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
+    onArrive?: (method: string, path: string) => void;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
@@ -100,6 +101,7 @@ export function makeApp(
           _res: express.Response,
           next: express.NextFunction,
         ) => {
+          overrides.onArrive?.(req.method, req.path);
           if (opts?.strict) {
             strictMutateHits.push(`${req.method} ${req.path}`);
           }
@@ -143,6 +145,7 @@ export function makeQualifiedApp(
     sibling?: 'none' | 'local' | 'idle-local' | 'ssh';
     trusted?: boolean;
     workspaceCwd?: string;
+    onArrive?: (method: string, path: string) => void;
     invokeWorkspaceCommand?: (
       method: string,
       params: Record<string, unknown>,
@@ -207,6 +210,7 @@ export function makeQualifiedApp(
   const strictMutateHits: string[] = [];
   registerWorkspaceQualifiedSettingsRoutes(app, {
     mutate: (opts) => (req, _res, next) => {
+      overrides.onArrive?.(req.method, req.path);
       if (opts?.strict) {
         strictMutateHits.push(`${req.method} ${req.path}`);
       }
