@@ -167,8 +167,6 @@ import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
-  SESSION_LIVE_STATE_BATCH_FEATURE,
-  SESSION_LIVE_STATE_FEATURE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
@@ -242,7 +240,7 @@ import {
   type ContextUsageControls,
   type RegisterContextUsageControls,
 } from './hooks/useContextUsageControls';
-import { useWorkspaceSessionLiveState } from './session-catalog/workspace-session-live-state';
+import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
 import { LiveVoiceSettingsCard } from './live/LiveVoiceSettingsCard';
@@ -4752,56 +4750,25 @@ export function App({
     },
     [],
   );
-  // Without the sidebar the app-level poller covers exactly the workspaces
-  // the shell is attached to: the connected session's workspace (every
-  // trusted live workspace for a Live session), the mounted split panes, and
-  // the session overview's displayed set (#16355).
-  const sidebarlessLiveStateWorkspaceCwds = useMemo(() => {
-    if (sidebarOptions.enabled) return [];
-    const targets = new Set<string>([
-      ...splitPaneWorkspaces,
-      ...overviewLiveStateWorkspaceCwds,
-    ]);
-    if (connection.sessionId) {
-      if (connection.sessionContext?.kind === 'live') {
-        for (const entry of trustedLiveWorkspaces) targets.add(entry.cwd);
-      } else if (connection.workspaceCwd) {
-        targets.add(connection.workspaceCwd);
-      }
-    }
-    return workspaces
-      .filter(
-        (entry) =>
-          targets.has(entry.cwd) && entry.trusted && isAbsolutePath(entry.cwd),
-      )
-      .map((entry) => entry.cwd);
-  }, [
-    sidebarOptions.enabled,
-    splitPaneWorkspaces,
-    overviewLiveStateWorkspaceCwds,
-    connection.sessionId,
-    connection.sessionContext?.kind,
-    connection.workspaceCwd,
-    trustedLiveWorkspaces,
-    workspaces,
-  ]);
-  useWorkspaceSessionLiveState(workspace.client, {
-    pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    enabled: Boolean(
-      sidebarlessLiveStateWorkspaceCwds.length > 0 &&
-        connection.capabilities?.features?.includes(
-          SESSION_LIVE_STATE_FEATURE,
-        ) &&
-        typeof workspace.client.getWorkspaceSessionLiveState === 'function',
-    ),
-    batchEnabled: Boolean(
-      connection.capabilities?.features?.includes(
-        SESSION_LIVE_STATE_BATCH_FEATURE,
-      ) && typeof workspace.client.getSessionsLiveState === 'function',
-    ),
-    workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
-    groupWorkspaceCwds: [],
-  });
+  // Declared here: live-state coordination below needs the panel on first commit.
+  const [initialConnectionsSettingsCategory] = useState(() =>
+    standalone ? getInitialConnectionsSettingsCategory() : undefined,
+  );
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
+  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const { appLiveStateEnabled, appLiveStateWorkspaceCwds } =
+    useAppWorkspaceLiveState(workspace.client, {
+      connection,
+      sidebarEnabled: sidebarOptions.enabled,
+      workspaces,
+      trustedLiveWorkspaces,
+      splitPaneWorkspaces,
+      overviewLiveStateWorkspaceCwds,
+      activePanel,
+      lockedWorkspaceCwd,
+      pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
+    });
   const {
     hasActivePrompt: daemonHasActivePrompt,
     activeWorkState: sessionActiveWorkState,
@@ -11947,9 +11914,6 @@ export function App({
   ]);
   const [mcpDialogMessage, setMcpDialogMessage] =
     useState<SerializedMcpStatusMessage | null>(null);
-  const [initialConnectionsSettingsCategory] = useState(() =>
-    standalone ? getInitialConnectionsSettingsCategory() : undefined,
-  );
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
@@ -11966,9 +11930,6 @@ export function App({
     | 'channel-events'
     | 'live'
     | 'workspaces';
-  const [activePanel, setActivePanel] = useState<
-    BuiltinActivePanel | CustomSidebarPageKey | null
-  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
     tab: 'overview' | 'metrics';
     key: number;
@@ -29156,9 +29117,12 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         manageLiveState={false}
                         onLiveStateWorkspaceCwdsChange={
-                          sidebarOptions.enabled
-                            ? undefined
-                            : reportOverviewLiveStateWorkspaceCwds
+                          reportOverviewLiveStateWorkspaceCwds
+                        }
+                        hostLiveStateWorkspaceCwds={
+                          appLiveStateEnabled
+                            ? appLiveStateWorkspaceCwds
+                            : undefined
                         }
                       />
                     )}
