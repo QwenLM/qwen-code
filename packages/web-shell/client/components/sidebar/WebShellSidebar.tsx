@@ -7036,7 +7036,7 @@ export function WebShellSidebar({
           }}
           onCommit={saveRename}
           onCancel={cancelRename}
-          onSuggestTitle={suggestTitle(session, Boolean(standalone))}
+          onSuggestTitle={suggestTitle(session)}
           onSuggestError={onError}
         />
       ) : null;

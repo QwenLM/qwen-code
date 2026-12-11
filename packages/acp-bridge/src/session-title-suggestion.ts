@@ -17,15 +17,25 @@ import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 
 export const SESSION_TITLE_SUGGESTION_TIMEOUT_MS = 30_000;
 
-const VALID_SUGGESTION_REASONS = new Set<BridgeSessionTitleSuggestionReason>([
-  'empty_history',
-  'no_model',
-  'no_client',
-  'empty_result',
-  'aborted',
-  'model_error',
-  'transcript_too_large',
-]);
+// Exhaustive map so adding a member to BridgeSessionTitleSuggestionReason
+// without listing it here is a compile error, not a silently stripped reason.
+const SUGGESTION_REASON_ALLOWLIST: Record<
+  BridgeSessionTitleSuggestionReason,
+  true
+> = {
+  empty_history: true,
+  no_model: true,
+  no_client: true,
+  empty_result: true,
+  aborted: true,
+  model_error: true,
+  transcript_too_large: true,
+};
+const VALID_SUGGESTION_REASONS = new Set<BridgeSessionTitleSuggestionReason>(
+  Object.keys(
+    SUGGESTION_REASON_ALLOWLIST,
+  ) as BridgeSessionTitleSuggestionReason[],
+);
 
 export interface TitleSuggestionSessionEntry {
   readonly sessionId: string;
@@ -241,9 +251,14 @@ export async function runSuggestSessionTitle<
   };
 
   const liveEntry = deps.getLiveEntry(sessionId);
+  // Trust is checked whenever a live entry exists, even if its channel is
+  // missing or dying: the workspace-control fallback below must not serve a
+  // live session's transcript to a client that was never attached to it.
+  if (liveEntry) {
+    deps.resolveTrustedClientId(liveEntry, context?.clientId);
+  }
   const liveInfo = liveEntry ? deps.channelInfoForEntry(liveEntry) : undefined;
   if (liveEntry && liveInfo && !liveInfo.harness.isDying) {
-    deps.resolveTrustedClientId(liveEntry, context?.clientId);
     const endSideRequest = deps.beginSideRequest(liveEntry);
     try {
       return await invokeWithAbort(

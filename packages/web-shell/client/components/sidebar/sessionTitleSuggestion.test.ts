@@ -62,21 +62,9 @@ describe('sessionTitleSuggestion helpers', () => {
     ).toBeUndefined();
   });
 
-  it('routes standalone sessions (flag or sourceType) to suggestStandaloneSessionTitle', async () => {
+  it('routes standalone sessions (sourceType) to suggestStandaloneSessionTitle', async () => {
     const client = makeClient();
     const signal = new AbortController().signal;
-    const byFlag = createSidebarSessionTitleSuggester(
-      client,
-      { features: ['session_title_suggestion'] },
-      { sessionId: 's-1' },
-      undefined,
-      true,
-    );
-    await byFlag!(signal);
-    expect(client.suggestStandaloneSessionTitle).toHaveBeenCalledWith('s-1', {
-      signal,
-    });
-
     const bySource = createSidebarSessionTitleSuggester(
       client,
       { features: ['session_title_suggestion'] },

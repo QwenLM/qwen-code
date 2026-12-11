@@ -239,6 +239,36 @@ describe('SessionRenameDialog', () => {
     );
   });
 
+  it('aborts an in-flight AI suggestion when the user types', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const hanging = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<{ sessionId: string; title: string | null }>(() => {
+          capturedSignal = signal;
+        }),
+    );
+    const { onChange } = await render('Original', false, undefined, hanging);
+    const aiButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Generate title with AI"]',
+    )!;
+    await act(async () => {
+      aiButton.click();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    await act(async () => {
+      const el = input();
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set?.call(el, 'Manual edit');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    expect(capturedSignal?.aborted).toBe(true);
+    expect(onChange).toHaveBeenCalledWith('Manual edit');
+  });
+
   it('aborts an in-flight AI suggestion when the dialog unmounts', async () => {
     let capturedSignal: AbortSignal | undefined;
     const hanging = vi.fn(

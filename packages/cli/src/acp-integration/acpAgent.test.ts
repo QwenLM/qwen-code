@@ -7861,6 +7861,35 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockConnectionState.resolve();
       await agentPromise;
     });
+
+    it('aborts in-flight title suggestions on the shutdown sweep', async () => {
+      const close = vi.fn().mockResolvedValue(undefined);
+      mockPeerMessagingStart.mockResolvedValue({ close });
+      await setupSessionMocks('hosted-title-sweep');
+      vi.mocked(loadSettings).mockReturnValue(messagingOn());
+      const { agent, agentPromise } =
+        await bootInitializedAcpAgent(messagingOn());
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      await vi.waitFor(() => expect(mockPeerMessagingStart).toHaveBeenCalled());
+
+      const internals = agent as unknown as {
+        sessionTitleSuggestionControllers: Map<string, AbortController>;
+        disposeSessions: () => Promise<void>;
+      };
+      const controller = new AbortController();
+      internals.sessionTitleSuggestionControllers.set(
+        'title-suggest:req-1',
+        controller,
+      );
+
+      const disposed = internals.disposeSessions();
+      await vi.waitFor(() => expect(controller.signal.aborted).toBe(true));
+      expect(internals.sessionTitleSuggestionControllers.size).toBe(0);
+
+      await disposed;
+      mockConnectionState.resolve();
+      await agentPromise;
+    });
   });
 
   async function withEmptyTrustedFolders<T>(

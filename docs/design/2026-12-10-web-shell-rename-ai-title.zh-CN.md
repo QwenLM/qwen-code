@@ -32,7 +32,7 @@
 
 ### 1. Core 层（`packages/core/src/services/sessionTitle.ts`）
 
-- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，先将大转录按有界尾窗切片（`MAX_TITLE_TAIL_RECORDS = 400`，回溯收集最近 40 条对话记录或在压缩边界处截断），再复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。
+- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，先将大转录按有界尾窗切片，再复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。尾窗按最近 20 条**用户提示**计数（而非全部对话记录，因此一个产生多条 assistant 记录的回合仍会保留每条提示），并跨越压缩边界以对齐 live 记录器的 `titleText` 缓冲；`MAX_TITLE_TAIL_RECORDS = 400` 是硬性记录上限，当 20 条提示跨越的记录数超过该上限时用于约束瞬时堆占用。
 - 新增导出 `tryGenerateSessionTitleFromHistory(config, history, abortSignal, options)`，支持 `{ preferOpening?, userDisplayTexts?, modPromptKeys?, allowMainModelFallback? }`：
   - 当 `allowMainModelFallback` 为 `true` 时，模型解析优先使用 `config.getFastModel()`，未配置时回退到 `config.getModel()`。
   - 在允许回退的情况下若两者均为空，返回 `{ ok: false, reason: 'no_model' }`。
@@ -45,7 +45,7 @@
   - `sessionTitleSuggestCancel = 'qwen/control/session/title/suggest/cancel'`
 - 在 `packages/cli/src/acp-integration/session-title-suggestion.ts` 中实现：
   - 使用共享的 `isValidSessionId` 校验 `sessionId` 与可选的 `storageSessionId`（同时支持 UUID 与 Arena `-agent-*` 后缀），并校验可选的 `archiveState` 与 `requestId`。
-  - 在独立的 `sessionTitleSuggestionControllers` 映射中登记每次请求的 `AbortController`（关停时统一中止），子进程超时上限 25 秒（严格小于桥接层 30 秒兜底超时，避免慢请求先触发传输超时），并支持通过 `sessionTitleSuggestCancel` 主动中止。
+  - 在独立的 `sessionTitleSuggestionControllers` 映射中登记每次请求的 `AbortController`（关停时经共享的 `abortControllerMaps` 清扫统一中止），子进程超时上限 25 秒（严格小于桥接层 30 秒兜底超时，避免慢请求先触发传输超时），并支持通过 `sessionTitleSuggestCancel` 主动中止。服务端生成超时上报为 `model_error`（而非 `aborted`，后者仅用于调用方主动取消），使消费方呈现可重试的失败。
   - **活跃会话路径**：若 `sessions.get(sessionId)` 存在且其 `LlmClient` 历史非空，直接使用该会话的 `Config`、`recording.getUserDisplayTextsForTitle()` 与 `recording.getModPromptKeysForTitle()`，以 `preferOpening: false`、`allowMainModelFallback: true` 调用 `tryGenerateSessionTitleFromHistory`。
   - **冷会话 / 归档会话路径**：若会话未在内存中活跃（或内存历史尚为空），在 `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` 内通过 `SessionService` 只读加载：
     - 优先按显式传入的 `archiveState` 加载，否则通过 `sessionService.getSessionLocation(lookupId)` 定位。
@@ -53,8 +53,9 @@
     - 对冷活跃（在调用 `loadSession` 前做 `fs.stat` 预检）与归档（`loadArchivedSession(..., { maxBytes })`）统一施加对称的 16 MiB 字节上限（`COLD_TITLE_SUGGESTION_MAX_BYTES`），超限与 `SessionTranscriptTooLargeError` 均映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
     - 用 `extractSessionTitleInputs` 提取输入后，使用 `this.config` 以 `preferOpening: false`、`allowMainModelFallback: true` 调用 `tryGenerateSessionTitleFromHistory`。
 - 在 `packages/acp-bridge/src/session-title-suggestion.ts` 中实现：
-  - 若 `sessionId` 在 `byId` 中活跃且对应 harness 存活，则在 `beginSideRequest` 下通过该会话通道派发，并校验 `resolveTrustedClientId`。
-  - 否则预留运行期操作（`harness.reserveRuntimeOperation()`），确保工作区控制通道就绪（`harness.ensure()`），并在 `harness.withWorkspaceControl(...)` 内派发。
+  - 只要存在活跃 entry 就校验 `resolveTrustedClientId`——该校验上提到健康通道分支之上，使得通道缺失或垂死时走的工作区控制回退不会把活跃会话的转录提供给从未附着该会话的客户端。
+  - 若 `sessionId` 在 `byId` 中活跃且对应 harness 健康存活，则在 `beginSideRequest` 下通过该会话通道派发。
+  - 否则预留运行期操作（`harness.reserveRuntimeOperation()`），确保工作区控制通道就绪（`harness.ensure()`），并在 `harness.withWorkspaceControl(...)` 内派发。运行期 reason 白名单由穷尽的 `Record<BridgeSessionTitleSuggestionReason, true>` 派生，新增 union 成员会成为编译错误而非被静默剥离的 reason。
   - 将调用方 `AbortSignal` 联动至 `sessionTitleSuggestCancel`，并与通道关闭及超时竞态。
 
 ### 3. Daemon HTTP 路由、归属分类、能力位与 SDK

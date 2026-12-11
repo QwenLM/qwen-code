@@ -9,18 +9,18 @@ import type {
   ChatRecord,
   UserPromptRecordPayload,
 } from './chatRecordingService.js';
-import {
-  buildApiHistoryFromConversation,
-  isApiHistoryCompressionCandidate,
-} from './session-api-history.js';
+import { buildApiHistoryFromConversation } from './session-api-history.js';
 import { modPromptTitleKey } from './sessionTitle.js';
 
 const MAX_TITLE_USER_DISPLAY_TEXTS = 20;
-// Title generation consumes at most RECENT_MESSAGE_WINDOW (10) recent dialog
-// turns and MAX_TITLE_USER_DISPLAY_TEXTS (20) user display/mod projections.
-// Slicing large cold transcripts to a bounded tail before building API history
-// avoids copying thousands of obsolete tool results into transient heap.
-const TARGET_TITLE_DIALOG_RECORDS = 40;
+// The live recorder's titleText buffer keeps the last RECENT_MESSAGE_WINDOW
+// (20) user prompts regardless of compaction, so the cold tail window counts
+// user prompts — not all dialog records — to reach the same projection. A turn
+// that emits many assistant records per prompt must not exhaust the budget
+// before its prompts are covered, and a compaction boundary must not truncate
+// the projection. MAX_TITLE_TAIL_RECORDS bounds transient heap on long
+// transcripts when 20 prompts span more records than the cap allows.
+const TARGET_TITLE_USER_PROMPTS = 20;
 export const MAX_TITLE_TAIL_RECORDS = 400;
 
 export interface SessionTitleInputs {
@@ -32,25 +32,19 @@ export interface SessionTitleInputs {
 function sliceTailRecordsForTitle(
   records: readonly ChatRecord[],
 ): readonly ChatRecord[] {
-  if (records.length <= TARGET_TITLE_DIALOG_RECORDS) {
+  if (records.length <= TARGET_TITLE_USER_PROMPTS) {
     return records;
   }
   const minStart = Math.max(0, records.length - MAX_TITLE_TAIL_RECORDS);
-  let dialogCount = 0;
+  let userPrompts = 0;
   let start = records.length;
 
   for (let i = records.length - 1; i >= minStart; i--) {
     start = i;
     const record = records[i];
-    if (isApiHistoryCompressionCandidate(record)) {
-      break;
-    }
-    if (
-      (record.type === 'user' && record.subtype === undefined) ||
-      (record.type === 'assistant' && record.subtype === undefined)
-    ) {
-      dialogCount += 1;
-      if (dialogCount >= TARGET_TITLE_DIALOG_RECORDS) {
+    if (record.type === 'user' && record.subtype === undefined) {
+      userPrompts += 1;
+      if (userPrompts >= TARGET_TITLE_USER_PROMPTS) {
         break;
       }
     }

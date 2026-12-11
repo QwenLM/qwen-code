@@ -6,7 +6,7 @@
 
 import { SessionStartupConfigError } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import express, { type RequestHandler } from 'express';
-import { request as httpRequest } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import request from 'supertest';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -668,6 +668,59 @@ describe('standalone session routes', () => {
       .send({ unexpected: true });
     expect(unknownBody.status).toBe(400);
     expect(service.suggestTitle).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts the standalone title signal when the HTTP client disconnects mid-flight', async () => {
+    const { app, service } = createHarness();
+    let observedSignal: AbortSignal | undefined;
+    let notifyEntered: (() => void) | undefined;
+    const entered = new Promise<void>((resolve) => {
+      notifyEntered = resolve;
+    });
+    service.suggestTitle.mockImplementation(
+      async (id: string, _clientId?: string, signal?: AbortSignal) => {
+        observedSignal = signal;
+        notifyEntered?.();
+        return await new Promise((resolve) => {
+          signal?.addEventListener(
+            'abort',
+            () => resolve({ sessionId: id, title: '' }),
+            { once: true },
+          );
+        });
+      },
+    );
+    const server = createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+    try {
+      const clientReq = httpRequest({
+        hostname: '127.0.0.1',
+        port,
+        path: `/standalone/sessions/${sessionId}/title/suggest`,
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Qwen-Client-Id': 'client-1',
+        },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.end('{}');
+
+      await entered;
+      expect(observedSignal?.aborted).toBe(false);
+      clientReq.destroy();
+
+      await vi.waitFor(() => {
+        expect(observedSignal?.aborted).toBe(true);
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it('streams an export with the existing renderer metadata', async () => {

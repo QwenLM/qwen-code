@@ -58,7 +58,14 @@ export function SessionRenameEditor({
     <form
       className={styles.renameForm}
       onClick={(event) => event.stopPropagation()}
-      onKeyDown={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          cancelSuggest();
+          onCancel();
+        }
+      }}
       onDoubleClick={(event) => event.stopPropagation()}
       onBlur={(event) => {
         if (
@@ -91,13 +98,6 @@ export function SessionRenameEditor({
           cancelSuggest();
           setName(event.target.value);
           onDraftChange?.(event.target.value);
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            cancelSuggest();
-            onCancel();
-          }
         }}
       />
       {onSuggestTitle && (

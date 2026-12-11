@@ -297,4 +297,27 @@ describe('SessionRenameEditor', () => {
       cancelRafSpy.mockRestore();
     }
   });
+
+  it('cancels the rename on Escape while the AI button has focus', () => {
+    const onSuggestTitle = vi.fn(async () => ({
+      sessionId: 's-1',
+      title: 'Suggested',
+    }));
+    const { container, onCancel, onCommit, unmount } = renderEditor({
+      onSuggestTitle,
+    });
+    const button = container.querySelector('button');
+    expect(button).not.toBeNull();
+
+    act(() => {
+      button!.focus();
+      button!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onCommit).not.toHaveBeenCalled();
+    unmount();
+  });
 });

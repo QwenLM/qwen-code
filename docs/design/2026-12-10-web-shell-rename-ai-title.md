@@ -32,7 +32,7 @@ This creates three practical gaps:
 
 ### 1. Core (`packages/core/src/services/sessionTitle.ts`)
 
-- Export `extractSessionTitleInputs(records: readonly ChatRecord[])` to derive `{ history, userDisplayTexts, modPromptKeys }` from persisted JSONL records by slicing large transcripts to a bounded tail (`MAX_TITLE_TAIL_RECORDS = 400`, stopping at a compression boundary or after 40 recent dialog records) before running `buildApiHistoryFromConversation` and the same display-text / mod-prompt extraction rules as `ChatRecordingService`.
+- Export `extractSessionTitleInputs(records: readonly ChatRecord[])` to derive `{ history, userDisplayTexts, modPromptKeys }` from persisted JSONL records by slicing large transcripts to a bounded tail before running `buildApiHistoryFromConversation` and the same display-text / mod-prompt extraction rules as `ChatRecordingService`. The tail window counts the last 20 **user prompts** (not all dialog records, so a turn that emits many assistant records still keeps every prompt) and spans compaction boundaries to match the live recorder's `titleText` buffer; `MAX_TITLE_TAIL_RECORDS = 400` is a hard record cap that bounds transient heap when 20 prompts span more records than the cap allows.
 - Export `tryGenerateSessionTitleFromHistory(config, history, abortSignal, options)` accepting `{ preferOpening?, userDisplayTexts?, modPromptKeys?, allowMainModelFallback? }`.
   - When `allowMainModelFallback` is `true`, model resolution prefers `config.getFastModel()` and falls back to `config.getModel()`.
   - If no model is configured under fallback mode, returns `{ ok: false, reason: 'no_model' }`.
@@ -45,7 +45,7 @@ This creates three practical gaps:
   - `sessionTitleSuggestCancel = 'qwen/control/session/title/suggest/cancel'`
 - In `packages/cli/src/acp-integration/session-title-suggestion.ts`:
   - Validates `sessionId` and optional `storageSessionId` with the shared `isValidSessionId` rule (supporting both UUIDs and Arena `-agent-*` suffixes), plus optional `archiveState` and `requestId`.
-  - Tracks per-request `AbortController` in a dedicated `sessionTitleSuggestionControllers` map (aborted on shutdown), bounded by a 25s child timeout (`< 30s` bridge backstop so slow calls abort cleanly inside the child) and cancellable via `sessionTitleSuggestCancel`.
+  - Tracks per-request `AbortController` in a dedicated `sessionTitleSuggestionControllers` map (aborted on shutdown via the shared `abortControllerMaps` sweep), bounded by a 25s child timeout (`< 30s` bridge backstop so slow calls abort cleanly inside the child) and cancellable via `sessionTitleSuggestCancel`. A server-side generation timeout is reported as `model_error` (not `aborted`, which is reserved for caller cancellation) so consumers surface a retryable failure.
   - **Live session path**: if `sessions.get(sessionId)` exists and has non-empty `LlmClient` history, runs `tryGenerateSessionTitleFromHistory` against that session's `Config` with `preferOpening: false` and `allowMainModelFallback: true`, reusing `recording.getUserDisplayTextsForTitle()` and `recording.getModPromptKeysForTitle()`.
   - **Cold / archived session path**: if the session is not live (or its live `LlmClient` has no history yet), reads persisted records read-only via `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` and `SessionService`:
     - Uses explicit `archiveState` when supplied, otherwise `sessionService.getSessionLocation(lookupId)`.
@@ -53,8 +53,9 @@ This creates three practical gaps:
     - Enforces a symmetric 16 MiB cold-read byte cap (`COLD_TITLE_SUGGESTION_MAX_BYTES`) on both active (via `fs.stat` pre-check before `loadSession`) and archived (`loadArchivedSession(..., { maxBytes })`) transcripts, mapping oversized files and `SessionTranscriptTooLargeError` to `{ sessionId, title: null, reason: 'transcript_too_large' }`.
     - Extracts inputs with `extractSessionTitleInputs` and runs `tryGenerateSessionTitleFromHistory(this.config, ...)` with `preferOpening: false` and `allowMainModelFallback: true`.
 - In `packages/acp-bridge/src/session-title-suggestion.ts`:
-  - If `sessionId` is live in `byId` with a live harness, dispatches over that session's channel under `beginSideRequest` and enforces `resolveTrustedClientId`.
-  - Otherwise reserves a runtime operation (`harness.reserveRuntimeOperation()`), ensures the workspace control channel (`harness.ensure()`), and dispatches inside `harness.withWorkspaceControl(...)`.
+  - Enforces `resolveTrustedClientId` whenever a live entry exists — hoisted above the healthy-channel branch so the workspace-control fallback taken while the channel is missing or dying cannot serve a live session's transcript to a client that was never attached to it.
+  - If `sessionId` is live in `byId` with a healthy live harness, dispatches over that session's channel under `beginSideRequest`.
+  - Otherwise reserves a runtime operation (`harness.reserveRuntimeOperation()`), ensures the workspace control channel (`harness.ensure()`), and dispatches inside `harness.withWorkspaceControl(...)`. The runtime reason allow-list is derived from an exhaustive `Record<BridgeSessionTitleSuggestionReason, true>` so a new union member is a compile error rather than a silently stripped reason.
   - Propagates caller `AbortSignal` to `sessionTitleSuggestCancel` and races against channel closure and timeout.
 
 ### 3. Daemon HTTP Routes, Ownership, Capabilities, and SDK

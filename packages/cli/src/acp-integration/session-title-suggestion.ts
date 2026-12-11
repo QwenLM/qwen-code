@@ -72,12 +72,19 @@ export interface SessionTitleSuggestionHost {
 function mapTitleOutcome(
   sessionId: string,
   outcome: SessionTitleOutcome,
+  timedOut = false,
 ): BridgeSessionTitleSuggestionResult {
   if (outcome.ok) {
     return { sessionId, title: outcome.title };
   }
-  const reason: BridgeSessionTitleSuggestionReason =
+  let reason: BridgeSessionTitleSuggestionReason =
     outcome.reason === 'no_fast_model' ? 'no_model' : outcome.reason;
+  // The child's own generation timeout aborts the same controller that carries
+  // caller cancellation; report it as a model failure so consumers surface an
+  // error instead of treating it as a silent user abort.
+  if (reason === 'aborted' && timedOut) {
+    reason = 'model_error';
+  }
   return { sessionId, title: null, reason };
 }
 
@@ -143,10 +150,11 @@ export async function handleSessionTitleSuggest(
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(
-    () => controller.abort(),
-    SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS,
-  );
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS);
   if (controllerKey) {
     host.controllers.set(controllerKey, controller);
   }
@@ -252,7 +260,7 @@ export async function handleSessionTitleSuggest(
             allowMainModelFallback: true,
           },
         );
-        return mapTitleOutcome(sessionId, outcome);
+        return mapTitleOutcome(sessionId, outcome, timedOut);
       }
       if (
         host.hostExecutionEngine === 'managed' ||
@@ -281,7 +289,7 @@ export async function handleSessionTitleSuggest(
           allowMainModelFallback: true,
         },
       );
-      return mapTitleOutcome(sessionId, outcome);
+      return mapTitleOutcome(sessionId, outcome, timedOut);
     }
 
     if (!isValidSessionId(lookupId)) {
@@ -315,7 +323,7 @@ export async function handleSessionTitleSuggest(
         allowMainModelFallback: true,
       },
     );
-    return mapTitleOutcome(sessionId, outcome);
+    return mapTitleOutcome(sessionId, outcome, timedOut);
   } finally {
     clearTimeout(timeout);
     if (controllerKey && host.controllers.get(controllerKey) === controller) {

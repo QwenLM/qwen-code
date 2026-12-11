@@ -6,7 +6,11 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { ClientSideConnection } from '@agentclientprotocol/sdk';
-import { SessionConflictError, SessionNotFoundError } from './bridgeErrors.js';
+import {
+  InvalidClientIdError,
+  SessionConflictError,
+  SessionNotFoundError,
+} from './bridgeErrors.js';
 import {
   runSuggestSessionTitle,
   type SessionTitleSuggestionDeps,
@@ -106,6 +110,38 @@ describe('runSuggestSessionTitle', () => {
         requestId: expect.any(String),
       }),
     );
+  });
+
+  it('rejects an unattached client even when the live channel is missing or dying', async () => {
+    const channels: Array<TitleSuggestionChannelInfo | undefined> = [
+      undefined,
+      {
+        connection: { extMethod: vi.fn() } as unknown as ClientSideConnection,
+        harness: { isDying: true },
+      },
+    ];
+    for (const liveInfo of channels) {
+      const liveEntry: TitleSuggestionSessionEntry = {
+        sessionId: 'sess-live',
+        connection: { extMethod: vi.fn() } as unknown as ClientSideConnection,
+      };
+      const { deps, withEnsuredWorkspaceControl, workspaceExtMethod } =
+        createDeps({
+          liveEntry,
+          liveInfo,
+          resolveTrustedClientId: vi.fn(() => {
+            throw new InvalidClientIdError('sess-live', 'client-B');
+          }),
+        });
+
+      await expect(
+        runSuggestSessionTitle(deps, 'sess-live', undefined, {
+          clientId: 'client-B',
+        }),
+      ).rejects.toBeInstanceOf(InvalidClientIdError);
+      expect(withEnsuredWorkspaceControl).not.toHaveBeenCalled();
+      expect(workspaceExtMethod).not.toHaveBeenCalled();
+    }
   });
 
   it('routes cold/archived sessions through the ensured workspace control channel', async () => {

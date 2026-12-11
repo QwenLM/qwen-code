@@ -12,6 +12,7 @@ import { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from '@qwen-code/acp-bridge';
 import {
   COLD_TITLE_SUGGESTION_MAX_BYTES,
   SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS,
+  abortControllerMaps,
   cancelSessionTitleSuggestion,
   handleSessionTitleSuggest,
   type SessionTitleSuggestionHost,
@@ -125,6 +126,93 @@ describe('handleSessionTitleSuggest', () => {
       expect.objectContaining({ model: 'session-main-model' }),
     );
     expect(host.runWithPinnedRuntimeBaseDir).not.toHaveBeenCalled();
+  });
+
+  it('abortControllerMaps aborts every controller and clears all maps', () => {
+    const first = new Map([['k1', new AbortController()]]);
+    const second = new Map([['k2', new AbortController()]]);
+    const c1 = first.get('k1')!;
+    const c2 = second.get('k2')!;
+
+    abortControllerMaps(first, second);
+
+    expect(c1.signal.aborted).toBe(true);
+    expect(c2.signal.aborted).toBe(true);
+    expect(first.size).toBe(0);
+    expect(second.size).toBe(0);
+  });
+
+  it('reports a server-side generation timeout as model_error rather than aborted', async () => {
+    vi.useFakeTimers();
+    try {
+      const { config } = makeConfig({
+        history: [
+          { role: 'user', parts: [{ text: 'Investigate a hanging provider' }] },
+          { role: 'model', parts: [{ text: 'Waiting on the model.' }] },
+        ],
+        generateJson: vi.fn(
+          ({ abortSignal }: { abortSignal: AbortSignal }) =>
+            new Promise((resolve) => {
+              abortSignal.addEventListener('abort', () => resolve(undefined), {
+                once: true,
+              });
+            }),
+        ),
+      });
+      const host: SessionTitleSuggestionHost = {
+        workspaceConfig: config,
+        hostExecutionEngine: 'local',
+        controllers: new Map(),
+        getLiveSession: (id) =>
+          id === VALID_ID ? { getConfig: () => config } : undefined,
+        runWithPinnedRuntimeBaseDir: vi.fn(),
+      };
+
+      const pending = handleSessionTitleSuggest(host, { sessionId: VALID_ID });
+      await vi.advanceTimersByTimeAsync(
+        SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS + 1,
+      );
+      const result = await pending;
+
+      expect(result).toEqual({
+        sessionId: VALID_ID,
+        title: null,
+        reason: 'model_error',
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('falls back to the persisted transcript with the live session config when live history is thin', async () => {
+    const { config: workspaceConfig } = makeConfig({ mainModel: 'ws-model' });
+    const { config: liveConfig, generateJson } = makeConfig({
+      fastModel: 'live-fast-model',
+      history: [{ role: 'user', parts: [{ text: 'only one live record' }] }],
+      generateJson: vi.fn(async () => ({ title: 'Persisted fallback title' })),
+    });
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: (id) =>
+        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        loadSession: vi.fn(async () => makeResumedData(VALID_ID)),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result.title).toBe('Persisted fallback title');
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'live-fast-model' }),
+    );
   });
 
   it('loads cold active sessions read-only via SessionService using workspaceConfig', async () => {

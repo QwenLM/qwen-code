@@ -206,7 +206,16 @@ export async function tryGenerateSessionTitleFromHistory(
       };
     }
 
-    if (!config.getBaseLlmClient?.()) {
+    // getBaseLlmClient() throws when the client is not initialized rather than
+    // returning a falsy value, so map that throw to the structured no_client
+    // outcome the callers and web-shell mapping are built around.
+    let hasBaseClient = false;
+    try {
+      hasBaseClient = Boolean(config.getBaseLlmClient?.());
+    } catch {
+      hasBaseClient = false;
+    }
+    if (!hasBaseClient) {
       return { ok: false, reason: 'no_client' };
     }
 

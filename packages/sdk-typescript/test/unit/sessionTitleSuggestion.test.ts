@@ -6,6 +6,7 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import { AcpHttpTransport } from '../../src/daemon/AcpHttpTransport.js';
 
 function jsonResponse(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), {
@@ -115,18 +116,31 @@ describe('DaemonClient session title suggestion', () => {
   });
 
   it('uses REST fetch directly even when transport is acp-http', async () => {
-    const calls: string[] = [];
-    const fetchMock = vi.fn(async (input: string | URL | Request) => {
-      calls.push(String(input));
+    const restCalls: string[] = [];
+    const restFetch = vi.fn(async (input: string | URL | Request) => {
+      restCalls.push(String(input));
       return jsonResponse(200, {
         sessionId: 's-acp',
         title: 'REST fallback under acp-http',
       });
     });
+    // A real ACP-HTTP transport whose JSON-RPC fetch is distinct from the REST
+    // fetch: if suggestSessionTitle ever routed through transport.fetch, the
+    // handshake would hit transportCalls and restCalls would stay empty.
+    const transportCalls: string[] = [];
+    const transportFetch = vi.fn(async (input: string | URL | Request) => {
+      transportCalls.push(String(input));
+      return jsonResponse(200, {});
+    });
+    const transport = new AcpHttpTransport(
+      'http://daemon',
+      undefined,
+      transportFetch as unknown as typeof globalThis.fetch,
+    );
     const client = new DaemonClient({
       baseUrl: 'http://daemon',
-      transport: 'acp-http',
-      fetch: fetchMock as unknown as typeof globalThis.fetch,
+      transport,
+      fetch: restFetch as unknown as typeof globalThis.fetch,
     });
 
     const result = await client.suggestSessionTitle('s-acp');
@@ -135,6 +149,7 @@ describe('DaemonClient session title suggestion', () => {
       sessionId: 's-acp',
       title: 'REST fallback under acp-http',
     });
-    expect(calls).toEqual(['http://daemon/session/s-acp/title/suggest']);
+    expect(restCalls).toEqual(['http://daemon/session/s-acp/title/suggest']);
+    expect(transportCalls).toEqual([]);
   });
 });

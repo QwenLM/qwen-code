@@ -80,6 +80,7 @@ function makeRuntime(opts: {
   trusted: boolean;
   liveSessionIds?: string[];
   suggestImpl?: AcpSessionBridge['suggestSessionTitle'];
+  omitSuggest?: boolean;
 }): WorkspaceRuntime {
   const liveSet = new Set(opts.liveSessionIds ?? []);
   const bridge = {
@@ -88,12 +89,16 @@ function makeRuntime(opts: {
       return { sessionId: id };
     }),
     listSessions: vi.fn(() => [...liveSet].map((sessionId) => ({ sessionId }))),
-    suggestSessionTitle:
-      opts.suggestImpl ??
-      vi.fn(async (sessionId: string) => ({
-        sessionId,
-        title: `Suggested for ${opts.workspaceId}`,
-      })),
+    ...(opts.omitSuggest
+      ? {}
+      : {
+          suggestSessionTitle:
+            opts.suggestImpl ??
+            vi.fn(async (sessionId: string) => ({
+              sessionId,
+              title: `Suggested for ${opts.workspaceId}`,
+            })),
+        }),
   } as unknown as AcpSessionBridge;
 
   return {
@@ -269,6 +274,61 @@ describe('session-title-suggestion routes', () => {
 
     expect(res.status).toBe(409);
     expect(res.body.code).toBe('session_workspace_conflict');
+  });
+
+  it('fails closed with 500 ambiguous_session_owner when the session is live in two workspaces', async () => {
+    const suggestA = vi.fn();
+    const suggestB = vi.fn();
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      suggestImpl: suggestA,
+    });
+    const rtB = makeRuntime({
+      workspaceId: 'ws-b',
+      workspaceCwd: wsB,
+      runtimeBaseDir,
+      primary: false,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      suggestImpl: suggestB,
+    });
+    const { app } = buildApp([rtA, rtB]);
+
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(wsA)}/session/${SESSION_A}/title/suggest`,
+      )
+      .send({});
+
+    expect(res.status).toBe(500);
+    expect(res.body.code).toBe('ambiguous_session_owner');
+    expect(suggestA).not.toHaveBeenCalled();
+    expect(suggestB).not.toHaveBeenCalled();
+  });
+
+  it('returns 501 not_implemented when the runtime bridge lacks title suggestion', async () => {
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      omitSuggest: true,
+    });
+    const { app } = buildApp([rtA]);
+
+    const res = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .send({});
+
+    expect(res.status).toBe(501);
+    expect(res.body.code).toBe('not_implemented');
   });
 
   it('returns 404 without calling bridge when cold session is absent on disk', async () => {

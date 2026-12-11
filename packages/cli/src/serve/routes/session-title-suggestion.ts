@@ -38,6 +38,8 @@ import {
   sendSessionWorkspaceConflictResponse,
 } from './session-routing-errors.js';
 import { requireSessionRuntime } from './session-runtime.js';
+import { captureRuntimeGenerationAssertion } from './runtime-generation-assertion.js';
+import { isClientDisconnected } from '../server/client-disconnect.js';
 
 export interface SessionTitleSuggestionRouteDeps {
   workspaceRegistry: WorkspaceRegistry;
@@ -83,19 +85,6 @@ export function registerSessionTitleSuggestionRoutes(
     daemonLog,
   } = deps;
 
-  const captureRuntimeGenerationAssertion = (
-    runtime: WorkspaceRuntime,
-  ): (() => void) | undefined => {
-    const registeredGeneration = workspaceRegistry.getManagedEntryByWorkspaceId(
-      runtime.workspaceId,
-    )?.current;
-    const guard =
-      registeredGeneration?.runtime === runtime
-        ? registeredGeneration.guard
-        : runtime.generationGuard;
-    return guard ? () => guard.assertOpen() : undefined;
-  };
-
   const isLiveSession = (
     runtime: WorkspaceRuntime,
     sessionId: string,
@@ -124,7 +113,10 @@ export function registerSessionTitleSuggestionRoutes(
       return;
     }
 
-    const assertCurrent = captureRuntimeGenerationAssertion(runtime);
+    const assertCurrent = captureRuntimeGenerationAssertion(
+      workspaceRegistry,
+      runtime,
+    );
     const abortController = new AbortController();
     const onClose = (): void => {
       if (!res.writableEnded) {
@@ -132,6 +124,12 @@ export function registerSessionTitleSuggestionRoutes(
       }
     };
     res.once('close', onClose);
+    // The caller may have disconnected during an earlier await (e.g. the
+    // workspace route's async runtime resolution) before this listener was
+    // attached; `close` never re-fires, so detect an already-gone caller here.
+    if (isClientDisconnected(res)) {
+      abortController.abort();
+    }
 
     try {
       await archiveCoordinator.runSharedMany([sessionId], async () => {

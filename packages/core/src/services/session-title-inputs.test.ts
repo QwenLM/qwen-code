@@ -173,4 +173,105 @@ describe('extractSessionTitleInputs', () => {
     expect(lastText).toBe('answer-599');
     expect(inputs.userDisplayTexts).toHaveLength(20);
   });
+
+  it('keeps the display projection across a compaction boundary to match the live recorder', () => {
+    const records: ChatRecord[] = [];
+    for (let i = 0; i < 30; i++) {
+      records.push(
+        makeRecord({
+          uuid: `pre-u-${i}`,
+          parentUuid: i === 0 ? null : `pre-a-${i - 1}`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `pre-question-${i}` }] },
+          systemPayload: {
+            displayText: `pre-question-${i}`,
+            hookContext: '',
+          },
+        }),
+        makeRecord({
+          uuid: `pre-a-${i}`,
+          parentUuid: `pre-u-${i}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `pre-answer-${i}` }] },
+        }),
+      );
+    }
+    records.push(
+      makeRecord({
+        uuid: 'comp-1',
+        parentUuid: 'pre-a-29',
+        type: 'system',
+        subtype: 'chat_compression',
+        systemPayload: {
+          compressedHistory: [
+            { role: 'user', parts: [{ text: 'compressed summary' }] },
+          ],
+        } as unknown as ChatRecord['systemPayload'],
+      }),
+    );
+    for (let i = 0; i < 2; i++) {
+      records.push(
+        makeRecord({
+          uuid: `post-u-${i}`,
+          parentUuid: i === 0 ? 'comp-1' : `post-a-${i - 1}`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `post-question-${i}` }] },
+          systemPayload: {
+            displayText: `post-question-${i}`,
+            hookContext: '',
+          },
+        }),
+        makeRecord({
+          uuid: `post-a-${i}`,
+          parentUuid: `post-u-${i}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `post-answer-${i}` }] },
+        }),
+      );
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    // The live recorder's 20-entry titleText window spans the compaction
+    // boundary; the cold projection must keep the same last 20 prompts.
+    expect(inputs.userDisplayTexts).toEqual([
+      ...Array.from({ length: 18 }, (_, k) => `pre-question-${k + 12}`),
+      'post-question-0',
+      'post-question-1',
+    ]);
+  });
+
+  it('counts user prompts so a multi-step final turn keeps every prompt in the projection', () => {
+    const records: ChatRecord[] = [];
+    for (let p = 0; p < 3; p++) {
+      records.push(
+        makeRecord({
+          uuid: `u-${p}`,
+          parentUuid: p === 0 ? null : `a-${p - 1}-24`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt-${p}` }] },
+          systemPayload: { displayText: `prompt-${p}`, hookContext: '' },
+        }),
+      );
+      for (let s = 0; s < 25; s++) {
+        records.push(
+          makeRecord({
+            uuid: `a-${p}-${s}`,
+            parentUuid: s === 0 ? `u-${p}` : `a-${p}-${s - 1}`,
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: `step-${p}-${s}` }] },
+          }),
+        );
+      }
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    expect(inputs.userDisplayTexts).toEqual([
+      'prompt-0',
+      'prompt-1',
+      'prompt-2',
+    ]);
+    expect(inputs.history.some((entry) => entry.role === 'user')).toBe(true);
+  });
 });

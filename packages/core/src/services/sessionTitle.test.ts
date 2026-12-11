@@ -1631,6 +1631,29 @@ describe('normalizeForEchoCompare', () => {
 });
 
 describe('tryGenerateSessionTitleFromHistory', () => {
+  it('returns a structured no_client outcome when the base LLM client throws uninitialized', async () => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Should not generate' },
+    });
+    (config.getBaseLlmClient as ReturnType<typeof vi.fn>).mockImplementation(
+      () => {
+        throw new Error(
+          'BaseLlmClient not initialized. Ensure authentication has occurred and ContentGenerator is ready.',
+        );
+      },
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_client' });
+  });
+
   it('prefers the fast model when configured even with allowMainModelFallback', async () => {
     const { config, generateJson } = makeConfig({
       fastModel: 'qwen-turbo',
