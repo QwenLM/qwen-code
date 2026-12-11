@@ -64,9 +64,10 @@ import {
   sendGenerationClosedError,
   sendUntrustedWorkspaceResponse,
 } from '../workspace-route-runtime.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  WorkspaceGenerationClosedError,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import type { DaemonWorkspaceService } from '../workspace-service/index.js';
@@ -1996,6 +1997,7 @@ export function registerWorkspaceExtensionRoutes(
       sessionIds?: readonly string[];
       deadlineMs?: number;
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     } = {},
   ): void => {
     if (
@@ -2354,6 +2356,13 @@ export function registerWorkspaceExtensionRoutes(
         return;
       }
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+      if (versioned === true && runtime.routeFileSystemFactory.sshWorkspace) {
+        res.status(501).json({
+          code: 'ssh_workspace_operation_unsupported',
+          error: 'Versioned extension installs do not support SSH workspaces.',
+        });
+        return;
+      }
       targetRuntime = runtime;
       initialActivation =
         versioned === true
@@ -2371,10 +2380,9 @@ export function registerWorkspaceExtensionRoutes(
       res.status(400).json({ error: 'Invalid initial activation' });
       return;
     }
+    const versionedRuntime = versioned === true ? targetRuntime : undefined;
     const installWorkspaceCwd =
-      targetRuntime && versioned === true
-        ? targetRuntime.workspaceCwd
-        : boundWorkspace;
+      versionedRuntime?.workspaceCwd ?? boundWorkspace;
     const manager = primaryController.createExtensionManager(
       installWorkspaceCwd,
       true,
@@ -2471,22 +2479,26 @@ export function registerWorkspaceExtensionRoutes(
       },
       {
         deadlineMs: EXTENSION_PREPARE_DEADLINE_MS,
-        ...(targetRuntime && versioned === true
+        ...(versionedRuntime
           ? {
-              assertGenerationOpen: () =>
-                targetRuntime.generationGuard?.assertOpen(),
-              warningWorkspace: {
-                workspaceId: targetRuntime.workspaceId,
-                workspaceCwd: targetRuntime.workspaceCwd,
+              targetRuntime: versionedRuntime,
+              assertGenerationOpen: () => {
+                if (
+                  workspaceRegistry?.getByWorkspaceId(
+                    versionedRuntime.workspaceId,
+                  ) !== versionedRuntime
+                ) {
+                  throw new WorkspaceGenerationClosedError();
+                }
+                versionedRuntime.generationGuard?.assertOpen();
               },
             }
           : {}),
         ...(workspaceRegistry
           ? {
-              refreshRuntimes:
-                targetRuntime && versioned === true
-                  ? [targetRuntime]
-                  : () => workspaceRegistry.listAll(),
+              refreshRuntimes: versionedRuntime
+                ? [versionedRuntime]
+                : () => workspaceRegistry.listAll(),
             }
           : {}),
       },

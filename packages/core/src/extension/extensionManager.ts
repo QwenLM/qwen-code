@@ -2995,6 +2995,7 @@ export class ExtensionManager {
       scope: 'user',
     },
     signal?: AbortSignal,
+    validateIdentity?: (identity: ExtensionIdentity) => void,
   ): Promise<Extension> {
     if (!previousExtensionConfig) {
       const endMutation = this.beginMutation('installExtension');
@@ -3008,6 +3009,7 @@ export class ExtensionManager {
           ...(cwd ? { cwd } : {}),
           ...(signal ? { signal } : {}),
         });
+        validateIdentity?.(prepared.identity);
         const committed = await this.commitPreparedExtensionInternal(
           prepared,
           false,
@@ -4418,7 +4420,7 @@ export class ExtensionManager {
       getAllLoadedExtensions: () => this.getAllLoadedExtensions(),
       resolveExpectedId: (name, meta) =>
         getExtensionId({ name, version: '' }, meta),
-      install: (metadata) =>
+      install: (metadata, validateIdentity) =>
         this.installExtension(
           metadata,
           options?.requestConsent,
@@ -4431,6 +4433,8 @@ export class ExtensionManager {
             versioned: true,
             skipManifestWrite: true,
           },
+          undefined,
+          validateIdentity,
         ),
       extractCommittedWarnings: (error) =>
         isExtensionCommittedWithWarningsError(error) ? error : undefined,

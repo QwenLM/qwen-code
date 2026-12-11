@@ -6668,7 +6668,13 @@ export interface ExtensionArchiveInstallRequest {
 
 export type ExtensionInitialActivation =
   | { scope: 'user' }
-  | { scope: 'workspace'; workspaceId: string };
+  | { scope: 'workspace'; workspaceId: string; versioned?: false }
+  | {
+      scope: 'workspace';
+      workspaceId: string;
+      versioned: true;
+      declarationOwned?: boolean;
+    };
 
 export interface ExtensionManagementInstallRequest
   extends ExtensionInstallRequest {

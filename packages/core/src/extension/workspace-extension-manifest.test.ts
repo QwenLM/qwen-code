@@ -2399,13 +2399,23 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(after.generation).toBe(before.generation);
   });
 
-  it('rejects sync when a declared link resolves to an extension with a different name', async () => {
-    const { wsMain, makeManager } = await setupHarness();
+  it('rejects a differently named link without replacing the existing workspace slot', async () => {
+    const { sourcesDir, wsMain, store, makeManager } = await setupHarness();
+    const mgr = await makeManager(wsMain);
+    const src = await createLocalSource(sourcesDir, 'actual-foo', '1.0.0');
+    const existing = await install(mgr, wsMain, src, 'local-only');
+    const installed = await store.readSnapshot();
+    const before = await store.setSkillWorkspaceOverrides(
+      existing,
+      wsMain,
+      { review: false },
+      installed.extensions[existing.id]?.artifactGeneration ?? 0,
+    );
     const extDir = path.join(wsMain, 'plugins', 'actual-foo');
     await fs.mkdir(extDir, { recursive: true });
     await fs.writeFile(
       path.join(extDir, 'qwen-extension.json'),
-      JSON.stringify({ name: 'actual-foo', version: '1.0.0' }),
+      JSON.stringify({ name: 'actual-foo', version: '2.0.0' }),
     );
     await writeWorkspaceExtensionsManifest(wsMain, {
       version: 1,
@@ -2417,16 +2427,12 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       },
     });
 
-    const mgr = await makeManager(wsMain);
     await expect(mgr.syncWorkspaceExtensions()).rejects.toThrow(
       /Integrity mismatch for "declared-bar"/i,
     );
-    const snapshot = await mgr.getExtensionStoreSnapshot();
-    const committed = Object.values(snapshot.extensions).find(
-      (entry) => entry.name === 'actual-foo',
-    );
-    expect(committed?.declarationOwned).toBeUndefined();
-    expect(committed?.workspaceOverrides).toEqual({});
+    const after = await store.readSnapshot();
+    expect(after.extensions).toEqual(before.extensions);
+    expect(after.generation).toBe(before.generation);
   });
 
   it('does not re-prompt a declared default on reinstall but still prompts for an unsupplied setting', async () => {

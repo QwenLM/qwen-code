@@ -11,6 +11,7 @@ import { promises as fsp } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
+import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
   ExtensionManager,
   hashDaemonWorkspace,
@@ -3977,11 +3978,69 @@ describe('extension management v2 REST', () => {
         pollOperation(h.app, started.body.operationId),
       ).resolves.toMatchObject({ status: 'failed' });
       expect(commit).not.toHaveBeenCalled();
+      expect(
+        h.primary.bridge.broadcastExtensionsChanged,
+      ).not.toHaveBeenCalled();
+      expect(
+        h.secondary.bridge.broadcastExtensionsChanged,
+      ).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a versioned install at the store lock if its target has started draining', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-versioned-draining');
+    await fsp.mkdir(source);
+    const store = new ExtensionStore({
+      extensionsDir: path.join(h.scratch, 'extensions'),
+      versionsDir: path.join(h.scratch, 'versions'),
+      storeDir: path.join(h.scratch, 'store'),
+      enablementPath: path.join(h.scratch, 'extension-enablement.json'),
+    });
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'prepareExtensionInstall',
+    ).mockResolvedValue({} as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'commitPreparedExtension',
+    ).mockImplementation(async () => {
+      expect(h.registry.beginDrain(h.secondary)).toBe(true);
+      await store.setWorkspaceActivation(
+        { id: extensionId, name: 'demo' },
+        h.secondary.workspaceCwd,
+        'enabled',
+      );
+      throw new Error('The store should have rejected the stale generation');
+    });
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
       await expect(
-        fsp.access(
-          path.join(h.secondary.workspaceCwd, '.qwen', 'extensions.json'),
-        ),
-      ).rejects.toThrow();
+        pollOperation(h.app, started.body.operationId),
+      ).resolves.toMatchObject({
+        status: 'failed',
+        code: 'workspace_generation_closed',
+      });
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }

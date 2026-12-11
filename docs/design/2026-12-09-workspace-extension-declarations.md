@@ -97,6 +97,8 @@ Schema rules:
 
 Workspace requests to `POST /extensions/install` can opt into a versioned slot. The installation targets the named trusted workspace and returns the resolved identity; existing requests without that opt-in keep their current behavior.
 
+The operation reconciles only the target runtime directly. Periodic Serve reconciliation still observes the shared store generation and may refresh other runtimes at their normal turn boundaries.
+
 The shared-store lease change must be verified separately for reusing a cached slot and for adding a previously uncached one. While workspace A is in a turn, neither operation in workspace B may change A's selected resources. A successful declaration-owned install must leave no host-local workspace override unless a turn lease blocks adoption (the temporary override is then kept and cleared by the next refresh), and a rejected install must preserve B's prior declaration.
 
 ## Vertical Phased Delivery Plan
