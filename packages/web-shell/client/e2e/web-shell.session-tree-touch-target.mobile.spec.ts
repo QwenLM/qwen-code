@@ -81,19 +81,21 @@ test('enlarges the sub-session expander tap target without covering the session 
       return target.tagName.toLowerCase();
     };
     return {
-      toggleRight: t.right,
+      toggleWidth: t.width,
+      toggleHeight: t.height,
       titleLeft: ti?.left ?? null,
       hitAtTitleStart: ti ? hit(ti.left + 2, ti.top + ti.height / 2) : null,
       hitAtChevron: hit(t.x + t.width / 2, t.y + t.height / 2),
-      hitInGutter: hit(t.x - 12, t.y + t.height / 2),
+      hitBeforeToggle: hit(t.x - 2, t.y + t.height / 2),
     };
   });
 
   expect(geometry.titleLeft).not.toBeNull();
-  // The expander must stop before the title starts.
-  expect(geometry.toggleRight).toBeLessThanOrEqual(geometry.titleLeft!);
-  // Taps on the title open the session; the chevron and the gutter expand it.
+  // The inline pill is a real 40px target after the title; it doesn't expand
+  // backwards over the title to enlarge its tap area.
+  expect(geometry.toggleWidth).toBeGreaterThanOrEqual(40);
+  expect(geometry.toggleHeight).toBeGreaterThanOrEqual(40);
   expect(geometry.hitAtTitleStart).toBe('title');
   expect(geometry.hitAtChevron).toBe('toggle');
-  expect(geometry.hitInGutter).toBe('toggle');
+  expect(geometry.hitBeforeToggle).not.toBe('toggle');
 });

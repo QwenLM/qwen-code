@@ -2199,8 +2199,8 @@ button.livePendingSession:hover {
   }
 
   .sidebar:not([data-narrow]) .sessionRow:not(.archivedRow) .sessionTreeToggle {
-    min-height: 28px;
-    min-width: 38px;
+    min-height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
     padding-inline: 8px 6px;
     gap: 4px;
     font-size: 12px;
@@ -2209,7 +2209,8 @@ button.livePendingSession:hover {
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
-    min-height: 24px;
+    min-height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
     padding-inline: 6px 4px;
   }
 
@@ -2304,8 +2305,8 @@ button.livePendingSession:hover {
 .sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
-  min-height: 28px;
-  min-width: 38px;
+  min-height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
   padding-inline: 8px 6px;
   gap: 4px;
   font-size: 12px;
@@ -3623,19 +3624,12 @@ button.livePendingSession:hover {
   align-items: center;
 }
 
-/* Grow the tap target into the indent gutter only. Widening the box itself
-   would push its right edge past the title and swallow taps meant to open the
-   session, so the chevron keeps its 14px box and position. */
+/* The inline tree pill already expands after the title; preserve that control
+   and enlarge its own hit box without reaching back over the title. */
 .sidebar.mobileOpen .sessionRow .sessionTreeToggle,
 .sidebar.mobileOpen[data-narrow] .sessionRow .sessionTreeToggle {
-  z-index: 1;
-}
-
-.sidebar.mobileOpen .sessionRow .sessionTreeToggle::after,
-.sidebar.mobileOpen[data-narrow] .sessionRow .sessionTreeToggle::after {
-  content: '';
-  position: absolute;
-  inset: -13px 0 -13px -22px;
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
 }
 
 @media (pointer: coarse) {
@@ -3690,13 +3684,8 @@ button.livePendingSession:hover {
   }
 
   .sessionTreeToggle {
-    z-index: 1;
-  }
-
-  .sessionTreeToggle::after {
-    content: '';
-    position: absolute;
-    inset: -13px 0 -13px -22px;
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
   }
 }
 

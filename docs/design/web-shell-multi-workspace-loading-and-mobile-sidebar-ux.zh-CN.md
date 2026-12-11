@@ -91,9 +91,9 @@
    - 在 `@media (pointer: coarse)` / `.sidebar.mobileOpen` 下：
      - `Workspaces` 工具栏按钮（`.projectsHeaderAction`）与 `No-workspace` / `Recent` 的 `+` 按钮（`.projectsHeaderActions .workspaceHeaderAction`）统一放大至 `40×40px`（`flex: 0 0 40px`）、间距 `4px`；`.projectsHeader` 设为 `height: auto; flex-wrap: wrap` 且 `.projectsHeaderToggle` 设 `flex: 1 0 auto; white-space: nowrap`，使 4 个工具栏按钮在 320px/390px 下优雅换至第二行零重叠零溢出，而单个 `+` 按钮（如 `No-workspace +`）仍保持单行。
      - `.showAllSessions` 改为占满整行（`width: 100%; align-self: stretch`）、`min-height: 40px`、13px 字体与舒适内边距。
-     - `.sessionTreeToggle` 保持 14px 盒子与原位不变，由 `::after` 的 `inset: -13px 0 -13px -22px` **只向缩进槽方向**把热区扩到 36×40px。实测表明直接加宽盒子会让右缘在 390px 与 320px 下都越过标题左缘 10px，导致点击标题最左侧几个像素变成展开/折叠而不是打开会话。
+     - `.sessionTreeToggle` 保留上游标题后的 inline pill，自身命中盒至少 40×40px，与其它目标共用同一自定义属性。按上游树对齐后的既有高特异度移动选择器直接给定尺寸，不用伪元素向左覆盖标题。双视口实测点击标题仍打开会话、点击 pill 仍展开/折叠子会话。
      - Workspace 标题行与标题按钮（`.headerRow`、`.header`）统一 `min-height: 44px`，右侧操作按钮 `40×40px`。
-     - `SessionDetailsTooltip` 的 sheet 变体（`isSheet`）增加外层样式类 `styles.sessionDetailsSheet`，向 `AutofixPrActionButton` 传入 `compact={!isSheet}`，并将 sheet 内 PR/Issue 链接与行内操作按钮（Autofix / 刷新，排除方形复制按钮）放大至 `min-height: 40px`，保持桌面 hover tooltip 尺寸不变。
+     - `SessionDetailsTooltip` 的 sheet 变体（`isSheet`）增加外层样式类 `styles.sessionDetailsSheet`，向 `AutofixPrActionButton` 传入 `compact={!isSheet}`，并将 sheet 内 PR/Issue 链接与行内操作按钮（Autofix / 刷新，排除方形复制按钮）放大至 `min-height: 44px`，保持桌面 hover tooltip 尺寸不变。
 3. **长列表 Sticky Workspace Header（`WorkspaceSection.tsx`、`WorkspaceSection.module.css`）**：
    - 为展开状态的 workspace 标题应用 `position: sticky; top: 0; z-index: 2; background: var(--sidebar-background)`：`renderSessions` 为真（非主 workspace）时挂在 `.headerRow`；`renderSessions` 为假（主 workspace，会话体作为兄弟节点渲染在 `[data-sidebar-workspace]` 内）时挂在 `.section`。
    - 已核实标题到 `.body` 滚动容器之间无 `overflow: hidden` 祖先；`.selectionHeader` 位于 `.body` 外部上方，Portal 弹层处于 `z-50+`，不会互相遮挡。

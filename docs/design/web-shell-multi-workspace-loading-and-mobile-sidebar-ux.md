@@ -220,18 +220,19 @@ Furthermore:
        single-button headers (`No-workspace +`) stay on one row.
      - `.showAllSessions`: full-width (`width: 100%; align-self: stretch`),
        `min-height: 40px`, comfortable padding and 13px text.
-     - `.sessionTreeToggle`: the chevron keeps its 14px box and position; a
-       `::after` inset of `-13px 0 -13px -22px` grows the tap target to 36×40px
-       **into the indent gutter only**. Widening the box itself was measured to
-       push its right edge 10px past the title on both 390px and 320px, so a tap
-       on the first pixels of the title toggled the tree instead of opening the
-       session.
+     - `.sessionTreeToggle`: preserve the inline pill after the title and make
+       its own hit box at least 40×40px, with the same custom property used by
+       the other targets. After the upstream tree alignment change, the existing
+       high-specificity mobile selectors are sized directly; no pseudo-element
+       reaches backwards over the title. Measured hit-testing confirms the
+       title still opens the session and the pill still toggles the tree at both
+       390px and 320px.
      - Workspace header row & toggle button (`.headerRow`, `.header`):
        `min-height: 44px`; workspace action button `40×40px`.
      - `SessionDetailsTooltip` sheet variant (`isSheet`): add dedicated sheet
        container class (`styles.sessionDetailsSheet`), pass `compact={!isSheet}`
        to `AutofixPrActionButton`, and size PR/issue links and sheet row buttons
-       (Autofix / refresh, excluding the square copy button) to `min-height: 40px`
+       (Autofix / refresh, excluding the square copy button) to `min-height: 44px`
        inside the sheet while keeping desktop hover tooltip geometry untouched.
 3. **Sticky workspace headers (`WorkspaceSection.tsx`,
    `WorkspaceSection.module.css`)**:
