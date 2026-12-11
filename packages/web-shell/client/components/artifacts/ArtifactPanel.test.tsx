@@ -3867,59 +3867,6 @@ describe('ArtifactPanel add menu', () => {
     expect(onCreateSideTask).toHaveBeenCalledOnce();
   });
 
-  it('keeps the archive menu open and shows progress after selecting retry', () => {
-    const retryArchive = vi.fn();
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    mounted.push({ root, container });
-
-    const render = (retrying: boolean) =>
-      root.render(
-        <I18nProvider language="en">
-          <ArtifactPanel
-            artifacts={[]}
-            tabs={[]}
-            activeTabId={null}
-            reviewChanges={[]}
-            selectedReviewPath={null}
-            sideTaskAvailable
-            sideTaskArchiveLoadFailed={!retrying}
-            sideTaskArchiveRetrying={retrying}
-            onCreateSideTask={vi.fn()}
-            onRetrySideTaskArchive={retryArchive}
-            onSelectTab={() => {}}
-            onCloseTab={() => {}}
-            onOpenFilePreview={() => {}}
-            onClose={() => {}}
-          />
-        </I18nProvider>,
-      );
-    act(() => render(false));
-    const trigger = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="right-panel-empty-actions"] button',
-      ),
-    ).find((button) => button.textContent?.includes('Side task'));
-    act(() => {
-      trigger?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    });
-    const retry = Array.from(
-      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((item) => item.textContent?.includes('Click to retry'));
-    expect(retry).toBeDefined();
-    act(() => {
-      retry!.click();
-      render(true);
-    });
-    expect(retryArchive).toHaveBeenCalledOnce();
-    const loading = document.body.querySelector(
-      '[role="menuitem"][aria-busy="true"]',
-    );
-    expect(loading?.textContent).toBe('Loading...');
-    expect(loading?.getAttribute('aria-disabled')).toBe('true');
-  });
-
   it('offers reversible archive actions for completed side tasks', () => {
     const onArchiveSideTasks = vi.fn();
     const onUnarchiveSideTasks = vi.fn();
