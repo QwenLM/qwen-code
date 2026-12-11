@@ -48,6 +48,7 @@ export interface PromptSettledCloseController<
     excludeSessionId?: string,
     shouldStop?: () => boolean,
     additionalCanClose?: (entry: TEntry) => boolean,
+    beforeFirstClose?: () => void,
   ): Promise<boolean>;
 }
 
@@ -236,6 +237,7 @@ export function createPromptSettledCloseController<
     excludeSessionId?: string,
     shouldStop?: () => boolean,
     additionalCanClose?: (entry: TEntry) => boolean,
+    beforeFirstClose?: () => void,
   ): Promise<boolean> =>
     reclaimDetachedRetainedSessions({
       ...(excludeSessionId ? { excludeSessionId } : {}),
@@ -244,6 +246,7 @@ export function createPromptSettledCloseController<
       canClose: (entry) =>
         isAutoCloseCandidate(entry) && (additionalCanClose?.(entry) ?? true),
       closeEntry: (entry) => closeForTrigger(entry, 'session_limit'),
+      ...(beforeFirstClose ? { beforeFirstClose } : {}),
     });
 
   return {
@@ -281,6 +284,8 @@ export async function reclaimDetachedRetainedSessions<
   shouldStop?: () => boolean;
   canClose: (entry: TEntry) => boolean;
   closeEntry: (entry: TEntry) => Promise<void>;
+  /** Runs once, immediately before the first destructive close. */
+  beforeFirstClose?: () => void;
 }): Promise<boolean> {
   const ordered = orderDetachedRetainedSessions(opts.entries).filter(
     (entry) => entry.sessionId !== opts.excludeSessionId,
@@ -296,7 +301,10 @@ export async function reclaimDetachedRetainedSessions<
     ) {
       continue;
     }
-    attempted = true;
+    if (!attempted) {
+      opts.beforeFirstClose?.();
+      attempted = true;
+    }
     await opts.closeEntry(entry);
   }
   return attempted;

@@ -143,6 +143,7 @@ async function sweepOldSessionDirs(
 
   // Sweep empty roots only for Qwen-owned global storage. Project-local roots
   // such as <projectDir>/subagents/ should remain stable for file watchers.
+  if (opts.signal?.aborted) result.completed = false;
   if (opts.removeEmptyRoot !== false && !opts.signal?.aborted) {
     await rmdir(root).catch(() => {});
   }
@@ -394,5 +395,6 @@ export async function cleanupOldDebugLogs(
     );
   }
 
+  if (opts.signal?.aborted) result.completed = false;
   return result;
 }

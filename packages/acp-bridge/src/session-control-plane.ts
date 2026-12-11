@@ -4395,11 +4395,16 @@ export function createSessionControlPlane(
     createCapacityEvictionController<SessionEntry>({
       maxSessions,
       getUsedSlots: () => activeSessionSlots() + capacityEviction.reservedSlots,
-      reclaimDetachedForCapacity: (excludeSessionId, shouldStop) =>
+      reclaimDetachedForCapacity: (
+        excludeSessionId,
+        shouldStop,
+        beforeFirstClose,
+      ) =>
         promptSettledClose.reclaimForCapacity(
           excludeSessionId,
           shouldStop,
           (entry) => !hasLocalIdleEvictionBlocker(entry, retiringSessions),
+          beforeFirstClose,
         ),
       getCandidates: () => byId.values(),
       isEligible: (e) =>

@@ -238,6 +238,23 @@ describe('cleanupOldFileHistoryBackups', () => {
     });
     expect(r).toEqual({ removed: 0, errors: 0, completed: false });
   });
+
+  it('reports an incomplete sweep when aborted inside the final batch', async () => {
+    const old = new Date(Date.now() - 60 * MS_PER_DAY);
+    mkSessionDir(fileHistoryRoot, 's1', old);
+    mkSessionDir(fileHistoryRoot, 's2', old);
+    const controller = new AbortController();
+    // Both dirs fit in one batch, so the loop never re-checks the signal at
+    // its head: only the post-loop check can report this sweep as incomplete.
+    vi.spyOn(fsPromises, 'rm').mockImplementationOnce(async () => {
+      controller.abort();
+    });
+    const r = await cleanupOldFileHistoryBackups({
+      cutoffDate: cutoff,
+      signal: controller.signal,
+    });
+    expect(r.completed).toBe(false);
+  });
 });
 
 describe('cleanupOldSubagentTranscripts', () => {

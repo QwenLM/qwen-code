@@ -311,6 +311,7 @@ export interface CapacityEvictionDeps<T extends IdleEvictionCandidateSnapshot> {
   readonly reclaimDetachedForCapacity?: (
     excludeSessionId?: string,
     shouldStop?: () => boolean,
+    beforeFirstClose?: () => void,
   ) => Promise<boolean>;
   readonly minIdleMs: number;
 }
@@ -466,13 +467,14 @@ export function createCapacityEvictionController<
         return { bypassed: true, release: () => {} };
       }
       if (deps.reclaimDetachedForCapacity) {
-        // Admission precedes every destructive close: an overload, drain, or
-        // total-limit rejection must leave the detached-retained sessions
-        // alive. `beforeEvict` is idempotent and each caller releases it.
-        opts.beforeEvict?.();
         await deps.reclaimDetachedForCapacity(
           opts.excludeSessionId,
           () => deps.getUsedSlots() < deps.maxSessions,
+          // Admission precedes the first destructive close, so an overload,
+          // drain, or total-limit rejection leaves detached-retained sessions
+          // alive. Hooking the close (not the reclaim call) keeps admission
+          // unreserved when there is nothing to close. Idempotent per caller.
+          opts.beforeEvict,
         );
         opts.beforeCheck?.();
         if (opts.shouldBypass?.()) {
