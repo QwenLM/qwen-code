@@ -65,7 +65,8 @@ and `remove` (the definition is gone from the settings file).
 - Both dialogs mark unhealthy hooks and let the user toggle one hook without
   leaving the dialog.
 - Every write preserves the rest of the settings file: sibling hooks, unrelated
-  keys, comments, formatting, and entries an external tool injected.
+  keys, comments and formatting outside the modified event block, and entries
+  an external tool injected.
 
 ## Scope boundaries
 
@@ -224,7 +225,9 @@ hook's key cannot shadow the key the user pasted.
 
 - Disabled-list edits read the scope's raw `hooks.disabled`, add or remove
   entries, and write the list back through `settings.setValue`, which merges
-  only that path into the file and preserves comments and formatting. An empty
+  only that path into the file and preserves comments and formatting outside the
+  modified event subtree. The edited event array may be re-serialized normally.
+  An empty
   result removes the key rather than writing `[]`.
 - Enabling removes both the key entry and the name entry for that hook, because
   either form disables it. It then reports any other scope whose list still
