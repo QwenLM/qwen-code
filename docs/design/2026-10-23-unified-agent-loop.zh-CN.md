@@ -2,7 +2,7 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore 和 Ink TUI 已删除各自的当前 loop（第 5 步）；该设置对 ACP 会话已不再生效，它的当前 loop 等单测都运行在共享 loop 上之后删除。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore、Ink TUI 和 OpenTUI 已删除各自的当前 loop（第 5 步）；该设置对 ACP 会话已不再生效，它的当前 loop 等单测都运行在共享 loop 上之后删除。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
   - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
@@ -489,6 +489,8 @@ PR 4c 覆盖轮次的其余部分。实时轮次已经会发出工具批接着�
 
 #17045 的第 3 步让 OpenTUI 的每次模型请求和工具批在一次 `runAgentLoop` 调用中运行。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次逐个读取事件，并自行驱动下一轮。两种循环实现都会把本轮的调用和停止原因传给 `onRoundEnd`，并等待它返回。OpenTUI 通知调用方模型流已结束，再等待交接调度器。交接后才开始处理工具批，包括重放和结果收尾。交接前关闭轮次会跳过整个工具批。重试续发在工具批开始前把已配对的结果加入重放记账。TUI 对拍套件比较两种循环，并根据事件总线适配器的日志和 prompt ID 验证 OpenTUI 轮次。在内核上，被取消的轮次会越过截止时间等待正在运行的工具批，与过程式 loop 相同，因此下一条 prompt 不会在工具批的工具仍在运行时开始。
 
+第 5 步删除 OpenTUI 的当前 loop：每个模型轮都在共享 loop 上运行，`experimental.unifiedAgentLoop` 对 OpenTUI 不再生效。斜杠命令运行的工具仍只在本轮的调度器上运行，与 Ink 相同。删除之前，live 轮次的单测已迁到内核上的共享 loop。它们固定了一处此前没有列出的差异：在内核上，调用未经决定就离开调度器时，它的审批会在工具批结束时于 JSON 输出中以拒绝关闭；当前 loop 和不走内核的共享 loop 会让它保持未决。
+
 ### AgentCore 迁到共享 loop（PR 5）
 
 AgentCore 的推理循环（`agent-core.ts` 中的 `runReasoningLoop`）在每个入口下运行所有子代理、后台和 fork agent、workflow agent 以及进程内 teammate。它在 agent 自己的 `LlmChat` 上发出每一轮并自己解析流的 chunk，在新的 `CoreToolScheduler` 上运行这一轮的调用，把父 agent 的消息加在结果之后，一轮没有调用工具时等待消息或要求给出最终结果，并把各种停止映射到 `terminateMode`。它分以下几步迁移：
@@ -676,7 +678,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 
 续发请求在现有 loop 上使用自己的 prompt id，在共享 loop 上沿用这一轮的 prompt id；对拍测试把两者视为相同。
 
-**TUI 场景**（`integration-tests/interactive/tui-agent-loop-parity.test.ts`）。`QWEN_E2E_RENDERER` 选定的 TUI（Ink 或 OpenTUI）在伪终端里对着假服务器运行。测试比较两次运行实际发送的请求体（包括 system prompt、提供的工具和每条消息的 `reasoning_content`）以及会话的聊天记录（包括 usage）。它还检查每次运行的请求数，并通过 debug 日志确认只有开启设置的那次运行在共享 loop 上发送模型轮、运行工具批，且数目等于场景规定的数目。Ink TUI 删除当前 loop 之后，Ink 场景只在共享 loop 和内核上运行；OpenTUI 仍保留关闭设置的那次运行。对于既不发送也不记录任何内容的场景（例如被拦截的 prompt），改为检查每次运行最后屏幕上的提示；除此之外不比较屏幕，因为屏幕按定时器重绘：
+**TUI 场景**（`integration-tests/interactive/tui-agent-loop-parity.test.ts`）。`QWEN_E2E_RENDERER` 选定的 TUI（Ink 或 OpenTUI）在伪终端里对着假服务器运行。测试比较两次运行实际发送的请求体（包括 system prompt、提供的工具和每条消息的 `reasoning_content`）以及会话的聊天记录（包括 usage）。它还检查每次运行的请求数，并通过 debug 日志确认每次运行都在共享 loop 上发送模型轮、运行工具批，且数目等于场景规定的数目，并且只有走内核的那次运行在内核上发送模型轮。Ink TUI 和 OpenTUI 删除当前 loop 之后，场景只在共享 loop 和内核上运行。对于既不发送也不记录任何内容的场景（例如被拦截的 prompt），改为检查每次运行最后屏幕上的提示；除此之外不比较屏幕，因为屏幕按定时器重绘：
 
 - 纯文本，以及带 thought 的流式文本；
 - 先有 thought 再调用工具，第二个请求会回传这段 reasoning；
@@ -699,7 +701,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 - 拦截的 UserPromptSubmit hook；
 - 拦截一次的 Stop hook。
 
-在 OpenTUI 上，套件不运行 Goal、后台通知、cron 和 teammate 场景，因为 OpenTUI 不会发起这些轮次；从 PR 4b 起，它也检查共享 loop 上的工具批。它的重试场景和工具运行期间排队输入的场景覆盖 PR 4c。在 OpenTUI 上，重放的调用是预期差异：该场景检查只有开启设置的那次运行就地应答它。
+在 OpenTUI 上，套件不运行 Goal、后台通知、cron 和 teammate 场景，因为 OpenTUI 不会发起这些轮次；从 PR 4b 起，它也检查共享 loop 上的工具批。它的重试场景和工具运行期间排队输入的场景覆盖 PR 4c。在 OpenTUI 保留当前 loop 期间，重放的调用是预期差异；现在该场景在两个 TUI 上都检查每次运行就地应答它。
 
 对拍测试在 integration 任务中运行，TUI 套件在 Ink 上运行；OpenTUI 交互 E2E 任务在 main 和每晚运行，在 OpenTUI 上运行 TUI 套件。每晚的 E2E 运行（以及手动触发的运行）还会在一个不带沙箱的 Linux 分支上，在设置开启的情况下运行完整的集成测试；入口修改默认值时等待的就是这个定时任务。
 
