@@ -3512,10 +3512,10 @@ export class BridgeClient implements Client {
     const turnOrder = turnId
       ? entry.artifacts.resolveTurnOrder?.(turnId)
       : undefined;
-    const turn = {
-      ...baseTurn,
-      ...(envelopePromptId ? { promptId: envelopePromptId } : {}),
-    };
+    const turn =
+      envelopePromptId === baseTurn.promptId
+        ? baseTurn
+        : { promptId: envelopePromptId };
     const artifacts = extractCappedArtifactInputs(
       rawArtifacts,
       entry.artifacts.inputBatchLimit(),

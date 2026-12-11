@@ -644,6 +644,11 @@ function remapSessionArtifactForFork(
   sourceSessionId: string,
   newSessionId: string,
 ): PersistedSessionArtifact {
+  const sourceTurnPrefix = `${sourceSessionId}########`;
+  const remapTurnId = (turnId: string): string =>
+    turnId.startsWith(sourceTurnPrefix)
+      ? `${newSessionId}########${turnId.slice(sourceTurnPrefix.length)}`
+      : turnId;
   const identityKey = sessionArtifactIdentityKey(artifact);
   const id = identityKey
     ? stableSessionArtifactId(newSessionId, identityKey)
@@ -656,10 +661,12 @@ function remapSessionArtifactForFork(
     id,
     retention:
       artifact.retention === 'pinned' ? 'restorable' : artifact.retention,
+    ...(artifact.turnId ? { turnId: remapTurnId(artifact.turnId) } : {}),
     ...(artifact.turnAttributions
       ? {
           turnAttributions: artifact.turnAttributions.map((entry) => ({
             ...entry,
+            turnId: remapTurnId(entry.turnId),
           })),
         }
       : {}),

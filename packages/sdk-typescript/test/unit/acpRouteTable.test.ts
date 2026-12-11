@@ -403,12 +403,12 @@ describe('acpRouteTable – matchRoute', () => {
         result!.segments,
         undefined,
         'GET',
-        new URLSearchParams('turnId=turn-1&turnIds=turn-2,turn-3'),
+        new URLSearchParams('turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3'),
       ),
     ).toEqual({
       sessionId: 's8',
       turnId: 'turn-1',
-      turnIds: 'turn-2,turn-3',
+      turnIds: ['turn,2', 'turn-3'],
     });
   });
 

@@ -1732,11 +1732,11 @@ describe('DaemonClient', () => {
       await expect(
         client.listSessionArtifacts('session/1', 'client-1', {
           turnId: 'turn-1',
-          turnIds: ['turn-2', 'turn-3'],
+          turnIds: ['turn,2', 'turn-3'],
         }),
       ).resolves.toEqual(envelope);
       expect(calls[1]).toMatchObject({
-        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn-2%2Cturn-3',
+        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3',
         method: 'GET',
         headers: {
           'x-qwen-client-id': 'client-1',

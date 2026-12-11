@@ -11109,7 +11109,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         params: {
           sessionId: 'sess-1',
           turnId: 'turn-1',
-          turnIds: 'turn-2,turn-3',
+          turnIds: ['turn,2', 'turn-3'],
         },
       });
       const frames = await takeFrames(await streamRes, 2);
@@ -11128,7 +11128,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       expect(bridge.lastArtifactListFilter).toEqual({
         turnId: 'turn-1',
-        turnIds: ['turn-2', 'turn-3'],
+        turnIds: ['turn,2', 'turn-3'],
       });
     });
 

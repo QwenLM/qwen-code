@@ -14434,18 +14434,15 @@ export function createSessionControlPlane(
         throw standaloneWorkingDirectoryMissingError();
       }
       const clientId = resolveTrustedClientId(entry, context?.clientId);
-      await entry.prepareArtifactWorkspace?.();
       const defaultTurnId = activeArtifactTurnId(entry);
       const input = makeClientArtifactInput(artifact, clientId, defaultTurnId);
+      await entry.prepareArtifactWorkspace?.();
       const result: SessionArtifactMutationResult =
         await entry.artifacts.upsertMany([input], {
           validationStrict: true,
           persistenceStrict: false,
         });
-      const publishedTurnId =
-        result.changes.find((change) => change.artifact?.turnId)?.artifact
-          ?.turnId ?? defaultTurnId;
-      publishArtifactChanges(entry, result.changes, clientId, publishedTurnId);
+      publishArtifactChanges(entry, result.changes, clientId, input.turnId);
       const warnings = [...(result.warnings ?? [])];
       return warnings.length > 0 ? { ...result, warnings } : result;
     },

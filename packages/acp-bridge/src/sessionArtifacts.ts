@@ -379,10 +379,10 @@ export class SessionArtifactStore {
   }
 
   private recordTurnOrder(turnId: string, explicitOrder?: number): number {
+    const existing = this.turnOrderByTurnId.get(turnId);
+    if (existing !== undefined) return existing;
     if (explicitOrder !== undefined) {
-      if (!this.turnOrderByTurnId.has(turnId)) {
-        this.turnOrderByTurnId.set(turnId, explicitOrder);
-      }
+      this.turnOrderByTurnId.set(turnId, explicitOrder);
       if (explicitOrder > this.nextTurnOrder) {
         this.nextTurnOrder = explicitOrder;
       }
@@ -392,56 +392,22 @@ export class SessionArtifactStore {
   }
 
   private seedRestoredTurnOrders(): void {
-    const observations: Array<{
-      turnId: string;
-      updatedAt: string;
-      tieBreaker: number;
-    }> = [];
-    let tieBreaker = 0;
-    const orderedArtifacts = Array.from(this.artifacts.values()).sort(
-      (a, b) => a.insertSeq - b.insertSeq,
-    );
-    for (const artifact of orderedArtifacts) {
-      for (const entry of artifact.turnAttributions ?? []) {
-        observations.push({
-          turnId: entry.turnId,
-          updatedAt: entry.updatedAt,
-          tieBreaker: tieBreaker++,
-        });
+    // Snapshot timestamps are write times, not admission order. Restored turns
+    // tie at zero so they cannot displace another artifact's persisted latest
+    // turn, but admitted live turns (including deferred writes) still can.
+    for (const [turnId, order] of this.turnOrderByTurnId) {
+      if (order === 0) this.turnOrderByTurnId.delete(turnId);
+    }
+    for (const artifact of this.artifacts.values()) {
+      for (const { turnId } of artifact.turnAttributions ?? []) {
+        if (!this.turnOrderByTurnId.has(turnId)) {
+          this.turnOrderByTurnId.set(turnId, 0);
+        }
       }
       if (artifact.turnId) {
-        observations.push({
-          turnId: artifact.turnId,
-          updatedAt: artifact.updatedAt,
-          tieBreaker: tieBreaker++,
-        });
-      }
-    }
-    observations.sort(
-      (a, b) =>
-        a.updatedAt.localeCompare(b.updatedAt) || a.tieBreaker - b.tieBreaker,
-    );
-    // Assign restored historical turns non-positive orders so they stay strictly
-    // behind any live or pre-restore deferred turn orders (>= 1) while keeping
-    // chronological order among themselves.
-    const historicalTurnIds: string[] = [];
-    const seenHistorical = new Set<string>();
-    for (const observation of observations) {
-      if (
-        !this.turnOrderByTurnId.has(observation.turnId) &&
-        !seenHistorical.has(observation.turnId)
-      ) {
-        seenHistorical.add(observation.turnId);
-        historicalTurnIds.push(observation.turnId);
-      }
-    }
-    const startOrder = -historicalTurnIds.length;
-    for (let i = 0; i < historicalTurnIds.length; i++) {
-      this.turnOrderByTurnId.set(historicalTurnIds[i]!, startOrder + i);
-    }
-    for (const artifact of orderedArtifacts) {
-      if (artifact.turnId) {
-        artifact.latestTurnOrder = this.turnOrderByTurnId.get(artifact.turnId);
+        const order = this.turnOrderByTurnId.get(artifact.turnId) ?? 0;
+        this.turnOrderByTurnId.set(artifact.turnId, order);
+        artifact.latestTurnOrder = order;
       }
     }
   }
@@ -636,7 +602,16 @@ export class SessionArtifactStore {
             }
             throw error;
           }
-          const updated = mergeArtifact(existing, artifact);
+          const admittedOrder = existing.turnId
+            ? this.turnOrderByTurnId.get(existing.turnId)
+            : undefined;
+          const updated = mergeArtifact(
+            admittedOrder === undefined ||
+              admittedOrder === existing.latestTurnOrder
+              ? existing
+              : { ...existing, latestTurnOrder: admittedOrder },
+            artifact,
+          );
           if (updated.changed) {
             const supersededHosted =
               updated.artifact.id === existing.id &&
@@ -1071,11 +1046,6 @@ export class SessionArtifactStore {
       let expectedExpiredDrops = 0;
       const droppedLegacyIds: string[] = [];
       this.artifacts.clear();
-      for (const [turnId, order] of this.turnOrderByTurnId) {
-        if (order <= 0) {
-          this.turnOrderByTurnId.delete(turnId);
-        }
-      }
       this.tombstonedIds.clear();
       this.tombstonedClientIds.clear();
       this.stickyEphemeralIds.clear();
@@ -1423,8 +1393,6 @@ export class SessionArtifactStore {
     persistenceSeq: number;
     durableEventsSinceSnapshot: number;
     consecutiveSnapshotFailures: number;
-    turnOrderByTurnId: Map<string, number>;
-    nextTurnOrder: number;
     tombstonedIds: Set<string>;
     tombstonedClientIds: Map<string, string | undefined>;
     stickyEphemeralIds: Set<string>;
@@ -1445,8 +1413,6 @@ export class SessionArtifactStore {
       persistenceSeq: this.persistenceSeq,
       durableEventsSinceSnapshot: this.durableEventsSinceSnapshot,
       consecutiveSnapshotFailures: this.consecutiveSnapshotFailures,
-      turnOrderByTurnId: new Map(this.turnOrderByTurnId),
-      nextTurnOrder: this.nextTurnOrder,
       tombstonedIds: new Set(this.tombstonedIds),
       tombstonedClientIds: new Map(this.tombstonedClientIds),
       stickyEphemeralIds: new Set(this.stickyEphemeralIds),
@@ -1464,8 +1430,6 @@ export class SessionArtifactStore {
     persistenceSeq: number;
     durableEventsSinceSnapshot: number;
     consecutiveSnapshotFailures: number;
-    turnOrderByTurnId: Map<string, number>;
-    nextTurnOrder: number;
     tombstonedIds: Set<string>;
     tombstonedClientIds: Map<string, string | undefined>;
     stickyEphemeralIds: Set<string>;
@@ -1483,11 +1447,6 @@ export class SessionArtifactStore {
     this.persistenceSeq = state.persistenceSeq;
     this.durableEventsSinceSnapshot = state.durableEventsSinceSnapshot;
     this.consecutiveSnapshotFailures = state.consecutiveSnapshotFailures;
-    this.turnOrderByTurnId.clear();
-    for (const [turnId, order] of state.turnOrderByTurnId) {
-      this.turnOrderByTurnId.set(turnId, order);
-    }
-    this.nextTurnOrder = state.nextTurnOrder;
     this.tombstonedIds.clear();
     for (const id of state.tombstonedIds) {
       this.tombstonedIds.add(id);
@@ -2153,7 +2112,9 @@ export class SessionArtifactStore {
     const explicitTurnOrder = normalizeTurnOrder(input.turnOrder);
     const latestTurnOrder =
       turnId && !options.fromRestore
-        ? this.recordTurnOrder(turnId, explicitTurnOrder)
+        ? source === 'client'
+          ? this.turnOrderByTurnId.get(turnId)
+          : this.recordTurnOrder(turnId, explicitTurnOrder)
         : undefined;
     const revision = options.fromRestore ? input.revision : 1;
     const turnAttributions = options.fromRestore
@@ -2675,13 +2636,13 @@ function mergeBatchArtifact(
     lastStatAt: next.lastStatAt ?? existing.lastStatAt,
   };
   coerceNonSnapshotPublishedFile(merged);
-  const coreChanged = !publicArtifactCoreFieldsEqual(
+  const contentChanged = !artifactRevisionFieldsEqual(
     toPublicArtifact(existing),
     toPublicArtifact(merged),
   );
   const batchAction: DaemonSessionArtifactTurnAction = !hasExistingTurn
     ? 'created'
-    : coreChanged
+    : contentChanged
       ? 'updated'
       : 'referenced';
   merged.turnAttributions = next.turnId
@@ -2803,11 +2764,11 @@ function mergeArtifact(
 
   coerceMergedPublishedFile(next, wasDurablyJournaled(existing));
 
-  const coreChanged = !publicArtifactCoreFieldsEqual(
+  const contentChanged = !artifactRevisionFieldsEqual(
     toPublicArtifact(existing),
     toPublicArtifact(next),
   );
-  if (coreChanged) {
+  if (contentChanged) {
     const nextRevision = (existing.revision ?? 1) + 1;
     next.revision = nextRevision;
     if (incoming.turnId) {
@@ -2832,12 +2793,7 @@ function mergeArtifact(
     } else {
       next.turnAttributions = cloneTurnAttributions(existing.turnAttributions);
     }
-  } else if (
-    incoming.turnId &&
-    !hasTurnAttribution(existing, incoming.turnId)
-  ) {
-    const currentRevision = existing.revision ?? 1;
-    next.revision = currentRevision;
+  } else if (incoming.turnId) {
     if (
       shouldAdvanceLatestTurnId(
         existing,
@@ -2849,13 +2805,17 @@ function mergeArtifact(
       next.latestTurnOrder =
         incoming.latestTurnOrder ?? existing.latestTurnOrder;
     }
-    next.turnAttributions = mergeTurnAttributions(
-      existing,
-      incoming,
-      'referenced',
-      currentRevision,
-      now,
-    );
+    if (!hasTurnAttribution(existing, incoming.turnId)) {
+      const currentRevision = existing.revision ?? 1;
+      next.revision = currentRevision;
+      next.turnAttributions = mergeTurnAttributions(
+        existing,
+        incoming,
+        'referenced',
+        currentRevision,
+        now,
+      );
+    }
   } else {
     next.turnAttributions = cloneTurnAttributions(existing.turnAttributions);
   }
@@ -2936,7 +2896,7 @@ function shouldRefreshWorkspaceDisplay(
   );
 }
 
-function publicArtifactCoreFieldsEqual(
+function artifactRevisionFieldsEqual(
   a: DaemonSessionArtifact,
   b: DaemonSessionArtifact,
 ): boolean {
@@ -2944,8 +2904,6 @@ function publicArtifactCoreFieldsEqual(
     a.id === b.id &&
     a.kind === b.kind &&
     a.storage === b.storage &&
-    a.source === b.source &&
-    a.status === b.status &&
     a.title === b.title &&
     a.description === b.description &&
     a.workspacePath === b.workspacePath &&
@@ -2953,7 +2911,18 @@ function publicArtifactCoreFieldsEqual(
     a.url === b.url &&
     a.mimeType === b.mimeType &&
     a.sizeBytes === b.sizeBytes &&
-    metadataEqual(a.metadata, b.metadata) &&
+    metadataEqual(a.metadata, b.metadata)
+  );
+}
+
+export function publicArtifactsEqual(
+  a: DaemonSessionArtifact,
+  b: DaemonSessionArtifact,
+): boolean {
+  return (
+    artifactRevisionFieldsEqual(a, b) &&
+    a.source === b.source &&
+    a.status === b.status &&
     a.retention === b.retention &&
     a.restoreState === b.restoreState &&
     a.persistenceWarning === b.persistenceWarning &&
@@ -2964,16 +2933,7 @@ function publicArtifactCoreFieldsEqual(
     a.toolCallId === b.toolCallId &&
     a.toolName === b.toolName &&
     a.hookEventName === b.hookEventName &&
-    a.clientId === b.clientId
-  );
-}
-
-export function publicArtifactsEqual(
-  a: DaemonSessionArtifact,
-  b: DaemonSessionArtifact,
-): boolean {
-  return (
-    publicArtifactCoreFieldsEqual(a, b) &&
+    a.clientId === b.clientId &&
     a.turnId === b.turnId &&
     a.revision === b.revision &&
     turnAttributionsEqual(a.turnAttributions, b.turnAttributions)
@@ -3070,13 +3030,16 @@ function shouldAdvanceLatestTurnId(
 ): incomingTurnId is string {
   if (!incomingTurnId) return false;
   if (!existing.turnId || existing.turnId === incomingTurnId) return true;
-  if (
-    existing.latestTurnOrder !== undefined &&
-    incomingTurnOrder !== undefined
-  ) {
-    return incomingTurnOrder >= existing.latestTurnOrder;
+  if (existing.latestTurnOrder !== undefined) {
+    return (
+      incomingTurnOrder !== undefined &&
+      incomingTurnOrder > existing.latestTurnOrder
+    );
   }
-  return !hasTurnAttribution(existing, incomingTurnId);
+  return (
+    incomingTurnOrder !== undefined ||
+    !hasTurnAttribution(existing, incomingTurnId)
+  );
 }
 
 function mergeTurnAttributions(
@@ -3165,37 +3128,24 @@ export function normalizeSessionArtifactListFilter(raw?: {
   const turnId = normalizeString(raw.turnId, 'turnId', 200, false);
   let turnIds: string[] | undefined;
   if (raw.turnIds !== undefined && raw.turnIds !== null) {
-    const rawItems: unknown[] =
-      typeof raw.turnIds === 'string'
-        ? raw.turnIds.split(',')
-        : Array.isArray(raw.turnIds)
-          ? raw.turnIds
-          : (() => {
-              throw new SessionArtifactValidationError(
-                'turnIds must be a comma-separated string or array of strings',
-                'turnIds',
-              );
-            })();
+    if (typeof raw.turnIds !== 'string' && !Array.isArray(raw.turnIds)) {
+      throw new SessionArtifactValidationError(
+        'turnIds must be a string or array of strings',
+        'turnIds',
+      );
+    }
+    const rawItems: unknown[] = Array.isArray(raw.turnIds)
+      ? raw.turnIds
+      : [raw.turnIds];
+    if (rawItems.length > MAX_PERSISTED_TURN_ATTRIBUTIONS) {
+      throw new SessionArtifactValidationError(
+        `turnIds must contain at most ${MAX_PERSISTED_TURN_ATTRIBUTIONS} entries`,
+        'turnIds',
+      );
+    }
     const unique = new Set<string>();
     for (const item of rawItems) {
-      if (typeof item !== 'string') {
-        throw new SessionArtifactValidationError(
-          'turnIds entries must be strings',
-          'turnIds',
-        );
-      }
-      for (const part of item.split(',')) {
-        const trimmed = part.trim();
-        if (!trimmed) continue;
-        const validated = normalizeString(trimmed, 'turnIds', 200, true);
-        unique.add(validated);
-        if (unique.size > MAX_PERSISTED_TURN_ATTRIBUTIONS) {
-          throw new SessionArtifactValidationError(
-            `turnIds must contain at most ${MAX_PERSISTED_TURN_ATTRIBUTIONS} entries`,
-            'turnIds',
-          );
-        }
-      }
+      unique.add(normalizeString(item, 'turnIds', 200, true));
     }
     if (unique.size > 0) {
       turnIds = Array.from(unique);
@@ -4733,7 +4683,12 @@ export function makeClientArtifactInput(
     metadata: artifact.metadata,
     retention: artifact.retention,
     clientRetained: artifact.clientRetained,
-    turnId: artifact.turnId ?? defaultTurnId,
+    turnId: normalizeString(
+      artifact.turnId ?? defaultTurnId,
+      'turnId',
+      200,
+      false,
+    ),
     source: 'client',
   };
   if (clientId) {

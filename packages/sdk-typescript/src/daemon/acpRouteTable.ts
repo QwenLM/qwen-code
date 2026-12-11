@@ -339,15 +339,11 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     mapping: {
       method: '_qwen/session/artifacts',
       extractParams: (segs, _body, _method, q) => {
-        const turnIds = q
-          ?.getAll('turnIds')
-          .filter((value) => value.length > 0);
+        const turnIds = q?.getAll('turnIds');
         return {
           sessionId: segs[0],
           ...strParam(q, 'turnId'),
-          ...(turnIds && turnIds.length > 0
-            ? { turnIds: turnIds.join(',') }
-            : {}),
+          ...(turnIds?.length ? { turnIds } : {}),
         };
       },
     },

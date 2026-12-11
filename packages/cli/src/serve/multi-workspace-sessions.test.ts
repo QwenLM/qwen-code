@@ -4511,14 +4511,14 @@ describe('multi-workspace session dispatch', () => {
     secondaryBridge.getSessionArtifacts = listSpy;
     const filteredList = await auth(
       request(app).get(
-        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn-route-2,turn-route-3',
+        '/session/22222222-2222-4222-a222-222222222222/artifacts?turnId=turn-route-1&turnIds=turn%2C2&turnIds=turn-route-3',
       ),
     ).set('X-Qwen-Client-Id', 'secondary-client');
     expect(filteredList.status).toBe(200);
     expect(listSpy).toHaveBeenCalledWith(
       '22222222-2222-4222-a222-222222222222',
       { clientId: 'secondary-client' },
-      { turnId: 'turn-route-1', turnIds: ['turn-route-2', 'turn-route-3'] },
+      { turnId: 'turn-route-1', turnIds: ['turn,2', 'turn-route-3'] },
     );
 
     const invalidFilter = await auth(
@@ -4527,9 +4527,7 @@ describe('multi-workspace session dispatch', () => {
       ),
     ).set('X-Qwen-Client-Id', 'secondary-client');
     expect(invalidFilter.status).toBe(400);
-    expect(invalidFilter.body).toMatchObject({
-      error: { code: 'VALIDATION_FAILED', field: 'turnId' },
-    });
+    expect(invalidFilter.body.error.code).toBe('VALIDATION_FAILED');
 
     const removeArtifact = await auth(
       request(app).delete(

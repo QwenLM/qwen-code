@@ -949,7 +949,7 @@ describe('journal authority and restorable-set predicates', () => {
                 clientRetained: false,
                 createdAt,
                 updatedAt,
-                turnId: 'turn-2',
+                turnId: `${sessionId}########2`,
                 revision: 2,
                 turnAttributions: [
                   {
@@ -962,7 +962,7 @@ describe('journal authority and restorable-set predicates', () => {
                     source: 'tool',
                   },
                   {
-                    turnId: 'turn-2',
+                    turnId: `${sessionId}########2`,
                     action: 'updated',
                     revision: 2,
                     updatedAt,
@@ -994,7 +994,7 @@ describe('journal authority and restorable-set predicates', () => {
 
     expect(snapshot?.artifacts).toHaveLength(1);
     expect(snapshot?.artifacts[0]).toMatchObject({
-      turnId: 'turn-2',
+      turnId: `${sessionId}########2`,
       revision: 2,
       turnAttributions: [
         {
@@ -1007,7 +1007,7 @@ describe('journal authority and restorable-set predicates', () => {
           source: 'tool',
         },
         {
-          turnId: 'turn-2',
+          turnId: `${sessionId}########2`,
           action: 'updated',
           revision: 2,
           updatedAt,
@@ -1029,11 +1029,15 @@ describe('journal authority and restorable-set predicates', () => {
       sessionId,
       'session-turn-fork',
     ) as { artifacts: PersistedSessionArtifact[] };
-    expect(remapped.artifacts[0]?.turnId).toBe('turn-2');
+    expect(remapped.artifacts[0]?.turnId).toBe('session-turn-fork########2');
     expect(remapped.artifacts[0]?.revision).toBe(2);
-    expect(remapped.artifacts[0]?.turnAttributions).toEqual(
-      snapshot!.artifacts[0]!.turnAttributions,
-    );
+    expect(remapped.artifacts[0]?.turnAttributions).toEqual([
+      snapshot!.artifacts[0]!.turnAttributions![0],
+      {
+        ...snapshot!.artifacts[0]!.turnAttributions![1],
+        turnId: 'session-turn-fork########2',
+      },
+    ]);
     expect(remapped.artifacts[0]?.turnAttributions).not.toBe(
       snapshot!.artifacts[0]!.turnAttributions,
     );

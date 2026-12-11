@@ -3758,6 +3758,34 @@ Return aggregate persisted session counts for the selected workspace without cha
 
 The TypeScript daemon SDK exposes the plural route through `workspaceById(...)` or `workspaceByCwd(...)`, followed by `getWorkspaceSessionInfo()`.
 
+### Session artifact turn attribution
+
+`POST /session/:id/artifacts` accepts an optional `turnId`. When omitted, a
+client registration uses the daemon turn active when the request arrives, if
+any. The existing session and client ownership requirements still apply.
+
+`GET /session/:id/artifacts` accepts `turnId` and up to 100 `turnIds` values.
+Repeat the parameter for multiple IDs, for example
+`?turnId=turn-a&turnIds=turn-b&turnIds=turn-c`. Values are opaque (commas
+are not separators). The corresponding ACP method
+`_qwen/session/artifacts` and the TypeScript SDK take `turnIds` as an
+array. The filters are ORed and match either the artifact's latest turn or
+a retained historical attribution. Omitting the filters lists all artifacts
+visible to that caller. Invalid filters return REST `400 VALIDATION_FAILED`
+or JSON-RPC invalid params.
+
+Artifact responses may include `turnId`, `revision`, and
+`turnAttributions`. A revision starts at 1 and changes when a write changes
+the recorded content or descriptor, or removes the artifact. Re-recording
+an unchanged artifact in a new turn adds a `referenced` attribution at the
+same revision. The history may also contain `created`, `updated`, and
+`removed` actions and retains up to 100 entries. These are attribution
+records, not stored copies of older file contents. An `artifact_changed`
+event's `promptId` identifies the mutation's daemon turn, which can differ
+from the artifact's latest `turnId`; an unscoped mutation has no prompt ID.
+See the [design note](../design/daemon-session-artifacts/artifact-turn-attribution.md)
+for restore, fork, and hook correlation behavior.
+
 ### Workspace session artifact library
 
 `workspace_artifact_library` additionally advertises workspace-wide queries and

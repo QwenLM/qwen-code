@@ -61,8 +61,8 @@ export function buildSessionArtifactsPath(
   if (filter?.turnId) {
     query.set('turnId', filter.turnId);
   }
-  if (filter?.turnIds && filter.turnIds.length > 0) {
-    query.set('turnIds', filter.turnIds.join(','));
+  for (const turnId of filter?.turnIds ?? []) {
+    query.append('turnIds', turnId);
   }
   const qs = query.toString();
   return `/session/${encodeURIComponent(sessionId)}/artifacts${qs ? `?${qs}` : ''}`;
