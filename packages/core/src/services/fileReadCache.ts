@@ -262,14 +262,19 @@ export class FileReadCacheStage {
     }
     this.settled = true;
     const pending = this.ops.splice(0, this.ops.length);
-    stagedFileReadCacheContext.run(undefined, () => {
-      for (const op of pending) {
-        if (op.kind === 'recordRead') {
-          this.target.recordRead(op.absPath, op.stats, op.opts);
-        } else {
-          this.target.invalidate(op.stats);
+    // A sibling stage committing the same inode is not an external newer read:
+    // applying these ops must not raise the revision other in-flight stages
+    // captured, or two concurrent early reads of one file would re-read it.
+    this.target.applyStagedOps(() => {
+      stagedFileReadCacheContext.run(undefined, () => {
+        for (const op of pending) {
+          if (op.kind === 'recordRead') {
+            this.target.recordRead(op.absPath, op.stats, op.opts);
+          } else {
+            this.target.invalidate(op.stats);
+          }
         }
-      }
+      });
     });
     return true;
   }
@@ -293,7 +298,23 @@ export class FileReadCache {
   private clearGeneration = 0;
   private mutationGeneration = 0;
   private entryRevision = 0;
+  private applyingStagedCommit = false;
   private static readonly MAX_ENTRIES = 4096;
+
+  /**
+   * Apply a {@link FileReadCacheStage}'s accepted ops. Reads applied here are
+   * the batch's own work, so they must not raise the per-inode revision that
+   * sibling in-flight stages captured; genuinely external reads still do.
+   */
+  applyStagedOps(apply: () => void): void {
+    const previous = this.applyingStagedCommit;
+    this.applyingStagedCommit = true;
+    try {
+      apply();
+    } finally {
+      this.applyingStagedCommit = previous;
+    }
+  }
 
   /** Build the canonical key for a file from its Stats. */
   static inodeKey(stats: Stats): string {
@@ -422,8 +443,10 @@ export class FileReadCache {
     }
     entry.lastReadRange = opts.cacheable ? opts.range : undefined;
     entry.lastReadRangeResident = entry.lastReadRange !== undefined;
-    this.entryRevision++;
-    this.inodeRevisions.set(key, this.entryRevision);
+    if (!this.applyingStagedCommit) {
+      this.entryRevision++;
+      this.inodeRevisions.set(key, this.entryRevision);
+    }
     return entry;
   }
 

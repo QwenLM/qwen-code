@@ -8705,9 +8705,21 @@ describe('runNonInteractive', () => {
           isStreamingToolDispatchEnabled: vi.fn(() => true),
           getSessionExecutionEngine: vi.fn(() => undefined),
         });
+        // Production awaits `initialize` before it reads the gate and calls
+        // `flushLogs` / `flushOutput` on the way out, so a partial mock would
+        // abort the run before the gate and make this row vacuously pass.
         const modSession = hasModToolHooks
           ? ({
               hasToolHooks: true,
+              initialize: vi.fn().mockResolvedValue(undefined),
+              flushLogs: vi.fn(),
+              flushOutput: vi.fn().mockResolvedValue(undefined),
+              discardSubmittedPrompts: vi.fn(),
+              notePersonPrompt: vi.fn(),
+              submitPrompt: vi.fn(() => ({ text: '', context: undefined })),
+              hasSubmittedPrompts: vi.fn(() => false),
+              takeSubmittedPrompt: vi.fn(() => undefined),
+              syncSession: vi.fn().mockResolvedValue(undefined),
               toolCall: vi.fn(),
               startTurn: vi.fn(() => ({
                 onText: vi.fn(),
@@ -8736,14 +8748,44 @@ describe('runNonInteractive', () => {
           )
           .mockReturnValueOnce(answerStream());
 
-        await runNonInteractive(
-          mockConfig,
-          mockSettings,
-          'Check budget gate',
-          'prompt-streaming-budget',
-          modSession ? { modSession } : undefined,
-        ).catch(() => undefined);
+        // The Mod executor runs tools through `executeToolCall`, which this
+        // suite mocks; without a result the row would die in tool settlement
+        // instead of exercising the gate.
+        mockCoreExecuteToolCall.mockResolvedValue({
+          callId: 'budget-gate-call',
+          responseParts: [{ text: 'gate tool execution' }],
+          resultDisplay: 'gate',
+          error: undefined,
+          errorType: undefined,
+          executionStatus: 'success',
+        });
 
+        let runError: unknown;
+        try {
+          await runNonInteractive(
+            mockConfig,
+            mockSettings,
+            'Check budget gate',
+            'prompt-streaming-budget',
+            modSession ? { modSession } : undefined,
+          );
+        } catch (error) {
+          runError = error;
+        }
+        // A zero budget legitimately aborts the run once the first call is
+        // observed. Any other rejection means the fixture never reached the
+        // gate, so it must fail the row rather than pass it vacuously.
+        if (runError !== undefined) {
+          expect(maxToolCalls).toBe(0);
+          expect(String(runError)).toContain('process.exit(55)');
+        }
+
+        // The run must reach the model, or a setup abort would make the
+        // zero-event assertion below pass without exercising the gate.
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalled();
+        if (modSession) {
+          expect(modSession.initialize).toHaveBeenCalled();
+        }
         const publishedToolCallEvents = publishSpy.mock.calls.filter(
           ([ev]) => ev.type === 'llm.tool_call',
         );

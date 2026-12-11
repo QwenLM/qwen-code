@@ -900,6 +900,56 @@ describe('FileReadCache', () => {
       expect(localCache.check(statsY).state).toBe('fresh');
     });
 
+    it('lets two sibling stages on the same inode both commit while an external read still invalidates them', () => {
+      const localCache = new FileReadCache();
+      const stats = makeStats({ ino: 750, mtimeMs: 1000, size: 100 });
+
+      const stageFull = new FileReadCacheStage(localCache);
+      const stageRanged = new FileReadCacheStage(localCache);
+
+      runWithStagedFileReadCache(stageFull, () => {
+        localCache.recordRead('/proj/same.ts', stats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+      runWithStagedFileReadCache(stageRanged, () => {
+        localCache.recordRead('/proj/same.ts', stats, {
+          full: false,
+          cacheable: true,
+          range: { offset: 0, limit: 1 },
+        });
+      });
+
+      // The first sibling's commit is the batch's own work, not an external
+      // newer read, so it must not invalidate the second sibling.
+      expect(stageFull.commit()).toBe(true);
+      expect(stageRanged.isValid()).toBe(true);
+      expect(stageRanged.commit()).toBe(true);
+
+      const live = localCache.check(stats);
+      expect(live.state).toBe('fresh');
+      if (live.state === 'fresh') {
+        expect(live.entry.lastReadWasFull).toBe(true);
+      }
+
+      // A genuinely external read still raises the revision and invalidates
+      // an in-flight stage on that inode.
+      const inFlight = new FileReadCacheStage(localCache);
+      runWithStagedFileReadCache(inFlight, () => {
+        localCache.recordRead('/proj/same.ts', stats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+      localCache.recordRead('/proj/same.ts', stats, {
+        full: true,
+        cacheable: true,
+      });
+      expect(inFlight.isValid()).toBe(false);
+      expect(inFlight.commit()).toBe(false);
+    });
+
     it('invalidates a stage when evictNotAccessedSince or FIFO eviction removes an entry', () => {
       // 1. Time-based eviction
       const cache1 = new FileReadCache();
