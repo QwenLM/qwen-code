@@ -27,13 +27,13 @@ A `304` response is counted, not recorded. Counts accumulate per route in a wind
 | Cardinality    | at most 32 route keys; a new key evicts the least-polled one into `(other routes)`                                      |
 | Budgets        | a `304` spends no operator or reject token and is not counted as suppression                                            |
 | stderr         | the summary carries the same access-log opt-in, so it follows the file-only rule                                        |
-| Shutdown       | the graceful-shutdown seal flushes the open window with its true counted span                                           |
+| Shutdown       | the graceful-shutdown seal flushes the open window, reporting elapsed time since its first counted `304` as `windowMs`  |
 
-`windowMs` starts at the first `304` counted in the window, so idle time between middleware installation and that poll is excluded. It is the actual elapsed span, not the nominal 60 s, and a late flush reports the period the counts really cover. The poll that triggers a flush belongs to the new window, not the flushed one.
+`windowMs` starts at the first `304` counted in the window, so idle time between middleware installation and that poll is excluded. It is the elapsed time from that poll through the rollover-triggering `304` or the shutdown seal, not the nominal 60 s or the span between the first and last counted polls. A late flush therefore includes idle time after the last poll. The poll that triggers a flush belongs to the new window, not the flushed one.
 
-No timer is added. The flush is driven by the next request, matching how the existing rate-limit summaries are already flushed, and the daemon's shutdown path flushes whatever remains.
+No timer is added. The flush is driven by the next `304`, matching how the existing rate-limit summaries are already flushed lazily, and the daemon's shutdown path flushes whatever remains.
 
-The signal the issue asked to preserve is kept: an operator still sees which routes are being polled and how often, and a client that stops polling stops producing summaries.
+The signal the issue asked to preserve is kept: an operator still sees which tracked routes are being polled and how often, while evicted routes contribute only to `(other routes)`. A client that stops polling stops producing summaries.
 
 ## Scope boundaries
 
@@ -44,7 +44,7 @@ The signal the issue asked to preserve is kept: an operator still sees which rou
 
 ## Constraints and risks
 
-- A window is flushed by traffic, not by a clock. If polling stops, the open window's counts wait for the next `304` or for shutdown. At most one window's summary is delayed; a graceful shutdown flushes it, but a hard exit (SIGKILL, OOM, or a forced `process.exit()` after the drain budget) loses the open window's counts, like any record still in flight.
+- A window is flushed lazily by the next `304`, not by a clock. If polling stops, the open window's counts wait for that `304` or for shutdown. At most one window's summary is delayed; a graceful shutdown flushes it, but a hard exit (SIGKILL, OOM, or a forced `process.exit()` after the drain budget) loses the open window's counts, like any record still in flight.
 - When all 32 slots are occupied, a new route evicts a least-polled route and its count joins the single overflow line. Already-tracked routes keep incrementing even when overflow exists. The overflow line does not report how many routes were folded, and the map stays bounded against a client walking unbounded paths.
 - Route keys use the same 2 KiB truncation as per-request records, so two very long paths sharing a prefix can share a counter. A truncated aggregate key carries `routeOriginalBytes`, matching the per-request record's truncation marker.
 - Aggregate counts and the overflow counter are snapshotted and reset before any logger emission. A logger throw therefore cannot replay an earlier window; the triggering poll starts and is counted in the new window.
@@ -60,6 +60,6 @@ Distinguishing mutations cover minimum-count eviction, increment-before-cap orde
 ## Acceptance criteria
 
 - Steady-state `304` polling produces a bounded number of records per window instead of one per poll.
-- Which routes are polled and how often remains visible.
+- Poll counts remain visible for tracked routes; evicted routes remain represented in `(other routes)` without individual route names.
 - Non-304 traffic, the rate-limit budgets, and HTTP behavior are unchanged.
 - The summary follows the same stderr policy as the routine access record.

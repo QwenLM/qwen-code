@@ -245,7 +245,15 @@ export function installAccessLogMiddleware(
       sealed = true;
       try {
         flushSuppressed(suppressed);
+      } catch {
+        // Diagnostic logging must not prevent daemon shutdown.
+      }
+      try {
         flushSuppressed(suppressedRejects);
+      } catch {
+        // Diagnostic logging must not prevent daemon shutdown.
+      }
+      try {
         flushNotModified(
           notModifiedWindowStart === undefined
             ? 0
@@ -284,8 +292,16 @@ export function installAccessLogMiddleware(
           // must not hide the dropped records for the rest of the run.
           refill();
           refillReject();
-          flushPendingSuppressed();
-          flushPendingRejects();
+          try {
+            flushPendingSuppressed();
+          } catch {
+            // A failed release must not skip the other diagnostics or count.
+          }
+          try {
+            flushPendingRejects();
+          } catch {
+            // A failed release must not skip the aggregate or its count.
+          }
           const now = monotonicNow();
           const elapsed =
             notModifiedWindowStart === undefined

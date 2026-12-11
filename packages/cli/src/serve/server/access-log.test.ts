@@ -557,22 +557,40 @@ describe('installAccessLogMiddleware', () => {
     );
   });
 
-  it('marks a truncated aggregate route with its original byte length', () => {
+  it('truncates and merges aggregate route keys and refreshes their original byte length', () => {
     const h = harness();
-    const route = `/long/${'界'.repeat(700)}`;
-    const originalBytes = Buffer.byteLength(`GET ${route}`, 'utf8');
-    expect(originalBytes).toBeGreaterThan(2 * 1024);
-    h.begin({ path: route, status: 304 }).response.emit('finish');
-    h.setNow(1_000 + 60_000);
-    h.begin({ path: '/trigger', status: 304 }).response.emit('finish');
+    const sharedPrefix = `/long/${'界'.repeat(700)}`;
+    const firstRoute = `${sharedPrefix}/a`;
+    const secondRoute = `${sharedPrefix}/longer`;
+    const firstFullRoute = `GET ${firstRoute}`;
+    const secondFullRoute = `GET ${secondRoute}`;
+    const firstOriginalBytes = Buffer.byteLength(firstFullRoute, 'utf8');
+    const secondOriginalBytes = Buffer.byteLength(secondFullRoute, 'utf8');
+    expect(firstOriginalBytes).toBeGreaterThan(2 * 1024);
+    expect(secondOriginalBytes).toBeGreaterThan(firstOriginalBytes);
 
-    expect(h.logger.info).toHaveBeenCalledWith(
-      'access polls aggregated',
+    h.begin({ path: firstRoute, status: 304 }).response.emit('finish');
+    h.begin({ path: secondRoute, status: 304 }).response.emit('finish');
+    h.controller.sealAndFlushSuppressed();
+
+    const aggregates = vi
+      .mocked(h.logger.info)
+      .mock.calls.filter(([message]) => message === 'access polls aggregated');
+    expect(aggregates).toHaveLength(1);
+    const emitted = aggregates[0]?.[1] as
+      | { route: string; polls: number; routeOriginalBytes: number }
+      | undefined;
+    expect(emitted).toBeDefined();
+    expect(Buffer.byteLength(emitted!.route, 'utf8')).toBeLessThanOrEqual(
+      2 * 1024,
+    );
+    expect(firstFullRoute.startsWith(emitted!.route)).toBe(true);
+    expect(secondFullRoute.startsWith(emitted!.route)).toBe(true);
+    expect(emitted).toEqual(
       expect.objectContaining({
-        routeOriginalBytes: originalBytes,
-        polls: 1,
+        polls: 2,
+        routeOriginalBytes: secondOriginalBytes,
       }),
-      { accessLog: true },
     );
   });
 
@@ -642,7 +660,169 @@ describe('installAccessLogMiddleware', () => {
     );
   });
 
-  it('reports the real span when a rollover flush is late', () => {
+  it.each(['operator', 'reject', 'both'] as const)(
+    'flushes the poll window at seal when a pending %s suppression summary throws',
+    (pending) => {
+      const h = harness();
+      if (pending !== 'reject') {
+        for (let i = 0; i < 60; i += 1) {
+          h.begin({ path: `/burst/${i}` }).response.emit('finish');
+        }
+        h.begin({ path: '/dropped', status: 503 }).response.emit('finish');
+      }
+      if (pending !== 'operator') {
+        for (let i = 0; i < 40; i += 1) {
+          h.begin({
+            method: 'POST',
+            path: '/session',
+            status: 403,
+            locals: { [ACCESS_LOG_REJECT_LOCAL]: true },
+          }).response.emit('finish');
+        }
+      }
+      h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+      vi.mocked(h.logger.warn).mockImplementation(() => {
+        throw new Error('stderr failed');
+      });
+      h.setNow(6_000);
+
+      h.controller.sealAndFlushSuppressed();
+
+      expect(h.logger.info).toHaveBeenCalledWith(
+        'access polls aggregated',
+        expect.objectContaining({
+          route: 'GET /capabilities',
+          polls: 1,
+          windowMs: 5_000,
+        }),
+        { accessLog: true },
+      );
+      expect(
+        vi
+          .mocked(h.logger.warn)
+          .mock.calls.filter(
+            ([message]) => message === 'access logs suppressed',
+          ),
+      ).toHaveLength(pending === 'both' ? 2 : 1);
+    },
+  );
+
+  it.each(['operator', 'reject', 'both'] as const)(
+    'counts every 304 when releasing a pending %s suppression summary throws',
+    (pending) => {
+      const h = harness();
+      if (pending !== 'reject') {
+        for (let i = 0; i < 60; i += 1) {
+          h.begin({ path: `/burst/${i}` }).response.emit('finish');
+        }
+        h.begin({ path: '/dropped', status: 503 }).response.emit('finish');
+      }
+      if (pending !== 'operator') {
+        for (let i = 0; i < 40; i += 1) {
+          h.begin({
+            method: 'POST',
+            path: '/session',
+            status: 403,
+            locals: { [ACCESS_LOG_REJECT_LOCAL]: true },
+          }).response.emit('finish');
+        }
+      }
+      h.setNow(pending === 'operator' ? 1_500 : 2_000);
+      vi.mocked(h.logger.warn).mockImplementation(() => {
+        throw new Error('stderr failed');
+      });
+
+      h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+      h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+      h.controller.sealAndFlushSuppressed();
+
+      const aggregates = vi
+        .mocked(h.logger.info)
+        .mock.calls.filter(
+          ([message]) => message === 'access polls aggregated',
+        );
+      expect(aggregates).toHaveLength(1);
+      expect(aggregates[0]?.[1]).toEqual(
+        expect.objectContaining({ route: 'GET /capabilities', polls: 2 }),
+      );
+      expect(
+        vi
+          .mocked(h.logger.warn)
+          .mock.calls.filter(
+            ([message]) => message === 'access logs suppressed',
+          ),
+      ).toHaveLength(pending === 'both' ? 5 : 2);
+    },
+  );
+
+  it('rolls over and counts the triggering 304 after suppression releases throw', () => {
+    const h = harness();
+    for (let i = 0; i < 60; i += 1) {
+      h.begin({ path: `/burst/${i}` }).response.emit('finish');
+    }
+    h.begin({ path: '/dropped', status: 503 }).response.emit('finish');
+    for (let i = 0; i < 40; i += 1) {
+      h.begin({
+        method: 'POST',
+        path: '/session',
+        status: 403,
+        locals: { [ACCESS_LOG_REJECT_LOCAL]: true },
+      }).response.emit('finish');
+    }
+    vi.mocked(h.logger.warn).mockImplementation(() => {
+      throw new Error('stderr failed');
+    });
+
+    h.setNow(1_500);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(61_500);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ polls: 1, windowMs: 60_000 }),
+      { accessLog: true },
+    );
+    h.controller.sealAndFlushSuppressed();
+    const aggregates = vi
+      .mocked(h.logger.info)
+      .mock.calls.filter(([message]) => message === 'access polls aggregated');
+    expect(aggregates).toHaveLength(2);
+    expect(aggregates[1]?.[1]).toEqual(
+      expect.objectContaining({ polls: 1, windowMs: 0 }),
+    );
+  });
+
+  it('counts the trigger after a WARN release when aggregate INFO throws', () => {
+    const h = harness();
+    for (let i = 0; i < 60; i += 1) {
+      h.begin({ path: `/burst/${i}` }).response.emit('finish');
+    }
+    h.begin({ path: '/dropped', status: 503 }).response.emit('finish');
+    h.setNow(1_500);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'access logs suppressed',
+      expect.objectContaining({ suppressed: 1 }),
+    );
+
+    h.setNow(61_500);
+    vi.mocked(h.logger.info).mockImplementationOnce(() => {
+      throw new Error('aggregate sink failed');
+    });
+    h.begin({ path: '/trigger', status: 304 }).response.emit('finish');
+
+    h.controller.sealAndFlushSuppressed();
+    const aggregates = vi
+      .mocked(h.logger.info)
+      .mock.calls.filter(([message]) => message === 'access polls aggregated');
+    expect(aggregates).toHaveLength(2);
+    expect(aggregates[1]?.[1]).toEqual(
+      expect.objectContaining({ route: 'GET /trigger', polls: 1 }),
+    );
+  });
+
+  it('reports elapsed window age when a rollover flush is late', () => {
     const h = harness();
     h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
     h.setNow(1_000 + 90_000);
