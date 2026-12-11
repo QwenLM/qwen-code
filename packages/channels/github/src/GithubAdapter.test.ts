@@ -32,12 +32,22 @@ import {
   getWorkspaceScopeDirName,
   MAX_POLL_INTERVAL_MS,
   PairingStore,
-  type ChannelAgentBridge,
   type ChannelBoundSessions,
   type ChannelConfig,
   type Envelope,
-  type PrBindingSummary,
 } from '@qwen-code/channel-base';
+import {
+  boundDeadLetterPath,
+  inboundTaskPath,
+  makeInboundTaskRecord,
+  readInboundTasks,
+  writeInboundTasks,
+} from './__tests__/inbound-task-store-harness.js';
+import {
+  makeBinding,
+  makeBridge,
+  makeConfig,
+} from './__tests__/github-adapter-fixture.js';
 
 const mockExecFile = vi.hoisted(() => vi.fn());
 
@@ -53,61 +63,12 @@ vi.mock('node:fs', async (importOriginal) => {
   return { ...actual };
 });
 
-vi.mock('@octokit/rest', () => {
-  const mockOctokit = {
-    rest: {
-      users: {
-        getAuthenticated: vi.fn(),
-      },
-      activity: {
-        listNotificationsForAuthenticatedUser: vi.fn(),
-        markNotificationsAsRead: vi.fn(),
-      },
-      issues: {
-        listComments: vi.fn(),
-        listEvents: vi.fn(),
-        createComment: vi.fn(),
-        get: vi.fn(),
-      },
-      reactions: {
-        createForIssueComment: vi.fn(),
-        deleteForIssueComment: vi.fn(),
-      },
-      pulls: {
-        get: vi.fn(),
-        listReviewComments: vi.fn(),
-      },
-      checks: {
-        listForRef: vi.fn(),
-      },
-      repos: {
-        getCombinedStatusForRef: vi.fn(),
-      },
-    },
-    paginate: vi.fn(),
-    // connect() registers a request hook to record the success-path budget.
-    // Store the wrapper on a stable property (not the mock call log, which
-    // initChannel's clearAllMocks wipes) so a test can feed it a response
-    // with rate-limit headers. The real-paginator test uses a real Octokit.
-    hook: {
-      wrap: vi.fn((_name: string, wrapper: unknown) => {
-        (
-          mockOctokit as {
-            __requestWrapper?: unknown;
-            __requestHookName?: string;
-          }
-        ).__requestWrapper = wrapper;
-        (mockOctokit as { __requestHookName?: string }).__requestHookName =
-          _name;
-      }),
-    },
-    __requestWrapper: undefined as unknown,
-    __requestHookName: undefined as unknown,
-  };
-  return {
-    Octokit: vi.fn(() => mockOctokit),
-    __mockOctokit: mockOctokit,
-  };
+vi.mock('@octokit/rest', async () => {
+  const { createOctokitMock } = await import(
+    './__tests__/github-adapter-fixture.js'
+  );
+  const mockOctokit = createOctokitMock();
+  return { Octokit: vi.fn(() => mockOctokit), __mockOctokit: mockOctokit };
 });
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
@@ -167,35 +128,6 @@ const mockOctokit = octokitModule.__mockOctokit as {
   __requestHookName: unknown;
 };
 
-function makeConfig(
-  overrides: Record<string, unknown> = {},
-): ChannelConfig & Record<string, unknown> {
-  return {
-    type: 'github',
-    token: 'test-token',
-    senderPolicy: 'open',
-    allowedUsers: [],
-    sessionScope: 'chat_thread',
-    cwd: '/tmp/test',
-    groupPolicy: 'open',
-    dmPolicy: 'open',
-    groups: { '*': {} },
-    ...overrides,
-  };
-}
-
-function makeBridge(): ChannelAgentBridge {
-  return {
-    newSession: vi.fn().mockResolvedValue('session-1'),
-    loadSession: vi.fn(),
-    prompt: vi.fn().mockResolvedValue('response'),
-    cancelSession: vi.fn(),
-    on: vi.fn(),
-    off: vi.fn(),
-    emit: vi.fn(),
-  } as unknown as ChannelAgentBridge;
-}
-
 function makeNotification(overrides: Record<string, unknown> = {}) {
   return {
     id: '100',
@@ -240,22 +172,6 @@ function makeIssueEvent(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function inboundTaskPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-inbound-tasks.json`,
-  );
-}
-
 /** Mirrors channelFilePath('github-bound-delivered.json') for assertions. */
 function boundDeliveredRingPath(
   cwd = '/tmp/test',
@@ -298,61 +214,6 @@ function readChannelEvents(
 }
 
 /** Mirrors channelFilePath('github-bound-deadletter.jsonl') for assertions. */
-function boundDeadLetterPath(
-  cwd = '/tmp/test',
-  channelName = 'test-github',
-): string {
-  const nameHash = createHash('sha256')
-    .update(channelName)
-    .digest('hex')
-    .slice(0, 16);
-  return join(
-    process.env.QWEN_HOME!,
-    'channels',
-    getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-github-bound-deadletter.jsonl`,
-  );
-}
-
-function makeInboundTaskRecord(overrides: Record<string, unknown> = {}) {
-  const envelope = {
-    channelName: 'test-github',
-    senderId: 'alice',
-    senderName: 'alice',
-    chatId: 'owner/repo',
-    threadId: 'issue:42',
-    messageId: '1001',
-    text: 'please fix this',
-    isGroup: true,
-    isMentioned: true,
-    isExplicitMention: true,
-    isReplyToBot: false,
-    metadata: 'Trigger: mention.',
-  };
-  return {
-    version: 1,
-    id: 'inbound-task-1',
-    createdAt: '2026-07-02T10:00:00.000Z',
-    updatedAt: '2026-07-02T10:00:00.000Z',
-    state: 'accepted',
-    issueNumber: 42,
-    source: {
-      chatId: envelope.chatId,
-      threadId: envelope.threadId,
-      messageId: envelope.messageId,
-    },
-    envelope,
-    dedupe: { dispatchedComments: ['C_1001'] },
-    ...overrides,
-  };
-}
-
-function writeInboundTasks(records: unknown[]): void {
-  const path = inboundTaskPath();
-  mkdirSync(join(path, '..'), { recursive: true });
-  writeFileSync(path, `${JSON.stringify(records)}\n`, 'utf-8');
-}
-
 function makePublicInboundTasks(
   count: number,
   options: {
@@ -389,12 +250,6 @@ function makePublicInboundTasks(
       ...options.overrides,
     });
   });
-}
-
-function readInboundTasks(): Array<Record<string, unknown>> {
-  return JSON.parse(readFileSync(inboundTaskPath(), 'utf-8')) as Array<
-    Record<string, unknown>
-  >;
 }
 
 /** Subclass that captures envelopes instead of running the full ChannelBase pipeline. */
@@ -11480,24 +11335,6 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     deliverPrompt: Mock;
   };
   let savedQwenHome: string | undefined;
-
-  function makeBinding(
-    overrides: Partial<PrBindingSummary> = {},
-  ): PrBindingSummary {
-    return {
-      sessionId: 'bound-session',
-      workspaceCwd: '/tmp/test',
-      updatedAt: '2026-07-02T00:00:00.000Z',
-      prs: [
-        {
-          number: 42,
-          url: 'https://github.com/owner/repo/pull/42',
-          state: 'open',
-        },
-      ],
-      ...overrides,
-    };
-  }
 
   function makePrMeta(overrides: Record<string, unknown> = {}) {
     return {
