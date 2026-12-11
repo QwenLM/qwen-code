@@ -1987,6 +1987,7 @@ export function ArtifactPanel({
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
             key={activeTab.id}
+            sessionId={activeTab.sessionId}
             artifacts={sessionArtifacts ?? artifacts}
             loading={loading}
             onOpenArtifact={onOpenArtifact}

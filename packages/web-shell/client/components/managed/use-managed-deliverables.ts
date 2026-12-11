@@ -52,6 +52,19 @@ export interface ManagedDeliverablesState {
  * Gracefully degrades to an empty list when connected to an older server that
  * does not expose `/api/agent/web-shell/v1/deliverables/query` (404/405/501).
  */
+interface ManagedDeliverablesRecord {
+  readonly sessionId?: string;
+  readonly deliverables?: ManagedDeliverablesProvider;
+  readonly artifactsProvider?: WebShellArtifactsProvider;
+  readonly artifacts: readonly WebShellSessionArtifact[];
+  readonly error: string | null;
+}
+
+const EMPTY_RECORD: ManagedDeliverablesRecord = {
+  artifacts: EMPTY_DELIVERABLES,
+  error: null,
+};
+
 export function useManagedDeliverables({
   sessionId,
   clientId,
@@ -59,23 +72,32 @@ export function useManagedDeliverables({
   artifactsProvider,
   version,
 }: UseManagedDeliverablesOptions): ManagedDeliverablesState {
-  const [artifacts, setArtifacts] =
-    useState<readonly WebShellSessionArtifact[]>(EMPTY_DELIVERABLES);
+  const [record, setRecord] = useState<ManagedDeliverablesRecord>(EMPTY_RECORD);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
   const hasSource = Boolean(artifactsProvider || deliverables);
+  const recordMatchesScope =
+    record.sessionId === sessionId &&
+    record.deliverables === deliverables &&
+    record.artifactsProvider === artifactsProvider;
+  const artifacts = recordMatchesScope ? record.artifacts : EMPTY_DELIVERABLES;
+  const error = recordMatchesScope ? record.error : null;
 
   const refresh = useCallback(async () => {
     const requestId = ++requestIdRef.current;
     abortRef.current?.abort();
     abortRef.current = null;
     if (!sessionId || !hasSource) {
-      setArtifacts(EMPTY_DELIVERABLES);
+      setRecord({
+        sessionId,
+        deliverables,
+        artifactsProvider,
+        artifacts: EMPTY_DELIVERABLES,
+        error: null,
+      });
       setLoading(false);
-      setError(null);
       return;
     }
     const controller = new AbortController();
@@ -96,17 +118,41 @@ export function useManagedDeliverables({
       if (controller.signal.aborted || requestIdRef.current !== requestId) {
         return;
       }
-      setArtifacts([...next]);
-      setError(null);
+      setRecord({
+        sessionId,
+        deliverables,
+        artifactsProvider,
+        artifacts: [...next],
+        error: null,
+      });
     } catch (caught) {
       if (controller.signal.aborted || requestIdRef.current !== requestId) {
         return;
       }
       if (isUnsupportedEndpointError(caught)) {
-        setArtifacts(EMPTY_DELIVERABLES);
-        setError(null);
+        setRecord({
+          sessionId,
+          deliverables,
+          artifactsProvider,
+          artifacts: EMPTY_DELIVERABLES,
+          error: null,
+        });
       } else {
-        setError(caught instanceof Error ? caught.message : String(caught));
+        const message =
+          caught instanceof Error ? caught.message : String(caught);
+        setRecord((current) => {
+          const sameScope =
+            current.sessionId === sessionId &&
+            current.deliverables === deliverables &&
+            current.artifactsProvider === artifactsProvider;
+          return {
+            sessionId,
+            deliverables,
+            artifactsProvider,
+            artifacts: sameScope ? current.artifacts : EMPTY_DELIVERABLES,
+            error: message,
+          };
+        });
       }
     } finally {
       if (requestIdRef.current === requestId) {
@@ -135,17 +181,18 @@ export function useManagedDeliverables({
       artifact: WebShellSessionArtifact,
       signal?: AbortSignal,
     ): Promise<Blob> => {
-      if (!sessionId || isArtifactContentReadBlocked(artifact)) {
+      const targetSessionId = artifact.sessionId ?? sessionId;
+      if (!targetSessionId || isArtifactContentReadBlocked(artifact)) {
         throw new Error('Deliverable content is not readable');
       }
       if (artifactsProvider?.readArtifactContent) {
         return artifactsProvider.readArtifactContent(artifact, {
-          sessionId,
+          sessionId: targetSessionId,
           signal,
         });
       }
       if (deliverables) {
-        return deliverables.downloadContent(sessionId, artifact.id, {
+        return deliverables.downloadContent(targetSessionId, artifact.id, {
           revision: artifact.revision,
           signal,
         });
@@ -157,7 +204,8 @@ export function useManagedDeliverables({
 
   const downloadArtifact = useCallback(
     async (artifact: WebShellSessionArtifact) => {
-      if (!sessionId || isArtifactContentReadBlocked(artifact)) {
+      const targetSessionId = artifact.sessionId ?? sessionId;
+      if (!targetSessionId || isArtifactContentReadBlocked(artifact)) {
         return;
       }
       const blob = await readArtifactContent(artifact);

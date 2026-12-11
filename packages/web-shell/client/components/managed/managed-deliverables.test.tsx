@@ -523,6 +523,69 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
     expect(screen.getByTestId('err').textContent).toBe('');
   });
 
+  it('clears stale deliverables across session switches even on load failure and prefers artifact.sessionId for content reads', async () => {
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce({
+        data: [makeRawDeliverable({ id: 'd-sess-1', session_id: 'sess-1' })],
+        nextCursor: null,
+        hasMore: false,
+      })
+      .mockRejectedValueOnce(new Error('backend unavailable'));
+    const downloadContent = vi
+      .fn()
+      .mockResolvedValue(new Blob(['ok'], { type: 'text/plain' }));
+    const mockProvider: ManagedDeliverablesProvider = {
+      query,
+      get: vi.fn(),
+      downloadContent,
+    };
+
+    let latestRead:
+      | ReturnType<typeof useManagedDeliverables>['readArtifactContent']
+      | undefined;
+
+    function Harness({ sessionId }: { sessionId: string }) {
+      const state = useManagedDeliverables({
+        sessionId,
+        clientId: 'client-1',
+        deliverables: mockProvider,
+        version: 0,
+      });
+      latestRead = state.readArtifactContent;
+      return (
+        <div>
+          <span data-testid="ids">
+            {state.artifacts.map((a) => a.id).join(',')}
+          </span>
+          <span data-testid="err">{state.error ?? ''}</span>
+        </div>
+      );
+    }
+
+    const { rerender } = render(<Harness sessionId="sess-1" />);
+    await waitFor(() =>
+      expect(screen.getByTestId('ids').textContent).toBe('d-sess-1'),
+    );
+
+    rerender(<Harness sessionId="sess-2" />);
+    expect(screen.getByTestId('ids').textContent).toBe('');
+    await waitFor(() =>
+      expect(screen.getByTestId('err').textContent).toBe('backend unavailable'),
+    );
+    expect(screen.getByTestId('ids').textContent).toBe('');
+
+    const crossSessionArtifact = toWebShellDeliverableArtifact(
+      makeRawDeliverable({ id: 'd-origin', session_id: 'sess-origin' }),
+    );
+    await latestRead!(crossSessionArtifact);
+    expect(downloadContent).toHaveBeenCalledWith(
+      'sess-origin',
+      'd-origin',
+      expect.objectContaining({ revision: 2 }),
+    );
+  });
+
   it('calls expected deliverables WebShell & content HTTP endpoints', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

@@ -85,6 +85,7 @@ export {
 export {
   WEB_SHELL_CAPABILITIES,
   WEB_SHELL_SESSION_ARTIFACTS_CAPABILITY,
+  isArtifactContentReadBlocked,
   isHttpArtifactUrl,
   type WebShellArtifactClickHandler,
   type WebShellArtifactContentStatus,
@@ -99,6 +100,7 @@ export {
   type WebShellArtifactsProvider,
   type WebShellSessionArtifact,
 } from './components/artifacts/session-artifact-contract';
+export const supportsSessionArtifacts = true;
 export {
   type ManagedAgentCommandOptions,
   type ManagedAgentPendingAction,

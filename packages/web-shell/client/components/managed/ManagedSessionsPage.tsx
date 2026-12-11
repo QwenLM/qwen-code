@@ -643,6 +643,7 @@ function ManagedSessionsContent({
     // instance; without re-running here the observer never attaches.
   }, [sessionId, hostSessionOnly]);
   useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
+  useEffect(() => setDeliverablePanelState(undefined), [provider, sessionId]);
   useEffect(() => {
     setTerminalSession(undefined);
   }, [provider, sessionId]);
@@ -2776,10 +2777,12 @@ function ManagedSessionsContent({
                   {t('managed.result.outputs')}
                 </Button>
               )}
-              {deliverablesState.artifacts.length > 0 && (
+              {(deliverablesState.artifacts.length > 0 ||
+                deliverablePanelOpen) && (
                 <Button
                   variant="outline"
                   size="sm"
+                  aria-expanded={deliverablePanelOpen}
                   data-testid="managed-deliverables-trigger"
                   onClick={() => {
                     if (!deliverablePanelOpen) {

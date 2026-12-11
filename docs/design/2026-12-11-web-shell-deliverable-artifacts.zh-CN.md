@@ -81,7 +81,7 @@
 
 - **客户端与 Provider**：在 `JavaManagedAgentClient` 新增 `queryDeliverables`、`getDeliverable`、`createDeliverable`、`deleteDeliverable` 与 `fetchDeliverableContent`（`GET /v1/agents/sessions/{sessionId}/deliverables/{deliverableId}/content`）；在 `ManagedAgentProvider` 新增可选 `deliverables?: ManagedDeliverablesProvider`，与 `toolResults` 完全隔离。
 - **SSE 事件**：`java-managed-agent-event-projector.ts` 将 `artifact.created`、`artifact.updated`、`artifact.removed` 映射为 `'artifact_changed'`；`managed-session-messages.ts` 跳过 `'artifact_changed'`，避免切分流式回答气泡；`use-managed-session.ts` 维护递增的 `deliverablesVersion` 计数器并在事件/重同步时触发刷新。
-- **适配层与 Hook**：`managed-deliverables-adapter.ts` 将 snake_case 的 `PublicDeliverableArtifact` 映射为 camelCase 的 `WebShellSessionArtifact` 并做 `http:`/`https:` URL 校验；`use-managed-deliverables.ts` 负责拉取、随 `deliverablesVersion` 刷新、对老服务端 404/405 静默降级及流式下载。
+- **适配层与 Hook**：`managed-deliverables-adapter.ts` 将 snake_case 的 `PublicDeliverableArtifact` 映射为 camelCase 的 `WebShellSessionArtifact`，映射可选的 `metadata.role`（`'reference' | 'deliverable'`）并做 `http:`/`https:` URL 校验；`use-managed-deliverables.ts` 负责拉取、随 `deliverablesVersion` 刷新、对老服务端 404/405 静默降级及流式下载。
 - **UI 接线**：`ManagedAgentWebShell` 将可选的 `filterArtifact`、`artifact`、`artifactsProvider`、`onRightPanelOpen` 透传给 `WebShellCustomizationProvider`；`ManagedSessionsPage` 向 `<ChatSurface transcriptProps={...} />` 传入 `turnArtifacts`、`onOpenRequest` 与 `onDownloadArtifact`，在 `home`（`ChatContextHeader`）与独立头部均提供交付产物入口，并通过 `ManagedDeliverablePanel` 提供列表/详情查看（支持小体积文本/图片的按需内联预览），不触碰 `ManagedToolResultPanel` 与 `ManagedArtifactLibraryPage`。
 
 ## 设计决策与权衡

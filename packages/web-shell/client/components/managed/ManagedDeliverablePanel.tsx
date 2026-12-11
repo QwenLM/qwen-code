@@ -159,6 +159,7 @@ export function ManagedDeliverablePanel({
               className="flex w-full flex-col items-start gap-1 rounded-md border px-2.5 py-2 text-left hover:bg-accent"
               onClick={() => {
                 if (
+                  meta?.clickable !== false &&
                   onHostArtifactClick?.(artifact, {
                     turnId: artifact.turnId,
                     sourceSessionId: artifact.sessionId,
@@ -299,7 +300,12 @@ function DeliverableDetail({
 }) {
   const { t } = useI18n();
   const { artifact: artifactCustomization } = useWebShellCustomization();
+  const resolveMeta = artifactCustomization?.resolveMeta;
   const onHostArtifactClick = artifactCustomization?.onClick;
+  const resolvedMeta = resolveMeta?.(artifact, {
+    turnId: artifact.turnId,
+    sourceSessionId: artifact.sessionId,
+  });
   const safeExternalUrl = isHttpArtifactUrl(artifact.url)
     ? artifact.url!.trim()
     : undefined;
@@ -414,6 +420,7 @@ function DeliverableDetail({
             rel="noopener noreferrer"
             onClick={(event) => {
               if (
+                resolvedMeta?.clickable !== false &&
                 onHostArtifactClick?.(artifact, {
                   turnId: artifact.turnId,
                   sourceSessionId: artifact.sessionId,
