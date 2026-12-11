@@ -4019,6 +4019,34 @@ export function useComposerCore(
     mobileTextareaResizeObserverRef.current = { el, observer };
   }, [isTouchComposer, mobileText]);
 
+  const pendingTouchBlurRef = useRef(false);
+  const [touchBlurSeq, setTouchBlurSeq] = useState(0);
+
+  // Defer touch blur until after React commits the cleared value to the DOM so
+  // WebKit/iOS IMEs cannot resurrect the just-submitted text on blur.
+  const scheduleTouchKeyboardDismiss = useCallback(() => {
+    if (!isCoarsePointerDevice()) return;
+    pendingTouchBlurRef.current = true;
+    setTouchBlurSeq((seq) => seq + 1);
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!pendingTouchBlurRef.current) return;
+    pendingTouchBlurRef.current = false;
+    const view = viewRef.current;
+    const editors = view
+      ? [view.contentDOM]
+      : [expandedTextareaRef.current, mobileTextareaRef.current];
+    for (const editor of editors) {
+      if (!editor) continue;
+      const active = getShadowAwareActiveElement(editor);
+      if (active instanceof HTMLElement && editor.contains(active)) {
+        active.blur();
+        return;
+      }
+    }
+  }, [touchBlurSeq]);
+
   const getFollowupCompletionForSubmit = (text: string) => {
     const followup = followupStateRef.current;
     return followup?.isVisible &&
@@ -4307,6 +4335,7 @@ export function useComposerCore(
         // draft so later editor saves and session switches also preserve it.
         setSlashMenu(null);
         applySharedDraftRef.current(shared.session, 'content', true);
+        scheduleTouchKeyboardDismiss();
         return;
       }
       historyBrowseActiveRef.current = false;
@@ -4342,6 +4371,7 @@ export function useComposerCore(
         pendingMobileCaretRef.current = null;
         closeAtMenu();
       }
+      scheduleTouchKeyboardDismiss();
     };
     const accepted = onSubmitRef.current(
       promptText,
@@ -5716,6 +5746,7 @@ export function useComposerCore(
   // ---- Imperative methods ----
 
   const focus = useCallback(() => {
+    pendingTouchBlurRef.current = false;
     if (isTouchComposer) {
       (expandedTextareaRef.current ?? mobileTextareaRef.current)?.focus();
       return;
@@ -6689,6 +6720,7 @@ export function useComposerCore(
         setPastedFiles([]);
         forgetDraftAttachments(draftStorageKey);
         replaceEditorText('');
+        scheduleTouchKeyboardDismiss();
       };
       const accepted = onSubmitRef.current(
         `!${text}`,
@@ -6717,6 +6749,7 @@ export function useComposerCore(
       isTouchComposer,
       replaceEditorText,
       restoreSelectedHistoryMatch,
+      scheduleTouchKeyboardDismiss,
       setShellMode,
       submitGuardsBlock,
     ],
