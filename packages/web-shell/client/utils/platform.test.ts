@@ -163,6 +163,11 @@ describe('isMobilePlatform', () => {
       nav: { ...MAC_SAFARI, platform: '' },
       expected: false,
     },
+    {
+      name: 'Macintosh UA with blank platform and multi-touch',
+      nav: { ...MAC_SAFARI, platform: '', maxTouchPoints: 5 },
+      expected: true,
+    },
     { name: 'macOS Chrome', nav: MAC_CHROME, expected: false },
     { name: 'Windows', nav: WINDOWS, expected: false },
     { name: 'Windows touch laptop', nav: WINDOWS_TOUCH, expected: false },
