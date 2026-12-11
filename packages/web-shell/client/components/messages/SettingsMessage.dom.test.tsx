@@ -5,7 +5,6 @@ import { createRoot } from 'react-dom/client';
 import type {
   DaemonSettingDescriptor,
   DaemonSettingUpdateResult,
-  DaemonWorkspaceProviderStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   WEB_SHELL_SETTING_ITEM_IDS,
@@ -13,22 +12,29 @@ import {
   type WebShellSettingsOptions,
 } from '../../settings';
 import { I18nProvider } from '../../i18n';
+import { SettingsMessage } from './SettingsMessage';
+import type { SettingsMessageSettingsState } from './SettingsMessage';
 import {
-  SettingsMessage,
-  type SettingsMessageSettingsState,
-} from './SettingsMessage';
-import type { ModelManagementProps } from './ModelManagementSection';
-import {
-  cleanupSettingsPanels,
-  clickUserTab,
+  cleanupMounted,
+  mounted,
+  render,
+  boolSetting,
+  unsetBoolSetting,
+  integerSetting,
+  themeSetting,
+  languageSetting,
+  subDialogSetting,
+  outputLanguageSetting,
+  liveEnabledSetting,
   liveSetup,
   makeState,
+  makeModelManagement,
   noop,
-  outputLanguageSetting,
-  render,
   renderPanel,
-  trackSettingsPanel,
-} from '../../test/settingsHarness';
+  clickUserTab,
+  switchButton,
+  chooseLightTheme,
+} from '../../test/settingsMessageHarness';
 
 // The Daemon category renders LocalControlSettingsCard, which reads the
 // workspace connection from context; stub it so the category can be
@@ -66,149 +72,8 @@ vi.mock('../../browser-turn-notifications', () => ({
 
 afterEach(() => {
   browserNotificationsStub.current = undefined;
-  cleanupSettingsPanels();
+  cleanupMounted();
 });
-
-function boolSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.testFlag',
-    type: 'boolean',
-    label: 'Test Flag',
-    category: 'General',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function unsetBoolSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'experimental.unifiedAgentLoop',
-    type: 'boolean',
-    label: 'Unified Agent Loop',
-    category: 'Experimental',
-    requiresRestart: true,
-    default: undefined,
-    unsetToggleValue: true,
-    values: { effective: undefined },
-  };
-}
-
-function integerSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'tools.webSearch.maxPerSession',
-    type: 'integer',
-    label: 'Max Searches per Session',
-    category: 'Tools',
-    requiresRestart: true,
-    default: undefined,
-    values: { effective: 200 },
-  };
-}
-
-function themeSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'ui.theme',
-    type: 'string',
-    label: 'Theme',
-    category: 'UI',
-    requiresRestart: false,
-    default: 'Qwen Dark',
-    values: { effective: 'Qwen Dark' },
-  };
-}
-
-function languageSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'general.language',
-    type: 'enum',
-    label: 'Language: UI',
-    category: 'General',
-    requiresRestart: true,
-    default: 'auto',
-    values: { effective: 'en' },
-  };
-}
-
-function subDialogSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'fastModel',
-    type: 'string',
-    label: 'Fast Model',
-    category: 'Model',
-    requiresRestart: false,
-    default: '',
-    values: { effective: '' },
-  };
-}
-
-function liveEnabledSetting(): DaemonSettingDescriptor {
-  return {
-    key: 'experimental.liveVoice.enabled',
-    type: 'boolean',
-    label: 'Qwen Live',
-    category: 'Experimental',
-    requiresRestart: false,
-    default: false,
-    values: { effective: false },
-  };
-}
-
-function makeModelManagement(): ModelManagementProps {
-  const providers: DaemonWorkspaceProviderStatus[] = [
-    {
-      kind: 'model_provider',
-      status: 'ok',
-      authType: 'openai',
-      current: true,
-      models: [
-        {
-          modelId: 'gpt-4o(openai)',
-          baseModelId: 'gpt-4o',
-          name: 'GPT-4o',
-          isCurrent: true,
-          isRuntime: false,
-        },
-      ],
-    },
-  ];
-  return {
-    providers,
-    currentModelId: 'gpt-4o(openai)',
-    loading: false,
-    error: undefined,
-    busy: false,
-    onSelectModel: vi.fn(),
-    onDeleteModel: vi.fn(),
-    onAddModel: vi.fn(),
-  };
-}
-
-/**
- * The second scope tab (radix TabsTrigger) is "User". Radix Tabs default to
- * automatic activation (on focus), so focus it then click to flip to user.
- */
-/** The boolean control is a radix Switch (button[role="switch"]). */
-function switchButton(container: HTMLElement): HTMLButtonElement {
-  const el = container.querySelector<HTMLButtonElement>(
-    'button[role="switch"]',
-  );
-  if (!el) throw new Error('boolean switch not found');
-  return el;
-}
-
-async function chooseLightTheme(container: HTMLElement): Promise<void> {
-  const trigger = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="Theme"]',
-  );
-  if (!trigger) throw new Error('Theme selector not found');
-  await act(async () => trigger.click());
-  const option = Array.from(
-    document.querySelectorAll<HTMLElement>('[role="option"]'),
-  ).find((item) => item.textContent?.trim() === 'Light');
-  if (!option) throw new Error('Light theme option not found');
-  await act(async () => option.click());
-}
 
 describe('SettingsMessage initialCategory', () => {
   function daemonSetting(): DaemonSettingDescriptor {
@@ -450,7 +315,7 @@ describe('SettingsMessage initialCategory', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    trackSettingsPanel(root, container);
+    mounted.push({ root, container });
     const renderWith = (state: SettingsMessageSettingsState) =>
       act(() => {
         root.render(

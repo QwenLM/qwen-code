@@ -3,13 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
-  cleanupSettingsPanels,
+  cleanupMounted,
   clickUserTab,
   liveSetup,
   makeState,
   outputLanguageSetting,
   renderPanel,
-} from '../../test/settingsHarness';
+} from '../../test/settingsMessageHarness';
 
 // The Daemon category renders LocalControlSettingsCard, which reads the
 // workspace connection from context; stub it so the category can be
@@ -29,7 +29,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
 });
 
 afterEach(() => {
-  cleanupSettingsPanels();
+  cleanupMounted();
 });
 
 describe('SettingsMessage search, modified filter, reset, scope clarity, and restart details', () => {

@@ -18,7 +18,7 @@ import {
   type Node as JsoncNode,
   type ParseError,
 } from 'jsonc-parser';
-import { writeStderrLine } from './stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/settings/utils/stderr-line.js';
 import { writeWithBackupSync } from './write-with-backup.js';
 
 const PARSE_OPTIONS = { allowTrailingComma: true } as const;

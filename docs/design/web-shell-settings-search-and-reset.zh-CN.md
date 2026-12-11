@@ -105,4 +105,6 @@
 - **后端路由**：`DELETE /workspace/settings` 与 `DELETE /workspaces/:workspace/settings` 通过用户/工作区作用域、次工作区、未信任工作区、工作区受限项、只读项、Live 托管项、非法/未知键、`experimental.sessionWorkflow`、`experimental.generatedUi`、`imageModel`、generation 关闭及广播/缓存失效全部单测（`workspace-settings.test.ts`）。
 - **SDK 与 Hook**：`DaemonClient.settings.test.ts` 与 `useDaemonSettings.test.tsx` 验证主工作区与多工作区 `DELETE` 路由、`clientId` 透传以及 `404`/`405` 错误形态。
 - **Web Shell UI 与多语言**：`SettingsMessage.dom.test.tsx`、`DesktopConversationsSection.test.tsx`、`LocalControlSettingsCard*.test.tsx`、`LiveVoiceSettingsCard.test.tsx`、`AppVoiceAndSettings.test.tsx` 以及 `i18n.test.ts`（EN / ZH / ZH-TW / RU / AR）全部通过。
-- **仓库门禁**：`npm run build`、`npm run typecheck`、`npm run lint` 以及 `npm run test:scripts:unit`（含 `ts-file-size-ratchet.test.js`）全部通过。
+- **逐字段 DELETE 解析**：两条路由各带一条 body/query 混合用例（body `scope` + query `key`，以及 body `key` + query `scope`，另一来源均带冲突值）。任一 own-property 条件写成复制粘贴缺陷都会让两条用例转红。e2e mock daemon 以同样方式解析，并对非字符串 `scope`/`key` 返回与真实路由一致的状态码与 code，使冲突或 null 取值不会在夹具与真实守护进程上给出不同答案。
+- **共享测试夹具**：设置 DOM 套件使用 `client/test/settingsMessageHarness.tsx`，即移动端设置工作引入的夹具。本改动为其补上 `unsetValue` 状态参数与 `embedded` 渲染开关，而不是另留一份平行夹具；面板清理走它的 `mounted` / `cleanupMounted`。
+- **仓库门禁**：`npm run build`、`npm run typecheck`、`npm run lint` 以及 `npm run test:scripts:unit` 中的 `ts-file-size-ratchet.test.js` 元测试全部通过。scripts 套件其余部分存在与本改动无关的本机环境失败（guest-vsock 辅助脚本需 Python 3.10+；一个缓存夹具断言 stderr 为空而较新 Node 会输出模块类型警告），CI 在其自有工具链上运行。
