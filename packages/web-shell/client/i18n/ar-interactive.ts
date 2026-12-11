@@ -1331,7 +1331,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.channelDown': 'متوقفة',
   'daemon.runtime.startingUp': 'بيئة التشغيل قيد البدء...',
   'daemon.runtime.startFailed': 'فشل بدء بيئة التشغيل',
-  'daemon.runtime.channelWorker': 'عامل القناة',
+  'daemon.runtime.channelWorker': 'عامل قنوات الرسائل',
   'daemon.runtime.channelWorkerRestarts': 'مرات إعادة تشغيل العامل',
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
