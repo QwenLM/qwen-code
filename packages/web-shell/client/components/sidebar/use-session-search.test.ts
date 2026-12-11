@@ -643,6 +643,40 @@ describe('useSessionSearch', () => {
       ]);
     });
 
+    it('clears a stopped marker when the same key becomes active again', async () => {
+      searchSessionsStream.mockImplementation(() => {
+        return (async function* () {})() as ReturnType<
+          DaemonClient['searchSessionsStream']
+        >;
+      });
+      await render({ query: 'needle', streamingSupported: true });
+      await advance();
+      await act(async () => result.stop());
+      expect(result.stopped).toBe(true);
+
+      await act(async () =>
+        root.render(
+          React.createElement(Host, {
+            ...defaults,
+            query: 'another',
+            streamingSupported: true,
+          }),
+        ),
+      );
+      await advance();
+      await act(async () =>
+        root.render(
+          React.createElement(Host, {
+            ...defaults,
+            query: 'needle',
+            streamingSupported: true,
+          }),
+        ),
+      );
+      await advance();
+      expect(result.stopped).toBe(false);
+    });
+
     it.each([404, 501])(
       'degrades to the legacy path when the streaming route is missing (%s)',
       async (status) => {
