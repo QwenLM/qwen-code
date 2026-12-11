@@ -18,9 +18,11 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.Att
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.AttachContentOutcome;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverablePage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.DeliverableRecord;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.InternalRecordResult;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.TurnAttributionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.UpsertCommand;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.UpsertResult;
+import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore.WriterAuthorization;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
@@ -388,11 +390,10 @@ public class ManagedDeliverableService {
         if (request == null) {
             throw badRequest("invalid_deliverable", "Request body is required.");
         }
-        authorizeInternalWriter(tenantId, sessionId, writerToken,
-                request.workspaceId(), request.writerId(),
-                request.writerGeneration());
-        String resolvedTurnId = resolveInternalTurnId(tenantId, sessionId,
-                request.promptId(), request.turnId());
+        String promptId = StringUtils.isBlank(request.promptId())
+                ? null : request.promptId().trim();
+        String explicitTurnId = DeliverableValidation.validateOptionalTurnId(
+                request.turnId());
         List<UpsertCommand> commands = new ArrayList<>(request.deliverables().size());
         for (InternalDeliverableItem item : request.deliverables()) {
             commands.add(DeliverableValidation.validateUpsert(
@@ -404,12 +405,16 @@ public class ManagedDeliverableService {
                     item.toolName(), item.toolCallId(), item.hookEventName(),
                     Boolean.TRUE.equals(item.updateOnly()), objectMapper));
         }
-        List<UpsertResult> saved = store.recordBatch(tenantId, sessionId,
-                resolvedTurnId, commands);
-        cleanupObsoleteObjects(saved);
-        List<PublicDeliverableArtifact> deliverables = saved.stream()
+        WriterAuthorization writerAuth = new WriterAuthorization(writerToken,
+                request.workspaceId(), request.writerId(),
+                request.writerGeneration());
+        InternalRecordResult recorded = store.recordInternalBatch(tenantId,
+                sessionId, promptId, explicitTurnId, commands, writerAuth);
+        cleanupObsoleteObjects(recorded.results());
+        List<PublicDeliverableArtifact> deliverables = recorded.results().stream()
                 .map(result -> toPublic(result.deliverable())).toList();
-        return new InternalRecordDeliverablesResponse(resolvedTurnId, deliverables);
+        return new InternalRecordDeliverablesResponse(recorded.turnId(),
+                deliverables);
     }
 
     public PublicDeliverableArtifact uploadContentInternal(String tenantId,
@@ -440,6 +445,8 @@ public class ManagedDeliverableService {
                     "Deliverable object storage requires a configured ToolPublicationObjectStore.");
         }
 
+        WriterAuthorization writerAuth = new WriterAuthorization(writerToken,
+                workspaceId, writerId, writerGeneration);
         Path tempFile = Files.createTempFile("qwen-deliverable-", ".tmp");
         try {
             StreamedUpload streamed = spoolBoundedUpload(body, tempFile);
@@ -457,7 +464,8 @@ public class ManagedDeliverableService {
             try {
                 outcome = store.attachContent(tenantId, sessionId, id,
                         new AttachContentCommand(expectedRevision, objectKey,
-                                streamed.sha256(), streamed.sizeBytes(), mimeType));
+                                streamed.sha256(), streamed.sizeBytes(), mimeType),
+                        writerAuth);
             } catch (RuntimeException error) {
                 deleteQuietly(objectKey);
                 throw error;
@@ -537,32 +545,6 @@ public class ManagedDeliverableService {
         internalSessions.authorizeOrdinary(tenantId, sessionId, writerToken,
                 new AuthorizeLifecycleRequest(workspaceId, writerId,
                         writerGeneration));
-    }
-
-    private String resolveInternalTurnId(String tenantId, String sessionId,
-            String rawPromptId, String rawTurnId) {
-        String promptId = StringUtils.isBlank(rawPromptId)
-                ? null : rawPromptId.trim();
-        String explicitTurnId = DeliverableValidation.validateOptionalTurnId(
-                rawTurnId);
-        if (promptId != null) {
-            String resolved = store.resolveTurnIdByPromptId(tenantId, sessionId,
-                            promptId)
-                    .orElseThrow(() -> new ManagedAgentException(404,
-                            "turn_not_found",
-                            "No Turn matches the provided promptId in this Session."));
-            if (explicitTurnId != null && !explicitTurnId.equals(resolved)) {
-                throw badRequest("turn_prompt_mismatch",
-                        "turnId does not match the Turn resolved from promptId.");
-            }
-            return resolved;
-        }
-        if (explicitTurnId != null
-                && !store.turnExists(tenantId, sessionId, explicitTurnId)) {
-            throw new ManagedAgentException(404, "turn_not_found",
-                    "The referenced Turn was not found in this Session.");
-        }
-        return explicitTurnId;
     }
 
     private SessionRecord requireDownloadableSession(TenantContext tenant,
