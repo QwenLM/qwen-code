@@ -91,7 +91,7 @@ import {
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecarAsync,
+  writeSessionPromptTimeSidecarIfFreshAsync,
   type PromptUuidBloomState,
   type SessionPromptTimeChunkDigest,
 } from './session-prompt-time-sidecar.js';
@@ -2311,8 +2311,10 @@ export class ChatRecordingService {
           }
         }
       }
-      if (
-        !(await writeSessionPromptTimeSidecarAsync(sidecarPath, {
+      const outcome = await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        {
           fileIdentity: { dev: stats.dev, ino: stats.ino },
           snapshotSize: stats.size,
           lastUpdated: new Date(stats.mtimeMs).toISOString(),
@@ -2322,8 +2324,9 @@ export class ChatRecordingService {
           ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
           ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
           ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
-        }))
-      ) {
+        },
+      );
+      if (outcome !== 'written') {
         debugLogger.debug(
           `prompt-time sidecar write skipped session=${record.sessionId} path=${sidecarPath}`,
         );
