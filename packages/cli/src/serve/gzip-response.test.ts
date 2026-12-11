@@ -327,6 +327,193 @@ describe('gzipJsonResponses middleware', () => {
     expect(malformedRes.headers['etag']).toBeUndefined();
   });
 
+  // The compress branch ends the response itself, so Express's res.send —
+  // where the auto ETag and the req.fresh 304 live — never runs. These pin the
+  // wrapper mirroring both, without which a compressed response has no
+  // validator and `no-cache` costs a full transfer on every poll.
+  it('gives the compressed response the identity validator and answers a matching If-None-Match with an empty 304', async () => {
+    const app = buildApp((a) => {
+      a.get('/auto-etag', (_req, res) => {
+        res.json(largeJsonPayload());
+      });
+    });
+
+    const identity = await supertest(app)
+      .get('/auto-etag')
+      .set('Accept-Encoding', 'identity');
+    expect(identity.headers['etag']).toBeTruthy();
+
+    const compressed = await supertest(app)
+      .get('/auto-etag')
+      .set('Accept-Encoding', 'gzip');
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    // Same weak tag as identity: a cache may revalidate across encodings.
+    expect(compressed.headers['etag']).toBe(identity.headers['etag']);
+
+    const revalidated = await supertest(app)
+      .get('/auto-etag')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', compressed.headers['etag'] as string);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
+    expect(revalidated.headers['content-encoding']).toBeUndefined();
+
+    const stale = await supertest(app)
+      .get('/auto-etag')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', 'W/"not-the-current-tag"');
+    expect(stale.status).toBe(200);
+    expect(stale.headers['content-encoding']).toBe('gzip');
+  });
+
+  // A strong validator is representation-specific (RFC 9110 §8.8.3), so it
+  // must not label the gzip representation nor satisfy a gzip conditional
+  // GET — only a weak tag may cross encodings.
+  it('does not carry a generated strong ETag onto the compressed path', async () => {
+    const app = express();
+    app.set('etag', 'strong');
+    app.use(gzipJsonResponses());
+    app.get('/strong-etag', (_req, res) => {
+      res.json(largeJsonPayload());
+    });
+
+    const identity = await supertest(app)
+      .get('/strong-etag')
+      .set('Accept-Encoding', 'identity');
+    const strongTag = identity.headers['etag'] as string;
+    expect(strongTag).toBeTruthy();
+    expect(strongTag.startsWith('W/')).toBe(false);
+
+    const compressed = await supertest(app)
+      .get('/strong-etag')
+      .set('Accept-Encoding', 'gzip');
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(compressed.headers['etag']).toBeUndefined();
+
+    const replayed = await supertest(app)
+      .get('/strong-etag')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', strongTag);
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers['content-encoding']).toBe('gzip');
+  });
+
+  // The compress branch strips a route's own strong tag from the 200, so it
+  // must not answer a conditional GET with that same tag: a 304 carrying it
+  // would label a gzip entry with an identity-only validator.
+  it('does not answer a gzip conditional GET with a route-set strong validator', async () => {
+    const strong = '"v1:rev5"';
+    const app = buildApp((a) => {
+      a.get('/own-strong', (_req, res) => {
+        res.set('ETag', strong).json(largeJsonPayload());
+      });
+    });
+
+    const plain = await supertest(app)
+      .get('/own-strong')
+      .set('Accept-Encoding', 'gzip');
+    expect(plain.status).toBe(200);
+    expect(plain.headers['content-encoding']).toBe('gzip');
+    expect(plain.headers['etag']).toBeUndefined();
+
+    const replayed = await supertest(app)
+      .get('/own-strong')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', strong);
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers['content-encoding']).toBe('gzip');
+    expect(replayed.headers['etag']).toBeUndefined();
+  });
+
+  // `no-store` means no client may keep the response, so the validator can
+  // never come back; hashing a multi-megabyte body for it is pure event-loop
+  // cost. `no-cache` is the opposite: it must keep the tag and revalidate.
+  it('skips the ETag hash for no-store but keeps it for no-cache', async () => {
+    const build = (directive: string) => {
+      const app = express();
+      const inner = app.get('etag fn') as (b: Buffer, e?: string) => string;
+      let calls = 0;
+      app.set('etag fn', (body: Buffer, encoding?: string) => {
+        calls += 1;
+        return inner(body, encoding);
+      });
+      app.use(gzipJsonResponses());
+      app.get('/cc', (_req, res) => {
+        res.set('Cache-Control', directive).json(largeJsonPayload());
+      });
+      return { app, calls: () => calls };
+    };
+
+    const noStore = build('no-store');
+    const stored = await supertest(noStore.app)
+      .get('/cc')
+      .set('Accept-Encoding', 'gzip');
+    expect(stored.headers['content-encoding']).toBe('gzip');
+    expect(stored.headers['etag']).toBeUndefined();
+    expect(noStore.calls()).toBe(0);
+
+    const noCache = build('private, no-cache');
+    const revalidatable = await supertest(noCache.app)
+      .get('/cc')
+      .set('Accept-Encoding', 'gzip');
+    expect(revalidatable.headers['etag']).toBeTruthy();
+    expect(noCache.calls()).toBe(1);
+  });
+
+  // Express's req.fresh is false for every method but GET/HEAD, so a tag on a
+  // write response can never be revalidated — hashing a multi-megabyte load
+  // replay for it is pure event-loop cost. GET must keep the tag.
+  it('skips the ETag hash on write methods but keeps it for GET', async () => {
+    const build = () => {
+      const app = express();
+      const inner = app.get('etag fn') as (b: Buffer, e?: string) => string;
+      let calls = 0;
+      app.set('etag fn', (body: Buffer, encoding?: string) => {
+        calls += 1;
+        return inner(body, encoding);
+      });
+      app.use(gzipJsonResponses());
+      const handler = (_req: express.Request, res: express.Response) =>
+        res.json(largeJsonPayload());
+      app.post('/load', handler);
+      app.delete('/load', handler);
+      app.get('/load', handler);
+      return { app, calls: () => calls };
+    };
+
+    for (const method of ['post', 'delete'] as const) {
+      const write = build();
+      const res = await supertest(write.app)
+        [method]('/load')
+        .set('Accept-Encoding', 'gzip');
+      expect(res.headers['content-encoding']).toBe('gzip');
+      expect(res.headers['etag']).toBeUndefined();
+      expect(write.calls()).toBe(0);
+    }
+
+    const read = build();
+    const res = await supertest(read.app)
+      .get('/load')
+      .set('Accept-Encoding', 'gzip');
+    expect(res.headers['etag']).toBeTruthy();
+    expect(read.calls()).toBe(1);
+  });
+
+  it('honours app.set("etag", false) on the compressed path', async () => {
+    const app = express();
+    app.set('etag', false);
+    app.use(gzipJsonResponses());
+    app.get('/no-etag', (_req, res) => {
+      res.json(largeJsonPayload());
+    });
+
+    const compressed = await supertest(app)
+      .get('/no-etag')
+      .set('Accept-Encoding', 'gzip');
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(compressed.headers['etag']).toBeUndefined();
+  });
+
   it('compresses Buffer bodies sent via res.send with a JSON content type', async () => {
     const payload = largeJsonPayload();
     const app = buildApp((a) => {
