@@ -343,13 +343,15 @@
 }
 
 :global([data-global-turn-navigation]) .sessionTimelineTick {
+  /* Keep the expanded tick 28px wide for the preview's 8px gap. */
+  --session-timeline-hover-scale: 3.5;
   width: 8px;
   height: 2px;
 }
 
 .sessionTimelineButton:hover .sessionTimelineTick,
 .sessionTimelineButton:focus-visible .sessionTimelineTick {
-  transform: scaleX(2.8);
+  transform: scaleX(var(--session-timeline-hover-scale, 2.8));
 }
 
 .sessionTimelineChapter {
