@@ -23,6 +23,8 @@ import {
   isSessionScannerBinaryRetired,
   recordSessionScannerOutcome,
   resolveSessionScanner,
+  terminateSessionScannerChild,
+  unrefSessionScannerChild,
 } from './session-scanner.js';
 import {
   admitSessionScan,
@@ -82,8 +84,9 @@ const SEARCH_TIMEOUT_MS = 30_000;
 const SEARCH_TOTAL_TIMEOUT_MS = 120_000;
 // The inactivity watchdog resets on every line, so a helper that keeps
 // trickling output never trips it. A detached probe has no caller to cancel it
-// either, and a gate entry that owns a probe slot is never evicted — so the
-// probe needs its own total deadline or it can pin the native path off forever.
+// either, and a gate entry holding a probe slot is retained ahead of unowned
+// entries until the hard cap is saturated — so the probe needs its own total
+// deadline or it can pin the native path off indefinitely.
 const SEARCH_PROBE_MAX_MS = 5 * 60_000;
 const SESSION_SEARCH_CANCEL_YIELD_INTERVAL = 64;
 const SESSION_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.jsonl$/;
@@ -612,17 +615,6 @@ async function readAndConfirmMatchedLine(
   }
 }
 
-function killHelperChild(child: ReturnType<SessionSearchSpawn>): void {
-  if (child.killed || child.exitCode !== null || child.signalCode !== null) {
-    return;
-  }
-  try {
-    child.kill();
-  } catch {
-    // Process already exited.
-  }
-}
-
 interface SearchSessionsWithRustOptions {
   chatsDir: string;
   lowerQuery: string;
@@ -649,6 +641,7 @@ async function runSearchSessionsAttempt(
   binary: string,
   options: SearchSessionsWithRustOptions,
   verdict: { outcome: SessionScanOutcome; detail?: string },
+  background = false,
 ): Promise<SessionContentSearchResult | undefined> {
   const {
     chatsDir,
@@ -693,6 +686,10 @@ async function runSearchSessionsAttempt(
     return undefined;
   }
 
+  if (background) {
+    unrefSessionScannerChild(child);
+  }
+
   let spawnError: NodeJS.ErrnoException | undefined;
   let exitCode: number | null = null;
   let exitSignal: NodeJS.Signals | null = null;
@@ -702,6 +699,12 @@ async function runSearchSessionsAttempt(
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
   let totalTimer: ReturnType<typeof setTimeout> | undefined;
   let finishExit: (() => void) | undefined;
+
+  const killHelper = () => {
+    if (!helperExited) {
+      terminateSessionScannerChild(child);
+    }
+  };
 
   const clearInactivityTimer = () => {
     if (timeoutTimer !== undefined) {
@@ -721,7 +724,7 @@ async function runSearchSessionsAttempt(
     );
     verdict.outcome = 'transient';
     verdict.detail = detail;
-    killHelperChild(child);
+    killHelper();
     rl?.close();
     child.stdout?.destroy();
     finishExit?.();
@@ -782,7 +785,7 @@ async function runSearchSessionsAttempt(
   const onAbort = () => {
     clearInactivityTimer();
     clearTotalTimer();
-    killHelperChild(child);
+    killHelper();
     rl?.close();
     child.stdout?.destroy();
     child.stdin?.destroy();
@@ -920,18 +923,18 @@ async function runSearchSessionsAttempt(
     }
     signal?.throwIfAborted();
     if (stoppedEarly) {
-      killHelperChild(child);
+      killHelper();
       return { hits, timedOut: false };
     }
     if (timedOut) {
-      killHelperChild(child);
+      killHelper();
       return { hits, timedOut: true };
     }
     if (protocolInvalid) {
       // Two independent verdicts: 'healthy' here resets only the empty-stdout
       // SIGKILL retirement streak, while verdict.outcome feeds the cooldown gate.
       recordSessionScannerOutcome(binary, 'healthy');
-      killHelperChild(child);
+      killHelper();
       return undefined;
     }
 
@@ -952,7 +955,7 @@ async function runSearchSessionsAttempt(
       signal.throwIfAborted();
     }
     if (timedOut) {
-      killHelperChild(child);
+      killHelper();
       return { hits, timedOut: true };
     }
 
@@ -975,13 +978,15 @@ async function runSearchSessionsAttempt(
       return undefined;
     }
     if (!sawHeader || !sawDone || exitCode !== 0 || exitSignal !== null) {
-      if (exitSignal !== null) {
-        verdict.outcome = 'transient';
-        verdict.detail = exitSignal;
-      }
       if (exitSignal === 'SIGKILL' && !sawStdout) {
+        verdict.outcome = 'sigkill-empty';
+        verdict.detail = 'SIGKILL';
         recordSessionScannerOutcome(binary, 'sigkill-empty', 'search-sessions');
       } else {
+        if (exitSignal !== null) {
+          verdict.outcome = 'transient';
+          verdict.detail = exitSignal;
+        }
         recordSessionScannerOutcome(binary, 'healthy');
       }
       return undefined;
@@ -1009,7 +1014,7 @@ async function runSearchSessionsAttempt(
     rl?.close();
     child.stdout?.destroy();
     child.stdin?.destroy();
-    killHelperChild(child);
+    killHelper();
   }
 }
 
@@ -1074,6 +1079,7 @@ export async function searchSessionsWithRust(
       binary,
       { ...options, signal: deadline.signal },
       verdict,
+      true,
     )
       .then(settle)
       .catch(() => {
