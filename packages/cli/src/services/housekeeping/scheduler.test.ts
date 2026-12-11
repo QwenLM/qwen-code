@@ -139,6 +139,21 @@ describe('_runHousekeepingForTesting', () => {
     ).toBe(true);
   });
 
+  it('keeps the file-history marker for retry when its root cannot be read', async () => {
+    // A regular file where the root belongs makes readdir fail with ENOTDIR:
+    // the sweep never ran, so the daily marker must not advance.
+    fs.writeFileSync(fileHistoryRoot, 'not-a-directory');
+
+    await _runHousekeepingForTesting(
+      makeConfig('current-session'),
+      makeSettings(30),
+    );
+
+    expect(
+      fs.existsSync(path.join(qwenHome, _FILE_HISTORY_MARKER_FOR_TESTING)),
+    ).toBe(false);
+  });
+
   it('sweeps old subagent transcripts under <projectDir>/subagents, protecting the current session', async () => {
     const projectDir = path.join(qwenHome, 'project');
     fs.mkdirSync(projectDir, { recursive: true });
