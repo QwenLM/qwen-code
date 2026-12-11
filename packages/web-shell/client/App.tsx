@@ -230,6 +230,7 @@ import {
   useSessionCatalogController,
   useDaemonSessionActivityBridge,
   useSessionCatalogQuery,
+  useWorkspaceLiveStateCoverage,
 } from './session-catalog/session-catalog-hooks';
 import {
   loadSessionCatalogOnce,
@@ -243,6 +244,7 @@ import {
   type RegisterContextUsageControls,
 } from './hooks/useContextUsageControls';
 import { useWorkspaceSessionLiveState } from './session-catalog/workspace-session-live-state';
+import { resolveAppLiveStateWorkspaceCwds } from './session-catalog/app-live-state-workspaces';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
 import { LiveVoiceSettingsCard } from './live/LiveVoiceSettingsCard';
@@ -4752,56 +4754,91 @@ export function App({
     },
     [],
   );
-  // Without the sidebar the app-level poller covers exactly the workspaces
-  // the shell is attached to: the connected session's workspace (every
-  // trusted live workspace for a Live session), the mounted split panes, and
-  // the session overview's displayed set (#16355).
-  const sidebarlessLiveStateWorkspaceCwds = useMemo(() => {
-    if (sidebarOptions.enabled) return [];
-    const targets = new Set<string>([
-      ...splitPaneWorkspaces,
-      ...overviewLiveStateWorkspaceCwds,
-    ]);
-    if (connection.sessionId) {
-      if (connection.sessionContext?.kind === 'live') {
-        for (const entry of trustedLiveWorkspaces) targets.add(entry.cwd);
-      } else if (connection.workspaceCwd) {
-        targets.add(connection.workspaceCwd);
-      }
-    }
-    return workspaces
-      .filter(
-        (entry) =>
-          targets.has(entry.cwd) && entry.trusted && isAbsolutePath(entry.cwd),
-      )
-      .map((entry) => entry.cwd);
-  }, [
-    sidebarOptions.enabled,
-    splitPaneWorkspaces,
-    overviewLiveStateWorkspaceCwds,
-    connection.sessionId,
-    connection.sessionContext?.kind,
-    connection.workspaceCwd,
-    trustedLiveWorkspaces,
-    workspaces,
-  ]);
+  // Declared here: live-state coordination below needs the panel on first commit.
+  const [initialConnectionsSettingsCategory] = useState(() =>
+    standalone ? getInitialConnectionsSettingsCategory() : undefined,
+  );
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
+  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
+  const appRetainedLiveStateRef = useRef<{
+    client: typeof workspace.client;
+    cwds: ReadonlySet<string>;
+  }>({ client: workspace.client, cwds: new Set() });
+  const appLiveStateWorkspaceCwds = useMemo(
+    () =>
+      resolveAppLiveStateWorkspaceCwds({
+        sidebarEnabled: sidebarOptions.enabled,
+        workspaces,
+        trustedLiveWorkspaces,
+        splitPaneWorkspaces,
+        overviewLiveStateWorkspaceCwds,
+        connectionSessionId: connection.sessionId,
+        connectionSessionContextKind: connection.sessionContext?.kind,
+        connectionWorkspaceCwd: connection.workspaceCwd,
+        overviewOpen: activePanel === 'sessions',
+        lockedWorkspaceCwd,
+        getLiveStateUserCount: liveStateCoverage.getUserCount,
+        selfRetainedCwds:
+          appRetainedLiveStateRef.current.client === workspace.client
+            ? appRetainedLiveStateRef.current.cwds
+            : undefined,
+        isAbsolutePath,
+      }),
+    [
+      sidebarOptions.enabled,
+      splitPaneWorkspaces,
+      overviewLiveStateWorkspaceCwds,
+      connection.sessionId,
+      connection.sessionContext?.kind,
+      connection.workspaceCwd,
+      activePanel,
+      lockedWorkspaceCwd,
+      trustedLiveWorkspaces,
+      workspaces,
+      workspace.client,
+      liveStateCoverage,
+    ],
+  );
+  const appLiveStateEnabled = Boolean(
+    appLiveStateWorkspaceCwds.length > 0 &&
+      connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) &&
+      typeof workspace.client.getWorkspaceSessionLiveState === 'function',
+  );
   useWorkspaceSessionLiveState(workspace.client, {
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    enabled: Boolean(
-      sidebarlessLiveStateWorkspaceCwds.length > 0 &&
-        connection.capabilities?.features?.includes(
-          SESSION_LIVE_STATE_FEATURE,
-        ) &&
-        typeof workspace.client.getWorkspaceSessionLiveState === 'function',
-    ),
+    enabled: appLiveStateEnabled,
     batchEnabled: Boolean(
       connection.capabilities?.features?.includes(
         SESSION_LIVE_STATE_BATCH_FEATURE,
       ) && typeof workspace.client.getSessionsLiveState === 'function',
     ),
-    workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
+    workspaceCwds: appLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
+  const appLiveStateWorkspaceCwdsKey = JSON.stringify(
+    appLiveStateWorkspaceCwds,
+  );
+  useEffect(() => {
+    if (!appLiveStateEnabled || appLiveStateWorkspaceCwdsKey === '[]') {
+      appRetainedLiveStateRef.current = {
+        client: workspace.client,
+        cwds: new Set(),
+      };
+      return;
+    }
+    appRetainedLiveStateRef.current = {
+      client: workspace.client,
+      cwds: new Set(JSON.parse(appLiveStateWorkspaceCwdsKey) as string[]),
+    };
+    return () => {
+      appRetainedLiveStateRef.current = {
+        client: workspace.client,
+        cwds: new Set(),
+      };
+    };
+  }, [appLiveStateEnabled, appLiveStateWorkspaceCwdsKey, workspace.client]);
   const {
     hasActivePrompt: daemonHasActivePrompt,
     activeWorkState: sessionActiveWorkState,
@@ -11947,9 +11984,6 @@ export function App({
   ]);
   const [mcpDialogMessage, setMcpDialogMessage] =
     useState<SerializedMcpStatusMessage | null>(null);
-  const [initialConnectionsSettingsCategory] = useState(() =>
-    standalone ? getInitialConnectionsSettingsCategory() : undefined,
-  );
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
@@ -11966,9 +12000,6 @@ export function App({
     | 'channel-events'
     | 'live'
     | 'workspaces';
-  const [activePanel, setActivePanel] = useState<
-    BuiltinActivePanel | CustomSidebarPageKey | null
-  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
     tab: 'overview' | 'metrics';
     key: number;
@@ -29143,9 +29174,12 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         manageLiveState={false}
                         onLiveStateWorkspaceCwdsChange={
-                          sidebarOptions.enabled
-                            ? undefined
-                            : reportOverviewLiveStateWorkspaceCwds
+                          reportOverviewLiveStateWorkspaceCwds
+                        }
+                        hostLiveStateWorkspaceCwds={
+                          appLiveStateEnabled
+                            ? appLiveStateWorkspaceCwds
+                            : undefined
                         }
                       />
                     )}
