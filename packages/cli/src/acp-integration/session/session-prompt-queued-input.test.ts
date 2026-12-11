@@ -1369,7 +1369,6 @@ describe('Session', () => {
         });
 
         it('ends the turn for input sent while a tool waits for approval', async () => {
-          pinLegacyLoop();
           const execute = vi.fn();
           mockToolRegistry.getTool.mockReturnValue(
             readFileTool(execute, 'ask'),
@@ -2178,7 +2177,6 @@ describe('Session', () => {
           origin: 'runtime' | 'user',
           outcome: 'resolved' | 'rejected',
         ) {
-          pinLegacyLoop();
           const permit: core.GoalTurnPermit = {
             goalId: 'goal-1',
             revision: 1,
@@ -2624,7 +2622,6 @@ describe('Session', () => {
         });
 
         it('leaves a turn that is finishing after its tools alone', async () => {
-          pinLegacyLoop();
           mockToolRegistry.getTool.mockReturnValue(
             readFileTool(
               vi.fn().mockResolvedValue({
