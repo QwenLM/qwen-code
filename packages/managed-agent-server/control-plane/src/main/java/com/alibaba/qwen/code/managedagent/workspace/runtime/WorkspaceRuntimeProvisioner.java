@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.workspace.runtime;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
@@ -182,6 +183,11 @@ public final class WorkspaceRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public boolean isUsable(RuntimeLease lease) {
         return delegate.isUsable(lease);
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer tracer) {
+        delegate.configureTracer(tracer);
     }
 
     @Override

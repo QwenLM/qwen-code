@@ -42,6 +42,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { BTW_STREAM_TIMEOUT_MS } from './btw-generation.js';
 import { getConversationDirectoryName } from '../utils/conversation-directory-identity.js';
 
@@ -9129,6 +9130,127 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     await agentPromise;
   });
 
+  it('skips env when a fork copy bootstraps a config in a foreign workspace', async () => {
+    // #19636: this is the call site whose two coordinates can actually diverge.
+    // The MCP restart/enable/disable routes resolve a daemon-scoped config via
+    // getWorkspaceMcpConfig, so their guard never takes the foreign branch; a
+    // fork copy whose target cwd is the source session's foreign storage root
+    // does, and nothing else exercised it.
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const targetSessionId = '22222222-2222-4222-8222-222222222222';
+    const foreign = '/work/foreign-fork';
+    const { innerConfig } = await setupSourceMocks(sessionId);
+    vi.mocked(innerConfig.storage.getProjectRoot).mockReturnValue(foreign);
+    innerConfig.getSessionService.mockReturnValue({
+      loadSession: vi.fn().mockResolvedValue({
+        conversation: { messages: [{ forkedFrom: { sessionId } }] },
+      }),
+    } as unknown as SessionService);
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'trusted-capability',
+    );
+    const internals = agent as unknown as {
+      newSessionConfig: (...args: unknown[]) => Promise<Config>;
+      cleanupUnstoredConfig: (config: Config) => Promise<void>;
+    };
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      innerConfig.getSessionSourceService.mockReturnValue({
+        list: vi.fn().mockResolvedValue({ sources: [{ title: 'Docs' }] }),
+      });
+      const targetConfig = {
+        getSessionSourceService: () => ({
+          copyFrom: vi.fn().mockResolvedValue({ warnings: [] }),
+        }),
+      } as unknown as Config;
+      const bootstrap = vi
+        .spyOn(internals, 'newSessionConfig')
+        .mockResolvedValue(targetConfig);
+      vi.spyOn(internals, 'cleanupUnstoredConfig').mockResolvedValue(undefined);
+      vi.mocked(loadSettings).mockClear();
+
+      await expect(
+        agent.extMethod('qwen/session/sources/copy', {
+          sessionId,
+          targetSessionId,
+          targetCwd: foreign,
+          attachmentIds: [],
+        }),
+      ).resolves.toEqual({ warnings: [] });
+
+      expect(bootstrap).toHaveBeenCalledOnce();
+      expect(loadSettings).toHaveBeenCalledWith(foreign, {
+        consumeCorruptionEnvVars: true,
+        skipLoadEnvironment: true,
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('loads env when a fork copy targets the daemon own workspace', async () => {
+    // The companion branch of the foreign case above: when the copy target
+    // IS the daemon's own root, the read must stay a one-argument loadSettings
+    // call so the workspace's .env still loads. An unconditional
+    // skipLoadEnvironment guard would silently stop that, and the foreign
+    // assertion alone cannot see it.
+    const sessionId = '11111111-1111-4111-8111-111111111111';
+    const targetSessionId = '22222222-2222-4222-8222-222222222222';
+    const own = '/tmp';
+    const { innerConfig } = await setupSourceMocks(sessionId);
+    vi.mocked(innerConfig.storage.getProjectRoot).mockReturnValue(own);
+    innerConfig.getSessionService.mockReturnValue({
+      loadSession: vi.fn().mockResolvedValue({
+        conversation: { messages: [{ forkedFrom: { sessionId } }] },
+      }),
+    } as unknown as SessionService);
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      makeSessionSettings(),
+      'trusted-capability',
+    );
+    const internals = agent as unknown as {
+      newSessionConfig: (...args: unknown[]) => Promise<Config>;
+      cleanupUnstoredConfig: (config: Config) => Promise<void>;
+    };
+    try {
+      await agent.newSession({ cwd: own, mcpServers: [] });
+      innerConfig.getSessionSourceService.mockReturnValue({
+        list: vi.fn().mockResolvedValue({ sources: [{ title: 'Docs' }] }),
+      });
+      const targetConfig = {
+        getSessionSourceService: () => ({
+          copyFrom: vi.fn().mockResolvedValue({ warnings: [] }),
+        }),
+      } as unknown as Config;
+      const bootstrap = vi
+        .spyOn(internals, 'newSessionConfig')
+        .mockResolvedValue(targetConfig);
+      vi.spyOn(internals, 'cleanupUnstoredConfig').mockResolvedValue(undefined);
+      vi.mocked(loadSettings).mockClear();
+
+      await expect(
+        agent.extMethod('qwen/session/sources/copy', {
+          sessionId,
+          targetSessionId,
+          targetCwd: own,
+          attachmentIds: [],
+        }),
+      ).resolves.toEqual({ warnings: [] });
+
+      expect(bootstrap).toHaveBeenCalledOnce();
+      expect(loadSettings).toHaveBeenCalledWith(own);
+      expect(loadSettings).not.toHaveBeenCalledWith(
+        own,
+        expect.objectContaining({ skipLoadEnvironment: true }),
+      );
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('uses the pool status for the top-level MCP server status', async () => {
     const manager = {
       getDiscoveryState: vi.fn().mockReturnValue(MCPDiscoveryState.COMPLETED),
@@ -10188,6 +10310,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
 
   it.each([
     'inside',
+    'dotdot-child',
     'sibling',
     'symlink',
     'missing',
@@ -10199,10 +10322,15 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       await withEmptyTrustedFolders(async (directory) => {
         const root = path.join(directory, 'workspace');
         const inside = path.join(root, 'session-a');
+        // A legal child whose NAME starts with `..`: `path.relative` spells it
+        // `..config`, which a bare startsWith('..') escape test reads as a walk
+        // out of the root (#19588).
+        const dotdotChild = path.join(root, '..config');
         const sibling = path.join(directory, 'workspace-other');
         const linked = path.join(root, 'escaped');
         const file = path.join(root, 'not-a-directory');
         await fs.mkdir(inside, { recursive: true });
+        await fs.mkdir(dotdotChild, { recursive: true });
         await fs.mkdir(sibling);
         await fs.writeFile(file, 'not a directory');
         if (targetKind === 'symlink') {
@@ -10215,6 +10343,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         const canonicalRoot = await fs.realpath(root);
         const targetPath = {
           inside,
+          'dotdot-child': dotdotChild,
           sibling,
           symlink: linked,
           missing: path.join(root, 'missing'),
@@ -10236,8 +10365,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
               allowedRoots: [canonicalRoot],
             },
           );
-          if (targetKind === 'inside') {
-            const canonicalTarget = await fs.realpath(inside);
+          if (targetKind === 'inside' || targetKind === 'dotdot-child') {
+            const canonicalTarget = await fs.realpath(targetPath);
             await expect(relocation).resolves.toMatchObject({
               newCwd: canonicalTarget,
             });
@@ -13263,6 +13392,72 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     ]);
     mockConnectionState.resolve();
     await agentPromise;
+  });
+
+  it('projects the saved reasoning effort for a discovered subscription model in a trusted workspace', async () => {
+    vi.spyOn(QwenSubscriptionSession.prototype, 'isSignedIn').mockReturnValue(
+      true,
+    );
+    const modelId = 'qwen3.8-max';
+    const preferenceKey = getModelPreferenceKey(
+      AuthType.QWEN_SUBSCRIPTION,
+      modelId,
+      QWEN_SUBSCRIPTION_BASE_URL,
+    );
+    const settings = makeSessionSettings({
+      model: {
+        preferences: { [preferenceKey]: { reasoning: { effort: 'low' } } },
+      },
+    });
+    vi.mocked(loadSettings).mockReturnValue(
+      Object.assign(settings, { isTrusted: true }),
+    );
+    mockConfig = {
+      ...mockConfig,
+      getTargetDir: vi.fn().mockReturnValue('/work/status'),
+      getAuthType: vi.fn().mockReturnValue(AuthType.QWEN_SUBSCRIPTION),
+      getModel: vi.fn().mockReturnValue(modelId),
+      getAllConfiguredModels: vi.fn().mockReturnValue([
+        {
+          id: modelId,
+          label: 'Qwen 3.8 Max',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+          subscriptionChatModel: true,
+        },
+      ]),
+      getSubscriptionModelIds: vi.fn().mockReturnValue([modelId]),
+    } as unknown as Config;
+    const { agent, agentPromise } = await bootInitializedAcpAgent(
+      settings,
+      'expected-capability',
+    );
+    const getStatus = (workspaceModelPreferences: boolean) =>
+      agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceProviders, {
+        workspaceModelPreferences,
+      });
+    const expectedPreview = (currentValue: string) => ({
+      providers: [
+        {
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          models: [
+            {
+              baseModelId: modelId,
+              configOptions: [{ id: 'reasoning_effort', currentValue }],
+            },
+          ],
+        },
+      ],
+    });
+    try {
+      expect(await getStatus(true)).toMatchObject(expectedPreview('low'));
+      expect(await getStatus(false)).toMatchObject(expectedPreview('medium'));
+      Object.assign(settings, { isTrusted: false });
+      expect(await getStatus(true)).toMatchObject(expectedPreview('medium'));
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
   });
 
   it('lists workspace hooks from the registry with their stored config and state, without subagent entries', async () => {
@@ -25389,6 +25584,40 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings keeps a hook condition through a hook edit', async () => {
+    const settings = makeCoreSettings();
+    const hook = { type: 'command', command: 'check', if: 'Bash(rm *)' };
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [{ hooks: [hook] }],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      expect(definition.hooks[0]).toMatchObject(hook);
+
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      const persisted = vi
+        .mocked(settings.setValue)
+        .mock.calls.find((call) => call[1] === 'hooks')?.[2] as {
+        PreToolUse: Array<{ hooks: Array<Record<string, unknown>> }>;
+      };
+      expect(persisted.PreToolUse[0]!.hooks[0]).toMatchObject(hook);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setHook rejects a blank exec command', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
@@ -25991,6 +26220,95 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       mockConnectionState.resolve();
       await agentPromise;
       await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('qwen/settings/getCore resolves non-sensitive declared defaults between user and workspace overrides while ignoring sensitive defaults', async () => {
+    const baseUrlSetting = {
+      name: 'Base URL',
+      description: 'API base',
+      envVar: 'API_BASE_URL',
+      sensitive: false,
+    };
+    const modeSetting = {
+      name: 'Mode',
+      description: 'Mode',
+      envVar: 'MODE',
+      sensitive: false,
+    };
+    const secretSetting = {
+      name: 'Secret',
+      description: 'Secret',
+      envVar: 'API_TOKEN',
+      sensitive: true,
+    };
+    mockExtensionManagerState.extensions = [
+      {
+        id: 'declared-slot',
+        name: 'declared-ext',
+        config: {
+          name: 'declared-ext',
+          version: '1.0.0',
+          settings: [baseUrlSetting, modeSetting, secretSetting],
+        },
+        settings: [baseUrlSetting, modeSetting, secretSetting],
+      },
+    ];
+    mockExtensionManagerState.getExtensionSettingsPathOptions.mockReturnValueOnce(
+      {
+        workspaceDir: process.cwd(),
+        extensionDir: '/extensions/declared-ext',
+        projectDefaults: {
+          API_BASE_URL: 'https://declared.example.com',
+          MODE: 'declared-mode',
+          API_TOKEN: 'leaked-in-repo',
+        },
+      },
+    );
+    vi.mocked(getScopedEnvContents)
+      .mockResolvedValueOnce({ API_BASE_URL: 'https://user.example.com' })
+      .mockResolvedValueOnce({ MODE: 'host-workspace' });
+
+    const { agent, agentPromise } =
+      await bootCoreSettingsAgent(makeCoreSettings());
+    try {
+      await expect(
+        agent.extMethod('qwen/settings/getCore', {}),
+      ).resolves.toMatchObject({
+        extensions: [
+          {
+            id: 'declared-slot',
+            settings: [
+              {
+                envVar: 'API_BASE_URL',
+                userValue: 'https://user.example.com',
+                workspaceValue: undefined,
+                effectiveValue: 'https://declared.example.com',
+                effectiveScope: 'workspace',
+                hasUserValue: true,
+                hasWorkspaceValue: false,
+              },
+              {
+                envVar: 'MODE',
+                workspaceValue: 'host-workspace',
+                effectiveValue: 'host-workspace',
+                effectiveScope: 'workspace',
+                hasWorkspaceValue: true,
+              },
+              {
+                envVar: 'API_TOKEN',
+                effectiveValue: undefined,
+                effectiveScope: undefined,
+                hasUserValue: false,
+                hasWorkspaceValue: false,
+              },
+            ],
+          },
+        ],
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
     }
   });
 
@@ -36751,6 +37069,94 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       'hidden-goal',
     );
     expect(lastSessionMock?.sendUpdate).not.toHaveBeenCalled();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('forwards a valid promptReconciliation target and echoes its verdict in loadSession _meta', async () => {
+    const target = {
+      v: 1 as const,
+      promptId: 'dangling-acp',
+      at: 100,
+      tailUuid: 'u1',
+      latestOtherTerminalAt: 50,
+      wedgedOtherTerminal: false,
+    };
+    const verdict = { ...target, outcome: 'completed' as const };
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages: [] },
+    });
+    const readProjection = innerConfig.getSessionService()
+      .readRestoreProjection as ReturnType<typeof vi.fn>;
+    readProjection.mockResolvedValue({
+      sessionId: 'persisted-1',
+      filePath: '/tmp/session.jsonl',
+      startTime: '2026-07-16T00:00:00.000Z',
+      lastUpdated: '2026-07-16T00:00:02.000Z',
+      runtime: {
+        apiHistory: [],
+        uiTelemetryEvents: [],
+        recording: { lastCompletedUuid: 'a1', turnParentUuids: [] },
+        goalRecords: [],
+        initialTurn: 0,
+        backgroundNotificationTaskIds: [],
+      },
+      replay: { records: [], gaps: [], hasMore: false },
+      promptReconciliation: verdict,
+    });
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+      _meta: {
+        'qwen.session.loadReplayMode': 'bulk',
+        'qwen.session.promptReconciliation': target,
+      },
+    })) as { _meta?: Record<string, unknown> };
+
+    expect(readProjection).toHaveBeenCalledWith(
+      'persisted-1',
+      expect.objectContaining({ promptReconciliation: target }),
+    );
+    expect(response._meta?.['qwen.session.loadReplay']).toBeDefined();
+    expect(response._meta?.['qwen.session.promptReconciliation']).toEqual(
+      verdict,
+    );
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('ignores a malformed promptReconciliation target in loadSession _meta', async () => {
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages: [] },
+    });
+    const readProjection = innerConfig.getSessionService()
+      .readRestoreProjection as ReturnType<typeof vi.fn>;
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+      _meta: {
+        'qwen.session.loadReplayMode': 'bulk',
+        'qwen.session.promptReconciliation': { v: 1, promptId: '' },
+      },
+    })) as { _meta?: Record<string, unknown> };
+
+    const passedOptions = readProjection.mock.calls[0]?.[1] as
+      | Record<string, unknown>
+      | undefined;
+    expect(passedOptions?.['promptReconciliation']).toBeUndefined();
+    expect(
+      response._meta?.['qwen.session.promptReconciliation'],
+    ).toBeUndefined();
 
     mockConnectionState.resolve();
     await agentPromise;
