@@ -260,6 +260,16 @@ describe('macos-codesign-check', () => {
     expect(() => applySignedMacosHelpers({ signedDir, vendorDir })).toThrow(
       /sha256 mismatch/,
     );
+
+    // A downloaded manifest rewritten with a non-Accepted notary status must
+    // fail closed before any digest is compared.
+    writeFileSync(
+      join(signedDir, 'manifest.json'),
+      `${JSON.stringify({ ...manifest, notarizationStatus: 'Invalid' })}\n`,
+    );
+    expect(() => applySignedMacosHelpers({ signedDir, vendorDir })).toThrow(
+      /not notarized/,
+    );
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -487,5 +497,37 @@ describe('macos-codesign-check', () => {
     expect(signScript).toContain('xcrun notarytool submit');
     expect(signScript).toContain('write-manifest');
     expect(signScript).toContain('TeamIdentifier=${APPLE_TEAM_ID}');
+  });
+
+  it('pins the configured team ID into every publish-job signature gate', () => {
+    const releaseYaml = parseYaml(
+      readFileSync('.github/workflows/release.yml', 'utf8'),
+    );
+    // These run-release-step.sh subcommands reach a gate that defaults its
+    // expected team to '' when APPLE_TEAM_ID is unset, silently dropping the
+    // team-mismatch arm. They ride the publish job only: build_release is
+    // pinned credential-free because it runs on PR-shared ECS hosts.
+    const gatedSubcommands = [
+      'build-package',
+      'publish-packages',
+      'verify-archives',
+    ];
+    const gated = [];
+    for (const step of releaseYaml.jobs.publish.steps ?? []) {
+      if (!gatedSubcommands.some((name) => (step.run ?? '').endsWith(name))) {
+        continue;
+      }
+      gated.push(step.name);
+      expect(step.env, step.name).toHaveProperty(
+        'APPLE_TEAM_ID',
+        '${{ secrets.APPLE_TEAM_ID }}',
+      );
+    }
+    // Pins the loop to the real step set so it cannot pass vacuously.
+    expect(gated).toEqual([
+      'Build Bundle and Prepare Package',
+      'Publish npm packages',
+      'Verify Standalone Archives',
+    ]);
   });
 });

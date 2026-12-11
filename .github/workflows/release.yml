@@ -970,6 +970,10 @@ jobs:
         env:
           QWEN_REQUIRE_AUDIO_CAPTURE_PREBUILD: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
           QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          # The gates default their expected team to '' when this is unset,
+          # which drops the team-mismatch arm silently. Publish-only:
+          # build_release must stay credential-free on the PR-shared ECS hosts.
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh build-package'
 
       - *reset_release_workflow_scripts
@@ -1015,6 +1019,7 @@ jobs:
           PUBLISH_AUDIO_CAPTURE: "${{ github.repository == 'QwenLM/qwen-code' }}"
           PUBLISH_EXTERNAL_CONTEXT_MEM0: "${{ github.repository == 'QwenLM/qwen-code' && vars.NPM_EXTERNAL_CONTEXT_MEM0_TRUSTED_PUBLISHING_ENABLED == 'true' }}"
           QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh publish-packages'
 
       - *reset_release_workflow_scripts
@@ -1024,6 +1029,7 @@ jobs:
         env:
           OPENTUI_PREVIEW_RELEASE_ENABLED: "${{ vars.OPENTUI_PREVIEW_RELEASE_ENABLED == 'true' }}"
           QWEN_REQUIRE_MACOS_NATIVE_SIGNING: "${{ github.repository == 'QwenLM/qwen-code' && '1' || '' }}"
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh verify-archives'
 
       - *reset_release_workflow_scripts
