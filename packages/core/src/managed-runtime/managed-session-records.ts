@@ -2019,6 +2019,25 @@ export function parseManagedSessionCommitMarker(
 export function managedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
+  return eventsDigest(events, true);
+}
+
+/**
+ * `managedSessionEventsDigest` for events a journal reader decoded from record
+ * text. They hold only values `JSON.parse` built, and the only objects they
+ * share are interned session keys and subjects with nothing shared inside, so
+ * the walk that bounds non-JSON values and shared expansion is skipped.
+ */
+export function decodedManagedSessionEventsDigest(
+  events: readonly ManagedSessionEvent[],
+): string {
+  return eventsDigest(events, false);
+}
+
+function eventsDigest(
+  events: readonly ManagedSessionEvent[],
+  walk: boolean,
+): string {
   if (events.length === 0) {
     return fail('transaction identity must contain at least one event.');
   }
@@ -2027,7 +2046,7 @@ export function managedSessionEventsDigest(
       `transaction identity must not exceed ${MANAGED_SESSION_LIMITS.maxTransactionEvents} events.`,
     );
   }
-  assertJsonValue(events, 'events', new Set<object>(), 0);
+  if (walk) assertJsonValue(events, 'events', new Set<object>(), 0);
   const encoded = canonicalManagedSessionJson(
     events as unknown as ManagedSessionJsonValue,
   );
