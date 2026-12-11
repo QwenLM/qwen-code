@@ -8142,7 +8142,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['opentui', 'speculation'] as const)(
+      it.each(['speculation', 'hosted'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8153,7 +8153,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['opentui', 'speculation'] as const)(
+      it.each(['speculation', 'hosted'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
@@ -8214,9 +8214,9 @@ describe('Server Config (config.ts)', () => {
         );
         const config = makeConfig();
         expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(false);
-        // Unnamed surfaces fall back to their own defaults.
-        expect(config.isUnifiedAgentLoopEnabled('ink')).toBe(true);
+        // A surface without its own loop ignores its entry, and an unnamed
+        // surface falls back to its own default.
+        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(true);
         expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
 
@@ -8228,7 +8228,7 @@ describe('Server Config (config.ts)', () => {
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation=0');
         const off = makeConfig();
         expect(off.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
-        expect(off.isUnifiedAgentLoopEnabled('opentui')).toBe(true);
+        expect(off.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
     });
 
@@ -8251,23 +8251,22 @@ describe('Server Config (config.ts)', () => {
         // table is flipped — re-merging the two tables reds this case.
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        UNIFIED_SURFACE_DEFAULTS.opentui = false;
+        // The tables disagree, so a merged table cannot satisfy both reads.
+        EVENT_BUS_SURFACE_DEFAULTS.hosted = true;
+        UNIFIED_SURFACE_DEFAULTS.hosted = false;
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(false);
-        expect(config.isEventBusAgentLoopEnabled('opentui')).toBe(
-          savedEventBus.opentui,
-        );
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(true);
       });
 
       it('flipping an event-bus surface default does not flip the unified default', () => {
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        EVENT_BUS_SURFACE_DEFAULTS.opentui = false;
+        UNIFIED_SURFACE_DEFAULTS.hosted = true;
+        EVENT_BUS_SURFACE_DEFAULTS.hosted = false;
         const config = makeConfig();
-        expect(config.isEventBusAgentLoopEnabled('opentui')).toBe(false);
-        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(
-          savedUnified.opentui,
-        );
+        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
     });
 
