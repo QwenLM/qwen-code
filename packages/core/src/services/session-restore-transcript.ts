@@ -25,7 +25,7 @@ export async function readSessionRestoreTranscript(
   try {
     const records = await jsonl.read<ChatRecord>(filePath, {
       throwOnNonEnoentError,
-      maxBytes,
+      ...(maxBytes !== undefined ? { maxBytes } : {}),
       onIncompleteRead: () => {
         sourceReadComplete = false;
       },

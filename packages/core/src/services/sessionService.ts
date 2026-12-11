@@ -4755,7 +4755,10 @@ export class SessionService {
 
     const { records, sourceReadComplete } = await readSessionRestoreTranscript(
       filePath,
-      { throwOnNonEnoentError, maxBytes },
+      {
+        throwOnNonEnoentError,
+        ...(maxBytes !== undefined ? { maxBytes } : {}),
+      },
     );
     if (records.length === 0) {
       return;

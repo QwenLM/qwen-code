@@ -323,9 +323,10 @@ export async function read<T = unknown>(
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    fileStream = fs.createReadStream(filePath, {
-      ...(options.maxBytes !== undefined ? { end: options.maxBytes } : {}),
-    });
+    fileStream =
+      options.maxBytes !== undefined
+        ? fs.createReadStream(filePath, { end: options.maxBytes })
+        : fs.createReadStream(filePath);
     let replay: Readable | undefined;
     if (options.maxBytes !== undefined) {
       // Stat checks alone cannot protect a transcript that grows afterward.
