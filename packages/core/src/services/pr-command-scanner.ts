@@ -20,7 +20,7 @@ const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
 /**
  * Longest prompt scanned for `/review` or `/verify-pr` commands (UTF-16 code
  * units). Consumed by `session-pr-backfill.ts` and mirrored by
- * `PR_COMMAND_MAX_UTF16_LEN` in `qwen-session-scan.rs`.
+ * `PR_COMMAND_MAX_UTF16_LEN` in `vendor/session-scan/src/pr_commands.rs`.
  */
 export const PR_COMMAND_MAX_LENGTH = 16 * 1024;
 const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr)/;
