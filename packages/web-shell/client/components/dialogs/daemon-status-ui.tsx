@@ -30,7 +30,7 @@ export function levelClass(
 // focus reveals a plain-language explanation (what it measures, its unit, and
 // what's normal). The button's `aria-label` carries the text to assistive tech,
 // so the visual bubble is `aria-hidden` to avoid a double read.
-export function InfoHint({ text }: { text: string }) {
+function InfoHint({ text }: { text: string }) {
   return (
     <span className={styles.infoHint}>
       <button type="button" className={styles.infoHintButton} aria-label={text}>
