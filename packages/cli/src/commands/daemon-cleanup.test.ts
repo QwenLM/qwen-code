@@ -59,25 +59,6 @@ function makePayload(dryRun: boolean): DaemonCleanupHttpResponse {
       intervalMs: 21_600_000,
       lastRun: null,
     },
-    disk: {
-      level: 'soft',
-      source: 'space',
-      sampledAt: '2026-12-10T12:00:01.000Z',
-      mounts: [
-        {
-          path: '/',
-          labels: ['qwenHome'],
-          level: 'soft',
-          source: 'space',
-          totalBytes: 100 * 1024 ** 3,
-          freeBytes: 12 * 1024 ** 3,
-          usedRatio: 0.88,
-          totalInodes: 1000,
-          freeInodes: 800,
-          inodeUsedRatio: 0.2,
-        },
-      ],
-    },
   };
 }
 
@@ -132,7 +113,6 @@ describe('daemon cleanup command', () => {
     });
     expect(out.join('\n')).toContain('dry run');
     expect(out.join('\n')).toContain('2.0 MiB');
-    expect(out.join('\n')).toContain('[soft]');
   });
 
   it('refuses to send persisted token when listener identity is unverified', async () => {
@@ -156,7 +136,187 @@ describe('daemon cleanup command', () => {
     expect(code).toBe(1);
     expect(readToken).not.toHaveBeenCalled();
     expect(fetchImpl).not.toHaveBeenCalled();
-    expect(err.join('\n')).toContain('requires bearer auth');
+    expect(err.join('\n')).toContain('listener identity unverified');
+  });
+
+  it('never sends the ambient QWEN_SERVER_TOKEN to an unverified listener', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'bearer')] }),
+        verifyListenerIdentity: () => false,
+        fetchImpl,
+        env: { QWEN_SERVER_TOKEN: 'ambient-secret' },
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain('not sending QWEN_SERVER_TOKEN');
+  });
+
+  it('prefers the verified ambient token over the persisted sidecar token', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makePayload(false)), { status: 200 }),
+    ) as unknown as typeof fetch;
+    const readToken = vi.fn(() => 'sidecar-token');
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'bearer')] }),
+        verifyListenerIdentity: () => true,
+        readToken,
+        fetchImpl,
+        env: { QWEN_SERVER_TOKEN: 'ambient-secret' },
+        stdout: () => {},
+        stderr: () => {},
+      },
+    );
+
+    expect(code).toBe(0);
+    expect(readToken).not.toHaveBeenCalled();
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
+      .calls[0] as [URL, RequestInit];
+    expect((init.headers as Record<string, string>)['Authorization']).toBe(
+      'Bearer ambient-secret',
+    );
+  });
+
+  it('never attaches Authorization to an auth:none record even with an ambient token', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makePayload(false)), { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        verifyListenerIdentity: () => false,
+        fetchImpl,
+        env: { QWEN_SERVER_TOKEN: 'ambient-secret' },
+        stdout: () => {},
+        stderr: () => {},
+      },
+    );
+
+    expect(code).toBe(0);
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
+      .calls[0] as [URL, RequestInit];
+    expect(
+      (init.headers as Record<string, string>)['Authorization'],
+    ).toBeUndefined();
+  });
+
+  it('reports a stale discovery record and removes it without contacting the endpoint', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const removeStaleDiscovery = vi.fn(() => true);
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        probeHealth: async () => 'stale',
+        removeStaleDiscovery,
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(removeStaleDiscovery).toHaveBeenCalledTimes(1);
+    expect(err.join('\n')).toContain('stale discovery record');
+  });
+
+  it('reports an unreachable daemon without sending a request', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        probeHealth: async () => 'unreachable',
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain('unreachable');
+  });
+
+  it('surfaces unreadable discovery records instead of hiding them', async () => {
+    const err: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({
+          entries: [],
+          invalid: [
+            { path: '/tmp/daemon-4170.json', reason: 'invalid record' },
+          ],
+        }),
+        fetchImpl: vi.fn() as unknown as typeof fetch,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(err.join('\n')).toContain('ignoring /tmp/daemon-4170.json');
+    expect(err.join('\n')).toContain('invalid record');
+  });
+
+  it('sanitizes daemon-reported skip reasons and server errors before printing', async () => {
+    const out: string[] = [];
+    const payload = makePayload(false);
+    payload.cleanup.categories.push({
+      category: 'debug-logs',
+      removed: 0,
+      reclaimedBytes: 0,
+      errors: 0,
+      skipped: true,
+      skipReason: 'skip\x1b[2J\x1b[H',
+    });
+    const lines = formatCleanupReportLines(payload).join('\n');
+    expect(lines).toContain('skipped (skip)');
+    expect(lines).not.toContain('\x1b');
+
+    const err: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        fetchImpl: vi.fn(
+          async () =>
+            new Response(JSON.stringify({ error: 'bad\x1b[2Jrequest' }), {
+              status: 400,
+            }),
+        ) as unknown as typeof fetch,
+        env: {},
+        stdout: (line) => out.push(line),
+        stderr: (line) => err.push(line),
+      },
+    );
+    expect(code).toBe(1);
+    expect(err.join('\n')).toContain('badrequest');
+    expect(err.join('\n')).not.toContain('\x1b');
   });
 
   it('rejects unknown categories and supports --json output', async () => {

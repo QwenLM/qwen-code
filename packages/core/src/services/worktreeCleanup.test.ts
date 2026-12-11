@@ -654,6 +654,7 @@ describe('cleanupStaleAgentWorktrees', () => {
   it('counts stale clean agent worktrees in dryRun mode without deleting them', async () => {
     const wtPath = await createAgentWorktree('agent-deadbee');
     await agePastCutoff(wtPath);
+    cleanupLogger.debug.mockClear();
 
     const preview = await cleanupStaleAgentWorktrees(repoRoot, {
       dryRun: true,
@@ -661,6 +662,13 @@ describe('cleanupStaleAgentWorktrees', () => {
 
     expect(preview).toBe(1);
     await expect(fs.access(wtPath)).resolves.toBeUndefined();
+    // A preview must not claim deletions it did not perform.
+    expect(cleanupLogger.debug).toHaveBeenCalledWith(
+      expect.stringContaining('would remove 1 stale worktree(s)'),
+    );
+    expect(cleanupLogger.debug).not.toHaveBeenCalledWith(
+      'cleanupStaleAgentWorktrees: removed 1 stale worktree(s)',
+    );
   });
 
   it('measures reclaimed bytes without following symlinks in dryRun and real cleanup', async () => {

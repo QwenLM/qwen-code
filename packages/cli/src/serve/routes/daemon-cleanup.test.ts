@@ -8,10 +8,6 @@ import express from 'express';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type {
-  DaemonDiskPressureMonitor,
-  DaemonDiskPressureSnapshot,
-} from '../daemon-disk-pressure.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   DaemonCleanupInProgressError,
@@ -20,30 +16,6 @@ import {
 } from '../daemon-housekeeping.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { registerDaemonCleanupRoutes } from './daemon-cleanup.js';
-
-function makeDiskSnapshot(
-  level: DaemonDiskPressureSnapshot['level'] = 'normal',
-): DaemonDiskPressureSnapshot {
-  return {
-    level,
-    source: 'space',
-    sampledAt: '2026-12-10T12:00:00.000Z',
-    mounts: [
-      {
-        path: '/',
-        labels: ['qwenHome'],
-        level,
-        source: 'space',
-        totalBytes: 100_000,
-        freeBytes: level === 'normal' ? 50_000 : 5_000,
-        usedRatio: level === 'normal' ? 0.5 : 0.95,
-        totalInodes: 1000,
-        freeInodes: 800,
-        inodeUsedRatio: 0.2,
-      },
-    ],
-  };
-}
 
 function makeReport(dryRun: boolean): DaemonCleanupReport {
   return {
@@ -84,7 +56,6 @@ describe('registerDaemonCleanupRoutes', () => {
     runtimeToken?: string;
     listenerKind?: 'primary' | 'local-control' | 'remote-access';
     runCleanup?: DaemonHousekeepingController['runCleanup'];
-    sampleNow?: DaemonDiskPressureMonitor['sampleNow'];
   }) {
     const app = express();
     app.use(express.json());
@@ -92,8 +63,6 @@ describe('registerDaemonCleanupRoutes', () => {
     const runCleanup =
       opts.runCleanup ??
       vi.fn(async (runOpts) => makeReport(runOpts?.dryRun === true));
-    const sampleNow =
-      opts.sampleNow ?? vi.fn(async () => makeDiskSnapshot('normal'));
 
     const housekeeping = {
       runCleanup,
@@ -105,14 +74,8 @@ describe('registerDaemonCleanupRoutes', () => {
       }),
     } as unknown as DaemonHousekeepingController;
 
-    const diskMonitor = {
-      snapshot: () => makeDiskSnapshot('soft'),
-      sampleNow,
-    } as unknown as DaemonDiskPressureMonitor;
-
     registerDaemonCleanupRoutes(app, {
       housekeeping,
-      diskMonitor,
       runtimeToken: opts.runtimeToken,
       mutate: () => (_req, _res, next) => next(),
     });
@@ -129,23 +92,21 @@ describe('registerDaemonCleanupRoutes', () => {
     return {
       url: `http://127.0.0.1:${port}`,
       runCleanup,
-      sampleNow,
     };
   }
 
   it('serves GET /daemon/cleanup status and executes POST /daemon/cleanup with dryRun & category filtering', async () => {
-    const { url, runCleanup, sampleNow } = await startApp({});
+    const { url, runCleanup } = await startApp({});
 
     const getRes = await fetch(`${url}/daemon/cleanup`);
     expect(getRes.status).toBe(200);
     const getBody = (await getRes.json()) as {
       categories: string[];
-      disk: DaemonDiskPressureSnapshot;
+      housekeeping: { enabled: boolean };
     };
     expect(getBody.categories).toEqual([...DAEMON_CLEANUP_CATEGORIES]);
-    expect(getBody.disk.level).toBe('soft');
+    expect(getBody.housekeeping.enabled).toBe(true);
 
-    // Dry-run does not re-sample when snapshot already exists
     const dryRes = await fetch(`${url}/daemon/cleanup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -158,22 +119,19 @@ describe('registerDaemonCleanupRoutes', () => {
       reason: 'manual',
       force: true,
     });
-    expect(sampleNow).not.toHaveBeenCalled();
+    const dryBody = (await dryRes.json()) as { cleanup: DaemonCleanupReport };
+    expect(dryBody.cleanup.dryRun).toBe(true);
 
-    // Real cleanup refreshes disk reading afterwards
     const realRes = await fetch(`${url}/daemon/cleanup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),
     });
     expect(realRes.status).toBe(200);
-    expect(sampleNow).toHaveBeenCalledTimes(1);
     const realBody = (await realRes.json()) as {
       cleanup: DaemonCleanupReport;
-      disk: DaemonDiskPressureSnapshot;
     };
     expect(realBody.cleanup.dryRun).toBe(false);
-    expect(realBody.disk.level).toBe('normal');
   });
 
   it('validates request payloads and returns 400 on unknown keys, invalid types, or unknown categories', async () => {

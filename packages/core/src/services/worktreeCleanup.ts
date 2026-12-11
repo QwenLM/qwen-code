@@ -279,7 +279,9 @@ export async function cleanupStaleAgentWorktreesWithStats(
 
   if (removed > 0) {
     debugLogger.debug(
-      `cleanupStaleAgentWorktrees: removed ${removed} stale worktree(s)`,
+      options.dryRun === true
+        ? `cleanupStaleAgentWorktrees: would remove ${removed} stale worktree(s)`
+        : `cleanupStaleAgentWorktrees: removed ${removed} stale worktree(s)`,
     );
   }
   return { removed, reclaimedBytes };

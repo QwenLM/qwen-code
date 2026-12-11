@@ -1329,7 +1329,6 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.channelWorker': 'عامل القناة',
   'daemon.runtime.channelWorkerRestarts': 'مرات إعادة تشغيل العامل',
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
-  'daemon.runtime.disk': 'القرص (المستخدم / المتاح)',
   'daemon.transport.title': 'النقل',
   'daemon.transport.restSse': 'تدفقات REST SSE',
   'daemon.transport.acpDisabled': 'نقل ACP معطّل',

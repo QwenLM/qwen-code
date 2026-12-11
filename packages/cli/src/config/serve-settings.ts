@@ -5,12 +5,6 @@
  */
 
 import {
-  DEFAULT_DISK_PRESSURE_CRITICAL_FREE_GB,
-  DEFAULT_DISK_PRESSURE_CRITICAL_USED_PERCENT,
-  DEFAULT_DISK_PRESSURE_HARD_FREE_GB,
-  DEFAULT_DISK_PRESSURE_HARD_USED_PERCENT,
-  DEFAULT_DISK_PRESSURE_SOFT_FREE_GB,
-  DEFAULT_DISK_PRESSURE_SOFT_USED_PERCENT,
   DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
@@ -67,7 +61,7 @@ export const SERVE_CLEANUP_SETTINGS = {
   requiresRestart: false,
   default: {},
   description:
-    'Automatic background housekeeping and disk-pressure thresholds for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies.',
+    'Automatic background housekeeping for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies.',
   showInDialog: false,
   properties: {
     enabled: {
@@ -87,8 +81,9 @@ export const SERVE_CLEANUP_SETTINGS = {
       requiresRestart: false,
       default: DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
       minimum: 1,
+      maximum: 596,
       description:
-        'Hours between scheduled daemon housekeeping passes (minimum 1).',
+        'Hours between scheduled daemon housekeeping passes (1-596; the derived timer delay is capped at the Node 32-bit maximum).',
       showInDialog: false,
     },
     keepUpdateVersions: {
@@ -112,87 +107,6 @@ export const SERVE_CLEANUP_SETTINGS = {
       description:
         'Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon.',
       showInDialog: false,
-    },
-    diskPressure: {
-      type: 'object',
-      label: 'Disk Pressure Thresholds',
-      category: 'Advanced',
-      requiresRestart: false,
-      default: {},
-      description:
-        'Thresholds that classify filesystem pressure for /daemon/status and early housekeeping triggers.',
-      showInDialog: false,
-      properties: {
-        softUsedPercent: {
-          type: 'number',
-          label: 'Soft Disk Pressure Used (%)',
-          category: 'Advanced',
-          requiresRestart: false,
-          default: DEFAULT_DISK_PRESSURE_SOFT_USED_PERCENT,
-          minimum: 50,
-          maximum: 99,
-          description:
-            'Filesystem space usage percentage that raises soft disk pressure.',
-          showInDialog: false,
-        },
-        hardUsedPercent: {
-          type: 'number',
-          label: 'Hard Disk Pressure Used (%)',
-          category: 'Advanced',
-          requiresRestart: false,
-          default: DEFAULT_DISK_PRESSURE_HARD_USED_PERCENT,
-          minimum: 55,
-          maximum: 99,
-          description:
-            'Filesystem space usage percentage that raises hard disk pressure.',
-          showInDialog: false,
-        },
-        criticalUsedPercent: {
-          type: 'number',
-          label: 'Critical Disk Pressure Used (%)',
-          category: 'Advanced',
-          requiresRestart: false,
-          default: DEFAULT_DISK_PRESSURE_CRITICAL_USED_PERCENT,
-          minimum: 60,
-          maximum: 99,
-          description:
-            'Filesystem space usage percentage that raises critical disk pressure.',
-          showInDialog: false,
-        },
-        softFreeGb: {
-          type: 'number',
-          label: 'Soft Disk Pressure Free Floor (GiB)',
-          category: 'Advanced',
-          requiresRestart: false,
-          default: DEFAULT_DISK_PRESSURE_SOFT_FREE_GB,
-          minimum: 0,
-          description:
-            'Free space floor in GiB for soft disk pressure on volumes larger than twice this floor (0 disables the absolute floor).',
-          showInDialog: false,
-        },
-        hardFreeGb: {
-          type: 'number',
-          label: 'Hard Disk Pressure Free Floor (GiB)',
-          category: 'Advanced',
-          requiresRestart: false,
-          default: DEFAULT_DISK_PRESSURE_HARD_FREE_GB,
-          minimum: 0,
-          description:
-            'Free space floor in GiB for hard disk pressure on volumes larger than twice this floor (0 disables the absolute floor).',
-          showInDialog: false,
-        },
-        criticalFreeGb: {
-          type: 'number',
-          label: 'Critical Disk Pressure Free Floor (GiB)',
-          category: 'Advanced',
-          requiresRestart: false,
-          default: DEFAULT_DISK_PRESSURE_CRITICAL_FREE_GB,
-          minimum: 0,
-          description:
-            'Free space floor in GiB for critical disk pressure on volumes larger than twice this floor (0 disables the absolute floor).',
-          showInDialog: false,
-        },
-      },
     },
   },
 } as const;

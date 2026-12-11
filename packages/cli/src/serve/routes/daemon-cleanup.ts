@@ -6,7 +6,6 @@
 
 import type { Application, Request, RequestHandler } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import type { DaemonDiskPressureMonitor } from '../daemon-disk-pressure.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   DaemonCleanupInProgressError,
@@ -19,7 +18,6 @@ import { listenerIdentityOf } from '../local-control/listener-identity.js';
 
 export interface DaemonCleanupRouteDeps {
   housekeeping: DaemonHousekeepingController;
-  diskMonitor: DaemonDiskPressureMonitor;
   runtimeToken?: string;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
 }
@@ -84,7 +82,7 @@ function parseCleanupRequestBody(body: unknown): ParsedCleanupRequest {
 
 /**
  * Registers process-global daemon cleanup control routes:
- * - `GET /daemon/cleanup`: current housekeeping status + latest disk snapshot.
+ * - `GET /daemon/cleanup`: current housekeeping status.
  * - `POST /daemon/cleanup`: runs a manual cleanup pass or dry-run preview.
  *
  * Ownership: process-global (sweeps global `~/.qwen` storage and all registered
@@ -129,7 +127,6 @@ export function registerDaemonCleanupRoutes(
     res.status(200).json({
       categories: [...DAEMON_CLEANUP_CATEGORIES],
       housekeeping: deps.housekeeping.getStatus(),
-      disk: deps.diskMonitor.snapshot() ?? null,
     });
   });
 
@@ -155,16 +152,9 @@ export function registerDaemonCleanupRoutes(
           reason: 'manual',
           force: true,
         });
-        const disk = parsed.dryRun
-          ? (deps.diskMonitor.snapshot() ??
-            (await deps.diskMonitor.sampleNow().catch(() => undefined)))
-          : await deps.diskMonitor
-              .sampleNow()
-              .catch(() => deps.diskMonitor.snapshot());
         res.status(200).json({
           cleanup,
           housekeeping: deps.housekeeping.getStatus(),
-          disk: disk ?? null,
         });
       } catch (error) {
         if (error instanceof DaemonCleanupInProgressError) {

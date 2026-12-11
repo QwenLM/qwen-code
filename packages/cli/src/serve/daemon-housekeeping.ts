@@ -21,7 +21,7 @@ import {
   DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
   DEFAULT_STALE_AGENT_WORKTREE_DAYS,
 } from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
-import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { isDebugLogSessionStem } from '@qwen-code/serve/support/config/session-id.js';
 import {
   cleanupOldDebugLogs,
   cleanupOldFileHistoryBackups,
@@ -31,12 +31,7 @@ import {
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { loadSettings } from '../config/settings.js';
 import { pruneManagedNpmUpdateVersions } from '../utils/managed-npm-update.js';
-import {
-  DEFAULT_DISK_PRESSURE_THRESHOLDS,
-  resolveDiskPressureThresholds,
-  type DaemonDiskPressureSnapshot,
-  type DaemonDiskPressureThresholds,
-} from './daemon-disk-pressure.js';
+import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import {
   INVALID_WORKTREE_ROOT_SENTINEL,
@@ -52,6 +47,10 @@ const debugLogger = createDebugLogger('DAEMON_HOUSEKEEPING');
 
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
+// Node clamps setTimeout/setInterval delays above 2^31-1 ms to 1 ms, which
+// would turn a large configured interval into a busy loop. Cap the derived
+// delay so any schema-valid intervalHours stays a real timer.
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const DEFAULT_TOOL_RESULT_MAX_AGE_MS = 24 * MS_PER_HOUR;
 const DEFAULT_STARTUP_DELAY_MS = 60 * 1000;
 const DEFAULT_PRESSURE_COOLDOWN_MS = 30 * 60 * 1000;
@@ -102,7 +101,6 @@ export interface ResolvedDaemonCleanupSettings {
   cleanupPeriodDays: number;
   keepUpdateVersions: number;
   staleAgentWorktreeMs: number;
-  diskPressure: DaemonDiskPressureThresholds;
 }
 
 export interface DaemonCleanupCategoryReport {
@@ -155,7 +153,7 @@ export interface DaemonHousekeepingController {
   start(): void;
   stop(): Promise<void>;
   runCleanup(options?: RunDaemonCleanupOptions): Promise<DaemonCleanupReport>;
-  notifyDiskPressure(snapshot: DaemonDiskPressureSnapshot): void;
+  notifyDiskPressure(snapshot: DiskSpaceSnapshot): void;
   getSettings(): ResolvedDaemonCleanupSettings;
   getStatus(): DaemonHousekeepingSnapshot;
 }
@@ -207,11 +205,13 @@ export function resolveDaemonCleanupSettings(
         : DEFAULT_STALE_AGENT_WORKTREE_DAYS;
     return {
       enabled,
-      intervalMs: Math.round(intervalHours * MS_PER_HOUR),
+      intervalMs: Math.min(
+        Math.round(intervalHours * MS_PER_HOUR),
+        MAX_TIMER_DELAY_MS,
+      ),
       cleanupPeriodDays,
       keepUpdateVersions,
       staleAgentWorktreeMs: Math.round(staleAgentWorktreeDays * MS_PER_DAY),
-      diskPressure: resolveDiskPressureThresholds(cleanup?.diskPressure),
     };
   } catch (error) {
     // Fail-closed: if user/system settings cannot be loaded or parsed, disable
@@ -226,7 +226,6 @@ export function resolveDaemonCleanupSettings(
       cleanupPeriodDays: DEFAULT_CLEANUP_PERIOD_DAYS,
       keepUpdateVersions: DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
       staleAgentWorktreeMs: DEFAULT_STALE_AGENT_WORKTREE_DAYS * MS_PER_DAY,
-      diskPressure: DEFAULT_DISK_PRESSURE_THRESHOLDS,
     };
   }
 }
@@ -242,6 +241,7 @@ function collectRuntimeContext(
   workspaceCwds: Set<string>;
   projectDirs: Set<string>;
   projectsDirsByBase: Set<string>;
+  runtimeBaseDirs: Set<string>;
   sessionEnumerationComplete: boolean;
 } {
   const runtimes = workspaceRegistry.listAll?.() ?? workspaceRegistry.list();
@@ -250,6 +250,9 @@ function collectRuntimeContext(
   const workspaceCwds = new Set<string>([primaryWorkspace]);
   const projectDirs = new Set<string>();
   const projectsDirsByBase = new Set<string>([Storage.getProjectsDir()]);
+  // Debug logs and tool results are runtime-base scoped, so every distinct
+  // workspace runtime root (plus the daemon's own) must be swept separately.
+  const runtimeBaseDirs = new Set<string>([Storage.getRuntimeBaseDir()]);
   let sessionEnumerationComplete = true;
 
   for (const runtime of runtimes) {
@@ -275,6 +278,7 @@ function collectRuntimeContext(
     try {
       runWithWorkspaceRuntimeStorage(runtime, () => {
         projectsDirsByBase.add(Storage.getProjectsDir());
+        runtimeBaseDirs.add(Storage.getRuntimeBaseDir());
         projectDirs.add(new Storage(runtime.workspaceCwd).getProjectDir());
       });
     } catch {
@@ -295,6 +299,7 @@ function collectRuntimeContext(
     workspaceCwds,
     projectDirs,
     projectsDirsByBase,
+    runtimeBaseDirs,
     sessionEnumerationComplete,
   };
 }
@@ -314,8 +319,7 @@ export function createDaemonHousekeepingController(
   let running = false;
   let activeRunPromise: Promise<DaemonCleanupReport> | undefined;
   let startupTimer: ReturnType<typeof setTimeout> | undefined;
-  let recurringTimer: ReturnType<typeof setInterval> | undefined;
-  let scheduledIntervalMs: number | undefined;
+  let scheduledTimer: ReturnType<typeof setTimeout> | undefined;
   let lastRun: DaemonHousekeepingLastRunSummary | null = null;
   let lastPressureTriggerAt = 0;
   const createdAtMs = nowFn();
@@ -425,19 +429,26 @@ export function createDaemonHousekeepingController(
           }
 
           case 'debug-logs': {
-            const res = await cleanupOldDebugLogs({
-              cutoffDate,
-              excludeSessionIds: ctx.activeSessionIds,
-              isValidSessionId,
-              dryRun,
-              measureBytes: true,
-            });
-            reports.push({
-              category,
-              removed: res.removed,
-              reclaimedBytes: res.reclaimedBytes ?? 0,
-              errors: res.errors,
-            });
+            let removed = 0;
+            let reclaimedBytes = 0;
+            let errors = 0;
+            for (const baseDir of ctx.runtimeBaseDirs) {
+              const res = await Storage.runWithResolvedRuntimeBaseDir(
+                baseDir,
+                () =>
+                  cleanupOldDebugLogs({
+                    cutoffDate,
+                    excludeSessionIds: ctx.activeSessionIds,
+                    isValidSessionId: isDebugLogSessionStem,
+                    dryRun,
+                    measureBytes: true,
+                  }),
+              );
+              removed += res.removed;
+              reclaimedBytes += res.reclaimedBytes ?? 0;
+              errors += res.errors;
+            }
+            reports.push({ category, removed, reclaimedBytes, errors });
             break;
           }
 
@@ -471,17 +482,24 @@ export function createDaemonHousekeepingController(
           }
 
           case 'tool-results': {
-            const res = await cleanupOldToolResults(
-              Storage.getGlobalTempDir(),
-              DEFAULT_TOOL_RESULT_MAX_AGE_MS,
-              { dryRun },
-            );
-            reports.push({
-              category,
-              removed: res.filesDeleted + res.dirsRemoved,
-              reclaimedBytes: res.bytesFreed,
-              errors: res.errors,
-            });
+            let removed = 0;
+            let reclaimedBytes = 0;
+            let errors = 0;
+            for (const baseDir of ctx.runtimeBaseDirs) {
+              const tempDir = Storage.runWithResolvedRuntimeBaseDir(
+                baseDir,
+                () => Storage.getGlobalTempDir(),
+              );
+              const res = await cleanupOldToolResults(
+                tempDir,
+                DEFAULT_TOOL_RESULT_MAX_AGE_MS,
+                { dryRun },
+              );
+              removed += res.filesDeleted + res.dirsRemoved;
+              reclaimedBytes += res.bytesFreed;
+              errors += res.errors;
+            }
+            reports.push({ category, removed, reclaimedBytes, errors });
             break;
           }
 
@@ -638,15 +656,21 @@ export function createDaemonHousekeepingController(
               false,
               settings,
             );
+            // Signal an incomplete pass so runThrottledOnce does not stamp the
+            // marker: skipped categories (e.g. session enumeration unavailable)
+            // must be retried on the next tick instead of waiting a full
+            // interval. The forced branch applies the same rule before stamping.
+            const complete =
+              categories.length === DAEMON_CLEANUP_CATEGORIES.length &&
+              categoryReports.every((entry) => entry.skipped !== true);
+            return complete ? undefined : false;
           },
         );
-        if (throttled.status !== 'completed') {
+        if (throttled.status === 'fresh' || throttled.status === 'locked') {
           const skipReason =
             throttled.status === 'fresh'
               ? 'throttled_fresh'
-              : throttled.status === 'locked'
-                ? 'throttled_locked'
-                : 'incomplete';
+              : 'throttled_locked';
           categoryReports = categories.map((category) => ({
             category,
             removed: 0,
@@ -708,44 +732,61 @@ export function createDaemonHousekeepingController(
     return run;
   };
 
+  const scheduleNextPass = (delayMs: number) => {
+    if (stopped) return;
+    if (scheduledTimer) {
+      clearTimeout(scheduledTimer);
+    }
+    scheduledTimer = setTimeout(() => {
+      scheduledTimer = undefined;
+      triggerBackgroundPass('scheduled');
+    }, delayMs);
+    scheduledTimer.unref?.();
+  };
+
   const triggerBackgroundPass = (reason: 'scheduled' | 'pressure') => {
-    if (stopped || running) return;
+    if (stopped) return;
+    // Re-arm the scheduled chain even when this tick cannot run, so a busy or
+    // disabled daemon still resumes housekeeping on a later interval.
+    if (running) {
+      if (reason === 'scheduled') {
+        scheduleNextPass(getCachedSettings().intervalMs);
+      }
+      return;
+    }
     const settings = getCachedSettings(true);
-    if (!settings.enabled) return;
-    if (reason === 'scheduled') {
-      ensureRecurringTimer(settings.intervalMs);
+    if (!settings.enabled) {
+      if (reason === 'scheduled') {
+        scheduleNextPass(settings.intervalMs);
+      }
+      return;
     }
     void runCleanup({
       dryRun: false,
       reason,
       force: reason === 'pressure',
-    }).catch((error) => {
-      if (error instanceof DaemonCleanupInProgressError) return;
-      debugLogger.warn(
-        `Background daemon housekeeping (${reason}) failed:`,
-        error,
-      );
-    });
-  };
-
-  const ensureRecurringTimer = (intervalMs: number) => {
-    if (stopped) return;
-    if (recurringTimer && scheduledIntervalMs === intervalMs) return;
-    if (recurringTimer) {
-      clearInterval(recurringTimer);
-    }
-    scheduledIntervalMs = intervalMs;
-    recurringTimer = setInterval(() => {
-      triggerBackgroundPass('scheduled');
-    }, intervalMs);
-    recurringTimer.unref?.();
+    })
+      .catch((error) => {
+        if (error instanceof DaemonCleanupInProgressError) return;
+        debugLogger.warn(
+          `Background daemon housekeeping (${reason}) failed:`,
+          error,
+        );
+      })
+      .finally(() => {
+        // Re-arm from completion rather than a fixed setInterval: a fixed
+        // period equal to the throttle freshness window would always skip the
+        // tick right after a completed pass (marker age < interval), halving
+        // the effective cleanup frequency.
+        if (reason === 'scheduled' && !stopped) {
+          scheduleNextPass(getCachedSettings().intervalMs);
+        }
+      });
   };
 
   return {
     start() {
-      if (stopped || startupTimer || recurringTimer) return;
-      const settings = getCachedSettings(true);
-      ensureRecurringTimer(settings.intervalMs);
+      if (stopped || startupTimer || scheduledTimer) return;
       startupTimer = setTimeout(() => {
         startupTimer = undefined;
         triggerBackgroundPass('scheduled');
@@ -759,9 +800,9 @@ export function createDaemonHousekeepingController(
         clearTimeout(startupTimer);
         startupTimer = undefined;
       }
-      if (recurringTimer) {
-        clearInterval(recurringTimer);
-        recurringTimer = undefined;
+      if (scheduledTimer) {
+        clearTimeout(scheduledTimer);
+        scheduledTimer = undefined;
       }
       if (activeRunPromise) {
         await activeRunPromise.catch(() => {});
@@ -770,8 +811,9 @@ export function createDaemonHousekeepingController(
 
     runCleanup,
 
-    notifyDiskPressure(snapshot: DaemonDiskPressureSnapshot) {
-      if (stopped || running || snapshot.level === 'normal') return;
+    notifyDiskPressure(snapshot: DiskSpaceSnapshot) {
+      if (stopped || running) return;
+      if (!snapshot.enabled || snapshot.level === 'ok') return;
       const now = nowFn();
       if (now - createdAtMs < startupDelayMs) return;
       const settings = getCachedSettings(true);

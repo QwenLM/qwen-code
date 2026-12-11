@@ -251,7 +251,6 @@ import {
   positiveFiniteOrNull,
   pushChannelRestoreIssues,
   resolveWriterIdleBudgetMs,
-  applyDiskPressure,
   sseListenerCapsForStatus,
   sseMaxConnections,
   summarizeNativeScannerHealth,
@@ -2985,7 +2984,6 @@ function createBootstrapServeApp(input: {
     if (nativeScannerStatus?.issue) {
       issues.push(nativeScannerStatus.issue);
     }
-    const diskStatus = await applyDiskPressure(issues, boundWorkspace, opts);
     const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
     const response: DaemonStatusResponse = {
       v: 1,
@@ -3110,7 +3108,6 @@ function createBootstrapServeApp(input: {
         ...(nativeScannerStatus
           ? { nativeScanner: nativeScannerStatus.nativeScanner }
           : {}),
-        ...(diskStatus ? { disk: diskStatus } : {}),
         sessions: { active: 0 },
         permissions: {
           pending: 0,

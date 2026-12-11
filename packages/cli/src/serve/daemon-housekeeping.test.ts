@@ -12,13 +12,13 @@ import { createHash } from 'node:crypto';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_DISK_PRESSURE_THRESHOLDS } from './daemon-disk-pressure.js';
 import {
   createDaemonHousekeepingController,
   DaemonCleanupInProgressError,
   resolveDaemonCleanupSettings,
   type ResolvedDaemonCleanupSettings,
 } from './daemon-housekeeping.js';
+import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -79,7 +79,6 @@ describe('createDaemonHousekeepingController', () => {
     cleanupPeriodDays: 30,
     keepUpdateVersions: 1,
     staleAgentWorktreeMs: 7 * DAY_MS,
-    diskPressure: DEFAULT_DISK_PRESSURE_THRESHOLDS,
     ...overrides,
   });
 
@@ -329,10 +328,10 @@ describe('createDaemonHousekeepingController', () => {
       onCleanupFinished: finished,
     });
 
-    const elevatedSnapshot = {
-      level: 'hard' as const,
-      source: 'space' as const,
-      sampledAt: new Date(clock).toISOString(),
+    const elevatedSnapshot: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: clock,
       mounts: [],
     };
 
@@ -349,9 +348,9 @@ describe('createDaemonHousekeepingController', () => {
     await new Promise((r) => setTimeout(r, 20));
     expect(finished).not.toHaveBeenCalled();
 
-    // Enabled -> normal does not trigger
+    // Enabled -> ok does not trigger
     enabled = true;
-    controller.notifyDiskPressure({ ...elevatedSnapshot, level: 'normal' });
+    controller.notifyDiskPressure({ ...elevatedSnapshot, level: 'ok' });
     await new Promise((r) => setTimeout(r, 20));
     expect(finished).not.toHaveBeenCalled();
 
@@ -502,6 +501,196 @@ describe('createDaemonHousekeepingController', () => {
     expect(fs.existsSync(path.join(qwenHome, '.daemon-housekeeping'))).toBe(
       false,
     );
+
+    await controller.stop();
+  });
+
+  it('caps the derived interval delay at the Node 32-bit timer maximum', () => {
+    fs.writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({ serve: { cleanup: { intervalHours: 720 } } }),
+    );
+    const resolved = resolveDaemonCleanupSettings(wsPrimary);
+    // 720h would be 2_592_000_000 ms, which Node clamps to a 1 ms busy loop.
+    expect(resolved.intervalMs).toBe(2_147_483_647);
+  });
+
+  it('re-arms scheduled passes a full interval after completion, not every other tick', async () => {
+    // Real timers: proper-lockfile inside runThrottledOnce schedules its own
+    // timers, which frozen fake timers would stall. A 1s interval keeps the
+    // per-pass fs work negligible relative to the cadence being asserted.
+    const finished = vi.fn();
+    const intervalMs = 1000;
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: makeFakeRegistry([
+        {
+          cwd: wsPrimary,
+          primary: true,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: qwenHome,
+        },
+      ]),
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings({ intervalMs }),
+      startupDelayMs: 50,
+      now: () => Date.now(),
+      onCleanupFinished: () => finished(Date.now()),
+    });
+
+    controller.start();
+    await vi.waitFor(() => expect(finished).toHaveBeenCalledTimes(2), {
+      timeout: 8000,
+      interval: 50,
+    });
+
+    // Re-arming from completion lands the second pass ~1 interval after the
+    // first. A fixed setInterval equal to the throttle freshness window would
+    // skip the tick right after the startup pass (marker age < interval) and
+    // only run on the following tick, ~2 intervals after the first.
+    const gap =
+      (finished.mock.calls[1]![0] as number) -
+      (finished.mock.calls[0]![0] as number);
+    expect(gap).toBeLessThan(intervalMs * 1.6);
+
+    await controller.stop();
+  });
+
+  it('does not stamp the throttle marker when a scheduled pass skips categories', async () => {
+    const registry = makeFakeRegistry([
+      {
+        cwd: wsPrimary,
+        primary: true,
+        trusted: true,
+        activeSessionIds: [UUID_ACTIVE],
+        runtimeBaseDir: qwenHome,
+        snapshotThrows: true,
+      },
+    ]);
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: registry,
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+
+    const report = await controller.runCleanup({
+      reason: 'scheduled',
+      force: false,
+    });
+    expect(
+      report.categories.some(
+        (e) => e.skipReason === 'session_enumeration_unavailable',
+      ),
+    ).toBe(true);
+    expect(fs.existsSync(path.join(qwenHome, '.daemon-housekeeping'))).toBe(
+      false,
+    );
+
+    await controller.stop();
+  });
+
+  it('reclaims fixed-stem pseudo session debug logs alongside UUID logs', async () => {
+    const debugRoot = Storage.getGlobalDebugDir();
+    fs.mkdirSync(debugRoot, { recursive: true });
+    const stems = [UUID_OLD, 'transcript-replay', 'workspace-mcp-discovery'];
+    for (const stem of stems) {
+      const file = path.join(debugRoot, `${stem}.txt`);
+      fs.writeFileSync(file, 'd'.repeat(10));
+      fs.utimesSync(file, oldDate, oldDate);
+    }
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: makeFakeRegistry([
+        {
+          cwd: wsPrimary,
+          primary: true,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: qwenHome,
+        },
+      ]),
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+
+    const report = await controller.runCleanup({ categories: ['debug-logs'] });
+    expect(report.categories[0]!.removed).toBe(3);
+    for (const stem of stems) {
+      expect(fs.existsSync(path.join(debugRoot, `${stem}.txt`))).toBe(false);
+    }
+
+    await controller.stop();
+  });
+
+  it('sweeps debug logs and tool results across distinct workspace runtime bases', async () => {
+    const baseB = path.join(rootDir, 'runtime-b');
+    const debugA = Storage.getGlobalDebugDir();
+    fs.mkdirSync(debugA, { recursive: true });
+    const fileA = path.join(debugA, `${UUID_OLD}.txt`);
+    fs.writeFileSync(fileA, 'a'.repeat(10));
+    fs.utimesSync(fileA, oldDate, oldDate);
+
+    const debugB = Storage.runWithResolvedRuntimeBaseDir(baseB, () =>
+      Storage.getGlobalDebugDir(),
+    );
+    fs.mkdirSync(debugB, { recursive: true });
+    const fileB = path.join(debugB, `${UUID_OLD}.txt`);
+    fs.writeFileSync(fileB, 'b'.repeat(10));
+    fs.utimesSync(fileB, oldDate, oldDate);
+
+    const tempB = Storage.runWithResolvedRuntimeBaseDir(baseB, () =>
+      Storage.getGlobalTempDir(),
+    );
+    const hashDirB = path.join(
+      tempB,
+      createHash('sha256').update('wsB').digest('hex'),
+    );
+    const trDirB = path.join(hashDirB, 'tool-results');
+    fs.mkdirSync(trDirB, { recursive: true });
+    const trFileB = path.join(trDirB, 'out.txt');
+    fs.writeFileSync(trFileB, 't'.repeat(10));
+    fs.utimesSync(trFileB, oldDate, oldDate);
+    fs.utimesSync(trDirB, oldDate, oldDate);
+    fs.utimesSync(hashDirB, oldDate, oldDate);
+
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: makeFakeRegistry([
+        {
+          cwd: wsPrimary,
+          primary: true,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: qwenHome,
+        },
+        {
+          cwd: wsSecondary,
+          primary: false,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: baseB,
+        },
+      ]),
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+
+    const report = await controller.runCleanup({
+      categories: ['debug-logs', 'tool-results'],
+    });
+    const byCat = Object.fromEntries(
+      report.categories.map((c) => [c.category, c]),
+    );
+    expect(byCat['debug-logs']!.removed).toBe(2);
+    expect(byCat['tool-results']!.removed).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(fileA)).toBe(false);
+    expect(fs.existsSync(fileB)).toBe(false);
+    expect(fs.existsSync(trFileB)).toBe(false);
 
     await controller.stop();
   });

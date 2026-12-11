@@ -21,6 +21,25 @@ export function isValidSessionId(value: string): boolean {
   return INTERNAL_SESSION_ID_REGEX.test(value);
 }
 
+// ACP binds two fixed non-UUID session-id contexts whose debug logs land in
+// the same sweep directory: sessionIdContext.run('workspace-mcp-discovery')
+// and the 'transcript-replay' fallback (acpAgent.ts). Those stems fail
+// isValidSessionId, and each is one fixed-name file appended across every
+// run with no rotation — so they would grow unbounded in exactly the
+// directory the debug-log sweep keeps bounded. Sweep them by name; the mtime
+// cutoff already protects a file still being appended to.
+export const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
+  'transcript-replay',
+  'workspace-mcp-discovery',
+]);
+
+// The debug-log sweep predicate shared by the interactive housekeeping
+// scheduler and the daemon housekeeping controller, so both reclaim the same
+// set of session debug logs.
+export function isDebugLogSessionStem(value: string): boolean {
+  return isValidSessionId(value) || PSEUDO_DEBUG_SESSION_STEMS.has(value);
+}
+
 /**
  * Canonicalize caller-visible UUIDs without changing internal or legacy IDs.
  * Internal Arena agent IDs and legacy IDs preserve their existing spelling.

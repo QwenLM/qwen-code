@@ -28,12 +28,10 @@ import type {
 } from './acp-session-bridge.js';
 import { DeviceFlowRegistry } from './auth/device-flow.js';
 import {
-  applyDiskPressure,
   buildDaemonStatusResponse,
   sseMaxConnections,
   type BuildDaemonStatusOptions,
   type DaemonMetricsBucket,
-  type DaemonStatusIssue,
 } from './daemon-status.js';
 import type { ChannelWorkerSnapshot } from './channel-worker-supervisor.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
@@ -3333,8 +3331,8 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
   });
 });
 
-describe('daemon disk pressure and housekeeping status projection', () => {
-  it('exposes runtime.disk and runtime.housekeeping and raises daemon_disk_pressure only above normal', async () => {
+describe('daemon housekeeping status projection', () => {
+  it('exposes runtime.housekeeping and never a second disk field or issue family', async () => {
     const housekeeping = {
       enabled: true,
       running: false,
@@ -3342,88 +3340,20 @@ describe('daemon disk pressure and housekeeping status projection', () => {
       lastRun: null,
     };
 
-    const healthy = await buildDaemonStatusResponse('summary', {
+    const response = await buildDaemonStatusResponse('summary', {
       ...makeOptions(),
-      getDiskPressureSnapshot: () => ({
-        level: 'normal',
-        source: 'space',
-        sampledAt: '2026-12-10T12:00:00.000Z',
-        mounts: [
-          {
-            path: '/',
-            labels: ['qwenHome'],
-            level: 'normal',
-            source: 'space',
-            totalBytes: 100_000,
-            freeBytes: 50_000,
-            usedRatio: 0.5,
-            totalInodes: 1000,
-            freeInodes: 900,
-            inodeUsedRatio: 0.1,
-          },
-        ],
-      }),
       getHousekeepingSnapshot: () => housekeeping,
     });
-    expect(healthy.runtime.disk?.level).toBe('normal');
-    expect(healthy.runtime.housekeeping).toEqual(housekeeping);
+    expect(response.runtime.housekeeping).toEqual(housekeeping);
+    // The shipped disk-space monitor is the single disk surface; this change
+    // must not reintroduce a parallel runtime.disk / daemon_disk_pressure.
     expect(
-      healthy.issues.filter((i) => i.code === 'daemon_disk_pressure'),
+      (response.runtime as unknown as Record<string, unknown>)['disk'],
+    ).toBeUndefined();
+    expect(
+      response.issues.filter(
+        (i) => (i.code as string) === 'daemon_disk_pressure',
+      ),
     ).toEqual([]);
-
-    const pressured = await buildDaemonStatusResponse('summary', {
-      ...makeOptions(),
-      getDiskPressureSnapshot: () => ({
-        level: 'hard',
-        source: 'space',
-        sampledAt: '2026-12-10T12:00:00.000Z',
-        mounts: [
-          {
-            path: '/',
-            labels: ['qwenHome', 'workspace'],
-            level: 'hard',
-            source: 'space',
-            totalBytes: 100 * 1024 ** 3,
-            freeBytes: 4 * 1024 ** 3,
-            usedRatio: 0.96,
-            totalInodes: 1000,
-            freeInodes: 500,
-            inodeUsedRatio: 0.5,
-          },
-        ],
-      }),
-      getHousekeepingSnapshot: () => housekeeping,
-    });
-    expect(pressured.status).toBe('warning');
-    expect(pressured.runtime.disk?.level).toBe('hard');
-    expect(
-      pressured.issues.filter((i) => i.code === 'daemon_disk_pressure'),
-    ).toEqual([
-      expect.objectContaining({
-        code: 'daemon_disk_pressure',
-        severity: 'warning',
-        message: expect.stringContaining('qwen daemon cleanup'),
-      }),
-    ]);
-  });
-
-  it('probes cold bootstrap disk pressure without settings imports and skips hosted-harness', async () => {
-    const tempRoot = fs.mkdtempSync(path.join(tmpdir(), 'qwen-boot-disk-'));
-    try {
-      const hosted: DaemonStatusIssue[] = [];
-      expect(
-        await applyDiskPressure(hosted, tempRoot, {
-          profile: 'hosted-harness',
-        }),
-      ).toBeUndefined();
-      expect(hosted).toEqual([]);
-
-      const issues: DaemonStatusIssue[] = [];
-      const sampled = await applyDiskPressure(issues, tempRoot, {});
-      expect(sampled).toBeDefined();
-      expect(Array.isArray(sampled!.mounts)).toBe(true);
-    } finally {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
-    }
   });
 });

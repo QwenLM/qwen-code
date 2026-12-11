@@ -1794,7 +1794,6 @@ export const ZH: Messages = {
   'daemon.runtime.channelWorker': '通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重启次数',
   'daemon.runtime.memory': '内存 (RSS / 堆)',
-  'daemon.runtime.disk': '磁盘 (已用 / 可用)',
   'daemon.transport.title': '传输',
   'daemon.transport.restSse': 'REST SSE 流',
   'daemon.transport.sseAdmission': 'SSE 准入（占用 / 上限）',

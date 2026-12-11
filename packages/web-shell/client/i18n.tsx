@@ -1813,7 +1813,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.runtime.channelWorker': 'Channel worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker restarts',
   'daemon.runtime.memory': 'Memory (RSS / heap)',
-  'daemon.runtime.disk': 'Disk (used / free)',
   'daemon.transport.title': 'Transport',
   'daemon.transport.restSse': 'REST SSE streams',
   'daemon.transport.sseAdmission': 'SSE admission (used / cap)',

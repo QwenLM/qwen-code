@@ -8,13 +8,10 @@ import type { Argv, CommandModule } from 'yargs';
 import {
   readDaemonDiscoveries,
   readDaemonToken,
+  removeDaemonDiscovery,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
 } from '../serve/daemon-discovery.js';
-import {
-  formatDiskBytes,
-  type DaemonDiskPressureSnapshot,
-} from '../serve/daemon-disk-pressure.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   isDaemonCleanupCategory,
@@ -24,11 +21,15 @@ import {
 } from '../serve/daemon-housekeeping.js';
 import {
   ignoreBrokenPipe,
+  sanitizeDaemonLogLine,
   writeStderrLine,
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
 
 const CLEANUP_REQUEST_TIMEOUT_MS = 120_000;
+const BYTES_PER_GIB = 1024 * 1024 * 1024;
+
+export type DaemonCleanupTargetHealth = 'running' | 'unreachable' | 'stale';
 
 export interface DaemonCleanupArgs {
   port?: number;
@@ -40,17 +41,39 @@ export interface DaemonCleanupArgs {
 export interface DaemonCleanupHttpResponse {
   cleanup: DaemonCleanupReport;
   housekeeping: DaemonHousekeepingSnapshot;
-  disk: DaemonDiskPressureSnapshot | null;
 }
 
 export interface DaemonCleanupCommandDeps {
-  readDiscoveries?: () => { entries: DaemonDiscoveryEntry[] };
+  readDiscoveries?: () => {
+    entries: DaemonDiscoveryEntry[];
+    invalid?: Array<{ path: string; reason: string }>;
+  };
   readToken?: (port: number, pid: number) => string | undefined;
   verifyListenerIdentity?: (record: DaemonDiscoveryRecord) => boolean;
+  probeHealth?: (
+    record: DaemonDiscoveryRecord,
+  ) => Promise<DaemonCleanupTargetHealth>;
+  removeStaleDiscovery?: (record: DaemonDiscoveryRecord) => boolean;
   fetchImpl?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   stdout?: (line: string) => void;
   stderr?: (line: string) => void;
+}
+
+function formatDiskBytes(bytes: number): string {
+  const safe = Math.max(0, bytes);
+  if (safe >= BYTES_PER_GIB) {
+    return `${(safe / BYTES_PER_GIB).toFixed(1)} GiB`;
+  }
+  const mib = safe / (1024 * 1024);
+  if (mib >= 1) {
+    return `${mib.toFixed(1)} MiB`;
+  }
+  const kib = safe / 1024;
+  if (kib >= 1) {
+    return `${kib.toFixed(0)} KiB`;
+  }
+  return `${Math.round(safe)} B`;
 }
 
 export function selectCleanupTarget(
@@ -84,7 +107,7 @@ export function selectCleanupTarget(
 export function formatCleanupReportLines(
   payload: DaemonCleanupHttpResponse,
 ): string[] {
-  const { cleanup, disk } = payload;
+  const { cleanup } = payload;
   const lines: string[] = [];
   const modeLabel = cleanup.dryRun
     ? 'Daemon cleanup dry run (no files deleted):'
@@ -92,7 +115,9 @@ export function formatCleanupReportLines(
   lines.push(modeLabel);
   lines.push('CATEGORY          REMOVED   RECLAIMED    ERRORS   NOTE');
   for (const row of cleanup.categories) {
-    const note = row.skipped ? `skipped (${row.skipReason ?? 'skipped'})` : '';
+    const note = row.skipped
+      ? `skipped (${sanitizeDaemonLogLine(row.skipReason ?? 'skipped')})`
+      : '';
     lines.push(
       `${row.category.padEnd(18)}${String(row.removed).padEnd(10)}` +
         `${formatDiskBytes(row.reclaimedBytes).padEnd(13)}` +
@@ -103,17 +128,6 @@ export function formatCleanupReportLines(
   lines.push(
     `Total: ${cleanup.totalRemoved} item(s), ${verb.toLowerCase()} ${formatDiskBytes(cleanup.totalReclaimedBytes)}, ${cleanup.totalErrors} error(s).`,
   );
-  const worst = disk?.mounts[0];
-  if (worst) {
-    const inodePart =
-      disk.source === 'inodes' && worst.inodeUsedRatio !== null
-        ? `, ${(worst.inodeUsedRatio * 100).toFixed(1)}% inodes`
-        : '';
-    lines.push(
-      `Disk (${worst.path}): ${(worst.usedRatio * 100).toFixed(1)}% used${inodePart}, ` +
-        `${formatDiskBytes(worst.freeBytes)} free [${disk.level}].`,
-    );
-  }
   return lines;
 }
 
@@ -150,7 +164,14 @@ export async function runDaemonCleanupCommand(
     categories = [...new Set(parsed)];
   }
 
-  const { entries } = (deps.readDiscoveries ?? readDaemonDiscoveries)();
+  const { entries, invalid } = (
+    deps.readDiscoveries ?? readDaemonDiscoveries
+  )();
+  for (const bad of invalid ?? []) {
+    stderr(
+      `qwen daemon cleanup: ignoring ${sanitizeDaemonLogLine(bad.path)}: ${sanitizeDaemonLogLine(bad.reason)}`,
+    );
+  }
   const target = selectCleanupTarget(entries, argv.port);
   if (!target.entry) {
     stderr(`qwen daemon cleanup: ${target.error}`);
@@ -158,18 +179,49 @@ export async function runDaemonCleanupCommand(
   }
 
   const { record } = target.entry;
-  let token = env['QWEN_SERVER_TOKEN']?.trim() || undefined;
-  if (!token && record.auth === 'bearer') {
-    const verified = deps.verifyListenerIdentity?.(record) ?? false;
-    if (verified) {
-      token = (deps.readToken ?? readDaemonToken)(record.port, record.pid);
+
+  // Probe liveness before contacting the endpoint so a crashed daemon's stale
+  // record (or a rebound port) is reported instead of silently targeted.
+  if (deps.probeHealth) {
+    const health = await deps.probeHealth(record);
+    if (health === 'stale') {
+      (
+        deps.removeStaleDiscovery ??
+        ((r) => removeDaemonDiscovery(r.port, { expectedPid: r.pid }))
+      )(record);
+      stderr(
+        `qwen daemon cleanup: removed stale discovery record for port ${record.port} (pid ${record.pid} is gone); no live daemon to clean.`,
+      );
+      return 1;
+    }
+    if (health === 'unreachable') {
+      stderr(
+        `qwen daemon cleanup: daemon on port ${record.port} is unreachable.`,
+      );
+      return 1;
     }
   }
-  if (record.auth === 'bearer' && !token) {
-    stderr(
-      `qwen daemon cleanup: daemon on port ${record.port} requires bearer auth. Set QWEN_SERVER_TOKEN or verify the daemon is running locally.`,
-    );
-    return 1;
+
+  // The ambient QWEN_SERVER_TOKEN is a daemon secret: only send it to a
+  // listener whose identity is verified, and never to an auth:'none' record.
+  let token: string | undefined;
+  if (record.auth === 'bearer') {
+    const verified = deps.verifyListenerIdentity?.(record) ?? false;
+    if (!verified) {
+      stderr(
+        `qwen daemon cleanup: listener identity unverified for port ${record.port}; not sending QWEN_SERVER_TOKEN.`,
+      );
+      return 1;
+    }
+    token =
+      env['QWEN_SERVER_TOKEN']?.trim() ||
+      (deps.readToken ?? readDaemonToken)(record.port, record.pid);
+    if (!token) {
+      stderr(
+        `qwen daemon cleanup: daemon on port ${record.port} requires bearer auth. Set QWEN_SERVER_TOKEN or verify the daemon is running locally.`,
+      );
+      return 1;
+    }
   }
 
   const headers: Record<string, string> = {
@@ -194,9 +246,9 @@ export async function runDaemonCleanupCommand(
     });
   } catch (error) {
     stderr(
-      `qwen daemon cleanup: request to ${record.url} failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `qwen daemon cleanup: request to ${sanitizeDaemonLogLine(record.url)} failed: ${sanitizeDaemonLogLine(
+        error instanceof Error ? error.message : String(error),
+      )}`,
     );
     return 1;
   }
@@ -214,7 +266,7 @@ export async function runDaemonCleanupCommand(
       body &&
       typeof body === 'object' &&
       typeof (body as { error?: unknown }).error === 'string'
-        ? (body as { error: string }).error
+        ? sanitizeDaemonLogLine((body as { error: string }).error)
         : `HTTP ${response.status}`;
     stderr(`qwen daemon cleanup: ${errMsg}`);
     return 1;
@@ -241,6 +293,9 @@ export async function runDaemonCleanupCommand(
 
 export function createDaemonCleanupCommand(
   verifyListenerIdentity: (record: DaemonDiscoveryRecord) => boolean,
+  probeHealth?: (
+    record: DaemonDiscoveryRecord,
+  ) => Promise<DaemonCleanupTargetHealth>,
 ): CommandModule<object, DaemonCleanupArgs> {
   return {
     command: 'cleanup',
@@ -271,6 +326,7 @@ export function createDaemonCleanupCommand(
     handler: async (argv) => {
       const exitCode = await runDaemonCleanupCommand(argv, {
         verifyListenerIdentity,
+        probeHealth,
       });
       if (exitCode !== 0) {
         process.exitCode = exitCode;

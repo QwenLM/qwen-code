@@ -4,25 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application, RequestHandler } from 'express';
 import { acquireManagedNpmVersionLease } from '../utils/managed-npm-update.js';
-import {
-  createDaemonDiskPressureMonitor,
-  type DaemonDiskPressureSnapshot,
-  type DaemonDiskTarget,
-} from './daemon-disk-pressure.js';
 import {
   createDaemonHousekeepingController,
   type DaemonHousekeepingSnapshot,
 } from './daemon-housekeeping.js';
+import { DISK_SPACE_SAMPLE_MS } from './disk-space-monitor.js';
 import { registerDaemonCleanupRoutes } from './routes/daemon-cleanup.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
 import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 
 export interface DaemonMaintenanceHandle {
-  getDiskPressureSnapshot: () => DaemonDiskPressureSnapshot | undefined;
   getHousekeepingSnapshot: () => DaemonHousekeepingSnapshot | undefined;
   stop: () => Promise<void>;
 }
@@ -30,7 +24,7 @@ export interface DaemonMaintenanceHandle {
 export interface RegisterDaemonControlRoutesOptions
   extends Omit<
     Parameters<typeof registerDaemonStatusRoutes>[1],
-    'getDiskPressureSnapshot' | 'getHousekeepingSnapshot'
+    'getHousekeepingSnapshot'
   > {
   hostedHarness: boolean;
   isPrimaryWorkspaceTrusted: () => boolean;
@@ -61,48 +55,33 @@ export function registerDaemonControlRoutes(
   if (hostedHarness) {
     registerDaemonStatusRoutes(app, statusDeps);
     return {
-      getDiskPressureSnapshot: () => undefined,
       getHousekeepingSnapshot: () => undefined,
       stop: async () => {},
     };
   }
 
-  const diskMonitorRef: {
-    current?: ReturnType<typeof createDaemonDiskPressureMonitor>;
-  } = {};
   const housekeeping = createDaemonHousekeepingController({
     primaryWorkspace: statusDeps.boundWorkspace,
     workspaceRegistry: statusDeps.workspaceRegistry,
     isPrimaryWorkspaceTrusted,
     daemonLog: statusDeps.daemonLog,
-    onCleanupFinished: (report) => {
-      if (report.totalRemoved > 0) {
-        void diskMonitorRef.current?.sampleNow().catch(() => {});
-      }
-    },
   });
 
-  const diskMonitor = createDaemonDiskPressureMonitor({
-    getTargets: (): DaemonDiskTarget[] => {
-      const targets: DaemonDiskTarget[] = [
-        { path: Storage.getGlobalQwenDir(), label: 'qwenHome' },
-        { path: statusDeps.boundWorkspace, label: 'workspace' },
-      ];
-      for (const runtime of statusDeps.workspaceRegistry.list()) {
-        targets.push({ path: runtime.workspaceCwd, label: 'workspace' });
-      }
-      return targets;
-    },
-    getThresholds: () => housekeeping.getSettings().diskPressure,
-    onSample: (snapshot) => {
+  // The shipped disk-space monitor is the single statfs sampler and the
+  // operator-facing disk indicator. Poll its latest snapshot to drive the
+  // housekeeping pressure trigger rather than running a second sampler with a
+  // competing threshold ladder.
+  const getDiskSpaceSnapshot = statusDeps.getDiskSpaceSnapshot;
+  const pressurePollTimer = setInterval(() => {
+    const snapshot = getDiskSpaceSnapshot?.();
+    if (snapshot) {
       housekeeping.notifyDiskPressure(snapshot);
-    },
-  });
-  diskMonitorRef.current = diskMonitor;
+    }
+  }, DISK_SPACE_SAMPLE_MS);
+  pressurePollTimer.unref?.();
 
   registerDaemonCleanupRoutes(app, {
     housekeeping,
-    diskMonitor,
     runtimeToken: statusDeps.opts.token,
     mutate,
   });
@@ -110,14 +89,13 @@ export function registerDaemonControlRoutes(
   const versionLeasePromise = acquireManagedNpmVersionLease().catch(() => null);
 
   const handle: DaemonMaintenanceHandle = {
-    getDiskPressureSnapshot: () => diskMonitor.snapshot(),
     getHousekeepingSnapshot: () => housekeeping.getStatus(),
     stop: (() => {
       let pending: Promise<void> | undefined;
       return (): Promise<void> => {
         if (!pending) {
+          clearInterval(pressurePollTimer);
           pending = Promise.all([
-            diskMonitor.stop(),
             housekeeping.stop(),
             versionLeasePromise.then((lease) => lease?.release()),
           ]).then(() => undefined);
@@ -129,13 +107,11 @@ export function registerDaemonControlRoutes(
 
   registerDaemonStatusRoutes(app, {
     ...statusDeps,
-    getDiskPressureSnapshot: handle.getDiskPressureSnapshot,
     getHousekeepingSnapshot: handle.getHousekeepingSnapshot,
   });
 
   serveAppLifecycle.addAppDrain(handle.stop);
 
-  diskMonitor.start();
   housekeeping.start();
 
   return handle;

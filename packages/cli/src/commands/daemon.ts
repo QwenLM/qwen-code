@@ -2057,7 +2057,9 @@ export const daemonCommand: CommandModule = {
       .command(stopCommand)
       .command(restartCommand)
       .command(tokenCommand)
-      .command(createDaemonCleanupCommand(listenerIdentityVerified))
+      .command(
+        createDaemonCleanupCommand(listenerIdentityVerified, probeHealth),
+      )
       .command(daemonLinkCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),

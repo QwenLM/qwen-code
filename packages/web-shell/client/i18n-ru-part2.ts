@@ -762,7 +762,6 @@ export const RU_PART2: Record<
   'daemon.runtime.channelWorker': 'Воркер канала',
   'daemon.runtime.channelWorkerRestarts': 'Перезапуски воркера',
   'daemon.runtime.memory': 'Память (RSS / куча)',
-  'daemon.runtime.disk': 'Диск (занято / свободно)',
   'daemon.transport.title': 'Транспорт',
   'daemon.transport.restSse': 'Потоки REST SSE',
   'daemon.transport.sseAdmission': 'Допуск SSE (занято / лимит)',
