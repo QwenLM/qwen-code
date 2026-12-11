@@ -20,7 +20,7 @@ function channelScopedPath(
     .digest('hex')
     .slice(0, 16);
   return join(
-    process.env.QWEN_HOME!,
+    process.env['QWEN_HOME']!,
     'channels',
     getWorkspaceScopeDirName(cwd),
     `${channelName}-${nameHash}-${fileName}`,
