@@ -1859,6 +1859,7 @@ export default {
     '拡張機能 "{{name}}" には設定可能な項目がありません。',
   'Settings for "{{name}}":': '"{{name}}" の設定:',
   '(workspace)': '(ワークスペース)',
+  '(workspace default)': '(ワークスペースのデフォルト)',
   '(user)': '(ユーザー)',
   '[not set]': '[未設定]',
   '[value stored in keychain]': '[値はキーチェーンに保存されています]',

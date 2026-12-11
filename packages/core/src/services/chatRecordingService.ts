@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import { recordSessionRecency, sessionRecencyPath } from './session-recency.js';
+
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
@@ -88,9 +91,16 @@ import {
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecar,
+  writeSessionPromptTimeSidecarIfFreshAsync,
   type PromptUuidBloomState,
+  type SessionPromptTimeChunkDigest,
 } from './session-prompt-time-sidecar.js';
+import {
+  seedVerifiedPromptPrefixStateAsync,
+  snapshotPromptPrefixDigests,
+  type PromptPrefixDigests,
+} from './session-prompt-time-scanner.js';
+import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
 import type {
   ChatCompressionInfo,
   ToolCallResponseInfo,
@@ -1303,6 +1313,7 @@ export class ChatRecordingService {
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
   private prefixHash: Hash | undefined;
+  private prefixChunkHasher: OpenSslPrefixChunkHasher | undefined;
   private prefixHashOffset = 0;
   private prefixExpectedSize = 0;
   private prefixFileIdentity: { dev: number; ino: number } | undefined;
@@ -1723,6 +1734,7 @@ export class ChatRecordingService {
     this.prefixUuidBloom = undefined;
     this.prefixUuidBloomPath = undefined;
     this.prefixHash = undefined;
+    this.prefixChunkHasher = undefined;
     this.prefixHashOffset = 0;
     this.prefixExpectedSize = 0;
     this.prefixFileIdentity = undefined;
@@ -1753,7 +1765,8 @@ export class ChatRecordingService {
     transcriptPath: string,
     existing: {
       snapshotSize: number;
-      prefixSha256: string;
+      prefixSha256?: string;
+      prefixChunkDigest?: SessionPromptTimeChunkDigest;
       prefixUuidBloom: { bits: string; hashes: number; count: number };
     },
     targetStats: fs.Stats,
@@ -1761,13 +1774,14 @@ export class ChatRecordingService {
     'caught_up' | 'bloom_ceiling' | 'verified_prefix_only' | 'unverified'
   > {
     const targetSize = targetStats.size;
-    const hash = await this.seedVerifiedPrefixHashAsync(
-      transcriptPath,
-      existing.snapshotSize,
-      existing.prefixSha256,
-      true,
-    );
-    if (!hash) return 'unverified';
+    const seeded = await seedVerifiedPromptPrefixStateAsync({
+      filePath: transcriptPath,
+      prefixSize: existing.snapshotSize,
+      expectedSha256: existing.prefixSha256,
+      expectedChunkDigest: existing.prefixChunkDigest,
+      requireTrailingNewline: true,
+    });
+    if (!seeded) return 'unverified';
     const bloom = decodePromptUuidBloom(existing.prefixUuidBloom);
     if (!bloom) return 'unverified';
 
@@ -1809,7 +1823,8 @@ export class ChatRecordingService {
       for await (const chunk of stream) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (buffer.length > 0) {
-          hash.update(buffer);
+          seeded.linearHash?.update(buffer);
+          seeded.chunkHasher.update(buffer);
           tailBytes += buffer.length;
           const text = remainder + decoder.write(buffer);
           const lines = text.split('\n');
@@ -1850,7 +1865,8 @@ export class ChatRecordingService {
 
     this.prefixUuidBloom = bloom;
     this.prefixUuidBloomPath = transcriptPath;
-    this.prefixHash = hash;
+    this.prefixHash = seeded.linearHash;
+    this.prefixChunkHasher = seeded.chunkHasher;
     this.prefixHashOffset = targetSize;
     this.prefixExpectedSize = targetStats.size;
     this.prefixFileIdentity = { dev: targetStats.dev, ino: targetStats.ino };
@@ -1864,45 +1880,6 @@ export class ChatRecordingService {
       }
     }
     return 'caught_up';
-  }
-
-  private async seedVerifiedPrefixHashAsync(
-    transcriptPath: string,
-    prefixSize: number,
-    expectedSha256: string,
-    requireTrailingNewline = false,
-  ): Promise<Hash | undefined> {
-    if (prefixSize <= 0 || expectedSha256.length !== 64) return undefined;
-    const hash = createHash('sha256');
-    let bytesHashed = 0;
-    let lastByte = -1;
-    const stream = fs.createReadStream(transcriptPath, {
-      start: 0,
-      end: prefixSize - 1,
-      highWaterMark: 256 * 1024,
-    });
-    try {
-      for await (const chunk of stream) {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (buffer.length > 0) {
-          hash.update(buffer);
-          bytesHashed += buffer.length;
-          lastByte = buffer[buffer.length - 1]!;
-        }
-      }
-    } catch {
-      return undefined;
-    } finally {
-      stream.destroy();
-    }
-    if (
-      bytesHashed !== prefixSize ||
-      (requireTrailingNewline && lastByte !== 0x0a) ||
-      hash.copy().digest('hex') !== expectedSha256
-    ) {
-      return undefined;
-    }
-    return hash;
   }
 
   private async resizePrefixUuidBloomFromFileAsync(
@@ -2027,7 +2004,10 @@ export class ChatRecordingService {
         !this.matchesExpectedPrefixFile(stats)
       ) {
         this.clearPrefixUuidBloom();
-      } else if (this.prefixUuidBloom && this.prefixHash) {
+      } else if (
+        this.prefixUuidBloom &&
+        (this.prefixHash || this.prefixChunkHasher)
+      ) {
         return undefined;
       }
     }
@@ -2037,6 +2017,7 @@ export class ChatRecordingService {
         this.prefixUuidBloom = createPromptUuidBloom(1024);
         this.prefixUuidBloomPath = transcriptPath;
         this.prefixHash = createHash('sha256');
+        this.prefixChunkHasher = OpenSslPrefixChunkHasher.create();
         this.prefixHashOffset = 0;
         this.prefixExpectedSize = 0;
         this.prefixFileIdentity = stats
@@ -2091,7 +2072,7 @@ export class ChatRecordingService {
       if (
         !sidecar ||
         sidecar.managed ||
-        !sidecar.prefixSha256 ||
+        (!sidecar.prefixSha256 && !sidecar.prefixChunkDigest) ||
         !sidecar.prefixUuidBloom ||
         sidecar.fileIdentity.dev !== stats.dev ||
         sidecar.fileIdentity.ino !== stats.ino ||
@@ -2108,19 +2089,22 @@ export class ChatRecordingService {
         this.rejectedSidecarSignature = sidecarSignature;
         return;
       }
-      const hash = await this.seedVerifiedPrefixHashAsync(
-        transcriptPath,
-        stats.size,
-        sidecar.prefixSha256,
-      );
-      if (!hash) {
+      const seeded = await seedVerifiedPromptPrefixStateAsync({
+        filePath: transcriptPath,
+        prefixSize: stats.size,
+        expectedSha256: sidecar.prefixSha256,
+        expectedChunkDigest: sidecar.prefixChunkDigest,
+        requireTrailingNewline: false,
+      });
+      if (!seeded) {
         this.clearPrefixUuidBloom();
         this.rejectedSidecarSignature = sidecarSignature;
         return;
       }
       this.prefixUuidBloom = decodedBloom;
       this.prefixUuidBloomPath = transcriptPath;
-      this.prefixHash = hash;
+      this.prefixHash = seeded.linearHash;
+      this.prefixChunkHasher = seeded.chunkHasher;
       this.prefixHashOffset = stats.size;
       this.prefixExpectedSize = stats.size;
       this.prefixFileIdentity = { dev: stats.dev, ino: stats.ino };
@@ -2137,9 +2121,9 @@ export class ChatRecordingService {
   private async advancePrefixHashToAsync(
     transcriptPath: string,
     targetSize: number,
-  ): Promise<string | undefined> {
+  ): Promise<PromptPrefixDigests | undefined> {
     if (
-      !this.prefixHash ||
+      (!this.prefixHash && !this.prefixChunkHasher) ||
       this.prefixUuidBloomPath !== transcriptPath ||
       targetSize < this.prefixHashOffset
     ) {
@@ -2158,7 +2142,8 @@ export class ChatRecordingService {
         for await (const chunk of stream) {
           const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (buffer.length > 0) {
-            this.prefixHash.update(buffer);
+            this.prefixHash?.update(buffer);
+            this.prefixChunkHasher?.update(buffer);
             bytesHashed += buffer.length;
           }
         }
@@ -2174,7 +2159,15 @@ export class ChatRecordingService {
       }
       this.prefixHashOffset = targetSize;
     }
-    return this.prefixHash.copy().digest('hex');
+    const digests = snapshotPromptPrefixDigests({
+      linearHash: this.prefixHash,
+      chunkHasher: this.prefixChunkHasher,
+      targetSize,
+    });
+    return digests.prefixSha256 !== undefined ||
+      digests.prefixChunkDigest !== undefined
+      ? digests
+      : undefined;
   }
 
   private recordUuidForPrefixBloom(record: ChatRecord): void {
@@ -2253,14 +2246,16 @@ export class ChatRecordingService {
           stats.size,
         );
       }
-      let prefixSha256 =
+      const advanced =
         stats.size > 0 &&
-        this.prefixHash &&
+        (this.prefixHash || this.prefixChunkHasher) &&
         this.prefixUuidBloomPath === transcriptPath
           ? await this.advancePrefixHashToAsync(transcriptPath, stats.size)
           : undefined;
+      let prefixSha256 = advanced?.prefixSha256;
+      let prefixChunkDigest = advanced?.prefixChunkDigest;
       let prefixUuidBloom =
-        prefixSha256 !== undefined &&
+        (prefixSha256 !== undefined || prefixChunkDigest !== undefined) &&
         this.prefixUuidBloom &&
         this.prefixUuidBloomPath === transcriptPath
           ? encodePromptUuidBloom(this.prefixUuidBloom)
@@ -2274,12 +2269,12 @@ export class ChatRecordingService {
       // mid-turn list read healed at S0 and assistant output grew the file
       // before this prompt), avoiding repeated full-prefix re-hashing or
       // clobbering tail-extension state with a prefix-less checkpoint.
-      if (prefixSha256 === undefined) {
+      if (prefixSha256 === undefined && prefixChunkDigest === undefined) {
         const existing = await readSessionPromptTimeSidecarAsync(sidecarPath);
         if (
           existing &&
           !existing.managed &&
-          existing.prefixSha256 &&
+          (existing.prefixSha256 || existing.prefixChunkDigest) &&
           existing.prefixUuidBloom &&
           stats.ino !== 0 &&
           existing.fileIdentity.dev === stats.dev &&
@@ -2292,16 +2287,23 @@ export class ChatRecordingService {
             {
               snapshotSize: existing.snapshotSize,
               prefixSha256: existing.prefixSha256,
+              prefixChunkDigest: existing.prefixChunkDigest,
               prefixUuidBloom: existing.prefixUuidBloom,
             },
             stats,
           );
           if (
             catchUp === 'caught_up' &&
-            this.prefixHash &&
+            (this.prefixHash || this.prefixChunkHasher) &&
             this.prefixUuidBloom
           ) {
-            prefixSha256 = this.prefixHash.copy().digest('hex');
+            const caughtUpDigests = snapshotPromptPrefixDigests({
+              linearHash: this.prefixHash,
+              chunkHasher: this.prefixChunkHasher,
+              targetSize: stats.size,
+            });
+            prefixSha256 = caughtUpDigests.prefixSha256;
+            prefixChunkDigest = caughtUpDigests.prefixChunkDigest;
             prefixUuidBloom = encodePromptUuidBloom(this.prefixUuidBloom);
             firstRecordOwner = existing.firstRecordOwner;
           } else if (catchUp === 'verified_prefix_only') {
@@ -2309,8 +2311,10 @@ export class ChatRecordingService {
           }
         }
       }
-      if (
-        !writeSessionPromptTimeSidecar(sidecarPath, {
+      const outcome = await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        {
           fileIdentity: { dev: stats.dev, ino: stats.ino },
           snapshotSize: stats.size,
           lastUpdated: new Date(stats.mtimeMs).toISOString(),
@@ -2318,9 +2322,11 @@ export class ChatRecordingService {
           leafUuid: record.uuid,
           firstRecordOwner,
           ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+          ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
           ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
-        })
-      ) {
+        },
+      );
+      if (outcome !== 'written') {
         debugLogger.debug(
           `prompt-time sidecar write skipped session=${record.sessionId} path=${sidecarPath}`,
         );
@@ -5149,6 +5155,72 @@ export class ChatRecordingService {
       this.lastRecordUuid = messages[messages.length - 1].uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
+  }
+
+  private recencyRecordedCallback?: (
+    timestamp: string,
+    sessionId: string,
+  ) => void;
+
+  setRecencyRecordedCallback(
+    callback: ((timestamp: string, sessionId: string) => void) | undefined,
+  ): void {
+    this.recencyRecordedCallback = callback;
+  }
+
+  recordTurnStarted(turnId: string): void {
+    const sessionId = this.getSessionId();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
+    if (
+      this.state !== 'active' ||
+      !this.acceptingWrites ||
+      this.writeFailure ||
+      this.managedSink
+    )
+      return;
+    const startedAt = Date.now();
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) return;
+    const generation = lease
+      ? undefined
+      : this.captureLegacyArchiveGeneration();
+    const sidecarPath = sessionRecencyPath(this.ensureChatsDir(), sessionId);
+    // Share the transcript writer's ordering and ownership. A stale recorder
+    // must not recreate an active sidecar after archive/delete or handoff.
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        let timestamp: string | undefined;
+        if (lease) {
+          await lease.assertOwnedAndUnchanged();
+          timestamp = recordSessionRecency(sidecarPath, turnId, startedAt);
+        } else if (generation) {
+          const lock = await acquireSessionArchiveWriteLock(
+            generation.filePath,
+            {
+              retryContention: true,
+            },
+          );
+          try {
+            lock.assertHeld();
+            assertSessionArchiveGeneration(
+              generation.filePath,
+              generation.value,
+              generation.readIdentity,
+            );
+            timestamp = recordSessionRecency(sidecarPath, turnId, startedAt);
+          } finally {
+            await lock.release();
+          }
+        }
+        if (timestamp !== undefined) {
+          this.recencyRecordedCallback?.(timestamp, sessionId);
+        }
+      } catch (error) {
+        // Recency is optional metadata; never fail the accepted turn for it.
+        debugLogger.debug('Session recency write or listener failed:', error);
+      }
+    });
   }
 
   private lastUserPromptRecordedCallback?: (

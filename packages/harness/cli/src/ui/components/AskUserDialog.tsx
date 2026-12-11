@@ -207,6 +207,31 @@ const initialState: AskUserDialogState = {
   submitted: false,
 };
 
+/**
+ * Question text is model-supplied and only checked for uniqueness, so it can be
+ * any Object.prototype key. Plain reads return a prototype member instead of
+ * "absent", and plain writes go through the `__proto__` setter — which drops
+ * primitives and reparents the record for objects. Computed keys in an object
+ * literal define own properties, so both directions stay on the record itself.
+ */
+function ownAt<T>(record: Record<string, T>, key: string): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
+function withKey<T>(
+  record: Record<string, T>,
+  key: string,
+  // `undefined` is the remove signal, not a storable value; no caller stores it.
+  value: T | undefined,
+): Record<string, T> {
+  if (value === undefined) {
+    const next = { ...record };
+    delete next[key];
+    return next;
+  }
+  return { ...record, [key]: value };
+}
+
 function askUserDialogReducerLogic(
   state: AskUserDialogState,
   action: AskUserDialogAction,
@@ -220,25 +245,15 @@ function askUserDialogReducerLogic(
       const { questionText, answer, annotation, submit } = action.payload;
       const hasAnswer =
         answer !== undefined && answer !== null && answer.trim() !== '';
-      const newAnswers = { ...state.answers };
-      const newAnnotations = { ...state.annotations };
-
-      if (hasAnswer) {
-        newAnswers[questionText] = answer;
-      } else {
-        delete newAnswers[questionText];
-      }
-
-      if (annotation?.preview || annotation?.notes) {
-        newAnnotations[questionText] = annotation;
-      } else {
-        delete newAnnotations[questionText];
-      }
 
       return {
         ...state,
-        answers: newAnswers,
-        annotations: newAnnotations,
+        answers: withKey(state.answers, questionText, hasAnswer ? answer : undefined),
+        annotations: withKey(
+          state.annotations,
+          questionText,
+          annotation?.preview || annotation?.notes ? annotation : undefined,
+        ),
         submitted: submit ? true : state.submitted,
       };
     }
@@ -255,14 +270,14 @@ function askUserDialogReducerLogic(
         : { ...state, isChatFocused: action.payload };
     case 'SET_NOTES': {
       const { questionText, notes } = action.payload;
-      if ((state.annotations[questionText]?.notes ?? '') === notes)
+      if ((ownAt(state.annotations, questionText)?.notes ?? '') === notes)
         return state;
       return {
         ...state,
-        annotations: {
-          ...state.annotations,
-          [questionText]: { ...state.annotations[questionText], notes },
-        },
+        annotations: withKey(state.annotations, questionText, {
+          ...ownAt(state.annotations, questionText),
+          notes,
+        }),
       };
     }
     case 'SET_EDITING_CUSTOM': {
@@ -380,8 +395,7 @@ const ReviewView: React.FC<ReviewViewProps> = ({
   // Question text is model-supplied and only checked for uniqueness, so it can
   // be an Object.prototype key. A plain read would report "constructor" as
   // answered, hide the warning and render a row with no answer.
-  const answerOf = (q: Question): string =>
-    Object.hasOwn(answers, q.question) ? answers[q.question] : '';
+  const answerOf = (q: Question): string => ownAt(answers, q.question) ?? '';
   const hasUnanswered = questions.some((q) => !answerOf(q));
   const [selectedAction, setSelectedAction] = useState<'submit' | 'cancel'>(
     'submit',
@@ -445,9 +459,7 @@ const ReviewView: React.FC<ReviewViewProps> = ({
                   {reviewAnswerDisplay(
                     q,
                     answerOf(q),
-                    Object.hasOwn(choiceStates, q.question)
-                      ? choiceStates[q.question]
-                      : undefined,
+                    ownAt(choiceStates, q.question),
                   )}
                 </Text>
               </Box>
@@ -1180,19 +1192,17 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
     (notes: string) => {
       const context = questions
         .map((question) => {
-          const answer = answers[question.question];
+          const answer = ownAt(answers, question.question);
           const savedNotes =
             question === currentQuestion
               ? notes
-              : annotations[question.question]?.notes;
+              : ownAt(annotations, question.question)?.notes;
+          const draft = ownAt(choiceStates, question.question)?.text;
           return [
             `Question: ${question.question}`,
             answer ? `Answer: ${answer}` : 'No answer provided.',
             savedNotes ? `User notes: ${savedNotes}` : '',
-            choiceStates[question.question]?.text &&
-            choiceStates[question.question]?.text !== answer
-              ? `User draft: ${choiceStates[question.question]?.text}`
-              : '',
+            draft && draft !== answer ? `User draft: ${draft}` : '',
           ]
             .filter(Boolean)
             .join('\n');
@@ -1255,7 +1265,7 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
     if (!showReviewTab) return [];
     const questionTabs: TabItem[] = questions.map((q, i) => ({
       key: String(i),
-      label: `${answers[q.question] ? '☒' : '☐'} ${q.header}`,
+      label: `${ownAt(answers, q.question) ? '☒' : '☐'} ${q.header}`,
     }));
     questionTabs.push({
       key: 'review',
@@ -1381,8 +1391,8 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
           onNotesChange={handleNotesChange}
           availableWidth={contentWidth}
           availableHeight={contentAvailableHeight}
-          initialAnswer={answers[currentQuestion.question]}
-          initialAnnotation={annotations[currentQuestion.question]}
+          initialAnswer={ownAt(answers, currentQuestion.question)}
+          initialAnnotation={ownAt(annotations, currentQuestion.question)}
         />
       );
     }
@@ -1395,11 +1405,7 @@ export const AskUserDialog: React.FC<AskUserDialogProps> = ({
         onChatFocusChange={handleChatFocusChange}
         getPreferredEditor={getPreferredEditor}
         state={
-          // Model-supplied question text can be an Object.prototype key, and a
-          // plain read would hand a prototype member to the view as its state.
-          (Object.hasOwn(choiceStates, currentQuestion.question)
-            ? choiceStates[currentQuestion.question]
-            : undefined) ?? EMPTY_CHOICE_STATE
+          ownAt(choiceStates, currentQuestion.question) ?? EMPTY_CHOICE_STATE
         }
         onStateChange={handleChoiceStateChange}
         isLastQuestion={currentQuestionIndex === questions.length - 1}
