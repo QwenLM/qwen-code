@@ -595,21 +595,25 @@ fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
             | b"deletedTelemetryPromptIds"
             | b"deletedTelemetryAgentLaunchIds" => p_emit_kv(out, &mut first, k, v),
             b"message" if matches!(typ, b"user" | b"assistant") => {
-                let save = out.len();
-                if !first {
-                    out.push(b',');
-                }
-                out.extend_from_slice(b"\"message\":");
-                if p_prune_message(v, typ, true, out).is_some() {
-                    first = false;
+                if v.first() == Some(&b'{') {
+                    let save = out.len();
+                    if !first {
+                        out.push(b',');
+                    }
+                    out.extend_from_slice(b"\"message\":");
+                    if p_prune_message(v, typ, true, out).is_some() {
+                        first = false;
+                    } else {
+                        out.truncate(save);
+                        return false;
+                    }
                 } else {
-                    out.truncate(save);
-                    return false;
+                    p_emit_kv(out, &mut first, k, v);
                 }
             }
-            b"systemPayload" => match subtype {
-                b"turn_result" => p_emit_kv(out, &mut first, k, v),
-                b"ui_telemetry" => {
+            b"systemPayload" => match (typ, subtype) {
+                (_, b"turn_result") => p_emit_kv(out, &mut first, k, v),
+                (b"system", b"ui_telemetry") => {
                     let save = out.len();
                     if !first {
                         out.push(b',');
@@ -622,7 +626,7 @@ fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
                         p_emit_kv(out, &mut first, k, v);
                     }
                 }
-                b"file_history_snapshot" => {
+                (b"system", b"file_history_snapshot") => {
                     let save = out.len();
                     if !first {
                         out.push(b',');
@@ -635,7 +639,7 @@ fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
                         p_emit_kv(out, &mut first, k, v);
                     }
                 }
-                b"session_source" => {
+                (b"system", b"session_source") => {
                     if v.first() == Some(&b'{') {
                         let save = out.len();
                         if !first {
@@ -650,7 +654,7 @@ fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
                         }
                     }
                 }
-                _ if typ == b"user" => {
+                (b"user", _) => {
                     if v.first() == Some(&b'{') {
                         let save = out.len();
                         if !first {
@@ -1252,24 +1256,33 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
         let (linear_tx, linear_rx) = mpsc::sync_channel::<Arc<Vec<u8>>>(queue_bound);
         let (order_tx, order_rx) =
             mpsc::sync_channel::<mpsc::Receiver<Result<PruneHashOutput, PruneError>>>(queue_bound);
+        let (task_tx, task_rx) = mpsc::sync_channel::<(
+            PruneHashTask,
+            mpsc::SyncSender<Result<PruneHashOutput, PruneError>>,
+        )>(queue_bound);
+        let shared_task_rx = Arc::new(Mutex::new(task_rx));
 
-        let mut worker_txs = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
-            let (wtx, wrx) = mpsc::sync_channel::<(
-                PruneHashTask,
-                mpsc::SyncSender<Result<PruneHashOutput, PruneError>>,
-            )>(2);
-            worker_txs.push(wtx);
-            s.spawn(move || {
-                for (task, res_tx) in wrx {
-                    if cancel_ref.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let res = execute_prune_hash_task(task, max_line_bytes, compact_turn);
-                    let _ = res_tx.send(res);
+            let rx_ref = Arc::clone(&shared_task_rx);
+            s.spawn(move || loop {
+                if cancel_ref.load(Ordering::Relaxed) {
+                    break;
                 }
+                let next = match rx_ref.lock() {
+                    Ok(guard) => guard.recv(),
+                    Err(_) => break,
+                };
+                let Ok((task, res_tx)) = next else {
+                    break;
+                };
+                if cancel_ref.load(Ordering::Relaxed) {
+                    break;
+                }
+                let res = execute_prune_hash_task(task, max_line_bytes, compact_turn);
+                let _ = res_tx.send(res);
             });
         }
+        drop(shared_task_rx);
 
         // The legacy/full hash keeps its dedicated linear worker. Chunk-only
         // callers drop the receiver instead of filling an unconsumed queue.
@@ -1301,7 +1314,6 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
         // aligned to prefix chunk boundaries, and fans out zero-copy Arc blocks.
         s.spawn(move || {
             let mut pos = start_offset;
-            let mut block_idx = 0usize;
             let mut carry: Vec<u8> = Vec::new();
             let mut carry_offset = start_offset;
             let mut carry_active = false;
@@ -1392,8 +1404,7 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
                     chunk_role,
                 };
                 let (rtx, rrx) = mpsc::sync_channel(1);
-                let target_worker = block_idx % worker_txs.len();
-                if worker_txs[target_worker].send((task, rtx)).is_err() {
+                if task_tx.send((task, rtx)).is_err() {
                     break;
                 }
                 if order_tx.send(rrx).is_err() {
@@ -1401,10 +1412,9 @@ fn prune_parallel_single_pass_with_hash<W: Write>(
                 }
 
                 pos += n as u64;
-                block_idx += 1;
             }
             drop(linear_tx);
-            drop(worker_txs);
+            drop(task_tx);
             drop(order_tx);
         });
 
@@ -1892,6 +1902,31 @@ mod tests {
             &mut Vec::new()
         ));
 
+        // A user record carrying a system-named subtype must still retain its
+        // user displayText/hookContext/attachmentReferences payload fields.
+        let user_with_sys_subtype = br#"{"uuid":"u","parentUuid":null,"sessionId":"s","type":"user","subtype":"session_source","message":null,"systemPayload":{"displayText":"visible","hookContext":"ctx","attachmentReferences":[{"type":"resource","attachmentId":"a1","mimeType":"text/plain","size":3}],"sourceType":"ignored","extra":1}}"#;
+        let mut out = Vec::new();
+        assert!(prune_compact_turn_line(user_with_sys_subtype, &mut out));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"message\":null"));
+        assert!(text.contains("\"displayText\":\"visible\""));
+        assert!(text.contains("\"hookContext\":\"ctx\""));
+        assert!(text.contains("\"attachmentReferences\":["));
+        assert!(!text.contains("\"sourceType\""));
+        assert!(!text.contains("\"extra\""));
+
+        // Non-system turn_result records still preserve full systemPayload.
+        let user_turn_result = br#"{"uuid":"u2","parentUuid":"u","sessionId":"s","type":"assistant","subtype":"turn_result","systemPayload":{"promptId":"p2","state":"completed","endedAt":9}}"#;
+        let mut out = Vec::new();
+        assert!(prune_compact_turn_line(user_turn_result, &mut out));
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("\"promptId\":\"p2\""));
+        assert!(text.contains("\"state\":\"completed\""));
+
+        // Escaped key in user systemPayload fails closed instead of silently dropping displayText.
+        let escaped_user_payload = br#"{"uuid":"u3","parentUuid":"u2","sessionId":"s","type":"user","systemPayload":{"\u0064isplayText":"x","hookContext":"c"}}"#;
+        assert!(!prune_compact_turn_line(escaped_user_payload, &mut Vec::new()));
+
         let raw = b"{\"uuid\":\"\xe6\x96\x87\",\"type\":\"user\",\"message\":{\"parts\":[{\"text\":\"x\"}]}}\r";
         let mut out = Vec::new();
         let mut open = false;
@@ -1958,6 +1993,16 @@ mod tests {
             json_string_field(&legacy_1, "tailMidstate"),
             json_string_field(&compact_1, "tailMidstate")
         );
+
+        let err_1 = run_prune(path_text, 1, true, true, 70 * 1024).unwrap_err();
+        let err_4 = run_prune(path_text, 4, true, true, 70 * 1024).unwrap_err();
+        match (err_1, err_4) {
+            (PruneError::LineTooLarge(m1), PruneError::LineTooLarge(m4)) => {
+                assert!(m1 > 70 * 1024);
+                assert_eq!(m1, m4);
+            }
+            other => panic!("expected identical LineTooLarge errors, got {other:?}"),
+        }
 
         let _ = std::fs::remove_file(path);
     }

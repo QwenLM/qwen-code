@@ -1562,7 +1562,7 @@ export async function tryRunRustTranscriptIndexPass(params: {
   signal?: AbortSignal;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
   onLine: (text: string, offset: number, length: number) => void;
-  onRecord?: (value: unknown, offset: number, length: number) => void;
+  onRecord?: (value: unknown, offset: number, length: number) => boolean | void;
 }): Promise<RustTranscriptIndexPassResult | undefined> {
   const expectedDeltaBytes = params.snapshotSize - params.scanStartOffset;
   if (
@@ -1628,13 +1628,16 @@ export async function tryRunRustTranscriptIndexPass(params: {
         await params.afterUnit(length, params.signal);
         return;
       }
+      if (offset !== 0 || length !== 0) {
+        throw new Error('invalid compact-turn batch frame');
+      }
       let batch: unknown;
       try {
         batch = JSON.parse(text);
       } catch {
         throw new Error('invalid compact-turn batch JSON');
       }
-      if (!Array.isArray(batch)) {
+      if (!Array.isArray(batch) || batch.length === 0) {
         throw new Error('invalid compact-turn batch');
       }
       let batchBytes = 0;
@@ -1646,16 +1649,19 @@ export async function tryRunRustTranscriptIndexPass(params: {
         if (
           typeof entryOffset !== 'number' ||
           !Number.isSafeInteger(entryOffset) ||
-          entryOffset < 0 ||
+          entryOffset < params.scanStartOffset ||
           typeof entryLength !== 'number' ||
           !Number.isSafeInteger(entryLength) ||
           entryLength < 0 ||
+          entryOffset + entryLength > params.snapshotSize ||
           (value !== null &&
             (typeof value !== 'object' || Array.isArray(value)))
         ) {
           throw new Error('invalid compact-turn batch entry');
         }
-        params.onRecord!(value, entryOffset, entryLength);
+        if (params.onRecord!(value, entryOffset, entryLength) === false) {
+          return;
+        }
         batchBytes += entryLength;
       }
       await params.afterUnit(batchBytes, params.signal);

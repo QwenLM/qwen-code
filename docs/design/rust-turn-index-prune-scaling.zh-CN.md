@@ -33,17 +33,17 @@ turn-index 请求需要扫描并哈希原始转录，把剪裁后的 JSONL 传�
 
 ### 1. 显式 chunk-only 原生哈希
 
-`prune-transcript` 新增显式 chunk-only 哈希开关。未传开关时，现有 trailer 逐字节不变。传入后，helper 只计算 full-chunk 与 tail 哈希，不创建也不喂给 linear-hash worker；trailer 明确声明省略 linear 字段，不把空状态摘要冒充转录摘要。
+`prune-transcript` 新增显式 chunk-only 哈希开关。未传开关时，现有 trailer 逐字节不变。传入后，helper 只计算 full-chunk 与 tail 哈希，不创建也不喂给 linear-hash worker；trailer 明确声明省略 linear 字段，不把空状态摘要冒充转录摘要。并行 chunk worker 从共享有界队列拉取任务而非静态轮询槽位，避免单个密集或超长 carry 块阻塞空闲 worker。
 
-TypeScript trailer 解析器区分两种形态。原生索引 pass 选择 chunk-only，并返回现有 dense/compact 持久化索引都已支持的 `prefixSha256: '' + chunkState`。增量 pass 保留 initial-tail midstate，因此跨追加边界的 chunk 仍能校验整个原始前缀。旧行 trailer 消费方及纯 JavaScript fallback 不变。
+TypeScript trailer 解析器把返回形状与请求的 `chunkOnly` 严格绑定，并在 spawn 前拒绝矛盾参数组合。原生索引 pass 选择 chunk-only，并返回现有 dense/compact 持久化索引都已支持的 `prefixSha256: '' + chunkState`。增量 pass 保留 initial-tail midstate，因此跨追加边界的 chunk 仍能校验整个原始前缀。旧行 trailer 消费方及纯 JavaScript fallback 不变。
 
 ### 2. 批量 compact-turn 投影模式
 
 独立选择的 `compact-turn-v1` prune 模式复用现有常规文件打开、64 KiB 边界网格、最大行计量、并行保序 worker、原始字节哈希与稳定性检查。
 
-每条非空物理行变为一个 tuple，包含原始 `offset`、去掉行终止符前的原始 `length`，以及紧凑 record 对象或显式无效记录标记。原生工作单元输出一个 JSON 数组，不再为每条物理行输出一份 JSON 文档。TypeScript 每个数组只解析一次，再把 record 对象直接交给现有紧凑 accumulator；tuple 畸形或无效标记一律 fail-closed。空物理行保持现有的“不产生记录”行为。
+每条非空物理行变为一个 tuple，包含原始 `offset`、去掉行终止符前的原始 `length`，以及紧凑 record 对象或显式无效记录标记。原生工作单元输出一个 JSON 数组，不再为每条物理行输出一份 JSON 文档。TypeScript 每个数组只解析一次，校验 `0\t0` 批帧前缀与 `[scanStartOffset, snapshotSize]` 条目边界，再把 record 对象直接交给现有紧凑 accumulator；tuple 畸形、无效标记或 accumulator 拒绝一律 fail-closed 并立即中止 helper 子进程，避免继续扫描剩余大文件。空物理行保持现有的“不产生记录”行为。
 
-紧凑对象保留身份、父链、时间、prompt、删除遥测、managed 与 subtype 信息。`turn_result`、合法 hook 候选及其他需要完整 validator 的记录保留完整 payload。message 与 systemPayload 只裁到 `navigationKindForRecord`、`isAssistantPreviewCandidate`、`getSessionTurnRecordHint` 和增量准入检查实际读取的字段。原始 offset/length 仍指向未剪裁源记录，供后续 label/detail/hook 重读。
+紧凑对象保留身份、父链、时间、prompt、删除遥测、managed 与 subtype 信息。payload 选择按 `(type, subtype)` 匹配，确保 `user` 记录不会因同名系统 subtype 丢失 `displayText`/`hookContext`/`attachmentReferences`；非对象 `message` 保持原样走标准 validator；`turn_result` 与合法 hook 候选保留完整 payload。原始 offset/length 仍指向未剪裁源记录，供后续 label/detail/hook 重读。
 
 snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形、意外 trailer、组帧错误或 trailer 后仍有数据都是协议失败，不允许部分成功。
 
@@ -53,13 +53,13 @@ snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形�
 
 冷建增加空 base 变体，准入条件包括：
 
-- 第一条 conversation record 的 parent 必须为 null；
+- 第一条 conversation record（包括根 metadata 记录）的 parent 必须为 null；纯 metadata 转录不写出 `anchorBaseLeafUuid`/`anchorDepth`，与 dense-to-compact 构造器保持一致；
 - 后续 conversation record 必须接到当前 leaf 或受支持的 metadata anchor；
-- managed header、`forkedFrom`、side-task source、删除遥测、重复 UUID、foreign session、record 畸形与非线性 parent 全部 fail-closed；
-- 冷建结果必须有 replay leaf，并通过现有 frozen-leaf 与 snapshot-signature 检查；
-- 最终 UUID Bloom 按实际接受的物理记录集合精确重建，与 dense-to-compact 构造器一致。
+- managed header、`forkedFrom`、side-task source、删除遥测、重复 UUID、foreign session、record 畸形与非线性 parent 全部 fail-closed 并立即中止 helper 子进程；
+- 冷建结果必须有 replay leaf，遵守 `SESSION_TRANSCRIPT_MAX_INDEX_BYTES` 与 `computeHeapBudgets()` 堆/估算上限，并在完成钩子之后复验 snapshot-signature 与 frozen-leaf 再准入缓存；
+- 最终 UUID Bloom 按实际接受的物理记录集合精确重建，与 dense-to-compact 构造器一致，且冷建摄入阶段不会因 Bloom 假阳性拒绝合法记录。
 
-冷原生构造在现有 build semaphore 内运行，仅在达到现有原生大小阈值时启用。缓存发布继续遵循受信任 workspace 的准入和持久化路径。小文件、不支持的转录形态、helper 失败及禁用 Rust 模式继续使用现有 dense-index 路径。
+冷原生构造仅在原生 helper 可用且启用、且文件达到 `max(native-min, persisted-index-min)` 时在现有 build semaphore 内运行。缓存发布继续遵循受信任 workspace 的准入和持久化路径。小文件、不支持的转录形态、helper 失败及禁用 Rust / 无 helper 环境继续使用现有 dense-index 路径。
 
 ## 兼容性与失败语义
 

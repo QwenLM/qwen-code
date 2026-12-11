@@ -32,6 +32,7 @@ import {
 } from './chatRecordingService.js';
 import {
   getRustTranscriptIndexMinBytes,
+  hasPruneTranscriptHelper,
   isRustTranscriptIndexDisabled,
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
@@ -1450,6 +1451,12 @@ async function tryExtendCompactTurnHookProjection(params: {
   ) => Promise<{ bytesRead: number; lastByte: number }>;
   verifySnapshotStable: () => Promise<boolean>;
   afterUnit: (bytes: number, signal?: AbortSignal) => Promise<void>;
+  computeHeapBudgets?: () => PersistedIndexHeapBudget;
+  createTooLargeError?: (
+    measuredBytes: number,
+    limitBytes: number,
+    retryable: boolean,
+  ) => Error;
   signal?: AbortSignal;
 }): Promise<CompactTurnHookProjection | undefined> {
   const {
@@ -1463,6 +1470,8 @@ async function tryExtendCompactTurnHookProjection(params: {
     forEachLineInRange,
     verifySnapshotStable,
     afterUnit,
+    computeHeapBudgets,
+    createTooLargeError,
     signal,
   } = params;
   signal?.throwIfAborted();
@@ -1478,7 +1487,10 @@ async function tryExtendCompactTurnHookProjection(params: {
         !baseState.uuidBloom ||
         base.snapshotSize <= 0 ||
         base.snapshotSize >= snapshotSize)) ||
-    (isCold && snapshotSize < getRustTranscriptIndexMinBytes())
+    (isCold &&
+      (snapshotSize < getRustTranscriptIndexMinBytes() ||
+        isRustTranscriptIndexDisabled() ||
+        !hasPruneTranscriptHelper()))
   ) {
     return undefined;
   }
@@ -1520,17 +1532,22 @@ async function tryExtendCompactTurnHookProjection(params: {
     : '';
   const initialAnchorLeaf = initialAnchorDepth > 0 ? base?.leafUuid : undefined;
 
-  const initialBloom = baseState?.uuidBloom ?? buildProjectionUuidBloom([], 0);
-  if (!initialBloom) return undefined;
+  const baseBloom = baseState?.uuidBloom;
+  if (!isCold && !baseBloom) return undefined;
+
+  const heapBudgets = computeHeapBudgets?.();
+  const buildHeapUsedStart = heapBudgets ? process.memoryUsage().heapUsed : 0;
 
   // Create fresh mutable clones from base so a failed/aborted pass (or Rust
   // mid-stream fallback) never mutates the cached base or leaks partial state.
   const createDeltaAcc = () => ({
-    bloom: {
-      buffer: Buffer.from(initialBloom.buffer),
-      hashes: initialBloom.hashes,
-      count: initialBloom.count,
-    } satisfies PromptUuidBloomState,
+    bloom: baseBloom
+      ? ({
+          buffer: Buffer.from(baseBloom.buffer),
+          hashes: baseBloom.hashes,
+          count: baseBloom.count,
+        } satisfies PromptUuidBloomState)
+      : undefined,
     navigationTurns: [...(base?.navigationTurns ?? [])],
     mutatedTurnIndices: new Set<number>(),
     turnPromptIds: new Set<string>(base?.turnPromptIds ?? []),
@@ -1540,6 +1557,7 @@ async function tryExtendCompactTurnHookProjection(params: {
     >(base?.hookRecordsByPromptId ?? []),
     clonedHookGroups: new Set<string>(),
     deltaSeenUuids: new Set<string>(),
+    deltaRecords: 0,
     baseLeaf: initialBaseLeaf,
     anchorLeaf: initialAnchorLeaf,
     anchorDepth: initialAnchorDepth,
@@ -1553,6 +1571,7 @@ async function tryExtendCompactTurnHookProjection(params: {
   });
 
   let acc = createDeltaAcc();
+  let tooLargeError: Error | undefined;
 
   const ensureMutableTurn = (
     idx: number,
@@ -1608,7 +1627,8 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
     if (
       acc.deltaSeenUuids.has(record.uuid) ||
-      (!isCold && promptUuidBloomMayContain(acc.bloom, record.uuid))
+      (acc.bloom !== undefined &&
+        promptUuidBloomMayContain(acc.bloom, record.uuid))
     ) {
       acc.failedClosed = true;
       return false;
@@ -1622,7 +1642,24 @@ async function tryExtendCompactTurnHookProjection(params: {
     };
     acc.physicalRecordCount += 1;
     acc.deltaSeenUuids.add(record.uuid);
-    addPromptUuidToBloom(acc.bloom, record.uuid);
+    if (acc.bloom) {
+      addPromptUuidToBloom(acc.bloom, record.uuid);
+    }
+    if (
+      heapBudgets &&
+      createTooLargeError &&
+      (++acc.deltaRecords & 1023) === 1
+    ) {
+      const heapGrowth = process.memoryUsage().heapUsed - buildHeapUsedStart;
+      if (heapGrowth > heapBudgets.maxHeapGrowthBytes) {
+        tooLargeError = createTooLargeError(
+          heapGrowth,
+          heapBudgets.maxHeapGrowthBytes,
+          true,
+        );
+        return false;
+      }
+    }
 
     if (!isTranscriptConversationRecord(validated)) {
       return true;
@@ -1780,6 +1817,7 @@ async function tryExtendCompactTurnHookProjection(params: {
   const rustAttemptEligible =
     deltaBytes >= rustMinBytes &&
     !isRustTranscriptIndexDisabled() &&
+    hasPruneTranscriptHelper() &&
     (isCold ||
       verifiedBase?.kind === 'midstate' ||
       verifiedBase?.kind === 'chunk_only');
@@ -1788,6 +1826,15 @@ async function tryExtendCompactTurnHookProjection(params: {
     | Awaited<ReturnType<typeof tryRunRustTranscriptIndexPass>>
     | undefined;
   if (rustAttemptEligible) {
+    const passAbort = new AbortController();
+    const onParentAbort = () => passAbort.abort(signal?.reason);
+    if (signal) {
+      if (signal.aborted) {
+        passAbort.abort(signal.reason);
+      } else {
+        signal.addEventListener('abort', onParentAbort, { once: true });
+      }
+    }
     try {
       rustResult = await tryRunRustTranscriptIndexPass({
         filePath,
@@ -1798,22 +1845,34 @@ async function tryExtendCompactTurnHookProjection(params: {
         chunkOnly: true,
         compactTurnProjection: true,
         verifySnapshotStable,
-        signal,
+        signal: passAbort.signal,
         afterUnit,
         onLine: (text, offset, length) => {
           processTrimmedLine(text, offset, length);
         },
-        onRecord: processRecordValue,
+        onRecord: (value, offset, length) => {
+          const ok = processRecordValue(value, offset, length);
+          if (!ok) {
+            passAbort.abort();
+            return false;
+          }
+          return true;
+        },
       });
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (tooLargeError) throw tooLargeError;
+      if (acc.failedClosed) return undefined;
       if (error instanceof RustTranscriptLineTooLargeError) {
         return undefined;
       }
       rustResult = undefined;
+    } finally {
+      signal?.removeEventListener('abort', onParentAbort);
     }
   }
 
+  if (tooLargeError) throw tooLargeError;
   if (acc.failedClosed || (isCold && acc.replayLength === 0)) {
     return undefined;
   }
@@ -1826,6 +1885,9 @@ async function tryExtendCompactTurnHookProjection(params: {
       chunkState: rustResult.chunkState,
     };
   } else {
+    if (isCold) {
+      return undefined;
+    }
     // If Rust failed on a >=threshold delta with a small base ratio, fall back
     // to full buildIndex so #19341 large-delta fallback semantics stay uniform.
     if (rustAttemptEligible && baseSnapshotSize < deltaBytes * 16) {
@@ -1833,6 +1895,7 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
     if (rustAttemptEligible) {
       acc = createDeltaAcc();
+      tooLargeError = undefined;
     }
     const deltaHasher = new TranscriptDeltaHasher(verifiedBase);
     const scanned = await forEachLineInRange(
@@ -1844,6 +1907,7 @@ async function tryExtendCompactTurnHookProjection(params: {
       (chunk) => deltaHasher.update(chunk),
       signal,
     );
+    if (tooLargeError) throw tooLargeError;
     if (acc.failedClosed || scanned.bytesRead !== deltaBytes) {
       return undefined;
     }
@@ -1854,7 +1918,7 @@ async function tryExtendCompactTurnHookProjection(params: {
   const snapshotStable = await verifySnapshotStable();
   const nextBloom = isCold
     ? buildProjectionUuidBloom(acc.deltaSeenUuids, acc.physicalRecordCount)
-    : encodeProjectionUuidBloom(acc.bloom)
+    : acc.bloom && encodeProjectionUuidBloom(acc.bloom)
       ? acc.bloom
       : undefined;
   const endsWithNewline = lastByte === 0x0a;
@@ -1886,11 +1950,12 @@ async function tryExtendCompactTurnHookProjection(params: {
   }
 
   const resolvedStartTime = acc.rawStartTime ?? lastUpdated;
-  debugLogger.debug(
-    `compact turn projection extended file=${filePath} baseSize=${baseSnapshotSize} snapshotSize=${snapshotSize} turns=${acc.navigationTurns.length} deltaBytes=${deltaBytes}`,
-  );
-
-  return {
+  const hasValidAnchor =
+    acc.anchorLeaf !== undefined &&
+    acc.baseLeaf.length > 0 &&
+    acc.anchorDepth >= 1 &&
+    acc.anchorDepth < acc.replayLength;
+  const projection: CompactTurnHookProjection = {
     filePath,
     fileIdentity,
     snapshotSize,
@@ -1900,7 +1965,7 @@ async function tryExtendCompactTurnHookProjection(params: {
       ? { rawStartTime: acc.rawStartTime }
       : {}),
     leafUuid: acc.anchorLeaf ?? acc.baseLeaf,
-    ...(acc.anchorLeaf !== undefined
+    ...(hasValidAnchor
       ? {
           anchorBaseLeafUuid: acc.baseLeaf,
           anchorDepth: acc.anchorDepth,
@@ -1922,6 +1987,31 @@ async function tryExtendCompactTurnHookProjection(params: {
     hookRecordsByPromptId: acc.hookRecordsByPromptId,
     ...(nextAppendState ? { appendState: nextAppendState } : {}),
   };
+
+  if (heapBudgets && createTooLargeError) {
+    const estimatedBytes = estimateCompactProjectionBytes(projection);
+    if (estimatedBytes > heapBudgets.maxIndexBuildBytes) {
+      throw createTooLargeError(
+        estimatedBytes,
+        heapBudgets.maxIndexBuildBytes,
+        heapBudgets.transientHeapPressure,
+      );
+    }
+    const finalHeapGrowth = process.memoryUsage().heapUsed - buildHeapUsedStart;
+    if (finalHeapGrowth > heapBudgets.maxHeapGrowthBytes) {
+      throw createTooLargeError(
+        finalHeapGrowth,
+        heapBudgets.maxHeapGrowthBytes,
+        true,
+      );
+    }
+  }
+
+  debugLogger.debug(
+    `compact turn projection extended file=${filePath} baseSize=${baseSnapshotSize} snapshotSize=${snapshotSize} turns=${acc.navigationTurns.length} deltaBytes=${deltaBytes}`,
+  );
+
+  return projection;
 }
 
 export async function resolveCompactTurnProjectionSnapshot(params: {
@@ -2020,12 +2110,13 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     getRustTranscriptIndexMinBytes(),
     getPersistedTranscriptIndexCacheMinBytes(),
   );
+  const coldNativeEligible =
+    !isRustTranscriptIndexDisabled() &&
+    hasPruneTranscriptHelper() &&
+    snapshotSize >= coldMinSnapshotBytes &&
+    snapshotSize <= maxSnapshotBytes;
 
-  if (
-    !warmBase &&
-    !diskEligible &&
-    (snapshotSize < coldMinSnapshotBytes || snapshotSize > maxSnapshotBytes)
-  ) {
+  if (!warmBase && !diskEligible && !coldNativeEligible) {
     return undefined;
   }
 
@@ -2108,6 +2199,8 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
         forEachLineInRange,
         verifySnapshotStable: () => hasSnapshotSignature(false),
         afterUnit,
+        computeHeapBudgets,
+        createTooLargeError,
         signal,
       });
       if (extended) {
@@ -2132,11 +2225,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
       }
     }
 
-    if (
-      !base &&
-      snapshotSize >= coldMinSnapshotBytes &&
-      snapshotSize <= maxSnapshotBytes
-    ) {
+    if (!base && coldNativeEligible) {
       const cold = await tryExtendCompactTurnHookProjection({
         sessionId,
         filePath,
@@ -2147,14 +2236,16 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
         forEachLineInRange,
         verifySnapshotStable: () => hasSnapshotSignature(false),
         afterUnit,
+        computeHeapBudgets,
+        createTooLargeError,
         signal,
       });
       if (cold) {
+        await onProjectionBuildComplete(0, true);
         if (!(await hasSnapshotSignature(true))) {
           throw createSnapshotUnavailableError();
         }
         verifyFrozenMatch(cold);
-        await onProjectionBuildComplete(0, true);
         putCachedTurnProjection(cold);
         if (diskEligible) {
           await writePersistedTurnHookProjection({

@@ -4,24 +4,42 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '../config/storage.js';
-import { resolveSessionScanner } from './session-scanner.js';
 import {
+  resolveSessionScanner,
+  setSessionScannerSpawnForTesting,
+  type SessionScannerSpawn,
+} from './session-scanner.js';
+import {
+  clearSessionTranscriptIndexCacheEntriesForTest,
   getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptPersistedIndexCachePathForTest,
+  getSessionTranscriptTurnProjectionCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
+  SessionTranscriptSnapshotUnavailableError,
   SessionTranscriptTooLargeError,
+  setSessionTranscriptAvailableHeapBudgetForTest,
+  setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptTurnProjectionModeHookForTest,
   type TurnProjectionModeEvent,
 } from './session-transcript-reader.js';
-import { buildProjectionUuidBloom } from './session-transcript-turn-projection.js';
+import {
+  buildProjectionUuidBloom,
+  clearTurnProjectionCache,
+  parsePersistedTurnHookProjection,
+} from './session-transcript-turn-projection.js';
 import { promptUuidBloomMayContain } from './session-prompt-time-sidecar.js';
-import { setPersistedTranscriptIndexCacheMinBytesForTest } from './session-transcript-index-cache.js';
+import {
+  persistedTranscriptTurnProjectionCachePath,
+  setPersistedTranscriptIndexCacheMinBytesForTest,
+} from './session-transcript-index-cache.js';
 
 const SESSION_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -95,6 +113,8 @@ describe('session-transcript-turn-projection cold native construction', () => {
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    setSessionScannerSpawnForTesting(undefined);
+    setSessionTranscriptAvailableHeapBudgetForTest(undefined);
     resetSessionTranscriptIndexCacheForTest();
     if (prevRuntimeDir === undefined) {
       delete process.env['QWEN_RUNTIME_DIR'];
@@ -277,5 +297,268 @@ describe('session-transcript-turn-projection cold native construction', () => {
       newTrustedReader().readTurnIndexPage(SESSION_ID),
     ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
     expect(events.map((event) => event.mode)).toEqual(['fallback']);
+  });
+
+  it('persists and extends root-metadata-only cold transcripts without invalid anchor metadata', async () => {
+    if (!resolveSessionScanner()) return;
+    const baseLines = [
+      makeRecord({
+        uuid: 'meta-root',
+        parentUuid: null,
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'session' },
+      }),
+      makeRecord({
+        uuid: 'meta-title',
+        parentUuid: 'meta-root',
+        type: 'system',
+        subtype: 'custom_title',
+        systemPayload: { title: 'Only metadata so far' },
+      }),
+    ];
+    await fs.writeFile(filePath, `${baseLines.join('\n')}\n`, 'utf8');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const reader = newTrustedReader();
+    const coldPage = await reader.readTurnIndexPage(SESSION_ID);
+    expect(coldPage.totalTurns).toBe(0);
+    expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+
+    const persistedRaw = await fs.readFile(
+      persistedTranscriptTurnProjectionCachePath(runtimeDir, filePath),
+      'utf8',
+    );
+    const persisted = parsePersistedTurnHookProjection(persistedRaw, filePath);
+    expect(persisted).toBeDefined();
+    expect(persisted?.anchorBaseLeafUuid).toBeUndefined();
+    expect(persisted?.anchorDepth).toBeUndefined();
+    expect(persisted?.leafUuid).toBe('meta-title');
+
+    clearTurnProjectionCache();
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    events.length = 0;
+    const diskPage = await reader.readTurnIndexPage(SESSION_ID);
+    expect(diskPage).toEqual(coldPage);
+    expect(events.map((event) => event.mode)).toEqual(['disk_hit']);
+
+    await fs.appendFile(
+      filePath,
+      `${makeRecord({
+        uuid: 'u-after-meta',
+        parentUuid: 'meta-title',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'first real prompt' }] },
+      })}\n`,
+      'utf8',
+    );
+    events.length = 0;
+    const extendedPage = await reader.readTurnIndexPage(SESSION_ID);
+    expect(extendedPage.totalTurns).toBe(1);
+    expect(events.map((event) => event.mode)).toEqual(['incremental']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(0);
+
+    await forceDenseOracle();
+    const oraclePage =
+      await newDenseOracleReader().readTurnIndexPage(SESSION_ID);
+    expect(extendedPage).toEqual(oraclePage);
+  });
+
+  it('keeps user systemPayload parity even when subtype matches a system subtype or message is null', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${[
+        makeRecord({
+          uuid: 'u-sys-sub',
+          parentUuid: null,
+          type: 'user',
+          subtype: 'session_source',
+          message: null,
+          systemPayload: {
+            displayText: 'visible via displayText',
+            hookContext: 'ctx',
+            sourceType: 'side_task',
+          },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const nativePage = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+    expect(nativePage.totalTurns).toBe(1);
+    expect(nativePage.turns[0]?.label).toBe('visible via displayText');
+
+    await forceDenseOracle();
+    expect(nativePage).toEqual(
+      await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+    );
+  });
+
+  it('falls back to dense build without running JS cold compact when Rust is disabled', async () => {
+    await fs.writeFile(
+      filePath,
+      `${makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'hello' }] },
+      })}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(page.totalTurns).toBe(1);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+  });
+
+  it('aborts the native helper immediately when cold construction fails closed on an early batch', async () => {
+    if (!resolveSessionScanner()) return;
+    const forkedLine = makeRecord({
+      uuid: 'forked-u1',
+      parentUuid: null,
+      type: 'user',
+      forkedFrom: { sessionId: 'other', recordId: 'prev' },
+      message: { role: 'user', parts: [{ text: 'inherited prompt' }] },
+    });
+    const payload = `${forkedLine}\n`;
+    await fs.writeFile(filePath, payload, 'utf8');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+
+    const killSignals: string[] = [];
+    let spawnCount = 0;
+    setSessionScannerSpawnForTesting(((
+      _bin: string,
+      args?: readonly string[],
+    ) => {
+      spawnCount += 1;
+      const isCompact =
+        Array.isArray(args) && args.includes('--compact-turn-projection');
+      const child = new EventEmitter() as EventEmitter & {
+        stdout: PassThrough;
+        stderr: PassThrough;
+        kill: (sig?: string) => boolean;
+        unref: () => void;
+      };
+      child.stdout = new PassThrough();
+      child.stderr = new PassThrough();
+      child.unref = () => undefined;
+      child.kill = (sig = 'SIGTERM') => {
+        killSignals.push(sig);
+        child.stdout.end();
+        child.stderr.end();
+        queueMicrotask(() => child.emit('close', null, sig));
+        return true;
+      };
+      if (isCompact) {
+        queueMicrotask(() => {
+          child.stdout.write(
+            `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(payload), endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
+          );
+          // Emit the failing batch and intentionally leave stdout open to prove
+          // fail-closed aborts the child instead of waiting for EOF.
+          child.stdout.write(
+            `0\t0\t${JSON.stringify([[0, Buffer.byteLength(forkedLine), JSON.parse(forkedLine)]])}\n`,
+          );
+        });
+      } else {
+        queueMicrotask(() => {
+          child.stdout.end();
+          child.stderr.end();
+          child.emit('close', 1, null);
+        });
+      }
+      return child;
+    }) as unknown as SessionScannerSpawn);
+
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(spawnCount).toBeGreaterThanOrEqual(1);
+    expect(killSignals).toContain('SIGTERM');
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    expect(page.totalTurns).toBe(1);
+    expect(page.turns[0]?.turnId).toBe('forked-u1');
+  });
+
+  it('enforces the heap budget ceiling during cold compact construction', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'budget test' }] },
+      })}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    setSessionTranscriptAvailableHeapBudgetForTest(128);
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    await expect(
+      newTrustedReader().readTurnIndexPage(SESSION_ID),
+    ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
+    expect(events).toEqual([]);
+  });
+
+  it('rejects admission when the file is replaced between cold compact completion and cache publish', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'before swap' }] },
+      })}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+
+    setSessionTranscriptIndexBuildCompleteHookForTest(async (builtPath) => {
+      const tmpSwap = `${builtPath}.swap`;
+      await fs.writeFile(
+        tmpSwap,
+        `${makeRecord({
+          uuid: 'u2',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'after swap' }] },
+        })}\n`,
+        'utf8',
+      );
+      await fs.rename(tmpSwap, builtPath);
+    });
+
+    await expect(
+      newTrustedReader().readTurnIndexPage(SESSION_ID),
+    ).rejects.toBeInstanceOf(SessionTranscriptSnapshotUnavailableError);
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      0,
+    );
+    await expect(
+      fs.stat(persistedTranscriptTurnProjectionCachePath(runtimeDir, filePath)),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
   });
 });

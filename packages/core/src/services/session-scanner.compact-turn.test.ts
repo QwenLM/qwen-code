@@ -4,12 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
-import { afterEach, describe, expect, it } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
   forEachPrunedTranscriptLine,
@@ -18,6 +20,10 @@ import {
   type RustPrunedTranscriptMeta,
   type SessionScannerSpawn,
 } from './session-scanner.js';
+import {
+  PrefixChunkAccumulator,
+  tryRunRustTranscriptIndexPass,
+} from './session-transcript-prefix-hash.js';
 
 interface CompactEntry {
   offset: number;
@@ -26,6 +32,7 @@ interface CompactEntry {
 }
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   setSessionScannerSpawnForTesting(undefined);
 });
 
@@ -93,6 +100,29 @@ function fakeChild(output: string): SessionScannerSpawn {
 }
 
 describe('compact-turn native protocol', () => {
+  it('verifies the active vendored helper embeds the current crate source digest', () => {
+    const binary = resolveSessionScanner();
+    if (!binary) return;
+    const repoRoot = path.resolve(
+      path.dirname(fileURLToPath(import.meta.url)),
+      '../../../..',
+    );
+    const buildScript = path.join(repoRoot, 'scripts/build_session_scan.mjs');
+    if (!fs.existsSync(buildScript)) return;
+    const expectedSha = execFileSync(
+      process.execPath,
+      [buildScript, '--print-source-sha256'],
+      { encoding: 'utf8' },
+    ).trim();
+    const actualSha = execFileSync(binary, ['--source-sha256'], {
+      encoding: 'utf8',
+    }).trim();
+    expect(
+      actualSha,
+      `vendored helper ${binary} is stale against session-scan sources; rebuild it before relying on compact-turn tests`,
+    ).toBe(expectedSha);
+  });
+
   it('preserves records, boundaries and chunk hashes across one and four threads', async () => {
     if (!resolveSessionScanner()) return;
     const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-turn-'));
@@ -262,4 +292,124 @@ describe('compact-turn native protocol', () => {
       ),
     ).resolves.toBeUndefined();
   });
+
+  it.each([
+    {
+      name: 'chunkOnly=true receiving linear fields',
+      chunkOnly: true,
+      trailer: {
+        version: 1,
+        sha256: 'a'.repeat(64),
+        linearMidstate: `${'0'.repeat(64)}:0:`,
+        chunkSize: 1024,
+        deltaFullChunkHashes: '',
+        tailMidstate: `${'0'.repeat(64)}:0:`,
+        snapshotStable: true,
+      },
+    },
+    {
+      name: 'chunkOnly=false receiving linearOmitted=true',
+      chunkOnly: false,
+      trailer: {
+        version: 1,
+        linearOmitted: true,
+        chunkSize: 1024,
+        deltaFullChunkHashes: '',
+        tailMidstate: `${'0'.repeat(64)}:0:`,
+        snapshotStable: true,
+      },
+    },
+  ])(
+    'rejects hash trailer mismatched with chunkOnly ($name)',
+    async ({ chunkOnly, trailer }) => {
+      const header = `${JSON.stringify({ version: 1, bytesRead: 0, endsWithNewline: false })}\n`;
+      setSessionScannerSpawnForTesting(
+        fakeChild(`${header}#hash\t${JSON.stringify(trailer)}\n`),
+      );
+      await expect(
+        forEachPrunedTranscriptLine(
+          '/tmp/unused-s7.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 1,
+            maxLineBytes: 1024,
+            emitHash: true,
+            chunkOnly,
+          },
+          () => {},
+        ),
+      ).resolves.toBeUndefined();
+    },
+  );
+
+  it('refuses chunkOnly combined with initialLinearMidstate without spawning', async () => {
+    let spawned = false;
+    setSessionScannerSpawnForTesting((() => {
+      spawned = true;
+      throw new Error('must not spawn');
+    }) as unknown as SessionScannerSpawn);
+    await expect(
+      forEachPrunedTranscriptLine(
+        '/tmp/unused-s7.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 1,
+          maxLineBytes: 1024,
+          emitHash: true,
+          chunkOnly: true,
+          initialLinearMidstate: `${'0'.repeat(64)}:0:`,
+        },
+        () => {},
+      ),
+    ).resolves.toBeUndefined();
+    expect(spawned).toBe(false);
+  });
+
+  it.each([
+    {
+      name: 'non-zero batch frame prefix',
+      frame: `1\t2\t${JSON.stringify([[10, 5, { uuid: 'a' }]])}\n`,
+    },
+    {
+      name: 'empty batch array',
+      frame: `0\t0\t[]\n`,
+    },
+    {
+      name: 'entryOffset before scanStartOffset',
+      frame: `0\t0\t${JSON.stringify([[4, 5, { uuid: 'a' }]])}\n`,
+    },
+    {
+      name: 'entry exceeding snapshotSize',
+      frame: `0\t0\t${JSON.stringify([[10, 20, { uuid: 'a' }]])}\n`,
+    },
+  ])(
+    'rejects malformed compact-turn batch frame ($name)',
+    async ({ frame }) => {
+      if (!resolveSessionScanner()) return;
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+      const header = `${JSON.stringify({ version: 1, bytesRead: 10, endsWithNewline: true, projection: 'compact-turn-v1' })}\n`;
+      const trailer = `#hash\t${JSON.stringify({ version: 1, linearOmitted: true, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:10:${'00'.repeat(10)}`, snapshotStable: true })}\n`;
+      setSessionScannerSpawnForTesting(fakeChild(header + frame + trailer));
+      const baseChunks = PrefixChunkAccumulator.create(1024);
+      baseChunks.update(Buffer.alloc(10));
+      await expect(
+        tryRunRustTranscriptIndexPass({
+          filePath: '/tmp/unused-s7.jsonl',
+          scanStartOffset: 10,
+          snapshotSize: 20,
+          maxLineBytes: 1024,
+          verifiedBase: {
+            kind: 'chunk_only',
+            chunkState: baseChunks.finalizeState(),
+          },
+          chunkOnly: true,
+          compactTurnProjection: true,
+          verifySnapshotStable: async () => true,
+          afterUnit: async () => {},
+          onLine: () => {},
+          onRecord: () => true,
+        }),
+      ).rejects.toThrow(/invalid compact-turn batch/);
+    },
+  );
 });

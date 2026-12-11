@@ -995,6 +995,7 @@ const MIDSTATE_SPEC_RE = /^[0-9a-f]{64}:[0-9]+:[0-9a-f]*$/;
 
 function parsePruneHashTrailer(
   jsonText: string,
+  chunkOnly: boolean,
 ): RustPrunedTranscriptHashMeta | undefined {
   try {
     const parsed = JSON.parse(jsonText) as Record<string, unknown>;
@@ -1022,11 +1023,24 @@ function parsePruneHashTrailer(
     ) {
       return undefined;
     }
-    if (linearOmitted === true) {
-      if (sha256 !== undefined || linearMidstate !== undefined) {
+    if (chunkOnly) {
+      if (
+        linearOmitted !== true ||
+        sha256 !== undefined ||
+        linearMidstate !== undefined
+      ) {
         return undefined;
       }
-    } else if (
+      return {
+        linearOmitted: true,
+        chunkSize,
+        deltaFullChunkHashes,
+        tailMidstate,
+        snapshotStable,
+        ...(chunkRoot !== undefined ? { chunkRoot } : {}),
+      };
+    }
+    if (
       linearOmitted !== undefined ||
       typeof sha256 !== 'string' ||
       !HEX_64_RE.test(sha256) ||
@@ -1036,9 +1050,8 @@ function parsePruneHashTrailer(
       return undefined;
     }
     return {
-      ...(linearOmitted === true
-        ? { linearOmitted: true }
-        : { sha256, linearMidstate }),
+      sha256,
+      linearMidstate,
       chunkSize,
       deltaFullChunkHashes,
       tailMidstate,
@@ -1275,6 +1288,12 @@ export async function forEachPrunedTranscriptLine(
   if (isRustTranscriptIndexDisabled()) {
     return undefined;
   }
+  if (
+    options.chunkOnly &&
+    (!options.emitHash || options.initialLinearMidstate !== undefined)
+  ) {
+    return undefined;
+  }
   const binary = resolveSessionScanner();
   if (!binary) return undefined;
 
@@ -1468,7 +1487,10 @@ export async function forEachPrunedTranscriptLine(
         abandonChild();
         return;
       }
-      hashMeta = parsePruneHashTrailer(rawLine.slice('#hash\t'.length));
+      hashMeta = parsePruneHashTrailer(
+        rawLine.slice('#hash\t'.length),
+        options.chunkOnly === true,
+      );
       if (!hashMeta) {
         debugLogger.debug(
           `prune-transcript protocol error: malformed or incompatible #hash trailer file=${filePath}`,

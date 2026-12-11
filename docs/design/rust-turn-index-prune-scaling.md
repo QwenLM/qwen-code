@@ -33,17 +33,17 @@ These single-run timings are diagnostic, not final PR measurements. A `perf` sam
 
 ### 1. Explicit chunk-only native hashing
 
-`prune-transcript` gains an explicit chunk-only hash flag. Without it, the existing trailer is byte-for-byte unchanged. With it, the helper computes full-chunk and tail hashes but does not create or feed the linear-hash worker; its trailer declares that linear fields were omitted instead of presenting an empty-state digest as a transcript digest.
+`prune-transcript` gains an explicit chunk-only hash flag. Without it, the existing trailer is byte-for-byte unchanged. With it, the helper computes full-chunk and tail hashes but does not create or feed the linear-hash worker; its trailer declares that linear fields were omitted instead of presenting an empty-state digest as a transcript digest. Parallel chunk workers pull from a shared bounded work queue rather than static round-robin slots so one dense or long-carry chunk cannot stall idle workers.
 
-The TypeScript trailer parser accepts the two distinct shapes. Native index passes select chunk-only and return `prefixSha256: ''` with a validated `chunkState`, a representation already supported by dense and compact persisted indexes. Incremental passes retain the initial-tail midstate and therefore validate hashes across the entire original prefix, including a chunk split by the append boundary. Legacy line-trailer consumers and pure JavaScript fallbacks remain unchanged.
+The TypeScript trailer parser strictly binds each response shape to the requested `chunkOnly` flag and rejects contradictory combinations before spawning. Native index passes select chunk-only and return `prefixSha256: ''` with a validated `chunkState`, a representation already supported by dense and compact persisted indexes. Incremental passes retain the initial-tail midstate and therefore validate hashes across the entire original prefix, including a chunk split by the append boundary. Legacy line-trailer consumers and pure JavaScript fallbacks remain unchanged.
 
 ### 2. Batched compact-turn projection mode
 
 A separately selected `compact-turn-v1` prune mode reuses the existing regular-file open, 64 KiB boundary grid, maximum-line measurement, parallel ordered workers, raw-byte hash, and stability checks.
 
-Each non-empty physical line becomes one tuple containing its original `offset`, original unterminated `length`, and either a compact record object or an explicit invalid-record marker. Native work units emit one JSON array rather than one JSON document per physical line. TypeScript parses each array once and passes record objects directly to the existing compact accumulator; malformed tuples and invalid markers fail closed. Empty physical lines retain their current no-record behavior.
+Each non-empty physical line becomes one tuple containing its original `offset`, original unterminated `length`, and either a compact record object or an explicit invalid-record marker. Native work units emit one JSON array rather than one JSON document per physical line. TypeScript parses each array once, validates the `0\t0` batch frame and `[scanStartOffset, snapshotSize]` entry bounds, and passes record objects directly to the existing compact accumulator; malformed tuples, invalid markers, and accumulator rejections fail closed and abort the helper child immediately instead of draining the rest of a large transcript. Empty physical lines retain their current no-record behavior.
 
-The compact object retains identity, chain, timing, prompt, deletion, managed, and subtype information. It preserves the complete payload for `turn_result`, valid hook candidates, and other validators that require it. Message and system-payload pruning is restricted to fields read by `navigationKindForRecord`, `isAssistantPreviewCandidate`, `getSessionTurnRecordHint`, and the incremental admission checks. Original offsets and lengths still point to the untrimmed source record for later label/detail/hook reads.
+The compact object retains identity, chain, timing, prompt, deletion, managed, and subtype information. Payload selection matches on `(type, subtype)` so user records never lose `displayText`/`hookContext`/`attachmentReferences` to system subtype names, non-object `message` values pass through for standard validation, and `turn_result` plus valid hook candidates keep their complete payloads. Original offsets and lengths still point to the untrimmed source record for later label/detail/hook reads.
 
 The snapshot header explicitly names the selected projection mode. A mode mismatch, malformed batch, unexpected trailer, invalid batch framing, or post-trailer data is a protocol failure, never a partial success.
 
@@ -53,13 +53,13 @@ The existing compact accumulator continues to own UUID/Bloom admission, active-l
 
 Cold construction adds an empty-base variant with these guards:
 
-- the first conversation record must have a null parent;
+- the first conversation record (including a root metadata record) must have a null parent; metadata-only transcripts omit `anchorBaseLeafUuid`/`anchorDepth` so persisted projections match the dense-to-compact constructor;
 - subsequent conversation records must extend the current leaf or supported metadata anchor;
-- managed headers, `forkedFrom`, side-task sources, deleted telemetry, duplicate UUIDs, foreign sessions, malformed records, and non-linear parents fail closed;
-- the cold result must contain a replay leaf and pass the existing frozen-leaf and snapshot-signature checks;
-- the final UUID Bloom is rebuilt from the exact accepted physical-record set, matching the dense-to-compact constructor.
+- managed headers, `forkedFrom`, side-task sources, deleted telemetry, duplicate UUIDs, foreign sessions, malformed records, and non-linear parents fail closed and abort the helper child immediately;
+- the cold result must contain a replay leaf, respect `SESSION_TRANSCRIPT_MAX_INDEX_BYTES` and `computeHeapBudgets()` heap/estimate limits, and pass snapshot-signature re-verification after completion hooks plus frozen-leaf checks before cache admission;
+- the final UUID Bloom is rebuilt from the exact accepted physical-record set, matching the dense-to-compact constructor without Bloom false-positive rejection during cold ingestion.
 
-Cold native construction runs under the existing build semaphore and only at or above the existing native-size threshold. Cache publication continues to use the existing trusted-workspace eligibility and persistence path. Small files, unsupported transcript shapes, helper failure, and JavaScript-disabled mode use the current dense-index path.
+Cold native construction runs under the existing build semaphore only when the native helper is available and enabled, and only at or above `max(native-min, persisted-index-min)`. Cache publication continues to use the existing trusted-workspace eligibility and persistence path. Small files, unsupported transcript shapes, helper failure, and disabled-Rust / no-helper environments use the current dense-index path.
 
 ## Compatibility and failure semantics
 
