@@ -163,6 +163,13 @@ absence of a reading, not evidence of health. A side is only reported when both
 its numerator and its denominator were usable, so `source` is also what tells a
 zero `rssBytes` / `heapUsedBytes` apart from a real one.
 
+At `hard` or `critical` pressure, the existing metrics sampler releases
+eligible detached-retention entries oldest-first through the child's
+conditional-close guard. Attached sessions and reported background work remain
+protected. `--memory-pressure-mode off` disables pressure issues and this
+reclamation while keeping the readout available; prompt-settled retention
+without a detached-retention mark is unchanged.
+
 **`rssRatio` is only as good as its denominator, and
 `limits.memory.availableMemorySource` is what grades it.** Under a cgroup
 (`constrained`) it is exactly the limit the OOM killer enforces, so the ratio
@@ -178,13 +185,29 @@ Two further things this does **not** cover. It is the daemon **root** process on
 a daemon whose `qwen --acp` children are the ones growing can report `normal`
 throughout — read `runtime.memory.children` beside it, which sums the live
 children's own RSS (and says via `sampled` how many actually reported).
-And nothing remediates: leaving `normal` raises a `daemon_memory_pressure`
-warning and changes no behaviour.
+And rising pressure raises a `daemon_memory_pressure`
+warning separately from the bounded detached-retention reclamation above;
+there is no general heap reduction mechanism.
 
 Under `--memory-pressure-mode off` every figure above is still reported and the
 issue is not raised, so the top-level `status` stays whatever it would have
 been. Use `off` while calibrating thresholds against a real workload, or if you
 alert on `status` and do not want an uncalibrated signal moving it.
+
+### 12. Why is a Hosted Turn slow to reach the model?
+
+Start the Hosted Harness with `QWEN_SERVE_DEBUG=1`. It writes one `qwen serve debug: Hosted Turn timing {...}` line per prompt, at the first model event, or when the Turn ends without one:
+
+- `receivedAt`: when the work poll received the prompt, in epoch milliseconds. Every other time in the line is in milliseconds after it. A push request starts at its route.
+- `marks`: `route`, `ready` (MCP and Hooks), `admitted` (input committed, 202 sent next), `inputCommitted` (user message), `modelSetup`, `configLoaded`, `configInitialized`, `authReady`, `requestPrepared`, `modelStarted` (recovery snapshot committed, provider call next), then `firstEvent` or `ended`. A mark that the Turn did not reach is missing.
+- `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`. The list ends when the line is written, so the Turn's later calls are not in it.
+- `loopBusyMs` and `loopUtilization`: how busy the event loop was from `route` on, for all Sessions together.
+
+Each create or load that takes a cold-open slot writes a `qwen serve debug: Hosted cold open timing {...}` line when it releases the slot, whether or not the open succeeded. It has the same fields without `promptId` and adds `status`, the HTTP status of the route's reply. Its `receivedAt` is when the route started. Its marks are `slot`, `writer` (writer acquired), `journal` (journal read back), `recovered` (journal replayed and activation installed), `sessionDiagnostics` and `executionDiagnostics` (model usage and execution diagnostics restored, when the store supports them) and `ended`.
+
+A `qwen serve debug: Hosted event loop delay {...}` line every 5 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20. Its `utilization` is the event-loop utilization over the same interval.
+
+To see how long a store call waited before Java handled it, enable the Tomcat access log on the control plane with a pattern such as `%{begin:msec}t %D %m %U` and compare its begin time with `receivedAt + at`. The hosts' clocks must agree.
 
 ## Flow
 
@@ -233,6 +256,8 @@ flowchart TD
 - **Accepted prompt, continuation, and cancellation mutations have lifecycle logs.** `prompt enqueued`, `continuation enqueued`, and `cancel sent` include `sessionId`, `promptId` when applicable, and `clientId` when supplied; prompt content is not logged. Use a distinct stable client ID for each independent controller. Controllers that intentionally share an ID are indistinguishable in these records.
 - **DaemonLogger retention is size based, not age based.** The active file and four archives are bounded per family; live fallback owners are never deleted.
 - **Access summaries are intentional loss accounting.** A WARN `access logs suppressed` represents individual access records omitted from both stderr and file; it does not indicate dropped HTTP requests.
+- **A routine access record is file-only on a healthy stable sink.** The access log opts in per call with `{ accessLog: true }`, so an unrelated caller logging the same `request completed` text still mirrors; the policy reads that flag, not the message. An opted-in INFO record reaches stderr when the logger is not `stable`, reports any issue (health `degraded`), or has stopped accepting file records after `close()`. WARN/ERROR access records (status >= 400) and every other `info` / `warn` / `error` record keep their stderr copy in all modes, so an external supervisor capture stays useful for lifecycle and failures while steady-state polling no longer grows it; `raw`, boot, and file-drop summary records remain file-only, as before. The file record is unchanged, including its trace fields. See [Daemon Access-Log stderr Mirror Policy](../../design/2026-12-09-daemon-access-log-stderr-mirror.md).
+- **Access-record loss windows are bounded, not eliminated.** Only a suppressed access record carries the drop-point fallback: when the running daemon refuses or loses its file copy (queue overflow, poisoned sink, failed append or rotation) that record is re-emitted to stderr, and a recovered copy can land after the records queued behind it. `raw()` passes no fallback, so a dropped ACP child stderr line or file-drop summary is counted in `droppedRecords` and gone; the bridge's stderr forwarder writes each child line to `process.stderr` itself before handing it to `raw()`, so child stderr reaches an external capture regardless of this policy. Issues are cumulative for the run, so one failure restores mirroring for the rest of that daemon's life. A record still queued when the process exits — SIGKILL, or `process.exit()` after a bounded shutdown drain expired — is lost from both sinks, unlike a record that kept its synchronous stderr copy. stderr itself can also fail (EPIPE, a closed descriptor, a full capture volume); a suppressed record no longer loses its file copy to a throwing emit-time stderr write, but a record whose file copy is lost and whose fallback stderr write also fails is gone from both.
 - **External logrotate must not mutate the active family.** Use a shipper that reads/copies and reopens the stable pathname after replacement.
 - **OpenTelemetry spans include per-request correlation.** Classified daemon API requests that pass bearer authentication, rate limiting, and body parsing carry canonical route, sessionId, clientId, and (when uniquely resolved) `qwen-code.workspace.hash` attributes. Requests rejected by an earlier middleware gate do not have these request spans.
 - **HTTP metrics are daemon-global.** OpenTelemetry HTTP request metrics and the Web Shell status metrics ring do not include a workspace dimension. A successful session SSE connection has a request span but is excluded from ordinary request count/duration metrics because its lifetime is not request latency; failed SSE handshakes are counted normally.

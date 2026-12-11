@@ -181,6 +181,10 @@ export const RU_PART2: Record<
   'approval.goal.failed': 'Не удалось отправить выбор. Повторите попытку.',
   'approval.execQuestion': (v) => `Разрешить выполнение: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Применить это изменение?',
+  'approval.localOnly.hint':
+    'Этот демон принимает подтверждения только на своей машине, поэтому выбор здесь может быть отклонён.',
+  'approval.localOnly.refused':
+    'Этот демон принимает подтверждения только на своей машине. Одобрите запрос там; отсюда его можно только отклонить.',
   'approval.launchAgentQuestion': 'Запустить этого агента?',
   'approval.explain': 'Объяснить',
   'approval.explanation': 'Объяснение команды',
@@ -273,6 +277,7 @@ export const RU_PART2: Record<
   'composerMobile.caretDown': 'Курсор вниз',
   'composerMobile.caretRight': 'Курсор вправо',
   'composerMobile.insertSlash': 'Вставить слэш',
+  'composerMobile.insertAt': 'Вставить @',
   'composerMobile.stop': 'Стоп',
   'composerMobile.attachments': (v) => `Вложения/изображения: ${v?.count ?? 0}`,
   'composerAdd.emptyState': 'Здесь нет доступных действий добавления',
@@ -455,6 +460,7 @@ export const RU_PART2: Record<
 
 Напиши объяснение как самодостаточный однофайловый HTML (встроенный CSS, без внешних ресурсов). Требование к языку: вся страница на русском — каждый заголовок, предложение, пункт списка и подпись только по-русски; не смешивай языки. Используй правила контролируемого языка ASD-STE100: одна мысль в предложении, активный залог, короткие предложения (примерно до 20 слов), один термин на понятие, условие перед действием, список при трёх и более пунктах, без метафор и восклицаний. Код, команды, пути и ключи конфигурации оставляй как есть. Покрой фон каждого вопроса, смысл каждого варианта, различия, влияние и риски, а также рекомендацию с причинами. Не отвечай на вопросы за меня и не меняй основную сессию. Сохрани файл в .qwen/tmp/ (например .qwen/tmp/ask-details.html), затем ответь путём к файлу и одним предложением-резюме.`,
   'askUser.multiHint': 'несколько вариантов',
+  'askUser.recommended': 'Рекомендуется',
   'askUser.progress': (v) =>
     `${v?.current ?? 0}/${v?.total ?? 0} ${ruPlural(v?.total, 'вопрос', 'вопроса', 'вопросов')}`,
   'askUser.selectAnswer': 'Выберите ответ',
@@ -753,7 +759,7 @@ export const RU_PART2: Record<
   'daemon.runtime.channelDown': 'недоступен',
   'daemon.runtime.startingUp': 'Runtime запускается...',
   'daemon.runtime.startFailed': 'Не удалось запустить Runtime',
-  'daemon.runtime.channelWorker': 'Воркер канала',
+  'daemon.runtime.channelWorker': 'Воркер каналов сообщений',
   'daemon.runtime.channelWorkerRestarts': 'Перезапуски воркера',
   'daemon.runtime.memory': 'Память (RSS / куча)',
   'daemon.transport.title': 'Транспорт',

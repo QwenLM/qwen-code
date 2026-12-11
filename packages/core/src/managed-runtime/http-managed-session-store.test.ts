@@ -10,7 +10,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, assertType, describe, expect, it, vi } from 'vitest';
 import { openManagedSession } from './managed-session-assembly.js';
 import { ManagedHookActivationController } from './managed-hook-activation.js';
 import { enableManagedSessionDiagnostics } from './managed-session-diagnostics.js';
@@ -24,6 +24,7 @@ import {
   ManagedSessionStoreTransportError,
   collectNestedResourceRefs,
   createHttpManagedSessionStores,
+  describeDecodedTransaction,
   describeTransaction,
   readOnlyManagedSessionSnapshot,
   type HttpManagedSessionStores,
@@ -36,6 +37,7 @@ import {
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
   ManagedSessionAppendUnsettledError,
+  createManagedSessionEventInterner,
   managedSessionEventRefs,
   managedSessionEventsDigest,
   parseManagedSessionEvent,
@@ -43,6 +45,7 @@ import {
 } from './managed-session-records.js';
 import {
   ManagedSessionCommitRejectedError,
+  decodeManagedSessionJournalLine,
   scanManagedSessionJournal,
   type ManagedSessionActivationLease,
 } from './managed-session-storage.js';
@@ -565,11 +568,45 @@ describe('HTTP Managed Session store', () => {
         expect(
           new Headers(init?.headers).get('X-Qwen-Managed-Writer-Token'),
         ).toBe(TOKEN_A);
+        expect(server.renewCount).toBe(0);
       } finally {
         await stores.stopLocal();
       }
     },
   );
+
+  it('renews a writer lease that is about to lapse before claiming user messages', async () => {
+    const server = new FakeManagedSessionStore();
+    const fetchFn = vi.fn<typeof fetch>(async (input, init) =>
+      requestUrl(input).endsWith('/user-messages:claim')
+        ? jsonResponse([])
+        : server.fetch(input, init),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: 'http://127.0.0.1:8080',
+      sessionKey: SESSION_KEY,
+      writerId: 'harness-a',
+      writerToken: TOKEN_A,
+      fetchFn,
+    });
+    const now = vi.spyOn(Date, 'now');
+    try {
+      const openedAt = Date.now();
+      now.mockReturnValue(openedAt);
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      // The fake store grants 300 s.
+      now.mockReturnValue(openedAt + 290_000);
+      await expect(stores.claimUserMessages('prompt-a')).resolves.toEqual([]);
+      expect(
+        fetchFn.mock.calls
+          .slice(-2)
+          .map(([input]) => requestUrl(input).replace(/^.*\//u, '')),
+      ).toEqual(['writers:renew', 'user-messages:claim']);
+    } finally {
+      now.mockRestore();
+      await stores.stopLocal();
+    }
+  });
 
   it('keeps old stores compatible without hiding a fenced queue refusal', async () => {
     const server = new FakeManagedSessionStore();
@@ -9544,9 +9581,45 @@ describe('HTTP Managed Session store', () => {
     const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
     const scan = await journal.read();
     expect(scan.committed).toBe(session.authority.committedSequence);
-    // 107 transactions over a 100-per-page limit takes two page fetches.
-    expect(server.transactionReads).toBe(2);
+    // One page asks for more than these 107 transactions.
+    expect(server.transactionReads).toBe(1);
+    // The store may cut a page short, as it does at its byte limit.
+    server.transactionPageSize = 100;
+    await journal.read();
+    expect(server.transactionReads).toBe(3);
     await session.close();
+  });
+
+  it('restores from parsed transaction records the scan the journal bytes give', async () => {
+    const server = new FakeManagedSessionStore();
+    const { stores, session } = await bootStoresAndSession(server);
+    const messageRef = await stores.resourceStore.publish(
+      'managed-message',
+      MESSAGE_BODY,
+    );
+    for (let index = 1; index <= 3; index++) {
+      await appendMessage(session, index, messageRef);
+    }
+    server.transactionPageSize = 2;
+    const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
+    const restored = await journal.read();
+    const committed = session.authority.committedSequence;
+    const expected = scanManagedSessionJournal(
+      Buffer.concat(
+        server.storedTransactions.map((transaction) =>
+          Buffer.from(String(transaction['recordBytesBase64']), 'base64'),
+        ),
+      ),
+      SESSION_KEY,
+    );
+    await session.close();
+    expect(restored.committed).toBe(committed);
+    expect(server.transactionReads).toBeGreaterThan(1);
+    // The read lays the store's activation lease over the scanned activation.
+    expect({ ...restored, activation: undefined }).toEqual({
+      ...expected,
+      activation: undefined,
+    });
   });
 
   it('rejects a journal whose stored revisions are not contiguous', async () => {
@@ -9622,6 +9695,88 @@ describe('HTTP Managed Session store', () => {
     server.editStoredTransaction(0, { eventsDigest: '1'.repeat(64) });
     await expect(journal.read()).rejects.toThrow(
       /metadata does not match its records/,
+    );
+    await session.close();
+  });
+
+  // Each edit leaves the transaction consistent with its stored metadata, so
+  // only the scan over the decoded lines can refuse it.
+  it.each([
+    [
+      'an event out of sequence',
+      (records: StoredRecord[]) => {
+        const event = records[0]!.managedSession;
+        event['sequence'] = (event['sequence'] as number) + 1;
+        return records;
+      },
+      /has sequence \d+ where \d+ was expected/,
+    ],
+    [
+      'a commit marker off the chain',
+      (records: StoredRecord[]) => {
+        records.at(-1)!.managedSession['previousCommitDigest'] = 'a'.repeat(64);
+        return records;
+      },
+      /does not chain to the previous commit/,
+    ],
+    [
+      'a commit marker past its events',
+      (records: StoredRecord[]) => {
+        const marker = records.at(-1)!.managedSession;
+        marker['lastSequence'] = (marker['lastSequence'] as number) + 1;
+        marker['eventCount'] = (marker['eventCount'] as number) + 1;
+        return records;
+      },
+      /does not cover the preceding events/,
+    ],
+    [
+      'a commit marker over other event content',
+      (records: StoredRecord[]) => {
+        records.at(-1)!.managedSession['eventsDigest'] = 'b'.repeat(64);
+        return records;
+      },
+      /does not match the preceding event content/,
+    ],
+    [
+      'a second genesis after the header',
+      (_records: StoredRecord[], genesis: StoredRecord[]) => genesis,
+      /unknown subtype session_execution_engine after the Managed header/,
+    ],
+  ])('rejects a restored journal with %s', async (_name, edit, message) => {
+    const server = new FakeManagedSessionStore();
+    const { stores, session } = await bootStoresAndSession(server);
+    const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
+    await expect(journal.read()).resolves.toBeDefined();
+    rewriteStoredRecords(
+      server,
+      server.storedTransactions.length - 1,
+      (records) => edit(records, storedRecords(server, 0)),
+    );
+    await expect(journal.read()).rejects.toThrow(message);
+    await session.close();
+  });
+
+  // The Hosted reader refuses this per transaction; a local journal file
+  // reaches the scan's own check.
+  it('scans a journal file with an event of another session as corrupt', async () => {
+    const server = new FakeManagedSessionStore();
+    const { session } = await bootStoresAndSession(server);
+    const lines = server.storedTransactions.flatMap((_, index) =>
+      storedRecords(server, index),
+    );
+    const event = lines.find(
+      (record) => record['subtype'] === MANAGED_SESSION_EVENT_SUBTYPE,
+    )!;
+    event.managedSession['sessionKey'] = {
+      ...SESSION_KEY,
+      workspaceId: 'other-workspace',
+    };
+    const bytes = Buffer.from(
+      lines.map((record) => JSON.stringify(record)).join('\n') + '\n',
+      'utf8',
+    );
+    expect(() => scanManagedSessionJournal(bytes, SESSION_KEY)).toThrow(
+      /line \d+ belongs to a different session/,
     );
     await session.close();
   });
@@ -10572,6 +10727,53 @@ describe('HTTP Managed Session store', () => {
   });
 });
 
+type StoredRecord = Record<string, unknown> & {
+  managedSession: Record<string, unknown>;
+};
+
+function storedRecords(
+  server: FakeManagedSessionStore,
+  index: number,
+): StoredRecord[] {
+  const bytes = Buffer.from(
+    String(server.storedTransactions[index]!['recordBytesBase64']),
+    'base64',
+  );
+  return bytes
+    .toString('utf8')
+    .slice(0, -1)
+    .split('\n')
+    .map((line) => JSON.parse(line) as StoredRecord);
+}
+
+/**
+ * Replaces the records of one stored transaction and recomputes its metadata
+ * as a writer would.
+ */
+function rewriteStoredRecords(
+  server: FakeManagedSessionStore,
+  index: number,
+  edit: (records: StoredRecord[]) => StoredRecord[],
+): void {
+  const records = edit(storedRecords(server, index));
+  const bytes = Buffer.from(
+    records.map((record) => JSON.stringify(record)).join('\n') + '\n',
+    'utf8',
+  );
+  const { refs: _refs, ...descriptor } = describeTransaction(
+    records,
+    bytes,
+    server.storedTransactions[index - 1]!['activationEpoch'] as number,
+    SESSION_KEY,
+  );
+  server.editStoredTransaction(index, {
+    ...descriptor,
+    recordBytesBase64: bytes.toString('base64'),
+    byteLength: bytes.byteLength,
+    recordDigest: createHash('sha256').update(bytes).digest('hex'),
+  });
+}
+
 class FakeManagedSessionStore {
   activationLeaseRenewal = false;
   wakeDispatch = false;
@@ -10587,6 +10789,7 @@ class FakeManagedSessionStore {
   readonly pageOverrides: Record<string, unknown> = {};
   readonly receiptOverrides: Record<string, unknown> = {};
   transactionReads = 0;
+  transactionPageSize = 1_000;
   sealCount = 0;
   renewCount = 0;
   sealFailuresRemaining = 0;
@@ -10778,7 +10981,10 @@ class FakeManagedSessionStore {
     if (suffix === '/transactions') {
       this.transactionReads++;
       const after = Number(url.searchParams.get('afterRevision') ?? 0);
-      const limit = Number(url.searchParams.get('limit') ?? 100);
+      const limit = Math.min(
+        Number(url.searchParams.get('limit') ?? 100),
+        this.transactionPageSize,
+      );
       const transactions = this.transactions.slice(after, after + limit);
       return jsonResponse({
         transactions,
@@ -11179,6 +11385,64 @@ describe('describeTransaction', () => {
   it('refuses a record larger than a reader accepts', () => {
     const cwd = 'x'.repeat(MANAGED_SESSION_LIMITS.maxEventBytes);
     expect(() => describeCancel(1, { cwd })).toThrow(/UTF-8 bytes/);
+  });
+
+  // A reader holds stored text to the record cap without serializing it
+  // again. Only a non-canonical number can make the two sizes differ: 1e20
+  // is 4 characters stored and 21 once serialized.
+  it('reads back a record whose numbers would serialize past the cap', () => {
+    const numbers = `[${Array(60_000).fill('1e20').join(',')}]`;
+    const sessionId = SESSION_KEY.sessionId;
+    const eventLine = JSON.stringify({
+      subtype: MANAGED_SESSION_EVENT_SUBTYPE,
+      sessionId,
+      managedSession: {
+        v: 1,
+        sequence: 1,
+        eventId: 'cancel-1',
+        sessionKey: SESSION_KEY,
+        kind: 'cancel.requested',
+        occurredAt: 1,
+        payload: {
+          requestId: 'request-1',
+          target: 'NUMBERS',
+          reason: 'user',
+          requestedBy: 'user',
+        },
+      },
+    }).replace('"NUMBERS"', numbers);
+    const markerLine = JSON.stringify({
+      subtype: MANAGED_SESSION_COMMIT_SUBTYPE,
+      sessionId,
+      managedSession: {
+        transactionId: 'transaction-1',
+        commandId: 'cancel-1',
+        operation: 'cancel',
+        contentDigest: 'c'.repeat(64),
+        firstSequence: 1,
+        lastSequence: 1,
+        eventCount: 1,
+        eventsDigest: 'e'.repeat(64),
+        previousCommitDigest: null,
+      },
+    });
+    expect(Buffer.byteLength(eventLine, 'utf8')).toBeLessThan(
+      MANAGED_SESSION_LIMITS.maxEventBytes,
+    );
+    const bytes = Buffer.from(`${eventLine}\n${markerLine}\n`, 'utf8');
+    const records: unknown[] = [JSON.parse(eventLine), JSON.parse(markerLine)];
+    expect(() => describeTransaction(records, bytes, 1, SESSION_KEY)).toThrow(
+      /record exceeds 1048576 UTF-8 bytes/,
+    );
+    const intern = createManagedSessionEventInterner(SESSION_KEY);
+    const lines = [eventLine, markerLine].map((line) =>
+      decodeManagedSessionJournalLine(line, intern),
+    );
+    expect(
+      describeDecodedTransaction(lines, bytes, 1, SESSION_KEY).commandId,
+    ).toBe('cancel-1');
+    // @ts-expect-error raw records must be decoded before this check.
+    assertType<Parameters<typeof describeDecodedTransaction>[0]>(records);
   });
 });
 

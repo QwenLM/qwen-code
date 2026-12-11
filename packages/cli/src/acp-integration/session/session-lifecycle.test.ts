@@ -31,6 +31,7 @@ import {
   makeWorkflowApproval,
   channelWorkflowOrigin,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -156,6 +157,7 @@ describe('Session', () => {
     });
 
     it('drains once: a second prompt delivers nothing', async () => {
+      pinLegacyLoop();
       installAsyncOutput('once only');
       await promptText('first');
       expect(hasAsyncBlock(lastSentParts())).toBe(true);
@@ -251,6 +253,7 @@ describe('Session', () => {
     });
 
     it('does not consume the block on a skipped send; the next send delivers it', async () => {
+      pinLegacyLoop();
       // The drain runs after the pre-send early exits, so a token-limit drop must
       // not consume the pending block (a drain before the exit would lose it).
       installAsyncOutput('survives a skipped send');
@@ -637,6 +640,7 @@ describe('Session', () => {
     it.each(['throw', 'no stream'])(
       'restores the original Retry entry when setup returns %s before pushing',
       async (failure) => {
+        pinLegacyLoop();
         const orphan: Content = {
           role: 'user',
           parts: [
@@ -767,6 +771,7 @@ describe('Session', () => {
     );
 
     it('prepares mode for an ordinary unknown-origin ACP request and forwards only the dispatch token', async () => {
+      pinLegacyLoop();
       const commit = vi.fn();
       mockConfig.prepareWorkflowMode = vi.fn(() => ({
         reminder: '<system-reminder>MODE_SENTINEL</system-reminder>',
@@ -3806,6 +3811,7 @@ describe('Session', () => {
 
   describe('shell execution config plumbing', () => {
     it('passes the shell execution settings and original command to the invocation', async () => {
+      pinLegacyLoop();
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'hi',
         returnDisplay: 'hi',
@@ -3976,6 +3982,7 @@ describe('Session', () => {
     });
 
     it('adds the retry directive to repeated cut-off responses without stopping', async () => {
+      pinLegacyLoop();
       const execute = useTool(core.Kind.Edit, 'write_file');
       mockChat.sendMessageStream = vi
         .fn()
@@ -4730,6 +4737,154 @@ describe('Session', () => {
         expect.objectContaining({ count: 3, enableCacheSharing: true }),
       );
     });
+
+    it('overrides follow-up generation for one prompt and restores workspace settings', async () => {
+      generateMock
+        .mockResolvedValueOnce({
+          suggestion: null,
+          suggestions: ['Run the tests', 'Check the diff', 'Review the logs'],
+        })
+        .mockResolvedValueOnce({ suggestion: 'Run the tests next?' });
+      const prompt = {
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text' as const, text: 'hello' }],
+      };
+
+      const invocation = { version: 1 as const, sessionId: prompt.sessionId };
+      await session.prompt(
+        { ...prompt, _meta: { 'qwen.daemon.followupSuggestionCount': 3 } },
+        { ...invocation, promptId: 'enabled-turn' },
+      );
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestions: ['Run the tests', 'Check the diff', 'Review the logs'],
+            daemonPromptId: 'enabled-turn',
+          }),
+        ),
+      );
+      expect(generateMock).toHaveBeenLastCalledWith(
+        mockConfig,
+        expect.any(Array),
+        expect.any(AbortSignal),
+        expect.objectContaining({ count: 3 }),
+      );
+
+      expect(
+        await session.prompt(
+          { ...prompt, _meta: { 'qwen.daemon.followupSuggestionCount': 0 } },
+          { ...invocation, promptId: 'disabled-turn' },
+        ),
+      ).toEqual(expect.objectContaining({ stopReason: 'end_turn' }));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(generateMock).toHaveBeenCalledOnce();
+
+      await session.prompt(prompt, { ...invocation, promptId: 'default-turn' });
+      await vi.waitFor(() =>
+        expect(mockClient.extNotification).toHaveBeenCalledWith(
+          'qwen/notify/session/prompt-suggestion',
+          expect.objectContaining({
+            suggestion: 'Run the tests next?',
+            suggestions: [],
+            daemonPromptId: 'default-turn',
+          }),
+        ),
+      );
+      expect(generateMock).toHaveBeenCalledTimes(2);
+    });
+
+    it.each([
+      {
+        count: 1,
+        result: { suggestion: 'Run the tests', suggestions: [] },
+        options: { enableCacheSharing: true },
+      },
+      {
+        count: 2,
+        result: {
+          suggestion: '',
+          suggestions: ['Run the tests', 'Check the diff'],
+        },
+        options: { count: 2, enableCacheSharing: true },
+      },
+    ])(
+      'honors an explicit daemon follow-up count of $count',
+      async ({ count, result, options }) => {
+        (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+          enableFollowupSuggestions: false,
+        };
+        generateMock.mockResolvedValueOnce(result);
+
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+            _meta: { 'qwen.daemon.followupSuggestionCount': count },
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'override-turn',
+          },
+        );
+        await vi.waitFor(() =>
+          expect(mockClient.extNotification).toHaveBeenCalledWith(
+            'qwen/notify/session/prompt-suggestion',
+            expect.objectContaining({
+              ...result,
+              daemonPromptId: 'override-turn',
+            }),
+          ),
+        );
+        expect(generateMock).toHaveBeenCalledExactlyOnceWith(
+          mockConfig,
+          expect.any(Array),
+          expect.any(AbortSignal),
+          options,
+        );
+      },
+    );
+
+    it('keeps the workspace follow-up opt-out for plain ACP prompts', async () => {
+      (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+        enableFollowupSuggestions: false,
+      };
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'hello' }],
+        _meta: { 'qwen.daemon.followupSuggestionCount': 2 },
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(generateMock).not.toHaveBeenCalled();
+    });
+
+    it.each([4, 1.5, '2', -1])(
+      'uses the workspace follow-up opt-out for an invalid daemon count (%j)',
+      async (count) => {
+        (mockSettings as unknown as { merged: { ui: unknown } }).merged.ui = {
+          enableFollowupSuggestions: false,
+        };
+
+        await session.prompt(
+          {
+            sessionId: 'test-session-id',
+            prompt: [{ type: 'text', text: 'hello' }],
+            _meta: { 'qwen.daemon.followupSuggestionCount': count },
+          },
+          {
+            version: 1,
+            sessionId: 'test-session-id',
+            promptId: 'invalid-override-turn',
+          },
+        );
+
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(generateMock).not.toHaveBeenCalled();
+      },
+    );
 
     it('clamps a fractional followupSuggestionCount to a single generation', async () => {
       // `ui.followupSuggestionCount` allows fractional values; 1.5 must clamp

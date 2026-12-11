@@ -11,6 +11,7 @@ import {
   formatCompressionDiagnostic,
   maskApiKeyForDisplay,
 } from './session-display-formatting.js';
+import { orderWorkflowTombstonesByRecency } from './same-host-replay-staging.js';
 import {
   createTranscriptHookLifecycleUpdate,
   createAgentRecordTranscriptUpdate,
@@ -526,10 +527,7 @@ import {
   ReadSessionTool,
   resolveSessionReferences,
 } from './session-references.js';
-import {
-  startSharedLoopRound,
-  type SharedLoopRound,
-} from '../../ui/hooks/shared-loop-round.js';
+import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
@@ -621,6 +619,7 @@ import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
   runAcpToolBatch,
+  startAcpSharedLoopRound,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import {
@@ -677,6 +676,8 @@ const GOAL_HELD_RECOVERY_COMMANDS =
   'Run:\n/goal pause\nThen, when ready:\n/goal resume';
 const DAEMON_RETRY_META_KEY = 'qwen.daemon.retry';
 const DAEMON_CONTINUE_META_KEY = 'qwen.daemon.continueLastTurn';
+const DAEMON_FOLLOWUP_SUGGESTION_COUNT_META_KEY =
+  'qwen.daemon.followupSuggestionCount';
 const TODO_STOP_GUARD_PROMPT_PREFIX = '[Todo Stop Guard] ';
 const TODO_STOP_GUARD_PROMPT_BODY_SUFFIX =
   ' todo item(s) are still pending or in progress. Continue executing the current task now. Do not ask the user whether to continue. If progress requires user input, use the structured question or permission flow. If progress depends on external state, report the blocker explicitly.';
@@ -2182,6 +2183,7 @@ export async function buildAvailableCommandsSnapshot(
         _meta: {
           argumentHint: cmd.argumentHint,
           source: cmd.source,
+          isSkill: cmd.kind === CommandKind.SKILL,
           sourceLabel: cmd.sourceLabel,
           supportedModes: getEffectiveSupportedModes(cmd),
           subcommands: getCommandSubcommandNames(cmd),
@@ -4499,6 +4501,14 @@ export class Session implements SessionContext {
     return this.workflowHistory;
   }
 
+  getUnpersistedWorkflowHistory(): readonly WorkflowSnapshot[] {
+    return [...this.unpersistedWorkflowHistory.values()];
+  }
+
+  getDeletedWorkflowRunIds(): readonly string[] {
+    return orderWorkflowTombstonesByRecency(this.workflowDeletionSeqByRunId);
+  }
+
   async refreshWorkflowHistory(): Promise<readonly WorkflowSnapshot[]> {
     const deletionMark = this.workflowDeletionSeq;
     const persisted = await listWorkflowSnapshots(this.config);
@@ -5404,6 +5414,9 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.(undefined);
+    this.config
+      .getChatRecordingService()
+      ?.setRecencyRecordedCallback?.(undefined);
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
@@ -6567,10 +6580,19 @@ export class Session implements SessionContext {
       if (completedResult.stopReason === 'end_turn') {
         this.config.getLlmClient().captureCacheSafeParams();
       }
+      const followupCount = invocationContext
+        ? params._meta?.[DAEMON_FOLLOWUP_SUGGESTION_COUNT_META_KEY]
+        : undefined;
       this.#maybeEmitFollowupSuggestion(
         completedResult,
         channelPromptTurn,
         invocationContext?.promptId,
+        followupCount === 0 ||
+          followupCount === 1 ||
+          followupCount === 2 ||
+          followupCount === 3
+          ? followupCount
+          : undefined,
       );
       if (channelDelivery && completedResult.stopReason === 'end_turn') {
         this.#scheduleChannelDelivery({
@@ -6868,8 +6890,9 @@ export class Session implements SessionContext {
     result: PromptResponse,
     channelTurn: boolean,
     daemonPromptId?: string,
+    followupCount?: 0 | 1 | 2 | 3,
   ): void {
-    if (result.stopReason !== 'end_turn') return;
+    if (result.stopReason !== 'end_turn' || followupCount === 0) return;
     // The turn answered a relayed message, not the person's prompt: a
     // suggestion after every relayed event would add a model call to each.
     if (channelTurn) return;
@@ -6913,7 +6936,12 @@ export class Session implements SessionContext {
         // Enabled by default — only an explicit `false` opts out. The schema
         // `default: true` isn't applied at runtime by `mergeSettings`, so an
         // unset value must be treated as enabled here.
-        if (liveUiSettings?.enableFollowupSuggestions === false) return;
+        if (
+          followupCount === undefined &&
+          liveUiSettings?.enableFollowupSuggestions === false
+        ) {
+          return;
+        }
 
         const conversationHistory = chat.getHistoryTail(40, true);
         const lastEntry = conversationHistory[conversationHistory.length - 1];
@@ -6930,13 +6958,12 @@ export class Session implements SessionContext {
         // fractional / out-of-range values, and the generator clamps too, so
         // an unclamped `> 1` check here would request chips the generator then
         // reduces to a single hint — one wasted generation and no chips.
-        const suggestionCount = clampSuggestionCount(
-          liveUiSettings?.followupSuggestionCount,
-        );
+        const suggestionCount =
+          followupCount ??
+          clampSuggestionCount(liveUiSettings?.followupSuggestionCount);
         // Both faces are alternatives for the same answer, so a turn produces
-        // exactly one of them: chips replace ghost text when the client opted
-        // in (`ui.followupSuggestionCount > 1`), which keeps the two from
-        // disagreeing and keeps the model cost at one call.
+        // exactly one of them. Counts above one select a list, keeping
+        // the model cost at one call.
         const r =
           suggestionCount > 1
             ? await generatePromptSuggestion(
@@ -8630,6 +8657,9 @@ export class Session implements SessionContext {
                         {
                           modelOverride: fullTurnModelOverride,
                           suppressedHookContext,
+                          newTurn:
+                            turnCount === 1 &&
+                            (isFreshUserTurn || isRuntimeContinuation),
                           historyPromptId:
                             turnCount === 1 &&
                             goalTurn?.origin !== 'runtime' &&
@@ -9113,25 +9143,13 @@ export class Session implements SessionContext {
           debugLogger.debug(
             `round in its own runAgentLoop call (prompt ${request.promptId})`,
           );
-          const loop = startSharedLoopRound(
-            this.config.getLlmClient(),
+          const loop = startAcpSharedLoopRound({
+            config: this.config,
             request,
-            {
-              config: this.config,
-              signal: roundSignal,
-              // Cancellation intent must settle before ACP decides whether an
-              // interrupted question batch belongs in the durable transcript.
-              deferRecording:
-                this.config.getRestoreAskUserQuestion?.() === true,
-              useEventBus:
-                this.config.isEventBusAgentLoopEnabled?.('acp') === true,
-              // The next prompt waits for this one, so a cancelled batch's
-              // tools must stop first; a Managed session waits for its Runtime.
-              waitForCancelledToolBatch:
-                this.config.getSessionExecutionEngine?.() !== 'managed',
-              onModelEvent: host.onModelEvent!,
-            },
-          );
+            signal: roundSignal,
+            hasModToolHooks: this.mods?.hasToolHooks === true,
+            onModelEvent: host.onModelEvent!,
+          });
           round.onLoop(loop);
           return loop.model;
         }
@@ -11376,6 +11394,7 @@ export class Session implements SessionContext {
     abortSignal: AbortSignal,
     options: {
       skipCompression?: boolean;
+      newTurn?: boolean;
       historyPromptId?: string;
       modelOverride?: string;
       getModelOverride?: () => string | undefined;
@@ -11606,6 +11625,13 @@ export class Session implements SessionContext {
     let sourceStream: AsyncGenerator<StreamEvent>;
     try {
       const historyPromptId = options.historyPromptId ?? options.promptId;
+      if (options.newTurn && !abortSignal.aborted) {
+        this.config
+          .getChatRecordingService()
+          ?.recordTurnStarted?.(
+            goalPermit ? `goal-runtime:${goalPermit.turnId}` : promptId,
+          );
+      }
       sourceStream = await chat.sendMessageStream(
         model,
         request,
@@ -13616,6 +13642,7 @@ export class Session implements SessionContext {
                       promptId,
                       nextMessage.parts ?? [],
                       ac.signal,
+                      { newTurn: turnCount === 1 },
                     );
                   const responseStream = sendResult.responseStream;
                   const preserveFullMessage =
@@ -14046,6 +14073,18 @@ export class Session implements SessionContext {
         todoWorkChainId: meta.todoWorkChainId,
       });
     });
+
+    this.config
+      .getChatRecordingService()
+      ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
+        void this.client
+          .extNotification('qwen/notify/session/recency', {
+            v: 1,
+            sessionId,
+            timestamp,
+          })
+          .catch(() => undefined);
+      });
 
     this.config
       .getChatRecordingService()
@@ -15117,6 +15156,7 @@ export class Session implements SessionContext {
             return;
           }
           const toolLoopState = createDaemonToolLoopState();
+          let isFirstRound = true;
 
           while (nextMessage !== null) {
             if (ac.signal.aborted) {
@@ -15142,8 +15182,9 @@ export class Session implements SessionContext {
               // A background notification is not the live session turn: keep it
               // out of the foreground ledger for the whole notification loop,
               // including tool and stop-hook continuations (P2).
-              { isSessionTurn: false },
+              { isSessionTurn: false, newTurn: isFirstRound },
             );
+            isFirstRound = false;
             if (!sendResult.responseStream) {
               this.todoStopGuard.suspend();
               this.#preserveUnsentMessageHistory(

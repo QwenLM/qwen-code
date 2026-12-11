@@ -45,6 +45,7 @@ function Harness({
   composerScopeKey,
   disableLegacyHistoryFallback,
   shellModeEnabled,
+  oneShotShellMode,
   commands,
   allowEmptySlashMenu,
   cycleModeOnTab,
@@ -76,6 +77,7 @@ function Harness({
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   commands?: UseComposerCoreOptions['commands'];
   allowEmptySlashMenu?: boolean;
   cycleModeOnTab?: boolean;
@@ -109,6 +111,7 @@ function Harness({
     composerScopeKey,
     disableLegacyHistoryFallback,
     shellModeEnabled,
+    oneShotShellMode,
     composerInput,
     composerInputVersion: composerInput ? 1 : undefined,
     onImageIngestionNotice,
@@ -144,6 +147,7 @@ async function mount({
   composerScopeKey,
   disableLegacyHistoryFallback,
   shellModeEnabled,
+  oneShotShellMode,
   commands,
   allowEmptySlashMenu,
   cycleModeOnTab,
@@ -176,6 +180,7 @@ async function mount({
   composerScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   commands?: UseComposerCoreOptions['commands'];
   allowEmptySlashMenu?: boolean;
   cycleModeOnTab?: boolean;
@@ -221,6 +226,7 @@ async function mount({
             composerScopeKey={currentComposerScopeKey}
             disableLegacyHistoryFallback={disableLegacyHistoryFallback}
             shellModeEnabled={shellModeEnabled}
+            oneShotShellMode={oneShotShellMode}
             commands={currentCommands}
             allowEmptySlashMenu={currentAllowEmptySlashMenu}
             cycleModeOnTab={cycleModeOnTab}
@@ -1552,11 +1558,17 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
-  it('keeps submitted slash commands out of desktop history search matches', async () => {
+  it('hides unpinned bare slash commands on desktop while retaining parameterized and pinned slash commands', async () => {
     const workspaceCwd = '/workspace/desktop-slash-filter';
     localStorage.setItem(
       getPromptHistoryStorageKey(workspaceCwd),
-      JSON.stringify(['/theme dark', 'plain prompt']),
+      JSON.stringify(['/help', '/clear', '/theme dark', 'plain prompt']),
+    );
+    localStorage.setItem(
+      `${getPromptHistoryStorageKey(workspaceCwd)}:meta`,
+      JSON.stringify({
+        '/clear': { count: 1, lastUsedAt: 1000, pinned: true, pinnedAt: 1000 },
+      }),
     );
     await mount({
       sessionId: 'session-desktop-slash',
@@ -1564,10 +1576,113 @@ describe('useComposerCore history and drafts', () => {
     });
 
     act(() => latest!.searchState.openHistorySearch());
-    // The desktop panel hides slash entries because the slash completion
-    // menu re-offers them; only the touch backend lists them (pinned by the
-    // mobile suite).
-    expect(latest!.searchState.searchMatches).toEqual(['plain prompt']);
+    // Bare unpinned slash commands like `/help` stay hidden because the slash
+    // menu re-offers them; parameterized commands (`/theme dark`) and pinned
+    // slash entries (`/clear`) remain searchable on desktop.
+    expect(latest!.searchState.searchMatches).toEqual([
+      '/clear',
+      'plain prompt',
+      '/theme dark',
+    ]);
+  });
+
+  it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {
+    const workspaceCwd = '/workspace/search-controls';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify([
+        '处理 CI 报错和评论',
+        'check build output',
+        'summarize changes',
+      ]),
+    );
+    await mount({
+      sessionId: 'session-search-controls',
+      atWorkspaceCwd: workspaceCwd,
+    });
+
+    act(() => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      'check build output',
+      '处理 CI 报错和评论',
+    ]);
+    expect(latest!.searchState.searchActiveIndex).toBe(0);
+
+    const makeKeyEvent = (key: string) =>
+      ({
+        key,
+        ctrlKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowDown')),
+    );
+    expect(latest!.searchState.searchActiveIndex).toBe(1);
+    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
+    expect(latest!.searchState.searchActiveIndex).toBe(0);
+    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
+    expect(latest!.searchState.searchActiveIndex).toBe(2);
+
+    // Multi-token search matches across non-contiguous tokens.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: 'ci 评论' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+
+    // Clear query, pin an older item -> moves into pinned section at top.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: '' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    act(() =>
+      latest!.searchState.toggleHistoryPin!('处理 CI 报错和评论', true),
+    );
+    expect(latest!.searchState.searchMatches[0]).toBe('处理 CI 报错和评论');
+    expect(latest!.searchState.searchItems?.[0]?.section).toBe('pinned');
+
+    // Delete removes the entry immediately.
+    act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
+    // Keyboard Alt+P pins the active row and Alt+Delete removes it.
+    const makeAltKeyEvent = (key: string) =>
+      ({
+        key,
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    // Unpinning the active pinned row demotes it below `summarize changes`, so
+    // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      '处理 CI 报错和评论',
+    ]);
+    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
+      false,
+    );
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({
+        text: 'summarize changes',
+        pinned: true,
+      }),
+    });
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('Delete')),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
   });
 
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {
@@ -3892,6 +4007,7 @@ describe('useComposerCore tags', () => {
           '!echo selected',
           undefined,
           undefined,
+          expect.any(Function),
         );
       }
       const panelDraft = action === 'edit' ? 'echo selected' : '';
@@ -3905,6 +4021,92 @@ describe('useComposerCore tags', () => {
       expect(latest!.composerTags).toEqual([]);
     },
   );
+
+  it('preserves the draft and resets one-shot shell mode once a history match is admitted', async () => {
+    const onSubmit = vi.fn(() => false);
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo hi',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    // Managed shell admission is asynchronous: until the host admits the
+    // command, the selected match stays in the composer and shell mode is
+    // left on.
+    expect(latest!.getText()).toBe('echo hi');
+    expect(latest!.shellMode).toBe(true);
+    act(() => onSubmit.mock.calls[0][3]!());
+    // On admission the draft is cleared and one-shot shell mode turns off,
+    // or the next ordinary message stays prefixed with '!' and is executed
+    // as a shell command.
+    expect(latest!.getText()).toBe('');
+    expect(latest!.shellMode).toBe(false);
+  });
+
+  it('keeps the selected match when a history-search command is refused', async () => {
+    const onSubmit = vi.fn(() => false);
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(onSubmit).toHaveBeenCalledWith(
+      '!echo hi',
+      undefined,
+      undefined,
+      expect.any(Function),
+    );
+    // A refused admission never fires the commit callback, so the command
+    // stays in the composer as the live draft and shell mode is left on.
+    expect(latest!.getText()).toBe('echo hi');
+    expect(latest!.shellMode).toBe(true);
+  });
+
+  it('preserves newer input when a history-search command is admitted late', async () => {
+    let commitCommand: ComposerSubmitCommit | undefined;
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted) => {
+        commitCommand = commitAccepted;
+        return false;
+      },
+    );
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    expect(latest!.getText()).toBe('echo hi');
+    act(() => latest!.setText('newer draft'));
+    act(() => commitCommand?.());
+    // The command was admitted, but the draft typed while admission was
+    // pending must survive instead of being cleared, and it must keep shell
+    // mode so the preserved text is still routed as a shell command.
+    expect(latest!.getText()).toBe('newer draft');
+    expect(latest!.shellMode).toBe(true);
+  });
+
+  it('clears an admitted history-search command exactly once', async () => {
+    let commitCommand: ComposerSubmitCommit | undefined;
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted) => {
+        commitCommand = commitAccepted;
+        return false;
+      },
+    );
+    await mount({ onSubmit, oneShotShellMode: true });
+    act(() => latest!.setShellMode(true));
+    act(() => latest!.searchState.submitSearchMatch('echo hi'));
+    act(() => {
+      commitCommand?.();
+      commitCommand?.();
+    });
+    expect(latest!.getText()).toBe('');
+    expect(latest!.shellMode).toBe(false);
+    // A repeated acceptance is a no-op, so a newer draft typed afterwards is
+    // never cleared by the stale callback.
+    act(() => latest!.setText('next draft'));
+    act(() => commitCommand?.());
+    expect(latest!.getText()).toBe('next draft');
+  });
 
   it('keeps shell draft tags with shell history when switching to prompt history', async () => {
     localStorage.setItem(

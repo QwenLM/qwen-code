@@ -1182,6 +1182,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
 
 اكتب الشرح كملف HTML واحد ذاتي الاحتواء (CSS مضمّن، دون موارد خارجية). متطلب اللغة: اكتب الصفحة بأكملها باللغة العربية الفصحى — كل عنوان وجملة متن وعنصر قائمة وتسمية يجب أن تكون بالعربية؛ لا تخلط لغة أخرى. استلهم قواعد الصياغة المنضبطة ASD-STE100: فكرة واحدة لكل جملة، مبني للمعلوم، جمل قصيرة (نحو 20 كلمة كحد أقصى)، مصطلح واحد لكل مفهوم، الشروط قبل الإجراءات، قوائم لثلاثة عناصر فأكثر، بلا استعارات أو علامات تعجب. أبقِ الشيفرة والأوامر والمسارات ومفاتيح الإعداد حرفيًا كما هي. غطِّ خلفية كل سؤال، ومعنى كل خيار، والفروق، والأثر والمخاطر، وتوصية مع الأسباب. لا تُجب عن الأسئلة نيابةً عني ولا تغيّر الجلسة الرئيسية. احفظ الملف ضمن .qwen/tmp/ (مثل .qwen/tmp/ask-details.html)، ثم ردّ بمساره وملخص من جملة واحدة.`,
   'askUser.multiHint': 'اختيار متعدد',
+  'askUser.recommended': 'موصى به',
   'askUser.progress': (v) =>
     `${v?.['current'] ?? 0}/${v?.['total'] ?? 0} أسئلة`,
   'askUser.selectAnswer': 'اختر إجابة',
@@ -1325,7 +1326,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.channelDown': 'متوقفة',
   'daemon.runtime.startingUp': 'بيئة التشغيل قيد البدء...',
   'daemon.runtime.startFailed': 'فشل بدء بيئة التشغيل',
-  'daemon.runtime.channelWorker': 'عامل القناة',
+  'daemon.runtime.channelWorker': 'عامل قنوات الرسائل',
   'daemon.runtime.channelWorkerRestarts': 'مرات إعادة تشغيل العامل',
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
@@ -1569,9 +1570,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'انقطع الاتصال. يُرجى المحاولة مرة أخرى بعد إعادة الاتصال.',
   'editor.processing':
     'جارٍ المعالجة. ستُوضع الرسائل الجديدة في قائمة الانتظار.',
-  'editor.searchHint': 'ctrl+r التالي · tab قبول · enter إرسال · esc إلغاء',
+  'editor.searchHint': '↑/↓ اختيار · tab إدراج · enter إرسال · esc إلغاء',
   'editor.searchLabel': 'بحث عكسي تفاعلي:',
   'editor.searchPlaceholder': 'اكتب للبحث...',
+  'editor.historySection.pinned': 'مثبّت',
+  'editor.historySection.frequent': 'الأكثر استخداماً',
+  'editor.historySection.recent': 'الأخيرة',
+  'editor.historyPin': 'تثبيت',
+  'editor.historyUnpin': 'إلغاء التثبيت',
+  'editor.historySend': 'إرسال الآن',
+  'editor.historyDelete': 'إزالة من السجل',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2409,12 +2417,29 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPr': (v) => `طلب السحب #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `طلب السحب #${v?.['number'] ?? ''} (${v?.['count'] ?? 0} إجمالًا)`,
+  'sidebar.sessionPrStateDraft': 'مسودة',
   'sidebar.sessionPrStateMerged': 'مدمج',
   'sidebar.sessionPrStateClosed': 'مغلق',
   'sidebar.sessionPrConflict': 'تعارض دمج',
   'sidebar.sessionPrCiFailed': 'فشل CI',
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
+  'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
+  'sidebar.sessionPrRefresh': 'تحديث',
+  'sidebar.sessionPrRefreshing': 'جارٍ التحديث…',
+  'sidebar.sessionPrRefreshFor': (v) => `تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `الفحوصات معلقة (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrUnresolvedThreads': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}`,
+  'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
+    `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}+`,
+  'sidebar.sessionPrReadyToMerge': 'جاهز للدمج',
+  'sidebar.sessionPrBehindBase': 'الفرع متأخر عن الفرع الأساسي',
+  'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
@@ -2431,6 +2456,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `الإيداع البعيد ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `متزامن ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'طلبات سحب أخرى',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `طلبات السحب المدمجة أو المغلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionIssue': (v) => `المشكلة #${v?.['number'] ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'مكتملة',
   'sidebar.sessionIssueStateNotPlanned': 'غير مخطط لها',

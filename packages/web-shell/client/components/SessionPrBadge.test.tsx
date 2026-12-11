@@ -19,7 +19,17 @@ import {
   type AutofixPrContextValue,
 } from './autofixPr/AutofixPrContext';
 import { SidebarHoverSuppressionContext } from './sidebar/sidebar-hover-suppression';
-import { SessionPrBadge, openableSessionPrs } from './SessionPrBadge';
+import {
+  PrAttentionSignals,
+  SessionPrBadge,
+  describePrAttention,
+  isTerminalSessionPr,
+  openableSessionPrs,
+  orderSessionPrsForDisplay,
+  partitionSessionPrsForDisplay,
+  selectPrimaryPrAttentionItem,
+  type DescribedPrAttention,
+} from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
 
@@ -295,18 +305,38 @@ describe('SessionPrBadge', () => {
       mergedBadge.querySelector('[data-autofix-pr-badge-state]'),
     ).toBeNull();
 
-    // Deferred #2: when latest is merged and an older bound PR is open & watched,
-    // never announce the merged PR as "Merged · Watching".
+    // When the latest bound PR is merged while an earlier bound PR is open &
+    // watched, active-first selection promotes #9500 as primary so its watch
+    // dot surfaces without ever announcing a merged PR as "Merged · Watching".
     const mixedBadge = renderBadge(
       [pr(9500, 'open'), pr(9501, 'merged')],
       false,
       makeAutofixCtx([makeWatch({ pr: 9500 })]),
     );
+    expect(mixedBadge.querySelector('a')?.getAttribute('href')).toBe(
+      'https://github.com/o/r/pull/9500',
+    );
     expect(
-      mixedBadge.querySelector('[data-autofix-pr-badge-state]'),
+      mixedBadge
+        .querySelector('[data-autofix-pr-badge-state]')
+        ?.getAttribute('data-autofix-pr-badge-state'),
+    ).toBe('watching');
+    const mixedAria = mixedBadge.querySelector('a')?.getAttribute('aria-label');
+    expect(mixedAria).toContain('Watching');
+    expect(mixedAria).not.toContain('Merged');
+
+    // When all bound PRs are terminal, stale watch entries must never announce
+    // a merged/closed PR as watching.
+    const allTerminalWatchedBadge = renderBadge(
+      [pr(9500, 'merged'), pr(9501, 'closed')],
+      false,
+      makeAutofixCtx([makeWatch({ pr: 9500 })]),
+    );
+    expect(
+      allTerminalWatchedBadge.querySelector('[data-autofix-pr-badge-state]'),
     ).toBeNull();
     expect(
-      mixedBadge.querySelector('a')?.getAttribute('aria-label'),
+      allTerminalWatchedBadge.querySelector('a')?.getAttribute('aria-label'),
     ).not.toContain('Watching');
   });
 
@@ -795,6 +825,837 @@ describe('SessionPrBadge', () => {
       expect(tooltipsAfterB[0]!.textContent).toContain('#102');
     } finally {
       act(() => root.unmount());
+    }
+  });
+
+  it('shows a static muted Checks pending indicator and matching legend entry while checks are pending, including alongside approved', () => {
+    const { container, root } = mountRoot();
+    const renderWith = (entry: DaemonSessionPrInfo) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={[entry]} sessionId="session-ci-pending" />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    const pendingApproved: DaemonSessionPrInfo = {
+      ...pr(17418, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'c'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'pending',
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 3,
+        reviewDecision: 'approved',
+      },
+    };
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:07:00Z'));
+    try {
+      // Standalone pending CI (with no other signals) still opens the attention group.
+      const pendingOnly: DaemonSessionPrInfo = {
+        ...pr(17418, 'open'),
+        activity: {
+          observedAt: '2026-12-01T10:05:00Z',
+          commentsObservedAt: '2026-12-01T10:05:00Z',
+          headSha: 'c'.repeat(40),
+          mergeable: 'mergeable',
+          checks: 'pending',
+        },
+      };
+      renderWith(pendingOnly);
+      expect(
+        container.querySelector('[data-web-shell-pr-attention]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="ci_pending"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+
+      renderWith(pendingApproved);
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+      const pendingSignal = container.querySelector<HTMLElement>(
+        '[data-pr-signal="ci_pending"]',
+      );
+      expect(pendingSignal).not.toBeNull();
+      expect(pendingSignal?.textContent).toBe('3');
+      expect(pendingSignal?.className).toContain(badgeStyles.attentionMuted);
+      expect(
+        pendingSignal
+          ?.querySelector('svg')
+          ?.classList.contains('lucide-circle-dot-dashed'),
+      ).toBe(true);
+      expect(
+        container.querySelector('[data-pr-signal="approved"]'),
+      ).not.toBeNull();
+      expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
+      expect(anchor.getAttribute('aria-label')).toContain('Checks pending');
+      expect(anchor.getAttribute('aria-label')).toContain('Approved');
+
+      // Legend tooltip mirrors the exact icon and tone.
+      act(() => {
+        anchor.focus();
+      });
+      const tooltip = document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      );
+      expect(tooltip).not.toBeNull();
+      const tooltipPendingRow = tooltip?.querySelector<HTMLElement>(
+        '[data-pr-signal="ci_pending"]',
+      );
+      expect(tooltipPendingRow?.textContent).toContain('Checks pending (3)');
+      expect(tooltipPendingRow?.textContent).toContain('CI / e2e (+2 more)');
+      expect(
+        tooltipPendingRow
+          ?.querySelector('svg')
+          ?.classList.contains('lucide-circle-dot-dashed'),
+      ).toBe(true);
+      expect(
+        tooltipPendingRow
+          ?.querySelector('svg')
+          ?.classList.contains(badgeStyles.attentionMuted),
+      ).toBe(true);
+      expect(tooltip?.textContent).toContain('Remote head ccccccc');
+      expect(tooltip?.textContent).toContain('Synced 2 min ago');
+      act(() => {
+        anchor.blur();
+      });
+
+      // Clicking the badge does not clear pending CI (it is an absolute PR state).
+      act(() => {
+        anchor.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(
+        container.querySelector('[data-pr-signal="ci_pending"]'),
+      ).not.toBeNull();
+
+      // Transitioning to passing removes the pending CI indicator.
+      renderWith({
+        ...pendingApproved,
+        activity: {
+          ...pendingApproved.activity!,
+          observedAt: '2026-12-01T10:10:00Z',
+          checks: 'passing',
+          pendingChecks: undefined,
+          pendingChecksTotal: undefined,
+        },
+      });
+      expect(
+        container.querySelector('[data-pr-signal="ci_pending"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-pr-signal="approved"]'),
+      ).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps compact failing priority while detailing pending checks beside a failure', () => {
+    const both = {
+      isDraft: false,
+      hasConflict: false,
+      hasFailingCi: true,
+      hasPendingCi: false,
+      failingChecksCount: 1,
+      failingChecks: ['CI / unit'],
+      pendingChecksCount: 3,
+      pendingChecks: ['CI / e2e'],
+      isMergeReady: false,
+      isBehind: false,
+      isMergeBlocked: false,
+      unresolvedReviewThreadsCount: 0,
+      unresolvedReviewThreadsTruncated: false,
+      hasNewComment: false,
+      hasRemoteUpdate: false,
+      commentsStale: false,
+    };
+    const { container, root } = mountRoot();
+    act(() => {
+      root.render(<PrAttentionSignals attention={both} />);
+    });
+    expect(container.querySelector('[data-pr-signal="ci"]')).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="ci_pending"]')).toBeNull();
+
+    const described = describePrAttention(both, (key) => key);
+    expect(described.items.map((item) => item.kind)).toEqual([
+      'ci',
+      'ci_pending',
+    ]);
+    expect(described.ariaLabels).toEqual([
+      'sidebar.sessionPrCiFailedCount',
+      'sidebar.sessionPrCiPendingCount',
+    ]);
+  });
+
+  it('selects the mobile primary conclusion from described items without a second status derivation', () => {
+    const described: DescribedPrAttention = {
+      ariaLabels: [],
+      detailLines: [],
+      metaLines: [],
+      items: [
+        { kind: 'approved', tone: 'success', label: 'Approved' },
+        { kind: 'ci_pending', tone: 'muted', label: 'Checks pending' },
+        {
+          kind: 'changes_requested',
+          tone: 'warning',
+          label: 'Changes requested',
+        },
+      ],
+    };
+    expect(selectPrimaryPrAttentionItem(described)?.kind).toBe(
+      'changes_requested',
+    );
+    expect(
+      selectPrimaryPrAttentionItem({
+        ...described,
+        items: [
+          ...described.items,
+          { kind: 'ci', tone: 'danger', label: 'CI failing' } as const,
+        ],
+      })?.kind,
+    ).toBe('ci');
+    expect(
+      selectPrimaryPrAttentionItem({
+        ...described,
+        items: [
+          { kind: 'approved', tone: 'success', label: 'Approved' } as const,
+          {
+            kind: 'ready_to_merge',
+            tone: 'success',
+            label: 'Ready to merge',
+          } as const,
+        ],
+      })?.kind,
+    ).toBe('ready_to_merge');
+
+    for (const [priority, lower] of [
+      ['conflict', 'ci'],
+      ['changes_requested', 'unresolved_threads'],
+      ['ci_pending', 'review_required'],
+      ['review_required', 'ready_to_merge'],
+    ] as const) {
+      const ordered: DescribedPrAttention = {
+        ...described,
+        items: [
+          { kind: lower, tone: 'muted', label: lower },
+          { kind: priority, tone: 'muted', label: priority },
+        ],
+      };
+      expect(selectPrimaryPrAttentionItem(ordered)?.kind).toBe(priority);
+    }
+  });
+
+  it('renders pending CI independently alongside conflict and changes_requested', () => {
+    const { container, root } = mountRoot();
+    const combined: DaemonSessionPrInfo = {
+      ...pr(17419, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'd'.repeat(40),
+        mergeable: 'conflicting',
+        checks: 'pending',
+        reviewDecision: 'changes_requested',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[combined]} sessionId="session-ci-pending-mix" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="conflict"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="ci_pending"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="changes_requested"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="ci"]')).toBeNull();
+
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    act(() => {
+      anchor.focus();
+    });
+    const tooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    );
+    expect(
+      tooltip?.querySelector('[data-pr-signal="conflict"]')?.textContent,
+    ).toContain('Merge conflict');
+    expect(
+      tooltip?.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+    ).toContain('Checks pending');
+    expect(
+      tooltip?.querySelector('[data-pr-signal="changes_requested"]')
+        ?.textContent,
+    ).toContain('Changes requested');
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
+  });
+
+  it('renders unresolved review thread counts (exact and overflow) and keeps them after acknowledging new comments', () => {
+    const { container, root } = mountRoot();
+    const sessionId = 'session-unresolved-threads';
+    const initial: DaemonSessionPrInfo = {
+      ...pr(19550, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:00:00Z',
+        commentsObservedAt: '2026-12-01T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'passing',
+        unresolvedReviewThreads: 3,
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[initial]} sessionId={sessionId} />
+        </I18nProvider>,
+      );
+    });
+    const threadsBadge = container.querySelector(
+      '[data-pr-signal="unresolved_threads"]',
+    );
+    expect(threadsBadge?.textContent).toBe('3');
+
+    // Deliver a new comment alongside truncated unresolved threads (12+).
+    const updated: DaemonSessionPrInfo = {
+      ...initial,
+      activity: {
+        ...initial.activity!,
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        unresolvedReviewThreads: 12,
+        unresolvedReviewThreadsTruncated: true,
+        latestComment: {
+          id: 'PRRC_new',
+          createdAt: '2026-12-01T10:04:00Z',
+          author: 'reviewer',
+        },
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[updated]} sessionId={sessionId} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="unresolved_threads"]')
+        ?.textContent,
+    ).toBe('12+');
+    expect(
+      container.querySelector('[data-pr-signal="comment"]'),
+    ).not.toBeNull();
+
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    expect(anchor.getAttribute('aria-label')).toContain(
+      '12+ unresolved review threads',
+    );
+    act(() => {
+      anchor.focus();
+    });
+    const tooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    )!;
+    expect(
+      tooltip.querySelector('[data-pr-signal="unresolved_threads"]')
+        ?.textContent,
+    ).toContain('12+ unresolved review threads');
+    // Badge and tooltip icons for unresolved_threads match identically.
+    const badgeSvgHtml = container.querySelector(
+      '[data-pr-signal="unresolved_threads"] svg',
+    )?.innerHTML;
+    const tooltipSvgHtml = tooltip.querySelector(
+      '[data-pr-signal="unresolved_threads"] svg',
+    )?.innerHTML;
+    expect(badgeSvgHtml).toBeTruthy();
+    expect(tooltipSvgHtml).toBe(badgeSvgHtml);
+
+    // Clicking the badge acknowledges the unread comment dot, but unresolved threads stay visible.
+    act(() => {
+      anchor.click();
+    });
+    expect(container.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="unresolved_threads"]')
+        ?.textContent,
+    ).toBe('12+');
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
+  });
+
+  it('collapses Approved into Ready to merge on the compact badge while keeping both in the legend, and distinguishes Approved + Blocked, Behind, and Draft', () => {
+    const { container, root } = mountRoot();
+
+    // 1. Ready to merge (CLEAN + Approved): badge shows ready_to_merge only; legend shows both.
+    const readyPr: DaemonSessionPrInfo = {
+      ...pr(19551, 'open'),
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[readyPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    expect(anchor.getAttribute('aria-label')).toContain('Ready to merge');
+    expect(anchor.getAttribute('aria-label')).not.toContain('Approved');
+    act(() => {
+      anchor.focus();
+    });
+    const readyTooltip = document.querySelector<HTMLElement>(
+      '[data-web-shell-pr-badge-tooltip]',
+    )!;
+    expect(
+      readyTooltip.querySelector('[data-pr-signal="ready_to_merge"]')
+        ?.textContent,
+    ).toContain('Ready to merge');
+    expect(
+      readyTooltip.querySelector('[data-pr-signal="approved"]')?.textContent,
+    ).toContain('Approved');
+
+    // 2. Approved + BLOCKED: badge shows approved (not ready_to_merge); legend explains merge gate.
+    const blockedPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: { ...readyPr.activity!, mergeStateStatus: 'blocked' },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[blockedPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="approved"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="merge_blocked"]',
+      )?.textContent,
+    ).toContain('Blocked by merge rules');
+
+    // 3. Branch behind base: detail-only signal, no extra compact badge icon.
+    const behindPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        ...readyPr.activity!,
+        reviewDecision: undefined,
+        mergeStateStatus: 'behind',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[behindPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('[data-web-shell-pr-attention]')).toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="behind"]',
+      )?.textContent,
+    ).toContain('Branch behind base');
+
+    // 4. Draft PR renders muted draft icon and Draft state suffix.
+    const draftPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        ...readyPr.activity!,
+        isDraft: true,
+        mergeStateStatus: 'draft',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[draftPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    const draftSvg = container.querySelector(
+      `svg.${styles.sessionPrStateDraft}`,
+    );
+    expect(draftSvg).not.toBeNull();
+    expect(draftSvg?.classList.contains('lucide-git-pull-request-draft')).toBe(
+      true,
+    );
+    expect(anchor.getAttribute('aria-label')).toContain('Draft');
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+
+    // 5. R1-1: CLEAN + Approved without a comment observation stays conservative
+    // (badge keeps Approved, never flashes Ready to merge, legend notes comments unavailable).
+    const unobservedCommentsPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: {
+        observedAt: readyPr.activity!.observedAt,
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+      },
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[unobservedCommentsPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-pr-signal="approved"]'),
+    ).not.toBeNull();
+    expect(
+      document.querySelector(
+        '[data-web-shell-pr-badge-tooltip] [data-pr-signal="ready_to_merge"]',
+      ),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-pr-badge-tooltip] [data-pr-meta]')
+        ?.textContent,
+    ).toContain('Comments unavailable');
+
+    // 6. R2-1: CLEAN without reviewDecision (repo without required reviews) still shows Ready to merge.
+    const { reviewDecision: _noDecision, ...cleanNoDecisionActivity } =
+      readyPr.activity!;
+    const readyWithoutDecisionPr: DaemonSessionPrInfo = {
+      ...readyPr,
+      activity: cleanNoDecisionActivity,
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[readyWithoutDecisionPr]} sessionId="s-ready" />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector('[data-pr-signal="ready_to_merge"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+
+    act(() => {
+      anchor.blur();
+      root.unmount();
+    });
+  });
+
+  it('orders active PRs before terminal PRs with newest-bound first within each group', () => {
+    expect(isTerminalSessionPr({ state: 'merged' })).toBe(true);
+    expect(isTerminalSessionPr({ state: 'closed' })).toBe(true);
+    expect(isTerminalSessionPr({ state: 'open' })).toBe(false);
+    expect(isTerminalSessionPr({})).toBe(false);
+
+    const mixed: DaemonSessionPrInfo[] = [
+      pr(101, 'open'),
+      pr(102, 'merged'),
+      { number: 999, url: 'javascript:alert(1)', state: 'open' },
+      pr(103, 'open'),
+      pr(104, 'closed'),
+      pr(105),
+      pr(106, 'merged'),
+    ];
+    const snapshot = [...mixed];
+    expect(
+      orderSessionPrsForDisplay(mixed).map((entry) => entry.number),
+    ).toEqual([105, 103, 101, 106, 104, 102]);
+    expect(mixed).toEqual(snapshot);
+
+    const { active, terminal } = partitionSessionPrsForDisplay([
+      pr(201, 'open'),
+      pr(202, 'open'),
+      pr(203, 'merged'),
+    ]);
+    expect(active.map((entry) => entry.number)).toEqual([202, 201]);
+    expect(terminal.map((entry) => entry.number)).toEqual([203]);
+
+    // Draft PRs have state "open" and stay in the active group ahead of merged PRs.
+    const draftOpen: DaemonSessionPrInfo = {
+      ...pr(301, 'open'),
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        isDraft: true,
+        mergeStateStatus: 'draft',
+      },
+    };
+    expect(
+      orderSessionPrsForDisplay([draftOpen, pr(302, 'merged')]).map(
+        (entry) => entry.number,
+      ),
+    ).toEqual([301, 302]);
+
+    // When all bound PRs are terminal, fall back to the latest bound entry.
+    expect(
+      orderSessionPrsForDisplay([pr(401, 'merged'), pr(402, 'closed')]).map(
+        (entry) => entry.number,
+      ),
+    ).toEqual([402, 401]);
+    expect(
+      orderSessionPrsForDisplay([{ number: 1, url: 'javascript:alert(1)' }]),
+    ).toEqual([]);
+  });
+
+  it('promotes the remaining active PR and its signals when the latest bound PR is merged', () => {
+    const activePr: DaemonSessionPrInfo = {
+      ...pr(101, 'open'),
+      activity: {
+        observedAt: '2026-12-11T10:05:00Z',
+        commentsObservedAt: '2026-12-11T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+      },
+    };
+    const mergedTail = pr(102, 'merged');
+    const badge = renderBadge(
+      [activePr, mergedTail],
+      false,
+      undefined,
+      's-mix',
+    );
+    const anchor = badge.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    )!;
+    expect(anchor.getAttribute('href')).toBe('https://github.com/o/r/pull/101');
+    expect(anchor.textContent).toContain('#101 +1');
+    expect(
+      anchor
+        .querySelector('svg')
+        ?.classList.contains(styles.sessionPrStateOpen),
+    ).toBe(true);
+    expect(anchor.querySelector('[data-pr-signal="ci"]')).not.toBeNull();
+    expect(anchor.getAttribute('aria-label')).toContain(
+      'Pull Request #101 (2 total)',
+    );
+    expect(anchor.getAttribute('aria-label')).toContain('CI failing (1)');
+    expect(anchor.getAttribute('aria-label')).not.toContain('Merged');
+  });
+
+  it('lists other PR summaries in the badge tooltip and collapses 3+ other terminal PRs', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-11T10:10:00Z'));
+    const { container, root } = mountRoot();
+    const renderPrs = (list: DaemonSessionPrInfo[]) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={list} sessionId="s-tooltip-other" />
+          </I18nProvider>,
+        );
+      });
+    };
+    const openTooltip = () => {
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        anchor.focus();
+      });
+      return document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      )!;
+    };
+    const closeTooltip = () => {
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      );
+      act(() => {
+        anchor?.blur();
+      });
+    };
+    try {
+      // Single PR: no "Other PRs" section.
+      renderPrs([pr(100, 'open')]);
+      const singleTip = openTooltip();
+      expect(
+        singleTip.querySelector('[data-web-shell-pr-badge-other-prs]'),
+      ).toBeNull();
+      closeTooltip();
+
+      // Establish comment baseline on #102 before it receives a new comment.
+      const pr102Base: DaemonSessionPrInfo = {
+        ...pr(102, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:00:00Z',
+          commentsObservedAt: '2026-12-11T10:00:00Z',
+          headSha: '2'.repeat(40),
+          checks: 'passing',
+        },
+      };
+      renderPrs([pr102Base]);
+
+      // 3 active + 2 terminal (boundary: 2 other terminal PRs stay individual).
+      const pr101Failing: DaemonSessionPrInfo = {
+        ...pr(101, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:05:00Z',
+          commentsObservedAt: '2026-12-11T10:05:00Z',
+          headSha: '1'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / lint'],
+        },
+      };
+      const pr102Commented: DaemonSessionPrInfo = {
+        ...pr102Base,
+        activity: {
+          ...pr102Base.activity!,
+          observedAt: '2026-12-11T10:08:00Z',
+          commentsObservedAt: '2026-12-11T10:08:00Z',
+          latestComment: {
+            id: 'IC_102_new',
+            createdAt: '2026-12-11T10:07:00Z',
+            author: 'reviewer',
+          },
+        },
+      };
+      const pr103Approved: DaemonSessionPrInfo = {
+        ...pr(103, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:06:00Z',
+          commentsObservedAt: '2026-12-11T10:06:00Z',
+          headSha: '3'.repeat(40),
+          checks: 'passing',
+          reviewDecision: 'approved',
+        },
+      };
+      renderPrs([
+        pr101Failing,
+        pr102Commented,
+        pr103Approved,
+        pr(104, 'merged'),
+        pr(105, 'closed'),
+      ]);
+      const mixedTip = openTooltip();
+      expect(
+        mixedTip.querySelector('[data-web-shell-pr-badge-other-prs]'),
+      ).not.toBeNull();
+      const otherRows = Array.from(
+        mixedTip.querySelectorAll<HTMLElement>(
+          '[data-web-shell-pr-badge-other-pr]',
+        ),
+      );
+      expect(
+        otherRows.map((row) =>
+          row.getAttribute('data-web-shell-pr-badge-other-pr'),
+        ),
+      ).toEqual(['102', '101', '105', '104']);
+      expect(otherRows[0]?.textContent).toContain('#102');
+      expect(otherRows[0]?.textContent).toContain('New comment by @reviewer');
+      expect(
+        otherRows[0]?.querySelector(`.${badgeStyles.attentionInfo}`),
+      ).not.toBeNull();
+      expect(otherRows[1]?.textContent).toContain('#101');
+      expect(otherRows[1]?.textContent).toContain('CI failing (1)');
+      expect(
+        otherRows[1]?.querySelector(`.${badgeStyles.attentionDanger}`),
+      ).not.toBeNull();
+      expect(otherRows[2]?.textContent).toContain('#105');
+      expect(otherRows[2]?.textContent).toContain('Closed');
+      expect(otherRows[3]?.textContent).toContain('#104');
+      expect(otherRows[3]?.textContent).toContain('Merged');
+      expect(
+        mixedTip.querySelector(
+          '[data-web-shell-pr-badge-other-terminal-summary]',
+        ),
+      ).toBeNull();
+      closeTooltip();
+
+      // 3 other terminal PRs collapse into a single summary line while other
+      // active PRs remain individually listed.
+      renderPrs([
+        pr101Failing,
+        pr103Approved,
+        pr(104, 'merged'),
+        pr(105, 'closed'),
+        pr(106, 'merged'),
+      ]);
+      const collapsedTip = openTooltip();
+      const collapsedRows = Array.from(
+        collapsedTip.querySelectorAll<HTMLElement>(
+          '[data-web-shell-pr-badge-other-pr]',
+        ),
+      );
+      expect(
+        collapsedRows.map((row) =>
+          row.getAttribute('data-web-shell-pr-badge-other-pr'),
+        ),
+      ).toEqual(['101']);
+      expect(
+        collapsedTip.querySelector(
+          '[data-web-shell-pr-badge-other-terminal-summary]',
+        )?.textContent,
+      ).toBe('Merged / closed PRs (3)');
+      closeTooltip();
+
+      // All-terminal session with 4 PRs: primary is latest terminal (#107),
+      // remaining 3 terminal PRs collapse into the summary line.
+      renderPrs([
+        pr(104, 'merged'),
+        pr(105, 'closed'),
+        pr(106, 'merged'),
+        pr(107, 'merged'),
+      ]);
+      const allTerminalTip = openTooltip();
+      expect(
+        allTerminalTip.querySelectorAll('[data-web-shell-pr-badge-other-pr]'),
+      ).toHaveLength(0);
+      expect(
+        allTerminalTip.querySelector(
+          '[data-web-shell-pr-badge-other-terminal-summary]',
+        )?.textContent,
+      ).toBe('Merged / closed PRs (3)');
+      closeTooltip();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
     }
   });
 });

@@ -53,6 +53,7 @@ import {
   ApprovalMode,
 } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -72,9 +73,11 @@ import type {
 import {
   isReservedStandaloneSessionSourceType,
   isScheduledTaskRunSource,
+  SUB_SESSION_SOURCE_TYPE,
+  WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import { isWithinRoot } from '../config/path-comparison.js';
-import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import {
   resolveLinkedWorkspace,
@@ -138,6 +141,10 @@ export const MAX_CONCURRENT_SUB_SESSIONS_TOTAL = 24;
 /** Wall-clock ceiling for `first-turn`: a hung sub-session turn must not block
  * the caller forever. On timeout we return whatever text accumulated so far. */
 const FIRST_TURN_TIMEOUT_MS = 5 * 60_000;
+
+/** A linked target starts its own first-turn timer before it accepts a
+ * launch; this covers only the delivery of its answer. */
+const LINKED_FIRST_TURN_SLACK_MS = 5_000;
 
 const SENT_MODE_DISPATCH_TIMEOUT_MS = 30_000;
 
@@ -784,10 +791,12 @@ function readLinkedCompletionResult(modelText: unknown): string | undefined {
 
 /**
  * A completion from a linked daemon, as the caller receives it. Its session
- * lives on that daemon, so nothing in it links to a session here.
+ * lives on that daemon: the display text links there by workspace binding,
+ * and nothing in it links to a session here.
  */
 function linkedCompletionNotification(
   link: string,
+  binding: { workspaceId: string; workspaceGeneration?: string },
   sessionId: string,
   label: string,
   remote: Record<string, unknown> | undefined,
@@ -822,7 +831,16 @@ function linkedCompletionNotification(
     '<result>',
   ].join('');
   return {
-    displayText: `Sub-session ${sessionId} on daemon "${link}": ${statusText}.`,
+    displayText: `Sub-session ${
+      binding.workspaceGeneration
+        ? remoteSessionMarkdownLink({
+            daemon: link,
+            sessionId,
+            workspaceId: binding.workspaceId,
+            workspaceGeneration: binding.workspaceGeneration,
+          })
+        : sessionId
+    } on daemon "${link}": ${statusText}.`,
     modelText: formatSentCompletionModelText(modelTextPrefix, result),
     taskId: sessionId,
     status,
@@ -924,10 +942,12 @@ async function awaitSentCompletionAcceptance(
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
   deadline: number,
+  assertCallerCurrent?: () => void,
 ): Promise<'accepted' | 'missing'> {
   let lastError: unknown;
   let attempt = 0;
   while (!stopSignal.aborted) {
+    assertCallerCurrent?.();
     try {
       const acknowledgement = await bridge.enqueueBackgroundNotification(
         parentSessionId,
@@ -957,6 +977,7 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
+  assertCallerCurrent?: () => void,
   isolatedWorkspace?: IsolatedWorkspace,
   standaloneService?: StandaloneSubSessionService,
 ): Promise<void> {
@@ -967,9 +988,11 @@ async function deliverSentCompletion(
     notification,
     stopSignal,
     deadline,
+    assertCallerCurrent,
   );
   if (initialDelivery === 'accepted') return;
 
+  assertCallerCurrent?.();
   if (standaloneService) {
     await standaloneService.resume(parentSessionId);
     let ownerBridge: AcpSessionBridge | undefined;
@@ -989,6 +1012,7 @@ async function deliverSentCompletion(
           notification,
           stopSignal,
           deadline,
+          assertCallerCurrent,
         );
       },
     );
@@ -1077,6 +1101,7 @@ async function deliverSentCompletion(
       notification,
       stopSignal,
       deadline,
+      assertCallerCurrent,
     );
     if (recoveredDelivery === 'missing') {
       throw new SessionNotFoundError(parentSessionId);
@@ -1841,7 +1866,9 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
-          ...(info.sourceType ? { sourceType: info.sourceType } : {}),
+          sourceType:
+            info.sourceType ||
+            (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),
         });
@@ -2269,6 +2296,7 @@ export function createSubSessionLauncher(
                   info.callerSessionId,
                   notification,
                   stopAc.signal,
+                  undefined,
                   isolatedWorkspace,
                   standaloneService,
                 );
@@ -2859,11 +2887,17 @@ export function createSubSessionLauncher(
     const record = releaseListed ? report : undefined;
     inflight.set(key, (inflight.get(key) ?? 0) + 1);
     inflightTotal += 1;
+    let launchReleased = false;
+    const releaseLaunch = () => {
+      if (launchReleased) return;
+      launchReleased = true;
+      release(key);
+    };
     let released = false;
     const releaseSlot = () => {
       if (released) return;
       released = true;
-      release(key);
+      releaseLaunch();
       releaseListed?.();
     };
     try {
@@ -2899,9 +2933,16 @@ export function createSubSessionLauncher(
       type FinalStatus = BridgeBackgroundNotification['status'];
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
+      const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: CreateSubSessionResult | Error) => {
         if (answered) return;
         answered = true;
+        clearTimeout(firstTurnTimer);
+        // As for a local launch, an answered first turn stops counting
+        // against the caps; its row keeps following the target.
+        if (!sent) releaseLaunch();
+        unlistedRead?.abort();
         if (result instanceof Error) reject(result);
         else resolve(result);
       };
@@ -2916,6 +2957,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
+          assertCallerCurrent,
         ).catch((error: unknown) => {
           writeStderrLine(
             `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -2927,7 +2969,7 @@ export function createSubSessionLauncher(
         request,
         (event) => {
           switch (event.type) {
-            case 'accepted':
+            case 'accepted': {
               if (sessionId !== undefined) return;
               sessionId = event.sessionId;
               workspaceCwd = event.workspaceCwd;
@@ -2941,8 +2983,25 @@ export function createSubSessionLauncher(
                 workspaceId: event.workspaceId,
                 workspaceGeneration: event.workspaceGeneration,
               });
-              if (sent) answer({ sessionId, workspaceCwd, taskId: sessionId });
+              if (sent) {
+                answer({ sessionId, workspaceCwd, taskId: sessionId });
+                return;
+              }
+              // Bounded here too, whatever the target does.
+              const timedOut: CreateSubSessionResult = {
+                sessionId,
+                workspaceCwd,
+                result: '',
+                stopReason: 'timeout',
+              };
+              const timer = setTimeout(
+                () => answer(timedOut),
+                firstTurnTimeoutMs + LINKED_FIRST_TURN_SLACK_MS,
+              );
+              timer.unref();
+              firstTurnTimer = timer;
               return;
+            }
             case 'waiting':
               record?.waiting(event.waitingForInput);
               return;
@@ -2960,6 +3019,7 @@ export function createSubSessionLauncher(
               deliver(
                 linkedCompletionNotification(
                   link.name,
+                  binding,
                   sessionId,
                   label,
                   event.notification,
@@ -2974,7 +3034,9 @@ export function createSubSessionLauncher(
               return;
           }
         },
-        stopAc.signal,
+        unlistedRead
+          ? AbortSignal.any([stopAc.signal, unlistedRead.signal])
+          : stopAc.signal,
       )
         .then(
           () => {
@@ -2984,6 +3046,7 @@ export function createSubSessionLauncher(
               deliver(
                 linkedCompletionNotification(
                   link.name,
+                  binding,
                   sessionId,
                   label,
                   undefined,
@@ -3012,6 +3075,7 @@ export function createSubSessionLauncher(
               deliver(
                 linkedCompletionNotification(
                   link.name,
+                  binding,
                   sessionId,
                   label,
                   undefined,

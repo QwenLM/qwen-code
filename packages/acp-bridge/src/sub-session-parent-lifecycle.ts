@@ -18,6 +18,17 @@ import {
 
 export const MAX_CLOSED_PARENT_SESSIONS = 1024;
 
+export const ORPHANED_CHILD_CLOSE_CANDIDATE_OPTS = {
+  allowShellOnlyHolds: true,
+  ignoreCloseGrace: true,
+} as const;
+
+export const ORPHANED_CHILD_TEARDOWN_OPTS = {
+  closeReason: 'parent_session_closed',
+  allowCondemnedOwnerClose: true,
+  allowShellOnlyHolds: true,
+} as const;
+
 export interface SubSessionLineageEntry {
   readonly sessionId: string;
   readonly parentSessionId?: string;

@@ -7,7 +7,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as undiciLoader from '../utils/load-undici.js';
+import * as undiciLoader from '@qwen-code/serve/support/utils/load-undici.js';
 import {
   DaemonLinkError,
   resolveLinkedWorkspace,
@@ -397,6 +397,69 @@ describe('following a launch on a linked daemon', () => {
       }
     },
   );
+
+  it.each([
+    {
+      code: 'ECONNREFUSED',
+      expected: { code: 'unreachable', mayHaveStarted: false },
+    },
+    {
+      code: 'ENOTFOUND',
+      expected: { code: 'unreachable', mayHaveStarted: false },
+    },
+    {
+      code: 'ECONNRESET',
+      expected: { code: 'lost_contact', mayHaveStarted: true },
+    },
+  ])(
+    'reports a $code request failure by whether it connected',
+    async ({ code, expected }) => {
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockRejectedValue(
+        new TypeError('fetch failed', {
+          cause: Object.assign(new Error(code), { code }),
+        }),
+      );
+      try {
+        await expect(
+          streamLinkedLaunch(
+            {
+              name: 'devbox',
+              url: 'https://devbox.example',
+              secret: 'secret',
+              createdAt: '',
+            },
+            REQUEST,
+            () => undefined,
+            new AbortController().signal,
+          ),
+        ).rejects.toMatchObject(expected);
+      } finally {
+        fetchSpy.mockRestore();
+      }
+    },
+  );
+
+  it('reports a refused loopback connection as never started', async () => {
+    const server = http.createServer();
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as AddressInfo;
+    await new Promise((resolve) => server.close(resolve));
+    await expect(
+      streamLinkedLaunch(
+        {
+          name: 'devbox',
+          url: `http://127.0.0.1:${port}`,
+          secret: 'secret',
+          createdAt: '',
+        },
+        REQUEST,
+        () => undefined,
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'unreachable', mayHaveStarted: false });
+  });
 
   it('reports lost contact when the stream ends before it settles, and never resends', async () => {
     const link = await serve((_req, res) => {

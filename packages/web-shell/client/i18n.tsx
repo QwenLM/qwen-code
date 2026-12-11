@@ -21,6 +21,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -327,6 +328,8 @@ const EN: Messages = {
   'managed.discarded': 'Request discarded. The draft is back in the composer.',
   'managed.newRequired': 'Start a new task to send another message.',
   'managed.truncated': '[Details truncated]',
+  'managed.userShell.timedOut': 'Timed out',
+  'managed.userShell.exitCode': (v) => `Exit code: ${v?.code}`,
   'managed.actions.title': 'Pending requests',
   'managed.actions.root': 'This session',
   'managed.actions.child': (v) => `Child session · ${v?.session}`,
@@ -1184,6 +1187,10 @@ const EN: Messages = {
   'approval.goal.failed': 'Could not submit your choice. Please try again.',
   'approval.execQuestion': (v) => `Allow execution of: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Apply this change?',
+  'approval.localOnly.hint':
+    'This daemon accepts approvals only on its own machine, so a choice made here may be refused.',
+  'approval.localOnly.refused':
+    'This daemon accepts approvals only on its own machine. Approve this request there; from here you can only reject it.',
   'approval.launchAgentQuestion': 'Launch this agent?',
   'approval.explain': 'Explain',
   'approval.explanation': 'Command explanation',
@@ -1323,6 +1330,7 @@ const EN: Messages = {
   'composerMobile.caretDown': 'Move cursor down',
   'composerMobile.caretRight': 'Move cursor right',
   'composerMobile.insertSlash': 'Insert slash',
+  'composerMobile.insertAt': 'Insert @',
   'composerMobile.stop': 'Stop',
   'composerMobile.attachments': (v) =>
     `Attached files/images: ${v?.count ?? 0}`,
@@ -1509,6 +1517,7 @@ The main session is waiting for me to answer the questions above. I want to unde
 
 Write the explanation as a self-contained single-file HTML (inline CSS, no external resources). Language requirement: write the entire page in English — every heading, body sentence, list item, and label must be in English; do not mix in another language. Borrow the ASD-STE100 controlled-language sentence rules: one idea per sentence, active voice, short sentences (about 20 words max), one term per concept, conditions before actions, lists for three or more items, no metaphors or exclamations. Keep code, commands, paths, and config keys verbatim. Cover the background of each question, every option's meaning, differences, impact and risks, and a recommendation with reasons. Do not answer the questions for me and do not change the main session. Save the file under .qwen/tmp/ (for example .qwen/tmp/ask-details.html), then reply with its path and a one-sentence summary.`,
   'askUser.multiHint': 'multiple choice',
+  'askUser.recommended': 'Recommended',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} questions`,
   'askUser.selectAnswer': 'Select an answer',
   'askUser.typePlaceholder': 'Type something...',
@@ -2059,9 +2068,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Connection interrupted. Please try again after it reconnects.',
   'editor.sessionLoading': 'Session is still loading. Try again in a moment.',
   'editor.processing': 'Processing. New messages will be queued.',
-  'editor.searchHint': 'ctrl+r next · tab accept · enter send · esc cancel',
+  'editor.searchHint': '↑/↓ select · tab insert · enter send · esc cancel',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'type to search...',
+  'editor.historySection.pinned': 'Pinned',
+  'editor.historySection.frequent': 'Frequent',
+  'editor.historySection.recent': 'Recent',
+  'editor.historyPin': 'Pin',
+  'editor.historyUnpin': 'Unpin',
+  'editor.historySend': 'Send now',
+  'editor.historyDelete': 'Remove from history',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -3215,6 +3231,11 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'error.loopDetected.providerDuplicateId':
     'The model service sent a tool call that had already run, so this turn was stopped instead of running it again. Your session is still open—send a new message to continue.',
   'shell.command': 'Shell Command',
+  'managed.shell.unavailable':
+    'Shell commands are unavailable for this session.',
+  'managed.shell.idle':
+    'Wait until this session is idle before running a shell command.',
+  'managed.shell.textOnly': 'Enter a command without attachments.',
   'shell.result.timedOut': 'Timed out',
   'shell.result.notices': 'Notices',
   'shell.result.truncated': 'Output preview truncated',
@@ -5696,6 +5717,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...DAEMON_STATUS_MESSAGES_EN,
 };
 
 /**

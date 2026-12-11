@@ -1288,6 +1288,13 @@ export async function loadCliConfig(
     shellExecutionSandbox?: ConfigParameters['shellExecutionSandbox'];
     /** Host-managed session whose exact private cwd is bound after bootstrap. */
     provisionalWorkspace?: true;
+    /**
+     * Validated initial working directory when a session starts directly inside
+     * a different directory than its admission workspace `cwd` (for example a
+     * daemon-created git worktree). Session storage and workspace ownership
+     * stay anchored to `cwd`.
+     */
+    initialWorkingDir?: string;
     /** Daemon-owned remote-runtime session with no ambient executable inputs. */
     agentHostReadOnly?: true;
     /**
@@ -1341,6 +1348,13 @@ export async function loadCliConfig(
   const agentHostReadOnly = hostPolicy?.agentHostReadOnly === true;
   const sshWorkspace = agentHostReadOnly ? undefined : readSshWorkspace(cwd);
   const provisionalWorkspace = hostPolicy?.provisionalWorkspace === true;
+  const workingDir =
+    !provisionalWorkspace &&
+    !agentHostReadOnly &&
+    !sshWorkspace &&
+    hostPolicy?.initialWorkingDir
+      ? hostPolicy.initialWorkingDir
+      : cwd;
   const debugMode = isDebugMode(argv);
   if (debugMode && process.env['QWEN_DEBUG_LOG_FILE'] === undefined) {
     process.env['QWEN_DEBUG_LOG_FILE'] = '1';
@@ -1496,7 +1510,7 @@ export async function loadCliConfig(
   const fileService = provisionalWorkspace
     ? undefined
     : new FileDiscoveryService(
-        cwd,
+        workingDir,
         settings.context?.fileFiltering?.customIgnoreFiles,
       );
 
@@ -1774,7 +1788,15 @@ export async function loadCliConfig(
         denyUnlessAllowed(ToolNames.MONITOR as ToolName);
         break;
       case ApprovalMode.YOLO:
-        // No extra denials for YOLO mode.
+        // One-shot runs do not wait for monitors or send late events to the
+        // model. YOLO skips approval, but does not change that lifecycle.
+        // Unregister Monitor instead of denying it: a gated cron_create task
+        // evaluates its gate as a Monitor command, and a bare deny rule would
+        // refuse that task at every fire.
+        if (!isExplicitlyAllowed(ToolNames.MONITOR as ToolName)) {
+          const name = ToolNames.MONITOR as string;
+          if (!disabledTools.includes(name)) disabledTools.push(name);
+        }
         break;
       default:
         break;
@@ -2244,7 +2266,8 @@ export async function loadCliConfig(
     onManagedEngineQuarantine: hostPolicy?.onManagedEngineQuarantine,
     embeddingModel: DEFAULT_QWEN_EMBEDDING_MODEL,
     sandbox: sandboxConfig,
-    targetDir: cwd,
+    targetDir: workingDir,
+    ...(workingDir !== cwd ? { storageTargetDir: cwd } : {}),
     provisionalWorkspace,
     workflowAncestorTrustProvider:
       bareMode ||
@@ -2430,7 +2453,7 @@ export async function loadCliConfig(
       process.env['https_proxy'] ||
       process.env['HTTP_PROXY'] ||
       process.env['http_proxy'],
-    cwd,
+    cwd: workingDir,
     fileDiscoveryService: fileService,
     bugCommand: settings.advanced?.bugCommand,
     model: resolvedModel,
@@ -2463,6 +2486,7 @@ export async function loadCliConfig(
     agentTeamEnabled: settings.experimental?.agentTeam ?? false,
     unifiedAgentLoopEnabled: settings.experimental?.unifiedAgentLoop,
     eventBusAgentLoopEnabled: settings.experimental?.eventBusAgentLoop,
+    streamingToolDispatch: settings.experimental?.streamingToolDispatch,
     modelAvailabilityTracking: settings.experimental?.modelAvailabilityTracking,
     agentCollaborationEnabled:
       settings.experimental?.agentCollaboration ?? false,

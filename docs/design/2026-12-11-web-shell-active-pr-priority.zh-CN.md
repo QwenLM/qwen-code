@@ -1,0 +1,75 @@
+# Web Shell 会话 PR 活跃优先排序与多 PR 概览
+
+[English](2026-12-11-web-shell-active-pr-priority.md) | [简体中文](2026-12-11-web-shell-active-pr-priority.zh-CN.md)
+
+**状态：** 已实现
+**日期：** 2026-12-11
+
+## 问题背景与现状
+
+会话的 PR sidecar（`<chatsDir>/<sessionId>.pr.json`）按绑定时间正序存储 PR（最旧在前、最新在尾）。此前 Web Shell 展示层严格按数组位置投影：
+
+1. 紧凑徽章（侧栏会话行、`SessionOverviewPanel` 卡片、`SessionRow` 选择器共用的 `SessionPrBadge`）始终固定取最后一条可打开绑定（`openable[openable.length - 1]`）。
+2. 当同一会话里最后绑定的 PR 变为 `merged` 或 `closed`，而更早绑定的 PR 仍处于未合入状态时，徽章会被已终态的 PR 占据：所有关注信号消失（`derivePrAttention` 对终态返回空）、autofix 监视圆点被屏蔽（受 `isPrOpenForAutofix(latest.state)` 门控），且点击徽章直接打开已完结的 PR。
+3. 徽章悬停 Tooltip 在 `multiple` 为 `true` 时只显示主 PR，看不到同一会话其余 PR 的编号和状态。
+4. `SessionDetailsContent`（桌面详情弹窗与移动端 `SessionActionSheet` 共用）和侧栏 autofix 菜单只是机械反转 `session.prs`，导致已合入/已关闭 PR 排在未合入 PR 上方，尤其在手机端需要向下翻越历史 PR 才能看到当前活跃 PR。
+
+## 目标
+
+1. 保持 sidecar 持久化顺序不变（绑定时间正序继续作为存储契约）。
+2. 在 Web Shell 徽章、详情弹窗/移动端抽屉和侧栏 autofix 菜单中，通过统一纯函数将活跃（未终态）PR 排在已终态（`merged` / `closed`）PR 之前。
+3. 当最后绑定的 PR 合入或关闭后，自动恢复剩余未合入 PR 的关注信号、autofix 监视圆点与点击直达能力。
+4. 提升多 PR 场景的可读性：在徽章 Tooltip 中补充其余 PR 概览，并在 `SessionDetailsContent` 中于活跃与终态共存时折叠多条已终态 PR。
+
+## 非目标
+
+- 不修改 `session-pr-service.ts` 的 sidecar 写入顺序、上限淘汰策略或 daemon 目录序列化格式。
+- 不按告警严重度动态重排主 PR（避免 CI 状态或评论已读变化导致徽章上的 `#编号` 频繁跳变）。
+- 不修改右侧 `ChangeOverviewPanel`（`useChangeOverview.ts`），其用于展示按时间倒序的变更产出而非待办 PR 监控。
+- 不在 Radix 徽章 Tooltip 内放置可点击链接（Tooltip 保持只读摘要；交互链接、单条刷新与 autofix 操作保留在 `SessionDetailsContent`）。
+
+## 设计方案
+
+### 1. 共享展示排序与主 PR 选取
+
+在 `packages/web-shell/client/components/SessionPrBadge.tsx` 中导出三个纯函数：
+
+- `isTerminalSessionPr(pr)`：仅当 `state === 'merged' || state === 'closed'` 时返回 `true`；`'open'`（含草稿）与 `undefined`（刚绑定尚未刷新状态）均视为活跃，与 `isPrOpenForAutofix`、`derivePrAttention`、`canRefreshPr` 口径完全一致。
+- `partitionSessionPrsForDisplay(prs)`：先经 `openableSessionPrs` 过滤非法 URL，再按绑定倒序单趟分区为 `{ active, terminal }`，两组内部均保持最新绑定在前。
+- `orderSessionPrsForDisplay(prs)`：返回 `[...active, ...terminal]`，首项始终为最新绑定的活跃 PR（存在活跃 PR 时）或最新绑定的终态 PR（全部终态时）。
+
+活跃组内采用最新绑定在前的原因：当会话已有未合入的 `#101` 又新创建 `#102` 时，徽章会立即切换到新提的 `#102` 符合直觉；待 `#102` 合入后，徽章再自动回落到 `#101`。
+
+### 2. 紧凑 PR 徽章与悬停 Tooltip 概览
+
+- `SessionPrBadge` 调用 `partitionSessionPrsForDisplay(prs)` 得到 `ordered = [...active, ...terminal]` 并取 `primary = ordered[0]`。
+- 跳转链接、状态图标、`#N (+M)` 文案、`aria-label`、点击确认已读、关注信号以及 `isPrOpenForAutofix(primary.state)` 监视守卫全部绑定到 `primary`。当全部 PR 均为终态时，`isPrOpenForAutofix(primary.state)` 为 `false`，防止残留监视将已合入/已关闭 PR 误报为监视中。
+- 当 `ordered.length > 1` 时，Tooltip 底部追加「其他 PR」小节展示 `otherPrs = ordered.slice(1)`：
+  - 其余活跃 PR 全部逐条列出，包含状态图标、`#编号` 及最高优先级信号（`selectPrimaryPrAttentionItem(described) ?? described.items[0]`）或状态标签（如「草稿」）。
+  - 其余已终态 PR 在数量不超过 2 条（`TOOLTIP_MAX_INDIVIDUAL_TERMINAL_PRS = 2`）时逐条列出；超过 2 条时合并为一行计数摘要（`已合入 / 已关闭 PR（N）`）。
+
+### 3. 详情弹窗 / 移动端抽屉排序与终态折叠
+
+- `SessionDetailsContent` 先将 `openableSessionPrs([...(session.prs ?? [])].reverse())` 逐条配对为 `{ catalogPr, pr }`（`pr` 已应用单条刷新覆盖 `refreshedPrOverrides`），再用 `isTerminalSessionPr(entry.pr)` 分区为 `activeEntries` 和 `terminalEntries`。
+- 将 `catalogPr` 与 `pr` 成对绑定，避免活跃 PR 提前到终态 PR 之前后触发单条刷新时索引错位。
+- 关联 Issue 去重仍按 `newestFirstEntries`（最新绑定 PR 优先）遍历，保证较新终态 PR 的 `completed` Issue 状态不会被较旧活跃 PR 的过期 `open` 快照覆盖，同时被折叠的终态 PR 所关闭的 Issue 仍完整展示。
+- 折叠条件为 `shouldCollapseTerminalPrs = activeEntries.length > 0 && terminalEntries.length > 1`：
+  - 当仅存在 1 条终态 PR 且与活跃 PR 共存时直接保留在末尾 1 行，避免用 1 行折叠按钮替换 1 行直达链接（不省高度反而增加一次点击）。
+  - 当存在 2 条及以上终态 PR 且与活跃 PR 共存时，默认收起在切换按钮后（带 `aria-expanded`，`variant="sheet"` 下 `min-height: 44px`），点击就地展开/收起且不关闭弹窗或抽屉。
+  - 全部为终态 PR 的会话永不折叠。
+  - 切换 `session.sessionId` 或 `resetSignal` 变化（重新打开）时自动重置为默认收起状态。
+- `WebShellSidebar` 的会话菜单 autofix PR 列表与行尾操作宽度预留复用 `orderSessionPrsForDisplay`。
+
+### 4. 多语言文案
+
+在全部五种语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中新增 `sidebar.sessionPrOtherHeading` 和 `sidebar.sessionPrCompletedCount`，并保持 `pr-attention-messages.transcript-stub.ts` 为空对象。
+
+## 验证计划与验收标准
+
+- 在 `SessionPrBadge.test.tsx`、`SessionDetailsTooltip.test.tsx` 与 `i18n.test.ts` 中覆盖：
+  - 活跃优先分区、组内最新在前、草稿/无状态处理、全终态回退及非法 URL 过滤；
+  - 尾部 PR 合入后主 PR 切换、信号恢复、autofix 监视圆点展示，以及全终态不误报监视；
+  - Tooltip「其他 PR」小节在 0 条、1–2 条、3+ 条终态 PR 及活跃 PR 信号配色下的渲染；
+  - 详情列表排序、1 条终态不折叠 vs 2+ 条终态折叠、全终态不折叠、重开/切会话重置、Issue 去重优先级、以及重排后单 PR 刷新配对；
+  - 五语种完整度与 `zh-TW` 字形校验。
+- 通过 typecheck、lint、format 检查、`ts-file-size-ratchet.mjs`，以及 `packages/web-shell` 单元测试与 Playwright 桌面/移动端验证。
