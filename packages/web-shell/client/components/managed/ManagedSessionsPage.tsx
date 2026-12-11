@@ -486,6 +486,7 @@ function ManagedSessionsContent({
         return;
       }
       if (request.kind === 'artifact' && sessionId) {
+        setTaskPanelSession(undefined);
         setDeliverablePanelState({
           sessionId,
           selectedArtifactId: request.artifactId,
@@ -2591,7 +2592,7 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          (taskPanelOpen && wideTasks) || deliverablePanelOpen
             ? {
                 gridTemplateColumns: home
                   ? 'minmax(0,1fr) 360px'
@@ -2666,9 +2667,12 @@ function ManagedSessionsContent({
                     (summary.capabilities.tasks ||
                       taskCancel.pendingTaskIds.length),
                 )}
-                onToggleEnvironment={() =>
-                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
-                }
+                onToggleEnvironment={() => {
+                  if (!taskPanelOpen) {
+                    setDeliverablePanelState(undefined);
+                  }
+                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId);
+                }}
                 rightPanelOpen={Boolean(outputTarget)}
                 rightPanelAvailable={Boolean(
                   summary.capabilities.artifacts && provider.toolResults,
@@ -2682,12 +2686,16 @@ function ManagedSessionsContent({
                 artifactsTabActive={deliverablePanelOpen}
                 onOpenArtifacts={
                   deliverablesState.artifacts.length > 0 || deliverablePanelOpen
-                    ? () =>
+                    ? () => {
+                        if (!deliverablePanelOpen) {
+                          setTaskPanelSession(undefined);
+                        }
                         setDeliverablePanelState(
                           deliverablePanelOpen
                             ? undefined
                             : { sessionId: summary.sessionId },
-                        )
+                        );
+                      }
                     : undefined
                 }
               />
@@ -2722,9 +2730,14 @@ function ManagedSessionsContent({
                     variant="outline"
                     size="sm"
                     aria-expanded={taskPanelOpen}
-                    onClick={() =>
-                      setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
-                    }
+                    onClick={() => {
+                      if (!taskPanelOpen) {
+                        setDeliverablePanelState(undefined);
+                      }
+                      setTaskPanelSession(
+                        taskPanelOpen ? undefined : sessionId,
+                      );
+                    }}
                   >
                     {t(
                       summary.capabilities.tasks === true
@@ -2768,13 +2781,16 @@ function ManagedSessionsContent({
                   variant="outline"
                   size="sm"
                   data-testid="managed-deliverables-trigger"
-                  onClick={() =>
+                  onClick={() => {
+                    if (!deliverablePanelOpen) {
+                      setTaskPanelSession(undefined);
+                    }
                     setDeliverablePanelState(
                       deliverablePanelOpen
                         ? undefined
                         : { sessionId: summary.sessionId },
-                    )
-                  }
+                    );
+                  }}
                 >
                   {t('environment.artifacts')} (
                   {deliverablesState.artifacts.length})

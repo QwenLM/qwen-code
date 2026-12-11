@@ -191,7 +191,7 @@ export function ManagedDeliverablePanel({
 
   return (
     <aside
-      className="flex w-80 shrink-0 flex-col border-l bg-background text-foreground sm:w-96"
+      className="flex min-h-0 w-full flex-col overflow-hidden border-l bg-background text-foreground"
       aria-label={t('environment.artifacts')}
       data-testid="managed-deliverable-panel"
     >
