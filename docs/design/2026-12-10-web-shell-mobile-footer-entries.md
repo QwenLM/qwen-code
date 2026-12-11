@@ -332,6 +332,25 @@ also failed before the fix. Removing either classifier guard independently
 reproduces its own target failure(s), including the real no-loopback-probe
 control. The startup-command path now applies the same empty-UA-CH fallback,
 so Windows still copies PowerShell rather than the unparseable POSIX prefix.
-All nine PR suites now pass **396 tests**; the independent local-files
-capability suite adds 6 passing checks, for **402** across the ten affected
-suites. R1-1's disclosed anonymous-ARM boundary is unchanged.
+All nine PR suites passed **396 tests** at that round; the independent
+local-files capability suite adds 6 passing checks, for **402** across the ten
+affected suites. R1-1's disclosed anonymous-ARM boundary is unchanged.
+
+## 12. Follow-up: pin the blank-platform Mac-touch branch; reconcile with main
+
+A finer-grained mutation review showed the `!platform` disjunct of the
+Mac-touch heuristic (blank `platform` + Macintosh UA + multi-touch) was
+load-bearing but not pinned by any unit test: dropping only `!platform` (keeping
+`/mac/i`) left the suite green. A dedicated case — blank platform, Macintosh UA,
+`maxTouchPoints: 5`, expected mobile — now pins it (red under that finer mutant,
+green at head).
+
+The branch was also reconciled with main (a reviewer "Update branch" merge plus
+a local merge): the sidebar ratchet pin settles at the measured 12100, and the
+Session.ts file-size violation was resolved upstream by main #20036 (which shrank
+the file), so no Session.ts pin change is carried here. With the added case the
+nine PR suites pass **399 tests** and the ten affected suites total **405**. The
+classifiers and resolver remain byte-identical to the browser-verified
+069f6633d656; real-browser A/B at the reconciled head stays Chromium 42
+observations / 342 checks and WebKit 28 / 239, zero failures. R1-1's disclosed
+anonymous-ARM boundary is unchanged and still awaits maintainer sign-off.
