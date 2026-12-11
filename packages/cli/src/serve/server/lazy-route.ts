@@ -7,6 +7,7 @@
 import express from 'express';
 import type { Application, Request, Router } from 'express';
 import type { RawData } from 'ws';
+import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { resolveHostedHarnessWorkUrl } from '../hosted-harness-work-poll.js';
 import type {
   createWorkspaceSkillsStatusProvider,
@@ -155,6 +156,21 @@ export function createLazyWorkspaceSkillsStatusProvider(
   let providerPromise: Promise<RealWorkspaceSkillsStatusProvider> | undefined;
   let loadedProvider: RealWorkspaceSkillsStatusProvider | undefined;
   let closed = false;
+  let disposePromise: Promise<void> | undefined;
+
+  const disposeLoadedOnce = (): Promise<void> => {
+    const provider = loadedProvider;
+    if (!provider) return disposePromise ?? Promise.resolve();
+    loadedProvider = undefined;
+    disposePromise ??= new Promise<void>((resolve, reject) => {
+      try {
+        Promise.resolve(provider.dispose?.()).then(() => resolve(), reject);
+      } catch (err) {
+        reject(err);
+      }
+    });
+    return disposePromise;
+  };
 
   const ensureProvider = (): Promise<RealWorkspaceSkillsStatusProvider> => {
     if (!providerPromise) {
@@ -163,7 +179,7 @@ export function createLazyWorkspaceSkillsStatusProvider(
           const provider = createWorkspaceSkillsStatusProvider(options);
           loadedProvider = provider;
           if (closed) {
-            void provider.dispose?.().catch(() => {});
+            void disposeLoadedOnce().catch(() => {});
           }
           return provider;
         })
@@ -195,7 +211,7 @@ export function createLazyWorkspaceSkillsStatusProvider(
     if (pending) {
       await pending.catch(() => {});
     }
-    await loadedProvider?.dispose?.();
+    await disposeLoadedOnce();
   };
 
   return getStatus;
@@ -281,8 +297,17 @@ export function mountHostedHarnessRoutes(
     if (resolved.mounted.drainHostedHarness) {
       await resolved.mounted.drainHostedHarness();
     } else {
-      await resolved.mounted.stopHostedPackagePreparation?.();
-      await resolved.mounted.stopHostedWorkPoll?.();
+      try {
+        await resolved.mounted.stopHostedPackagePreparation?.();
+      } finally {
+        try {
+          await resolved.mounted.stopHostedWorkPoll?.();
+        } finally {
+          (
+            app.locals as { stopHostedMountHandbacks?: () => void }
+          ).stopHostedMountHandbacks?.();
+        }
+      }
     }
   };
   app.use((req, res, next) => {
@@ -351,18 +376,31 @@ export function mountLazyWorkspaceExtensionRoutes(
       });
     },
   });
-  bootstrapTimer = setTimeout(() => {
-    bootstrapTimer = undefined;
-    if (reconcilerStopped) return;
-    if (triggerLoadedReconcile) {
-      triggerLoadedReconcile();
-      return;
-    }
-    reconcileDue = true;
-    runInitialReconcile = true;
-    void handle.ensureLoaded().catch(() => {});
-  }, 30_000);
-  bootstrapTimer.unref();
+  const scheduleBootstrap = () => {
+    if (reconcilerStopped || bootstrapTimer) return;
+    bootstrapTimer = setTimeout(() => {
+      bootstrapTimer = undefined;
+      if (reconcilerStopped) return;
+      if (triggerLoadedReconcile) {
+        triggerLoadedReconcile();
+        return;
+      }
+      reconcileDue = true;
+      runInitialReconcile = true;
+      void handle.ensureLoaded().catch((err: unknown) => {
+        runInitialReconcile = false;
+        reconcileDue = false;
+        writeStderrLine(
+          `qwen serve: extension generation reconciler bootstrap failed: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        scheduleBootstrap();
+      });
+    }, 30_000);
+    bootstrapTimer.unref();
+  };
+  scheduleBootstrap();
   (
     app.locals as { stopExtensionGenerationReconciler?: () => void }
   ).stopExtensionGenerationReconciler = () => {

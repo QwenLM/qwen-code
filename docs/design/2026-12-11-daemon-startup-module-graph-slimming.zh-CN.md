@@ -59,6 +59,7 @@
 - `config/approval-mode.ts` 接收 `TrustGateError`。
 - `config/mcp-server-config.ts` 接收 `RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG`。
 - `tools/web-search-constants.ts`、`tools/artifact/derived-child.ts` 与 `tools/monitor-sanitize.ts` 接收对应的纯函数助手。
+- `serve/hosted-harness-contract.ts` 承载 `HOSTED_TURN_RECEIVED_HEADER`（由 `serve/hosted-turn-timing.ts` 原样重导出），避免 `hosted-harness-work-poll` 把 `managed-session-store-fetch` 与 `undici`（约 766 KB）拖进本地 `run-qwen-serve` 与 `server` 静态闭包。
 
 把两处承重的内联 type 导入改为 `import type`。
 
@@ -71,23 +72,23 @@
 
 ### 预监听推迟
 
-在 `run-qwen-serve.ts` 中，把 worktree 恢复、更新重启器、原生扫描器探针与语音协调器移出预监听静态闭包，改到监听后的调用点 `import()`（注意 `server.js` 在监听后 `loadServeRuntimeModules()` 阶段仍会求值 worktree 恢复与语音协调器，因此这两处缩减的是预监听闭包而非监听后的 `server` 闭包）。更新重启器提前到 `prRefreshBoot` 启动之前加载，同时 `prRefreshBoot` 用显式 `appReady` promise 门控其对 `app.locals` 的写入，使打包产物里微任务提前落定时绝不会命中 `app` 的 TDZ。设备流注册表的类型化读写器抽到零依赖叶子模块（`auth/device-flow-locals.ts`，由 `auth/device-flow.ts` 原样重导出），预监听关闭路径继续使用类型化的 `getDeviceFlowRegistry(app)` 而不拉入 `auth/device-flow.ts`。provider 安装移到 `core-runtime.ts` 的 `loadProviderInstallRuntime()` 之后，该函数同时构造 provider setup inputs，使请求整形助手离开预监听闭包。`loadServeRuntimeModules()` 改用懒加载的技能状态 provider，并且只在 `profile === 'hosted-harness'` 时加载 hosted-harness 挂载器。
+在 `run-qwen-serve.ts` 中，把 worktree 恢复、更新重启器、原生扫描器探针与语音协调器移出预监听静态闭包，改到监听后的调用点 `import()`（注意 `server.js` 在监听后 `loadServeRuntimeModules()` 阶段仍会求值 worktree 恢复与语音协调器，因此这两处缩减的是预监听闭包而非监听后的 `server` 闭包）。`prRefreshBoot` 挪到 `createServeApp()` 初始化 `app` 之后再启动（`daemonMetricsSampler` 也经由 `createdAppRef.current` 读取 `app`），从结构上杜绝打包产物微任务提前落定或 `createServeApp()` 失败时命中 `app` 的 TDZ。设备流注册表的类型化读写器抽到零依赖叶子模块（`auth/device-flow-locals.ts`，由 `auth/device-flow.ts` 原样重导出），预监听关闭路径继续使用类型化的 `getDeviceFlowRegistry(app)` 而不拉入 `auth/device-flow.ts`。provider 安装移到 `core-runtime.ts` 的 `loadProviderInstallRuntime()` 之后，该函数同时构造 provider setup inputs，使请求整形助手离开预监听闭包。`loadServeRuntimeModules()` 改用懒加载的技能状态 provider（通过 `disposeLoadedOnce` 保证即使在加载中关闭或关闭后迟到调用也最多 dispose 一次），并且只在 `profile === 'hosted-harness'` 时加载 hosted-harness 挂载器。
 
 ### 路由级懒挂载
 
 `server/lazy-route.ts` 提供 `mountLazyRoutes(app, { match, register })`。它在路由原本的位置安装一条同步中间件。路径不匹配的请求立即 `next()`，因此顺序与穿透行为不变。首个匹配的请求等待一个被缓存的模块 promise，把处理器注册到一个 `express.Router()` 上，再经它分发。该 router 把 `app.locals` 转发给父应用，使读写 locals 的注册器行为与之前一致。加载失败会清空缓存，让后续请求可以重试。
 
-句柄暴露 `stop()` 与 `stopSync()`。`stop()` 会先等待进行中的加载再拆除，因此在关闭期间才完成加载的子系统不会泄漏定时器；`stopSync()` 服务于既有的同步 `app.locals.stop*` 钩子。模块从未加载时两者都是 no-op。`mountLazyRemoteAccessRoutes()` 以 fire-and-forget 方式调用 `RemoteAccessService.dispose()`，避免卡住的清理阻塞应用排空。`createLazyVoiceWsConnectionHandler()` 会缓冲在 `voice-ws.ts` 加载期间到达的 WebSocket 帧，若 socket 在导入期间关闭则清空缓冲并跳过挂载（防止泄漏语音租约），且每个挂载点只记忆化一份处理器实例。
+句柄暴露 `stop()` 与 `stopSync()`。`stop()` 会先等待进行中的加载再拆除，因此在关闭期间才完成加载的子系统不会泄漏定时器；`stopSync()` 服务于既有的同步 `app.locals.stop*` 钩子。模块从未加载时两者都是 no-op。`mountLazyRemoteAccessRoutes()` 以 fire-and-forget 方式调用 `RemoteAccessService.dispose()`，避免卡住的清理阻塞应用排空。`createLazyVoiceWsConnectionHandler()` 会缓冲在 `voice-ws.ts` 加载期间到达的 WebSocket 帧（跨多帧累计 1 MiB 上限），若 socket 在导入期间关闭则清空缓冲并跳过挂载（防止泄漏语音租约），且每个挂载点只记忆化一份处理器实例。
 
-已应用于：hosted harness、A2A（大小写不敏感且容忍尾部斜杠）、A2UI action、工作区扩展、工作区技能、通道管理（含 `channel-qr-logins`）、daemon link、品牌、用量统计、微信鉴权、订阅鉴权、记忆导入、工作区生成、工作区 agents、远程访问、MCP app 沙箱、GitHub PR 与 git remote 助手、setup GitHub，以及语音（HTTP 路由与 WebSocket 连接处理器）。`session-export.ts` 按需加载导出渲染器。
+已应用于：hosted harness、A2A（大小写不敏感且容忍尾部斜杠）、A2UI action、工作区扩展、工作区技能、通道管理（含 `channel-qr-logins`）、daemon link、品牌、用量统计、微信鉴权、订阅鉴权、记忆导入、工作区生成、工作区 agents、远程访问、MCP app 沙箱、GitHub PR 与 git remote 助手、setup GitHub，以及语音（HTTP 路由与 WebSocket 连接处理器）。`acp-http/dispatch.ts` 中对 `setup-github`、`workspace-setup-github`、`workspace-voice` 与 `workspace-agents` 的引用也改为在各自 RPC 调用点动态导入，使 `server.ts` 的懒挂载真正推迟这些模块的求值。`session-export.ts` 按需加载导出渲染器。
 
 有三处需要显式照顾：
 
-- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行，且即使在 30 秒前已有 HTTP 请求提前加载了扩展路由，也仍需在 30 秒时刻执行首次对账。`server.ts` 保留一个轻量的 30 秒引导定时器：若尚未加载则以 `runInitialReconcile: true` 触发首次加载，若已加载则调用其 `reconcileNow()` 回调；`app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
+- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行，且即使在 30 秒前已有 HTTP 请求提前加载了扩展路由，也仍需在 30 秒时刻执行首次对账。`server.ts` 保留一个轻量的 30 秒引导定时器：若尚未加载则以 `runInitialReconcile: true` 触发首次加载，若已加载则调用其 `reconcileNow()` 回调；若引导加载瞬态失败，会输出 stderr 诊断并重新武装 30 秒定时器，避免对账器永久失效。`registerWorkspaceExtensionRoutes` 在已停止后抑制对账，且 `app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
 - **记忆导入启动恢复。** `createServeApp()` 在启动时异步触发 `memoryImportHandle.ensureLoaded()`，使排队或运行中的记忆导入批次在 Daemon 重启后仍能恢复，同时保持 `memory-import.ts` 不进入 `server.ts` 的静态闭包。
 - **能力广告。** `workspaceGenerationAvailable` 与 `workspaceGenerationOptionsAvailable` 直接读取活跃 runtime，而不再导入 `workspace-generation.ts`，使 `/capabilities` 在任何生成请求到达之前都保持同步且准确。
 
-hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在 hosted profile 下预加载并注入它；直接调用 `createServeApp({ profile: 'hosted-harness' })` 的一方会先通过 `resolveHostedHarnessWorkUrl` 同步校验 `configuredWorkUrl`，再以单份记忆化 promise 懒加载挂载器，且 pull 模式会及早启动，使工作轮询不必等待 HTTP 命中。
+hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在 hosted profile 下预加载并注入它；直接调用 `createServeApp({ profile: 'hosted-harness' })` 的一方会先通过 `resolveHostedHarnessWorkUrl` 同步校验 `configuredWorkUrl`，再以单份记忆化 promise 懒加载挂载器，在非 pull 模式懒排空时一并调用 `stopHostedMountHandbacks`（且 pull 模式不重复调用），且 pull 模式会及早启动，使工作轮询不必等待 HTTP 命中。
 
 ## 设计决策与理由
 
@@ -98,12 +99,12 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 
 ## 约束
 
-- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。在 merge base（`f6db90d2ba0`）上，`run-qwen-serve.ts` 为 12,329 行（上限 12,343），`server.ts` 为 4,986 行（上限 5,001）；本分支把两者继续保持在上限以内（`run-qwen-serve.ts` 12,323 行，`server.ts` 4,998 行）。
+- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。在原始测量基线（`f6db90d2ba0`）上，`run-qwen-serve.ts` 为 12,329 行（上限 12,343），`server.ts` 为 4,986 行（上限 5,001）。合并 `origin/main` 中的第一批-A 后，上限分别为 `run-qwen-serve.ts` 11,878、`server.ts` 5,001 与 `acp-http/dispatch.ts` 6,755；本分支将三者均保持在上限以内（`run-qwen-serve.ts` 11,784 行、`server.ts` 5,000 行、`acp-http/dispatch.ts` 6,753 行）。
 - `process-env-guard` 仍然通过：没有向受守卫模块新增直接的 `process.env` 读取。
 
 ## 风险
 
-- 谓词漏掉某条路径的懒路由会静默 404。缓解办法是通过 AST 枚举每个懒挂载模块注册的全部路径（含字符串字面量、数组字面量与模板字符串），校验大小写与尾部斜杠，并在 `lazy-route-wiring.test.ts` 与既有路由套件中覆盖回归。
+- 谓词漏掉某条路径的懒路由会静默 404。缓解办法是在 `lazy-route-wiring.test.ts` 中直接从每个懒挂载模块的 Express `router.stack` 提取全部已注册路由并通过 `createServeApp` 端到端覆盖全部 21 个懒挂载点（辅以 AST 路径审计与既有路由套件）。
 - 在注册时启动定时器的子系统，若在关闭期间加载可能泄漏。由 `stop()` 等待进行中的加载，以及 `createLazyVoiceWsConnectionHandler()` 在导入期间 socket 关闭时跳过挂载来缓解。
 - 推迟一个模块，会把它在 Vitest 中的首次转译从 collect 阶段挪进测试体，而测试体受 `testTimeout` 约束。hosted-harness 无监听器、Live 发现、load-admission 与 skill-snapshot 回归套件都在模块顶层预热它们驱动的模块，把该转译留在 collect 阶段。
 
@@ -135,7 +136,7 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 | `core-runtime`   | 10,906.9 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
 | `server`         | 21,526.9 KB / 421 文件 | 10,977.0 KB / 380 文件 | 字节 −49.0%，−41 文件  |
 
-合并更晚的上游改动后，**没有**重建基线臂，因此上面的百分比仍钉在 `f6db90d2ba0`，而不是按更新的 base 重述。仅对当前 head 重测得到：`run-qwen-serve` 1,918.4 KB / 110 文件、`core-runtime` 353.9 KB / 28 文件、`server` 10,978.0 KB / 380 文件——形状一致，`server` 因上游增加 1 KB。
+合并更晚的上游改动（含第一批-A `#19893` 与 `#19933`）后，**没有**重建基线臂，因此上面的百分比仍钉在 `f6db90d2ba0`，而不是按更新的 base 重述。在把 `HOSTED_TURN_RECEIVED_HEADER` 迁入 `hosted-harness-contract.ts` 并在 `acp-http/dispatch.ts` 中延迟导入 `setup-github` / `workspace-voice` 后，仅对当前 head 重测得到：`run-qwen-serve` 1,916.8 KB / 111 文件、`core-runtime` 356.6 KB / 28 文件、`server` 10,957.8 KB / 378 文件——保持同等瘦身形态且零违禁依赖（不含 `undici`、`setup-github` 或 `workspace-voice`）。
 
 worktree 恢复与语音协调器这两处预监听推迟，对本 PR 所测的闭包是有效的：两个模块都已从 `run-qwen-serve` 静态闭包中消失。它们仍存在于监听后的 `server` 闭包中，因此不会缩小后者。
 

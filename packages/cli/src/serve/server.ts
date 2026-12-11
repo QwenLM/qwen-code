@@ -773,6 +773,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * wiring is assertable on headless hosts too.
    */
   localTerminalOpenAvailable?: boolean;
+  gitWorkspaceCloneAvailable?: boolean;
   /**
    * Reverse tool channel (issue #5626, Phase 2). Shared sender registry that
    * bridges the daemon WS (per-connection `ClientMcpRegistrar`) and the ACP
@@ -1236,6 +1237,9 @@ export function createServeApp(
   // registered, so enabling it for the first time still needs a
   // daemon restart — the setting keeps `requiresRestart: true` for that case.
   let standaloneSessionsAvailable = false;
+  const gitWorkspaceCloneAvailable =
+    deps.createWorkspaceRuntime !== undefined &&
+    (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
   const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
     createServeFeatures({
       opts,
@@ -1375,8 +1379,7 @@ export function createServeApp(
               deps.managedScratchRoot!.canonicalRoot,
             ),
           ),
-      gitWorkspaceCloneAvailable:
-        deps.createWorkspaceRuntime !== undefined && isGitAvailable(),
+      gitWorkspaceCloneAvailable,
       // `realtime_voice` keeps meaning "a native Host can attach": shipped
       // clients answer it with a macOS install prompt. `appLocals` also feeds
       // dynamic capabilities installed after boot (e.g. `session_pr_refresh`).
@@ -3541,10 +3544,9 @@ export function createServeApp(
   });
 
   // Dynamic workspace registration.
-  const workspaceGitCloner =
-    deps.createWorkspaceRuntime !== undefined && isGitAvailable()
-      ? createWorkspaceGitCloner()
-      : undefined;
+  const workspaceGitCloner = gitWorkspaceCloneAvailable
+    ? createWorkspaceGitCloner()
+    : undefined;
   const workspaceManagementHandle = registerWorkspaceManagementRoutes(app, {
     maxRegisteredWorkspaces,
     workspaceRegistry,

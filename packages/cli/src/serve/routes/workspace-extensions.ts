@@ -882,8 +882,9 @@ export function registerWorkspaceExtensionRoutes(
   if (workspaceRegistry) {
     let observedGeneration: number | undefined;
     let reconciling = false;
+    let stopped = false;
     const reconcileExternalGeneration = async (): Promise<void> => {
-      if (reconciling) return;
+      if (stopped || reconciling) return;
       reconciling = true;
       try {
         const manager = primaryController.createExtensionManager(
@@ -971,7 +972,10 @@ export function registerWorkspaceExtensionRoutes(
       30_000,
     );
     generationPoller.unref();
-    const stopReconciler = () => clearInterval(generationPoller);
+    const stopReconciler = () => {
+      stopped = true;
+      clearInterval(generationPoller);
+    };
     if (deps.onReconcilerStop) {
       deps.onReconcilerStop(stopReconciler, () => {
         void reconcileExternalGeneration();

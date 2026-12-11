@@ -21,14 +21,14 @@ import {
   type PrCommandScannerSpawn,
 } from '@qwen-code/qwen-code-core/services/pr-command-scanner.js';
 import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
+  readSessionPrs,
   SESSION_PR_LIST_LIMIT,
-  Storage,
   upsertSessionPr,
   writeSessionPrs,
-  SessionService,
-} from '@qwen-code/qwen-code-core';
-import { readSessionPrs } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
   fetchGitHubPullRequests,

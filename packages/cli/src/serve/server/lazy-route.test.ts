@@ -270,6 +270,23 @@ describe('lazy-route lifecycle and safety primitives', () => {
       syncGate.resolve();
       await syncLoading;
       expect(syncCleanup).toHaveBeenCalledTimes(1);
+
+      // Case 4 (R3-6): stopSync() after ensureLoaded() tears down the already-registered
+      // cleanup synchronously once, stays idempotent on repeat calls, and swallows rejections.
+      const loadedApp = express();
+      const loadedCleanup = vi.fn(() =>
+        Promise.reject(new Error('teardown failed')),
+      );
+      const loadedHandle = mountLazyRoutes(loadedApp, {
+        match: (req) => req.path === '/loaded-sync',
+        register: async () => loadedCleanup,
+      });
+      await loadedHandle.ensureLoaded();
+      expect(() => loadedHandle.stopSync()).not.toThrow();
+      expect(loadedCleanup).toHaveBeenCalledTimes(1);
+      expect(() => loadedHandle.stopSync()).not.toThrow();
+      expect(loadedCleanup).toHaveBeenCalledTimes(1);
+      await new Promise((r) => setTimeout(r, 10));
     });
   });
 
@@ -368,10 +385,34 @@ describe('lazy-route lifecycle and safety primitives', () => {
       await new Promise((r) => setTimeout(r, 20));
       expect(acquireVoiceLease).not.toHaveBeenCalled();
     });
+
+    it('enforces the 1 MiB pre-attach cap cumulatively across multiple sub-limit frames (R3-7)', async () => {
+      const acquireVoiceLease = vi.fn();
+      mockState.voiceCreateHandler.mockImplementation(() => () => {
+        acquireVoiceLease();
+      });
+
+      const onConnection = createLazyVoiceWsConnectionHandler('/ws', {
+        acquireVoiceLease,
+      } as never);
+      const ws = new FakeSocket();
+      onConnection(ws as never, {} as never);
+      // Four 256 KiB frames hit exactly 1 MiB without closing.
+      for (let i = 0; i < 4; i++) {
+        ws.emit('message', Buffer.alloc(256 * 1024), true);
+      }
+      expect(ws.close).not.toHaveBeenCalled();
+      // One more byte crosses the cumulative 1 MiB limit and triggers 1009.
+      ws.emit('message', Buffer.alloc(1), true);
+      expect(ws.close).toHaveBeenCalledWith(1009, 'Message too big.');
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(acquireVoiceLease).not.toHaveBeenCalled();
+    });
   });
 
   describe('createLazyWorkspaceSkillsStatusProvider', () => {
-    it('defers creation until first call, retries on load error, and disposes if closed while loading', async () => {
+    it('defers creation until first call, retries on load error, and disposes once when closed after load or while loading (R3-4)', async () => {
       const dispose = vi.fn(async () => {});
       const inner = Object.assign(
         vi.fn(async (cwd: string) => ({ cwd, skills: [] })),
@@ -389,7 +430,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
       await unused.dispose?.();
       expect(mockState.skillsProviderCreate).not.toHaveBeenCalled();
 
-      // 2. Failed creation resets cache and allows retry.
+      // 2. Failed creation resets cache and allows retry; repeat dispose is idempotent.
       mockState.skillsImportError = new Error('boom');
       const retryable = createLazyWorkspaceSkillsStatusProvider({
         workspaceTrusted: true,
@@ -405,7 +446,83 @@ describe('lazy-route lifecycle and safety primitives', () => {
       retryable.invalidate?.('/ws');
       expect(inner.invalidate).toHaveBeenCalledWith('/ws');
       await retryable.dispose?.();
+      await retryable.dispose?.();
       expect(dispose).toHaveBeenCalledTimes(1);
+
+      // 3. Disposing while the dynamic import is still in flight sets `closed`
+      // before the `.then` continuation runs, disposes the freshly created
+      // provider strictly once, and waits for its async dispose to finish.
+      const inflightDisposeGate = deferred();
+      const inflightDispose = vi.fn(() => inflightDisposeGate.promise);
+      const inflightInner = Object.assign(
+        vi.fn(async (cwd: string) => ({ cwd, skills: [] })),
+        {
+          snapshot: vi.fn(async (cwd: string) => ({ cwd, snapshot: true })),
+          invalidate: vi.fn(),
+          dispose: inflightDispose,
+        },
+      );
+      mockState.skillsProviderCreate.mockReturnValueOnce(inflightInner);
+      const racing = createLazyWorkspaceSkillsStatusProvider({
+        workspaceTrusted: true,
+      });
+      const pendingCall = racing('/ws');
+      let disposeSettled = false;
+      const disposing = racing.dispose!().then(() => {
+        disposeSettled = true;
+      });
+      await pendingCall;
+      expect(inflightDispose).toHaveBeenCalledTimes(1);
+      expect(disposeSettled).toBe(false);
+      inflightDisposeGate.resolve();
+      await disposing;
+      expect(disposeSettled).toBe(true);
+      expect(inflightDispose).toHaveBeenCalledTimes(1);
+
+      // 4. A late call arriving after an idle dispose() already returned
+      // immediately disposes the newly constructed provider via `if (closed)`.
+      const lateDispose = vi.fn(async () => {});
+      const lateInner = Object.assign(
+        vi.fn(async (cwd: string) => ({ cwd, skills: [] })),
+        {
+          snapshot: vi.fn(async (cwd: string) => ({ cwd, snapshot: true })),
+          invalidate: vi.fn(),
+          dispose: lateDispose,
+        },
+      );
+      mockState.skillsProviderCreate.mockReturnValueOnce(lateInner);
+      const alreadyClosed = createLazyWorkspaceSkillsStatusProvider({
+        workspaceTrusted: true,
+      });
+      await alreadyClosed.dispose!();
+      await alreadyClosed('/ws');
+      expect(lateDispose).toHaveBeenCalledTimes(1);
+
+      // 5. A synchronous throw from provider.dispose() during in-flight close
+      // is captured inside disposePromise instead of rejecting the active read.
+      const throwingDispose = vi.fn(() => {
+        throw new Error('sync dispose boom');
+      });
+      const throwingInner = Object.assign(
+        vi.fn(async (cwd: string) => ({ cwd, skills: [] })),
+        {
+          snapshot: vi.fn(async (cwd: string) => ({ cwd, snapshot: true })),
+          invalidate: vi.fn(),
+          dispose: throwingDispose,
+        },
+      );
+      mockState.skillsProviderCreate.mockReturnValueOnce(throwingInner);
+      const throwingProvider = createLazyWorkspaceSkillsStatusProvider({
+        workspaceTrusted: true,
+      });
+      const readDuringClose = throwingProvider('/ws');
+      const disposeDuringClose = throwingProvider.dispose!();
+      await expect(readDuringClose).resolves.toEqual({
+        cwd: '/ws',
+        skills: [],
+      });
+      await expect(disposeDuringClose).rejects.toThrow('sync dispose boom');
+      expect(throwingDispose).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -477,6 +594,129 @@ describe('lazy-route lifecycle and safety primitives', () => {
         mounted.stopHostedPackagePreparation?.(),
       ).resolves.toBeUndefined();
       await expect(mounted.stopHostedWorkPoll?.()).resolves.toBeUndefined();
+    });
+
+    it('invokes app.locals.stopHostedMountHandbacks during non-pull lazy drain without double-calling in pull mode (R3-1)', async () => {
+      const stopPkgPrep = vi.fn(async () => {});
+      const stopWorkPoll = vi.fn(async () => {});
+      const stopHandbacks = vi.fn();
+
+      // Non-pull lazy mount (no configuredWorkUrl -> subsystem returns no drainHostedHarness).
+      mockState.hostedMountSubsystem.mockImplementationOnce(
+        ({
+          routeTarget,
+          parentApp,
+        }: {
+          routeTarget: express.Application;
+          parentApp: express.Application;
+        }) => {
+          parentApp.locals['stopHostedMountHandbacks'] = stopHandbacks;
+          routeTarget.get('/internal/hosted-harness/v1/instance', (_req, res) =>
+            res.json({ ok: true }),
+          );
+          return {
+            stopHostedPackagePreparation: stopPkgPrep,
+            stopHostedWorkPoll: stopWorkPoll,
+          };
+        },
+      );
+
+      const nonPullApp = express();
+      const nonPullMounted = mountHostedHarnessRoutes(nonPullApp, {
+        hostedHarness: { instanceId: 'h1', bootId: 'b1' } as never,
+        opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+        getPort: () => 0,
+        primaryBoundWorkspace: '/ws',
+        configuredWorkUrl: undefined,
+        sseAdmissionCaps: {} as never,
+      });
+
+      const res = await request(nonPullApp).get(
+        '/internal/hosted-harness/v1/instance',
+      );
+      expect(res.status).toBe(200);
+      await nonPullMounted.drainHostedHarness?.();
+      expect(stopPkgPrep).toHaveBeenCalledTimes(1);
+      expect(stopWorkPoll).toHaveBeenCalledTimes(1);
+      expect(stopHandbacks).toHaveBeenCalledTimes(1);
+
+      // Even if stopHostedPackagePreparation rejects, stopHostedWorkPoll and
+      // stopHostedMountHandbacks still run via finally.
+      const failPkgPrep = vi.fn(async () => {
+        throw new Error('prep stop failed');
+      });
+      const stillStopWorkPoll = vi.fn(async () => {});
+      const stillStopHandbacks = vi.fn();
+      mockState.hostedMountSubsystem.mockImplementationOnce(
+        ({
+          routeTarget,
+          parentApp,
+        }: {
+          routeTarget: express.Application;
+          parentApp: express.Application;
+        }) => {
+          parentApp.locals['stopHostedMountHandbacks'] = stillStopHandbacks;
+          routeTarget.get('/internal/hosted-harness/v1/instance', (_req, res) =>
+            res.json({ ok: true }),
+          );
+          return {
+            stopHostedPackagePreparation: failPkgPrep,
+            stopHostedWorkPoll: stillStopWorkPoll,
+          };
+        },
+      );
+      const failingDrainApp = express();
+      const failingDrainMounted = mountHostedHarnessRoutes(failingDrainApp, {
+        hostedHarness: { instanceId: 'h1', bootId: 'b1' } as never,
+        opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+        getPort: () => 0,
+        primaryBoundWorkspace: '/ws',
+        configuredWorkUrl: undefined,
+        sseAdmissionCaps: {} as never,
+      });
+      await request(failingDrainApp).get(
+        '/internal/hosted-harness/v1/instance',
+      );
+      await expect(failingDrainMounted.drainHostedHarness?.()).rejects.toThrow(
+        'prep stop failed',
+      );
+      expect(stillStopWorkPoll).toHaveBeenCalledTimes(1);
+      expect(stillStopHandbacks).toHaveBeenCalledTimes(1);
+
+      // Pull-mode lazy mount delegates to subsystem drainHostedHarness, which
+      // already stops handbacks once; the wrapper must not call it a second time.
+      const pullStopHandbacks = vi.fn();
+      const pullDrain = vi.fn(async () => {
+        pullStopHandbacks();
+      });
+      mockState.hostedMountSubsystem.mockImplementationOnce(
+        ({
+          routeTarget,
+          parentApp,
+        }: {
+          routeTarget: express.Application;
+          parentApp: express.Application;
+        }) => {
+          parentApp.locals['stopHostedMountHandbacks'] = pullStopHandbacks;
+          routeTarget.get('/internal/hosted-harness/v1/instance', (_req, res) =>
+            res.json({ ok: true }),
+          );
+          return { drainHostedHarness: pullDrain };
+        },
+      );
+      const pullApp = express();
+      const pullMounted = mountHostedHarnessRoutes(pullApp, {
+        hostedHarness: { instanceId: 'h1', bootId: 'b1' } as never,
+        opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+        getPort: () => 0,
+        primaryBoundWorkspace: '/ws',
+        configuredWorkUrl: 'http://127.0.0.1:9999',
+        sseAdmissionCaps: {} as never,
+      });
+      await request(pullApp).get('/internal/hosted-harness/v1/instance');
+      await pullMounted.drainHostedHarness?.();
+      expect(pullDrain).toHaveBeenCalledTimes(1);
+      expect(pullStopHandbacks).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -554,6 +794,60 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(lateReconcileNow).toHaveBeenCalledTimes(1);
       (app3.locals['stopExtensionGenerationReconciler'] as () => void)();
       expect(lateStop).toHaveBeenCalledTimes(1);
+
+      // Case 4: transient bootstrap load failure logs and re-arms the 30s
+      // timer so the reconciler recovers on the next tick, and stopping
+      // cancels a re-armed timer.
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      const retryStop = vi.fn();
+      const observedInitialFlags: boolean[] = [];
+      mockState.extensionsRegister
+        .mockImplementationOnce(() => {
+          throw new Error('transient bootstrap failure');
+        })
+        .mockImplementationOnce(
+          (
+            _router: express.Application,
+            deps: {
+              runInitialReconcile?: boolean;
+              onReconcilerStop?: (s: () => void, r: () => void) => void;
+            },
+          ) => {
+            observedInitialFlags.push(Boolean(deps.runInitialReconcile));
+            deps.onReconcilerStop?.(retryStop, vi.fn());
+            return async () => {};
+          },
+        );
+      const app4 = express();
+      mountLazyWorkspaceExtensionRoutes(app4, {} as never);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(stderrSpy).toHaveBeenCalledWith(
+        expect.stringContaining('transient bootstrap failure'),
+      );
+      expect(observedInitialFlags).toEqual([]);
+      // Re-armed 30s timer retries and succeeds with runInitialReconcile=true.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(observedInitialFlags).toEqual([true]);
+      (app4.locals['stopExtensionGenerationReconciler'] as () => void)();
+      expect(retryStop).toHaveBeenCalledTimes(1);
+
+      // Stopping after a failure cancels the re-armed timer.
+      mockState.extensionsRegister.mockImplementationOnce(() => {
+        throw new Error('first attempt fails');
+      });
+      const app5 = express();
+      mountLazyWorkspaceExtensionRoutes(app5, {} as never);
+      await vi.advanceTimersByTimeAsync(30_000);
+      const callsAfterFirstFailure =
+        mockState.extensionsRegister.mock.calls.length;
+      (app5.locals['stopExtensionGenerationReconciler'] as () => void)();
+      await vi.advanceTimersByTimeAsync(35_000);
+      expect(mockState.extensionsRegister).toHaveBeenCalledTimes(
+        callsAfterFirstFailure,
+      );
+      stderrSpy.mockRestore();
     });
   });
 

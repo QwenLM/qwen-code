@@ -8,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import * as workspaceAgentsModule from '../workspace-agents.js';
 import { AcpDispatcher } from './dispatch.js';
 import { RPC } from './json-rpc.js';
 
@@ -125,5 +126,49 @@ describe('ACP HTTP agent backend rejection', () => {
       }),
     );
     expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
+  it('clears the cached agent runtime promise after a load error so a subsequent request retries', async () => {
+    const { dispatcher, connection, sendConn } = setup();
+    sendConn.mockResolvedValue('delivered');
+    const createSpy = vi
+      .spyOn(workspaceAgentsModule, 'createDaemonSubagentManager')
+      .mockImplementationOnce(() => {
+        throw new Error('transient agent runtime load failure');
+      });
+
+    await dispatcher.handle(connection, {
+      jsonrpc: '2.0',
+      id: 'first',
+      method: '_qwen/workspace/agents/list',
+      params: {},
+    });
+    expect(sendConn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'first',
+        error: expect.objectContaining({
+          code: RPC.INTERNAL_ERROR,
+        }),
+      }),
+    );
+
+    await dispatcher.handle(connection, {
+      jsonrpc: '2.0',
+      id: 'second',
+      method: '_qwen/workspace/agents/list',
+      params: {},
+    });
+    expect(createSpy).toHaveBeenCalledTimes(2);
+    expect(sendConn).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        id: 'second',
+        result: expect.objectContaining({
+          v: 1,
+          workspaceCwd: directory,
+          agents: expect.any(Array),
+        }),
+      }),
+      undefined,
+    );
   });
 });

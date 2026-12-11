@@ -134,15 +134,6 @@ import {
   parseCallerSuppliedSessionId,
 } from '@qwen-code/serve/support/config/session-id.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
-import { SetupGithubError, setupGithub } from '../../services/setup-github.js';
-import {
-  createSetupGithubFileOps,
-  resolveSetupGithubProxy,
-  sanitizeSetupGithubMessage,
-  sanitizeSetupGithubResult,
-  setupGithubEventData,
-} from '../routes/workspace-setup-github.js';
-import { parseWorkspaceVoiceUpdateParams } from '../routes/workspace-voice.js';
 import {
   redactWorkflowModeFromConfigOptions,
   redactWorkflowModeFromSessionState,
@@ -4103,7 +4094,8 @@ export class AcpDispatcher {
         }
 
         case `${QWEN_METHOD_NS}workspace/voice/set`: {
-          const update = parseWorkspaceVoiceUpdateParams(params);
+          const voiceRoute = await import('../routes/workspace-voice.js');
+          const update = voiceRoute.parseWorkspaceVoiceUpdateParams(params);
           if ('error' in update) {
             if (id !== undefined) {
               conn.sendConn(error(id, RPC.INVALID_PARAMS, update.error));
@@ -4141,18 +4133,22 @@ export class AcpDispatcher {
             }
             return;
           }
+          const [githubSvc, githubRoute] = await Promise.all([
+            import('../../services/setup-github.js'),
+            import('../routes/workspace-setup-github.js'),
+          ]);
           try {
-            const fileOps = createSetupGithubFileOps(
+            const fileOps = githubRoute.createSetupGithubFileOps(
               this.fsFactory,
               `ACP ${method}`,
               conn.clientId,
               assertGenerationOpen,
             );
             fileOps.assertCanWrite();
-            const result = await setupGithub({
+            const result = await githubSvc.setupGithub({
               cwd: this.boundWorkspace,
               workspaceRoot: this.boundWorkspace,
-              proxy: resolveSetupGithubProxy(
+              proxy: githubRoute.resolveSetupGithubProxy(
                 this.boundWorkspace,
                 this.getEnv(),
                 true,
@@ -4163,24 +4159,27 @@ export class AcpDispatcher {
             assertGenerationOpen?.();
             this.bridge.publishWorkspaceEvent({
               type: 'github_setup_completed',
-              data: setupGithubEventData(result),
+              data: githubRoute.setupGithubEventData(result),
               ...(conn.clientId ? { originatorClientId: conn.clientId } : {}),
             } as BridgeEvent);
             this.replyConn(conn, id, result as unknown);
           } catch (err) {
-            if (err instanceof SetupGithubError && id !== undefined) {
+            if (err instanceof githubSvc.SetupGithubError && id !== undefined) {
               conn.sendConn(
                 error(
                   id,
                   err.status >= 500 ? RPC.INTERNAL_ERROR : RPC.INVALID_PARAMS,
-                  sanitizeSetupGithubMessage(err.message, this.boundWorkspace),
+                  githubRoute.sanitizeSetupGithubMessage(
+                    err.message,
+                    this.boundWorkspace,
+                  ),
                   {
                     errorKind: err.code,
                     ...(err.partial
                       ? {
                           partial: true,
                           result: err.partialResult
-                            ? sanitizeSetupGithubResult(
+                            ? githubRoute.sanitizeSetupGithubResult(
                                 err.partialResult,
                                 this.boundWorkspace,
                               )

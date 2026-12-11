@@ -113,6 +113,10 @@ working:
 - `config/mcp-server-config.ts` gains `RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG`.
 - `tools/web-search-constants.ts`, `tools/artifact/derived-child.ts`, and
   `tools/monitor-sanitize.ts` gain the corresponding pure helpers.
+- `serve/hosted-harness-contract.ts` hosts `HOSTED_TURN_RECEIVED_HEADER`
+  (re-exported from `serve/hosted-turn-timing.ts`) so `hosted-harness-work-poll`
+  no longer drags `managed-session-store-fetch` and `undici` (~766 KB) into the
+  local `run-qwen-serve` and `server` static closures.
 
 Convert the two load-bearing inline type imports to `import type`.
 
@@ -135,20 +139,20 @@ scanner probe, and the voice coordinator out of the pre-listen static closure to
 `import()` at their post-listen call sites (note that `server.js` still
 evaluates worktree recovery and the voice coordinator post-listen when
 `loadServeRuntimeModules()` runs, so those two changes shrink the pre-listen
-closure rather than the post-listen server closure). The update restarter loads
-before `prRefreshBoot` starts, and `prRefreshBoot` gates its `app.locals`
-installation on an explicit `appReady` promise resolved after `createServeApp()`
-so an early microtask resolution cannot hit `app`'s temporal dead zone in
-bundled output. The device-flow registry accessor moves into a zero-dependency
-leaf module (`auth/device-flow-locals.ts`, re-exported from
-`auth/device-flow.ts`) so pre-listen shutdown keeps using the typed
-`getDeviceFlowRegistry(app)` helper without pulling `auth/device-flow.ts`.
-Provider installation moves behind `loadProviderInstallRuntime()` in
-`core-runtime.ts`, which also builds the provider setup inputs so the
-request-shaping helpers leave the pre-listen closure.
-`loadServeRuntimeModules()` takes the lazy skills-status provider instead of the
-eager one, and only loads the hosted-harness mount when
-`profile === 'hosted-harness'`.
+closure rather than the post-listen server closure). `prRefreshBoot` starts only
+after `createServeApp()` initializes `app` (and `daemonMetricsSampler` reads
+`app` via `createdAppRef.current`), making `app` temporal-dead-zone crashes
+structurally impossible in bundled output or on failed `createServeApp()` calls.
+The device-flow registry accessor moves into a zero-dependency leaf module
+(`auth/device-flow-locals.ts`, re-exported from `auth/device-flow.ts`) so
+pre-listen shutdown keeps using the typed `getDeviceFlowRegistry(app)` helper
+without pulling `auth/device-flow.ts`. Provider installation moves behind
+`loadProviderInstallRuntime()` in `core-runtime.ts`, which also builds the
+provider setup inputs so the request-shaping helpers leave the pre-listen
+closure. `loadServeRuntimeModules()` takes the lazy skills-status provider
+(which disposes at most once via `disposeLoadedOnce` even when closed while an
+import is in flight or called after shutdown) instead of the eager one, and only
+loads the hosted-harness mount when `profile === 'hosted-harness'`.
 
 ### Route-level lazy mounting
 
@@ -168,17 +172,20 @@ not leak timers; `stopSync()` serves the existing synchronous
 `mountLazyRemoteAccessRoutes()` tears down `RemoteAccessService.dispose()`
 fire-and-forget so a wedged dispose cannot hang app drain.
 `createLazyVoiceWsConnectionHandler()` buffers WebSocket frames received while
-`voice-ws.ts` is loading, drops buffered frames and skips attachment (preventing
-voice lease leaks) if the socket closes during the import, and memoizes one
-handler per mount.
+`voice-ws.ts` is loading (with a cumulative 1 MiB cap across buffered frames),
+drops buffered frames and skips attachment (preventing voice lease leaks) if the
+socket closes during the import, and memoizes one handler per mount.
 
 Applied to: hosted harness, A2A (case-insensitive with optional trailing slash),
 A2UI action, workspace extensions, workspace skills, channel management
 (including `channel-qr-logins`), daemon link, brand, usage stats, Weixin auth,
 subscription auth, memory import, workspace generation, workspace agents, remote
 access, the MCP app sandbox, GitHub PR and git remote helpers, setup GitHub, and
-voice (HTTP routes plus the WebSocket connection handler). `session-export.ts`
-loads the export renderers on demand.
+voice (HTTP routes plus the WebSocket connection handler). In
+`acp-http/dispatch.ts`, `setup-github`, `workspace-setup-github`,
+`workspace-voice`, and `workspace-agents` also load dynamically at their RPC
+call sites so `server.ts`'s lazy mounts genuinely defer those modules.
+`session-export.ts` loads the export renderers on demand.
 
 Three cases need explicit care:
 
@@ -187,8 +194,12 @@ Three cases need explicit care:
   30-second mark even if an HTTP request loaded the routes earlier. `server.ts`
   keeps a lightweight 30-second bootstrap timer that either triggers the first
   load with `runInitialReconcile: true` or invokes the loaded reconciler's
-  `reconcileNow()` callback; `app.locals.stopExtensionGenerationReconciler`
-  clears both the bootstrap timer and the loaded poller.
+  `reconcileNow()` callback; if the bootstrap load fails transiently it logs to
+  stderr and re-arms the 30-second timer so the reconciler recovers instead of
+  silently disabling itself. `registerWorkspaceExtensionRoutes` suppresses
+  reconciliation once stopped, and
+  `app.locals.stopExtensionGenerationReconciler` clears both the bootstrap timer
+  and the loaded poller.
 - **Memory-import startup recovery.** `createServeApp()` kicks off
   `memoryImportHandle.ensureLoaded()` asynchronously at boot so queued/running
   import batches recover across daemon restarts while keeping `memory-import.ts`
@@ -202,8 +213,9 @@ The hosted-harness mount lives in `hosted-harness-mount.ts`. `runQwenServe`
 preloads it only for the hosted profile and injects it; a direct
 `createServeApp({ profile: 'hosted-harness' })` caller validates
 `configuredWorkUrl` synchronously via `resolveHostedHarnessWorkUrl`, loads the
-mount lazily with one memoized promise, and starts pull mode eagerly so work
-polling does not wait for an HTTP hit.
+mount lazily with one memoized promise, tears down `stopHostedMountHandbacks`
+during non-pull lazy drain without double-calling in pull mode, and starts pull
+mode eagerly so work polling does not wait for an HTTP hit.
 
 ## Design decisions and rationale
 
@@ -220,21 +232,24 @@ polling does not wait for an HTTP hit.
 
 ## Constraints
 
-- `scripts/tests/ts-file-size-ratchet.test.js` ceilings must hold. At the merge
-  base (`f6db90d2ba0`), `run-qwen-serve.ts` stood at 12,329 lines (ceiling
-  12,343) and `server.ts` stood at 4,986 lines (ceiling 5,001); this branch
-  keeps both under their ceilings (`run-qwen-serve.ts` at 12,323 lines,
-  `server.ts` at 4,998 lines).
+- `scripts/tests/ts-file-size-ratchet.test.js` ceilings must hold. At the
+  original measurement merge base (`f6db90d2ba0`), `run-qwen-serve.ts` stood at
+  12,329 lines (ceiling 12,343) and `server.ts` stood at 4,986 lines (ceiling
+  5,001). After merging batch 1-A from `origin/main`, the ceilings stand at
+  11,878 for `run-qwen-serve.ts`, 5,001 for `server.ts`, and 6,755 for
+  `acp-http/dispatch.ts`; this branch keeps all three under their ceilings
+  (`run-qwen-serve.ts` at 11,784 lines, `server.ts` at 5,000 lines, and
+  `acp-http/dispatch.ts` at 6,753 lines).
 - `process-env-guard` still passes: no new direct `process.env` reads were added
   to guarded modules.
 
 ## Risks
 
 - A lazy route whose predicate misses a path would silently 404. Mitigated by
-  AST-enumerating every registered path (string literals, array literals, and
-  template literals) of every lazily mounted module, checking case and trailing
-  slashes, and covering regressions in `lazy-route-wiring.test.ts` plus the
-  existing route suites.
+  extracting every registered route directly from each lazy module's Express
+  `router.stack` and exercising all 21 lazy mounts end-to-end through
+  `createServeApp` in `lazy-route-wiring.test.ts` (in addition to AST path
+  audits and the existing route suites).
 - A subsystem that starts timers at registration could leak if it loads during
   shutdown. Mitigated by `stop()` awaiting the in-flight load and by
   `createLazyVoiceWsConnectionHandler()` aborting attachment if the socket
@@ -296,11 +311,15 @@ Static closures at that measurement point:
 | `core-runtime`   | 10,906.9 KB / 206 files | 353.9 KB / 28 files     | −96.8% bytes, −178 files |
 | `server`         | 21,526.9 KB / 421 files | 10,977.0 KB / 380 files | −49.0% bytes, −41 files  |
 
-After merging later upstream work the before-arm was **not** rebuilt, so the
-percentages above stay pinned to `f6db90d2ba0` rather than being restated against
-a newer base. Re-measuring only the current head gives `run-qwen-serve`
-1,918.4 KB / 110 files, `core-runtime` 353.9 KB / 28 files, and `server`
-10,978.0 KB / 380 files — the same shape, with `server` up 1 KB from upstream.
+After merging later upstream work (including batch 1-A `#19893` and `#19933`)
+the before-arm was **not** rebuilt, so the percentages above stay pinned to
+`f6db90d2ba0` rather than being restated against a newer base. Re-measuring only
+the current head after hoisting `HOSTED_TURN_RECEIVED_HEADER` into
+`hosted-harness-contract.ts` and deferring `setup-github` / `workspace-voice` in
+`acp-http/dispatch.ts` gives `run-qwen-serve` 1,916.8 KB / 111 files,
+`core-runtime` 356.6 KB / 28 files, and `server` 10,957.8 KB / 378 files —
+preserving the same slim closure with zero forbidden dependencies (including
+zero `undici`, `setup-github`, or `workspace-voice`).
 
 The two pre-listen deferrals of worktree recovery and the voice coordinator are
 effective for the closure this PR measures: both modules are absent from the

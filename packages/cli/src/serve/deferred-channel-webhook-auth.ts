@@ -5,7 +5,7 @@
  */
 
 import { createHash, timingSafeEqual } from 'node:crypto';
-import type { Request, RequestHandler } from 'express';
+import type { Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
@@ -16,6 +16,31 @@ export type ChannelWebhookConfigRuntime = {
   parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
 };
 
+export type DeferredChannelWebhookAuthenticator = (
+  req: Request,
+  res: Response,
+) => Promise<boolean>;
+
+let channelWebhookConfigRuntimePromise:
+  | Promise<ChannelWebhookConfigRuntime>
+  | undefined;
+
+export function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
+  channelWebhookConfigRuntimePromise ??= Promise.all([
+    import('../commands/channel/runtime.js'),
+    import('../commands/channel/config-utils.js'),
+  ])
+    .then(([channelRuntime, configUtils]) => ({
+      loadChannelsConfig: channelRuntime.loadChannelsConfig,
+      parseChannelWebhookConfig: configUtils.parseChannelWebhookConfig,
+    }))
+    .catch((err: unknown) => {
+      channelWebhookConfigRuntimePromise = undefined;
+      throw err;
+    });
+  return channelWebhookConfigRuntimePromise;
+}
+
 export function isChannelWebhookRequest(req: Request): boolean {
   return (
     req.method === 'POST' &&
@@ -25,10 +50,10 @@ export function isChannelWebhookRequest(req: Request): boolean {
 
 export function createDeferredChannelWebhookAuth(
   resolveSource: (channelName: string) => ChannelWebhookConfigSource,
-  runtime: ChannelWebhookConfigRuntime,
+  loadRuntime: () => Promise<ChannelWebhookConfigRuntime>,
   daemonLog: Pick<DaemonLogger, 'warn'>,
-): RequestHandler {
-  return (req, res, next) => {
+): DeferredChannelWebhookAuthenticator {
+  return async (req, res) => {
     const match = /^\/channels\/([^/]+)\/webhooks\/([^/]+)\/?$/u.exec(req.path);
     const channelName = decodeDeferredWebhookPathSegment(match?.[1]);
     const source = decodeDeferredWebhookPathSegment(match?.[2]);
@@ -39,12 +64,12 @@ export function createDeferredChannelWebhookAuth(
         reason: 'invalid webhook path',
       });
       res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
+      return false;
     }
 
     const configSource = resolveSource(channelName);
-    const secret = readDeferredWebhookSecret(
-      runtime,
+    const secret = await readDeferredWebhookSecret(
+      loadRuntime,
       configSource.workspaceCwd,
       channelName,
       source,
@@ -56,11 +81,13 @@ export function createDeferredChannelWebhookAuth(
         source,
         reason: secret ? 'secret mismatch' : 'source not configured',
       });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
+      if (!res.headersSent && !res.writableEnded) {
+        res.status(401).json({ error: 'Invalid webhook secret' });
+      }
+      return false;
     }
 
-    next();
+    return true;
   };
 }
 
@@ -75,14 +102,15 @@ function decodeDeferredWebhookPathSegment(
   }
 }
 
-function readDeferredWebhookSecret(
-  runtime: ChannelWebhookConfigRuntime,
+async function readDeferredWebhookSecret(
+  loadRuntime: () => Promise<ChannelWebhookConfigRuntime>,
   workspace: string,
   channelName: string,
   source: string,
   env?: Readonly<Record<string, string | undefined>>,
-): string | undefined {
+): Promise<string | undefined> {
   try {
+    const runtime = await loadRuntime();
     const rawConfig = runtime.loadChannelsConfig(workspace)[channelName];
     if (typeof rawConfig !== 'object' || rawConfig === null) {
       return undefined;

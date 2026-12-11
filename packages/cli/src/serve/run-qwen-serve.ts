@@ -10,7 +10,7 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
-import { X509Certificate, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
@@ -37,6 +37,18 @@ import {
   validateHostedHarnessProfile,
 } from './hosted-harness-profile.js';
 import { HOSTED_HARNESS_CAPABILITY_DIGEST_ENV } from './hosted-harness-contract.js';
+import {
+  TLS_SERVER_AUTH_OID,
+  bootParsedLeaf,
+  bootValidateServingCert,
+  certCoversHost,
+  certValidAt,
+  issuerRefusedForKeyUsage,
+  parseCertChain,
+  tlsServerPurposeDefect,
+  walkWorkerAnchorPath,
+  workerDialHost,
+} from './worker-tls-cert-chain.js';
 import { isWithinRoot } from '../config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
 import {
@@ -155,7 +167,8 @@ import {
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
-  type ChannelWebhookConfigRuntime,
+  loadChannelWebhookConfigRuntime,
+  type DeferredChannelWebhookAuthenticator,
 } from './deferred-channel-webhook-auth.js';
 import {
   applyDiskSpaceToIssues,
@@ -169,12 +182,14 @@ import {
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
-import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
-import { isGitAvailable } from './git-availability.js';
 import {
-  isLocalPathOpenAvailable,
-  isLocalTerminalAvailable,
-} from './local-path-open.js';
+  getGitAvailability,
+  primeGitAvailability,
+} from './git-availability.js';
+import {
+  createHostCapabilitiesProbe,
+  type HostCapabilities,
+} from './host-capabilities.js';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -563,7 +578,7 @@ const DEFAULT_RUNTIME_STARTUP_TIMEOUT_MS = 120_000;
 // Let the first /health response flush before evaluating the runtime graph.
 const FAST_PATH_RUNTIME_START_AFTER_HEALTH_MS = 50;
 // Keep manual/non-probed starts moving; health probes cancel this fallback.
-const FAST_PATH_RUNTIME_START_FALLBACK_MS = 1_000;
+const FAST_PATH_RUNTIME_START_FALLBACK_MS = 500;
 // Cap parked pre-transport upgrades: the park is pre-auth, so without a cap
 // an unauthenticated peer could hold one connection slot per upgrade for the
 // whole boot window.
@@ -1422,452 +1437,6 @@ export function describeWorkerTlsTrustGaps(opts: {
   return gaps;
 }
 
-/** basicConstraints, 2.5.29.19, as the contents of its OBJECT IDENTIFIER. */
-const BASIC_CONSTRAINTS_OID = Buffer.from([0x55, 0x1d, 0x13]);
-/** keyUsage, 2.5.29.15, likewise. */
-const KEY_USAGE_OID = Buffer.from([0x55, 0x1d, 0x0f]);
-/** `keyCertSign` is bit 5 of the keyUsage BIT STRING, counted from the MSB. */
-const KEY_CERT_SIGN_MASK = 0x04;
-/** TLS server key usages: digitalSignature, keyEncipherment, keyAgreement. */
-const TLS_SERVER_KEY_USAGE_MASK = 0xa8;
-const TLS_SERVER_AUTH_OID = '1.3.6.1.5.5.7.3.1';
-/** `[0] EXPLICIT Version DEFAULT v1` — the first TBSCertificate member. */
-const VERSION_TAG = 0xa0;
-/** `[3] EXPLICIT Extensions OPTIONAL` — the last one. */
-const EXTENSIONS_TAG = 0xa3;
-const SEQUENCE_TAG = 0x30;
-const BOOLEAN_TAG = 0x01;
-const INTEGER_TAG = 0x02;
-
-/** The tag of the DER element at `at`, and the `[start, end)` of its contents. */
-function derElementAt(
-  der: Buffer,
-  at: number,
-): { tag: number; start: number; end: number } | undefined {
-  const tag = der[at];
-  const header = der[at + 1];
-  if (tag === undefined || header === undefined) return undefined;
-  let start = at + 2;
-  let length = header & 0x7f;
-  if ((header & 0x80) !== 0) {
-    // Long form: the low bits count the length's own bytes. Certificates use
-    // neither the indefinite form (zero bytes) nor more than four.
-    if (length === 0 || length > 4) return undefined;
-    let value = 0;
-    for (let index = 0; index < length; index += 1) {
-      const byte = der[start + index];
-      if (byte === undefined) return undefined;
-      value = value * 0x100 + byte;
-    }
-    start += length;
-    length = value;
-  }
-  const end = start + length;
-  return end <= der.length ? { tag, start, end } : undefined;
-}
-
-/** The TBSCertificate of `cert`: the first member of the outer SEQUENCE. */
-function tbsCertificateOf(
-  cert: X509Certificate,
-): { tag: number; start: number; end: number } | undefined {
-  const certificate = derElementAt(cert.raw, 0);
-  if (certificate?.tag !== SEQUENCE_TAG) return undefined;
-  const tbs = derElementAt(cert.raw, certificate.start);
-  return tbs?.tag === SEQUENCE_TAG ? tbs : undefined;
-}
-
-/**
- * The value bytes of `cert`'s `oid` extension, or `undefined` when it carries
- * none. Searching `cert.raw` for the OID bytes instead — what this file did
- * for basicConstraints — also matches them inside a signature or a key.
- */
-function certificateExtension(
-  cert: X509Certificate,
-  oid: Buffer,
-): Buffer | undefined {
-  const der = cert.raw;
-  const tbs = tbsCertificateOf(cert);
-  if (!tbs) return undefined;
-  let at = tbs.start;
-  while (at < tbs.end) {
-    const member = derElementAt(der, at);
-    if (!member) return undefined;
-    if (member.tag !== EXTENSIONS_TAG) {
-      at = member.end;
-      continue;
-    }
-    const list = derElementAt(der, member.start);
-    if (list?.tag !== SEQUENCE_TAG) return undefined;
-    let entry = list.start;
-    while (entry < list.end) {
-      // Extension ::= SEQUENCE { extnID OID, critical BOOLEAN DEFAULT FALSE,
-      // extnValue OCTET STRING }.
-      const extension = derElementAt(der, entry);
-      if (extension?.tag !== SEQUENCE_TAG) return undefined;
-      const id = derElementAt(der, extension.start);
-      if (!id) return undefined;
-      let valueAt = id.end;
-      const critical = derElementAt(der, valueAt);
-      if (critical?.tag === BOOLEAN_TAG) valueAt = critical.end;
-      const value = derElementAt(der, valueAt);
-      if (!value) return undefined;
-      if (der.subarray(id.start, id.end).equals(oid)) {
-        return der.subarray(value.start, value.end);
-      }
-      entry = extension.end;
-    }
-    return undefined;
-  }
-  return undefined;
-}
-
-/**
- * Whether a keyUsage extension whose value is `der` allows `keyCertSign`.
- * The value wraps `BIT STRING { unusedBits, bits… }`; a certificate that
- * encodes no bit at all cannot allow it.
- */
-function keyUsageAllowsCertSign(der: Buffer): boolean {
-  const bits = derElementAt(der, 0);
-  if (!bits) return false;
-  const first = der[bits.start + 1];
-  return first !== undefined && (first & KEY_CERT_SIGN_MASK) !== 0;
-}
-
-function tlsServerPurposeDefect(cert: X509Certificate): string | undefined {
-  const keyUsage = certificateExtension(cert, KEY_USAGE_OID);
-  if (keyUsage !== undefined) {
-    const bits = derElementAt(keyUsage, 0);
-    const first = bits ? keyUsage[bits.start + 1] : undefined;
-    if (first === undefined || (first & TLS_SERVER_KEY_USAGE_MASK) === 0) {
-      return 'its keyUsage permits none of digitalSignature, keyEncipherment, or keyAgreement';
-    }
-  }
-  if (cert.keyUsage && !cert.keyUsage.includes(TLS_SERVER_AUTH_OID)) {
-    return 'its extendedKeyUsage does not include serverAuth';
-  }
-  return undefined;
-}
-
-/**
- * Whether `cert` is an X.509 v1 certificate. `version` is `[0] EXPLICIT …
- * DEFAULT v1`, and DER omits a member at its default, so a v1 certificate's
- * TBSCertificate opens straight on the serial number.
- */
-function isV1Certificate(cert: X509Certificate): boolean {
-  const tbs = tbsCertificateOf(cert);
-  return tbs !== undefined && cert.raw[tbs.start] !== VERSION_TAG;
-}
-
-/**
- * Whether OpenSSL would refuse to let the SELF-SIGNED `cert` issue the
- * certificate below it — `check_ca()` in `v3_purp.c`, in the same order.
- *
- * `X509Certificate.ca` alone is not that answer: it is `false` for an explicit
- * `basicConstraints CA:FALSE`, for an X.509 v1 / no-extension root (old
- * internal PKIs, `openssl x509 -req -signkey`) that OpenSSL accepts, and for a
- * v3 root carrying only `keyUsage keyCertSign` that OpenSSL also accepts.
- * Reading basicConstraints' presence alone is not it either: a v3 root with
- * other extensions but no basicConstraints and no keyCertSign is one OpenSSL
- * refuses, and this diagnostic reported it anchored.
- *
- * Every branch is measured on Node v22.23.0 / OpenSSL 3.0.13 as a real
- * `tls.connect` against a server holding a leaf the root signed, with the
- * fullchain as the trust store — the shape a channel worker gets:
- *
- * - v3, subjectKeyIdentifier only …………………… INVALID_PURPOSE  (refused)
- * - v3, keyUsage keyCertSign, no basicConstraints … authorized (accepted)
- * - v3, basicConstraints CA:TRUE + keyCertSign …… authorized (accepted)
- * - v1, no extensions ……………………………………… authorized (accepted)
- * - v3, CA:TRUE but keyUsage WITHOUT keyCertSign … refused (keyUsage first)
- * - v3, CA:FALSE but keyUsage WITH keyCertSign …… INVALID_PURPOSE (refused)
- */
-function cannotIssueCertificates(cert: X509Certificate): boolean {
-  const keyUsage = certificateExtension(cert, KEY_USAGE_OID);
-  // keyUsage, where present, must allow certificate signing whatever
-  // basicConstraints goes on to say.
-  if (keyUsage !== undefined && !keyUsageAllowsCertSign(keyUsage)) return true;
-  if (certificateExtension(cert, BASIC_CONSTRAINTS_OID) !== undefined) {
-    return !cert.ca;
-  }
-  // No basicConstraints: a self-signed v1 root is still a CA (`X509_check_ca`
-  // returns 3), and so is a certificate whose keyUsage allows certificate
-  // signing (4). Nothing else is.
-  return !isV1Certificate(cert) && keyUsage === undefined;
-}
-
-/** Whether `cert`'s validity window contains `now`. */
-function certValidAt(cert: X509Certificate, now: number): boolean {
-  return (
-    new Date(cert.validFrom).getTime() <= now &&
-    new Date(cert.validTo).getTime() >= now
-  );
-}
-
-function isSelfSignedCert(x509: X509Certificate): boolean {
-  if (x509.subject !== x509.issuer) return false;
-  try {
-    return x509.verify(x509.publicKey);
-  } catch {
-    // Unsupported key type: assume self-signed rather than warn on a guess.
-    return true;
-  }
-}
-
-// Base64 never contains `-`, so the body match cannot run past its own
-// end marker and cannot backtrack.
-const PEM_CERTIFICATE_BLOCK =
-  /-----BEGIN CERTIFICATE-----[^-]*-----END CERTIFICATE-----/g;
-
-/**
- * Every certificate in a PEM serving file, leaf first. `X509Certificate` reads
- * only the first block of a bundle, so a fullchain file has to be split before
- * any of it past the leaf can be reasoned about. A non-PEM (DER) buffer has no
- * blocks to split and is handed over whole.
- */
-function parseCertChain(cert: Buffer): X509Certificate[] {
-  const blocks = cert.toString('utf8').match(PEM_CERTIFICATE_BLOCK);
-  if (!blocks) {
-    try {
-      return [new X509Certificate(cert)];
-    } catch {
-      return [];
-    }
-  }
-  const chain: X509Certificate[] = [];
-  for (const block of blocks) {
-    try {
-      chain.push(new X509Certificate(block));
-    } catch {
-      // One malformed block does not make the rest of the file unusable.
-    }
-  }
-  return chain;
-}
-
-/**
- * The leaf boot validation and the workers' loader both read out of a serving
- * file: `X509Certificate` takes the FIRST column-0 block and nothing else.
- * `parseCertChain` deliberately reads more loosely so the rest of the chain can
- * be reasoned about; only this is the certificate the daemon actually serves.
- */
-function bootParsedLeaf(cert: Buffer): X509Certificate | undefined {
-  try {
-    return new X509Certificate(cert);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * Whether `issuer` signed `cert` — name match plus signature, the two questions
- * OpenSSL asks before it asks whether the issuer is ALLOWED to issue.
- *
- * `X509Certificate.checkIssued` folds the third question in: it enforces the
- * issuer's keyUsage and returns false for an issuer whose keyUsage lacks
- * `keyCertSign`. Using it as the search predicate meant such an issuer was
- * never FOUND, so the walk fell through to the generic unanchored gap, whose
- * cause, predicted error code and remedy are all wrong for that shape (the
- * issuing chain IS in the bundle, the handshake fails `key usage does not
- * include certificate signing`, and no NODE_EXTRA_CA_CERTS change can fix it).
- * Splitting the questions lets `cannotIssueAsIntermediate` name it instead.
- */
-function certIssuedBy(cert: X509Certificate, issuer: X509Certificate): boolean {
-  try {
-    return cert.issuer === issuer.subject && cert.verify(issuer.publicKey);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Why OpenSSL refuses to let `cert` issue the certificate below it — the two
- * causes `X509Certificate.ca === false` folds together, which the gap message
- * has to tell apart because they take different fixes.
- *
- * Measured on Node v22.23.0 / OpenSSL 3.0.13 as real worker-shape handshakes:
- * a CA:TRUE intermediate whose keyUsage omits `keyCertSign` reports
- * `ca === false` and fails `invalid CA certificate` — reissuing it "with
- * CA:TRUE", what this message used to advise, changes nothing.
- */
-function issuerRefusedForKeyUsage(cert: X509Certificate): boolean {
-  const keyUsage = certificateExtension(cert, KEY_USAGE_OID);
-  return keyUsage !== undefined && !keyUsageAllowsCertSign(keyUsage);
-}
-
-/**
- * The `pathLenConstraint` of `cert`'s basicConstraints, or `undefined` when it
- * carries none. `BasicConstraints ::= SEQUENCE { cA BOOLEAN DEFAULT FALSE,
- * pathLenConstraint INTEGER (0..MAX) OPTIONAL }`, and DER omits `cA` at its
- * default — so the INTEGER is either the first member or the second.
- */
-function pathLengthConstraint(cert: X509Certificate): number | undefined {
-  const value = certificateExtension(cert, BASIC_CONSTRAINTS_OID);
-  if (!value) return undefined;
-  const sequence = derElementAt(value, 0);
-  if (sequence?.tag !== SEQUENCE_TAG) return undefined;
-  let at = sequence.start;
-  const first = derElementAt(value, at);
-  if (!first) return undefined;
-  if (first.tag === BOOLEAN_TAG) at = first.end;
-  const integer = derElementAt(value, at);
-  if (integer?.tag !== INTEGER_TAG) return undefined;
-  let length = 0;
-  for (let index = integer.start; index < integer.end; index += 1) {
-    const byte = value[index];
-    if (byte === undefined) return undefined;
-    length = length * 0x100 + byte;
-  }
-  return length;
-}
-
-/**
- * Walks the leaf up through the certificates the workers actually hold, and
- * reports both whether the walk terminated on a self-signed anchor and the
- * certificates it relied on. Workers get the whole bundle as their trust
- * store, so a fullchain that walks up to a self-signed root anchors fine even
- * though the leaf never could alone — and every member the walk leaned on is
- * a member whose own validity window the handshake will enforce.
- */
-function walkWorkerAnchorPath(
-  leaf: X509Certificate,
-  chain: readonly X509Certificate[],
-  /**
-   * The instant the report samples trust at. The issuer preference must judge
-   * the same clock the caller's per-member validity flags do, or the walk can
-   * anchor through a certificate the report then contradicts.
-   */
-  now: number,
-  /**
-   * Whether `leaf` is a certificate the workers' loader actually hands them.
-   * It is not when the caller had to PREPEND the boot-parsed leaf because the
-   * serving file's own block is not one the loader takes.
-   */
-  leafHeldByWorkers = true,
-): {
-  anchored: boolean;
-  path: readonly X509Certificate[];
-  /** Set when the walk terminated on a self-signed cert that is not a CA. */
-  nonCaTerminator?: X509Certificate;
-  /** Set when the walk reached an issuer OpenSSL will not let issue. */
-  incapableIssuer?: X509Certificate;
-  /** Set when a CA's basicConstraints pathLenConstraint is exceeded. */
-  pathLengthViolation?: { cert: X509Certificate; constraint: number };
-  /**
-   * Set when the walk would have terminated on a self-signed LEAF the workers
-   * do not hold — an anchor that exists only in this model.
-   */
-  unheldSelfSignedLeaf?: X509Certificate;
-} {
-  let next: X509Certificate | undefined = leaf;
-  const walked = new Set<string>();
-  const path: X509Certificate[] = [];
-  let pathLengthViolation:
-    | { cert: X509Certificate; constraint: number }
-    | undefined;
-  while (next) {
-    const current: X509Certificate = next;
-    path.push(current);
-    // `pathLenConstraint` caps how many intermediates may sit BELOW this CA.
-    // It rides inside the same basicConstraints value the capability checks
-    // already read, and went unread: a `pathlen:0` root over one intermediate
-    // walked to `anchored: true` with zero gaps while every worker handshake
-    // failed PATH_LENGTH_EXCEEDED (measured, exact worker shape).
-    if (path.length > 1 && pathLengthViolation === undefined) {
-      const constraint = pathLengthConstraint(current);
-      const intermediatesBelow = path.length - 2;
-      if (constraint !== undefined && intermediatesBelow > constraint) {
-        pathLengthViolation = { cert: current, constraint };
-      }
-    }
-    if (isSelfSignedCert(current)) {
-      // OpenSSL applies its CA test to certificates that sign OTHER
-      // certificates, not to a self-signed leaf trusted at depth 0. Measured
-      // on Node 22: a CA:FALSE self-signed leaf in its own trust store
-      // handshakes fine, while the same shape used as an issuer fails
-      // INVALID_PURPOSE — so the constraint binds only past the leaf.
-      if (path.length > 1 && cannotIssueCertificates(current)) {
-        return { anchored: false, path, nonCaTerminator: current };
-      }
-      // R8-1: a self-signed certificate verifies only when it is ITSELF in
-      // the trust store, so a leaf the workers never receive cannot terminate
-      // their walk — however completely it terminates this one. The
-      // fingerprint check upstream only decides whether to prepend it; once
-      // prepended it self-anchored at path length 1 and boot reported zero
-      // gaps. Measured on Node v22.23.0: a self-signed loopback leaf exported
-      // with `openssl x509 -trustout` (a `TRUSTED CERTIFICATE` block, which
-      // `createSecureContext` accepts and the loader skips) plus an unrelated
-      // root is served green while every worker handshake fails
-      // DEPTH_ZERO_SELF_SIGNED_CERT with an EMPTY stderr — the silent-green
-      // outage this diagnostic exists to catch.
-      if (path.length === 1 && !leafHeldByWorkers) {
-        return { anchored: false, path, unheldSelfSignedLeaf: current };
-      }
-      return pathLengthViolation
-        ? { anchored: false, path, pathLengthViolation }
-        : { anchored: true, path };
-    }
-    walked.add(current.fingerprint256);
-    const issuers = chain.filter(
-      (candidate) =>
-        !walked.has(candidate.fingerprint256) &&
-        certIssuedBy(current, candidate),
-    );
-    // A renewed CA leaves two certificates in the bundle that share a subject
-    // AND a key, so both verify what they issued. Taking whichever one came
-    // first reported the expired copy as the path the handshake depends on and
-    // told the operator to renew a CA they had already renewed, while the
-    // merged bundle authorizes through the renewed copy. OpenSSL may use
-    // either, so prefer the copy that is usable now.
-    const issuer: X509Certificate | undefined =
-      issuers.find((candidate) => certValidAt(candidate, now)) ?? issuers[0];
-    // `certIssuedBy` asks only "did this sign that": name match plus signature.
-    // OpenSSL asks a second question of every certificate it uses AS an issuer,
-    // and answering only the first is how a chain that walks THROUGH an
-    // incapable intermediate got reported anchored while every worker
-    // handshake failed. Measured on Node 22 / OpenSSL 3 with real handshakes:
-    // an explicit CA:FALSE intermediate and a v3 intermediate with no
-    // basicConstraints both fail INVALID_PURPOSE, and a keyCertSign-only v3
-    // intermediate fails INVALID_CA.
-    if (issuer && !isSelfSignedCert(issuer) && !issuer.ca) {
-      return { anchored: false, path, incapableIssuer: issuer };
-    }
-    next = issuer;
-  }
-  return pathLengthViolation
-    ? { anchored: false, path, pathLengthViolation }
-    : { anchored: false, path };
-}
-
-/**
- * WHATWG `URL.hostname` keeps the brackets on an IPv6 literal (`[::1]`), and
- * `isIP` does not recognise the bracketed form — so an unstripped host falls
- * through to the DNS-name branch of the SAN check, where it can never match
- * the iPAddress SAN such a certificate actually carries.
- */
-function workerDialHost(daemonUrl: string): string | undefined {
-  try {
-    const hostname = new URL(daemonUrl).hostname;
-    if (!hostname) return undefined;
-    return hostname.startsWith('[') && hostname.endsWith(']')
-      ? hostname.slice(1, -1)
-      : hostname;
-  } catch {
-    return undefined;
-  }
-}
-
-function certCoversHost(x509: X509Certificate, host: string): boolean {
-  try {
-    // IP literals need an iPAddress SAN — checkServerIdentity has no CN
-    // fallback for them — while names go through the normal host match.
-    return isIP(host)
-      ? Boolean(x509.checkIP(host))
-      : Boolean(x509.checkHost(host));
-  } catch {
-    return true;
-  }
-}
-
 /**
  * Pull the `context.fileName` snapshot out of merged settings into a
  * typed string, falling back to `undefined` when the value is missing
@@ -2372,25 +1941,6 @@ function loadSettingsRuntimeModules(): Promise<{
   return settingsRuntimePromise;
 }
 
-let channelWebhookConfigRuntimePromise:
-  | Promise<ChannelWebhookConfigRuntime>
-  | undefined;
-function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
-  channelWebhookConfigRuntimePromise ??= Promise.all([
-    import('../commands/channel/runtime.js'),
-    import('../commands/channel/config-utils.js'),
-  ])
-    .then(([channelRuntime, configUtils]) => ({
-      loadChannelsConfig: channelRuntime.loadChannelsConfig,
-      parseChannelWebhookConfig: configUtils.parseChannelWebhookConfig,
-    }))
-    .catch((err: unknown) => {
-      channelWebhookConfigRuntimePromise = undefined;
-      throw err;
-    });
-  return channelWebhookConfigRuntimePromise;
-}
-
 async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
   const [
     serverModule,
@@ -2512,9 +2062,8 @@ function currentServeFeaturesForRunQwenServe(
   currentSessionSchedulingAvailable: boolean,
   workspaceGenerationOptionsAvailable: boolean,
   env: Readonly<Record<string, string | undefined>>,
-  nativeDirectoryPickerAvailable: boolean,
-  localPathOpenAvailable: boolean,
-  localTerminalOpenAvailable: boolean,
+  hostCapabilities: HostCapabilities,
+  gitWorkspaceCloneAvailable: boolean,
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
     requireAuth: opts.requireAuth === true,
@@ -2550,16 +2099,14 @@ function currentServeFeaturesForRunQwenServe(
     // Advertise the same host-conditional and WS feature flags as the runtime
     // path (serve-features.ts) so the bootstrap `/capabilities` window doesn't
     // briefly under-report them.
-    nativeDirectoryPickerAvailable,
+    ...hostCapabilities,
     workspaceRuntimeAvailable,
-    localPathOpenAvailable,
-    localTerminalOpenAvailable,
     // The production wiring below always registers these, so the bootstrap
     // envelope must not under-report them either — the runtime envelope
     // serves all five once the app is up.
     dynamicWorkspaceRegistrationAvailable: true,
     scratchWorkspaceRegistrationAvailable: true,
-    gitWorkspaceCloneAvailable: isGitAvailable(),
+    gitWorkspaceCloneAvailable,
     standaloneSessionsAvailable: true,
     sessionPrRefreshAvailable:
       opts.profile !== 'hosted-harness' && isSessionPrRefreshEnabledByEnv(env),
@@ -2584,9 +2131,8 @@ function createBootstrapCapabilities(input: {
   workspaceGenerationOptionsAvailable: boolean;
   permissionPolicy: PermissionPolicy | undefined;
   env: Readonly<Record<string, string | undefined>>;
-  nativeDirectoryPickerAvailable: boolean;
-  localPathOpenAvailable: boolean;
-  localTerminalOpenAvailable: boolean;
+  hostCapabilities: HostCapabilities;
+  gitWorkspaceCloneAvailable: boolean;
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
@@ -2603,9 +2149,8 @@ function createBootstrapCapabilities(input: {
       input.currentSessionSchedulingAvailable,
       input.workspaceGenerationOptionsAvailable,
       input.env,
-      input.nativeDirectoryPickerAvailable,
-      input.localPathOpenAvailable,
-      input.localTerminalOpenAvailable,
+      input.hostCapabilities,
+      input.gitWorkspaceCloneAvailable,
     ),
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
@@ -2770,6 +2315,7 @@ function createBootstrapServeApp(input: {
   getChannelWorkerSnapshots: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
 }): Application {
   const {
@@ -2791,16 +2337,10 @@ function createBootstrapServeApp(input: {
     getChannelWorkerSnapshots,
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
+    hostCapabilities,
     onHealthServed,
   } = input;
   const app = express();
-  // The probe stats `/dev/console` (macOS) or scans `PATH` for `zenity`
-  // (Linux), and both bootstrap endpoints below rebuild their envelope per
-  // request, so evaluate it once here — the runtime path likewise probes once,
-  // at `createApp` time (server.ts).
-  const nativeDirectoryPickerAvailable = isNativeDirectoryPickerAvailable();
-  const localPathOpenAvailable = isLocalPathOpenAvailable();
-  const localTerminalOpenAvailable = isLocalTerminalAvailable();
 
   installSelfOriginStripMiddleware(app, getPort, opts.hostname);
   // Same admission order as the runtime app (createServeApp): Host gate, then
@@ -2866,6 +2406,11 @@ function createBootstrapServeApp(input: {
       res.status(503).json(runtimeStartupEnvelope(runtimeError));
       return;
     }
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
     res.status(200).json(
       createBootstrapCapabilities({
         opts,
@@ -2875,13 +2420,11 @@ function createBootstrapServeApp(input: {
         sessionArtifactsPersistenceAvailable,
         workspaceRuntimeAvailable,
         currentSessionSchedulingAvailable,
-        workspaceGenerationOptionsAvailable:
-          await getWorkspaceGenerationOptionsAvailable(),
+        workspaceGenerationOptionsAvailable,
         permissionPolicy,
         env: process.env,
-        nativeDirectoryPickerAvailable,
-        localPathOpenAvailable,
-        localTerminalOpenAvailable,
+        hostCapabilities,
+        gitWorkspaceCloneAvailable,
       }),
     );
   });
@@ -2895,8 +2438,11 @@ function createBootstrapServeApp(input: {
       });
       return;
     }
-    const workspaceGenerationOptionsAvailable =
-      await getWorkspaceGenerationOptionsAvailable();
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
     const runtimeError = getRuntimeError();
     // Same gate the runtime applies (see runQwenServeImpl): pinned journal
     // flags or a budget with no usable pool disable growth, so the
@@ -3058,9 +2604,8 @@ function createBootstrapServeApp(input: {
           currentSessionSchedulingAvailable,
           workspaceGenerationOptionsAvailable,
           process.env,
-          nativeDirectoryPickerAvailable,
-          localPathOpenAvailable,
-          localTerminalOpenAvailable,
+          hostCapabilities,
+          gitWorkspaceCloneAvailable,
         ),
       },
       runtime: {
@@ -3152,7 +2697,7 @@ function createDelegatingServeApp(
     startRuntime?: () => boolean;
     runtimeReady?: Promise<void>;
     authenticateDeferredRuntimeRequest?: RequestHandler;
-    authenticateDeferredChannelWebhookRequest?: RequestHandler;
+    authenticateDeferredChannelWebhookRequest?: DeferredChannelWebhookAuthenticator;
     isPreAuthRequest?: (req: Request) => boolean | Promise<boolean>;
   } = {},
 ): Application {
@@ -3173,22 +2718,25 @@ function createDelegatingServeApp(
           startedAt: new Date(),
           path: 'joined',
         };
-        const webhookRequest = isChannelWebhookRequest(req);
-        const authGate = webhookRequest
-          ? (options.authenticateDeferredChannelWebhookRequest ??
-            options.authenticateDeferredRuntimeRequest)
+        const webhookAuth = isChannelWebhookRequest(req)
+          ? options.authenticateDeferredChannelWebhookRequest
+          : undefined;
+        const authGate = webhookAuth
+          ? undefined
           : options.authenticateDeferredRuntimeRequest;
-        // A rejecting predicate must not 500 every deferred request —
-        // fail closed to the bearer gate instead.
         const preAuthExempted =
-          authGate !== undefined &&
+          (webhookAuth !== undefined || authGate !== undefined) &&
           (await Promise.resolve(options.isPreAuthRequest?.(req)).catch(
             () => false,
           )) === true;
-        if (authGate && !preAuthExempted) {
-          if (!runSynchronousRequestGate(authGate, req, res, next)) {
-            return;
+        let webhookPassed = false;
+        if (!preAuthExempted) {
+          if (webhookAuth) {
+            webhookPassed = await webhookAuth(req, res);
+            if (!webhookPassed) return;
           }
+          if (authGate && !runSynchronousRequestGate(authGate, req, res, next))
+            return;
         }
         setDeferredRuntimeRequestTiming(req, timing);
         if (options.startRuntime()) {
@@ -3197,10 +2745,11 @@ function createDelegatingServeApp(
         try {
           await options.runtimeReady;
         } catch {
-          if (preAuthExempted) {
+          if (preAuthExempted || webhookPassed) {
             // The bootstrap app serves the failure envelope only behind its
-            // bearer gate, which a pre-auth navigation cannot pass — answer
-            // here so the browser sees the startup failure, not a 401.
+            // bearer gate, which neither a pre-auth navigation nor a
+            // secret-authenticated webhook can pass — answer here so the
+            // caller sees the startup failure, not a 401.
             res.status(503).json(RUNTIME_STARTUP_FAILED_ENVELOPE);
             return;
           }
@@ -3898,38 +3447,7 @@ async function runQwenServeImpl(
           `${err instanceof Error ? err.message : String(err)}`,
       );
     }
-    // Fail loud at boot on an expired (or unparseable) certificate. Node's
-    // https.createServer happily starts with an expired cert, then every TLS
-    // handshake is rejected client-side (NET::ERR_CERT_DATE_INVALID) while
-    // /health stays green — a silent outage that's hard to diagnose. Surface
-    // it here with an actionable message instead.
-    let x509: X509Certificate;
-    try {
-      x509 = new X509Certificate(cert);
-    } catch (err) {
-      throw new Error(
-        `--tls-cert "${opts.tlsCert}" is not a valid certificate: ` +
-          `${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-    const now = Date.now();
-    if (new Date(x509.validTo).getTime() < now) {
-      throw new Error(
-        `--tls-cert "${opts.tlsCert}" expired on ${x509.validTo}. ` +
-          `Renew the certificate and restart.`,
-      );
-    }
-    // Symmetric to the expiry guard: a cert whose validity window hasn't
-    // started yet (notBefore > now, e.g. clock skew or a freshly minted
-    // cert) also boots cleanly but fails every handshake client-side with
-    // NET::ERR_CERT_DATE_INVALID. Fail loud here too.
-    if (new Date(x509.validFrom).getTime() > now) {
-      throw new Error(
-        `--tls-cert "${opts.tlsCert}" is not yet valid (validFrom: ` +
-          `${x509.validFrom}). Check the certificate's notBefore date or ` +
-          `the system clock.`,
-      );
-    }
+    bootValidateServingCert(cert, opts.tlsCert);
     tlsOptions = { cert, key };
     // Workers are forked with `cwd: opts.workspace`, so a relative --tls-cert
     // would resolve against the worker's cwd instead of the daemon's and load
@@ -5491,6 +5009,8 @@ async function runQwenServeImpl(
     return { bootTrustSnapshot, trustedWorkspace };
   };
 
+  const getHostCapabilities = createHostCapabilitiesProbe();
+
   const buildRuntime = async (): Promise<{
     app: Application;
     bridge: AcpSessionBridge | undefined;
@@ -5502,6 +5022,7 @@ async function runQwenServeImpl(
       resolvedCliVersion,
       trustPolicy,
       workflowTrust,
+      gitWorkspaceCloneAvailable,
     ] = await Promise.all([
       loadServeRuntimeModules({
         hostedHarness: opts.profile === 'hosted-harness',
@@ -5511,6 +5032,7 @@ async function runQwenServeImpl(
       cliVersionPromise,
       import('../config/daemon-trust-policy.js'),
       import('./workflow-ancestor-trust.js'),
+      getGitAvailability(),
     ]);
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
@@ -7696,6 +7218,7 @@ async function runQwenServeImpl(
     // (buildRuntime re-entry) can't leak the old interval + histogram —
     // symmetric with the `daemonEventLoopMonitor?.dispose()` above.
     daemonMetricsSampler?.dispose();
+    const createdAppRef: { current?: Application } = {};
     const metricsLoopDelay = monitorEventLoopDelay({ resolution: 20 });
     metricsLoopDelay.enable();
     // Delta state for the cumulative counters. CPU% = delta CPU-µs over delta
@@ -7747,13 +7270,15 @@ async function runQwenServeImpl(
           prevCpuAt = nowMs;
         }
         // Connections + rate limiter live on `app` (the createServeApp const
-        // just below); read lazily — the first tick is ≥5s out, so the forward
-        // reference is assigned by call time. Guard with `?.` (ACP HTTP and the
-        // limiter are both toggleable).
+        // just below); read via `createdAppRef.current` so an early tick
+        // after a failed createServeApp cannot hit `app`'s temporal dead zone.
+        const currentApp = createdAppRef.current;
         const acp = (
-          app.locals?.['acpHandle'] as AcpHttpHandle | undefined
+          currentApp?.locals?.['acpHandle'] as AcpHttpHandle | undefined
         )?.getSnapshot();
-        const hits = getRateLimiter(app)?.getHitCounts();
+        const hits = currentApp
+          ? getRateLimiter(currentApp)?.getHitCounts()
+          : undefined;
         const rejectedTotal = hits
           ? hits.prompt + hits.mutation + hits.read
           : 0;
@@ -7900,364 +7425,9 @@ async function runQwenServeImpl(
         })
       : undefined;
 
-    // Gate PR-refresh locals installation on `appReady` so an early microtask
-    // resolution can never touch `app` in its temporal dead zone.
-    const appRefForPrRefresh: { current?: Application } = {};
-    let resolveAppForPrRefresh!: (readyApp: Application) => void;
-    const appReadyForPrRefresh = new Promise<Application>((resolve) => {
-      resolveAppForPrRefresh = resolve;
-    });
-
     // Same lifecycle as the metrics sampler above: retire any prior timer
-    // before starting a new one (buildRuntime re-entry), unref'd inside.
-    // Dynamic import on purpose: session-pr-refresh statically pulls the
-    // SessionService chain (glob et al.), which the serve fast-path bundle
-    // closure check forbids in this pre-listen root's static closure.
+    // before building the new app (buildRuntime re-entry).
     sessionPrRefreshTimer?.dispose();
-    const gen = ++sessionPrRefreshGeneration;
-    let prRefreshBoot: Promise<void> | undefined;
-    if (opts.profile !== 'hosted-harness') {
-      prRefreshBoot = import('./server/session-pr-refresh.js')
-        .then(async (mod) => {
-          if (gen !== sessionPrRefreshGeneration) return;
-          // The module and the channel-config loader are async and loaded
-          // once; the deps are rebuilt whenever the hosted channels change.
-          // Building them only once would freeze the allowed set before the
-          // channels commit at listen — this load usually wins that race — and
-          // would never pick up a channel added later.
-          let prWatchDeps:
-            | import('./server/pr-watch-deps.js').PrWatchDeps
-            | undefined;
-          let prWatchHostsSignature: string | undefined;
-          let prWatchBuildResolved = false;
-          let prWatchSources:
-            | Omit<
-                import('./server/pr-watch-deps.js').PrWatchDepsSources,
-                'hostedGithubChannels' | 'subscription'
-              >
-            | undefined;
-          let createPrWatchDeps:
-            | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
-            | undefined;
-          let releaseOwnedPrWatch:
-            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatch
-            | undefined;
-          let readHostedGithubChannels:
-            | (() => ReadonlyArray<
-                import('./server/pr-watch-config.js').HostedGithubChannel
-              >)
-            | undefined;
-          let resolvePrWatchSubscription:
-            | typeof import('./server/pr-watch-config.js').resolvePrWatchSubscription
-            | undefined;
-          let prWatchChannelsSignature:
-            | typeof import('./server/pr-watch-config.js').prWatchChannelsSignature
-            | undefined;
-          const resolvePrWatchDeps = () => {
-            if (
-              !createPrWatchDeps ||
-              !prWatchSources ||
-              !readHostedGithubChannels ||
-              !resolvePrWatchSubscription ||
-              !prWatchChannelsSignature
-            ) {
-              return undefined;
-            }
-            const channels = readHostedGithubChannels();
-            // The whole alias input, not only its hosts: editing a channel's
-            // PR Watch Events, its Bound Session Actions or its bound-delivery
-            // switch while the daemon runs must rebuild the subscription, or
-            // the read would be frozen at startup.
-            const signature = prWatchChannelsSignature(channels);
-            // One build shared by both getters: two builds would hand the
-            // observation and the drain different lock registries. A cached
-            // build with no events is a result too, so an unchanged channel
-            // list is not parsed again every tick.
-            if (prWatchBuildResolved && signature === prWatchHostsSignature) {
-              return prWatchDeps;
-            }
-            prWatchBuildResolved = true;
-            prWatchHostsSignature = signature;
-            // Observation backs the Web Shell badge even with no prompt
-            // subscription; drainEnabled independently gates prompt delivery.
-            const subscription = resolvePrWatchSubscription(
-              sessionPrWatchConfig,
-              channels,
-              (message) => daemonLog.warn(message),
-            );
-            const previousWatchDir = prWatchDeps?.watch.watchDir;
-            prWatchDeps = createPrWatchDeps({
-              ...prWatchSources,
-              subscription,
-              hostedGithubChannels: () => channels,
-              // Keep the registry across rebuilds: a channel committing
-              // between the observation's and the drain's read must not hand
-              // them different locks for the same files.
-              ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
-            });
-            if (
-              previousWatchDir &&
-              previousWatchDir !== prWatchDeps.watch.watchDir
-            ) {
-              void releaseOwnedPrWatch?.(
-                previousWatchDir,
-                () => prWatchDeps?.watch.watchDir !== previousWatchDir,
-              ).catch((error) => {
-                daemonLog.warn(
-                  'PR watch: failed to release previous watch dir',
-                  { watchDir: previousWatchDir, error: String(error) },
-                );
-              });
-            }
-            return prWatchDeps;
-          };
-          const prWatchDepsReady = (async () => {
-            try {
-              const [
-                depsMod,
-                storeMod,
-                webhookRuntime,
-                settingsRuntime,
-                configMod,
-              ] = await Promise.all([
-                import('./server/pr-watch-deps.js'),
-                import('./server/pr-watch-store.js'),
-                loadChannelWebhookConfigRuntime(),
-                loadSettingsRuntimeModules(),
-                import('./server/pr-watch-config.js'),
-              ]);
-              if (gen !== sessionPrRefreshGeneration) return;
-              createPrWatchDeps = depsMod.createPrWatchDeps;
-              releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
-              resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
-              prWatchChannelsSignature = configMod.prWatchChannelsSignature;
-              const resolveChannelWatchHost =
-                depsMod.resolveGithubChannelWatchHost;
-              prWatchSources = {
-                workspaceRegistry,
-                wakeDormant: sessionPrWatchConfig.wakeDormant,
-                language: sessionPrWatchLanguage,
-                archiveCoordinator: () =>
-                  (
-                    app.locals as {
-                      sessionArchiveCoordinator?: SessionArchiveCoordinator;
-                    }
-                  ).sessionArchiveCoordinator,
-                conversationRuntimeActivity: () =>
-                  (
-                    app.locals as {
-                      conversationRuntimeActivity?: ConversationRuntimeActivityGate;
-                    }
-                  ).conversationRuntimeActivity,
-                restore: async (input) => {
-                  const admission = (
-                    app.locals as {
-                      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
-                    }
-                  ).requestedSessionIdAdmission;
-                  if (!admission) {
-                    throw new Error('PR watch: no session-id admission');
-                  }
-                  const restoreMod = await import(
-                    './server/session-restore.js'
-                  );
-                  return restoreMod.restoreSessionCore({
-                    action: 'resume',
-                    ...input,
-                    requestedSessionIdAdmission: admission,
-                    assertRuntimeGenerationOpen: () =>
-                      input.runtime.generationGuard?.assertOpen(),
-                    daemonLog,
-                    materializeLiveConversationDirectory: (
-                      app.locals as {
-                        materializeLiveConversationDirectory?: (
-                          sessionId: string,
-                        ) => Promise<string>;
-                      }
-                    ).materializeLiveConversationDirectory,
-                    historyPageSize: undefined,
-                    liveReplayMode: undefined,
-                    compactedReplayMode: undefined,
-                    clientId: undefined,
-                    approvalMode: undefined,
-                    restoreSource: {},
-                    isCancelled: () => false,
-                  });
-                },
-                daemonLog,
-                log: (message) => daemonLog.warn(message),
-                // The same operator cap the routes pass to their admissions, so
-                // a relayed prompt cannot outlive a route-admitted one.
-                ...(opts.promptDeadlineMs !== undefined
-                  ? { promptDeadlineMs: opts.promptDeadlineMs }
-                  : {}),
-              };
-              // Only the groups the channel grouping already attributed to a
-              // trusted workspace, so an untrusted workspace's settings never
-              // widen the allowed set or contribute to the alias.
-              readHostedGithubChannels = () => {
-                const channels: Array<
-                  import('./server/pr-watch-config.js').HostedGithubChannel
-                > = [];
-                const runtimes = workspaceRegistry.listAll();
-                for (const group of channelWorkspaceGroups ?? []) {
-                  const runtime = runtimes.find(
-                    (candidate) =>
-                      candidate.workspaceCwd === group.workspaceCwd,
-                  );
-                  if (!runtime) continue;
-                  let merged: Record<string, unknown>;
-                  try {
-                    // loadChannelsConfig defaults its second argument to
-                    // loadSettings(cwd), which loads that workspace's .env
-                    // into process.env — daemon-wide. A GH_CONFIG_DIR there
-                    // would redirect every gh read this daemon makes and so
-                    // widen the watch's allowed hosts. Load settings the way
-                    // the channel grouping does: no env injection, and no
-                    // workspace settings for an untrusted workspace.
-                    const settings = settingsRuntime.settings.loadSettings(
-                      group.workspaceCwd,
-                      {
-                        skipLoadEnvironment: true,
-                        skipWorkspaceSettings: !runtime.trusted,
-                        workspaceTrusted: runtime.trusted,
-                        // This runs on a background timer, so it must never
-                        // rewrite the user's file: without this an invalid
-                        // settings.json takes the corruption-recovery path and
-                        // is moved aside. Every other read-only load in the
-                        // daemon passes it too.
-                        preserveInvalidWorkspaceSettings: true,
-                      },
-                    );
-                    merged = webhookRuntime.loadChannelsConfig(
-                      group.workspaceCwd,
-                      settings,
-                    );
-                  } catch {
-                    continue;
-                  }
-                  // Only the channels this group actually hosts. The grouping
-                  // keys the merged config by channel name, so the selection
-                  // names are the same keys; without this every github entry
-                  // in the workspace would widen the allowed set, including
-                  // channels this daemon was never asked to host.
-                  const selected =
-                    group.selection.mode === 'all'
-                      ? undefined
-                      : new Set(group.selection.names);
-                  for (const [name, entry] of Object.entries(merged)) {
-                    if (selected && !selected.has(name)) continue;
-                    if (!entry || typeof entry !== 'object') continue;
-                    const config = entry as Record<string, unknown>;
-                    if (config['type'] !== 'github') continue;
-                    const host = resolveChannelWatchHost(config['baseUrl']);
-                    if (host === undefined) continue;
-                    channels.push({
-                      name,
-                      host,
-                      prWatchEvents: config['prWatchEvents'],
-                      boundSessionActions: config['boundSessionActions'],
-                      deliverToBoundSessions: config['deliverToBoundSessions'],
-                    });
-                  }
-                }
-                return channels;
-              };
-              // Resolve once here so the subscription is warm and the alias
-              // is logged. The "configured but unobservable" warning cannot
-              // run at this point: the timer handle is assigned after this
-              // block, and the hosted channels commit even later, so the check
-              // is deferred to the listen path below.
-              warnPrWatchWithoutTimer = () => {
-                if (sessionPrRefreshTimer) {
-                  // The timer observes; there is nothing to warn about.
-                  warnPrWatchWithoutTimer = undefined;
-                  return;
-                }
-                let deps: ReturnType<typeof resolvePrWatchDeps>;
-                try {
-                  deps = resolvePrWatchDeps();
-                } catch (error) {
-                  daemonLog.warn(
-                    `PR watch deps unavailable: ${
-                      error instanceof Error ? error.message : String(error)
-                    }`,
-                  );
-                  warnPrWatchWithoutTimer = undefined;
-                  return;
-                }
-                if (!deps?.drainEnabled) {
-                  // No prompt subscription yet. The alias needs the worker's
-                  // committed groups, which land after listen; keep the check
-                  // armed for that callback instead of consuming it here.
-                  if ((channelWorkspaceGroups?.length ?? 0) > 0) {
-                    warnPrWatchWithoutTimer = undefined;
-                  }
-                  return;
-                }
-                warnPrWatchWithoutTimer = undefined;
-                daemonLog.warn(
-                  'PR watch: an effective subscription exists but the session PR refresh timer is not running (QWEN_SESSION_PR_REFRESH_MINUTES=0); no PR-state transition will be observed.',
-                );
-              };
-              // The timer handle exists by now, and the channels may already
-              // have committed before this import finished; run the one-shot
-              // check for that ordering instead of waiting for a callback that
-              // has already fired.
-              warnPrWatchWithoutTimer();
-            } catch (error) {
-              daemonLog.warn(
-                `PR watch deps unavailable: ${error instanceof Error ? error.message : String(error)}`,
-              );
-            }
-          })();
-          const readyApp = await appReadyForPrRefresh;
-          if (gen !== sessionPrRefreshGeneration) return;
-          sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
-            workspaceRegistry,
-            daemonLog,
-            trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
-            getArchiveCoordinator: () =>
-              readyApp.locals['sessionArchiveCoordinator'] as
-                | SessionArchiveCoordinator
-                | undefined,
-            getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
-            getPrDrainDeps: () => {
-              const w = resolvePrWatchDeps();
-              return w?.drainEnabled ? w.drain : undefined;
-            },
-          });
-          const handle = sessionPrRefreshTimer;
-          stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
-          await mod.installSessionPrRefreshLocals(readyApp.locals, {
-            getTimer: () => sessionPrRefreshTimer,
-            handle,
-            daemonLog,
-            depsReady: prWatchDepsReady,
-            isCurrentGeneration: () => gen === sessionPrRefreshGeneration,
-          });
-        })
-        .catch((error) => {
-          if (
-            appRefForPrRefresh.current &&
-            gen === sessionPrRefreshGeneration
-          ) {
-            appRefForPrRefresh.current.locals['sessionPrRefreshBoot'] =
-              undefined;
-            appRefForPrRefresh.current.locals['sessionPrRefreshBound'] =
-              undefined;
-          }
-          // Degrade to "no PR-state sweep" instead of leaking an unhandled
-          // rejection: the serve fast path installs no process-level
-          // unhandledRejection handler before this runs, and Node's default
-          // for one is to exit — a failed chunk load (e.g. an in-place
-          // upgrade replacing dist/ under the running daemon) would take
-          // down every runtime, session, and connection the daemon serves.
-          daemonLog.warn(
-            `session-pr-refresh load failed: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        });
-    }
 
     // Factory for dynamically creating workspace runtimes (POST /workspaces).
     interface WorkspaceRuntimeBuildOptions {
@@ -9378,6 +8548,8 @@ async function runQwenServeImpl(
     };
 
     const app = runtime.createServeApp(opts, () => actualPort, {
+      ...getHostCapabilities(),
+      gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
         ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
@@ -9585,9 +8757,295 @@ async function runQwenServeImpl(
       | IdleAcpReclaimer
       | undefined;
     serveAppForRuntimeLifecycle.current = app;
-    appRefForPrRefresh.current = app;
-    resolveAppForPrRefresh(app);
-    if (prRefreshBoot) app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
+    createdAppRef.current = app;
+    // Start PR-refresh boot only after `app` is initialized so a fast dynamic
+    // import resolution or a failed `createServeApp` can never hit `app`'s
+    // temporal dead zone. Dynamic import on purpose: session-pr-refresh
+    // statically pulls the SessionService chain (glob et al.), which the serve
+    // fast-path bundle closure check forbids in this pre-listen root.
+    const gen = ++sessionPrRefreshGeneration;
+    if (opts.profile !== 'hosted-harness') {
+      const prRefreshBoot = import('./server/session-pr-refresh.js')
+        .then(async (mod) => {
+          if (gen !== sessionPrRefreshGeneration) return;
+          // The module and the channel-config loader are async and loaded
+          // once; the deps are rebuilt whenever the hosted channels change.
+          // Building them only once would freeze the allowed set before the
+          // channels commit at listen — this load usually wins that race — and
+          // would never pick up a channel added later.
+          let prWatchDeps:
+            | import('./server/pr-watch-deps.js').PrWatchDeps
+            | undefined;
+          let prWatchHostsSignature: string | undefined;
+          let prWatchBuildResolved = false;
+          let prWatchSources:
+            | Omit<
+                import('./server/pr-watch-deps.js').PrWatchDepsSources,
+                'hostedGithubChannels' | 'subscription'
+              >
+            | undefined;
+          let createPrWatchDeps:
+            | typeof import('./server/pr-watch-deps.js').createPrWatchDeps
+            | undefined;
+          let releaseOwnedPrWatch:
+            | typeof import('./server/pr-watch-store.js').releaseOwnedPrWatch
+            | undefined;
+          let readHostedGithubChannels:
+            | (() => ReadonlyArray<
+                import('./server/pr-watch-config.js').HostedGithubChannel
+              >)
+            | undefined;
+          let resolvePrWatchSubscription:
+            | typeof import('./server/pr-watch-config.js').resolvePrWatchSubscription
+            | undefined;
+          let prWatchChannelsSignature:
+            | typeof import('./server/pr-watch-config.js').prWatchChannelsSignature
+            | undefined;
+          const resolvePrWatchDeps = () => {
+            if (
+              !createPrWatchDeps ||
+              !prWatchSources ||
+              !readHostedGithubChannels ||
+              !resolvePrWatchSubscription ||
+              !prWatchChannelsSignature
+            ) {
+              return undefined;
+            }
+            const channels = readHostedGithubChannels();
+            const signature = prWatchChannelsSignature(channels);
+            if (prWatchBuildResolved && signature === prWatchHostsSignature) {
+              return prWatchDeps;
+            }
+            prWatchBuildResolved = true;
+            prWatchHostsSignature = signature;
+            const subscription = resolvePrWatchSubscription(
+              sessionPrWatchConfig,
+              channels,
+              (message) => daemonLog.warn(message),
+            );
+            const previousWatchDir = prWatchDeps?.watch.watchDir;
+            prWatchDeps = createPrWatchDeps({
+              ...prWatchSources,
+              subscription,
+              hostedGithubChannels: () => channels,
+              ...(prWatchDeps ? { locks: prWatchDeps.watch.locks } : {}),
+            });
+            if (
+              previousWatchDir &&
+              previousWatchDir !== prWatchDeps.watch.watchDir
+            ) {
+              void releaseOwnedPrWatch?.(
+                previousWatchDir,
+                () => prWatchDeps?.watch.watchDir !== previousWatchDir,
+              ).catch((error) => {
+                daemonLog.warn(
+                  'PR watch: failed to release previous watch dir',
+                  { watchDir: previousWatchDir, error: String(error) },
+                );
+              });
+            }
+            return prWatchDeps;
+          };
+          const prWatchDepsReady = (async () => {
+            try {
+              const [
+                depsMod,
+                storeMod,
+                webhookRuntime,
+                settingsRuntime,
+                configMod,
+              ] = await Promise.all([
+                import('./server/pr-watch-deps.js'),
+                import('./server/pr-watch-store.js'),
+                loadChannelWebhookConfigRuntime(),
+                loadSettingsRuntimeModules(),
+                import('./server/pr-watch-config.js'),
+              ]);
+              if (gen !== sessionPrRefreshGeneration) return;
+              createPrWatchDeps = depsMod.createPrWatchDeps;
+              releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
+              resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
+              prWatchChannelsSignature = configMod.prWatchChannelsSignature;
+              const resolveChannelWatchHost =
+                depsMod.resolveGithubChannelWatchHost;
+              prWatchSources = {
+                workspaceRegistry,
+                wakeDormant: sessionPrWatchConfig.wakeDormant,
+                language: sessionPrWatchLanguage,
+                archiveCoordinator: () =>
+                  (
+                    app.locals as {
+                      sessionArchiveCoordinator?: SessionArchiveCoordinator;
+                    }
+                  ).sessionArchiveCoordinator,
+                conversationRuntimeActivity: () =>
+                  (
+                    app.locals as {
+                      conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+                    }
+                  ).conversationRuntimeActivity,
+                restore: async (input) => {
+                  const admission = (
+                    app.locals as {
+                      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+                    }
+                  ).requestedSessionIdAdmission;
+                  if (!admission) {
+                    throw new Error('PR watch: no session-id admission');
+                  }
+                  const restoreMod = await import(
+                    './server/session-restore.js'
+                  );
+                  return restoreMod.restoreSessionCore({
+                    action: 'resume',
+                    ...input,
+                    requestedSessionIdAdmission: admission,
+                    assertRuntimeGenerationOpen: () =>
+                      input.runtime.generationGuard?.assertOpen(),
+                    daemonLog,
+                    materializeLiveConversationDirectory: (
+                      app.locals as {
+                        materializeLiveConversationDirectory?: (
+                          sessionId: string,
+                        ) => Promise<string>;
+                      }
+                    ).materializeLiveConversationDirectory,
+                    historyPageSize: undefined,
+                    liveReplayMode: undefined,
+                    compactedReplayMode: undefined,
+                    clientId: undefined,
+                    approvalMode: undefined,
+                    restoreSource: {},
+                    isCancelled: () => false,
+                  });
+                },
+                daemonLog,
+                log: (message) => daemonLog.warn(message),
+                ...(opts.promptDeadlineMs !== undefined
+                  ? { promptDeadlineMs: opts.promptDeadlineMs }
+                  : {}),
+              };
+              readHostedGithubChannels = () => {
+                const channels: Array<
+                  import('./server/pr-watch-config.js').HostedGithubChannel
+                > = [];
+                const runtimes = workspaceRegistry.listAll();
+                for (const group of channelWorkspaceGroups ?? []) {
+                  const runtime = runtimes.find(
+                    (candidate) =>
+                      candidate.workspaceCwd === group.workspaceCwd,
+                  );
+                  if (!runtime) continue;
+                  let merged: Record<string, unknown>;
+                  try {
+                    const settings = settingsRuntime.settings.loadSettings(
+                      group.workspaceCwd,
+                      {
+                        skipLoadEnvironment: true,
+                        skipWorkspaceSettings: !runtime.trusted,
+                        workspaceTrusted: runtime.trusted,
+                        preserveInvalidWorkspaceSettings: true,
+                      },
+                    );
+                    merged = webhookRuntime.loadChannelsConfig(
+                      group.workspaceCwd,
+                      settings,
+                    );
+                  } catch {
+                    continue;
+                  }
+                  const selected =
+                    group.selection.mode === 'all'
+                      ? undefined
+                      : new Set(group.selection.names);
+                  for (const [name, entry] of Object.entries(merged)) {
+                    if (selected && !selected.has(name)) continue;
+                    if (!entry || typeof entry !== 'object') continue;
+                    const config = entry as Record<string, unknown>;
+                    if (config['type'] !== 'github') continue;
+                    const host = resolveChannelWatchHost(config['baseUrl']);
+                    if (host === undefined) continue;
+                    channels.push({
+                      name,
+                      host,
+                      prWatchEvents: config['prWatchEvents'],
+                      boundSessionActions: config['boundSessionActions'],
+                      deliverToBoundSessions: config['deliverToBoundSessions'],
+                    });
+                  }
+                }
+                return channels;
+              };
+              warnPrWatchWithoutTimer = () => {
+                if (sessionPrRefreshTimer) {
+                  warnPrWatchWithoutTimer = undefined;
+                  return;
+                }
+                let deps: ReturnType<typeof resolvePrWatchDeps>;
+                try {
+                  deps = resolvePrWatchDeps();
+                } catch (error) {
+                  daemonLog.warn(
+                    `PR watch deps unavailable: ${
+                      error instanceof Error ? error.message : String(error)
+                    }`,
+                  );
+                  warnPrWatchWithoutTimer = undefined;
+                  return;
+                }
+                if (!deps?.drainEnabled) {
+                  if ((channelWorkspaceGroups?.length ?? 0) > 0) {
+                    warnPrWatchWithoutTimer = undefined;
+                  }
+                  return;
+                }
+                warnPrWatchWithoutTimer = undefined;
+                daemonLog.warn(
+                  'PR watch: an effective subscription exists but the session PR refresh timer is not running (QWEN_SESSION_PR_REFRESH_MINUTES=0); no PR-state transition will be observed.',
+                );
+              };
+              warnPrWatchWithoutTimer();
+            } catch (error) {
+              daemonLog.warn(
+                `PR watch deps unavailable: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
+          })();
+          sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
+            workspaceRegistry,
+            daemonLog,
+            trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
+            getArchiveCoordinator: () =>
+              app.locals['sessionArchiveCoordinator'] as
+                | SessionArchiveCoordinator
+                | undefined,
+            getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
+            getPrDrainDeps: () => {
+              const w = resolvePrWatchDeps();
+              return w?.drainEnabled ? w.drain : undefined;
+            },
+          });
+          const handle = sessionPrRefreshTimer;
+          stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
+          await mod.installSessionPrRefreshLocals(app.locals, {
+            getTimer: () => sessionPrRefreshTimer,
+            handle,
+            daemonLog,
+            depsReady: prWatchDepsReady,
+            isCurrentGeneration: () => gen === sessionPrRefreshGeneration,
+          });
+        })
+        .catch((error) => {
+          if (gen === sessionPrRefreshGeneration) {
+            app.locals['sessionPrRefreshBoot'] = undefined;
+            app.locals['sessionPrRefreshBound'] = undefined;
+          }
+          daemonLog.warn(
+            `session-pr-refresh load failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
+    }
     invalidatePrimaryServeFeaturesCache =
       (
         app.locals as {
@@ -9877,6 +9335,7 @@ async function runQwenServeImpl(
     getChannelWorkerSnapshots,
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
+    hostCapabilities: getHostCapabilities(),
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
@@ -9884,7 +9343,7 @@ async function runQwenServeImpl(
   const deferredChannelWebhookAuth = deferRuntimeUntilFirstHealth
     ? createDeferredChannelWebhookAuth(
         resolveChannelWebhookConfigSource,
-        await loadChannelWebhookConfigRuntime(),
+        loadChannelWebhookConfigRuntime,
         daemonLog,
       )
     : undefined;
@@ -11911,8 +11370,10 @@ async function runQwenServeImpl(
           }
         }
       } else if (deferRuntimeUntilFirstHealth) {
+        void primeGitAvailability();
         scheduleRuntimeStartFallback();
       } else {
+        void primeGitAvailability();
         startRuntime();
       }
 

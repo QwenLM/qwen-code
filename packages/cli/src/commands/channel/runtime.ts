@@ -109,9 +109,12 @@ export function resolveExtensionChannelEntrySpecifier(
  * Extensions declare channels in their qwen-extension.json manifest.
  */
 export async function loadChannelsFromExtensions(): Promise<number> {
+  // A failed module load is a broken build, not a missing extension. Kept out
+  // of the catch below so it propagates to the caller and fails startup loudly
+  // instead of reporting a successful start with zero extension channels.
+  const { getExtensionManager } = await import('../extensions/utils.js');
   let loaded = 0;
   try {
-    const { getExtensionManager } = await import('../extensions/utils.js');
     const extensionManager = await getExtensionManager();
     const extensions = extensionManager
       .getLoadedExtensions()
