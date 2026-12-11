@@ -220,3 +220,271 @@ test('refreshes an open mobile history from another desktop client @smoke', asyn
     await context.close().catch(() => {});
   }
 });
+
+test('ranks frequent prompts, syncs pin/delete across devices, and supports one-tap send @smoke', async ({
+  browser,
+  baseURL,
+}) => {
+  // Clear prior test's entries via the new DELETE route so this scenario starts clean.
+  for (const prior of ['desktop-original', 'desktop-followup']) {
+    const del = await fetch(`${daemon.base}/workspace/input-history`, {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ kind: 'prompt', entry: prior }),
+    });
+    expect(del.status).toBe(200);
+  }
+
+  const client = await DaemonSessionClient.createOrAttach(
+    new DaemonClient({ baseUrl: daemon.base, token }),
+    { workspaceCwd: workspace },
+    'desktop-sdk-frecency',
+  );
+  const harnessUrl = (clientId: string) => {
+    const params = new URLSearchParams({
+      daemon: daemon.base,
+      token,
+      sessionId: client.sessionId,
+      clientId,
+      cwd: workspace,
+    });
+    return `${baseURL}/e2e/live-input-history-harness.html?${params}`;
+  };
+
+  const desktopContext = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  const mobileContext = await browser.newContext({
+    ...devices['Pixel 7'],
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const desktop = await desktopContext.newPage();
+    await desktop.goto(harnessUrl('browser-desktop-frecency'));
+    await expect(editor(desktop)).toBeEditable();
+
+    // Build real history with a frequent prompt, a parameterized slash command,
+    // a bare slash command, and a one-off prompt.
+    await submit(desktop, '处理 CI 报错和评论');
+    await submit(desktop, '处理 CI 报错和评论');
+    await submit(desktop, '/review --effort high');
+    await submit(desktop, 'check build output');
+    const helpSeed = await fetch(`${daemon.base}/workspace/input-history`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ kind: 'prompt', entry: '/help' }),
+    });
+    expect(helpSeed.status).toBe(200);
+    const sentinelSeed = await fetch(`${daemon.base}/workspace/input-history`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        kind: 'prompt',
+        entry: 'daemon-seeded-sentinel',
+      }),
+    });
+    expect(sentinelSeed.status).toBe(200);
+
+    // Open history via desktop Add menu (discoverable mouse entry).
+    await desktop.getByTestId('composer-add-menu-trigger').click();
+    await desktop.getByTestId('composer-add-menu-history').click();
+    const desktopPanel = desktop.locator(
+      '[data-web-shell-composer-history-panel]',
+    );
+    await expect(desktopPanel).toBeVisible();
+
+    // Wait for daemon-seeded non-slash sentinel before asserting bare `/help`
+    // is hidden so the negative assertion cannot pass vacuously before sync.
+    await expect(desktopPanel).toContainText('daemon-seeded-sentinel');
+
+    // Frequent section surfaces the repeated prompt with ×2 badge; bare `/help`
+    // is hidden while parameterized `/review --effort high` remains searchable.
+    await expect(
+      desktopPanel.locator('[data-web-shell-history-section]'),
+    ).toHaveText(['Frequent', 'Recent']);
+    await expect(
+      desktopPanel.locator('button:has(span) > span:nth-child(2)').first(),
+    ).toHaveText('处理 CI 报错和评论');
+    await expect(
+      desktopPanel.locator('[data-web-shell-history-count]').first(),
+    ).toHaveText('×2');
+    await expect(desktopPanel).toContainText('/review --effort high');
+    await expect(desktopPanel).not.toContainText('/help');
+
+    // Keyboard ArrowDown / ArrowUp moves selection inside the history panel.
+    const searchInput = desktopPanel.locator(
+      '[data-web-shell-composer-history-search]',
+    );
+    await expect(searchInput).toBeFocused();
+    await searchInput.press('ArrowDown');
+    await expect(
+      desktopPanel
+        .locator('[data-web-shell-history-row]')
+        .nth(1)
+        .locator('button:has(span) > span:nth-child(1)'),
+    ).toHaveText('›');
+    await searchInput.press('ArrowUp');
+    await expect(
+      desktopPanel
+        .locator('[data-web-shell-history-row]')
+        .nth(0)
+        .locator('button:has(span) > span:nth-child(1)'),
+    ).toHaveText('›');
+
+    // Multi-token search matches across non-contiguous words.
+    await searchInput.fill('ci 评论');
+    await expect(
+      desktopPanel.locator('[data-web-shell-history-row]'),
+    ).toHaveCount(1);
+    await expect(desktopPanel).toContainText('处理 CI 报错和评论');
+    await searchInput.fill('');
+
+    // Pin 'check build output' on desktop -> promotes into Pinned section.
+    const buildRow = desktopPanel
+      .locator('[data-web-shell-history-row]')
+      .filter({ hasText: 'check build output' });
+    const pinPatched = desktop.waitForResponse(
+      (res) =>
+        res.request().method() === 'PATCH' &&
+        res.url().includes('/input-history'),
+    );
+    await buildRow.locator('[data-web-shell-history-pin]').click();
+    expect((await pinPatched).status()).toBe(200);
+    await expect(
+      desktopPanel.locator('[data-web-shell-history-section]'),
+    ).toHaveText(['Pinned', 'Frequent', 'Recent']);
+    await expect(
+      desktopPanel.locator('button:has(span) > span:nth-child(2)').first(),
+    ).toHaveText('check build output');
+
+    // Open mobile client -> syncs Pinned and Frequent sections from daemon.
+    const mobile = await mobileContext.newPage();
+    await mobile.goto(harnessUrl('browser-mobile-frecency'));
+    await expect(editor(mobile)).toBeEditable();
+    await mobile.locator('[data-web-shell-mobile-history]').click();
+    const mobilePanel = mobile.locator(
+      '[data-web-shell-composer-history-panel]',
+    );
+    await expect(mobilePanel).toBeVisible();
+    await expect(
+      mobilePanel.locator('[data-web-shell-history-section]'),
+    ).toHaveText(['Pinned', 'Frequent', 'Recent']);
+    await expect(
+      mobilePanel.locator('button:has(span) > span:nth-child(2)').first(),
+    ).toHaveText('check build output');
+
+    // One-tap send on mobile submits the frequent prompt directly and increments count to ×3.
+    const frequentRowMobile = mobilePanel
+      .locator('[data-web-shell-history-row]')
+      .filter({ hasText: '处理 CI 报错和评论' });
+    const sentPrompt = mobile.waitForResponse(
+      (res) =>
+        res.request().method() === 'POST' && res.url().endsWith('/prompt'),
+    );
+    await frequentRowMobile.locator('[data-web-shell-history-send]').click();
+    expect([200, 202]).toContain((await sentPrompt).status());
+    await expect(mobilePanel).toHaveCount(0);
+
+    // Reopen mobile history -> count incremented to ×3; delete pinned entry and verify sync.
+    await mobile.locator('[data-web-shell-mobile-history]').click();
+    await expect(
+      mobilePanel.locator('[data-web-shell-history-count]').first(),
+    ).toHaveText('×3');
+    const pinnedRowMobile = mobilePanel
+      .locator('[data-web-shell-history-row]')
+      .filter({ hasText: 'check build output' });
+    const deletedRes = mobile.waitForResponse(
+      (res) =>
+        res.request().method() === 'DELETE' &&
+        res.url().includes('/input-history'),
+    );
+    await pinnedRowMobile.locator('[data-web-shell-history-delete]').click();
+    expect((await deletedRes).status()).toBe(200);
+    await expect(mobilePanel).not.toContainText('check build output');
+
+    // Daemon persistence reflects ×3 count and deletion.
+    const persisted = await fetch(`${daemon.base}/workspace/input-history`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(persisted.status).toBe(200);
+    const body = (await persisted.json()) as {
+      entries: string[];
+      items: Array<{ text: string; count: number; pinned?: boolean }>;
+    };
+    expect(body.entries).not.toContain('check build output');
+    expect(body.items.find((i) => i.text === '处理 CI 报错和评论')?.count).toBe(
+      3,
+    );
+  } finally {
+    await desktopContext.close().catch(() => {});
+    await mobileContext.close().catch(() => {});
+  }
+});
+
+test('keeps usage counts for a prompt named __proto__ across a real page reload @smoke', async ({
+  browser,
+  baseURL,
+}) => {
+  const client = await DaemonSessionClient.createOrAttach(
+    new DaemonClient({ baseUrl: daemon.base, token }),
+    { workspaceCwd: workspace },
+    'desktop-sdk-proto-key',
+  );
+  const params = new URLSearchParams({
+    daemon: daemon.base,
+    token,
+    sessionId: client.sessionId,
+    clientId: 'browser-proto-key',
+    cwd: workspace,
+  });
+  const url = `${baseURL}/e2e/live-input-history-harness.html?${params}`;
+
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 900 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto(url);
+    await expect(editor(page)).toBeEditable();
+
+    // `__proto__` is a legal prompt whose text becomes the metadata key.
+    await submit(page, '__proto__');
+    await submit(page, '__proto__');
+
+    // A real reload with the history endpoint unreachable forces the counts to
+    // come back through localStorage parsing alone: with a reachable daemon the
+    // authoritative `items` snapshot would mask any local metadata loss.
+    await page.route('**/workspace/input-history*', (route) =>
+      route.request().method() === 'GET'
+        ? route.fulfill({ status: 304, body: '' })
+        : route.continue(),
+    );
+    await page.reload();
+    await expect(editor(page)).toBeEditable();
+    await submit(page, 'unrelated later prompt');
+
+    await editor(page).click();
+    await page.keyboard.press('Control+r');
+    const panel = page.locator('[data-web-shell-composer-history-panel]');
+    await expect(panel).toBeVisible();
+
+    const protoRow = panel
+      .locator('[data-web-shell-history-row]')
+      .filter({ hasText: '__proto__' });
+    await expect(protoRow).toHaveCount(1);
+    await expect(protoRow.locator('[data-web-shell-history-count]')).toHaveText(
+      '×2',
+    );
+  } finally {
+    await context.close().catch(() => {});
+  }
+});

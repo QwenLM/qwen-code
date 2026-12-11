@@ -159,6 +159,26 @@ pub(crate) fn open_regular_nofollow(path: &Path) -> SafeOpen {
     SafeOpen::Opened(file, fmeta)
 }
 
+/// Creates a brand-new regular file for an atomic cache write: `O_CREAT |
+/// O_EXCL | O_NOFOLLOW` plus mode 0600, so a planted symlink or an existing
+/// entry can never redirect the write. The caller renames it into place.
+pub(crate) fn create_new_nofollow(path: &Path) -> Option<File> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+        // OPEN_SAFE_FLAGS carries O_NOFOLLOW for this exact platform (the value
+        // differs on arm64 Linux) plus O_NONBLOCK, which is harmless on a
+        // regular file and keeps a FIFO plant from blocking the writer.
+        if OPEN_SAFE_FLAGS != 0 {
+            opts.custom_flags(OPEN_SAFE_FLAGS);
+        }
+    }
+    opts.open(path).ok()
+}
+
 pub(crate) fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
     if offset > 0 {
         file.seek(SeekFrom::Start(offset))?;

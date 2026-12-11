@@ -401,7 +401,7 @@ class EmbeddedRuntimeBrokerTest {
                         new com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
                         new com.alibaba.qwen.code.managedagent.contracts.persistence.ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/remote/workspace")));
         new com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "actor", "materialize");
+                .materialize("tenant", "workspace", "Name", "actor", "materialize", null);
         var properties = properties();
         properties.getRuntimeBroker().setProvisioner("external-workspace");
         properties.getRuntimeBroker().setIsolationClass("session");
