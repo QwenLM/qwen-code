@@ -13,6 +13,16 @@
   padding: 10px 14px;
   border-bottom: 1px solid var(--border);
   flex: 0 0 auto;
+  /* Bound the add-session picker to the split toolbar's own inline size
+     without establishing a containing block over the pane transcript below. */
+  container-type: inline-size;
+}
+
+.toolbarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
 }
 
 .backButton {
@@ -78,27 +88,67 @@
   color: var(--muted-foreground);
 }
 
-.picker {
+.pickerPanel {
   position: absolute;
   top: calc(100% + 6px);
   inset-inline-end: 0;
   z-index: 30;
-  list-style: none;
-  margin: 0;
-  padding: 4px;
-  min-width: 220px;
-  max-height: 320px;
-  overflow-y: auto;
+  width: max-content;
+  min-width: min(240px, calc(100cqi - 28px), calc(100vw - 28px));
+  max-width: min(560px, calc(100cqi - 28px), calc(100vw - 28px));
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--background);
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  overflow: hidden;
+}
+
+.pickerSearchWrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.pickerSearchIcon {
+  position: absolute;
+  inset-inline-start: 16px;
+  color: var(--muted-foreground);
+  pointer-events: none;
+}
+
+.pickerSearchInput {
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  padding-inline-start: 26px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.pickerSearchInput:focus {
+  border-color: var(--primary);
+}
+
+.picker {
+  list-style: none;
+  margin: 0;
+  padding: 4px;
+  max-height: 320px;
+  overflow-y: auto;
 }
 
 .pickerItem {
   display: flex;
-  align-items: baseline;
-  gap: 8px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
   width: 100%;
   text-align: start;
   padding: 7px 10px;
@@ -110,13 +160,20 @@
   cursor: pointer;
 }
 
+.pickerItemMain {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
 .pickerEmpty {
   padding: 7px 10px;
   color: var(--muted-foreground);
   font-size: 13px;
 }
 
-.pickerItemLabel {
+.pickerItemTitle {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -126,7 +183,7 @@
 
 /* Which workspace a session lives in — only shown on a multi-workspace daemon,
    so the single-workspace picker is unchanged. */
-.pickerItemWorkspace {
+.pickerWorkspace {
   flex: 0 0 auto;
   max-width: 45%;
   overflow: hidden;
@@ -139,8 +196,102 @@
   );
 }
 
-.pickerItem:hover {
+.pickerItemMeta {
+  font-size: 11px;
+  color: var(
+    --muted-foreground,
+    color-mix(in srgb, var(--foreground) 55%, transparent)
+  );
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pickerStatusDot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+/* Single highlight source: the roving cursor class. A :hover rule would paint
+   a second row while the keyboard cursor sits elsewhere, leaving two rows
+   looking chosen; pointer movement feeds the same cursor via onMouseMove. */
+.pickerItemActive {
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.maximizedTabStrip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 14px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--foreground) 2%, var(--background));
+  flex: 0 0 auto;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.maximizedTabStrip::-webkit-scrollbar {
+  display: none;
+}
+
+.maximizedTab {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 196px;
+  height: 24px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.maximizedTab:hover {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+}
+
+.maximizedTabActive {
+  color: var(--foreground);
+  border-color: var(--border);
+  background: var(--background);
+  font-weight: 600;
+}
+
+.maximizedTabTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tabStatusDot {
+  width: 6px;
+  height: 6px;
+  flex: 0 0 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.tabStatusRunning {
+  color: var(--success-color, #48bb78);
+}
+
+.tabStatusApproval {
+  color: var(--warning-color, #ecc94b);
+}
+
+.tabStatusError {
+  color: var(--error-color, #fc8181);
 }
 
 /* Panes fill the remaining height and share the width; each pane scrolls its
