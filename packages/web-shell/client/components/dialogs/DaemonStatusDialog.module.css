@@ -620,3 +620,266 @@
   font-size: 11px;
   color: var(--muted-foreground);
 }
+
+.overviewPanel,
+.diagnosticsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connectionToggleRow {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Promote the connection card to the front of the Overview grid while the
+   daemon is unreachable WITHOUT moving it in the DOM: rendering it in two
+   slots remounted every unkeyed sibling on a poll flip and dropped focus. */
+.connectionCardFirst {
+  order: -1;
+}
+
+.inlineValueGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 6px;
+  white-space: normal;
+}
+
+.wrapRowValue {
+  text-align: end;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.mutedMeta {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.warningValue {
+  color: var(--warning-color);
+  font-weight: 500;
+}
+
+.subWarning {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--warning-color);
+  overflow-wrap: anywhere;
+}
+
+.memoryWarning {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 45%, transparent);
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  color: var(--warning-color);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.subSection {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.subToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.subToggle:hover,
+.subToggle:focus-visible {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.breakdownBody {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.breakdownGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.breakdownLabel {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 4px;
+}
+
+.chipRowEnd {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 6px;
+  white-space: normal;
+}
+
+.scannerDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  margin-bottom: 4px;
+  padding-inline-start: 4px;
+}
+
+.monoInline {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.itemList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.itemRow {
+  padding: 6px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.itemRow:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.itemHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.itemName {
+  font-weight: 600;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.badgeGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.itemPath {
+  max-width: 100%;
+  margin-top: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.itemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.collapsibleSection {
+  border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.collapsibleHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.collapsibleHeader:hover,
+.collapsibleHeader:focus-visible {
+  background: color-mix(in srgb, var(--muted) 65%, transparent);
+}
+
+.collapsibleTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+}
+
+.collapsibleSummary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.collapsibleBody {
+  padding: 0 12px 12px;
+}
+
+.sessionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sessionLastSeen {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
