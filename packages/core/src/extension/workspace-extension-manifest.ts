@@ -66,6 +66,7 @@ export interface WorkspaceExtensionDeclaration {
   source: WorkspaceExtensionDeclaredSource;
   versionKey: string;
   enabled?: boolean;
+  settings?: Record<string, string>;
 }
 
 export interface WorkspaceExtensionsManifest {
@@ -201,6 +202,26 @@ function parseDeclaredSource(
   };
 }
 
+function parseNonSensitiveSettings(
+  raw: unknown,
+  extName: string,
+): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainRecord(raw)) {
+    throw new Error(`extensions["${extName}"].settings must be an object.`);
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== 'string') {
+      throw new Error(
+        `extensions["${extName}"].settings["${key}"] must be a string.`,
+      );
+    }
+    result[key] = value;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export function validateWorkspaceExtensionsManifest(
   raw: unknown,
 ): WorkspaceExtensionsManifest {
@@ -247,10 +268,12 @@ export function validateWorkspaceExtensionsManifest(
       throw new Error(`extensions["${name}"].enabled must be a boolean.`);
     }
     const source = parseDeclaredSource(entry['source'], name);
+    const settings = parseNonSensitiveSettings(entry['settings'], name);
     extensions[name] = {
       source,
       versionKey: versionKey.trim(),
       ...(enabled !== undefined ? { enabled } : {}),
+      ...(settings ? { settings } : {}),
     };
   }
   return {
@@ -531,6 +554,8 @@ export function upsertWorkspaceExtensionDeclaration(
       extensions: {},
     };
     const previous = findWorkspaceExtensionDeclaration(manifest, name);
+    const preservedSettings =
+      declaration.settings ?? previous?.declaration.settings;
     // `enabled` is a user preference managed by enable/disable; a reinstall must
     // not flip a deliberately disabled declaration back to enabled.
     if (previous && previous.name !== name) {
@@ -539,6 +564,7 @@ export function upsertWorkspaceExtensionDeclaration(
     manifest.extensions[name] = {
       ...declaration,
       enabled: previous?.declaration.enabled ?? declaration.enabled,
+      ...(preservedSettings ? { settings: preservedSettings } : {}),
     };
     await writeWorkspaceExtensionsManifest(workspaceDir, manifest);
     return manifest;
@@ -759,6 +785,42 @@ export function buildWorkspaceInstallDeclaration(
     workspacePath,
   );
   return declaration ? { workspacePath, declaration } : null;
+}
+
+export function resolveExistingWorkspaceDeclaration(
+  isWorkspaceTrusted: boolean,
+  activation: InitialExtensionActivation & {
+    declarationOwned?: boolean;
+    skipManifestWrite?: boolean;
+  },
+  extensionName: string,
+  useVersionedSlot: boolean,
+  installMetadata: ExtensionInstallMetadata,
+): WorkspaceExtensionDeclaration | undefined {
+  if (activation.scope !== 'workspace' || !isWorkspaceTrusted) return undefined;
+  const existing = findWorkspaceExtensionDeclaration(
+    readWorkspaceExtensionsManifest(activation.workspacePath).manifest,
+    extensionName,
+  )?.declaration;
+  if (
+    existing &&
+    !activation.skipManifestWrite &&
+    !(
+      useVersionedSlot &&
+      buildWorkspaceInstallDeclaration(
+        isWorkspaceTrusted,
+        activation,
+        installMetadata,
+      )
+    )
+  ) {
+    throw new Error(
+      `Extension "${extensionName}" is already declared in this workspace's .qwen/extensions.json. ` +
+        'A host-local install cannot override a declared extension; reinstall without --local-only ' +
+        'to update the declaration, or remove the declaration first.',
+    );
+  }
+  return existing;
 }
 
 export async function commitWorkspaceInstallDeclaration(params: {
