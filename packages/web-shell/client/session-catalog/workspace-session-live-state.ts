@@ -395,7 +395,30 @@ export function useWorkspaceSessionLiveState(
 
     const finishPoll = (state: WorkspacePollState): void => {
       state.inFlight = false;
-      if (state.interactiveRefreshRequested) void pollStates([state]);
+      if (state.interactiveRefreshRequested) {
+        void pollStates([state]);
+        return;
+      }
+      // A wake that arrived while this poll was in flight could not start a
+      // new one (beginPollContext refuses to overlap). If it recorded a
+      // refresh request after this poll had already consumed its request,
+      // the flag is gone but the request survives. Serve it now instead of
+      // leaving it for the next periodic tick — but only when an entry of
+      // this workspace still needs loading: a full re-stage of already-fresh
+      // pages would re-fetch pinned pages that just landed, undoing the
+      // dedup this hook exists for. A request with nothing left to load is
+      // moot; consume it so it cannot drive a redundant reconcile later.
+      if (
+        catalogStore.hasWorkspaceLiveStateRefreshRequest(state.workspaceCwd)
+      ) {
+        if (catalogStore.workspaceNeedsCatalogRefresh(state.workspaceCwd)) {
+          void pollStates([state]);
+        } else {
+          catalogStore.consumeWorkspaceLiveStateRefreshRequest(
+            state.workspaceCwd,
+          );
+        }
+      }
     };
 
     const handleLiveStateFailure = async (
