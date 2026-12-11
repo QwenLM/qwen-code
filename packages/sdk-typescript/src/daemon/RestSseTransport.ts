@@ -190,15 +190,10 @@ export class RestSseTransport implements DaemonTransport {
       try {
         res = await this._fetch(url, { headers, signal: fetchSignal });
       } catch (err) {
-        if (
-          degradedFromMux &&
-          !fetchSignal.aborted &&
-          err instanceof TypeError
-        ) {
-          // Both mux and legacy failed at the network layer (e.g. daemon restart);
-          // do not permanently disable multiplexing once connectivity returns.
+        // Both mux and legacy failed at the network layer (e.g. daemon restart);
+        // do not permanently disable multiplexing once connectivity returns.
+        if (degradedFromMux && !fetchSignal.aborted && err instanceof TypeError)
           this.multiplexer?.resetAvailability();
-        }
         throw err;
       } finally {
         if (connectTimer !== undefined) clearTimeout(connectTimer);

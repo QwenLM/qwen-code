@@ -596,6 +596,8 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       runtimes: [primary, secondary, untrusted],
     });
     const baseEntries = registry.listEntries();
+    const primaryGeneration = baseEntries[0]?.current;
+    if (!primaryGeneration) throw new Error('primary generation missing');
     vi.spyOn(registry, 'listEntries').mockReturnValue([
       ...baseEntries,
       {
@@ -611,12 +613,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
         appliedRevision: null,
         // A live runtime IS present: the 503 must come from the state gate,
         // not from a missing runtime.
-        current: {
-          generationId: 1,
-          policyRevision: 'rev-1',
-          runtime: primary,
-          guard: registry.primary.current?.guard,
-        },
+        current: { ...primaryGeneration, runtime: primary },
       },
       {
         workspaceId: 'ws-draining',
@@ -629,12 +626,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
         state: 'draining',
         configuredRevision: 'rev-1',
         appliedRevision: 'rev-1',
-        current: {
-          generationId: 1,
-          policyRevision: 'rev-1',
-          runtime: primary,
-          guard: registry.primary.current?.guard,
-        },
+        current: { ...primaryGeneration, runtime: primary },
       },
       {
         workspaceId: 'ws-removed',

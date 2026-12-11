@@ -25,7 +25,10 @@ import {
   useDaemonConnection,
   useDaemonTranscriptBlocks,
 } from './DaemonSessionProvider.js';
-import { useSuspendDaemonSessionEventStream } from './session-event-stream.js';
+import {
+  createSessionEventStreamSuspension,
+  useSuspendDaemonSessionEventStream,
+} from './session-event-stream.js';
 import type { DaemonConnectionState } from './types.js';
 
 function collectText(blocks: readonly DaemonTranscriptBlock[]): string {
@@ -480,15 +483,19 @@ describe('DaemonSessionProvider event stream suspension', () => {
     wire = await startWireServer();
     globalThis.fetch = createNodeHttpFetch();
 
+    // Park the loop on an open stream, then tear the provider down without
+    // resuming. The parked wait must be released by the teardown abort signal.
+    let setSuspended!: (next: boolean) => void;
     function Suspender() {
-      useSuspendDaemonSessionEventStream(true);
+      const [suspended, set] = useState(false);
+      setSuspended = set;
+      useSuspendDaemonSessionEventStream(suspended);
       return null;
     }
 
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-
     await act(async () => {
       root!.render(
         <DaemonSessionProvider
@@ -502,13 +509,11 @@ describe('DaemonSessionProvider event stream suspension', () => {
         </DaemonSessionProvider>,
       );
     });
-
-    // The suspender mounts before any stream opens, so the loop parks with no
-    // socket. Unmounting must settle that parked wait via the abort listener;
-    // without it the effect closure would stay reachable for the tab's life.
-    await waitFor(() => wire!.loadCount === 1);
-    const streamsBefore = wire.streams.length;
-    const requestsBefore = wire.requests.length;
+    await waitFor(() => wire!.streams.length === 1);
+    await act(async () => {
+      setSuspended(true);
+    });
+    await waitFor(() => wire!.streams[0]!.closed);
 
     await act(async () => {
       root!.unmount();
@@ -517,10 +522,21 @@ describe('DaemonSessionProvider event stream suspension', () => {
     await act(async () => {
       await new Promise((r) => setTimeout(r, 120));
     });
+    // No reconnect follows the teardown.
+    expect(wire.streams).toHaveLength(1);
 
-    // No stream is opened and no further requests are issued after teardown.
-    expect(wire.streams).toHaveLength(streamsBefore);
-    expect(wire.requests).toHaveLength(requestsBefore);
+    // Direct witness at the divergence point: a parked wait is released by the
+    // abort signal alone. Without that listener this await never settles and
+    // the effect closure stays reachable for the life of the tab.
+    const suspension = createSessionEventStreamSuspension({
+      current: undefined,
+    });
+    suspension.setContextSuspended(true);
+    const ctrl = new AbortController();
+    const parked = suspension.waitWhileSuspended(ctrl.signal);
+    ctrl.abort();
+    await parked;
+    expect(suspension.isSuspended()).toBe(true);
   });
 
   it('auto-resumes when the child calling useSuspendDaemonSessionEventStream unmounts', async () => {

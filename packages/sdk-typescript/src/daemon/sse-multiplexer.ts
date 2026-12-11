@@ -91,13 +91,13 @@ function unref(t: ReturnType<typeof setTimeout>): void {
 export function startConnectTimer(
   ctrl: AbortController,
   timeoutMs: number | undefined,
+  onExpire?: () => void,
 ): ReturnType<typeof setTimeout> | undefined {
   if (!timeoutMs || !Number.isFinite(timeoutMs)) return undefined;
-  const t = setTimeout(
-    () =>
-      ctrl.abort(new DOMException('Initial connect timed out', 'TimeoutError')),
-    timeoutMs,
-  );
+  const t = setTimeout(() => {
+    onExpire?.();
+    ctrl.abort(new DOMException('connect timed out', 'TimeoutError'));
+  }, timeoutMs);
   unref(t);
   return t;
 }
@@ -141,7 +141,7 @@ export async function assertEventStream(
     throw new DaemonHttpError(
       res.status,
       ct,
-      `${label}: expected content-type text/event-stream, got "${ct}"`,
+      `${label}: bad content-type ${ct}`,
     );
   }
   if (!res.body) throw new Error('No SSE body');
@@ -220,6 +220,12 @@ export function createRestSseMultiplexer(
   const subBaseUrl = (s: MuxStream) =>
     `${baseUrl}${MUX_PATH}/${encodeURIComponent(s.id)}/subscriptions`;
 
+  /** Drop a local subscription and best-effort detach it server-side. */
+  const drop = (s: MuxStream, subId: string) => {
+    s.subs.delete(subId);
+    unsub(s, subId);
+  };
+
   const unsub = (s: MuxStream, subId: string) => {
     if (s.closed) return;
     void fetchFn(`${subBaseUrl(s)}/${encodeURIComponent(subId)}`, {
@@ -277,37 +283,30 @@ export function createRestSseMultiplexer(
         const type = data['type'];
         const subId = data['subscriptionId'];
         if (typeof subId !== 'string') continue;
+        const sub = s.subs.get(subId);
+        if (!sub) continue;
         if (type === 'mux_event') {
           const ev = data['event'];
-          const sub = s.subs.get(subId);
-          if (sub && !sub.ended && isValidEvent(ev)) {
-            if (sub.buffer.length >= sub.maxQ) {
-              s.subs.delete(subId);
-              unsub(s, subId);
-              finishSub(sub, new Error('Session event queue overflow'));
-              scheduleIdle(s);
-            } else {
-              sub.buffer.push(ev);
-              wakeSub(sub);
-            }
+          if (sub.ended || !isValidEvent(ev)) continue;
+          if (sub.buffer.length < sub.maxQ) {
+            sub.buffer.push(ev);
+            wakeSub(sub);
+            continue;
           }
-        } else if (type === 'mux_subscription_closed') {
-          const sub = s.subs.get(subId);
-          if (sub) {
-            s.subs.delete(subId);
-            finishSub(
-              sub,
-              data['reason'] === 'iterator_error'
-                ? new Error(
-                    typeof data['error'] === 'string' && data['error']
-                      ? data['error']
-                      : 'Session event stream error',
-                  )
-                : undefined,
-            );
-            scheduleIdle(s);
-          }
+          unsub(s, subId);
+          finishSub(sub, new Error('Session event queue overflow'));
+        } else if (type !== 'mux_subscription_closed') {
+          continue;
+        } else {
+          finishSub(
+            sub,
+            data['reason'] === 'iterator_error'
+              ? new Error(String(data['error'] || 'session stream error'))
+              : undefined,
+          );
         }
+        s.subs.delete(subId);
+        scheduleIdle(s);
       }
     } catch (e) {
       if (!s.closed && !s.ctrl.signal.aborted) err = e;
@@ -328,16 +327,9 @@ export function createRestSseMultiplexer(
     // a deadline expiry must degrade to per-session SSE, while a caller cancel
     // or dispose must propagate unchanged.
     let connectTimedOut = false;
-    const timer =
-      timeoutMs && Number.isFinite(timeoutMs)
-        ? setTimeout(() => {
-            connectTimedOut = true;
-            ctrl.abort(
-              new DOMException('Initial connect timed out', 'TimeoutError'),
-            );
-          }, timeoutMs)
-        : undefined;
-    if (timer !== undefined) unref(timer);
+    const timer = startConnectTimer(ctrl, timeoutMs, () => {
+      connectTimedOut = true;
+    });
     let res: Response;
     try {
       res = await fetchFn(`${baseUrl}${MUX_PATH}`, {
@@ -399,7 +391,7 @@ export function createRestSseMultiplexer(
       }
       if (!id || !tok) {
         ctrl.abort();
-        throw new Error('Missing mux_ready credentials');
+        throw new Error('mux_ready missing');
       }
     }
 
@@ -433,7 +425,6 @@ export function createRestSseMultiplexer(
     }
     openWaiters += 1;
     let acquired: MuxStream | undefined;
-    let inFlightOpen: Promise<MuxStream> | undefined;
     try {
       if (!opening) {
         const p = connect(timeoutMs);
@@ -443,20 +434,14 @@ export function createRestSseMultiplexer(
         };
         p.then(clear, clear);
       }
-      inFlightOpen = opening;
       acquired = await raceAbort(opening, signal);
       acquired.pendingPosts += 1;
       return acquired;
     } finally {
       openWaiters -= 1;
-      if (!acquired) {
-        if (stream) scheduleIdle(stream);
-        else
-          inFlightOpen?.then(
-            (st) => scheduleIdle(st),
-            () => {},
-          );
-      }
+      // connect() schedules idle itself on completion, so an aborted sole
+      // waiter only needs to release an already-registered stream here.
+      if (!acquired && stream) scheduleIdle(stream);
     }
   };
 
@@ -480,10 +465,8 @@ export function createRestSseMultiplexer(
       }
 
       const subId = nextSubId();
-      const maxQ =
-        opts.maxQueued && Number.isFinite(opts.maxQueued) && opts.maxQueued > 0
-          ? Math.floor(opts.maxQueued)
-          : DEFAULT_MAX_QUEUED;
+      const q = opts.maxQueued ?? 0;
+      const maxQ = q > 0 && q < Infinity ? Math.floor(q) : DEFAULT_MAX_QUEUED;
       const sub: MuxSub = {
         id: subId,
         maxQ,
@@ -507,22 +490,22 @@ export function createRestSseMultiplexer(
       const payload: Record<string, unknown> = {
         subscriptionId: subId,
         sessionId,
-        ...(opts.workspaceCwd ? { workspace: opts.workspaceCwd } : {}),
-        ...(opts.lastEventId !== undefined
-          ? {
-              lastEventId: opts.lastEventId,
-              ...(opts.epoch !== undefined ? { epoch: opts.epoch } : {}),
-            }
-          : {}),
-        ...(opts.maxQueued !== undefined ? { maxQueued: opts.maxQueued } : {}),
-        ...(opts.clientId ? { clientId: opts.clientId } : {}),
-        ...(opts.sseConnectReason
-          ? { connectReason: opts.sseConnectReason }
-          : {}),
-        ...(opts.previousSseStreamId
-          ? { previousStreamId: opts.previousSseStreamId }
-          : {}),
       };
+      const optional: Array<[string, unknown]> = [
+        ['workspace', opts.workspaceCwd],
+        ['maxQueued', opts.maxQueued],
+        ['clientId', opts.clientId],
+        ['connectReason', opts.sseConnectReason],
+        ['previousStreamId', opts.previousSseStreamId],
+      ];
+      if (opts.lastEventId !== undefined) {
+        payload['lastEventId'] = opts.lastEventId;
+        // Pair the cursor with its bus epoch so a restarted daemon resyncs.
+        if (opts.epoch !== undefined) payload['epoch'] = opts.epoch;
+      }
+      for (const [key, value] of optional) {
+        if (value !== undefined && value !== '') payload[key] = value;
+      }
 
       let res: Response;
       let json: { eventEpoch?: unknown };
@@ -538,8 +521,7 @@ export function createRestSseMultiplexer(
             signal: postSignal,
           });
         } catch (e) {
-          s.subs.delete(subId);
-          unsub(s, subId);
+          drop(s, subId);
           if (opts.signal?.aborted) {
             throw e;
           }
@@ -551,10 +533,7 @@ export function createRestSseMultiplexer(
 
         if (!res.ok) {
           s.subs.delete(subId);
-          const { error, body } = await toHttpError(
-            res,
-            `POST ${MUX_PATH}/:streamId/subscriptions`,
-          );
+          const { error, body } = await toHttpError(res, 'POST mux subs');
           if (
             res.status === 404 &&
             isRecord(body) &&
@@ -570,8 +549,7 @@ export function createRestSseMultiplexer(
         try {
           json = (await res.json()) as { eventEpoch?: unknown };
         } catch (e) {
-          s.subs.delete(subId);
-          unsub(s, subId);
+          drop(s, subId);
           throw e;
         }
       } finally {
@@ -581,8 +559,7 @@ export function createRestSseMultiplexer(
       }
 
       if (opts.signal?.aborted) {
-        s.subs.delete(subId);
-        unsub(s, subId);
+        drop(s, subId);
         scheduleIdle(s);
         return;
       }
@@ -598,7 +575,7 @@ export function createRestSseMultiplexer(
       break;
     }
 
-    if (!bound) throw new Error('Mux SSE subscribe failed');
+    if (!bound) throw new Error('mux subscribe failed');
 
     const { s, sub, epoch } = bound;
     const onAbort = () => wakeSub(sub);
