@@ -320,10 +320,22 @@ test('mock status answers an allocated session with its own null display name', 
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/session-pr-header-desktop';
+  const secondaryCwd = '/tmp/session-pr-header-secondary';
   const scenario = createWebShellDaemonScenario({
     workspaceCwd,
     sessionId: 'session-pr-header-desktop',
     displayName: 'Primary identity',
+    capabilities: {
+      workspaces: [
+        { id: 'ws-primary', cwd: workspaceCwd, primary: true, trusted: true },
+        {
+          id: 'ws-secondary',
+          cwd: secondaryCwd,
+          primary: false,
+          trusted: true,
+        },
+      ],
+    },
   });
   await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
@@ -333,7 +345,7 @@ test('mock status answers an allocated session with its own null display name', 
     const created = await fetch('/session', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ workspaceCwd: cwd }),
+      body: JSON.stringify({ cwd }),
     });
     const allocation = (await created.json()) as { sessionId: string };
     const status = await fetch(`/session/${allocation.sessionId}/status`);
@@ -341,7 +353,7 @@ test('mock status answers an allocated session with its own null display name', 
       sessionId: string;
       displayName: string | null;
     };
-  }, workspaceCwd);
+  }, secondaryCwd);
   // A null displayName is legitimate for a freshly allocated session; falling
   // through to the scenario name would label it with another session's title.
   expect(body.sessionId).toBe('sess-alloc-1');

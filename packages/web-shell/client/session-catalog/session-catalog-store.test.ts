@@ -468,7 +468,14 @@ describe('SessionCatalogStore', () => {
     expect(peekSessionCatalogSummary(client, 's1', '/work')?.displayName).toBe(
       'Named',
     );
-    expect(peekSessionCatalogSummary(client, 's1', '/other')).toBeUndefined();
+    // Parent lookups peek across workspaces: when the preferred workspace does
+    // not hold the session, the cached row in another workspace is the answer.
+    expect(peekSessionCatalogSummary(client, 's1', '/other')?.displayName).toBe(
+      'Named',
+    );
+    expect(
+      peekSessionCatalogSummary(client, 'missing', '/work'),
+    ).toBeUndefined();
     expect(
       peekSessionCatalogSummary(client, undefined, '/work'),
     ).toBeUndefined();
