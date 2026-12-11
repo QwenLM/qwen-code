@@ -7,7 +7,7 @@
     "packages/channels/github/src/GithubAdapter.ts": 8331,
     "packages/channels/qqbot/src/QQChannel.ts": 7130,
     "packages/cli/src/acp-integration/acpAgent.ts": 19613,
-    "packages/cli/src/acp-integration/session/Session.ts": 22002,
+    "packages/cli/src/acp-integration/session/Session.ts": 22001,
     "packages/cli/src/commands/review/compose-review.ts": 10329,
     "packages/cli/src/config/settingsSchema.ts": 5820,
     "packages/cli/src/serve/acp-http/dispatch.ts": 6755,
