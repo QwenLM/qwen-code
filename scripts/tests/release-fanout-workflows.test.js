@@ -391,7 +391,7 @@ describe('reconcile-failure title matching', () => {
           '  exit 0\n' +
           'fi\n' +
           'if [ "$1" = api ] && [ "$2" = graphql ]; then\n' +
-          '  printf \'%s\\n\' \'{"data":{"repository":{"issue":{"closedByPullRequestsReferences":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}}\'\n' +
+          '  printf \'%s\\n\' \'{"data":{"repository":{"issue":{"timelineItems":{"pageInfo":{"hasPreviousPage":false},"nodes":[]}}}}}\'\n' +
           '  exit 0\n' +
           'fi\n' +
           'if [ "$1" = issue ] && [ "$2" = edit ]; then\n' +

@@ -644,7 +644,10 @@ BODY
     title_prefix="${FAILURE_TITLE_PREFIX:-Release Failed for }"
     repo_owner="${GH_REPO%/*}"
     repo_name="${GH_REPO#*/}"
-    linked_pr_query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { closedByPullRequestsReferences(first: 100, includeClosedPrs: false) { pageInfo { hasNextPage } nodes { number state url } } } } }'
+    # Timeline cross-references, not `closedByPullRequestsReferences`: the
+    # latter only sees closing-keyword links, so an open PR citing the issue
+    # as `Refs #<n>` — the shape #19475 was filed for — stays invisible.
+    linked_pr_query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT]) { pageInfo { hasPreviousPage } nodes { __typename ... on CrossReferencedEvent { source { __typename ... on PullRequest { number state url } } } } } } } }'
     existing_issues="$(
       gh issue list --repo "${GH_REPO}" \
         --state open \
@@ -662,6 +665,10 @@ BODY
       [[ -z "${existing_issue}" ]] && continue
       issue_number="$(jq -r '.number' <<< "${existing_issue}")"
       issue_url="$(jq -r '.url' <<< "${existing_issue}")"
+      # `status/ready-for-agent` and `autofix/approved` are deliberately not
+      # opt-outs: notify-failure files every release-failure issue carrying
+      # both, so honoring either would leave the whole population open and
+      # re-break #19475. Work actually under way carries `autofix/in-progress`.
       opt_out_labels="$(
         jq -r '(.labels // []) | map(.name) | map(select(. == "autofix/in-progress" or . == "status/need-information" or . == "status/need-retesting")) | unique | join(", ")' \
           <<< "${existing_issue}"
@@ -687,20 +694,22 @@ BODY
       )"; then
         linked_pr_lookup_error="gh api graphql failed while checking linked pull requests"
       elif ! jq -e '
-        type == "object"
+        (.data.repository.issue.timelineItems) as $timeline
+        | type == "object"
         and ((.errors // []) | length == 0)
-        and (.data.repository.issue | type == "object")
-        and (.data.repository.issue.closedByPullRequestsReferences | type == "object")
-        and (.data.repository.issue.closedByPullRequestsReferences.pageInfo.hasNextPage | type == "boolean")
-        and (.data.repository.issue.closedByPullRequestsReferences.nodes | type == "array")
-        and (.data.repository.issue.closedByPullRequestsReferences.nodes | all(type == "object" and (.state | type == "string") and (.url | type == "string" and length > 0)))
+        and ($timeline | type == "object")
+        and ($timeline.pageInfo.hasPreviousPage | type == "boolean")
+        and ($timeline.nodes | type == "array")
+        and ($timeline.nodes | all(type == "object" and (.source | type == "object")))
+        and ([ $timeline.nodes[] | .source | select(.__typename == "PullRequest") ]
+             | all((.state | IN("OPEN", "MERGED", "CLOSED")) and (.url | type == "string" and length > 0)))
       ' <<< "${linked_pr_response}" >/dev/null 2>&1; then
         linked_pr_lookup_error="GraphQL response for linked pull requests was incomplete or returned errors"
       fi
 
       if [[ -z "${linked_pr_lookup_error}" ]]; then
         open_linked_prs="$(
-          jq -r '.data.repository.issue.closedByPullRequestsReferences.nodes | map(select(.state == "OPEN") | .url) | unique | join(", ")' \
+          jq -r '[.data.repository.issue.timelineItems.nodes[] | .source | select(.__typename == "PullRequest" and .state == "OPEN") | .url] | unique | join(", ")' \
             <<< "${linked_pr_response}"
         )"
         if [[ -n "${open_linked_prs}" ]]; then
@@ -712,9 +721,9 @@ BODY
             "Leaving this issue open because it is linked to open pull request(s): ${open_linked_prs}."
           continue
         fi
-        if jq -e '.data.repository.issue.closedByPullRequestsReferences.pageInfo.hasNextPage == true' \
+        if jq -e '.data.repository.issue.timelineItems.pageInfo.hasPreviousPage == true' \
           <<< "${linked_pr_response}" >/dev/null; then
-          linked_pr_lookup_error="linked pull request list was truncated (hasNextPage=true)"
+          linked_pr_lookup_error="linked pull request list was truncated (hasPreviousPage=true)"
         fi
       fi
 
