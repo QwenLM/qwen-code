@@ -533,7 +533,7 @@ describe('SessionArtifactStore turn attribution', () => {
           ),
           kind: 'link',
           storage: 'external_url',
-          source: 'client',
+          source: 'tool',
           status: 'available',
           retention: 'restorable',
           clientRetained: false,
@@ -549,6 +549,12 @@ describe('SessionArtifactStore turn attribution', () => {
               updatedAt: createdAt,
             },
             { turnId: 'older', action: 'referenced', revision: 1, updatedAt },
+            {
+              turnId: 'older-replay',
+              action: 'referenced',
+              revision: 1,
+              updatedAt,
+            },
           ],
         },
       ],
@@ -557,7 +563,7 @@ describe('SessionArtifactStore turn attribution', () => {
       {
         ...link,
         metadata: { edited: true },
-        source: 'client',
+        source: 'tool',
         turnId: 'older',
       },
     ]);
@@ -569,13 +575,13 @@ describe('SessionArtifactStore turn attribution', () => {
       ]),
     });
     reader.resolveTurnOrder('live');
-    await reader.upsertMany([{ ...link, source: 'client', turnId: 'live' }]);
+    await reader.upsertMany([{ ...link, source: 'tool', turnId: 'live' }]);
     const replay = await reader.upsertMany([
       {
         ...link,
         metadata: { replayed: true },
         source: 'tool',
-        turnId: 'older',
+        turnId: 'older-replay',
       },
     ]);
     expect(replay.changes[0]?.artifact?.turnId).toBe('live');
