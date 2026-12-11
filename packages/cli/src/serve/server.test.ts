@@ -1046,6 +1046,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
   'workspace_input_history',
+  'workspace_input_history_metadata',
   'workspace_mcp_restart',
   // #4175 follow-up. Daemon hosts `POST /session/:id/recap` (wraps
   // core's `generateSessionRecap` for one-sentence session summaries).
@@ -1188,6 +1189,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
       f !== 'workspace_input_history' &&
+      f !== 'workspace_input_history_metadata' &&
       f !== 'workspace_permissions' &&
       f !== 'workspace_trust' &&
       f !== 'workspace_mcp_restart' &&
@@ -1255,6 +1257,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
   'workspace_input_history',
+  'workspace_input_history_metadata',
   'workspace_mcp_restart',
   'session_recap',
   'session_mod_rows',
