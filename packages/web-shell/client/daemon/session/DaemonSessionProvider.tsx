@@ -4176,9 +4176,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             await eventStreamSuspensionRef.current.waitWhileSuspended(
               abort.signal,
             );
-            if (disposed || abort.signal.aborted) return;
-            if (sessionRef.current !== activeSession) continue;
           }
+          if (
+            disposed ||
+            abort.signal.aborted ||
+            sessionRef.current !== activeSession
+          )
+            return;
           const boundStream = bindSessionEventStream(
             activeSession.sessionId,
             abort.signal,
