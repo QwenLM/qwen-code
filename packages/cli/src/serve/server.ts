@@ -223,6 +223,7 @@ import {
   startWorktreeRetention,
   type WorktreeRetentionController,
 } from './server/worktree-retention.js';
+import { createRetentionStopTracker } from './server/retention-stop-tracker.js';
 import {
   registerWorkspaceDiagnosticStatusRoutes,
   registerWorkspaceQualifiedDiagnosticStatusRoutes,
@@ -4438,26 +4439,11 @@ export function createServeApp(
     // own cron file + bridge.
     const keepaliveStops = new Map<string, () => void>();
     const retentions = new Map<string, WorktreeRetentionController>();
-    const stopRetentionForWorkspace = (
-      workspaceCwd: string,
-    ): Promise<void> | undefined => {
-      const controller = retentions.get(workspaceCwd);
-      if (!controller) return undefined;
-      const stopped = controller.stop();
-      retentionStops.add(stopped);
-      void stopped
-        .finally(() => retentionStops.delete(stopped))
-        .catch((error: unknown) => {
-          retentionStopFailures.add(error);
-        });
-      const remove = () => {
-        if (retentions.get(workspaceCwd) === controller) {
-          retentions.delete(workspaceCwd);
-        }
-      };
-      void stopped.then(remove, remove);
-      return stopped;
-    };
+    const stopRetentionForWorkspace = createRetentionStopTracker(
+      retentions,
+      retentionStops,
+      retentionStopFailures,
+    );
     const startKeepaliveForWorkspace = (
       runtime: WorkspaceRuntime,
       initialDelayMs = 0,
