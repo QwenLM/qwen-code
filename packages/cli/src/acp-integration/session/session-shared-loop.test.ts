@@ -1488,6 +1488,86 @@ describe('Session', () => {
       );
     });
 
+    describe('a tool-result request that never goes out', () => {
+      // The user types while the tool runs, so the request carries the input.
+      function useReadWhileTheUserTypes() {
+        const execute = useTool(core.Kind.Read, 'read_file');
+        const queued: string[] = [];
+        execute.mockImplementation(async () => {
+          queued.push('also check the changelog');
+          return { llmContent: 'done', returnDisplay: 'done' };
+        });
+        vi.mocked(mockClient.extMethod).mockImplementation(async (method) =>
+          method === 'craft/drainMidTurnQueue'
+            ? { messages: queued.splice(0), hasQueuedPrompt: false }
+            : {},
+        );
+        let pushes = 0;
+        Object.assign(mockChat, {
+          getUserContentPushCount: vi.fn(() => pushes),
+        });
+        const send = useSharedRounds();
+        send.mockImplementationOnce(() =>
+          (async function* () {
+            pushes++;
+            yield toolCall({
+              id: 'call-read',
+              name: 'read_file',
+              args: { file_path: '/tmp/a.txt' },
+            });
+            yield finished();
+          })(),
+        );
+        return send;
+      }
+      const keptResultsAndInput = () =>
+        expect(mockChat.addHistory).toHaveBeenCalledWith({
+          role: 'user',
+          parts: [
+            expect.objectContaining({
+              functionResponse: expect.objectContaining({ id: 'call-read' }),
+            }),
+            expect.objectContaining({
+              text: expect.stringContaining('also check the changelog'),
+            }),
+          ],
+        });
+
+      it('keeps the input taken with the results when the request fails', async () => {
+        const send = useReadWhileTheUserTypes();
+        send.mockImplementationOnce(() =>
+          // eslint-disable-next-line require-yield
+          (async function* () {
+            throw new Error('Request timed out before the history push');
+          })(),
+        );
+
+        await expect(prompt()).rejects.toThrow('Request timed out');
+
+        expect(send).toHaveBeenCalledTimes(2);
+        keptResultsAndInput();
+      });
+
+      it('keeps the input taken with the results when the session token limit stops it', async () => {
+        const send = useReadWhileTheUserTypes();
+        send.mockImplementationOnce(() =>
+          (async function* () {
+            yield {
+              type: core.LlmEventType.SessionTokenLimitExceeded,
+              value: { currentTokens: 120, limit: 100, message: 'over' },
+            } as RoundEvent;
+          })(),
+        );
+
+        await expect(prompt()).resolves.toMatchObject({
+          stopReason: 'max_tokens',
+        });
+
+        expect(send).toHaveBeenCalledTimes(2);
+        keptResultsAndInput();
+      });
+    });
+
     it('preserves interrupted steering without starting another prompt hook', async () => {
       useTool(core.Kind.Read, 'read_file');
       const request = vi.fn().mockImplementationOnce(async () => {
