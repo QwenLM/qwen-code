@@ -298,7 +298,14 @@ describe('HistorySearchPanel', () => {
     root.walkRules((rule) => {
       let reveals = false;
       rule.walkDecls(/^opacity$/, (decl) => {
-        if (/^1(?:\.0+)?$/.test(decl.value.trim())) reveals = true;
+        // CSS numbers and percentages are equivalent spellings of full opacity;
+        // only computationally opaque values such as var() cannot be decided here.
+        const literal = /^([+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?)(%?)$/i.exec(
+          decl.value.trim(),
+        );
+        if (literal && Number(literal[1]) === (literal[2] ? 100 : 1)) {
+          reveals = true;
+        }
       });
       if (!reveals) return;
       for (const selector of rule.selectors) {

@@ -151,13 +151,14 @@ export interface RankedInputHistoryMatch {
 - **文件行数棘轮**：`ChatEditor.tsx`（6100 行）与 `useComposerCore.ts`（7385 行）受 `scripts/ts-file-size-ratchet.json` 门控。通过拆分 `HistorySearchPanel.tsx` 与把排序/淘汰下沉至 `packages/core/src/utils/input-history.ts`，两文件均不超限。
 - **触摸指针与布局安全**：行尾操作按钮必须阻止 `mousedown` 默认失焦行为，并使用 `margin-inline-start: auto` 锚定行尾而非 `justify-content: space-between`，避免触屏按压导致同行控件横移或点击错位。
 - **多工作区隔离**：`/workspaces/:workspace/input-history` 的 `PATCH`/`DELETE` 路由必须严格校验可信工作区与未关闭 generation，绝不回落 primary runtime。
+- **旧版排序边界**：旧构建把「置顶时尚未提交的 prompt」追加到最新尾，这一状态与 v1 列表中合法的最新条目无法区分，因此取消置顶不猜测、不迁移其位置。新的置顶操作会把缺失条目放到最旧端；若需要为旧条目建立该顺序，可显式移除后重新置顶，而不是重解释 v1 历史。
 - **多语言完整覆盖**：新增文案须同步补齐 EN、zh-CN、zh-TW（不得混入简体专用字）、ru、ar 五套词典。
 
 ## 验证计划
 
 1. **Core 单元测试（`packages/core/src/utils/input-history.test.ts`）**：验证 Frecency 时间衰减、无时间戳旧记录权重、30 条置顶上限、最近 30 条保护 + 超 100 条 Frecency 淘汰、全 `count=1` 时退化为精确 FIFO、空查询分区与去重、多词查询分层排序，以及裸/带参数 `/` 命令过滤。
 2. **Daemon 存储与路由测试（`packages/cli/src/serve/workspace-input-history.test.ts`、`routes/workspace-input-history.test.ts`、`server.test.ts`）**：验证 v1→v2 兼容读取、损坏文件拒绝覆盖、连续重复提交递增 `count`、置顶/取消置顶/删除落盘与 `ETag` 刷新、多工作区信任/generation/不回落 primary，以及能力清单断言。
-3. **Web Shell 单测与 DOM 测试（`inputHistory.actions.test.ts`、`useInputHistory.test.tsx`、`useComposerCore.dom.test.tsx`、`useComposerCore.input-history-sync.dom.test.tsx`、`HistorySearchPanel.test.tsx`、`ChatEditor.test.tsx`、`i18n.test.ts`）**：验证乐观置顶/删除对陈旧 `GET` 的免疫、仅元数据变化触发的跨端面板刷新、`ArrowUp`/`ArrowDown` 导航、点击填入与行尾一键发送、桌面端带参数 `/` 保留以及旧版 daemon 降级。
+3. **Web Shell 单测与 DOM 测试（`inputHistory.actions.test.ts`、`useInputHistory.test.tsx`、`useComposerCore.dom.test.tsx`、`useComposerCore.history-search.dom.test.tsx`、`useComposerCore.input-history-sync.dom.test.tsx`、`HistorySearchPanel.test.tsx`、`ChatEditor.test.tsx`、`i18n.test.ts`）**：验证乐观置顶/删除对陈旧 `GET` 的免疫、仅元数据变化触发的跨端面板刷新、`ArrowUp`/`ArrowDown` 导航、点击填入与行尾一键发送、桌面端带参数 `/` 保留以及旧版 daemon 降级。
 4. **构建、类型检查、Lint 与棘轮门禁**：运行 `npm run build && npm run typecheck`、改动文件 ESLint/Prettier 检查以及 `scripts/tests/ts-file-size-ratchet.test.js`。
 
 ## 验收标准
