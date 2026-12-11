@@ -2695,6 +2695,8 @@ export const ZH_TW: Record<string, MessageValue> = {
     `${v?.count ?? 0} 個 hook，${v?.broken ?? 0} 個失效。開啟 Hooks 管理以停用或修復。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
+  'hooks.manage': '管理 Hooks',
+  'hooks.disableThis': '停用此 Hook',
   'workspaceHooks.title': 'Hooks',
   'workspaceHooks.loading': '正在載入 hooks…',
   'workspaceHooks.empty': '此工作區尚未配置任何 hook。',

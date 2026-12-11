@@ -931,6 +931,8 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.broken ?? 0} сломано. Откройте управление Hooks, чтобы отключить или исправить.`,
   'sidebar.overview.openFacet': (v) =>
     `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
+  'hooks.manage': 'Управление хуками',
+  'hooks.disableThis': 'Отключить этот хук',
   'workspaceHooks.title': 'Hooks',
   'workspaceHooks.loading': 'Загрузка хуков…',
   'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
