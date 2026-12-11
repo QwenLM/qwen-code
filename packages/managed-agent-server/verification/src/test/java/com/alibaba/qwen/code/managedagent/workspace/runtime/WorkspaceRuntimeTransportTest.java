@@ -471,7 +471,7 @@ class WorkspaceRuntimeTransportTest {
         bind.put("kind", "raw-file-history");
         bind.put("action", "bind");
         bind.put("state", null);
-        for (var operation : java.util.List.of(bind, Map.<String, Object>of("kind", "workspace-context"),
+        for (var operation : java.util.List.of(bind,
                 Map.<String, Object>of("kind", "raw-file-history", "action", "prepare", "promptId", "prompt-1", "paths", java.util.List.of("README.md")),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "snapshot"))) {
             fixture.transport().control(fixture.lease(), fixture.session(), operation).toCompletableFuture().join();
@@ -482,7 +482,7 @@ class WorkspaceRuntimeTransportTest {
                 Map.<String, Object>of("kind", "manifest"), Map.<String, Object>of("kind", "prepare"),
                 Map.<String, Object>of("kind", "raw-file-history"),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "rewind", "promptId", "prompt-1"),
-                Map.<String, Object>of("kind", "workspace-context", "extra", true),
+                Map.<String, Object>of("kind", "workspace-context"),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "snapshot", "extra", true),
                 Map.<String, Object>of("kind", "raw-file-history", "action", "bind", "state", Map.of("ownerSessionId", "other")))) {
             assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(), operation))
@@ -490,7 +490,7 @@ class WorkspaceRuntimeTransportTest {
         }
         verifyNoInteractions(fixture.http());
         doThrow(com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore.unavailable()).when(fixture.ownership()).requireExternalExecution(any());
-        unavailable(() -> fixture.transport().control(fixture.lease(), fixture.session(), Map.of("kind", "workspace-context")));
+        unavailable(() -> fixture.transport().control(fixture.lease(), fixture.session(), bind));
         fixture.transport().control(fixture.lease(), fixture.session(), Map.of("kind", "raw-file-history", "action", "snapshot"))
                 .toCompletableFuture().join();
         org.mockito.Mockito.clearInvocations(fixture.http());
