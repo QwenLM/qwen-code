@@ -16554,12 +16554,13 @@ describe('createAcpSessionBridge', () => {
     expect(bridge.sessionCount).toBe(0);
   });
 
-  it('keeps a channel kill failure as the stable shutdown result', async () => {
+  it('rejects a shutdown whose channel kill failed and confirms the next one', async () => {
     const handle = makeChannel();
     const failure = new Error('raw exit was not confirmed');
+    const kill = vi.fn().mockRejectedValue(failure);
     handle.channel = {
       ...handle.channel,
-      kill: vi.fn().mockRejectedValue(failure),
+      kill,
     };
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
@@ -16571,8 +16572,11 @@ describe('createAcpSessionBridge', () => {
 
     expect(second).toBe(first);
     await expect(first).rejects.toBe(failure);
-    handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
-    await expect(bridge.shutdown()).rejects.toBe(failure);
+    expect(handle.killed).toBe(true);
+    // The failure is not cached: the forced kill already ended the child, so
+    // the next shutdown confirms the teardown without killing again.
+    await expect(bridge.shutdown()).resolves.toBeUndefined();
+    expect(kill).toHaveBeenCalledOnce();
   });
 
   it('waits for every live channel before reporting a shutdown failure', async () => {
