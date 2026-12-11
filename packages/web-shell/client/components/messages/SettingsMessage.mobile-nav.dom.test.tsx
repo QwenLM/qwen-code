@@ -918,4 +918,56 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
     expect(active?.textContent).toContain('Model');
     expect(onNavigationChange).not.toHaveBeenCalled();
   });
+
+  it('keeps the category memo stable across re-renders that pass fresh section elements', () => {
+    // App hands SettingsMessage brand-new JSX for connections/archived/directories
+    // and a fresh modelManagement object on every render (live-state polling ticks
+    // while Settings is open). Depending on those nodes would rebuild the groups
+    // each render and re-run the URL-repair effect, re-emitting the same repair.
+    const onNavigationChange = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const state = makeState([boolSetting()], vi.fn());
+    const renderWithFreshSections = () =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={state}
+              embedded
+              initialCategory="Archived"
+              onNavigationChange={onNavigationChange}
+              onLanguageChange={() => {}}
+              onOutputLanguageChange={() => {}}
+              onThemeChange={() => {}}
+              onSubDialog={() => {}}
+              chatWidthMode="1000"
+              onChatWidthModeChange={() => {}}
+              connections={
+                <div data-testid="connections-panel">connections</div>
+              }
+              archivedSessions={undefined}
+              workspaceDirectoriesSection={<div>dirs</div>}
+              desktopConversationsSection={<div>desktop</div>}
+              modelManagementSectionProps={makeModelManagement()}
+            />
+          </I18nProvider>,
+        );
+      });
+
+    renderWithFreshSections();
+    // Archived is not offered (no archivedSessions), so the repair fires once.
+    expect(onNavigationChange).toHaveBeenCalledTimes(1);
+    expect(onNavigationChange.mock.calls[0]![0]).toStrictEqual({
+      category: 'General',
+    });
+
+    // Same presence, brand-new element identities: the memo must hold.
+    renderWithFreshSections();
+    renderWithFreshSections();
+    renderWithFreshSections();
+    expect(onNavigationChange).toHaveBeenCalledTimes(1);
+  });
 });

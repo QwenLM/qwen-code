@@ -196,6 +196,63 @@ describe('SessionDetailsContent PR row identity', () => {
     }
   });
 
+  it('keeps parent and child lineage ahead of active and terminal PR rows', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-lineage-and-prs',
+                workspaceCwd: '/work/qwen-code',
+                parentSessionId: 's-parent',
+                prs: [
+                  {
+                    number: 601,
+                    url: 'https://github.com/o/r/pull/601',
+                    state: 'open',
+                  },
+                  {
+                    number: 602,
+                    url: 'https://github.com/o/r/pull/602',
+                    state: 'merged',
+                  },
+                ],
+              }}
+              label="Lineage and PRs"
+              time="1m ago"
+              completedUnread={false}
+              parentSession={{
+                label: 'Parent task',
+                hasResolvedName: true,
+                onOpen: vi.fn(),
+              }}
+              childSessionCount={2}
+            />
+          </I18nProvider>,
+        );
+      });
+      const order = Array.from(
+        container.querySelectorAll(
+          '[data-web-shell-session-details-parent], [data-web-shell-session-details-children], [data-web-shell-session-pr-group]',
+        ),
+      ).map((node) =>
+        node.hasAttribute('data-web-shell-session-details-parent')
+          ? 'parent'
+          : node.hasAttribute('data-web-shell-session-details-children')
+            ? 'children'
+            : node.getAttribute('data-web-shell-session-pr-group'),
+      );
+      expect(order).toEqual(['parent', 'children', '601', '602']);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('keeps the focused PR link mounted when a catalog update flips its state between groups', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);

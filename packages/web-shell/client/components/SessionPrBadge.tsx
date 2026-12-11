@@ -566,6 +566,8 @@ export function PrAttentionSignals({
 export function openableSessionPrs(
   prs: readonly DaemonSessionPrInfo[],
 ): DaemonSessionPrInfo[] {
+  // Input must be in binding order (oldest first). A caller that traverses
+  // newest-first instead must select the last survivor, not the first.
   // One binding URL is one entry. The reader validates shape, not uniqueness,
   // so a hand-edited sidecar can repeat a URL; deduping here keeps the badge's
   // overflow count, the details rows and the autofix menu on the same set

@@ -13,6 +13,7 @@ import {
 } from '../../settings';
 import { I18nProvider } from '../../i18n';
 import { SettingsMessage } from './SettingsMessage';
+import type { SettingsMessageSettingsState } from './SettingsMessage';
 import {
   cleanupMounted,
   mounted,
@@ -1350,12 +1351,12 @@ describe('SettingsMessage user-scope editing', () => {
 
     clickUserTab(container);
 
-    // The fastModel sub-dialog Button is the only control button outside the
-    // scope tabs and the category nav.
-    const nav = container.querySelector('nav');
+    // The fastModel sub-dialog Button is the control button inside the
+    // settings content section.
+    const section = container.querySelector('section');
     const modelButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.getAttribute('role') !== 'tab' && !nav?.contains(b));
+      section?.querySelectorAll<HTMLButtonElement>('button') ?? [],
+    ).find((b) => !b.hasAttribute('data-reset-setting'));
     if (!modelButton) throw new Error('sub-dialog button not found');
     act(() => modelButton.click());
 
