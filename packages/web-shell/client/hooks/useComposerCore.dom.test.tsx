@@ -1650,10 +1650,39 @@ describe('useComposerCore history and drafts', () => {
 
     // Delete removes the entry immediately.
     act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
+    // Keyboard Alt+P pins the active row and Alt+Delete removes it.
+    const makeAltKeyEvent = (key: string) =>
+      ({
+        key,
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    // Unpinning the active pinned row demotes it below `summarize changes`, so
+    // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
     expect(latest!.searchState.searchMatches).toEqual([
-      '处理 CI 报错和评论',
       'summarize changes',
+      '处理 CI 报错和评论',
     ]);
+    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
+      false,
+    );
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({
+        text: 'summarize changes',
+        pinned: true,
+      }),
+    });
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('Delete')),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
   });
 
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {

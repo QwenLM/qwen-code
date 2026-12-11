@@ -262,12 +262,25 @@ describe('input-history utilities', () => {
 
       const matches = rankInputHistoryMatches(items, 'ci 评论', { now: NOW });
       expect(matches.every((m) => m.section === 'search')).toBe(true);
-      expect(matches.map((m) => m.item.text)).toEqual([
+      const expected = [
         'ci 评论总结一下', // tier 3: prefix match
         '看看 ci 评论', // tier 2: contiguous substring match
         '顺便看下 CI 和未解决评论', // tier 1 + pinned
         '处理 CI 报错和评论', // tier 1 + frequent
-      ]);
+      ];
+      expect(matches.map((m) => m.item.text)).toEqual(expected);
+
+      // Collapsed whitespace (doubled spaces or tabs) must preserve tier ranking.
+      expect(
+        rankInputHistoryMatches(items, 'ci  评论', { now: NOW }).map(
+          (m) => m.item.text,
+        ),
+      ).toEqual(expected);
+      expect(
+        rankInputHistoryMatches(items, 'ci\t评论', { now: NOW }).map(
+          (m) => m.item.text,
+        ),
+      ).toEqual(expected);
     });
 
     it('hides unpinned bare slash commands when hideBareSlash is true while keeping parameterized and pinned ones', () => {

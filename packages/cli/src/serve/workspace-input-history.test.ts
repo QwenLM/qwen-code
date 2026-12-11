@@ -18,6 +18,7 @@ import {
   MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS,
   readWorkspaceInputHistory,
+  resetPendingInputHistoryEchoesForTesting,
   setWorkspaceInputHistoryPinned,
 } from './workspace-input-history.js';
 
@@ -28,6 +29,7 @@ describe('workspace-input-history', () => {
   let workspaceB: string;
 
   beforeEach(async () => {
+    resetPendingInputHistoryEchoesForTesting();
     scratch = await fs.mkdtemp(
       path.join(os.tmpdir(), 'qwen-workspace-input-history-'),
     );
@@ -512,5 +514,198 @@ describe('workspace-input-history', () => {
     );
     expect(echo?.items?.find((i) => i.text === 'later prompt')?.count).toBe(1);
     expect(getPendingInputHistoryEchoPathCountForTesting()).toBe(0);
+  });
+
+  it('keeps the 5000 ms echo boundary inclusive and increments at 5001 ms', async () => {
+    const t0 = 1_765_350_000_000;
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/boundary-exact',
+      t0,
+      'session',
+    );
+    const atBoundary = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/boundary-exact',
+      t0 + 5_000,
+      'client',
+    );
+    expect(
+      atBoundary?.items?.find((i) => i.text === '/boundary-exact')?.count,
+    ).toBe(1);
+
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/boundary-expired',
+      t0 + 10_000,
+      'session',
+    );
+    const pastBoundary = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/boundary-expired',
+      t0 + 15_001,
+      'client',
+    );
+    expect(
+      pastBoundary?.items?.find((i) => i.text === '/boundary-expired')?.count,
+    ).toBe(2);
+  });
+
+  it('preserves pinned and pinnedAt when re-appending a pinned prompt', async () => {
+    const t0 = 1_765_350_000_000;
+    await appendWorkspaceInputHistory(workspaceA, 'prompt', 'keep-pin', t0);
+    await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'keep-pin',
+      true,
+      t0 + 1_000,
+    );
+
+    const afterRepeat = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'keep-pin',
+      t0 + 2_000,
+    );
+    expect(afterRepeat?.items).toEqual([
+      {
+        text: 'keep-pin',
+        count: 2,
+        lastUsedAt: t0 + 2_000,
+        pinned: true,
+        pinnedAt: t0 + 1_000,
+      },
+    ]);
+  });
+
+  it('absorbs a trailing client echo after a cross-device delete instead of resurrecting the entry', async () => {
+    const t0 = 1_765_350_000_000;
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/in-flight-cmd',
+      t0,
+      'session',
+    );
+    const afterDelete = await deleteWorkspaceInputHistoryEntry(
+      workspaceA,
+      '/in-flight-cmd',
+      t0 + 100,
+    );
+    expect(afterDelete?.entries).toEqual([]);
+
+    // The trailing client POST leg from the same send lands 200 ms later; it
+    // must consume the in-flight session echo token without re-creating `/in-flight-cmd`.
+    const afterLateClient = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/in-flight-cmd',
+      t0 + 300,
+      'client',
+    );
+    expect(afterLateClient?.entries).toEqual([]);
+    expect(afterLateClient?.items).toEqual([]);
+
+    // A genuinely new send afterwards still records cleanly with count 1.
+    const freshSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/in-flight-cmd',
+      t0 + 600,
+      'session',
+    );
+    expect(freshSend?.items).toEqual([
+      { text: '/in-flight-cmd', count: 1, lastUsedAt: t0 + 600 },
+    ]);
+  });
+
+  it('keeps an old pinned prompt when unpinning at the 100-entry regular cap without stamping it newest', async () => {
+    const t0 = 1_765_350_000_000;
+    await appendWorkspaceInputHistory(workspaceA, 'prompt', 'old-pinned', t0);
+    await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'old-pinned',
+      true,
+      t0 + 10,
+    );
+    for (let i = 1; i <= MAX_WORKSPACE_INPUT_HISTORY_ENTRIES; i++) {
+      await appendWorkspaceInputHistory(
+        workspaceA,
+        'prompt',
+        `newer-${i}`,
+        t0 + 1000 + i * 100,
+      );
+    }
+
+    const afterUnpin = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'old-pinned',
+      false,
+      t0 + 50_000,
+    );
+    expect(afterUnpin?.entries).toHaveLength(
+      MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
+    );
+    expect(afterUnpin?.entries).toContain('old-pinned');
+    expect(afterUnpin?.entries[afterUnpin.entries.length - 1]).toBe(
+      `newer-${MAX_WORKSPACE_INPUT_HISTORY_ENTRIES}`,
+    );
+    const onDisk = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(onDisk.entries).toContain('old-pinned');
+    expect(onDisk.items?.find((i) => i.text === 'old-pinned')?.pinned).toBe(
+      undefined,
+    );
+  });
+
+  it('records count 1 on the first genuine append after pinning an unstored prompt, and leaves count flat when recordUsage is false', async () => {
+    const t0 = 1_765_350_000_000;
+    await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'pinned-before-send',
+      true,
+      t0,
+    );
+    const firstSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'pinned-before-send',
+      t0 + 1000,
+      'session',
+    );
+    expect(firstSend?.items).toEqual([
+      {
+        text: 'pinned-before-send',
+        count: 1,
+        lastUsedAt: t0 + 1000,
+        pinned: true,
+        pinnedAt: t0,
+      },
+    ]);
+
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'draft-only',
+      t0 + 2000,
+      'client',
+      false,
+    );
+    const secondDraft = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'draft-only',
+      t0 + 3000,
+      'client',
+      false,
+    );
+    expect(secondDraft?.items?.find((i) => i.text === 'draft-only')).toEqual({
+      text: 'draft-only',
+      count: 1,
+      lastUsedAt: 0,
+    });
   });
 });

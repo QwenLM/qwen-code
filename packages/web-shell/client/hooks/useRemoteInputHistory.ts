@@ -222,18 +222,15 @@ export function useRemoteInputHistory({
       if (!scopeMatchesTarget(activeTarget, 'prompt')) return;
       const mutationVersion = promptHistoryRef.current.getMutationVersion();
       const targetVersion = targetVersionRef.current.version;
+      const targetWorkspaceId = activeTarget.workspaceId;
       // Serialize remote PATCH/DELETE calls per hook instance so rapid user
       // actions (e.g. pin -> delete) reach the daemon in click order instead
-      // of letting a delayed earlier PATCH resurrect a deleted entry.
+      // of letting a delayed earlier PATCH resurrect a deleted entry. Keep
+      // sending queued mutations even if the active workspace switches before
+      // they drain (each carries its captured workspaceId), and guard only the
+      // local response application against target/version drift.
       const runQueued = async () => {
-        if (
-          targetVersionRef.current.version !== targetVersion ||
-          targetRef.current?.targetKey !== activeTarget.targetKey ||
-          targetRef.current?.workspaceCwd !== activeTarget.workspaceCwd
-        ) {
-          return;
-        }
-        const promise = applyRemote(activeTarget.workspaceId);
+        const promise = applyRemote(targetWorkspaceId);
         if (!promise) return;
         const snapshot = await promise;
         if (

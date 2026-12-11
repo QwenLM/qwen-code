@@ -106,7 +106,11 @@ function parseEntryField(
 function parsePostPayload(
   body: Record<string, unknown>,
   res: Response,
-): { kind: WorkspaceInputHistoryKind; entry: string } | null {
+): {
+  kind: WorkspaceInputHistoryKind;
+  entry: string;
+  recordUsage: boolean;
+} | null {
   const kind = body['kind'];
   if (!isWorkspaceInputHistoryKind(kind)) {
     res.status(400).json({
@@ -117,7 +121,15 @@ function parsePostPayload(
   }
   const entry = parseEntryField(body, res);
   if (entry === null) return null;
-  return { kind, entry };
+  const rawRecordUsage = body['recordUsage'];
+  if (rawRecordUsage !== undefined && typeof rawRecordUsage !== 'boolean') {
+    res.status(400).json({
+      error: '`recordUsage` must be a boolean',
+      code: 'invalid_record_usage',
+    });
+    return null;
+  }
+  return { kind, entry, recordUsage: rawRecordUsage ?? true };
 }
 
 function parsePromptManagementKind(
@@ -230,6 +242,7 @@ async function handlePostInputHistory(
       parsed.entry,
       Date.now(),
       'client',
+      parsed.recordUsage,
     );
     assertGenerationOpen();
     if (!snapshot) {

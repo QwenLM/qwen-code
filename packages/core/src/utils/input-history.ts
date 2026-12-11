@@ -117,6 +117,7 @@ export function pruneInputHistoryItems(
   maxRegularEntries = MAX_INPUT_HISTORY_ENTRIES,
   maxPinnedEntries = MAX_PINNED_INPUT_HISTORY_ENTRIES,
   protectedRecentEntries = PROTECTED_RECENT_INPUT_HISTORY_ENTRIES,
+  protectedText?: string,
 ): InputHistoryItem[] {
   const pinnedIndexed: Array<{ item: InputHistoryItem; index: number }> = [];
   const regularIndexed: Array<{ item: InputHistoryItem; index: number }> = [];
@@ -155,10 +156,22 @@ export function pruneInputHistoryItems(
     );
     const splitIndex = regularIndexed.length - protectedCount;
     const protectedSlice = regularIndexed.slice(splitIndex);
-    const evictableSlice = regularIndexed.slice(0, splitIndex);
+    let evictableSlice = regularIndexed.slice(0, splitIndex);
     for (const entry of protectedSlice) keptIndices.add(entry.index);
 
-    const remainingRegularBudget = maxRegularEntries - protectedSlice.length;
+    let remainingRegularBudget = maxRegularEntries - protectedSlice.length;
+    if (protectedText !== undefined && remainingRegularBudget > 0) {
+      const exemptEntry = evictableSlice.find(
+        (entry) => entry.item.text === protectedText,
+      );
+      if (exemptEntry) {
+        keptIndices.add(exemptEntry.index);
+        remainingRegularBudget -= 1;
+        evictableSlice = evictableSlice.filter(
+          (entry) => entry.index !== exemptEntry.index,
+        );
+      }
+    }
     if (remainingRegularBudget > 0) {
       const scored = evictableSlice.map((entry) => ({
         ...entry,
@@ -302,7 +315,9 @@ export function rankInputHistoryMatches(
   }
 
   const normalizedQuery = trimmedQuery.toLowerCase();
-  const tokens = [...new Set(normalizedQuery.split(/\s+/).filter(Boolean))];
+  const rawTokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const collapsedQuery = rawTokens.join(' ');
+  const tokens = [...new Set(rawTokens)];
   const matched: Array<{
     item: InputHistoryItem;
     index: number;
@@ -315,9 +330,9 @@ export function rankInputHistoryMatches(
     if (!tokens.every((token) => lowerText.includes(token))) {
       continue;
     }
-    const tier = lowerText.startsWith(normalizedQuery)
+    const tier = lowerText.startsWith(collapsedQuery)
       ? 3
-      : lowerText.includes(normalizedQuery)
+      : lowerText.includes(collapsedQuery)
         ? 2
         : 1;
     matched.push({ ...entry, tier });

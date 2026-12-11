@@ -6,6 +6,7 @@
 
 import {
   useEffect,
+  useId,
   useRef,
   type ChangeEvent,
   type CompositionEvent,
@@ -76,6 +77,7 @@ export function HistorySearchPanel({
   onDelete,
 }: HistorySearchPanelProps) {
   const { t } = useI18n();
+  const listboxId = useId();
   const activeRowRef = useRef<HTMLDivElement | null>(null);
 
   const items: readonly RankedInputHistoryMatch[] =
@@ -118,6 +120,17 @@ export function HistorySearchPanel({
           ref={searchInputRef}
           className={styles.searchInput}
           data-web-shell-composer-history-search
+          role="combobox"
+          aria-expanded={true}
+          aria-autocomplete="list"
+          aria-controls={items.length > 0 ? listboxId : undefined}
+          aria-activedescendant={
+            items.length > 0 &&
+            searchActiveIndex >= 0 &&
+            searchActiveIndex < items.length
+              ? `${listboxId}-option-${searchActiveIndex}`
+              : undefined
+          }
           autoCapitalize="off"
           autoCorrect="off"
           spellCheck={false}
@@ -141,9 +154,16 @@ export function HistorySearchPanel({
         )}
       </div>
       {items.length > 0 ? (
-        <div className={styles.searchResults}>
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label={t('composerMobile.history')}
+          className={styles.searchResults}
+        >
           {items.map((entry, matchIndex) => {
             const isActive = matchIndex === searchActiveIndex;
+            const optionId = `${listboxId}-option-${matchIndex}`;
+            const textId = `${listboxId}-text-${matchIndex}`;
             const headerKey =
               showSectionHeaders && entry.section !== previousSection
                 ? sectionTitleKey(entry.section)
@@ -162,6 +182,9 @@ export function HistorySearchPanel({
                   </div>
                 )}
                 <div
+                  id={optionId}
+                  role="option"
+                  aria-selected={isActive}
                   ref={isActive ? activeRowRef : undefined}
                   className={`${styles.searchResultRow} ${
                     isActive ? styles.searchResultRowActive : ''
@@ -180,7 +203,7 @@ export function HistorySearchPanel({
                     <span className={styles.searchResultMarker}>
                       {isActive ? '›' : ''}
                     </span>
-                    <span className={styles.searchResultText}>
+                    <span id={textId} className={styles.searchResultText}>
                       {entry.item.text}
                     </span>
                     {entry.item.count >= FREQUENT_INPUT_HISTORY_MIN_COUNT && (
@@ -205,6 +228,7 @@ export function HistorySearchPanel({
                             ? 'editor.historyUnpin'
                             : 'editor.historyPin',
                         )}
+                        aria-describedby={textId}
                         title={t(
                           isPinned
                             ? 'editor.historyUnpin'
@@ -223,6 +247,7 @@ export function HistorySearchPanel({
                       data-web-shell-history-send
                       disabled={disabled || sendDisabled}
                       aria-label={t('editor.historySend')}
+                      aria-describedby={textId}
                       title={t('editor.historySend')}
                       onMouseDown={(event) => event.preventDefault()}
                       onClick={() => onSend(entry.item.text)}
@@ -235,6 +260,7 @@ export function HistorySearchPanel({
                         className={`${styles.rowActionBtn} ${styles.rowActionDeleteBtn}`}
                         data-web-shell-history-delete
                         aria-label={t('editor.historyDelete')}
+                        aria-describedby={textId}
                         title={t('editor.historyDelete')}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => onDelete(entry.item.text)}

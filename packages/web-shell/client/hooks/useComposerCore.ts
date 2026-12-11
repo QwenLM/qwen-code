@@ -3797,14 +3797,12 @@ export function useComposerCore(
     closeAtMenu();
     const query = view ? view.state.doc.toString() : mobileTextRef.current;
     searchDraftRef.current = query;
+    searchModeRef.current = true;
+    searchQueryRef.current = '';
     setSearchMode(true);
     setSearchQuery('');
-    const history = shellModeRef.current
-      ? shellHistoryActionsRef.current
-      : historyActionsRef.current;
     setSearchItems(getSearchMatches(''));
     setSearchActiveIndex(0);
-    history.resetSearch();
     void syncRemoteHistoryRef.current(
       shellModeRef.current ? 'shell' : 'prompt',
     );
@@ -6116,7 +6114,10 @@ export function useComposerCore(
     if (!composerMountedRef.current || shellModeRef.current) return;
     const text = getText().trim();
     if (!text) return;
-    historyActionsRef.current.push(text, { keepLocalOnRemoteMiss: true });
+    historyActionsRef.current.push(text, {
+      keepLocalOnRemoteMiss: true,
+      recordUsage: false,
+    });
 
     if (
       !remoteHistoryEnabledRef.current ||
@@ -6132,6 +6133,7 @@ export function useComposerCore(
       kind: 'prompt',
       entry: text,
       workspaceId: target.workspaceId,
+      recordUsage: false,
     }).catch(() => {});
   }, [getText]);
 
@@ -6604,14 +6606,12 @@ export function useComposerCore(
       if (restoreDraft) {
         replaceEditorText(searchDraftRef.current);
       }
+      searchModeRef.current = false;
+      searchQueryRef.current = '';
       setSearchMode(false);
       setSearchQuery('');
       setSearchItems([]);
       setSearchActiveIndex(0);
-      const history = shellModeRef.current
-        ? shellHistoryActionsRef.current
-        : historyActionsRef.current;
-      history.resetSearch();
       if (keepFocus) focus();
     },
     [focus, replaceEditorText],
@@ -6756,16 +6756,36 @@ export function useComposerCore(
           (index) => (index - 1 + searchMatches.length) % searchMatches.length,
         );
       }
+    } else if (
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !shellModeRef.current &&
+      e.key.toLowerCase() === 'p'
+    ) {
+      const active = searchItems[searchActiveIndex];
+      if (active) {
+        e.preventDefault();
+        toggleHistoryPin(active.item.text, !active.item.pinned);
+      }
+    } else if (
+      e.altKey &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !shellModeRef.current &&
+      (e.key === 'Delete' || e.key === 'Backspace')
+    ) {
+      const active = searchItems[searchActiveIndex];
+      if (active) {
+        e.preventDefault();
+        deleteHistoryEntry(active.item.text);
+      }
     }
   };
 
   const runHistorySearch = (q: string) => {
-    const history = shellModeRef.current
-      ? shellHistoryActionsRef.current
-      : historyActionsRef.current;
     setSearchItems(getSearchMatches(q));
     setSearchActiveIndex(0);
-    history.resetSearch();
   };
 
   const handleSearchInput = (e: React.ChangeEvent<HTMLInputElement>) => {

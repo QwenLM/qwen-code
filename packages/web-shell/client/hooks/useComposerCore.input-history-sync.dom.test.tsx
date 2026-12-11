@@ -209,6 +209,7 @@ describe('useComposerCore cross-device input history sync', () => {
       kind: 'prompt',
       workspaceId: 'secondary',
       entry: draft,
+      recordUsage: false,
     });
 
     // The draft survives successive remote revisions even if the write fails.
@@ -1526,5 +1527,186 @@ describe('useComposerCore cross-device input history sync', () => {
       section: 'pinned',
       item: expect.objectContaining({ text: 'alpha', pinned: true }),
     });
+  });
+
+  it('forwards non-primary workspaceId on pin/delete and drains queued mutations after workspace switches without polluting the new workspace', async () => {
+    const loadInputHistory = vi.fn().mockResolvedValue({
+      notModified: false,
+      kind: 'prompt',
+      entries: ['alpha', 'beta'],
+      items: [
+        { text: 'alpha', count: 1, lastUsedAt: 1000 },
+        { text: 'beta', count: 1, lastUsedAt: 2000 },
+      ],
+      revision: 'wb-1',
+    });
+    let resolvePin!: (snapshot: {
+      kind: 'prompt';
+      entries: string[];
+      items: Array<{
+        text: string;
+        count: number;
+        lastUsedAt: number;
+        pinned?: boolean;
+        pinnedAt?: number;
+      }>;
+      revision: string;
+    }) => void;
+    const setInputHistoryPinned = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePin = resolve;
+        }),
+    );
+    const deleteInputHistoryEntry = vi.fn().mockResolvedValue({
+      kind: 'prompt',
+      entries: ['alpha'],
+      items: [
+        {
+          text: 'alpha',
+          count: 1,
+          lastUsedAt: 1000,
+          pinned: true,
+          pinnedAt: 3000,
+        },
+      ],
+      revision: 'wb-3',
+    });
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/primary',
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+          'workspace_qualified_rest_core',
+        ],
+        workspaces: [
+          { id: 'primary', cwd: '/repo/primary', primary: true, trusted: true },
+          { id: 'ws-b', cwd: '/repo/b', primary: false, trusted: true },
+          { id: 'ws-c', cwd: '/repo/c', primary: false, trusted: true },
+        ],
+      },
+      actions: {
+        loadInputHistory,
+        setInputHistoryPinned,
+        deleteInputHistoryEntry,
+      },
+      client: makeFakeClient(),
+    };
+
+    await mount({
+      composerScopeKey: '/repo/b',
+      atWorkspaceCwd: '/repo/b',
+    });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    act(() => latest!.searchState.openHistorySearch());
+    // Queue DELETE('beta') behind an unresolved PATCH('alpha', true) on ws-b.
+    act(() => {
+      latest!.searchState.toggleHistoryPin!('alpha', true);
+      latest!.searchState.deleteHistoryEntry!('beta');
+    });
+    expect(setInputHistoryPinned).toHaveBeenCalledWith({
+      entry: 'alpha',
+      pinned: true,
+      workspaceId: 'ws-b',
+    });
+    expect(deleteInputHistoryEntry).toHaveBeenCalledTimes(0);
+
+    // Switch to ws-c BEFORE ws-b's PATCH finishes.
+    loadInputHistory.mockResolvedValue({
+      notModified: false,
+      kind: 'prompt',
+      entries: ['gamma'],
+      items: [{ text: 'gamma', count: 1, lastUsedAt: 4000 }],
+      revision: 'wc-1',
+    });
+    await mount({
+      composerScopeKey: '/repo/c',
+      atWorkspaceCwd: '/repo/c',
+    });
+
+    // Resolve ws-b's PATCH -> queued DELETE for ws-b MUST still dispatch with
+    // workspaceId: 'ws-b' and MUST NOT overwrite ws-c's local history.
+    await act(async () => {
+      resolvePin({
+        kind: 'prompt',
+        entries: ['alpha', 'beta'],
+        items: [
+          {
+            text: 'alpha',
+            count: 1,
+            lastUsedAt: 1000,
+            pinned: true,
+            pinnedAt: 3000,
+          },
+          { text: 'beta', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'wb-2',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(deleteInputHistoryEntry).toHaveBeenCalledWith({
+        entry: 'beta',
+        workspaceId: 'ws-b',
+      }),
+    );
+    // ws-c's local history remains untouched by ws-b's responses.
+    act(() => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual(['gamma']);
+  });
+
+  it('refreshes searchItems when openHistorySearch GET resolves in the same microtask before React commits searchMode', async () => {
+    const loadInputHistory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['initial'],
+        items: [{ text: 'initial', count: 1, lastUsedAt: 1000 }],
+        revision: 'fast-1',
+      })
+      .mockResolvedValueOnce({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['initial', 'daemon-only-entry'],
+        items: [
+          { text: 'initial', count: 1, lastUsedAt: 1000 },
+          { text: 'daemon-only-entry', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'fast-2',
+      });
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/fast-open',
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+        ],
+        workspaces: [{ id: 'primary', cwd: '/repo/fast-open', primary: true }],
+      },
+      actions: { loadInputHistory },
+      client: makeFakeClient(),
+    };
+
+    await mount({
+      composerScopeKey: '/repo/fast-open',
+      atWorkspaceCwd: '/repo/fast-open',
+    });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    await act(async () => {
+      latest!.searchState.openHistorySearch();
+      await Promise.resolve();
+    });
+    expect(latest!.searchState.searchMatches).toEqual([
+      'daemon-only-entry',
+      'initial',
+    ]);
   });
 });

@@ -1258,17 +1258,21 @@ export function createDaemonWorkspaceActions({
       };
     },
 
-    async recordInputHistory({ kind, entry, workspaceId }) {
+    async recordInputHistory({ kind, entry, workspaceId, recordUsage }) {
       requireClient(getClient, 'Record input history failed');
       const path = workspaceId
         ? `/workspaces/${encodeURIComponent(workspaceId)}/input-history`
         : '/workspace/input-history';
       const url = createDaemonRequestUrl(baseUrl, path);
+      const payload =
+        recordUsage === false
+          ? { kind, entry, recordUsage: false }
+          : { kind, entry };
       const res = await withActionTimeout(
         requestRest(url, {
           method: 'POST',
           headers: createDaemonJsonHeaders(token),
-          body: JSON.stringify({ kind, entry }),
+          body: JSON.stringify(payload),
         }),
         'Record input history timed out',
       );

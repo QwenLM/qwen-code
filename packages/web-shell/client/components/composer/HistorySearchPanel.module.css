@@ -88,7 +88,7 @@
   user-select: none;
 }
 
-.sectionHeader:first-child {
+.searchResults > div:first-child .sectionHeader {
   padding-top: 2px;
 }
 
@@ -194,11 +194,11 @@
   height: 13px;
 }
 
-.searchResultRow:hover .rowActionBtn,
-.searchResultRow:focus-within .rowActionBtn,
-.searchResultRowActive .rowActionBtn,
-.rowActionBtnPinned,
-.searchPanelMobile .rowActionBtn {
+.searchResultRow:hover .rowActionBtn:not(:disabled),
+.searchResultRow:focus-within .rowActionBtn:not(:disabled),
+.searchResultRowActive .rowActionBtn:not(:disabled),
+.rowActionBtnPinned:not(:disabled),
+.searchPanelMobile .rowActionBtn:not(:disabled) {
   opacity: 1;
 }
 
@@ -232,13 +232,18 @@
   color: var(--destructive, #dc2626);
 }
 
+.searchPanelMobile .searchInput {
+  min-height: 44px;
+  font-size: 16px;
+}
+
 .searchPanelMobile .searchResultRow {
-  min-height: 36px;
+  min-height: 44px;
 }
 
 .searchPanelMobile .searchResult {
-  min-height: 36px;
-  padding: 6px 4px 6px 8px;
+  min-height: 44px;
+  padding: 8px 4px 8px 8px;
 }
 
 .searchPanelMobile .rowActionBtn {
@@ -264,7 +269,7 @@
 }
 
 @media (hover: none) {
-  .rowActionBtn {
+  .rowActionBtn:not(:disabled) {
     opacity: 1;
   }
 }

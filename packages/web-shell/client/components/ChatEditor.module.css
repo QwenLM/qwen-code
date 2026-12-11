@@ -3808,12 +3808,3 @@
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {
   min-height: 44px;
 }
-
-.editorShell[data-web-shell-mobile-composer] .searchInput {
-  min-height: 44px;
-  font-size: 16px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchResult {
-  min-height: 44px;
-}

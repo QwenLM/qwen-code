@@ -5,6 +5,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -202,6 +205,75 @@ describe('HistorySearchPanel', () => {
       });
       btn.dispatchEvent(event);
       expect(event.defaultPrevented).toBe(true);
+    }
+  });
+
+  it('wires listbox/option/aria-activedescendant and entry-identifying aria-describedby on action buttons', () => {
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: { text: 'first entry', count: 1, lastUsedAt: 2000 },
+        section: 'recent',
+      },
+      {
+        item: { text: 'second entry', count: 1, lastUsedAt: 1000 },
+        section: 'recent',
+      },
+    ];
+    mount({
+      searchItems,
+      searchMatches: ['first entry', 'second entry'],
+      searchActiveIndex: 1,
+    });
+
+    const input = container!.querySelector<HTMLInputElement>(
+      '[data-web-shell-composer-history-search]',
+    )!;
+    const listbox =
+      container!.querySelector<HTMLDivElement>('[role="listbox"]')!;
+    const options = Array.from(
+      container!.querySelectorAll<HTMLDivElement>('[role="option"]'),
+    );
+    expect(listbox).not.toBeNull();
+    expect(options).toHaveLength(2);
+    expect(input.getAttribute('aria-controls')).toBe(listbox.id);
+    expect(input.getAttribute('aria-activedescendant')).toBe(options[1]!.id);
+    expect(options[0]!.getAttribute('aria-selected')).toBe('false');
+    expect(options[1]!.getAttribute('aria-selected')).toBe('true');
+
+    const deleteBtns = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-history-delete]',
+    );
+    const describedId = deleteBtns[1]!.getAttribute('aria-describedby')!;
+    expect(document.getElementById(describedId)?.textContent).toBe(
+      'second entry',
+    );
+  });
+
+  it('enforces mobile 44px/16px touch floor, list-first section header rule, and :not(:disabled) reveal guards in CSS', () => {
+    const cssPath = join(
+      dirname(fileURLToPath(import.meta.url)),
+      'HistorySearchPanel.module.css',
+    );
+    const css = readFileSync(cssPath, 'utf8');
+
+    // R1-2: Mobile input keeps 44px height & 16px font-size to prevent iOS zoom.
+    expect(css).toMatch(
+      /\.searchPanelMobile\s+\.searchInput\s*\{[^}]*min-height:\s*44px[^}]*font-size:\s*16px/s,
+    );
+    expect(css).toMatch(
+      /\.searchPanelMobile\s+\.searchResult\s*\{[^}]*min-height:\s*44px/s,
+    );
+    // R1-10: Only the list's first section header collapses top padding.
+    expect(css).not.toMatch(/\.sectionHeader:first-child\b/);
+    expect(css).toContain('.searchResults > div:first-child .sectionHeader');
+    // R1-11: Every selector revealing .rowActionBtn with opacity: 1 guards :not(:disabled).
+    for (const match of css.matchAll(/([^{}]+)\{[^}]*opacity:\s*1\s*;/g)) {
+      const selectorGroup = match[1]!;
+      for (const selector of selectorGroup.split(',')) {
+        if (selector.includes('.rowActionBtn')) {
+          expect(selector.trim()).toContain(':not(:disabled)');
+        }
+      }
     }
   });
 });

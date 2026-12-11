@@ -272,7 +272,7 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
     await submit(desktop, '处理 CI 报错和评论');
     await submit(desktop, '/review --effort high');
     await submit(desktop, 'check build output');
-    await fetch(`${daemon.base}/workspace/input-history`, {
+    const helpSeed = await fetch(`${daemon.base}/workspace/input-history`, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
@@ -280,6 +280,19 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
       },
       body: JSON.stringify({ kind: 'prompt', entry: '/help' }),
     });
+    expect(helpSeed.status).toBe(200);
+    const sentinelSeed = await fetch(`${daemon.base}/workspace/input-history`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        kind: 'prompt',
+        entry: 'daemon-seeded-sentinel',
+      }),
+    });
+    expect(sentinelSeed.status).toBe(200);
 
     // Open history via desktop Add menu (discoverable mouse entry).
     await desktop.getByTestId('composer-add-menu-trigger').click();
@@ -288,6 +301,10 @@ test('ranks frequent prompts, syncs pin/delete across devices, and supports one-
       '[data-web-shell-composer-history-panel]',
     );
     await expect(desktopPanel).toBeVisible();
+
+    // Wait for daemon-seeded non-slash sentinel before asserting bare `/help`
+    // is hidden so the negative assertion cannot pass vacuously before sync.
+    await expect(desktopPanel).toContainText('daemon-seeded-sentinel');
 
     // Frequent section surfaces the repeated prompt with ×2 badge; bare `/help`
     // is hidden while parameterized `/review --effort high` remains searchable.

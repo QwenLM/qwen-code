@@ -61,10 +61,17 @@ afterEach(() => {
   localStorage.clear();
 });
 
+function newestFirstEntries(): string[] {
+  return history
+    .getItems()
+    .map((item) => item.text)
+    .toReversed();
+}
+
 it.each([
   'navigateUp',
-  'searchReverse',
-  'getReverseMatches',
+  'getItems',
+  'getRankedMatches',
   'getLastEntry',
 ] as const)(
   '%s reads acceptance saved after the workspace became known',
@@ -73,13 +80,22 @@ it.each([
     render('workspace', 'legacy');
     pushInputHistoryEntry('legacy', 'first input');
 
-    let result: string | string[] | null = null;
+    let result: unknown = null;
     act(() => {
-      result =
-        read === 'getLastEntry' ? history[read]() : history[read]('first');
+      if (read === 'getLastEntry') {
+        result = history.getLastEntry();
+      } else if (read === 'getItems') {
+        result = history.getItems().map((item) => item.text);
+      } else if (read === 'getRankedMatches') {
+        result = history.getRankedMatches('first').map((m) => m.item.text);
+      } else {
+        result = history.navigateUp('first');
+      }
     });
     expect(result).toEqual(
-      read === 'getReverseMatches' ? ['first input'] : 'first input',
+      read === 'getItems' || read === 'getRankedMatches'
+        ? ['first input']
+        : 'first input',
     );
     expect(localStorage.getItem('workspace')).toBeNull();
   },
@@ -101,7 +117,7 @@ it('keeps a browsing snapshot and draft until the next navigation cycle', () => 
   render();
   act(() => expect(history.navigateUp('working draft')).toBe('second'));
   pushInputHistoryEntry('workspace', 'third');
-  expect(history.getReverseMatches('')).toEqual(['third', 'second', 'first']);
+  expect(newestFirstEntries()).toEqual(['third', 'second', 'first']);
   expect(history.getLastEntry()).toBe('third');
   act(() => expect(history.navigateUp('second')).toBe('first'));
   act(() => expect(history.navigateDown()).toBe('second'));
@@ -124,9 +140,9 @@ it('uses workspace history ahead of fallback and respects disabled fallback', ()
   pushInputHistoryEntry('workspace', 'workspace input');
   render('workspace', 'legacy');
   pushInputHistoryEntry('legacy', 'unrelated input');
-  expect(history.getReverseMatches('')).toEqual(['workspace input']);
+  expect(newestFirstEntries()).toEqual(['workspace input']);
   render('standalone');
-  expect(history.getReverseMatches('')).toEqual([]);
+  expect(newestFirstEntries()).toEqual([]);
 });
 
 it('preserves unsaved input when storage still contains an older history', () => {
@@ -140,7 +156,7 @@ it('preserves unsaved input when storage still contains an older history', () =>
   act(() => expect(history.navigateUp('draft')).toBe('unsaved input'));
   act(() => expect(history.navigateDown()).toBe('draft'));
   act(() => history.push('another unsaved input'));
-  expect(history.getReverseMatches('')).toEqual([
+  expect(newestFirstEntries()).toEqual([
     'another unsaved input',
     'unsaved input',
     'old input',
@@ -174,7 +190,7 @@ it('does not carry unsaved history into another workspace', () => {
   });
   act(() => history.push('unsaved workspace input'));
   render('other');
-  expect(history.getReverseMatches('')).toEqual(['other input']);
+  expect(newestFirstEntries()).toEqual(['other input']);
 });
 
 it('re-reads storage after a workspace switch that follows a failed save', () => {
@@ -186,7 +202,7 @@ it('re-reads storage after a workspace switch that follows a failed save', () =>
   save.mockRestore();
   render('other');
   pushInputHistoryEntry('other', 'late acceptance');
-  expect(history.getReverseMatches('')).toEqual(['late acceptance']);
+  expect(newestFirstEntries()).toEqual(['late acceptance']);
 });
 
 it('does not re-render the host for history interactions nothing consumes', () => {
@@ -235,16 +251,12 @@ it('keeps a just-submitted local prompt at the newest tail until the daemon conf
   act(() => history.push('just-submitted'));
   const version = history.getMutationVersion();
   expect(history.applyRemoteEntries(['older', 'middle'], version)).toBe(false);
-  expect(history.getReverseMatches('')).toEqual([
-    'just-submitted',
-    'middle',
-    'older',
-  ]);
+  expect(newestFirstEntries()).toEqual(['just-submitted', 'middle', 'older']);
 
   expect(
     history.applyRemoteEntries(['older', 'middle', 'from-desktop'], version),
   ).toBe(true);
-  expect(history.getReverseMatches('')).toEqual([
+  expect(newestFirstEntries()).toEqual([
     'just-submitted',
     'from-desktop',
     'middle',
@@ -267,11 +279,7 @@ it('applies remote entries without re-rendering and ignores stale responses afte
 
   const v0 = history.getMutationVersion();
   expect(history.applyRemoteEntries(['desktop-1', 'desktop-2'], v0)).toBe(true);
-  expect(history.getReverseMatches('')).toEqual([
-    'desktop-2',
-    'desktop-1',
-    'local-1',
-  ]);
+  expect(newestFirstEntries()).toEqual(['desktop-2', 'desktop-1', 'local-1']);
   expect(renderCount).toBe(baseline);
 
   // Applying the same remote entries again is a no-op.
@@ -306,7 +314,7 @@ it('retains the order of pending local prompts across a remount until remote con
 
   render('other', undefined, true);
   render('workspace', undefined, true);
-  expect(history.getReverseMatches('')).toEqual([
+  expect(newestFirstEntries()).toEqual([
     'second-pending',
     'first-pending',
     'middle',
@@ -317,7 +325,7 @@ it('retains the order of pending local prompts across a remount until remote con
   expect(
     history.applyRemoteEntries(['older', 'middle', 'from-desktop'], version),
   ).toBe(true);
-  expect(history.getReverseMatches('')).toEqual([
+  expect(newestFirstEntries()).toEqual([
     'second-pending',
     'first-pending',
     'from-desktop',
@@ -336,7 +344,7 @@ it('retains the order of pending local prompts across a remount until remote con
       version,
     ),
   ).toBe(false);
-  expect(history.getReverseMatches('')).toEqual([
+  expect(newestFirstEntries()).toEqual([
     'second-pending',
     'first-pending',
     'from-desktop',
@@ -364,7 +372,7 @@ it('restores the latest pending order on a fresh mount with the same storage key
 
   const version = history.getMutationVersion();
   expect(history.applyRemoteEntries([], version)).toBe(false);
-  expect(history.getReverseMatches('')).toEqual(previous.toReversed());
+  expect(newestFirstEntries()).toEqual(previous.toReversed());
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     previous.map((text) => ({
       text,
@@ -380,12 +388,12 @@ it('uses the daemon trim convention for pending and confirmed entries', () => {
   const version = history.getMutationVersion();
 
   expect(history.applyRemoteEntries([], version, 'server-1')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(['hello']);
+  expect(newestFirstEntries()).toEqual(['hello']);
   // The canonical history is unchanged; only its pending marker is consumed.
   expect(history.applyRemoteEntries(['hello'], version, 'server-2')).toBe(
     false,
   );
-  expect(history.getReverseMatches('')).toEqual(['hello']);
+  expect(newestFirstEntries()).toEqual(['hello']);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [],
   );
@@ -496,7 +504,7 @@ it('expires a lost pending prompt without displacing any of the 100 remote entri
 
   const fullWindow = [...first, 'remote-99'];
   expect(history.applyRemoteEntries(fullWindow, version, 'newer-2')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(fullWindow.toReversed());
+  expect(newestFirstEntries()).toEqual(fullWindow.toReversed());
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [],
   );
@@ -513,7 +521,7 @@ it('uses the latest full remote window instead of retaining evicted entries', ()
   const version = history.getMutationVersion();
   const next = [...initial.slice(1), 'remote-100'];
   expect(history.applyRemoteEntries(next, version, 'next-window')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(next.toReversed());
+  expect(newestFirstEntries()).toEqual(next.toReversed());
   expect(JSON.parse(localStorage.getItem('workspace')!)).toEqual(next);
   expect(JSON.parse(localStorage.getItem('workspace:remote-source')!)).toEqual(
     next,
@@ -527,13 +535,13 @@ it('keeps new remote entries visible after a full local-only history', () => {
   const version = history.getMutationVersion();
   const first = Array.from({ length: 100 }, (_, i) => `remote-${i}`);
   expect(history.applyRemoteEntries(first, version, 'first-window')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(
+  expect(newestFirstEntries()).toEqual(
     [...locals.slice(1), 'remote-99'].toReversed(),
   );
 
   const next = [...first.slice(1), 'new-desktop'];
   expect(history.applyRemoteEntries(next, version, 'new-window')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(
+  expect(newestFirstEntries()).toEqual(
     [...locals.slice(1), 'new-desktop'].toReversed(),
   );
 });
@@ -547,7 +555,7 @@ it('deduplicates legacy pending text after normalization', () => {
   render('workspace', undefined, true);
 
   expect(history.applyRemoteEntries([], 0)).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(['foo']);
+  expect(newestFirstEntries()).toEqual(['foo']);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [{ text: 'foo', missedRemoteSnapshots: 0, hadLocalBefore: true }],
   );
@@ -578,7 +586,7 @@ it('preserves a pre-existing local entry when its newer pending copy expires', (
   expect(history.applyRemoteEntries(['later'], remountedVersion, 'r2')).toBe(
     true,
   );
-  expect(history.getReverseMatches('')).toContain('repeat');
+  expect(newestFirstEntries()).toContain('repeat');
   expect(history.getLastEntry()).toBe('later');
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [],
@@ -596,7 +604,7 @@ it('does not discard source-unknown history merely because windows overlap', () 
   expect(JSON.parse(localStorage.getItem('workspace')!)).toEqual(after);
   const newer = [...next.slice(1), 'remote-101'];
   expect(history.applyRemoteEntries(newer, 0, 'newer-window')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(
+  expect(newestFirstEntries()).toEqual(
     [previous[0], ...newer.slice(1)].reverse(),
   );
   expect(JSON.parse(localStorage.getItem('workspace:remote-source')!)).toEqual(
@@ -625,7 +633,7 @@ it('keeps more than four rapid pending inputs ordered across a remount', () => {
   expect(history.applyRemoteEntries(['desktop'], restoredVersion, 'r1')).toBe(
     false,
   );
-  expect(history.getReverseMatches('')).toEqual([
+  expect(newestFirstEntries()).toEqual([
     'pending-4',
     'pending-3',
     'pending-2',
@@ -637,7 +645,7 @@ it('keeps more than four rapid pending inputs ordered across a remount', () => {
   expect(history.applyRemoteEntries(['later'], restoredVersion, 'r2')).toBe(
     true,
   );
-  expect(history.getReverseMatches('')).toEqual(['later']);
+  expect(newestFirstEntries()).toEqual(['later']);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [],
   );
@@ -653,7 +661,7 @@ it('follows a multi-step authoritative window after confirming a prior local cop
 
   const next = [...previous.slice(2), 'remote-100', 'remote-101'];
   expect(history.applyRemoteEntries(next, version, 'next-window')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(next.toReversed());
+  expect(newestFirstEntries()).toEqual(next.toReversed());
   expect(JSON.parse(localStorage.getItem('workspace')!)).toEqual(next);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [],
@@ -681,7 +689,7 @@ it('expires a repeated remote-owned entry without reclaiming its stale copy', ()
   const third = [...second.slice(1), 'remote-101'];
   expect(history.applyRemoteEntries(second, version, 'r1')).toBe(true);
   expect(history.applyRemoteEntries(third, version, 'r2')).toBe(true);
-  expect(history.getReverseMatches('')).toEqual(third.toReversed());
+  expect(newestFirstEntries()).toEqual(third.toReversed());
   expect(JSON.parse(localStorage.getItem('workspace')!)).toEqual(third);
   expect(JSON.parse(localStorage.getItem('workspace:pending-remote')!)).toEqual(
     [],
@@ -945,4 +953,243 @@ it('preserves __proto__ metadata across >100-entry pruning and remote sync', () 
     true,
   );
   expect(syncedMeta['__proto__'].count).toBe(2);
+});
+
+it('preserves a locally pinned offline entry past the 100-entry window when syncing against a v2 daemon, without resurrecting remote-deleted pins', () => {
+  // 100 local-only entries accumulated offline, with the oldest pinned locally.
+  localStorage.setItem(
+    'workspace-v2-pin-rescue',
+    JSON.stringify(Array.from({ length: 100 }, (_, i) => `local-${i + 1}`)),
+  );
+  render('workspace-v2-pin-rescue', undefined, true);
+  act(() => {
+    history.setPinned('local-1', true, 5000);
+  });
+  const version = history.getMutationVersion();
+
+  const remoteItems = Array.from({ length: 100 }, (_, i) => ({
+    text: `remote-${i + 1}`,
+    count: 1,
+    lastUsedAt: 10_000 + i,
+  }));
+  const remoteEntries = remoteItems.map((item) => item.text);
+
+  expect(
+    history.applyRemoteEntries(remoteEntries, version, 'v2-r1', remoteItems),
+  ).toBe(true);
+  const pinnedAfterV2Sync = history
+    .getRankedMatches('')
+    .filter((m) => m.section === 'pinned');
+  expect(pinnedAfterV2Sync.map((m) => m.item.text)).toEqual(['local-1']);
+
+  // Negative control: a pin that CAME from the daemon (`remoteSource`) and was
+  // subsequently deleted on another device must NOT be resurrected by local rescue.
+  render('workspace-v2-remote-delete', undefined, true);
+  const initialRemote = [
+    {
+      text: 'remote-pin',
+      count: 2,
+      lastUsedAt: 1000,
+      pinned: true,
+      pinnedAt: 1000,
+    },
+    { text: 'remote-stay', count: 1, lastUsedAt: 2000 },
+  ];
+  expect(
+    history.applyRemoteEntries(
+      initialRemote.map((i) => i.text),
+      history.getMutationVersion(),
+      'v2-d1',
+      initialRemote,
+    ),
+  ).toBe(true);
+  expect(
+    history
+      .getRankedMatches('')
+      .filter((m) => m.section === 'pinned')
+      .map((m) => m.item.text),
+  ).toEqual(['remote-pin']);
+
+  const afterRemoteDelete = [
+    { text: 'remote-stay', count: 1, lastUsedAt: 2000 },
+  ];
+  expect(
+    history.applyRemoteEntries(
+      ['remote-stay'],
+      history.getMutationVersion(),
+      'v2-d2',
+      afterRemoteDelete,
+    ),
+  ).toBe(true);
+  expect(history.getItems().map((i) => i.text)).toEqual(['remote-stay']);
+
+  // Cap guard: when the daemon already holds 30 pinned + 100 regular items,
+  // local rescue must not create an orphan 31st pin in metadata.
+  localStorage.setItem(
+    'workspace-v2-cap',
+    JSON.stringify(Array.from({ length: 100 }, (_, i) => `off-${i + 1}`)),
+  );
+  render('workspace-v2-cap', undefined, true);
+  act(() => {
+    history.setPinned('off-1', true, 5000);
+  });
+  const fullRemoteItems = [
+    ...Array.from({ length: 30 }, (_, i) => ({
+      text: `rpin-${i + 1}`,
+      count: 1,
+      lastUsedAt: 1000 + i,
+      pinned: true,
+      pinnedAt: 1000 + i,
+    })),
+    ...Array.from({ length: 100 }, (_, i) => ({
+      text: `rreg-${i + 1}`,
+      count: 1,
+      lastUsedAt: 2000 + i,
+    })),
+  ];
+  expect(
+    history.applyRemoteEntries(
+      fullRemoteItems.map((i) => i.text),
+      history.getMutationVersion(),
+      'v2-full',
+      fullRemoteItems,
+    ),
+  ).toBe(true);
+  const pinnedAtCap = history
+    .getRankedMatches('')
+    .filter((m) => m.section === 'pinned');
+  expect(pinnedAtCap).toHaveLength(30);
+  expect(pinnedAtCap.map((m) => m.item.text)).not.toContain('off-1');
+});
+
+it('reads the primary history storage key only once per getRankedMatches call', () => {
+  render('workspace-single-read');
+  act(() => {
+    history.push('alpha');
+    history.push('beta');
+  });
+  const getItemSpy = vi.spyOn(Storage.prototype, 'getItem');
+  history.getRankedMatches('');
+  const historyReads = getItemSpy.mock.calls.filter(
+    ([key]) => key === 'workspace-single-read',
+  );
+  expect(historyReads).toHaveLength(1);
+});
+
+it('does not resurrect legacy fallback history after removing the last scoped entry', () => {
+  localStorage.setItem('legacy-global', JSON.stringify(['old-a', 'old-b']));
+  localStorage.setItem(
+    'legacy-global:meta',
+    JSON.stringify({
+      'old-a': { count: 2, lastUsedAt: 1000, pinned: true, pinnedAt: 1000 },
+    }),
+  );
+  localStorage.setItem(
+    'scoped-ws',
+    JSON.stringify(['old-a', 'old-b', 'new-c']),
+  );
+  render('scoped-ws', 'legacy-global');
+
+  act(() => {
+    expect(history.remove('new-c')).toBe(true);
+    expect(history.remove('old-b')).toBe(true);
+    expect(history.remove('old-a')).toBe(true);
+  });
+
+  expect(history.getItems()).toEqual([]);
+  expect(history.getRankedMatches('')).toEqual([]);
+  expect(history.remove('old-a')).toBe(false);
+});
+
+it('keeps in-memory metadata consistent when localStorage throws only on :meta writes', () => {
+  render('workspace-meta-quota');
+  act(() => {
+    history.push('pinned prompt');
+    history.push('other prompt');
+    history.setPinned('pinned prompt', true, 1000);
+  });
+
+  const origSetItem = Storage.prototype.setItem;
+  const setItemSpy = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(function (this: Storage, key: string, value: string) {
+      if (key.endsWith(':meta')) {
+        throw new Error('QuotaExceededError');
+      }
+      return origSetItem.call(this, key, value);
+    });
+  try {
+    act(() => {
+      expect(history.remove('pinned prompt')).toBe(true);
+    });
+    expect(history.getItems().map((item) => item.text)).toEqual([
+      'other prompt',
+    ]);
+    expect(history.getRankedMatches('').map((m) => m.item.text)).toEqual([
+      'other prompt',
+    ]);
+  } finally {
+    setItemSpy.mockRestore();
+  }
+});
+
+it('does not increment usage counts when push is called with recordUsage: false', () => {
+  render('workspace-draft-preserve');
+  act(() => {
+    history.push('unsent draft', {
+      keepLocalOnRemoteMiss: true,
+      recordUsage: false,
+    });
+    history.push('unsent draft', {
+      keepLocalOnRemoteMiss: true,
+      recordUsage: false,
+    });
+  });
+  expect(
+    history.getItems().find((item) => item.text === 'unsent draft')?.count,
+  ).toBe(1);
+  expect(
+    history.getRankedMatches('').map((m) => ({
+      text: m.item.text,
+      section: m.section,
+    })),
+  ).toEqual([{ text: 'unsent draft', section: 'recent' }]);
+});
+
+it('keeps locally deleted prompts suppressed by tombstone across subsequent remote snapshots until re-pushed', () => {
+  render('workspace-tombstone', undefined, true);
+  act(() => {
+    history.push('delete me');
+    history.push('keep me');
+  });
+  expect(
+    history.applyRemoteEntries(
+      ['delete me', 'keep me'],
+      history.getMutationVersion(),
+      'r1',
+    ),
+  ).toBe(false);
+
+  act(() => {
+    expect(history.remove('delete me')).toBe(true);
+  });
+
+  // Next remote snapshot still includes `delete me` (e.g. legacy daemon or failed DELETE).
+  expect(
+    history.applyRemoteEntries(
+      ['delete me', 'keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r2',
+    ),
+  ).toBe(true);
+  expect(history.getItems().map((i) => i.text)).toEqual([
+    'keep me',
+    'from peer',
+  ]);
+
+  // A fresh local submission clears the tombstone.
+  act(() => {
+    history.push('delete me');
+  });
+  expect(history.getItems().map((i) => i.text)).toContain('delete me');
 });

@@ -917,6 +917,7 @@ export interface DaemonWorkspaceActions
     kind: DaemonInputHistoryKind;
     entry: string;
     workspaceId?: string;
+    recordUsage?: boolean;
   }): Promise<void>;
   setInputHistoryPinned?(opts: {
     entry: string;

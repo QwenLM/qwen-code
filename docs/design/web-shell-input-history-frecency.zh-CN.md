@@ -99,9 +99,9 @@ export interface RankedInputHistoryMatch {
 - v2 JSON 对象：`{ "version": 2, "items": InputHistoryItem[] }`，沿用按文件路径串行队列与 `0o600` 原子替换。
 - **读取向后兼容**：旧版 v1 `string[]` 文件无损读取为 `{ text, count: 1, lastUsedAt: 0 }`；损坏文件仍抛出错误，绝不静默覆盖。
 - **写入操作**：
-  - `appendWorkspaceInputHistory(workspaceCwd, 'prompt', rawEntry)`：trim 并校验长度；若条目已存在则 `count + 1`、更新 `lastUsedAt`、保留 `pinned`/`pinnedAt` 并移至最新尾（连续重复提交也递增计数）；否则追加 `{ text, count: 1, lastUsedAt: now }`；执行 `pruneInputHistoryItems` 后原子写盘。为避免既走 `/session/:id/prompt` 又由浏览器补录 `POST /workspace/input-history` 的斜杠命令被双重计数，Prompt 写入按来源记录 5 秒内的一次性跨源回声令牌（`session` ↔ `client` 双向配对消费，不重复递增 `count`；同源连发始终正常计次）。每次追加都会清扫**所有**工作区路径上的过期令牌，避免空闲工作区的 prompt 原文在 daemon 生命周期内被无限期驻留。
+  - `appendWorkspaceInputHistory(workspaceCwd, 'prompt', rawEntry)`：trim 并校验长度；若条目已存在则 `count + 1`、更新 `lastUsedAt`、保留 `pinned`/`pinnedAt` 并移至最新尾（连续重复提交也递增计数）；否则追加 `{ text, count: 1, lastUsedAt: now }`；执行 `pruneInputHistoryItems` 后原子写盘。为避免既走 `/session/:id/prompt` 又由浏览器补录 `POST /workspace/input-history` 的斜杠命令被双重计数，Prompt 写入按来源记录 5 秒内的一次性跨源回声令牌（`session` ↔ `client` 双向配对消费，不重复递增 `count`；同源连发始终正常计次）。由于配对基于时间窗而非跨接口提交 ID，若单次发送的两条腿因 daemon 繁忙或移动网络较慢相隔超过 5 秒到达，令牌会过期并导致两条腿各计一次。每次追加都会清扫**所有**工作区路径上的过期令牌，避免空闲工作区的 prompt 原文在 daemon 生命周期内被无限期驻留。
   - `setWorkspaceInputHistoryPinned(workspaceCwd, rawEntry, pinned)`：更新已有条目的 `pinned`/`pinnedAt`（若置顶本地已知但尚未落盘的条目则创建 `{ count: 1, lastUsedAt: now, pinned: true, pinnedAt: now }`）；取消置顶保留条目为普通历史并重新执行裁剪；返回最新快照。
-  - `deleteWorkspaceInputHistoryEntry(workspaceCwd, rawEntry)`：幂等移除匹配条目（无论是否置顶），文件不存在时不创建空文件，返回最新快照。
+  - `deleteWorkspaceInputHistoryEntry(workspaceCwd, rawEntry)`：幂等移除匹配条目（无论是否置顶），文件不存在时不创建空文件，且保留在途的跨源回声令牌，使刚删除发送的迟到对向请求被吸收而不复活条目；返回最新快照。
 - **快照与 `ETag`**：
   - `WorkspaceInputHistorySnapshot` 保留 `{ kind, entries, revision }`，并对 `kind === 'prompt'` 附带 `items?: InputHistoryItem[]`。
   - `GET` 未传 `limit` 时返回全部已存条目（最多 `100` 非置顶 + 最多 `30` 置顶）；显式传 `limit`（`1..100`）时 `entries` 与 `items` 同步截取最新 `limit` 条。
@@ -130,7 +130,7 @@ export interface RankedInputHistoryMatch {
 - **浏览器本地旁路元数据（`packages/web-shell/client/hooks/useInputHistory.ts`）**：
   - 保留 `${storageKey}` 为纯 `string[]`，完整兼容既有浏览器数据、测试及严格时间顺序的 `navigateUp`/`navigateDown` 回溯。
   - 在 `${storageKey}:meta` 中旁存 `Record<string, { count, lastUsedAt, pinned?, pinnedAt? }>`，随 `push`、`pushInputHistoryEntry`、`setPinned`、`remove` 与 `applyRemoteEntries` 同步维护。由于键就是 prompt 原文，这些映射使用 null 原型，确保名为 `__proto__` 的 prompt 保持为自有属性，而不会触发原型 setter 并在下次写入时被丢弃。
-  - `applyRemoteEntries(..., remoteItems?)` 在收到 `remoteItems` 时合并权威服务端元数据（对仍在 pending 中的本地提交保留更高本地计数），并且在文本序列未变但元数据（`count`、`pinned`、`pinnedAt`）变化时同样返回 `true`，保证已打开的历史面板即时刷新。
+  - `applyRemoteEntries(..., remoteItems?)` 在收到 `remoteItems` 时合并权威服务端元数据（对仍在 pending 中的本地提交保留更高本地计数，并救回超出 100 条合并窗口的纯本地离线置顶项，同时绝不复活曾从 daemon 同步且已在远端删除的置顶项），并且在文本序列未变但元数据（`count`、`pinned`、`pinnedAt`）变化时同样返回 `true`，保证已打开的历史面板即时刷新。
   - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；远端 `PATCH`/`DELETE` 按点击顺序 FIFO 串行发出，写队列在途期间到达的 `prompt` `GET` 同步推迟到写队列排空后再执行，且 `PATCH`/`DELETE` 的瞬时网络错误经 `/health` 探测而不直接锁死会话操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
 - **Composer 集成（`packages/web-shell/client/hooks/useComposerCore.ts`）**：
   - 在保留 `searchMatches: string[]` 的前提下，扩展 `SearchState` 增加 `searchItems: RankedInputHistoryMatch[]`、`canManageHistory: boolean`（`!shellMode`）、`toggleHistoryPin` 与 `deleteHistoryEntry`。
