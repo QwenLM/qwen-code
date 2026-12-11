@@ -137,7 +137,7 @@
 
 **行为改动**
 
-- **编译缓存传递到子进程。** 第一轮丢弃了 `enableCompileCache()` 的返回值，因此直接 `node dist/cli.js serve` 只缓存了父进程，它派生的每个 ACP/工具子进程仍要重新编译整个模块图。`config/compile-cache.ts` 新增的 `enableCompileCacheForEntry()` 复刻 `scripts/cli-entry.js` 的启动器门控：仅当本次调用确实启用了缓存、返回了目录、且 `NODE_COMPILE_CACHE` 未设置时，才发布 `QWEN_CODE_PENDING_COMPILE_CACHE`；既有 `publishPendingCompileCache()` 消费方再把它转成子进程的 `NODE_COMPILE_CACHE`。该环境变量名现在只有一个归属方，不再出现第三处字面量副本。
+- **编译缓存传递到子进程。** 第一轮丢弃了 `enableCompileCache()` 的返回值，因此直接 `node dist/cli.js serve` 只缓存了父进程，它派生的每个 ACP/工具子进程仍要重新编译整个模块图。`config/compile-cache.ts` 新增的 `publishEntryCompileCache()` 复刻 `scripts/cli-entry.js` 的启动器门控：仅当本次调用确实启用了缓存、返回了目录、且 `NODE_COMPILE_CACHE` 未设置时，才发布 `QWEN_CODE_PENDING_COMPILE_CACHE`；既有 `publishPendingCompileCache()` 消费方再把它转成子进程的 `NODE_COMPILE_CACHE`。该环境变量名现在只有一个归属方，不再出现第三处字面量副本。
 - **已通过密钥鉴权的 webhook 看到启动失败而非 401。** 延迟运行时 reject 时，已通过密钥校验的 webhook POST 会落到 bootstrap 的 bearer 墙上拿到 `401`，等于告诉一个凭证正确的 provider「你的凭证错了」。委托应用现在记录 `webhookPassed`，并与相邻的 pre-auth 分支完全一致地返回 `503` 与 `RUNTIME_STARTUP_FAILED_ENVELOPE`。bearer 已鉴权的请求仍然落到 bootstrap 应用，以保留其 host/CORS 门控。
 
 **棘轮余量**

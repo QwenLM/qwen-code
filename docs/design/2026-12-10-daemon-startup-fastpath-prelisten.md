@@ -298,7 +298,7 @@ document, and six close coverage gaps that let a regression pass green.
 - **Compile cache reaches spawned children.** The first round discarded
   `enableCompileCache()`'s result, so a direct `node dist/cli.js serve` cached
   only the parent while every ACP/tool child recompiled the graph.
-  `enableCompileCacheForEntry()` in `config/compile-cache.ts` now mirrors the
+  `publishEntryCompileCache()` in `config/compile-cache.ts` now mirrors the
   launcher gate in `scripts/cli-entry.js` and publishes
   `QWEN_CODE_PENDING_COMPILE_CACHE` only when this call enabled the cache, a
   directory was returned, and `NODE_COMPILE_CACHE` is unset. The existing

@@ -14896,6 +14896,7 @@ describe('runQwenServe runtime startup failures', () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-health-fallback-')),
     );
+    const logBaseDir = path.join(tmpDir, 'debug');
     const bridge = makeRuntimeBridge();
     const createBridge = vi
       .spyOn(acpBridge, 'createAcpSessionBridge')
@@ -14916,17 +14917,32 @@ describe('runQwenServe runtime startup failures', () => {
         resolveOnListen: true,
         deferRuntimeUntilFirstHealth: true,
         runtimeStartupTimeoutMs: 0,
+        daemonLogBaseDir: logBaseDir,
       },
     );
 
+    let closed = false;
     try {
       expect(createBridge).not.toHaveBeenCalled();
       await vi.waitFor(() => expect(createBridge).toHaveBeenCalledTimes(1), {
         timeout: 1500,
       });
       await expect(handle.runtimeReady).resolves.toBeUndefined();
-    } finally {
       await handle.close();
+      closed = true;
+
+      const log = fs.readFileSync(
+        path.join(logBaseDir, 'daemon', 'daemon.log'),
+        'utf8',
+      );
+      expect(log).toContain(
+        'deferred runtime: scheduling fallback start in 500ms',
+      );
+      expect(log).toContain('deferred runtime: fallback timer fired, starting');
+    } finally {
+      if (!closed) {
+        await handle.close();
+      }
     }
   });
 

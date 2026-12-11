@@ -103,15 +103,32 @@ describe('git-availability', () => {
       },
     );
 
+    // Order 1: stale settles BEFORE the fresh probe — must not poison cache or
+    // clear the active in-flight promise.
     const first = primeGitAvailability();
     resetGitAvailabilityForTesting();
     const second = primeGitAvailability();
 
     callbacks[0]?.(new Error('stale failure'));
     await expect(first).resolves.toBe(false);
+    expect(primeGitAvailability()).toBe(second);
 
     callbacks[1]?.(null);
     await expect(second).resolves.toBe(true);
+    expect(isGitAvailable()).toBe(true);
+    expect(childProcessMocks.execFileSync).not.toHaveBeenCalled();
+
+    // Order 2: stale settles AFTER the fresh probe — must not overwrite the
+    // cached true result with the stale false.
+    resetGitAvailabilityForTesting();
+    const third = primeGitAvailability();
+    resetGitAvailabilityForTesting();
+    const fourth = primeGitAvailability();
+
+    callbacks[3]?.(null);
+    await expect(fourth).resolves.toBe(true);
+    callbacks[2]?.(new Error('late stale failure'));
+    await expect(third).resolves.toBe(false);
     expect(isGitAvailable()).toBe(true);
     expect(childProcessMocks.execFileSync).not.toHaveBeenCalled();
   });
