@@ -93,6 +93,14 @@ Schema rules:
 - **Live refresh and mid-turn pinning (PR 2)**: `ExtensionFileWatcher` watches `<workspace>/.qwen/extensions.json` (`followSymlinks: false`) and marks `ExtensionRefreshState` stale on changes, reusing existing turn-boundary refresh pinning.
 - **Serve readback and readiness (PR 2)**: Serve reports the same effective activation as Core and tracks the workspace manifest revision separately from the store generation. It must not report a manifest edit made during reconciliation as already applied.
 
+### Serve versioned installation follow-up
+
+Workspace requests to `POST /extensions/install` can opt into a versioned slot. The installation targets the named trusted workspace and returns the resolved identity; existing requests without that opt-in keep their current behavior.
+
+The operation reconciles only the target runtime directly. Periodic Serve reconciliation still observes the shared store generation and may refresh other runtimes at their normal turn boundaries.
+
+The shared-store lease change must be verified separately for reusing a cached slot and for adding a previously uncached one. While workspace A is in a turn, neither operation in workspace B may change A's selected resources. A successful declaration-owned install must leave no host-local workspace override unless a turn lease blocks adoption (the temporary override is then kept and cleared by the next refresh), and a rejected install must preserve B's prior declaration.
+
 ## Vertical Phased Delivery Plan
 
 1. **PR 1 — Design Docs + Manifest Module + Read-Only Selection Precedence (`packages/core`)**:
