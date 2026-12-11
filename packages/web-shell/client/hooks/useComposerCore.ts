@@ -4314,6 +4314,22 @@ export function useComposerCore(
           clearComposerDraftIfMatches(key, draftTextAtSubmit);
           forgetDraftAttachments(key);
         }
+        const composerText =
+          viewRef.current?.state.doc.toString() ?? mobileTextRef.current;
+        if (
+          composerMountedRef.current &&
+          submissionIdentity.sessionId === undefined &&
+          (draftAssignment.assignedSessionId === undefined ||
+            currentIdentity.sessionId === draftAssignment.assignedSessionId) &&
+          (composerText === '' || composerText === draftTextAtSubmit)
+        ) {
+          // An accepted first prompt leaves the welcome composer focused on
+          // the session it created, so it dismisses like an in-session send.
+          // The layout effect only blurs while this editor still holds focus,
+          // and a composer that moved to a session this prompt did not
+          // allocate, or already holds a newer draft, keeps its keyboard.
+          scheduleTouchKeyboardDismiss();
+        }
         recordSlashHistory();
         return;
       }

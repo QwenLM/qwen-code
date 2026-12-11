@@ -7,182 +7,50 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../i18n';
 import { ThemeProvider } from '../themeContext';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { ChatEditor } from '../components/ChatEditor';
 import {
-  useComposerCore,
-  type ComposerSubmitCommit,
-  type UseComposerCoreOptions,
-  type UseComposerCoreReturn,
+  createComposerMount,
+  mockComposerPointerDevice,
+  mountComposerHarness,
+  restoreComposerPointerDevice,
+  unmountComposerMount,
+  type ComposerHarnessProps,
+} from '../test/composerHarness';
+import type {
+  ComposerSubmitCommit,
+  ComposerSubmitMetadata,
+  UseComposerCoreOptions,
+  UseComposerCoreReturn,
 } from './useComposerCore';
-import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const originalMatchMedia = window.matchMedia;
-const originalMaxTouchPoints = Object.getOwnPropertyDescriptor(
-  Navigator.prototype,
-  'maxTouchPoints',
-);
-
-let hostElement: HTMLDivElement | null = null;
-let mountContainer: HTMLElement | null = null;
-let root: Root | null = null;
 let latest: UseComposerCoreReturn | null = null;
 
-function mockPointerDevice(coarse: boolean) {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches: coarse && query === TOUCH_COMPOSER_QUERY,
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => true,
-  })) as unknown as typeof window.matchMedia;
-  Object.defineProperty(navigator, 'maxTouchPoints', {
-    value: coarse ? 5 : 0,
-    configurable: true,
-  });
-}
-
-function Harness({
-  onSubmit,
-  sessionId,
-  atWorkspaceCwd,
-  expanded = false,
-  shellModeEnabled,
-  attachmentsEnabled,
-  onBlurObserved,
-}: {
-  onSubmit: UseComposerCoreOptions['onSubmit'];
-  sessionId?: string;
-  atWorkspaceCwd?: string;
-  expanded?: boolean;
-  shellModeEnabled?: boolean;
-  attachmentsEnabled?: boolean;
-  onBlurObserved?: (valueAtBlur: string) => void;
-}) {
-  const composer = useComposerCore({
-    onSubmit,
-    commands: [],
-    editorTheme: {},
-    sessionId,
-    atWorkspaceCwd,
-    shellModeEnabled,
-    attachmentsEnabled,
-  });
-  latest = composer;
-
-  return (
-    <div {...composer.imageTransferHandlers} data-web-shell-composer-surface>
-      {composer.mobileComposer ? (
-        <textarea
-          ref={composer.mobileComposer.textareaRef}
-          value={composer.mobileComposer.value}
-          onChange={composer.mobileComposer.onChange}
-          onBlur={(event) => {
-            onBlurObserved?.(event.currentTarget.value);
-            composer.mobileComposer?.onBlur(event);
-          }}
-          onKeyDown={composer.mobileComposer.onKeyDown}
-          data-web-shell-composer-editor
-        />
-      ) : (
-        <div ref={composer.containerRef} data-web-shell-composer-editor />
-      )}
-      {expanded && composer.mobileComposer && (
-        <textarea
-          ref={composer.mobileComposer.expandedTextareaRef}
-          value={composer.mobileComposer.value}
-          onChange={composer.mobileComposer.onChange}
-          onBlur={composer.mobileComposer.onBlur}
-          data-expanded
-        />
-      )}
-    </div>
-  );
-}
-
 async function mount(
-  options: {
+  options: ComposerHarnessProps & {
     coarse?: boolean;
-    onSubmit?: UseComposerCoreOptions['onSubmit'];
-    sessionId?: string;
-    atWorkspaceCwd?: string;
-    expanded?: boolean;
-    shellModeEnabled?: boolean;
-    attachmentsEnabled?: boolean;
     shadowRoot?: boolean;
-    onBlurObserved?: (valueAtBlur: string) => void;
   } = {},
 ) {
-  const {
-    coarse = true,
-    onSubmit = vi.fn(),
-    atWorkspaceCwd = '/work/repo',
-    expanded = false,
-    shellModeEnabled = true,
-    attachmentsEnabled = true,
-    shadowRoot = false,
-    onBlurObserved,
-  } = options;
+  // `sessionId: undefined` is the welcome-screen composer, not "unset".
   const sessionId = 'sessionId' in options ? options.sessionId : 'sess-1';
-  mockPointerDevice(coarse);
-  hostElement = document.createElement('div');
-  document.body.append(hostElement);
-  const shadow = shadowRoot ? hostElement.attachShadow({ mode: 'open' }) : null;
-  mountContainer = document.createElement('div');
-  (shadow ?? hostElement).append(mountContainer);
-  root = createRoot(mountContainer);
-
-  let currentSessionId = sessionId;
-  let currentExpanded = expanded;
-  const render = () => (
-    <WebShellPortalRootContext.Provider value={null}>
-      <I18nProvider language="en">
-        <Harness
-          onSubmit={onSubmit}
-          sessionId={currentSessionId}
-          atWorkspaceCwd={atWorkspaceCwd}
-          expanded={currentExpanded}
-          shellModeEnabled={shellModeEnabled}
-          attachmentsEnabled={attachmentsEnabled}
-          onBlurObserved={onBlurObserved}
-        />
-      </I18nProvider>
-    </WebShellPortalRootContext.Provider>
-  );
-
-  await act(async () => {
-    root!.render(render());
-  });
-
-  return {
-    shadow,
-    container: mountContainer,
-    getTextarea: () =>
-      mountContainer!.querySelector<HTMLTextAreaElement>(
-        'textarea[data-web-shell-composer-editor]',
-      )!,
-    getExpandedTextarea: () =>
-      mountContainer!.querySelector<HTMLTextAreaElement>(
-        'textarea[data-expanded]',
-      )!,
-    getCodeMirrorContent: () =>
-      mountContainer!.querySelector<HTMLElement>('.cm-content')!,
-    rerender: async (next: { sessionId?: string; expanded?: boolean } = {}) => {
-      if ('sessionId' in next) currentSessionId = next.sessionId;
-      if ('expanded' in next) currentExpanded = next.expanded ?? false;
-      await act(async () => {
-        root!.render(render());
-      });
+  return mountComposerHarness({
+    coarse: true,
+    onSubmit: vi.fn(),
+    commands: [],
+    atWorkspaceCwd: '/work/repo',
+    shellModeEnabled: true,
+    attachmentsEnabled: true,
+    onComposer: (composer) => {
+      latest = composer;
     },
-  };
+    ...options,
+    sessionId,
+  });
 }
 
 function setTextareaInput(textarea: HTMLTextAreaElement, value: string) {
@@ -195,26 +63,32 @@ function setTextareaInput(textarea: HTMLTextAreaElement, value: string) {
 }
 
 afterEach(() => {
-  act(() => {
-    root?.unmount();
-  });
-  hostElement?.remove();
-  hostElement = null;
-  mountContainer = null;
-  root = null;
+  unmountComposerMount();
   latest = null;
-  window.matchMedia = originalMatchMedia;
-  if (originalMaxTouchPoints) {
-    Object.defineProperty(
-      Navigator.prototype,
-      'maxTouchPoints',
-      originalMaxTouchPoints,
-    );
-  }
+  restoreComposerPointerDevice();
   window.history.replaceState({}, '', '/');
   localStorage.clear();
   vi.restoreAllMocks();
 });
+
+/** An `onSubmit` that defers admission: the test decides when it lands. */
+function deferredAdmission() {
+  let commitPrompt: ComposerSubmitCommit | undefined;
+  const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+    (_text, _images, _files, commitAccepted) => {
+      commitPrompt = commitAccepted;
+      return false;
+    },
+  );
+  return {
+    onSubmit,
+    commit: () => {
+      act(() => {
+        commitPrompt?.();
+      });
+    },
+  };
+}
 
 describe('useComposerCore touch keyboard dismissal on submit', () => {
   it('blurs the focused mobile textarea after React commits the cleared value', async () => {
@@ -370,6 +244,251 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
     expect(document.activeElement).toBe(textarea);
   });
 
+  it('dismisses the keyboard when the first prompt allocates the session before commitAccepted lands', async () => {
+    const admission = deferredAdmission();
+    const { getTextarea, rerender } = await mount({
+      onSubmit: admission.onSubmit,
+      sessionId: undefined,
+    });
+
+    const textarea = getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'first prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+    expect(textarea.value).toBe('first prompt');
+    expect(document.activeElement).toBe(textarea);
+
+    // The session arrives while admission is pending: the composer follows
+    // it there, clears the sent text and keeps the send-time focus.
+    await rerender({ sessionId: 'sess-first' });
+    expect(textarea.value).toBe('');
+    expect(document.activeElement).toBe(textarea);
+
+    admission.commit();
+    expect(document.activeElement).not.toBe(textarea);
+  });
+
+  it('keeps the composer of an unrelated session when a first-prompt commitAccepted lands after a programmatic switch', async () => {
+    let commitPrompt: ComposerSubmitCommit | undefined;
+    let allocate: ComposerSubmitMetadata | undefined;
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted, metadata) => {
+        commitPrompt = commitAccepted;
+        allocate = metadata;
+        return false;
+      },
+    );
+    const harness = await mount({ onSubmit, sessionId: undefined });
+
+    const textarea = harness.getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'first prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+
+    // The prompt allocates its own session through the submit's retention
+    // seam, then the composer is moved to an unrelated one.
+    await allocate!.retainDraftDuringSessionCreation!(async (allocated) => {
+      allocated('sess-first');
+      await harness.rerender({ sessionId: 'sess-first' });
+    });
+    await harness.rerender({ sessionId: 'sess-unrelated' });
+    expect(textarea.value).toBe('');
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => {
+      commitPrompt?.();
+    });
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('keeps a newly typed draft focused when a first-prompt commitAccepted lands after a session switch without an intervening blur', async () => {
+    const admission = deferredAdmission();
+    const { getTextarea, rerender } = await mount({
+      onSubmit: admission.onSubmit,
+      sessionId: undefined,
+    });
+
+    const textarea = getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'first prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+
+    await rerender({ sessionId: 'sess-b' });
+    act(() => {
+      setTextareaInput(textarea, 'new draft in session b');
+    });
+
+    admission.commit();
+    expect(textarea.value).toBe('new draft in session b');
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('dismisses the keyboard from coarse-pointer CodeMirror when the first prompt allocates the session', async () => {
+    window.history.replaceState({}, '', '/?composer=codemirror');
+    const admission = deferredAdmission();
+    const { getCodeMirrorContent, rerender } = await mount({
+      onSubmit: admission.onSubmit,
+      sessionId: undefined,
+    });
+    const content = getCodeMirrorContent();
+    act(() => {
+      latest!.focus();
+      latest!.handle.setText('first prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+    expect(content.contains(document.activeElement)).toBe(true);
+
+    await rerender({ sessionId: 'sess-first' });
+    expect(latest!.getText()).toBe('');
+    expect(content.contains(document.activeElement)).toBe(true);
+
+    admission.commit();
+    expect(content.contains(document.activeElement)).toBe(false);
+  });
+
+  it('dismisses the keyboard from the expanded textarea when the first prompt allocates the session', async () => {
+    const admission = deferredAdmission();
+    const { getExpandedTextarea, rerender } = await mount({
+      onSubmit: admission.onSubmit,
+      sessionId: undefined,
+      expanded: true,
+    });
+
+    const expandedTextarea = getExpandedTextarea();
+    act(() => {
+      expandedTextarea.focus();
+      setTextareaInput(expandedTextarea, 'first prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+    expect(document.activeElement).toBe(expandedTextarea);
+
+    await rerender({ sessionId: 'sess-first' });
+    expect(expandedTextarea.value).toBe('');
+    expect(document.activeElement).toBe(expandedTextarea);
+
+    admission.commit();
+    expect(document.activeElement).not.toBe(expandedTextarea);
+  });
+
+  it('keeps a newer pending draft when an older first-prompt commitAccepted lands first', async () => {
+    const commits: ComposerSubmitCommit[] = [];
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted) => {
+        if (commitAccepted) commits.push(commitAccepted);
+        return false;
+      },
+    );
+    const { getTextarea, rerender } = await mount({
+      onSubmit,
+      sessionId: undefined,
+    });
+
+    const textarea = getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'first prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+
+    // The first prompt's session arrives while its admission is still pending;
+    // the user already started the follow-up in it.
+    await rerender({ sessionId: 'sess-first' });
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'second prompt');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+    expect(commits).toHaveLength(2);
+
+    act(() => {
+      commits[0]?.();
+    });
+    expect(textarea.value).toBe('second prompt');
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => {
+      commits[1]?.();
+    });
+    expect(textarea.value).toBe('');
+    expect(document.activeElement).not.toBe(textarea);
+  });
+
+  it('lets a later host focus() reopen the composer after the dismissal ran', async () => {
+    const onSubmit = vi.fn();
+    const { getTextarea } = await mount({ onSubmit });
+
+    const textarea = getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'refocus later');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+    expect(document.activeElement).not.toBe(textarea);
+
+    act(() => {
+      latest!.focus();
+    });
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('keeps programmatic fills, clear, and history recall from dismissing or reopening the keyboard', async () => {
+    const onSubmit = vi.fn();
+    const { getTextarea } = await mount({ onSubmit, sessionId: undefined });
+
+    const textarea = getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'send first');
+    });
+    act(() => {
+      latest!.submitText();
+    });
+    expect(document.activeElement).not.toBe(textarea);
+
+    // A programmatic fill is not a send: it neither reopens the keyboard...
+    act(() => {
+      latest!.handle.setText('next draft');
+    });
+    expect(textarea.value).toBe('next draft');
+    expect(document.activeElement).not.toBe(textarea);
+
+    // ...nor does it or a recall/close take focus away from a focused composer.
+    act(() => {
+      textarea.focus();
+      latest!.pressEditingKey('up');
+    });
+    expect(textarea.value).toBe('send first');
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => {
+      latest!.handle.clear();
+    });
+    expect(textarea.value).toBe('');
+    expect(document.activeElement).toBe(textarea);
+  });
+
   it('blurs the focused mobile textarea on an attachment-only submit when text is already empty', async () => {
     const onSubmit = vi.fn();
     const { getTextarea } = await mount({ onSubmit });
@@ -418,14 +537,7 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
     expect(touchContent.contains(document.activeElement)).toBe(false);
 
     // Cleanup before desktop mount.
-    act(() => {
-      root?.unmount();
-    });
-    hostElement?.remove();
-    hostElement = null;
-    mountContainer = null;
-    root = null;
-    latest = null;
+    unmountComposerMount();
     window.history.replaceState({}, '', '/');
 
     const onDesktopSubmit = vi.fn();
@@ -614,15 +726,13 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
   });
 
   it('preserves touchDownGuard on pointerdown/mousedown and blurs ChatEditor on Send click', async () => {
-    mockPointerDevice(true);
+    mockComposerPointerDevice(true);
     const onSubmit = vi.fn();
     const onCollapseComposer = vi.fn();
-    hostElement = document.createElement('div');
-    document.body.append(hostElement);
-    root = createRoot(hostElement);
+    const mounted = createComposerMount();
 
     await act(async () => {
-      root!.render(
+      mounted.root.render(
         <WebShellPortalRootContext.Provider value={null}>
           <ThemeProvider value="dark">
             <I18nProvider language="en">
@@ -638,7 +748,7 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
       );
     });
 
-    const textarea = hostElement.querySelector<HTMLTextAreaElement>(
+    const textarea = mounted.container.querySelector<HTMLTextAreaElement>(
       'textarea[data-web-shell-composer-editor]',
     )!;
     expect(textarea).not.toBeNull();
@@ -649,10 +759,12 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
     });
     expect(document.activeElement).toBe(textarea);
     expect(
-      hostElement.querySelector('[data-web-shell-mobile-collapse-composer]'),
+      mounted.container.querySelector(
+        '[data-web-shell-mobile-collapse-composer]',
+      ),
     ).toBeNull();
 
-    const sendButton = hostElement.querySelector<HTMLButtonElement>(
+    const sendButton = mounted.container.querySelector<HTMLButtonElement>(
       '[data-web-shell-composer-submit]',
     )!;
     expect(sendButton).not.toBeNull();
@@ -682,7 +794,9 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
     expect(textarea.value).toBe('');
     expect(document.activeElement).not.toBe(textarea);
     expect(
-      hostElement.querySelector('[data-web-shell-mobile-collapse-composer]'),
+      mounted.container.querySelector(
+        '[data-web-shell-mobile-collapse-composer]',
+      ),
     ).not.toBeNull();
   });
 });
