@@ -17018,10 +17018,9 @@ class QwenAgent implements Agent {
             }
 
             if (changed.has('tools')) {
-              const disabled = normalizeDisabledToolList(
-                newMerged.tools?.disabled,
+              config.setDisabledTools(
+                new Set(normalizeDisabledToolList(newMerged.tools?.disabled)),
               );
-              config.setDisabledTools(new Set(disabled));
             }
 
             config.setWorkflowKeywordTriggerEnabled(
