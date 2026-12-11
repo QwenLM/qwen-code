@@ -324,6 +324,98 @@ describe('qwen-realtime-session', () => {
     expect(session.takeTranscriptTail()).toEqual([]);
   });
 
+  it('reports the billed usage of every response.done that carries it', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const socket = new FakeSocket();
+      const callbacks = {
+        onUsage: vi.fn(),
+      } satisfies QwenRealtimeCallbacks;
+      await connect(socket, callbacks);
+
+      commitFinalInput(socket, 'input-a', '你好');
+      vi.setSystemTime(1_000);
+      responseCreated(socket, 'response-a');
+      vi.setSystemTime(1_600);
+      socket.message({
+        type: 'response.done',
+        event_id: 'response-a-done',
+        response: {
+          id: 'response-a',
+          status: 'completed',
+          usage: {
+            total_tokens: 669,
+            input_tokens: 485,
+            output_tokens: 184,
+            input_tokens_details: { text_tokens: 471, audio_tokens: 14 },
+            output_tokens_details: { text_tokens: 45, audio_tokens: 139 },
+          },
+        },
+      });
+      responseCreated(socket, 'response-b');
+      responseDone(socket, 'response-b');
+      socket.message({
+        type: 'response.done',
+        event_id: 'vad-cancel-done',
+        response: {
+          status: 'cancelled',
+          status_details: { type: 'cancelled', reason: 'turn_detected' },
+          usage: { input_tokens: 20, output_tokens: 0 },
+        },
+      });
+
+      expect(callbacks.onUsage.mock.calls).toEqual([
+        [
+          {
+            usage: {
+              inputTokens: 485,
+              outputTokens: 184,
+              cachedTokens: 0,
+              totalTokens: 669,
+            },
+            durationMs: 600,
+          },
+        ],
+        [
+          {
+            usage: {
+              inputTokens: 20,
+              outputTokens: 0,
+              cachedTokens: 0,
+              totalTokens: 20,
+            },
+            durationMs: 0,
+          },
+        ],
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deduplicates billed usage when a response.done is retried with a new event ID', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    await connect(socket, callbacks);
+
+    responseCreated(socket, 'response-duplicate');
+    for (const eventId of ['done-a', 'done-b']) {
+      socket.message({
+        type: 'response.done',
+        event_id: eventId,
+        response: {
+          id: 'response-duplicate',
+          status: 'completed',
+          usage: { input_tokens: 8, output_tokens: 3, total_tokens: 11 },
+        },
+      });
+    }
+
+    expect(callbacks.onUsage).toHaveBeenCalledTimes(1);
+  });
+
   it('uses the active response when response.done omits its identifier', async () => {
     const socket = new FakeSocket();
     const callbacks = {
@@ -357,18 +449,31 @@ describe('qwen-realtime-session', () => {
       onIgnoredEvent: vi.fn(),
       onResponseDone: vi.fn(),
       onDelegateCall: vi.fn(),
+      onUsage: vi.fn(),
     } satisfies QwenRealtimeCallbacks;
     await connect(socket, callbacks);
 
     commitFinalInput(socket, 'input-direct', '你好');
     responseCreated(socket, 'response-direct');
-    responseDone(socket, 'response-direct');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-direct-done',
+      response: {
+        id: 'response-direct',
+        status: 'completed',
+        usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 },
+      },
+    });
     socket.message({
       type: 'response.done',
       event_id: 'response-direct-late-done',
-      response: { status: 'completed' },
+      response: {
+        status: 'completed',
+        usage: { input_tokens: 1, output_tokens: 0, total_tokens: 1 },
+      },
     });
 
+    expect(callbacks.onUsage).toHaveBeenCalledTimes(1);
     expect(callbacks.onError).not.toHaveBeenCalled();
     expect(callbacks.onResponseDone).toHaveBeenCalledOnce();
     expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(

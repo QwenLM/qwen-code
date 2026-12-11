@@ -259,8 +259,9 @@ interface OutgoingReport {
   readonly signal: AbortSignal;
   reserve(): () => void;
   /**
-   * Counted apart from `reserve`, so a first-turn launch never refuses a
-   * send. Undefined past its own cap: the launch then runs unlisted.
+   * For a launch that reports nothing back (first-turn, or a plain sent one).
+   * Counted apart from `reserve`, so it never refuses a send. Undefined past
+   * its own cap: the launch then runs unlisted.
    */
   reserveFirstTurn(): (() => void) | undefined;
   started(
@@ -1703,15 +1704,19 @@ export function createSubSessionLauncher(
           : 'This workspace uses consensus approvals and does not support tool follow-ups. Open the destination session and send the message there.',
       );
     }
+    const reportsBack = notifySentCompletion || remote || reusing || byPerson;
     const report =
-      info.completion === 'sent' &&
-      (notifySentCompletion || remote || reusing || byPerson)
+      info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
         : undefined;
-    // The tool returns a first-turn result itself, but a target waiting on a
-    // person would show nowhere on the caller's page.
-    const firstTurnReport =
-      info.completion === 'first-turn'
+    // A first-turn launch returns its result through the tool and a plain
+    // sent one returns nothing, but a target waiting on a person would show
+    // nowhere on the caller's page. A scheduled run has its own place.
+    const listedReport =
+      info.completion === 'first-turn' ||
+      (info.completion === 'sent' &&
+        !reportsBack &&
+        !isScheduledTaskRunSource(info))
         ? (remote?.report ?? localReport)
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
@@ -1989,7 +1994,7 @@ export function createSubSessionLauncher(
           throw new Error('The target workspace stopped before dispatch.');
         }
         lastEventId = bridge.getSessionLastEventId(sessionId);
-        if (report || firstTurnReport) {
+        if (report || listedReport) {
           pendingPermissionIds =
             bridge.getSessionPendingPermissionIds(sessionId);
         }
@@ -2156,7 +2161,7 @@ export function createSubSessionLauncher(
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
-        const notify = notifySentCompletion || remote || reusing || byPerson;
+        const notify = reportsBack;
         const notificationLabel = byPerson
           ? `${basename(boundWorkspace)} · ${label}`
           : label;
@@ -2167,7 +2172,9 @@ export function createSubSessionLauncher(
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
-        report?.started(task, sentRecord);
+        const releaseListed = listedReport?.reserveFirstTurn();
+        const listed = report ?? (releaseListed ? listedReport : undefined);
+        listed?.started(task, sentRecord);
         // Hold the concurrency slot until the sub-session's turn finishes
         // (or the daemon shuts down via stop(), or a wall-clock ceiling is
         // reached). Without this the cap is a no-op for sent mode — the
@@ -2207,9 +2214,9 @@ export function createSubSessionLauncher(
                   drainSignal,
                   {
                     requirePromptId: reusing,
-                    ...(report
+                    ...(listed
                       ? {
-                          onWaitingChange: (waiting) => report.waiting(waiting),
+                          onWaitingChange: (waiting) => listed.waiting(waiting),
                           pendingPermissionIds,
                         }
                       : {}),
@@ -2276,7 +2283,8 @@ export function createSubSessionLauncher(
                 sentRecord?.modelText,
               );
             } finally {
-              report?.settled(settledStatus);
+              listed?.settled(settledStatus);
+              releaseListed?.();
               if (remote) {
                 drainAc.abort();
                 releaseOnce();
@@ -2357,10 +2365,10 @@ export function createSubSessionLauncher(
         // while the target waits on a person; the wait above must not pause,
         // or an unanswered approval would hold the caller's turn. Subscribing
         // second leaves a full event bus to refuse the record, not the launch.
-        const releaseListed = firstTurnReport?.reserveFirstTurn();
-        if (firstTurnReport && releaseListed) {
+        const releaseListed = listedReport?.reserveFirstTurn();
+        if (listedReport && releaseListed) {
           slotFollowsTurn = remote?.link !== undefined;
-          const listed = firstTurnReport;
+          const listed = listedReport;
           listed.started({
             id: completionTaskId,
             sessionId,

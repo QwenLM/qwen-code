@@ -18,6 +18,7 @@ import {
   mountHostedHarnessRoutes,
   mountLazyRemoteAccessRoutes,
   mountLazyRoutes,
+  mountLazyVoiceRoutes,
   mountLazyWorkspaceExtensionRoutes,
 } from './server/lazy-route.js';
 import type { mountHostedHarnessSubsystem as MountHostedHarnessSubsystemFn } from './hosted-harness-mount.js';
@@ -82,6 +83,7 @@ import {
   type AcpHttpHandle,
   type ExtraWsRoute,
 } from './acp-http/index.js';
+import { createLiveWorkspaceDelegate } from './live-workspace-delegate.js';
 import { createTerminalWsHandler } from './routes/terminal.js';
 import { registerSshWorkspaceBoundary } from './routes/ssh-workspace.js';
 import {
@@ -885,35 +887,6 @@ export function computeKeepaliveIntervalMs(idleTimeoutMs: number): number {
   return Math.max(1, Math.min(target, Math.floor(idleTimeoutMs / 2)));
 }
 
-function createLiveWorkspaceDelegate<T extends object>(getTarget: () => T): T {
-  return new Proxy({} as T, {
-    get(_target, property) {
-      const target = getTarget();
-      const value = Reflect.get(target, property, target) as unknown;
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-    set(_target, property, value) {
-      return Reflect.set(getTarget(), property, value);
-    },
-    has(_target, property) {
-      return Reflect.has(getTarget(), property);
-    },
-    ownKeys() {
-      return Reflect.ownKeys(getTarget());
-    },
-    getOwnPropertyDescriptor(_target, property) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(
-        getTarget(),
-        property,
-      );
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
-    },
-    getPrototypeOf() {
-      return Reflect.getPrototypeOf(getTarget());
-    },
-  });
-}
-
 export function createServeApp(
   opts: ServeOptions,
   getPort: () => number = () => opts.port,
@@ -1220,6 +1193,9 @@ export function createServeApp(
     }
     return deps.primaryWorkspaceTrusted ?? false;
   };
+  const primaryRuntimeTrustOptions = primaryRuntimeTrustAuthoritative
+    ? { isWorkspaceTrusted: isPrimaryWorkspaceTrusted }
+    : {};
   const capturePrimaryGenerationAssertion = (): (() => void) | undefined => {
     const registry = primaryTrustRegistry;
     if (!registry) return undefined;
@@ -3291,7 +3267,7 @@ export function createServeApp(
   });
 
   // Workspace memory + agents CRUD routes.
-  const memoryImportHandle = mountLazyRoutes(app, {
+  void mountLazyRoutes(app, {
     match: (req) =>
       /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
     register: async (r) =>
@@ -3299,8 +3275,9 @@ export function createServeApp(
         workspaceRegistry,
         mutate,
       }),
-  });
-  void memoryImportHandle.ensureLoaded().catch(() => {});
+  })
+    .ensureLoaded()
+    .catch(() => {});
   mountWorkspaceMemoryRoutes(app, {
     bridge: primaryBridge,
     boundWorkspace: primaryBoundWorkspace,
@@ -3434,25 +3411,24 @@ export function createServeApp(
     sendBridgeError,
   });
 
-  const stopManagedPackagePreparation = mountLazyWorkspaceExtensionRoutes(app, {
-    boundWorkspace: primaryBoundWorkspace,
-    bridge: primaryBridge,
-    workspace: primaryWorkspace,
-    env: primaryRuntimeEffectiveEnv,
-    mutate,
-    safeBody,
-    sendBridgeError,
-    workspaceRegistry,
-    conversationRuntimeActivity,
-    ...(primaryRuntimeTrustAuthoritative
-      ? { isWorkspaceTrusted: isPrimaryWorkspaceTrusted }
-      : {}),
-    captureGenerationAssertion: capturePrimaryGenerationAssertion,
-    ...(deps.maxExtensionOperationHistory === undefined
-      ? {}
-      : { maxExtensionOperationHistory: deps.maxExtensionOperationHistory }),
-  });
-  serveAppLifecycle.addAppDrain(stopManagedPackagePreparation);
+  serveAppLifecycle.addAppDrain(
+    mountLazyWorkspaceExtensionRoutes(app, {
+      boundWorkspace: primaryBoundWorkspace,
+      bridge: primaryBridge,
+      workspace: primaryWorkspace,
+      env: primaryRuntimeEffectiveEnv,
+      mutate,
+      safeBody,
+      sendBridgeError,
+      workspaceRegistry,
+      conversationRuntimeActivity,
+      ...primaryRuntimeTrustOptions,
+      captureGenerationAssertion: capturePrimaryGenerationAssertion,
+      ...(deps.maxExtensionOperationHistory === undefined
+        ? {}
+        : { maxExtensionOperationHistory: deps.maxExtensionOperationHistory }),
+    }),
+  );
 
   // Workspace file routes (read-only + mutation).
   registerWorkspaceFileReadRoutes(app, {
@@ -3484,9 +3460,7 @@ export function createServeApp(
     parseClientId: parseClientIdHeader,
     safeBody,
     uploadGate,
-    ...(primaryRuntimeTrustAuthoritative
-      ? { isWorkspaceTrusted: isPrimaryWorkspaceTrusted }
-      : {}),
+    ...primaryRuntimeTrustOptions,
   });
   registerWorkspaceQualifiedFileUploadRoutes(app, {
     bridge: primaryBridge,
@@ -3505,9 +3479,7 @@ export function createServeApp(
         boundWorkspace: primaryBoundWorkspace,
         bridge: primaryBridge,
         env: primaryRuntimeEffectiveEnv,
-        ...(primaryRuntimeTrustAuthoritative
-          ? { isWorkspaceTrusted: isPrimaryWorkspaceTrusted }
-          : {}),
+        ...primaryRuntimeTrustOptions,
         captureGenerationAssertion: capturePrimaryGenerationAssertion,
         mutate,
         parseClientId: parseClientIdHeader,
@@ -3749,45 +3721,36 @@ export function createServeApp(
     workspaceRegistry,
     captureGenerationAssertion: capturePrimaryGenerationAssertion,
   });
-  mountLazyRoutes(app, {
-    match: (req) =>
-      /^\/(?:workspace|workspaces\/[^/]+)\/voice(?:\/|$)/i.test(req.path),
-    register: async (router) => {
-      const {
-        registerWorkspaceVoiceRoutes,
-        registerWorkspaceQualifiedVoiceRoutes,
-      } = await import('./routes/workspace-voice.js');
-      registerWorkspaceVoiceRoutes(router, {
-        boundWorkspace: primaryBoundWorkspace,
-        mutate,
-        safeBody,
-        persistSetting: deps.persistSetting,
-        persistSettings: deps.persistSettings,
-        transcribe: deps.voiceTranscriber,
-        env: primaryRuntimeEffectiveEnv,
-        captureGenerationAssertion: capturePrimaryGenerationAssertion,
-        acquireVoiceLease: acquirePrimaryVoiceLease,
-        ...(primaryRuntimeTrustAuthoritative
-          ? { isWorkspaceTrusted: isPrimaryWorkspaceTrusted }
-          : {}),
-        broadcastSettingsChanged,
-        parseAndValidateClientId: (req, res) =>
-          parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-      });
-      registerWorkspaceQualifiedVoiceRoutes(router, {
-        workspaceRegistry,
-        mutate,
-        safeBody,
-        persistSetting: deps.persistSetting,
-        persistSettings: deps.persistSettings,
-        transcribe: deps.voiceTranscriber,
-        acquireVoiceLease: (runtime) => voiceCoordinator.acquire(runtime),
-        parseAndValidateClientId: (req, res, runtime) =>
-          parseAndValidateWorkspaceClientId(req, res, runtime.bridge),
-        invalidateServeFeaturesCache,
-      });
+  mountLazyVoiceRoutes(
+    app,
+    {
+      boundWorkspace: primaryBoundWorkspace,
+      mutate,
+      safeBody,
+      persistSetting: deps.persistSetting,
+      persistSettings: deps.persistSettings,
+      transcribe: deps.voiceTranscriber,
+      env: primaryRuntimeEffectiveEnv,
+      captureGenerationAssertion: capturePrimaryGenerationAssertion,
+      acquireVoiceLease: acquirePrimaryVoiceLease,
+      ...primaryRuntimeTrustOptions,
+      broadcastSettingsChanged,
+      parseAndValidateClientId: (req, res) =>
+        parseAndValidateWorkspaceClientId(req, res, primaryBridge),
     },
-  });
+    {
+      workspaceRegistry,
+      mutate,
+      safeBody,
+      persistSetting: deps.persistSetting,
+      persistSettings: deps.persistSettings,
+      transcribe: deps.voiceTranscriber,
+      acquireVoiceLease: (runtime) => voiceCoordinator.acquire(runtime),
+      parseAndValidateClientId: (req, res, runtime) =>
+        parseAndValidateWorkspaceClientId(req, res, runtime.bridge),
+      invalidateServeFeaturesCache,
+    },
+  );
   if (deps.persistSettings) {
     registerWorkspaceModelsRoutes(app, {
       workspaceRegistry,
@@ -4730,6 +4693,8 @@ export function createServeApp(
             env: primaryRuntimeEffectiveEnv,
             isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
             acquireVoiceLease: acquirePrimaryVoiceLease,
+            recordUsage: (id, u) =>
+              primaryBridge.recordSessionModelUsage(id, u),
           },
         ),
       },
@@ -4764,6 +4729,7 @@ export function createServeApp(
         env: getRuntimeEffectiveEnv(runtime.env),
         isWorkspaceTrusted: () => runtime.trusted,
         acquireVoiceLease: () => voiceCoordinator.acquire(runtime),
+        recordUsage: (id, u) => runtime.bridge.recordSessionModelUsage(id, u),
       })(ws, req),
   });
   if (acpHandleRef.current) {
@@ -4808,48 +4774,44 @@ export function createServeApp(
     app.locals['reclaimIdleAcp'] = reclaimIdleAcp;
   }
 
+  // Resolve both socket services against the live ACP mount, never stale.
+  const localListenerOptions = {
+    getPort,
+    attachWebSocket: (server: import('node:http').Server) =>
+      acpHandleRef.current?.attachServer(server),
+    detachWebSocket: (server: import('node:http').Server) =>
+      acpHandleRef.current?.detachServer(server),
+    tlsPaths:
+      opts.tlsCert && opts.tlsKey
+        ? { cert: opts.tlsCert, key: opts.tlsKey }
+        : undefined,
+  };
   // Local Control: the LAN listener serves THIS app, so the service is built
   // here where the credential store and the CORS allowlist it has to mutate
   // both live. Published on `app.locals` alongside `acpHandle` — the same
   // channel `runQwenServe` already uses to reach into the constructed app for
   // lifecycle work (drain, dispose).
   const localControlService = new LocalControlService({
+    ...localListenerOptions,
     app,
     credentials,
     originAllowlist,
     daemonLog,
-    // Resolved through the ref on each call rather than captured so Local
-    // Control cannot attach to a stale ACP mount.
-    attachWebSocket: (server) => acpHandleRef.current?.attachServer(server),
-    detachWebSocket: (server) => acpHandleRef.current?.detachServer(server),
-    getPort,
-    tlsPaths:
-      opts.tlsCert && opts.tlsKey
-        ? { cert: opts.tlsCert, key: opts.tlsKey }
-        : undefined,
   });
   app.locals['localControlService'] = localControlService;
 
-  const remoteAccessHandle = mountLazyRemoteAccessRoutes(
-    app,
-    {
-      credentials,
-      getPort,
-      attachWebSocket: (server) => acpHandleRef.current?.attachServer(server),
-      detachWebSocket: (server) => acpHandleRef.current?.detachServer(server),
-      tlsPaths:
-        opts.tlsCert && opts.tlsKey
-          ? { cert: opts.tlsCert, key: opts.tlsKey }
-          : undefined,
-    },
-    {
-      primaryHostname: opts.hostname,
-      trustedLoopbackMode,
-      mutate,
-      isDraining: deps.isChannelControlDraining,
-    },
+  serveAppLifecycle.addAppDrain(
+    mountLazyRemoteAccessRoutes(
+      app,
+      { ...localListenerOptions, credentials },
+      {
+        primaryHostname: opts.hostname,
+        trustedLoopbackMode,
+        mutate,
+        isDraining: deps.isChannelControlDraining,
+      },
+    ).stop,
   );
-  serveAppLifecycle.addAppDrain(remoteAccessHandle.stop);
 
   registerWorkspaceLocalControlRoutes(app, {
     service: localControlService,

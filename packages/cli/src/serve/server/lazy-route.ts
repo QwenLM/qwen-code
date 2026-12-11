@@ -20,6 +20,10 @@ import type {
   mountHostedHarnessSubsystem as MountHostedHarnessSubsystemFn,
 } from '../hosted-harness-mount.js';
 import type { registerWorkspaceExtensionRoutes } from '../routes/workspace-extensions.js';
+import type {
+  registerWorkspaceQualifiedVoiceRoutes,
+  registerWorkspaceVoiceRoutes,
+} from '../routes/workspace-voice.js';
 import type { createVoiceWsConnectionHandler } from '../voice/voice-ws.js';
 import type { RemoteAccessService } from '../remote-access.js';
 import type { registerRemoteAccessRoutes } from '../routes/remote-access.js';
@@ -415,6 +419,33 @@ export function mountLazyWorkspaceExtensionRoutes(
     triggerLoadedReconcile = undefined;
   };
   return handle.stop;
+}
+
+type WorkspaceVoiceRouteDeps = Parameters<
+  typeof registerWorkspaceVoiceRoutes
+>[1];
+type WorkspaceQualifiedVoiceRouteDeps = Parameters<
+  typeof registerWorkspaceQualifiedVoiceRoutes
+>[1];
+
+/** Lazily mounts primary and workspace-qualified Voice HTTP routes. */
+export function mountLazyVoiceRoutes(
+  app: Application,
+  primaryDeps: WorkspaceVoiceRouteDeps,
+  workspaceDeps: WorkspaceQualifiedVoiceRouteDeps,
+): LazyRouteHandle {
+  return mountLazyRoutes(app, {
+    match: (req) =>
+      /^\/(?:workspace|workspaces\/[^/]+)\/voice(?:\/|$)/i.test(req.path),
+    register: async (router) => {
+      const {
+        registerWorkspaceVoiceRoutes,
+        registerWorkspaceQualifiedVoiceRoutes,
+      } = await import('../routes/workspace-voice.js');
+      registerWorkspaceVoiceRoutes(router, primaryDeps);
+      registerWorkspaceQualifiedVoiceRoutes(router, workspaceDeps);
+    },
+  });
 }
 
 const MAX_VOICE_COLD_BUFFER_BYTES = 1024 * 1024;

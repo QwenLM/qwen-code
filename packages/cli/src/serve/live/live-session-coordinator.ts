@@ -1087,6 +1087,24 @@ export class LiveSessionCoordinator {
           undefined,
         );
       },
+      onUsage: ({ usage, durationMs }) => {
+        const runtime = context.runtime;
+        const sessionId = context.coordinator?.sessionId;
+        const model = context.credential?.realtimeModel;
+        if (!runtime || !sessionId || !model) return;
+        runtime.bridge
+          .recordSessionModelUsage(sessionId, {
+            model,
+            source: 'live',
+            ...usage,
+            durationMs,
+          })
+          .catch((error: unknown) =>
+            diagnostic('usage_record_failed', {
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+      },
       onResponseDone: ({ responseId, inputItemId, status }) => {
         if (!this.isCurrentSocket(context, generation)) return;
         if (diagnosticResponseId !== responseId) {
