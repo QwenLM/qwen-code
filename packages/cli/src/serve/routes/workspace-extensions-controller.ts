@@ -301,6 +301,7 @@ export interface ExtensionsController {
         storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     },
   ): void;
 }
@@ -1097,10 +1098,16 @@ export function createExtensionsController(
             (Array.isArray(options.refreshRuntimes)
               ? options.refreshRuntimes[0]
               : undefined);
+          const postCommitWorkspace = {
+            ...(postCommitRuntime
+              ? { workspaceId: postCommitRuntime.workspaceId }
+              : {}),
+            workspaceCwd: postCommitRuntime?.workspaceCwd ?? operationWorkspace,
+          };
           const warnings: NonNullable<ExtensionOperationStatus['warnings']> = [
             ...commitWarnings,
             {
-              ...warningWorkspace,
+              ...postCommitWorkspace,
               code: 'post_commit_failed',
               error,
             },
@@ -1111,7 +1118,7 @@ export function createExtensionsController(
             ).invalidateWorkspaceSkillsStatus();
           } catch (invalidationError) {
             warnings.push({
-              ...warningWorkspace,
+              ...postCommitWorkspace,
               code: 'status_invalidation_failed',
               error: sanitizeDaemonMessage(
                 invalidationError instanceof Error
