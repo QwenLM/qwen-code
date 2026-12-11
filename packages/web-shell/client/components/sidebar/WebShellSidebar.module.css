@@ -1,10 +1,13 @@
-/* Sidebar and the portal root host the sheet share one pair of touch
-   sizes; sheets portal out of .sidebar, so scope both hosts. */
+/* Shared touch sizes for the sidebar and the portal root sheets mount into.
+   This block carries only custom properties; the portal root must never
+   inherit the sidebar's layout box. */
 .sidebar,
 [data-web-shell-portal-root] {
   --sidebar-touch-target: 40px;
   --sidebar-touch-target-lg: 44px;
+}
 
+.sidebar {
   position: relative;
   width: min(
     var(--web-shell-sidebar-width, 300px),
