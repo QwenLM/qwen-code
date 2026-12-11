@@ -16,12 +16,21 @@ import {
 } from './session-transcript-prefix-hash.js';
 import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
+  catalogPromptText,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
   scanCatalogWithRust,
   scanProjectIdsWithRust,
 } from './session-scanner.js';
-import { searchSessionContentInDir } from './session-search-scanner.js';
+import {
+  searchSessionContentInDir,
+  type SessionContentSearchHit,
+  type SessionContentSearchOptions,
+} from './session-search-scanner.js';
+export type {
+  SessionContentSearchHit,
+  SessionContentSearchOptions,
+} from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
   getArtifactLibraryRetainedRecordsHookForTest,
@@ -307,6 +316,7 @@ export interface SessionListItem {
   gitBranch?: string;
   /** Full path to the session file */
   filePath: string;
+  recencyAt?: string;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
    * does NOT compute this — counting requires a full readline pass over
@@ -581,20 +591,6 @@ const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
-
-export interface SessionContentSearchOptions {
-  /** Most recent session files to scan, default 200. */
-  maxFiles?: number;
-  /** Maximum matching sessions to return, default 20. */
-  maxResults?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionContentSearchHit {
-  sessionId: string;
-  /** Short excerpt of the first matching message, ellipsized around the match. */
-  snippet: string;
-}
 
 /**
  * Maximum bytes to read from head/tail of a session file.
@@ -2928,6 +2924,7 @@ export class SessionService {
       searchOptions: options,
       belongsToProject: (sessionId, cwd, signal) =>
         this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
     });
   }
 
@@ -3599,9 +3596,7 @@ export class SessionService {
         ) {
           continue;
         }
-        const prompt = entry.promptText
-          ? this.truncatePromptForDisplay(entry.promptText)
-          : '';
+        const prompt = this.truncatePromptForDisplay(catalogPromptText(entry));
         const sidecar =
           prompt && entry.customTitle ? undefined : entry.titleSidecar;
         const fallbackPrompt =
@@ -3622,6 +3617,9 @@ export class SessionService {
           prompt: fallbackPrompt,
           gitBranch: entry.gitBranch,
           filePath,
+          ...(entry.recencyAt !== undefined
+            ? { recencyAt: entry.recencyAt }
+            : {}),
           customTitle: fallbackTitle,
           goalObjective: undefined,
           titleSource: fallbackTitleSource,
