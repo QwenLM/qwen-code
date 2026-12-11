@@ -1398,6 +1398,7 @@ describe('post-merge push lane', () => {
     for (const refetch of [
       'Check the API contract version advances',
       'Report test growth',
+      'Check test file size',
     ]) {
       expect(
         lintStep('Fetch incremental lint history'),
