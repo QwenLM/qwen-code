@@ -2034,6 +2034,31 @@ mod tests {
     }
 
     #[test]
+    fn load_sidecar_refuses_entries_above_the_size_cap() {
+        let dir = temp_dir("sidecar-cap");
+        let name = "t.jsonl";
+        let path = cache_path(&dir, name);
+
+        // A planted sidecar is untrusted input: the cap must refuse it before
+        // any byte is read, so it cannot force a large allocation. Exactly at
+        // the cap is still read, which keeps the guard from over-refusing.
+        let f = fs::File::create(&path).unwrap();
+        f.set_len(MAX_PROJECTION_BYTES + 4096).unwrap();
+        drop(f);
+        assert_eq!(
+            load_sidecar(&dir, name).map(|b| b.len() as u64),
+            Some(MAX_PROJECTION_BYTES + 4096)
+        );
+
+        let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        f.set_len(MAX_PROJECTION_BYTES + 4097).unwrap();
+        drop(f);
+        assert!(load_sidecar(&dir, name).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn build_budget_skips_already_current_files_and_continues_on_next_run() {
         let dir = temp_dir("budget-resume");
         let chats = dir.join("chats");

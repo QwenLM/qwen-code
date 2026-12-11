@@ -298,11 +298,12 @@ and ignores exit codes so it never gates or retires the helper binary.
   classification; `create_new_nofollow` refusing existing files, live symlinks,
   and dangling symlinks (with mode `0600` positive control); planted symlink at
   `.qst` replaced without touching its target; oversized projections and owners
-  > 64 KiB refused; incremental 16 MiB cap abort writing 80-byte `QSS1` skip
-  > markers that `parse_header` refuses while `build-search-text` skips with 0
-  > bytes; build budget skipping current entries and resuming across runs;
-  > single-file `oversize` reporting; deterministic mtime-desc raw-slot assignment
-  > under parallel workers.
+  > 64 KiB refused; a planted sidecar above the read cap refused before any byte
+  > is read, with an at-cap positive control; incremental 16 MiB cap abort
+  > writing 80-byte `QSS1` skip markers that `parse_header` refuses while
+  > `build-search-text` skips with 0 bytes; build budget skipping current entries
+  > and resuming across runs; single-file `oversize` reporting; deterministic
+  > mtime-desc raw-slot assignment under parallel workers.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
   subtype, multi-part, and cross-part queries) every match the raw fold reports
@@ -400,8 +401,9 @@ on either arm.
 
 ## Acceptance criteria
 
-- A search never writes a cache file, and never regresses cold-disk search
-  latency (including large uncached transcripts via shared tail-chunk fan-out).
+- The search subcommand never writes a cache file — warming happens only in the
+  detached, throttled builder — and a search never regresses cold-disk latency
+  (including large uncached transcripts via shared tail-chunk fan-out).
 - An unchanged transcript is searched from its sidecar; the sidecar is not
   rewritten and no raw transcript byte is read for the match decision.
 - An appended transcript is updated by parsing only the appended region (with a
