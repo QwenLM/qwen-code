@@ -345,10 +345,10 @@ import { PermissionForbiddenError } from './bridgeErrors.js';
 import {
   SessionArtifactStore,
   isArtifactRestoreFailureWarning,
+  makeClientArtifactInput,
   publicArtifactsEqual,
   type DaemonSessionArtifact,
   type SessionArtifactChange,
-  type SessionArtifactInput,
   type SessionArtifactMutationResult,
 } from './sessionArtifacts.js';
 
@@ -5166,6 +5166,7 @@ export function createSessionControlPlane(
         )
           return false;
         entry.backgroundTurn = turn;
+        entry.artifacts.resolveTurnOrder(turn.turnId);
         delete entry.cancelBroadcastWithoutPrompt;
         // turnError/turnErrorEvent stay: only a new user prompt
         // supersedes the previous turn's failure — an admitted
@@ -7920,12 +7921,14 @@ export function createSessionControlPlane(
     entry: SessionEntry,
     changes: SessionArtifactChange[],
     originatorClientId?: string,
+    promptId?: string,
   ): void => {
     for (const change of changes) {
       entry.events.publish({
         type: 'artifact_changed',
         data: { sessionId: entry.sessionId, change },
         ...(originatorClientId ? { originatorClientId } : {}),
+        ...(promptId ? { promptId } : {}),
       });
     }
   };
@@ -7970,29 +7973,9 @@ export function createSessionControlPlane(
     return changes;
   };
 
-  const makeClientArtifactInput = (
-    artifact: SessionArtifactInput,
-    clientId: string | undefined,
-  ): SessionArtifactInput => {
-    const input: SessionArtifactInput = {
-      title: artifact.title,
-      kind: artifact.kind,
-      storage: artifact.storage,
-      description: artifact.description,
-      workspacePath: artifact.workspacePath,
-      managedId: artifact.managedId,
-      url: artifact.url,
-      mimeType: artifact.mimeType,
-      sizeBytes: artifact.sizeBytes,
-      metadata: artifact.metadata,
-      retention: artifact.retention,
-      clientRetained: artifact.clientRetained,
-      source: 'client',
-    };
-    if (clientId) {
-      input.clientId = clientId;
-    }
-    return input;
+  const activeArtifactTurnId = (entry: SessionEntry): string | undefined => {
+    const background = entry.promptActive ? undefined : entry.backgroundTurn;
+    return background?.turnId ?? entry.activePromptId;
   };
 
   function createSessionArtifactPersistence(
@@ -12399,6 +12382,7 @@ export function createSessionControlPlane(
                 }
                 entry.promptActive = true;
                 entry.activePromptId = pendingEntry.promptId;
+                entry.artifacts.resolveTurnOrder(pendingEntry.promptId);
                 delete entry.cancelBroadcastWithoutPrompt;
                 delete entry.turnError;
                 delete entry.turnErrorEvent;
@@ -14427,7 +14411,7 @@ export function createSessionControlPlane(
       });
     },
 
-    async getSessionArtifacts(sessionId, context) {
+    async getSessionArtifacts(sessionId, context, filter) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
       if (
@@ -14438,7 +14422,7 @@ export function createSessionControlPlane(
       }
       resolveTrustedClientId(entry, context?.clientId);
       await entry.prepareArtifactWorkspace?.();
-      return entry.artifacts.list();
+      return entry.artifacts.list(filter);
     },
 
     async addSessionArtifact(sessionId, artifact, context) {
@@ -14451,14 +14435,15 @@ export function createSessionControlPlane(
         throw standaloneWorkingDirectoryMissingError();
       }
       const clientId = resolveTrustedClientId(entry, context?.clientId);
+      const defaultTurnId = activeArtifactTurnId(entry);
+      const input = makeClientArtifactInput(artifact, clientId, defaultTurnId);
       await entry.prepareArtifactWorkspace?.();
-      const input = makeClientArtifactInput(artifact, clientId);
       const result: SessionArtifactMutationResult =
         await entry.artifacts.upsertMany([input], {
           validationStrict: true,
           persistenceStrict: false,
         });
-      publishArtifactChanges(entry, result.changes, clientId);
+      publishArtifactChanges(entry, result.changes, clientId, input.turnId);
       const warnings = [...(result.warnings ?? [])];
       return warnings.length > 0 ? { ...result, warnings } : result;
     },
@@ -14491,8 +14476,12 @@ export function createSessionControlPlane(
       }
       const clientId = resolveTrustedClientId(entry, context?.clientId);
       await entry.prepareArtifactWorkspace?.();
-      const result = await entry.artifacts.remove(artifactId, { clientId });
-      publishArtifactChanges(entry, result.changes, clientId);
+      const activeTurnId = activeArtifactTurnId(entry);
+      const result = await entry.artifacts.remove(artifactId, {
+        clientId,
+        ...(activeTurnId ? { turnId: activeTurnId } : {}),
+      });
+      publishArtifactChanges(entry, result.changes, clientId, activeTurnId);
       const warnings = [...(result.warnings ?? [])];
       return warnings.length > 0 ? { ...result, warnings } : result;
     },
