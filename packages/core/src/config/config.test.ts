@@ -10254,32 +10254,27 @@ describe('Server Config (config.ts)', () => {
   it('surfaces legacy project memory notices through getWarnings and clears resolved divergence', async () => {
     const config = makeConfig();
     loadProjectRules();
-    vi.mocked(readAutoMemoryIndexWithStats).mockImplementationOnce(
-      async (_root, _owner, options) => {
-        options?.onLegacyNotice?.({
-          kind: 'diverged',
-          legacyRoot: '/legacy/memory',
-          currentRoot: '/current/memory',
-          message: 'Legacy project memory diverged.',
+    const diverged = {
+      kind: 'diverged' as const,
+      legacyRoot: '/legacy/memory',
+      currentRoot: '/current/memory',
+      message: 'Legacy project memory diverged.',
+    };
+    const readWithNotice = (notice: typeof diverged | null) =>
+      vi
+        .mocked(readAutoMemoryIndexWithStats)
+        .mockImplementationOnce(async (_root, _owner, options) => {
+          options?.onLegacyNotice?.(notice);
+          return null;
         });
-        return null;
-      },
-    );
 
+    readWithNotice(diverged);
     await config.refreshHierarchicalMemory();
-    expect(config.getWarnings()).toContain('Legacy project memory diverged.');
+    expect(config.getWarnings()).toContain(diverged.message);
 
-    vi.mocked(readAutoMemoryIndexWithStats).mockImplementationOnce(
-      async (_root, _owner, options) => {
-        options?.onLegacyNotice?.(null);
-        return null;
-      },
-    );
-
+    readWithNotice(null);
     await config.refreshHierarchicalMemory();
-    expect(config.getWarnings()).not.toContain(
-      'Legacy project memory diverged.',
-    );
+    expect(config.getWarnings()).not.toContain(diverged.message);
   });
 
   /**
