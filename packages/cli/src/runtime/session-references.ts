@@ -4,9 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Content, Part, PartListUnion } from '@google/genai';
+import type { Part, PartListUnion } from '@google/genai';
 import { codeModeFields } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import type { Config } from '@qwen-code/qwen-code-core';
+import {
+  READ_SESSION_TOOL_NAME,
+  registerReadSessionAuthorization,
+  renderSessionReferences,
+} from '@qwen-code/qwen-code-core/services/session-reference-context.js';
 import {
   MAX_SESSION_REFERENCE_CURSOR_LENGTH,
   SessionReferenceService,
@@ -24,7 +29,6 @@ import {
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
-import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import { ToolMode } from '@qwen-code/qwen-code-core/tools/code-mode.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
 import { isHiddenCatalogSource } from './agent-session-source.js';
@@ -40,16 +44,25 @@ import {
 
 const debugLogger = createDebugLogger('SESSION_REFERENCES');
 const MAX_REFERENCES = 16;
-export const READ_SESSION_TOOL_NAME = 'read_session';
-const READ_SESSION_CODE_MODE = `tools.${READ_SESSION_TOOL_NAME} via exec`;
-const REFERENCE_OPEN = '<qwen:session-references>';
-const REFERENCE_CLOSE = '</qwen:session-references>';
-const REFERENCE_INSTRUCTION =
-  'with the session_id to read a referenced session before relying on its history.';
+export { READ_SESSION_TOOL_NAME };
 
 export type SessionReference = { session_id: string; title?: string };
 
 const referenceParts = new WeakMap<Part, readonly SessionReference[]>();
+
+function getReferences(part: Part | string) {
+  return typeof part === 'object' && part
+    ? referenceParts.get(part)
+    : undefined;
+}
+
+export function stripSessionReferenceParts(
+  query: PartListUnion,
+): PartListUnion {
+  if (!Array.isArray(query)) return getReferences(query) ? [] : query;
+  const kept = query.filter((part) => !getReferences(part));
+  return kept.length === query.length ? query : kept;
+}
 
 function isWorkspaceSession(source: LiveSessionCreationMetadata): boolean {
   return (
@@ -266,49 +279,14 @@ export function createSessionReferencePart(
   config: Config,
   references: readonly SessionReference[],
 ): Part {
-  const tool =
-    config.getToolMode?.() === ToolMode.CodeModeOnly
-      ? READ_SESSION_CODE_MODE
-      : READ_SESSION_TOOL_NAME;
   const part = {
-    text: [
-      REFERENCE_OPEN,
-      `Use ${tool} ${REFERENCE_INSTRUCTION}`,
-      escapeJsonTagCharacters(
-        JSON.stringify(references.map(({ session_id }) => ({ session_id }))),
-      ),
-      REFERENCE_CLOSE,
-    ].join('\n'),
+    text: renderSessionReferences(
+      references,
+      config.getToolMode?.() === ToolMode.CodeModeOnly,
+    ),
   };
   referenceParts.set(part, references);
   return part;
-}
-
-export function expireSessionReferencesInHistory(history: Content[]): boolean {
-  let changed = false;
-  for (const message of history) {
-    if (message.role !== 'user') continue;
-    for (const part of message.parts ?? []) {
-      if (!part.text?.startsWith(REFERENCE_OPEN + '\n')) continue;
-      const [, instruction, ids, close, extra] = part.text.split('\n');
-      if (
-        close !== REFERENCE_CLOSE ||
-        extra !== undefined ||
-        !ids?.startsWith('[{"session_id":') ||
-        (instruction !==
-          `Use ${READ_SESSION_TOOL_NAME} ${REFERENCE_INSTRUCTION}` &&
-          instruction !==
-            `Use ${READ_SESSION_CODE_MODE} ${REFERENCE_INSTRUCTION}`)
-      ) {
-        continue;
-      }
-      part.text =
-        'These session references expired. Ask the user to mention them again if their history is needed.\n' +
-        ids;
-      changed = true;
-    }
-  }
-  return changed;
 }
 
 export class SessionReferenceScope {
@@ -349,17 +327,17 @@ export class SessionReferenceScope {
     ) {
       return false;
     }
+    const authorize = (id: string, promptId?: string) =>
+      this.isActive() && promptId === this.promptId && this.ids.has(id);
     const tool = new ReadSessionTool(
       this.config,
-      (id) =>
-        this.isActive() &&
-        promptIdContext.getStore() === this.promptId &&
-        this.ids.has(id),
+      (id) => authorize(id, promptIdContext.getStore()),
       status === 'deferred',
     );
     registry.registerTool(tool);
     if (registry.getTool(tool.name) !== tool) return false;
     this.tool = tool;
+    registerReadSessionAuthorization(tool, authorize);
     try {
       await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
       return this.isActive();
@@ -379,9 +357,7 @@ export class SessionReferenceScope {
     retryIds: readonly string[] = [],
   ): Promise<{ parts: PartListUnion; accept: () => void } | undefined> {
     const parts = Array.isArray(query) ? query : [query];
-    const refsFor = (part: (typeof parts)[number]) =>
-      typeof part === 'object' && part ? referenceParts.get(part) : undefined;
-    if (!retryIds.length && !parts.some(refsFor)) return undefined;
+    if (!retryIds.length && !parts.some(getReferences)) return undefined;
     if (
       !this.isActive() ||
       !(await (this.registration ??= this.register().catch((error: unknown) => {
@@ -391,7 +367,7 @@ export class SessionReferenceScope {
       !this.isActive()
     ) {
       return {
-        parts: parts.filter((part) => !refsFor(part)),
+        parts: stripSessionReferenceParts(parts),
         accept: () => {},
       };
     }
@@ -399,7 +375,7 @@ export class SessionReferenceScope {
     const shown = new Set<string>();
     const preparedParts: typeof parts = [];
     for (const part of parts) {
-      const references = refsFor(part);
+      const references = getReferences(part);
       if (!references) {
         preparedParts.push(part);
         continue;

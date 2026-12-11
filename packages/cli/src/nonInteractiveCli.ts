@@ -100,10 +100,7 @@ import { frameModPrompt } from './services/mod-prompt-frame.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { handleAtCommand } from './ui/hooks/atCommandProcessor.js';
-import {
-  expireSessionReferencesInHistory,
-  SessionReferenceScope,
-} from './runtime/session-references.js';
+import { SessionReferenceScope } from './runtime/session-references.js';
 import {
   AlreadyReportedError,
   handleError,
@@ -1268,19 +1265,15 @@ export async function runNonInteractive(
         // client.ts strips the ENTIRE trailing user run, so detection must
         // re-submit exactly that run or the oldest orphans get dropped. This
         // runs once per (rare) continue request, so the full clone is fine.
-        const chat = llmClient.getChat();
-        const history = chat.getHistory();
+        const history = llmClient.getChat().getHistory();
         const cancellation = getLastApiPromptCancellation(
-          chat.getHistoryShallow(),
+          llmClient.getChat().getHistoryShallow(),
           await config.getChatRecordingService()!.readActiveTranscriptChain(),
         );
-        const completedToolCallIds = chat.getCompletedToolCallIds?.();
-        const expiredReferences =
-          !cancellation && expireSessionReferencesInHistory(history);
         const recoveryPlan = buildSessionRecoveryPlanFromApiHistory({
           sessionId,
           apiHistory: cancellation ? [] : history,
-          completedToolCallIds,
+          completedToolCallIds: llmClient.getChat().getCompletedToolCallIds?.(),
         });
         debugLogger.info('[runNonInteractive] continueInterrupted recovery', {
           kind: recoveryPlan.kind,
@@ -1299,7 +1292,6 @@ export async function runNonInteractive(
           return 0;
         }
 
-        if (expiredReferences) chat.setHistory(history, completedToolCallIds);
         initialPartList = recoveryPlan.continuation.parts;
         if (recoveryPlan.continuation.mode === 'retry_user_parts') {
           continueSendType = SendMessageType.Retry;

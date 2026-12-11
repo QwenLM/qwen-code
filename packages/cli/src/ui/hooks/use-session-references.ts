@@ -8,7 +8,10 @@ import type { PartListUnion } from '@google/genai';
 import type { Config, SteerInput } from '@qwen-code/qwen-code-core';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { useCallback, useEffect, useRef, type RefObject } from 'react';
-import { SessionReferenceScope } from '../../runtime/session-references.js';
+import {
+  SessionReferenceScope,
+  stripSessionReferenceParts,
+} from '../../runtime/session-references.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
 
 interface TurnOptions {
@@ -59,7 +62,17 @@ export function useSessionReferences(
         options;
       if (!foreground) {
         lastPromptRef.current = undefined;
-        return { parts: query, steerInput };
+        const steerParts =
+          steerInput && stripSessionReferenceParts(steerInput.parts);
+        return {
+          parts: stripSessionReferenceParts(query),
+          steerInput:
+            steerInput &&
+            steerParts !== undefined &&
+            steerParts !== steerInput.parts
+              ? { ...steerInput, parts: normalizePartList(steerParts) }
+              : steerInput,
+        };
       }
       const sessionId = config.getSessionId();
       const continuation =

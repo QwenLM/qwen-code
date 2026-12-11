@@ -37,17 +37,21 @@ If an excerpt exceeds the output budget, it returns the newest text and sets
 `truncated` to `true`. The cursor retrieves the rest of that page before moving
 on to older records, including the start of a long message within the reader limit.
 
-A headless process restart starts with an empty reference scope. When continuing
-an interrupted turn, replayed reference blocks tell the model to ask for a fresh
-mention. Only a fresh mention authorizes another read.
+Model requests keep the read instruction only for references authorized by the
+current turn. If a later turn, resumed session, or forked chat replays an expired
+block, the model sees the reference IDs with a note asking for a fresh mention.
+The transcript records the original reference blocks.
 
 ## Verification
 
 Inspect the wire requests in terminal and Web Shell runs with and without a
 model-initiated read. Check that the reference text enters through the tool
 result, that cancelled turns release access, and that a foreign workspace
-cannot read the referenced transcript. Run the same checks against a 100 MiB
-multi-turn session and a 100 MiB session dominated by one message. The first
-request must reach the model in both cases. Walk the cursors through a dense
-transcript and a long Unicode message to verify that every page's visible text
-is reachable within the byte cap.
+cannot read the referenced transcript. Check that an active turn can continue
+reading after a tool result. In headless mode, check that later turns, ordinary
+resume, and interrupted-turn recovery report expired access when replaying a
+reference block. Run the same checks against a 100 MiB multi-turn session and
+a 100 MiB session dominated by one message. The first request must reach the
+model in both cases. Walk the cursors through a dense transcript and a long
+Unicode message to verify that every page's visible text is reachable within
+the byte cap.
