@@ -410,16 +410,19 @@ export async function prepareWorktreeMemoryMigration(
     }
     resolveLibraryPath(base, realBase, target);
   };
-  const acknowledgeReconciled = reconcilesLegacy
-    ? async () => {
-        assertTarget();
-        await acknowledgeLegacyProjectMemoryReconciled(
-          owner.cwd,
-          owner,
-          reconciledWatermarkMs,
-        );
-      }
-    : undefined;
+  // Unresolved conflicts leave legacy topics unreconciled, so the divergence
+  // watermark must not advance past them.
+  const acknowledgeReconciled =
+    reconcilesLegacy && proposal.conflicts.length === 0
+      ? async () => {
+          assertTarget();
+          await acknowledgeLegacyProjectMemoryReconciled(
+            owner.cwd,
+            owner,
+            reconciledWatermarkMs,
+          );
+        }
+      : undefined;
   return {
     // `source` stays the single contract path; `sources` discloses every
     // directory actually read, including a shared legacy sibling.
