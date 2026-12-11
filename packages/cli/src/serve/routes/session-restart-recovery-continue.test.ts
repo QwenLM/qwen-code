@@ -1461,9 +1461,8 @@ describe('POST /sessions/recovery/continue', () => {
   it('reports a load failure per session', async () => {
     const fixture = makeFixture();
     fixture.seed([inFlight('p1', Date.now())]);
-    restoreMocks.restoreSessionCore.mockRejectedValueOnce(
-      new Error('load failed'),
-    );
+    const loadError = new Error('load failed');
+    restoreMocks.restoreSessionCore.mockRejectedValueOnce(loadError);
 
     const response = await request(fixture.app)
       .post('/sessions/recovery/continue')
@@ -1474,6 +1473,17 @@ describe('POST /sessions/recovery/continue', () => {
       code: 'continue_failed',
     });
     expect(fixture.bridge.continueSession).not.toHaveBeenCalled();
+    // The Error arm keeps forwarding the error itself so the log carries its
+    // stack; only the plain-object arm has no Error to attach.
+    expect(fixture.daemonLog.error).toHaveBeenCalledWith(
+      'load failed',
+      loadError,
+      {
+        route: 'POST /sessions/recovery/continue',
+        workspaceId: fixture.runtime.workspaceId,
+        sessionId: fixture.sessionId,
+      },
+    );
   });
 
   it('logs plain ACP JSON-RPC error messages instead of [object Object] when cold recovery fails', async () => {
