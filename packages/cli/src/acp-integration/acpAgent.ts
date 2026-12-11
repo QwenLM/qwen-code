@@ -13502,9 +13502,7 @@ class QwenAgent implements Agent {
         return { sessionId, persisted: transcript.length };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
-        return handleSessionModelUsage(params, (sessionId) =>
-          this.sessionOrThrow(sessionId).getConfig(),
-        );
+        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
