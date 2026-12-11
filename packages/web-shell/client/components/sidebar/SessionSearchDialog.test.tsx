@@ -438,21 +438,29 @@ it('shows a partial-result notice with retry when a workspace timed out, and hid
 });
 
 it('shows the 200-file cap notice only when at least one workspace was truncated', async () => {
-  search = {
-    ...search,
-    progress: {
-      stage: 'content',
-      completedWorkspaces: 2,
-      totalWorkspaces: 2,
-      timedOutWorkspaces: [],
-      truncatedWorkspaces: ['/a'],
-      erroredWorkspaces: [],
-    },
+  const progress = {
+    stage: 'content' as const,
+    completedWorkspaces: 2,
+    totalWorkspaces: 2,
+    timedOutWorkspaces: [],
+    truncatedWorkspaces: ['/a'],
+    erroredWorkspaces: [],
   };
+  search = { ...search, progress };
   vi.mocked(useSessionSearch).mockImplementation(() => search);
   await render({ client: fakeClient });
   await type('needle');
   expect(portal.textContent).toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+
+  // Same query, cap no longer reported: the notice must key on the truncation
+  // list alone, not on the query being non-empty.
+  search = { ...search, progress: { ...progress, truncatedWorkspaces: [] } };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
+  expect(portal.textContent).not.toContain(
     'Only the 200 most recent sessions per workspace are searched.',
   );
 });

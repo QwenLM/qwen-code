@@ -194,8 +194,8 @@ describe('POST /sessions/search/stream', () => {
     expect(res.body.code).toBe(code);
   });
 
-  it('streams metadata hits before content hits and reports per-workspace progress, timedOut, and truncated', async () => {
-    const entries = [makeEntry('/a'), makeEntry('/b')];
+  it('streams metadata hits before content hits and reports per-workspace progress, timedOut, and truncated, including both flags on one workspace', async () => {
+    const entries = [makeEntry('/a'), makeEntry('/b'), makeEntry('/c')];
     listWorkspaceSessionsForResponse.mockImplementation(
       async (_bridge: unknown, cwd: string) => ({
         sessions: [
@@ -214,33 +214,40 @@ describe('POST /sessions/search/stream', () => {
         ],
         ...(cwd === '/b' ? { timedOut: true } : {}),
         ...(cwd === '/a' ? { truncated: true } : {}),
+        ...(cwd === '/c' ? { timedOut: true, truncated: true } : {}),
       }),
     );
     const res = await request(makeApp(entries))
       .post('/sessions/search/stream')
-      .send({ q: 'needle', workspaces: ['/a', '/b'] });
+      .send({ q: 'needle', workspaces: ['/a', '/b', '/c'] });
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('text/event-stream');
     const frames = parseSse(res.text);
     const start = frames.find((frame) => frame.event === 'start');
-    expect(start?.data['totalWorkspaces']).toBe(2);
+    expect(start?.data['totalWorkspaces']).toBe(3);
     expect(start?.data['workspaces']).toEqual([
       { workspaceCwd: '/a' },
       { workspaceCwd: '/b' },
+      { workspaceCwd: '/c' },
     ]);
     const metadata = frames.filter((frame) => frame.event === 'metadata_hits');
     expect(metadata.map((frame) => frame.data['workspaceCwd'])).toEqual([
       '/a',
       '/b',
+      '/c',
     ]);
     const content = frames.filter((frame) => frame.event === 'content_hit');
-    expect(content).toHaveLength(2);
+    expect(content).toHaveLength(3);
     // Every metadata hit precedes every content hit: phase A completes first.
     const lastMetadata = frames.lastIndexOf(metadata[metadata.length - 1]!);
     const firstContent = frames.indexOf(content[0]!);
     expect(lastMetadata).toBeLessThan(firstContent);
     const done = frames.filter((frame) => frame.event === 'workspace_done');
-    expect(done).toHaveLength(2);
+    expect(done).toHaveLength(3);
+    // Both flags are independent: one workspace can be partial AND capped.
+    const both = done.find((f) => f.data['workspaceCwd'] === '/c');
+    expect(both?.data['timedOut']).toBe(true);
+    expect(both?.data['truncated']).toBe(true);
     expect(
       done.find((f) => f.data['workspaceCwd'] === '/b')?.data['timedOut'],
     ).toBe(true);
@@ -255,7 +262,7 @@ describe('POST /sessions/search/stream', () => {
     ).toBe(undefined);
     expect(frames.at(-1)?.event).toBe('done');
     const progress = frames.filter((frame) => frame.event === 'progress');
-    expect(progress.at(-1)?.data['completedWorkspaces']).toBe(2);
+    expect(progress.at(-1)?.data['completedWorkspaces']).toBe(3);
     expect(progress.at(-1)?.data['stage']).toBe('content');
   });
 

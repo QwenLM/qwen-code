@@ -5,7 +5,6 @@
  */
 
 import type { Application, Request, Response } from 'express';
-import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { runWithConcurrency } from '../concurrency.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
@@ -69,16 +68,6 @@ const WORKSPACE_UNAVAILABLE_ERROR = {
   code: 'workspace_unavailable',
   message: 'Workspace runtime is no longer active.',
 } as const;
-
-function runWorkspaceInspection<T>(
-  runtime: WorkspaceRuntime,
-  read: () => Promise<T>,
-): Promise<T> {
-  const readInRuntime = () => runWithWorkspaceRuntimeStorage(runtime, read);
-  return runtime.trusted
-    ? readInRuntime()
-    : runWithoutDebugLogSession(readInRuntime);
-}
 
 /**
  * Mirrors the Web Shell's `sessionMatchesGitQuery` plus title/id matching, so
@@ -381,7 +370,7 @@ export function registerSessionSearchStreamRoutes(
             let cursor: string | undefined;
             const seenCursors = new Set<string>();
             do {
-              const page = await runWorkspaceInspection(runtime, () =>
+              const page = await runWithWorkspaceRuntimeStorage(runtime, () =>
                 listWorkspaceSessionsForResponse(
                   runtime.bridge,
                   cwd,
@@ -450,7 +439,7 @@ export function registerSessionSearchStreamRoutes(
           let truncated = false;
           try {
             await reportProgress('content', cwd);
-            const result = await runWorkspaceInspection(runtime, () =>
+            const result = await runWithWorkspaceRuntimeStorage(runtime, () =>
               searchWorkspaceSessionsForResponse(
                 cwd,
                 parsed.q,

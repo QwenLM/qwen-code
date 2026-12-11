@@ -123,15 +123,18 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
 // retain the derived 713 / 1,713 byte warning and ceiling margins below.
 // Streaming cross-session search (ten `sidebar.search*` keys across
-// en/zh-CN/zh-TW/ru/ar, two of them interpolating functions) measures
+// en/zh-CN/zh-TW/ru/ar, two of them interpolating functions) measured
 // 2,193,421 injected JS bytes on a local Node 26 build, +2,054 over the
 // previous measurement. The document entry inlines the EN and ZH-CN
 // catalogs wholesale, so catalog keys reach it even though the transcript
 // renderer never reads them; no component code is added to the entry, the
 // forbidden-input guard passes and the third-party input mix is unchanged.
-// Re-track against this local figure, retaining the derived margins; the
+// Merging main bf3a00d2331 (frecency prompt history and pinning, #19849,
+// which adds catalog keys of its own) moves the same local build to
+// 2,193,947 injected JS bytes, +526; component CSS is 1,942,161. Re-track
+// against that merged-tree figure, retaining the derived margins; the
 // install/Node spread this file already tracks may move the lane figure.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_421;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_947;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

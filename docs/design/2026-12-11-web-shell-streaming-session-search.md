@@ -80,7 +80,11 @@ older binary simply sees no progress and behaves as before.
 - `searchSessionContentInDir` and `SessionService.searchSessionContent` now
   return `SessionContentSearchResult` (`{ hits, timedOut, truncated? }`), where
   `truncated: true` is set only when the directory holds more session files than
-  `maxFiles`. The search types moved into `session-search-scanner.ts` and are
+  `maxFiles`. The native flag reads a name-only count (no JS `lstat` walk), which
+  both scanners treat as an upper bound because they skip symlinks and non-files:
+  it never misses a real cap, and over-reports only in a chats dir holding more
+  than `maxFiles` matching symlinks, where the JS path reports none. The search
+  types moved into `session-search-scanner.ts` and are
   re-exported from `sessionService.ts`, which keeps that file under its
   size-ratchet ceiling.
 
@@ -95,9 +99,12 @@ every workspace it touches is resolved through the shared
 absolute path, canonical path, and duplicate-selector deduplication up to 256
 selectors), currency-checked via `captureWorkspaceEntryCurrency` before and
 after each phase so a mid-search drain, reload, or removal fails closed without
-serving stale results, and executed inside `runWithWorkspaceRuntimeStorage`
-(plus `runWithoutDebugLogSession` on non-trusted inspection, matching the
-existing catalog/search routes). Unknown and internal workspaces report
+serving stale results, and executed inside `runWithWorkspaceRuntimeStorage`.
+Unlike the sibling catalog/search routes, this route needs no non-trusted log
+policy wrapper: target resolution refuses every untrusted workspace before a
+target exists, and `trusted` is readonly on the runtime, so a trust change
+arrives as a new generation that the currency check rejects. Unknown and
+internal workspaces report
 `workspace_not_found`; `draining`, `transitioning`, `blocked`, and `removed`
 report `workspace_unavailable`; every untrusted workspace (primary and secondary
 alike) reports `untrusted_workspace`. None of these ever falls back to the
@@ -125,7 +132,12 @@ still current, so results arrive incrementally across workspaces rather than
 after the slowest one; the per-hit `getSessionListItem` lookups now run with the
 existing `PAGE_SIDECAR_CONCURRENCY` instead of serially. Sidecar and recency
 enrichment stay bulk per workspace, so a single workspace's hits arrive as one
-batch. `progress` frames carry `stage`, `completedWorkspaces`,
+batch. Stopping therefore keeps every completed workspace's hits and drops only
+the in-flight workspaces' confirmed-but-unsent hits. Emitting each hit as the
+helper confirms it would mean pipelining that bulk enrichment — one organization
+snapshot plus a `git rev-parse --show-toplevel` per flush, since the runtime-roots
+loader is per call — so it is deliberately out of scope for this phase.
+`progress` frames carry `stage`, `completedWorkspaces`,
 `totalWorkspaces`, `activeWorkspace`, `scannedFiles`, and `totalFiles`;
 `workspace_done` carries per-workspace `timedOut`, `truncated`, and `error`.
 
@@ -218,10 +230,16 @@ catalogs alongside the existing `sidebar.search*` keys.
 ## Verification
 
 - Rust: `cargo test --release` (49 tests, including three new progress tests).
-- Core: `session-search-scanner.test.ts`, `sessionService.search.test.ts`. The
-  watchdog test now pins the new contract — a silent stall yields partial hits
-  with `timedOut` and zero JavaScript rescans, heartbeats alone keep a scan
-  alive past 30 s, and a forever-heartbeating helper still hits the total budget.
+- Core: `session-search-scanner.test.ts`,
+  `session-search-scanner.deadline.test.ts`, `sessionService.search.test.ts`.
+  The deadline and bounded-scan suites live in the focused sibling file: the
+  diff-scoped test-file size guard blocks net growth above +30 lines in a file
+  already over 2,500 lines, so the four suites moved there verbatim rather than
+  taking a bypass label. The watchdog test pins the new contract — a silent
+  stall yields partial hits with `timedOut` and zero JavaScript rescans,
+  heartbeats alone keep a scan alive past 30 s, and a forever-heartbeating helper
+  still hits the total budget. A further suite pins that matching symlinks
+  inflating the name-only count never hide a real cap.
 - CLI/serve, SDK, and Web Shell unit tests for the new route, client method,
   hook, and dialog.
 - `npm run build`, `npm run typecheck`, `npm run lint`,

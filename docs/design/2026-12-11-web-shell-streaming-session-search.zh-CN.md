@@ -64,7 +64,10 @@
   的 1–32 范围钳制）、`onProgress`、`onHit`。
 - `searchSessionContentInDir` 与 `SessionService.searchSessionContent` 现在返回
   `SessionContentSearchResult`（`{ hits, timedOut, truncated? }`），仅当目录内
-  会话文件数超过 `maxFiles` 时置 `truncated: true`。搜索类型移入
+  会话文件数超过 `maxFiles` 时置 `truncated: true`。原生侧的这个标志读的是「只按
+  文件名」的计数（不做 JS `lstat` 遍历）；两个扫描器都会跳过软链与非普通文件，
+  因此该计数是它们实际检查量的上界：它绝不漏报真实截断，只有在 chats 目录里
+  匹配软链数超过 `maxFiles` 时会多报，而 JS 侧此时不报。搜索类型移入
   `session-search-scanner.ts` 并由 `sessionService.ts` 再导出，使后者保持在其
   行数棘轮上限之下。
 
@@ -77,8 +80,10 @@
 都经由共享 `resolveWorkspaceEntryBySelectorAsync` 解析到各自注册的运行时（支持
 workspace id、绝对路径、规范路径及重复选择器去重，最多 256 个选择器），并在每阶段
 前后经 `captureWorkspaceEntryCurrency` 做代次校验（中途 drain、reload 或 remove
-立即 fail-closed，不泄漏陈旧结果），读取均在 `runWithWorkspaceRuntimeStorage`（及
-非受信任检视下的 `runWithoutDebugLogSession`）内执行，与既有目录/搜索路由结构一致。
+立即 fail-closed，不泄漏陈旧结果），读取均在 `runWithWorkspaceRuntimeStorage` 内
+执行。与兄弟目录/搜索路由不同，本路由不需要非受信任的日志策略包装：目标解析在目标
+成立之前就拒绝所有不受信任的工作区，且运行时的 `trusted` 是 readonly，信任变更以
+新代次到达并被代次校验拒绝。
 未知与 internal 工作区报 `workspace_not_found`；`draining`、`transitioning`、
 `blocked`、`removed` 报 `workspace_unavailable`；所有不受信任的工作区（含 primary
 与 secondary）一律报 `untrusted_workspace`。以上任何一种都绝不回退到 primary
@@ -99,7 +104,11 @@ helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。�
 该工作区富化完成且代次仍有效后立即以 `content_hit` 帧发出，因此结果是跨工作区增量
 到达，而不是等最慢的那个；逐命中的 `getSessionListItem` 查询改为用既有的
 `PAGE_SIDECAR_CONCURRENCY` 并发，不再串行。sidecar 与 recency 富化仍是每工作区批量
-进行，因此单个工作区的命中作为一批到达。`progress` 帧携带 `stage`、
+进行，因此单个工作区的命中作为一批到达。因此点 Stop 会保留所有已完成工作区的命中，
+只丢弃仍在扫的工作区里「已确认但尚未发出」的命中。要做到 helper 一确认就逐条发出，
+就得把这段批量富化改成流水线——每次 flush 一份 organization 快照加一次
+`git rev-parse --show-toplevel`（runtime-roots loader 是按调用创建的）——本阶段
+刻意不做。`progress` 帧携带 `stage`、
 `completedWorkspaces`、`totalWorkspaces`、`activeWorkspace`、`scannedFiles`、
 `totalFiles`；`workspace_done` 携带逐工作区的 `timedOut`、`truncated` 与 `error`。
 
@@ -174,9 +183,13 @@ helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。�
 ## 验证
 
 - Rust：`cargo test --release`（49 条，含三条新进度用例）。
-- Core：`session-search-scanner.test.ts`、`sessionService.search.test.ts`。看门狗
-  用例现在钉住新契约——静默停顿给出带 `timedOut` 的部分命中且零 JavaScript 重扫，
-  仅靠心跳即可让扫描活过 30 秒，而一直心跳的 helper 仍会撞上总预算。
+- Core：`session-search-scanner.test.ts`、
+  `session-search-scanner.deadline.test.ts`、`sessionService.search.test.ts`。
+  deadline 与有界扫描四组用例放在聚焦的兄弟文件里：diff 范围的测试文件体积门禁
+  对已经超 2,500 行的文件禁止净增超过 +30 行，因此这四组按原文整体搬过去，而不是
+  打豁免标签。看门狗用例钉住新契约——静默停顿给出带 `timedOut` 的部分命中且零
+  JavaScript 重扫，仅靠心跳即可让扫描活过 30 秒，而一直心跳的 helper 仍会撞上总
+  预算。另有一组用例钉住：匹配软链抬高「只按文件名」的计数时，绝不漏报真实截断。
 - CLI/serve、SDK、Web Shell 针对新路由、客户端方法、hook 与对话框的单测。
 - `npm run build`、`npm run typecheck`、`npm run lint`、
   `npm run check:serve-boundary`、`node scripts/ts-file-size-ratchet.mjs`、

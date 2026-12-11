@@ -1150,6 +1150,11 @@ export async function searchSessionContentInDir(options: {
   }
   signal?.throwIfAborted();
 
+  // Name-only count: both the native eligibility threshold and `truncated`
+  // read it, so the native path never pays for a JS lstat walk. Both scanners
+  // skip symlinks and non-files, so this count is an upper bound on what they
+  // inspect — `truncated` can over-report the cap in a chats dir holding more
+  // than `maxFiles` matching symlinks, but it never misses a real cap.
   let sessionFileCount = 0;
   for (const name of fileNames) {
     if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
