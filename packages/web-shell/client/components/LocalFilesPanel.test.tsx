@@ -574,7 +574,7 @@ describe('LocalFilesPanel mobile platform copy', () => {
     status: LocalFilesStatus,
     extra: Partial<LocalFilesPanelProps> = {},
     language: WebShellLanguage = 'en',
-  ): (nextStatus: LocalFilesStatus) => void {
+  ): (nextStatus: LocalFilesStatus, nextMobile?: boolean) => void {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -583,11 +583,19 @@ describe('LocalFilesPanel mobile platform copy', () => {
       onDisconnect: vi.fn(),
       onOpenInNewTab: vi.fn(),
     };
-    const renderPanel = (nextStatus: LocalFilesStatus) => {
+    const renderPanel = (
+      nextStatus: LocalFilesStatus,
+      nextMobile?: boolean,
+    ) => {
       act(() => {
         root!.render(
           <I18nProvider language={language}>
-            <LocalFilesPanel status={nextStatus} {...handlers} {...extra} />
+            <LocalFilesPanel
+              status={nextStatus}
+              {...handlers}
+              {...extra}
+              mobile={nextMobile ?? extra.mobile}
+            />
           </I18nProvider>,
         );
       });
@@ -654,6 +662,31 @@ describe('LocalFilesPanel mobile platform copy', () => {
     expect(text()).not.toContain('File System Access API');
   });
 
+  it('uses the container-supplied mobile value instead of re-detecting it', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith(
+      { phase: 'unavailable', blocker: 'unsupported-browser' },
+      { mobile: false },
+    );
+    expect(text()).toContain('File System Access API');
+    expect(text()).toContain('Use Chrome or Edge');
+    expect(text()).not.toContain('Mobile browsers cannot mount');
+  });
+
+  it('updates the supplied mobile value on rerender', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    const status: LocalFilesStatus = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    const renderPanel = mountWith(status, { mobile: false });
+    expect(text()).toContain('File System Access API');
+    renderPanel(status, true);
+    expect(text()).toContain('Mobile browsers cannot mount');
+    renderPanel(status, false);
+    expect(text()).toContain('File System Access API');
+  });
+
   it('drops the SSH tunnel affordance and desktop insecure-context copy on a phone', () => {
     vi.stubGlobal('navigator', IPHONE);
     mountWith(
@@ -667,6 +700,25 @@ describe('LocalFilesPanel mobile platform copy', () => {
     expect(text()).toContain('Mobile browsers cannot mount');
     expect(text()).not.toContain('not a secure context');
     expect(buttonByLabel('Copy SSH tunnel command')).toBeUndefined();
+  });
+
+  it('keeps the tunnel when ARM input does not distinguish phone from desktop', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+    });
+    const onCopyCommand = vi.fn();
+    const tunnel = 'ssh -L 12170:localhost:4170 devbox';
+    mountWith(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      { onCopyCommand, tunnelCommand: tunnel, tunnelLocalPort: 12170 },
+    );
+    expect(text()).toContain('not a secure context');
+    expect(text()).not.toContain('Mobile browsers cannot mount');
+    buttonByLabel('Copy SSH tunnel command')!.click();
+    expect(onCopyCommand).toHaveBeenCalledWith(tunnel);
   });
 
   it('keeps the desktop insecure-context guidance and tunnel button off mobile', () => {

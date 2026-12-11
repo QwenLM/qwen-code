@@ -140,6 +140,8 @@ export interface LocalFilesPanelProps {
   tunnelLocalPort?: number;
   /** Daemon startup command in the user's shell syntax; defaults to POSIX. */
   daemonCommand?: string;
+  /** Use the caller's platform decision when it already has one. */
+  mobile?: boolean;
 }
 
 /**
@@ -158,6 +160,7 @@ export function LocalFilesPanel({
   tunnelCommand,
   tunnelLocalPort,
   daemonCommand,
+  mobile: providedMobile,
 }: LocalFilesPanelProps) {
   const { t } = useI18n();
   const busy = BUSY.includes(status.phase);
@@ -169,7 +172,10 @@ export function LocalFilesPanel({
   // The one transient blocker: pairing it with the permanent "Unavailable
   // here" header would assert impossibility next to a promise of progress.
   const resolving = status.blocker === 'workspace-resolving';
-  const mobile = useMemo(() => isMobilePlatform(), []);
+  const mobile = useMemo(
+    () => providedMobile ?? isMobilePlatform(),
+    [providedMobile],
+  );
   // On a phone neither desktop fix is actionable: there is no File System
   // Access picker in any mobile browser, and an SSH tunnel cannot be run from
   // the phone. Replace the desktop guidance and drop the tunnel affordance.

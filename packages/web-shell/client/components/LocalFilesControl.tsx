@@ -411,6 +411,7 @@ export function LocalFilesControl({
       >
         <LocalFilesPanel
           status={status}
+          mobile={mobile}
           onConnect={() => void connect()}
           onDisconnect={disconnect}
           onOpenInNewTab={() => {

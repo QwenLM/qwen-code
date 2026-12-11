@@ -718,6 +718,7 @@ describe('LocalFilesControl trigger and notices', () => {
   let cleanup: (() => void) | undefined;
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     cleanup?.();
     cleanup = undefined;
     bridgeStatusOverride.current = undefined;
@@ -768,6 +769,23 @@ describe('LocalFilesControl trigger and notices', () => {
     if (!trigger) throw new Error('trigger never rendered');
     return trigger;
   }
+
+  it('renders the not-connected tooltip for an unsupported phone', async () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    bridgeStatusOverride.current = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    const { container } = await renderControl();
+    expect(triggerOf(container).getAttribute('title')).toBe(
+      'Local files — Not connected',
+    );
+  });
 
   it('renders a red dot and a state tooltip for a failed bridge', async () => {
     bridgeStatusOverride.current = {

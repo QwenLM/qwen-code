@@ -8,6 +8,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isDesktopMacPlatform, isMobilePlatform } from './platform';
+import { resolveDefaultFooterItems } from '../components/sidebar/footerDefaults';
 
 function stubNavigator(nav: {
   userAgent?: string;
@@ -100,6 +101,19 @@ const LINUX = {
 
 const LINUX_WITH_MAC_UA = { ...MAC_SAFARI, platform: 'Linux x86_64' };
 
+const ARM_WITHOUT_UA_CH = {
+  userAgent:
+    'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0',
+  platform: 'Linux armv8l',
+  maxTouchPoints: 5,
+};
+
+const MOBILE_HINT_ONLY = {
+  userAgent: LINUX.userAgent,
+  platform: '',
+  userAgentData: { mobile: true },
+};
+
 describe('isMobilePlatform', () => {
   it.each([
     ['iPhone', IPHONE, true],
@@ -111,8 +125,20 @@ describe('isMobilePlatform', () => {
       ANDROID_DESKTOP_SITE,
       true,
     ],
-    ['macOS Chrome', MAC_CHROME, false],
+    ['Ambiguous ARM input without UA-CH', ARM_WITHOUT_UA_CH, false],
+    [
+      'One touch point on ambiguous ARM input',
+      { ...ARM_WITHOUT_UA_CH, maxTouchPoints: 1 },
+      false,
+    ],
+    ['Only a mobile UA-CH flag', MOBILE_HINT_ONLY, true],
     ['macOS Safari', MAC_SAFARI, false],
+    [
+      'macOS Safari with a blank platform',
+      { ...MAC_SAFARI, platform: '' },
+      false,
+    ],
+    ['macOS Chrome', MAC_CHROME, false],
     ['Windows', WINDOWS, false],
     ['Windows touch laptop', WINDOWS_TOUCH, false],
     ['Linux', LINUX, false],
@@ -132,6 +158,12 @@ describe('isDesktopMacPlatform', () => {
   it.each([
     ['macOS Chrome', MAC_CHROME, true],
     ['macOS Safari', MAC_SAFARI, true],
+    [
+      'macOS Safari with a blank platform',
+      { ...MAC_SAFARI, platform: '' },
+      true,
+    ],
+    ['Ambiguous ARM input without UA-CH', ARM_WITHOUT_UA_CH, false],
     ['iPhone', IPHONE, false],
     ['iPadOS desktop mode', IPAD_DESKTOP_MODE, false],
     ['iPhone with desktop-site Safari UA', IPHONE_DESKTOP_SITE, false],
@@ -153,5 +185,24 @@ describe('isDesktopMacPlatform', () => {
   it('is false when navigator is absent', () => {
     vi.stubGlobal('navigator', undefined);
     expect(isDesktopMacPlatform()).toBe(false);
+  });
+
+  it('does not guess a phone from ARM, touch and missing picker inputs', () => {
+    stubNavigator(ARM_WITHOUT_UA_CH);
+    vi.stubGlobal('showDirectoryPicker', undefined);
+    expect(isMobilePlatform()).toBe(false);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['localFiles', 'collapse']);
+  });
+
+  it('keeps an ARM desktop with a directory picker in the Local files defaults', () => {
+    stubNavigator(ARM_WITHOUT_UA_CH);
+    vi.stubGlobal('showDirectoryPicker', vi.fn());
+    expect(isMobilePlatform()).toBe(false);
+    expect(isDesktopMacPlatform()).toBe(false);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['localFiles', 'collapse']);
   });
 });

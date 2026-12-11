@@ -82,6 +82,8 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 - `isMobilePlatform()`：iPhone/iPad/iPod UA、Android UA、
   `userAgentData.mobile === true`，或 Mac 类 `platform` 且
   `maxTouchPoints > 1`（iPadOS 桌面模式 Safari 报告 `MacIntel`）时为真。
+  不会仅凭匿名的 ARM Linux 与触控信息就推断为手机，因为这些信号也可能
+  描述 ARM Linux 桌面。证据不足的输入会保留本地文件，而不硬判为手机。
 - `isDesktopMacPlatform()`：仅当非移动端且平台为 macOS
   （`userAgentData.platform === 'macOS'` 或 `Mac` 平台字符串）时为真。
   `Macintosh`/`Mac OS X` UA 只作为缺少平台字符串时的回退；非空的非 Mac
@@ -213,4 +215,33 @@ Macintosh 平台仍可识别。
 navigator 信号，以其调用生产分类函数，并检查独立壳默认入口：Linux 冲突场景保留
 本地文件而隐藏中继；Android 桌面版网站隐藏两个入口。移动标志独立于桌面 UA
 断言，避免 UA-CH 缺失或 `mobile:false` 定义错误而静默绕过目标场景。
-真实硬件上的行为仍不属于本 PR 已验证范围。
+
+## 10. 匿名平台信号的边界与共享面板输入
+
+后续评审要求在缺少 UA-CH 时把 ARM Linux 和多点触控当作 Android 回退信号，
+但这些信号同样可能来自触屏 ARM Linux 桌面上的 Firefox，无法可靠区分。
+用户明确选择保守处理：**不作无依据的推断**。因此 `isMobilePlatform()` 对这类
+模糊输入不判为手机，默认菜单仍保留本地文件；桌面中继则仍要求明确的
+Mac 证据。已有明确 iPhone、Android 信号的行为保持原样。
+
+这些模糊输入仍保留桌面浏览器指引与可恢复的 insecure-context SSH 指引。
+因此，提议的 ARM 回退只能作为**已记录的覆盖边界**，不能宣称所有缺少
+UA-CH 的 Android/Firefox 环境都已被识别。此处返回桌面状态是刻意不区分
+设备，并不证明这类手机一定能够挂载目录。平台检测依然是易用性启发式
+判断，而不是操作系统身份证明或权限边界。
+
+`LocalFilesPanelProps.mobile` 现在是可选的平台状态输入。两个容器传入已经为
+tooltip 计算好的值，因此触发器与面板主体不再各自作出不同的操作系统判断。
+面板接受显式 `false`，而不是回退成手机分类。省略该字段时，面板仍保留首次
+挂载时的 navigator 回退快照，不向公共接口新增必填参数。面板测试使用 iPhone
+平台并传入 `mobile={false}` 断言桌面指引；独立控件测试断言手机上真实的
+「未连接」tooltip。
+
+分别为没有其他识别信号的 mobile UA-CH 标志、平台字符串为空的 macOS UA、
+具有目录选择器的 ARM 桌面补充了独立夹具。删除相应守卫或去掉 tooltip 实参后，
+都观察到了目标断言失败。此边界下三个直接受影响的测试文件共通过 **159 条**测试。
+浏览器验证还覆盖普通与显式 insecure-context 的匿名 ARM 输入，确认保留桌面恢复
+文案与 SSH 复制操作，而不是声称识别出无法证明的 Android。浏览器中的
+`secureContext: false` 是刻意注入的值，因此该场景验证的是实际 UI 分支，而不是
+真实的 LAN/HTTP 配对。模拟 Firefox UA 及其他输入也不等于验证了真实
+Firefox、手机硬件或目录授权对话框。

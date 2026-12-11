@@ -92,6 +92,9 @@ Two small reads over `navigator`, with tests supplying platform fixtures:
 - `isMobilePlatform()`: true for iPhone/iPad/iPod UA, Android UA,
   `userAgentData.mobile === true`, or a Mac-like `platform` with
   `maxTouchPoints > 1` (iPadOS desktop-mode Safari reports `MacIntel`).
+  It does not infer a phone merely from anonymous ARM Linux and touch inputs,
+  which can also describe an ARM Linux desktop. Ambiguous inputs retain Local
+  files rather than being assigned an unproven mobile classification.
 - `isDesktopMacPlatform()`: true only when not mobile and the platform is macOS
   (`userAgentData.platform === 'macOS'` or a `Mac` platform string). A
   `Macintosh`/`Mac OS X` UA is a fallback only when the platform string is
@@ -252,4 +255,45 @@ checks the standalone default entries: the Linux conflict case retains Local
 files but withholds relay, and Android desktop-site withholds both. The mobile
 flag is asserted independently of its desktop UA, preventing a missing client
 hint or a false `mobile:false` value from silently bypassing the target case.
+
 Physical-device behavior remains outside the verified scope.
+
+## 10. Limits of anonymous platform signals and shared panel inputs
+
+A later review asked to treat ARM Linux and multi-touch as an Android fallback
+when UA-CH is absent. That profile is indistinguishable from a touchscreen
+ARM Linux desktop Firefox. The user explicitly chose the conservative limit:
+**do not guess**. `isMobilePlatform()` therefore keeps those ambiguous inputs
+non-mobile, so Local files remains in the default menu, while desktop relay
+still requires explicit Mac evidence. Known iPhone and Android signals retain
+their existing behavior.
+
+The existing desktop browser guidance and recoverable insecure-context SSH
+instructions remain available for those ambiguous inputs. The requested ARM
+fallback is consequently a **documented coverage limit**, not a claim that
+every anonymous Android/Firefox environment can be identified. Returning a
+desktop phase here is an intentional failure to distinguish devices, not
+evidence that such a phone can mount a directory. Platform detection remains
+a usability heuristic, not an OS identity proof or a permission boundary.
+
+`LocalFilesPanelProps.mobile` is now an optional platform decision. Both
+containers forward the value they already computed for their tooltip, so the
+trigger and panel body no longer make separate OS decisions. The panel
+accepts an explicit `false` instead of falling back to a phone classification.
+If it is omitted, the panel retains its mount-time navigator-derived fallback
+rather than adding a required prop to its public interface. A panel test
+renders an iPhone profile with `mobile={false}` and asserts desktop guidance,
+and a standalone control test asserts the actual not-connected phone tooltip.
+
+Separate fixtures now cover a mobile UA-CH flag with no other identifying
+signal, a macOS UA with a blank platform, and an ARM desktop with a picker.
+Deleting the independent hint or Mac fallback, or dropping the tooltip
+argument, produces an observed assertion failure. The three directly affected
+test files pass **159 tests** with this boundary. Browser coverage also
+includes ordinary and explicitly insecure ambiguous-ARM profiles, preserving
+native desktop recovery and SSH copy affordances instead of asserting an
+unsupported Android classification. The `secureContext: false` input is
+deliberately injected into the real browser, so that case verifies the
+resulting UI branch rather than a physical LAN/HTTP pairing. Neither synthetic
+Firefox UA inputs nor other simulated profiles amount to testing physical
+Firefox, phone hardware, or a real picker prompt.
