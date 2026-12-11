@@ -385,6 +385,50 @@ scopes; core's execution accessor withholds project hooks in safe mode.
 Finding 5 (the settings schema entry) is owned by PR 1, which adds
 `DISABLED_HOOKS_SETTING` to `hooks.properties`.
 
+## Revision (review round 3)
+
+- **Conservative interpreter-flag script probe.** The static probe treated the
+  first token after an interpreter as a script path, so inline-code shapes
+  (`bash -c '…'`, `node -e '…'`) and value-taking flags were reported
+  `missing_script`. The probe now skips boolean short flags (`python3 -u x.py`)
+  and stops at inline-code, long, or value-taking flags, reporting those shapes
+  healthy. Three new contract tests; restoring the first-token capture kills
+  three of them.
+- **Settings-only disable controls.** Ephemeral session hooks kept a disable
+  Switch and were included in the bulk-disable keys even though the persistent
+  `hooks.disabled` list cannot address them (the hooks-core registry exempts
+  agent-scope entries). The Switch is now hidden for session sources, the bulk
+  action excludes them, and the banner button hides when no settings-backed
+  broken hook remains. Two component tests plus an E2E assertion pin this;
+  removing either gate kills two tests.
+- **Documentation corrections.** The hot-reload section still described the
+  pre-fan-out single-runtime limitation; it now describes the cross-runtime
+  fan-out. The probe flag semantics, the session read-only scope, and the
+  daemon-environment PATH advisory are documented.
+- **Verification at b3773cbfd04.** Full build and typecheck exit 0; CLI
+  six-file battery 1687/1687; Web Shell six-suite battery 802/802; SDK hooks
+  client 4/4; production file-size ratchet 9/9; diff-scoped test-file-size gate
+  15 files within limits; managed-host bundle 0/8 daemon markers with all four
+  positives present; paired export-renderer measurement against merge-base
+  `335559b6fc3`: base 2,193,907 / head 2,193,788 bytes (main's pin passes without
+  a warning); Chromium E2E 3/3 and container WebKit mobile 1/1; isolated
+  real-daemon probe 17/17 (two live ACP children, user-scope fan-out
+  `reloaded: true`, per-runtime shadow re-derivation, persisted-key overlay on
+  both runtimes, `settings_changed` on both session streams, cold-daemon
+  `reloaded: false` with persistence, precise delete with sibling/unrelated/
+  secret preservation, empty-event cleanup, literal-key env-hook delete,
+  unknown-key 404, qualified user-scope 400, re-injection overlay).
+- **Environment disclosures.** On Node 26 the built-in `localStorage` getter
+  shadows jsdom's unless `--localstorage-file` is set, so one pre-existing
+  provider test reds locally without the flag; the battery was run with the
+  flag and a single worker (802/802). CI's Node 22/24 lanes are unaffected. One
+  Chromium E2E red observed while a concurrent build saturated CPU did not
+  reproduce without load (3/3 in 4.9s). In the isolated rig the workspace
+  folders stay trust-gated, so project hooks report `pendingApproval`; the
+  persisted-key overlay and re-injection witnesses therefore use a user-source
+  hook, and workspace-scope isolation is additionally covered by route tests.
+  macOS and Windows remain untested locally.
+
 ## Follow-up
 
 - PR 1: core consumption of `hooks.disabled`, core `hookKey`/health exports;

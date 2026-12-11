@@ -330,6 +330,38 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
 hooks。第 5 条（settings schema 条目）归 PR 1，它把
 `DISABLED_HOOKS_SETTING` 加入 `hooks.properties`。
 
+## 修订（评审第 3 轮）
+
+- **保守的解释器旗标脚本探针。** 静态探针曾把解释器后的第一个 token 当作脚本
+  路径，导致内联代码形态（`bash -c '…'`、`node -e '…'`）与带值旗标被报
+  `missing_script`。现在探针跳过布尔短旗标（`python3 -u x.py`），遇到内联
+  代码、长旗标或带值旗标即停止探测，这些形态报健康。新增 3 条契约用例；恢复
+  首 token 捕获的变异体杀 3 条。
+- **仅 settings 来源的禁用控件。** 临时 session hook 此前仍有禁用 Switch 且被
+  计入批量禁用键，但持久 `hooks.disabled` 列表不作用于它们（hooks-core
+  registry 豁免 agent 作用域条目）。现在 session 源隐藏 Switch、批量动作排除
+  它们、没有可处置的 settings 来源失效 hook 时横幅按钮隐藏。2 条组件用例加
+  1 条 E2E 断言钉住；移除任一门禁杀 2 条。
+- **文档纠正。** 热重载段仍描述扇出前的单 runtime 限制，现改为跨 runtime
+  扇出；探针旗标语义、session 只读范围、daemon 环境 PATH advisory 均已入文档。
+- **b3773cbfd04 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池
+  1687/1687；Web Shell 六套件电池 802/802；SDK hooks 客户端 4/4；生产文件
+  体积棘轮 9/9；diff-scoped 测试体积门禁 15 文件限内；managed-host 产物
+  0/8 daemon 标记且四个正例齐全；对 merge-base `335559b6fc3` 的配对导出渲染器
+  测量 base 2,193,907 / head 2,193,788 字节（main 自己的 pin 通过且不告警）；
+  Chromium E2E 3/3、容器 WebKit 移动端 1/1；隔离真实 daemon 探针 17/17
+  （双活 ACP 子进程、user 作用域扇出 `reloaded: true`、各 runtime 按 shadow
+  重推导、双 runtime 持久键覆盖、双会话流 `settings_changed`、冷 daemon
+  `reloaded: false` 且持久化、精确删除保留兄弟/无关配置/secret、空事件清理、
+  字面键 env hook 删除、未知键 404、qualified user 作用域 400、重注入覆盖）。
+- **环境披露。** Node 26 内置 `localStorage` getter 在未设
+  `--localstorage-file` 时遮蔽 jsdom 实现，使一条既有 provider 用例本地红；
+  电池以该 flag + 单 worker 跑（802/802）。CI 的 Node 22/24 车道不受影响。
+  一条 Chromium E2E 红出现在并发 build 抢满 CPU 期间，无负载复跑不复现
+  （3/3，4.9s）。隔离 rig 中工作区目录保持 trust 门禁，project hooks 报
+  `pendingApproval`；故持久键覆盖与重注入见证使用 user 源 hook，workspace
+  作用域隔离另由路由用例覆盖。macOS 与 Windows 本地未测。
+
 ## 后续
 
 - PR 1：core 消费 `hooks.disabled`、core `hookKey`/health 导出；之后 serve
