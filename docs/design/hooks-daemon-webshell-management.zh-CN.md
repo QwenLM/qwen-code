@@ -346,7 +346,7 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   移除任一门禁杀 2 条。
 - **文档纠正。** 热重载段仍描述扇出前的单 runtime 限制，现改为跨 runtime
   扇出；探针旗标语义、session 只读范围、daemon 环境 PATH advisory 均已入文档。
-- **73b32aab4a8 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池
+- **307dae4fa08 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池
   1687/1687；Web Shell 六套件电池 802/802；SDK hooks 客户端 4/4；生产文件
   体积棘轮 9/9；diff-scoped 测试体积门禁 15 文件限内；managed-host 产物
   0/8 daemon 标记且四个正例齐全；对 merge-base `335559b6fc3` 的配对导出渲染器
