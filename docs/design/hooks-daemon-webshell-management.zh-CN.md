@@ -382,7 +382,7 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **session 只读的 E2E 层真正落地**（发现 2）：第 3 轮 harness/spec 改动在
   提交前被配对测量的 checkout 还原丢失；本轮重新应用、跑通并提交。门禁杀
   数纠正：开关门杀 1 条、批量门杀 2 条。
-- **ROUND4_HEAD 上的验证。**（计数待跑完后回填）
+- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。env 值按 main 序列化契约原样过 wire；脱敏覆盖 exec command/args/显示文本。
 
 ## 后续
 
