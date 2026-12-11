@@ -201,3 +201,37 @@ An isolated `qwen serve` instance (own port, own `HOME`/`QWEN_HOME`/`QWEN_RUNTIM
 | JavaScript only    |           28,274 ms |          24,054 ms |
 
 All three arms returned byte-identical response sizes and **deep-equal `summary` objects** (17,162,535,438 tokens; 53,505 requests; 32 sessions; 75,445 tool calls), so the speedup does not change the answer. The new arm wins in both orders, including when it runs first with the least favourable page cache. Every rig process was reaped: zero leftover daemons, and the live `~/.qwen` corpus was not modified.
+
+## 8. Round 3 adversarial audit (2026-12-11)
+
+An open-ended line-by-line audit plus targeted adversarial probes against the JavaScript authority and the 0.29.9 base helper reproduced **six distinct silent-divergence classes** introduced in earlier rounds (all `head != JS`, `base == JS`). Every class is fixed, covered by permanent Rust and TypeScript regression tests, and backed by mutation witnesses (**6/6 killed**, source restored byte-for-byte).
+
+### 8.1 Cross-partition float sum past 2^53
+
+`scan_usage_file_mt_unix` previously checked `merge_is_exact()` on each partition independently, missing the case where every partition stays below 2^53 (`5e15 + 1`) while their combined sum exceeds 2^53 (`10_000_000_000_000_002` merged vs `10_000_000_000_000_000` in sequential/JS). The guard now sums `float_input_abs` across all partitions and rescans sequentially whenever `!(total_float_input_abs < 2^53)`.
+
+### 8.2 Renamed `>= 16 MiB` session matching `keep_exec_id_sessions`
+
+In `--projects-dir --omit-execution-ids --manifest-stdin`, `force_keep_exec_ids` is computed from the filename UUID, while Partition 0 flips `collect_exec_ids = true` dynamically if the header `sessionId` is in `keep_exec_id_sessions`. Partitions 1..N never parse the header and `merge_usage_partitions` overwrote `omit_exec_ids`, dropping every execution ID on renamed `>= 16 MiB` transcripts. `scan_usage_file_mt_unix` now checks Partition 0's `omit_exec_ids` against `omit_exec_ids_default && !force_keep_exec_ids` and rescans sequentially on mismatch.
+
+### 8.3 Valid JSON nested deeper than `JsonParser`'s 256-level cap
+
+`last_recoverable_json_object` previously ignored `parser.hit_depth_limit`, treating a valid deeply-nested `ui_telemetry` line (270 levels, accepted by V8 `JSON.parse`) as an unrecoverable syntax error and silently dropping the telemetry event. `last_recoverable_json_object` now returns `Result<Option<&[u8]>, ()>` and fails closed (`Err(())`) on `hit_depth_limit`.
+
+### 8.4 `<= 64 KiB` nested `forkedFrom` re-stringification invariance
+
+For `<= 64 KiB` UTF-16 lines carrying `"forkedFrom"`, JS `retainTranscriptRows` runs `JSON.parse` + `Object.hasOwn(record, 'forkedFrom')` + `JSON.stringify(record)`. This can unescape `\uXXXX` into `ui_telemetry`, `forkedFrom`, or `timestamp`, hoist integer-index keys (`"0"`) ahead of top-level `"timestamp"`, or drop nested timestamps under shadowed duplicate keys. `nested_fork_restringify_safe` now fails closed on `<= 64 KiB` UTF-16 nested-`forkedFrom` lines whenever `\u` is present, two or more raw `"timestamp"` substrings appear, or the sole `"timestamp"` is nested. Safe single-timestamp records (including the real 405 MiB `befb64c3` transcript) and `> 64 KiB` UTF-16 records stay native `ok`.
+
+### 8.5 Raw control characters and invalid escapes in `> 64 KiB` torn-tail timestamps
+
+`raw_last_top_level_timestamp` previously used `JsonParser::skip_string()`, which rejected raw control characters (`\t`) and invalid escapes (`\x`) in a later depth-1 `"timestamp"` value, leaving the earlier timestamp intact while JS `extractLastTopLevelTimestamp` + `unescapeJsonString` overwrites `last` with the raw unparseable string (falling back to `lastTsFallback`). It now scans with `scan_string_token` and mirrors `unescapeJsonString`.
+
+### 8.6 Line-1 escaped `"ui\u005ftelemetry"`
+
+The `is_first` header branch did not clear `parsed.ui_event` when `scan_usage_line_fast` escalated an escaped subtype on a line lacking the exact raw `"ui_telemetry"` substring. It now clears `parsed.ui_event = None`, matching both non-first rows and JavaScript's raw `line.includes('"ui_telemetry"')` gate.
+
+### 8.7 Post-fix verification and upstream S6 merge
+
+- Re-running the 12-case Round-3A adversarial suite flipped **7/12 bugs → 12/12 pass**; the 13-case Round-3B suite passed **13/13 on Node 26.12.1 and 13/13 on Node 22.23.4**, plus cross-partition `postRunApiEvents`, fork-only trailing partition, and 12,000-event execution-ID omission checks.
+- Frozen 62-file fallback status stays **54 ok / 8 explicit JS recovery** (zero regression from the tightened guards).
+- After merging `origin/main` (including S6 `#19981` `catalog.rs` and `#20029` restoring the main build and ratchet gates), all four vendored helpers are rebuilt from the merged crate so both S6 and S8 remain present.

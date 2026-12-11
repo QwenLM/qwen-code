@@ -16,6 +16,7 @@ import {
   _resetReplayCacheForTest,
 } from './usageHistoryService.js';
 import {
+  discoverAndSummarizeUsageWithRust,
   resetUsageScannerForTesting,
   setUsageReadlineUnicodeSeparatorsForTesting,
   setUsageScannerSpawnForTesting,
@@ -406,5 +407,210 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     } finally {
       setUsageReadlineUnicodeSeparatorsForTesting(undefined);
     }
+  });
+
+  it('matches JS on deep nesting, small nested-fork re-stringification, line-1 escaped telemetry, and raw control chars in large tails', async () => {
+    const cwd = '/repo/adversarial-edges';
+    const header = (sessionId: string) =>
+      JSON.stringify({
+        sessionId,
+        cwd,
+        timestamp: '2026-12-01T10:00:00.000Z',
+        type: 'user',
+      });
+
+    // 1. Valid JSON telemetry nested deeper than Rust's 256-level parser cap:
+    // must fail closed to JS rather than dropping the event as malformed.
+    const deepSid = '50000000-0000-4000-8000-000000000021';
+    const deepArray = `${'['.repeat(270)}0${']'.repeat(270)}`;
+    const deepPath = transcript(deepSid, [
+      header(deepSid),
+      `{"uuid":"u-deep","sessionId":"${deepSid}","cwd":"${cwd}","timestamp":"2026-12-01T10:00:01.000Z","type":"system","subtype":"ui_telemetry","deep":${deepArray},"systemPayload":{"uiEvent":{"event.name":"qwen-code.api_response","event.timestamp":"2026-12-01T10:00:01.000Z","model":"m-deep","duration_ms":10,"input_token_count":1000,"output_token_count":500,"cached_content_token_count":0,"thoughts_token_count":0,"total_token_count":1500}}}`,
+    ]);
+
+    // 2. <=64 KiB nested forkedFrom + escaped ui_telemetry: JS JSON.stringify
+    // unescapes subtype to "ui_telemetry", so native must fail closed.
+    const escForkTeleSid = '50000000-0000-4000-8000-000000000022';
+    const escForkTelePath = transcript(escForkTeleSid, [
+      header(escForkTeleSid),
+      JSON.stringify({
+        uuid: 'u-ef',
+        sessionId: escForkTeleSid,
+        cwd,
+        timestamp: '2026-12-01T10:00:01.000Z',
+        type: 'system',
+        subtype: 'ui_telemetry',
+        nested: { forkedFrom: 'parent' },
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': '2026-12-01T10:00:01.000Z',
+            model: 'm-ef',
+            duration_ms: 10,
+            input_token_count: 10,
+            output_token_count: 5,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: 15,
+          },
+        },
+      }).replace('"ui_telemetry"', '"ui\\u005ftelemetry"'),
+    ]);
+
+    // 3. <=64 KiB nested forkedFrom + integer key "0" hoisting an earlier
+    // nested timestamp during JS JSON.stringify.
+    const hoistSid = '50000000-0000-4000-8000-000000000023';
+    const hoistPath = transcript(hoistSid, [
+      header(hoistSid),
+      apiLine(hoistSid, cwd, '2026-12-01T10:00:01.000Z'),
+      '{"timestamp":"2026-12-01T10:05:00.000Z","nested":{"forkedFrom":"parent"},"0":{"timestamp":"2026-12-01T10:01:00.000Z"},"type":"user"}',
+      '{"type":"user","broken":',
+    ]);
+
+    // 4. <=64 KiB nested forkedFrom + duplicate key shadowing a nested timestamp.
+    const dupShadowSid = '50000000-0000-4000-8000-000000000024';
+    const dupShadowPath = transcript(dupShadowSid, [
+      header(dupShadowSid),
+      apiLine(dupShadowSid, cwd, '2026-12-01T10:00:01.000Z'),
+      '{"a":{"timestamp":"2026-12-01T10:01:00.000Z"},"a":{"x":1},"timestamp":"2026-12-01T10:05:00.000Z","nested":{"forkedFrom":"parent"}}',
+      '{"type":"user","broken":',
+    ]);
+
+    // 5. Line-1 escaped ui_telemetry without forkedFrom: JS skips it on raw
+    // substring check, so native must also emit no usage event.
+    const line1EscSid = '50000000-0000-4000-8000-000000000025';
+    const line1EscPath = transcript(line1EscSid, [
+      apiLine(line1EscSid, cwd, '2026-12-01T10:00:00.000Z').replace(
+        '"ui_telemetry"',
+        '"ui\\u005ftelemetry"',
+      ),
+    ]);
+
+    // 6. >64 KiB torn tail whose second depth-1 timestamp contains a raw tab:
+    // JS overwrites the first depth-1 value with the unparseable raw string
+    // and falls back to lastTsFallback.
+    const rawTabSid = '50000000-0000-4000-8000-000000000026';
+    const rawTabPath = transcript(rawTabSid, [
+      header(rawTabSid),
+      apiLine(rawTabSid, cwd, '2026-12-01T10:00:01.000Z'),
+      `{"nested":{"timestamp":"2026-12-01T10:02:00.000Z"},"timestamp":"2026-12-01T10:10:00.000Z","pad":"${'x'.repeat(70_000)}","timestamp":"2026\tbad",`,
+    ]);
+
+    const records = await expectNativeParity(
+      [
+        deepPath,
+        escForkTelePath,
+        hoistPath,
+        dupShadowPath,
+        line1EscPath,
+        rawTabPath,
+      ],
+      [deepPath, escForkTelePath, hoistPath, dupShadowPath],
+    );
+    expect(
+      records.find((r) => r.sessionId === deepSid)?.models['m-deep']
+        ?.totalTokens,
+    ).toBe(1500);
+    expect(
+      records.find((r) => r.sessionId === escForkTeleSid)?.models['m-ef']
+        ?.requests,
+    ).toBe(1);
+    expect(records.find((r) => r.sessionId === line1EscSid)).toBeUndefined();
+    expect(records.find((r) => r.sessionId === rawTabSid)?.durationMs).toBe(
+      120_000,
+    );
+  });
+
+  it('rescans sequentially when cross-partition totals exceed 2^53 or a renamed >=16 MiB file matches keepExecIdSessions', async () => {
+    const cwd = '/repo/chunk-rescan-guards';
+    const pad = JSON.stringify({
+      timestamp: '2026-12-01T10:00:01.000Z',
+      type: 'user',
+      p: 'x'.repeat(700_000),
+    });
+
+    // Cross-partition sum > 2^53 where each partition alone is < 2^53.
+    const bigSid = '50000000-0000-4000-8000-000000000031';
+    const bigApi = (ts: string, total: number) =>
+      JSON.stringify({
+        uuid: `u-${ts}-${total}`,
+        sessionId: bigSid,
+        cwd,
+        timestamp: ts,
+        type: 'system',
+        subtype: 'ui_telemetry',
+        systemPayload: {
+          uiEvent: {
+            'event.name': 'qwen-code.api_response',
+            'event.timestamp': ts,
+            model: 'm-big',
+            duration_ms: 10,
+            input_token_count: 1,
+            output_token_count: 1,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+            total_token_count: total,
+          },
+        },
+      });
+    const bigPath = transcript(bigSid, [
+      JSON.stringify({
+        sessionId: bigSid,
+        cwd,
+        timestamp: '2026-12-01T10:00:00.000Z',
+        type: 'user',
+      }),
+      bigApi('2026-12-01T10:00:01.000Z', 5_000_000_000_000_000),
+      bigApi('2026-12-01T10:00:02.000Z', 1),
+      ...Array.from({ length: 24 }, () => pad),
+      bigApi('2026-12-01T10:00:03.000Z', 5_000_000_000_000_000),
+      bigApi('2026-12-01T10:00:04.000Z', 1),
+    ]);
+    expect(fs.statSync(bigPath).size).toBeGreaterThan(16 * 1024 * 1024);
+
+    const records = await expectNativeParity([bigPath]);
+    expect(records).toHaveLength(1);
+    expect(records[0]!.models['m-big']?.totalTokens).toBe(
+      10_000_000_000_000_000,
+    );
+
+    // Renamed >=16 MiB file whose header sessionId matches keepExecutionIdSessions
+    // while its filename UUID does not: later partitions must still retain IDs.
+    const realSid = '50000000-0000-4000-8000-000000000032';
+    const renamedName = '50000000-0000-4000-8000-000000000099';
+    const renamedPath = transcript(renamedName, [
+      JSON.stringify({
+        sessionId: realSid,
+        cwd,
+        timestamp: '2026-12-01T10:00:00.000Z',
+        type: 'user',
+      }),
+      apiLine(realSid, cwd, '2026-12-01T10:00:01.000Z', 'm-keep', 'exec-part0'),
+      ...Array.from({ length: 24 }, () => pad),
+      apiLine(realSid, cwd, '2026-12-01T10:00:02.000Z', 'm-keep', 'exec-partN'),
+    ]);
+    expect(fs.statSync(renamedPath).size).toBeGreaterThan(16 * 1024 * 1024);
+
+    const discovered = await discoverAndSummarizeUsageWithRust({
+      projectsDir: path.join(qwenDir, 'projects'),
+      omitExecutionIds: true,
+      keepExecutionIdSessions: new Set([realSid]),
+    });
+    const renamedEntry = discovered?.entries.find(
+      (entry) => entry.kind === 'scanned' && entry.meta.path === renamedPath,
+    );
+    const renamedOutcome =
+      renamedEntry?.kind === 'scanned' ? renamedEntry.outcome : undefined;
+    expect(renamedOutcome?.status).toBe('ok');
+    if (renamedOutcome?.status !== 'ok') {
+      throw new Error(`expected ok, got ${renamedOutcome?.status}`);
+    }
+    expect(renamedOutcome.data.executionIdsOmitted).toBeUndefined();
+    expect(renamedOutcome.data.requestExecutionIds).toEqual(
+      expect.arrayContaining(['exec-part0', 'exec-partN']),
+    );
+    expect(renamedOutcome.data.successfulRequestExecutionIds).toEqual(
+      expect.arrayContaining(['exec-part0', 'exec-partN']),
+    );
   });
 });

@@ -214,11 +214,48 @@ fn first_timestamp_field(trimmed: &[u8]) -> Result<Option<String>, ()> {
     Ok(None)
 }
 
+/// Returns true when JS `retainTranscriptRows`'s `JSON.parse` + `Object.hasOwn`
+/// + `JSON.stringify` round-trip (used for `<= 64 KiB` UTF-16 lines carrying a
+/// nested `"forkedFrom"`) cannot alter fork filtering, `ui_telemetry` detection,
+/// or first-match `extractJsonStringField(line, 'timestamp')`.
+fn nested_fork_restringify_safe(trimmed: &[u8], top_timestamp: Option<&str>) -> bool {
+    if trimmed.len() > FORK_PARSE_UTF8_BOUND {
+        return true;
+    }
+    if String::from_utf8_lossy(trimmed).encode_utf16().count() > 64 * 1024 {
+        return true;
+    }
+    // `\uXXXX` escapes can unescape into `forkedFrom`, `ui_telemetry`, or `timestamp`.
+    if contains_bytes_anchored(trimmed, b"\\u", 1) {
+        return false;
+    }
+    let needle = b"\"timestamp\"";
+    let mut count = 0usize;
+    let mut pos = 0usize;
+    while pos + needle.len() <= trimmed.len() {
+        let Some(rel) = trimmed[pos..]
+            .windows(needle.len())
+            .position(|w| w == needle)
+        else {
+            break;
+        };
+        count += 1;
+        if count >= 2 {
+            // Multiple `"timestamp"` occurrences can reorder under integer-key
+            // hoisting (`"0"`) or drop under duplicate-key shadowing.
+            return false;
+        }
+        pos += rel + needle.len();
+    }
+    count == 0 || top_timestamp.is_some()
+}
+
 /// Mirrors `_recoverObjectsFromLine`'s object framing closely enough to keep a
 /// malformed physical line out of the raw path whenever JS can recover an
-/// object from it. The recovered-object case remains fail-closed: replaying
-/// recovered telemetry and physical-row timestamps is a separate semantic.
-fn last_recoverable_json_object(line: &[u8]) -> Option<&[u8]> {
+/// object from it. Returns `Err(())` if any balanced candidate hits the parser
+/// depth limit (V8 `JSON.parse` accepts deeper nesting, so the caller must fail
+/// closed rather than treat the line as unrecoverable).
+fn last_recoverable_json_object(line: &[u8]) -> Result<Option<&[u8]>, ()> {
     let mut depth = 0i32;
     let mut start = None;
     let mut last = None;
@@ -246,6 +283,8 @@ fn last_recoverable_json_object(line: &[u8]) -> Option<&[u8]> {
                         let mut parser = JsonParser::new(fragment);
                         if parser.skip_value(0).is_ok() && parser.ensure_eof().is_ok() {
                             last = Some(fragment);
+                        } else if parser.hit_depth_limit {
+                            return Err(());
                         }
                     }
                 } else if depth < 0 {
@@ -257,7 +296,7 @@ fn last_recoverable_json_object(line: &[u8]) -> Option<&[u8]> {
         }
         i += 1;
     }
-    last
+    Ok(last)
 }
 
 /// Raw depth-1 timestamp extraction for an unrecoverable trailing line whose
@@ -270,30 +309,32 @@ fn raw_last_top_level_timestamp(line: &[u8]) -> Option<String> {
         match line[i] {
             b'"' => {
                 if depth == 1 && line[i..].starts_with(b"\"timestamp\"") {
-                    let mut parser = JsonParser {
-                        b: line,
-                        i: i + b"\"timestamp\"".len(),
-                        hit_depth_limit: false,
-                    };
+                    let mut j = i + b"\"timestamp\"".len();
                     // JS skips spaces/tabs (only) on both sides of the colon.
-                    while matches!(parser.peek(), Some(b' ') | Some(b'\t')) {
-                        parser.i += 1;
+                    while j < line.len() && matches!(line[j], b' ' | b'\t') {
+                        j += 1;
                     }
-                    if parser.peek() == Some(b':') {
-                        parser.i += 1;
-                        while matches!(parser.peek(), Some(b' ') | Some(b'\t')) {
-                            parser.i += 1;
+                    if j < line.len() && line[j] == b':' {
+                        j += 1;
+                        while j < line.len() && matches!(line[j], b' ' | b'\t') {
+                            j += 1;
                         }
-                        if parser.peek() == Some(b'"') {
-                            let value_start = parser.i;
-                            if parser.skip_string().is_ok() {
-                                let raw = &line[value_start..parser.i];
-                                let value =
+                        if j < line.len() && line[j] == b'"' {
+                            if let Some(val_tok) = scan_string_token(line, j) {
+                                // Match JS `extractLastTopLevelTimestamp` +
+                                // `unescapeJsonString`: accept any closed
+                                // raw quote span (including raw control chars
+                                // or bad escapes) and fall back to raw text.
+                                let raw = &line[val_tok.token_start..val_tok.next];
+                                let value = if val_tok.has_escape {
                                     JsonParser::new(raw).parse_string().unwrap_or_else(|_| {
                                         String::from_utf8_lossy(&raw[1..raw.len() - 1]).into_owned()
-                                    });
+                                    })
+                                } else {
+                                    String::from_utf8_lossy(&raw[1..raw.len() - 1]).into_owned()
+                                };
                                 last = Some(value);
-                                i = parser.i;
+                                i = val_tok.next;
                                 continue;
                             }
                         }
@@ -1649,11 +1690,13 @@ fn scan_usage_file_source(
             }
         };
 
+        let has_raw_forked = contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7);
+        if has_raw_forked && fork_row_is_dropped(trimmed)? {
+            return Ok(true);
+        }
+
         let is_first = header.is_none();
         let parsed = if is_first {
-            if fork_row_is_dropped(trimmed)? {
-                return Ok(true);
-            }
             match parse_usage_header_line(trimmed)? {
                 Some(h) => {
                     if !*collect_exec_ids
@@ -1680,36 +1723,21 @@ fn scan_usage_file_source(
                         ui_event: None,
                     },
                     FastUsageLine::NeedsTelemetry => {
-                        parse_usage_telemetry_line(trimmed, need_execution_id)?
+                        let mut parsed = parse_usage_telemetry_line(trimmed, need_execution_id)?;
+                        parsed.ui_event = None;
+                        parsed
                     }
                     FastUsageLine::Forked => return Ok(true),
                 }
             }
         } else {
-            let check_top_forked = if trimmed.len() <= FORK_PARSE_UTF8_BOUND {
-                if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
-                    if fork_row_is_dropped(trimmed)? {
-                        return Ok(true);
-                    }
-                }
-                false
-            } else {
-                if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
-                    if fork_row_is_dropped(trimmed)? {
-                        return Ok(true);
-                    }
-                }
-                true
-            };
+            let check_top_forked = has_raw_forked && trimmed.len() > FORK_PARSE_UTF8_BOUND;
             match scan_usage_line_fast(trimmed, check_top_forked) {
                 Err(()) => {
-                    let recovered_tail = last_recoverable_json_object(trimmed);
-                    if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
-                        if recovered_tail.is_some() {
-                            return Err(());
-                        }
-                        return Ok(true);
+                    if has_raw_forked {
+                        return Err(());
                     }
+                    let recovered_tail = last_recoverable_json_object(trimmed)?;
                     if recovered_tail.is_some()
                         && contains_bytes_anchored(trimmed, b"\"ui_telemetry\"", 3)
                     {
@@ -1731,9 +1759,7 @@ fn scan_usage_file_source(
                     let mut parsed = match parse_usage_telemetry_line(trimmed, need_execution_id) {
                         Ok(parsed) => parsed,
                         Err(()) => {
-                            if last_recoverable_json_object(trimmed).is_some()
-                                || contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7)
-                            {
+                            if has_raw_forked || last_recoverable_json_object(trimmed)?.is_some() {
                                 return Err(());
                             }
                             parse_malformed_usage_line(trimmed, None)?
@@ -1746,6 +1772,10 @@ fn scan_usage_file_source(
                 }
             }
         };
+
+        if has_raw_forked && !nested_fork_restringify_safe(trimmed, parsed.top_timestamp.as_deref()) {
+            return Err(());
+        }
 
         // Borrow `parsed.top_timestamp` on the common path so we only clone it
         // once (into `*last_ts_fallback`) and move the original into
@@ -2086,15 +2116,34 @@ fn scan_usage_file_mt_unix(
             });
         }
     });
-    if !matches!(results.first(), Some(Some(UsageFileResult::Ok { .. }))) {
+    let Some(Some(UsageFileResult::Ok {
+        omit_exec_ids: part0_omit_exec_ids,
+        ..
+    })) = results.first()
+    else {
+        return None;
+    };
+    let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
+    if *part0_omit_exec_ids != expected_omit_exec_ids {
+        // Partition 0's header sessionId matched `keep_exec_id_sessions` even
+        // though the filename did not, so later partitions ran without
+        // collecting execution IDs. Rescan sequentially for full parity.
         return None;
     }
-    // f64 addition is not associative. With fractional or very large inputs the
-    // partitioned sum would drift from the sequential/JavaScript left-to-right
-    // order, so rescan this file sequentially rather than merge partial sums.
-    if results.iter().any(|result| {
-        matches!(result, Some(UsageFileResult::Ok { accum, .. }) if !accum.merge_is_exact())
-    }) {
+    // f64 addition is not associative. With fractional inputs, or when the
+    // combined magnitude across partitions reaches 2^53, merging per-partition
+    // partial sums drifts from the sequential/JavaScript left-to-right order,
+    // so rescan this file sequentially rather than merge partial sums.
+    let mut total_float_input_abs = 0.0_f64;
+    for result in &results {
+        if let Some(UsageFileResult::Ok { accum, .. }) = result {
+            if !accum.merge_is_exact() {
+                return None;
+            }
+            total_float_input_abs += accum.float_input_abs;
+        }
+    }
+    if !(total_float_input_abs < 9_007_199_254_740_992.0) {
         return None;
     }
     Some(merge_usage_partitions(
@@ -3832,5 +3881,211 @@ mod tests {
                 .is_none()
         );
         fs::remove_file(&path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cross_partition_sum_past_2_pow_53_rescans_sequentially() {
+        let path = std::env::temp_dir().join(format!(
+            "qwen-usage-2pow53-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pad = format!(
+            "{{\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"type\":\"user\",\"p\":\"{}\"}}\n",
+            "x".repeat(700_000)
+        );
+        let api = |ts: &str, total: u64| {
+            format!(
+                "{{\"sessionId\":\"s-big\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-big\",\"duration_ms\":10,\"input_token_count\":1,\"output_token_count\":1,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":{total}}}}}}}\n"
+            )
+        };
+        let mut text = String::from(
+            "{\"sessionId\":\"s-big\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n",
+        );
+        // Each partition alone is 5e15 + 1 (< 2^53, exact), but their combined
+        // sum exceeds 2^53 and would round differently if merged per partition.
+        text.push_str(&api("2026-12-01T10:00:01.000Z", 5_000_000_000_000_000));
+        text.push_str(&api("2026-12-01T10:00:02.000Z", 1));
+        for _ in 0..24 {
+            text.push_str(&pad);
+        }
+        text.push_str(&api("2026-12-01T10:00:03.000Z", 5_000_000_000_000_000));
+        text.push_str(&api("2026-12-01T10:00:04.000Z", 1));
+        assert!(text.len() as u64 >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        fs::write(&path, text).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut seq_scratch = UsageWorkerScratch::new();
+        let seq = scan_one_usage_file(
+            0,
+            path.to_str().unwrap(),
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut seq_scratch,
+            false,
+            1,
+        );
+        let mut mt_scratch = UsageWorkerScratch::new();
+        let mt = scan_one_usage_file(
+            0,
+            path.to_str().unwrap(),
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut mt_scratch,
+            false,
+            4,
+        );
+        fs::remove_file(&path).unwrap();
+        assert_eq!(usage_result_bytes(&seq), usage_result_bytes(&mt));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn renamed_large_file_matching_keep_exec_id_sessions_keeps_all_partitions() {
+        let path = std::env::temp_dir().join(format!(
+            "qwen-usage-keep-exec-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let pad = format!(
+            "{{\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"type\":\"user\",\"p\":\"{}\"}}\n",
+            "x".repeat(700_000)
+        );
+        let api = |ts: &str, eid: &str| {
+            format!(
+                "{{\"sessionId\":\"real-sid\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"execution_id\":\"{eid}\",\"model\":\"m\",\"duration_ms\":10,\"input_token_count\":10,\"output_token_count\":5,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":15}}}}}}\n"
+            )
+        };
+        let mut text = String::from(
+            "{\"sessionId\":\"real-sid\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n",
+        );
+        text.push_str(&api("2026-12-01T10:00:01.000Z", "exec-part0"));
+        for _ in 0..24 {
+            text.push_str(&pad);
+        }
+        text.push_str(&api("2026-12-01T10:00:02.000Z", "exec-partN"));
+        assert!(text.len() as u64 >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        fs::write(&path, text).unwrap();
+        let mut keep = HashSet::new();
+        keep.insert("real-sid".to_string());
+        let stop = AtomicBool::new(false);
+        let mut seq_scratch = UsageWorkerScratch::new();
+        let seq = scan_one_usage_file(
+            0,
+            path.to_str().unwrap(),
+            None,
+            true,
+            false,
+            Some(&keep),
+            &stop,
+            &mut seq_scratch,
+            false,
+            1,
+        );
+        let mut mt_scratch = UsageWorkerScratch::new();
+        let mt = scan_one_usage_file(
+            0,
+            path.to_str().unwrap(),
+            None,
+            true,
+            false,
+            Some(&keep),
+            &stop,
+            &mut mt_scratch,
+            false,
+            4,
+        );
+        fs::remove_file(&path).unwrap();
+        match &mt {
+            UsageFileResult::Ok {
+                omit_exec_ids,
+                accum,
+                ..
+            } => {
+                assert!(!omit_exec_ids);
+                assert!(accum.request_execution_ids.contains("exec-part0"));
+                assert!(accum.request_execution_ids.contains("exec-partN"));
+            }
+            _ => panic!("expected ok result keeping all partition execution IDs"),
+        }
+        assert_eq!(usage_result_bytes(&seq), usage_result_bytes(&mt));
+    }
+
+    #[test]
+    fn last_recoverable_json_object_fails_closed_on_depth_limit() {
+        let deep = format!(
+            "{{\"deep\":{}0{},\"timestamp\":\"2026-12-01T10:00:01.000Z\"}}",
+            "[".repeat(270),
+            "]".repeat(270)
+        );
+        assert!(last_recoverable_json_object(deep.as_bytes()).is_err());
+        assert_eq!(last_recoverable_json_object(b"{\"torn\":"), Ok(None));
+        assert_eq!(
+            last_recoverable_json_object(b"{\"a\":1}{\"b\":2}"),
+            Ok(Some(&b"{\"b\":2}"[..]))
+        );
+    }
+
+    #[test]
+    fn nested_fork_restringify_guard_rejects_ambiguous_small_rows() {
+        assert!(nested_fork_restringify_safe(
+            br#"{"timestamp":"2026-12-01T10:00:01.000Z","nested":{"forkedFrom":"p"}}"#,
+            Some("2026-12-01T10:00:01.000Z")
+        ));
+        assert!(!nested_fork_restringify_safe(
+            br#"{"subtype":"ui\u005ftelemetry","nested":{"forkedFrom":"p"}}"#,
+            None
+        ));
+        assert!(!nested_fork_restringify_safe(
+            br#"{"timestamp":"2026-12-01T10:05:00.000Z","nested":{"forkedFrom":"p"},"0":{"timestamp":"2026-12-01T10:01:00.000Z"}}"#,
+            Some("2026-12-01T10:05:00.000Z")
+        ));
+        assert!(!nested_fork_restringify_safe(
+            br#"{"a":{"timestamp":"2026-12-01T10:01:00.000Z"},"a":1,"nested":{"forkedFrom":"p"}}"#,
+            None
+        ));
+        let large = format!(
+            "{{\"subtype\":\"ui\\u005ftelemetry\",\"nested\":{{\"forkedFrom\":\"p\"}},\"pad\":\"{}\"}}",
+            "x".repeat(70_000)
+        );
+        assert!(nested_fork_restringify_safe(large.as_bytes(), None));
+    }
+
+    #[test]
+    fn raw_large_tail_timestamp_overwrites_on_raw_control_or_bad_escape() {
+        let pad = "x".repeat(64 * 1024);
+        let tab_line = format!(
+            "{{\"timestamp\":\"2026-12-01T10:10:00.000Z\",\"pad\":\"{pad}\",\"timestamp\":\"2026\tbad\","
+        );
+        assert_eq!(
+            raw_last_top_level_timestamp(tab_line.as_bytes()).as_deref(),
+            Some("2026\tbad")
+        );
+        let esc_line = format!(
+            "{{\"timestamp\":\"2026-12-01T10:10:00.000Z\",\"pad\":\"{pad}\",\"timestamp\":\"2026\\x41bad\","
+        );
+        assert_eq!(
+            raw_last_top_level_timestamp(esc_line.as_bytes()).as_deref(),
+            Some("2026\\x41bad")
+        );
+        let valid_u = format!(
+            "{{\"pad\":\"{pad}\",\"timestamp\":\"2026-12-01T10:15:00.000\\u005A\","
+        );
+        assert_eq!(
+            raw_last_top_level_timestamp(valid_u.as_bytes()).as_deref(),
+            Some("2026-12-01T10:15:00.000Z")
+        );
     }
 }

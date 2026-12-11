@@ -722,8 +722,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       }),
     ]);
 
-    // Nested-only forkedFrom (a payload key, not a top-level key): JS keeps and
-    // re-stringifies the row, which the Rust scan cannot reproduce -> fallback.
+    // Nested-only forkedFrom (a payload key, not a top-level key) with no `\u`
+    // escape and a single top-level timestamp: JS re-stringification is invariant -> ok.
     const sNestedFork = '33333333-3333-4333-8333-333333333309';
     const nestedForkPath = writeSessionTranscript(project, sNestedFork, [
       makeTranscriptHeader(sNestedFork, project, '2026-12-01T10:00:00.000Z'),

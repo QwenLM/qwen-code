@@ -201,3 +201,37 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 | 纯 JavaScript      |          28,274 ms |          24,054 ms |
 
 三臂响应字节数完全相同，`summary` 对象**深相等**（17,162,535,438 tokens；53,505 请求；32 会话；75,445 工具调用），说明提速没有改变答案。新臂在两种顺序下都最快，包括它跑在最前、页缓存最不利的那次。所有 rig 进程都已回收：零残留 daemon，活 `~/.qwen` 语料未被修改。
+
+## 8. 第三轮对抗审计（2026-12-11）
+
+对完整 diff 做无方向逐行复审，并针对 JavaScript 权威与 0.29.9 基线 helper 构造对抗探针后，复现出前两轮引入的 **六类静默分歧缺陷**（均为 `head != JS` 且 `base == JS`）。全部六类均已修复、固化为永久 Rust 与 TypeScript 回归测试，并逐项完成变异见证（**6/6 KILLED**，源码按字节恢复）。
+
+### 8.1 跨分块浮点总和超过 2^53
+
+`scan_usage_file_mt_unix` 此前只在单个分块内检查 `merge_is_exact()`，漏掉了各分块各自小于 2^53（如 `5e15 + 1`）、但跨分块求和超过 2^53 的情形（分块归并给出 `10_000_000_000_000_002`，顺序与 JS 为 `10_000_000_000_000_000`）。守卫现汇总全部分块的 `float_input_abs`，只要 `!(total_float_input_abs < 2^53)` 即顺序重扫。
+
+### 8.2 重命名 `>= 16 MiB` 会话命中 `keep_exec_id_sessions`
+
+在 `--projects-dir --omit-execution-ids --manifest-stdin` 下，`force_keep_exec_ids` 按文件名 UUID 判定，而第 0 分块会在解析 header 后按 `header.sessionId` 动态翻开 `collect_exec_ids = true`。后续分块不解析 header，且 `merge_usage_partitions` 按初始值覆盖 `omit_exec_ids`，导致重命名的大文件丢失全部 execution ID。`scan_usage_file_mt_unix` 现将第 0 分块的 `omit_exec_ids` 与 `omit_exec_ids_default && !force_keep_exec_ids` 比对，不一致即顺序重扫。
+
+### 8.3 嵌套深度超过 `JsonParser` 256 层上限的合法 JSON
+
+`last_recoverable_json_object` 此前忽略 `parser.hit_depth_limit`，会把 V8 `JSON.parse` 可正常解析的 270 层嵌套 `ui_telemetry` 行误判为不可恢复的语法错误，从而静默丢弃整条遥测事件。现改为返回 `Result<Option<&[u8]>, ()>`，命中 `hit_depth_limit` 一律 fail-closed 返回 `Err(())`。
+
+### 8.4 `<= 64 KiB` 嵌套 `forkedFrom` 的 `JSON.stringify` 不变性
+
+对包含 `"forkedFrom"` 且 UTF-16 长度 `<= 64 KiB` 的行，JS `retainTranscriptRows` 会执行 `JSON.parse` + `Object.hasOwn(record, 'forkedFrom')` + `JSON.stringify(record)`，可能把 `\uXXXX` 解转义为 `ui_telemetry`/`forkedFrom`/`timestamp`，把整数键 `"0"` 前移到顶层 `"timestamp"` 之前，或因重复键覆盖删掉嵌套 `"timestamp"`。新增 `nested_fork_restringify_safe`：此类行只要含 `\u`、含两处及以上原始 `"timestamp"`，或唯一 `"timestamp"` 位于嵌套层，一律安全 fallback。安全的单时间戳记录（包括真实 405 MiB 文件 `befb64c3`）以及 `> 64 KiB` UTF-16 记录仍走原生 `ok`。
+
+### 8.5 `> 64 KiB` 撕裂尾行时间戳中的原始控制字符与非法转义
+
+`raw_last_top_level_timestamp` 此前调用 `JsonParser::skip_string()`，会拒收后一处 depth-1 `"timestamp"` 中的原始 `\t` 或非法 `\x` 转义而保留前值；而 JS `extractLastTopLevelTimestamp` + `unescapeJsonString` 会覆盖为不可解析原串并回退到 `lastTsFallback`。现改用 `scan_string_token` 并复刻 `unescapeJsonString`。
+
+### 8.6 首行（`is_first`）逃逸 `"ui\u005ftelemetry"`
+
+首行分支在 `scan_usage_line_fast` 因转义 `subtype` 升级到 `parse_usage_telemetry_line` 时未清零 `parsed.ui_event`，与非首行及 JS 的原始 `line.includes('"ui_telemetry"')` 门禁不一致。现已统一清零 `parsed.ui_event = None`。
+
+### 8.7 修复后复验与合并上游 S6
+
+- 第三轮 12 组对抗探针从 **7 处真实缺陷转为 12/12 通过**；扩展的 13 组探针在 **Node 26.12.1 与 Node 22.23.4 均 13/13 通过**，并覆盖跨分块 `postRunApiEvents`、尾分区全 fork 与 12,000 同 ID 省略溢出。
+- 冻结 62 份真实文件仍保持 **54 ok / 8 明确 JS 恢复**，收紧后的守卫未造成真实语料回退反弹。
+- 合入最新 `origin/main`（含 S6 `#19981` 的 `catalog.rs` 与 `#20029` 恢复的主线构建与棘轮门禁）后，四枚 vendored helper 均从合并后的 crate 重建，确保 S6 与 S8 同时保留。
