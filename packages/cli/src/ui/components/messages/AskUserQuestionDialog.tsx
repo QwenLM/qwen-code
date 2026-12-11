@@ -139,6 +139,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     Record<number, string>
   >({});
   const customInputValuesRef = useRef<Record<number, string>>({});
+  const advanceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [multiSelectedOptions, setMultiSelectedOptions] = useState<
     Record<number, string[]>
@@ -276,7 +277,11 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
         answers: { [currentQuestionIndex]: value },
       });
     } else if (currentQuestionIndex < totalTabs - 1) {
-      setTimeout(() => {
+      // Coalesce repeated activations (a double-click, or two fast number keys)
+      // into one advance; stacking a second timer would skip the next question.
+      if (advanceTimerRef.current !== null) return;
+      advanceTimerRef.current = setTimeout(() => {
+        advanceTimerRef.current = null;
         setCurrentQuestionIndex((prev) => Math.min(prev + 1, totalTabs - 1));
         setSelectedIndex(0);
       }, 150);

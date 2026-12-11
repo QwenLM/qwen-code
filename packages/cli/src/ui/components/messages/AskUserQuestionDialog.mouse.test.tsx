@@ -329,6 +329,79 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     result.unmount();
   });
 
+  it('advances one question only when a single-select option is clicked twice rapidly', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [{ label: 'Alpha', description: '' }],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: false,
+          options: [{ label: 'Beta', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    expect(lastRenderedFrame(result)).toContain('Pick the second');
+    expect(lastRenderedFrame(result)).not.toContain(
+      'Ready to submit your answers?',
+    );
+
+    const betaPos = findTextPosition(lastRenderedFrame(result), 'Beta');
+    await sendMouse(betaPos.col, betaPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+
+    const submitFrame = lastRenderedFrame(result);
+    expect(submitFrame).toContain('Ready to submit your answers?');
+    expect(submitFrame).toContain('First: Alpha');
+    expect(submitFrame).toContain('Second: Beta');
+
+    result.unmount();
+  });
+
   it('ignores mouse clicks when mouse tracking is disabled', async () => {
     const onConfirm = vi.fn(async () => {});
     const details: ToolAskUserQuestionConfirmationDetails = {
