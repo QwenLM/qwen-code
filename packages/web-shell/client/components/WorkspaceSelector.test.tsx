@@ -581,6 +581,63 @@ describe('WorkspaceSelector', () => {
       ).toBeNull();
     });
 
+    it('refuses the trigger tooltip while a host-controlled sheet is open', async () => {
+      mockMobileSheetMedia();
+      // A controlled open never runs the Drawer's onOpenChange, so the
+      // suppression latch stays clear and the open-menu clause is the only
+      // thing that can refuse the tooltip here.
+      const element = renderSelector({ open: true, onOpenChange: vi.fn() });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    });
+
+    it('keeps the trigger tooltip closed after the sheet is dismissed', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // While the sheet is open the tooltip must not paint over it. Tapping it
+      // open also sets the latch, so this shape does not isolate either clause;
+      // the host-controlled fixture above is what pins the open-menu clause.
+      await act(async () => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // Dismiss without a pointerleave or blur on the trigger, so the
+      // suppression latch is the only thing keeping the tooltip shut when
+      // focus returns to the trigger.
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+
+      await act(async () => {
+        trigger.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+        await new Promise((resolve) => setTimeout(resolve, 350));
+      });
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    });
+
     it('shows a search filter at 5+ workspaces and renders structured menuItems', async () => {
       mockMobileSheetMedia();
       const onExtraSelect = vi.fn();

@@ -2102,6 +2102,9 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await newBranchAction.tap();
   const newBranchInput = page.getByPlaceholder('Branch name');
   await expect(newBranchInput).toBeVisible();
+  // Revealing the form on a coarse pointer must not take focus: that is what
+  // would raise the iOS keyboard over the sheet.
+  await expect(newBranchInput).not.toBeFocused();
   await newBranchInput.fill('feature/preserved-across-tier');
 
   for (const width of [528, 390]) {

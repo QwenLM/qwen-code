@@ -6297,6 +6297,122 @@ describe('BranchPickerPopover mobile bottom sheet', () => {
     }
   });
 
+  it('does not auto-focus the branch, checkout, or create-branch inputs on coarse pointers', async () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    workspaceGitBranches.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      head: 'abc1234',
+      detached: true,
+      local: [{ name: 'main', current: false, remote: false }],
+      remote: [],
+      tags: [],
+      recent: [],
+    });
+    workspaceGit.mockResolvedValue({
+      v: 2,
+      workspaceCwd: '/repo',
+      branch: 'main',
+      computedAt: 1,
+    });
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches:
+            query === MODEL_SHEET_QUERY || query === TOUCH_COMPOSER_QUERY,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <BranchPickerPopover
+              open
+              onOpenChange={vi.fn()}
+              workspaceCwd="/repo"
+              gitSessionId="session-1"
+              onCreateWorktreeBranch={vi.fn()}
+            >
+              <button type="button">main</button>
+            </BranchPickerPopover>
+          </I18nProvider>,
+        );
+      });
+      await flush();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+      });
+      const sheet = document.body.querySelector(
+        '[data-web-shell-branch-picker-sheet]',
+      );
+      expect(sheet).not.toBeNull();
+
+      // Each inline form is opened by its own action; the input it reveals is
+      // the one that would raise the iOS keyboard if it took focus.
+      const cases: Array<{ action: string; input: string }> = [
+        { action: 'New Branch…', input: 'input[placeholder="Branch name"]' },
+        {
+          action: 'Checkout Tag or Revision…',
+          input: 'input[placeholder="Tag name or commit SHA"]',
+        },
+        {
+          action: 'Create branch here',
+          input: 'input[data-testid="branch-picker-create-branch-input"]',
+        },
+      ];
+      const observed: Array<{
+        action: string;
+        trigger: boolean;
+        input: boolean;
+        focused: boolean;
+      }> = [];
+      for (const { action, input } of cases) {
+        const trigger = Array.from(
+          sheet!.querySelectorAll<HTMLButtonElement>('button'),
+        ).find((button) => button.textContent?.includes(action));
+        if (!trigger) {
+          observed.push({
+            action,
+            trigger: false,
+            input: false,
+            focused: false,
+          });
+          continue;
+        }
+        await act(async () => {
+          trigger.click();
+        });
+        const field = sheet!.querySelector<HTMLInputElement>(input);
+        observed.push({
+          action,
+          trigger: true,
+          input: Boolean(field),
+          focused: Boolean(field) && document.activeElement === field,
+        });
+      }
+      expect(observed).toEqual(
+        cases.map(({ action }) => ({
+          action,
+          trigger: true,
+          input: true,
+          focused: false,
+        })),
+      );
+    } finally {
+      matchMediaSpy.mockRestore();
+    }
+  });
+
   it('pins >= 16px touch input sizing and 44px touch targets under TOUCH_COMPOSER_QUERY', () => {
     const cssRoot = postcss.parse(
       readFileSync(

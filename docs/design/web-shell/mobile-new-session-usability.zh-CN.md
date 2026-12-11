@@ -86,15 +86,16 @@
 - **文件行数棘轮**：`App.tsx`、`ChatEditor.tsx`、`useComposerCore.ts` 与 `WebShellSidebar.tsx` 受 `scripts/ts-file-size-ratchet.mjs` 约束；新增顶栏上下文条与工作区抽屉样式独立成模块（`MobileNewSessionHeaderContext.tsx`、`WorkspaceSelector.module.css`），确保受控文件净增量远低于上限。
 - **Portal 作用域与 React 18/19 兼容**：全部底部抽屉复用共享 `Drawer` / `DrawerContent` 原语，天然挂载到 `useWebShellPortalRoot()`、保持 `forwardRef` 兼容。这里改动了两处原语级默认值，它们作用于**壳内所有基于抽屉的面板**——包括会话操作抽屉、artifact 抽屉与 `+` 加号菜单，而不只是本设计新增的几个选择器：
   - 默认开启 `noBodyStyles = true`，防止 Vaul 在 iOS Safari 上把 `document.body` 改成 `position: fixed; height: auto` 导致全屏背景输入区上跳。所有调用方本就传入 `shouldScaleBackground={false}`，因此没有任何面板失去原有的背景缩放。
-  - 在 `DrawerOverlay` 与 `DrawerContent` 上添加 `data-[state=closed]:pointer-events-none!`，避免关闭抽屉后的 500 ms 退场动画期间吞掉紧随其后对相邻控件的点击。
+  - 在 `DrawerOverlay` 与 `DrawerContent` 上添加 `data-[state=closed]:pointer-events-none!`，避免关闭抽屉后的 500 ms 退场动画期间吞掉紧随其后对相邻控件的点击。这对任何把工作推迟到 `onCloseAutoFocus` 的面板都有连带影响：下一次点击现在可以在该事件触发之前就把抽屉重开。`AddMenu` 正是把所选动作推迟到那里执行，且此前在重开时直接清空它，导致动作被静默丢弃——点了一行再点触发器，模式并没有切换。现在 `handleOpenChange` 在菜单重开时执行仍未落地的动作，而不是丢弃它。承重见证在浏览器层的 `web-shell.btw-composer.mobile.spec.ts` 流程；jsdom 里抽屉是同步卸载的，该时序在那里结构上不可达，因此不声称有 jsdom 夹具覆盖它。
 - **按指针门控触控尺寸**：所有 44 px 触控放大规则均保留在 `@media (hover: none) and (pointer: coarse)` 内，避免窄桌面鼠标窗口变得臃肿。
 - **既有 E2E 同步更新**：`web-shell.composer.mobile.spec.ts` 中此前针对窄屏空态断言 `[data-web-shell-mode-popover]` 或 `[data-web-shell-composer-context-row]` 的用例需同步更新为验证顶栏上下文条与底部抽屉，同时保持 480 px+ 平板/分屏用例不变。
 
 ## 验收标准与验证计划
 
 1. 单元测试覆盖：
-   - `WorkspaceSelector`：移动端底部抽屉渲染、5 项及以上搜索过滤、无 `DropdownMenuSub` 的扁平新建工作区按钮、结构化 `menuItems` 以及桌面 `DropdownMenu` 保持不变。
+   - `WorkspaceSelector`：移动端底部抽屉渲染、5 项及以上搜索过滤、无 `DropdownMenuSub` 的扁平新建工作区按钮、结构化 `menuItems`、桌面 `DropdownMenu` 保持不变、桌面二级菜单关闭时重置，以及触发器 tooltip 保持不弹出——抽屉路径需要两条夹具，因为它的守卫有两个子句（宿主受控打开钉住「菜单已打开」子句，不做 pointerleave/blur 的关闭钉住抑制 latch）；桌面路径有自己的守卫和自己的夹具。
    - `GitModePopover`：移动端底部抽屉渲染、分支输入框属性（`autoCapitalize="none"`、`autoCorrect="off"`、`spellCheck={false}`）、确认/重置行为及桌面弹层保持不变。
+   - `BranchPickerPopover`：粗指针下抽屉打开时不聚焦搜索框，展开「新建分支 / checkout 引用 / 在此创建分支」表单时也不聚焦其输入框——每个输入各一条断言，使每处 `autoFocus={!touchDevice}` 都被单独钉住。
    - `ChatEditor` 与 `toolbarDropdown`：审批模式底部抽屉（`[data-web-shell-mode-sheet]`）打开、点选即关，以及 `contextChipPlacement="external"` 抑制下方/行内上下文行。
    - `ChatContextHeader`：`onNewSession` 按钮渲染/点击及 CSS 粗指针 44 px 门禁检查。
    - `App`：顶栏按钮在触控设备与窄屏非触控窗口渲染，在宽屏非触控会话顶栏保持缺席（门控的每个子句各配一条夹具）。
