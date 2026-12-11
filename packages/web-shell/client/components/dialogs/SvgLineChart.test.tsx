@@ -886,6 +886,75 @@ describe('SvgLineChart', () => {
     }
   });
 
+  it('leaves IME-owned Escape keys alone so composing input neither unlocks the pin nor is marked handled', () => {
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'A', values: [1, 5, 9], color: 'var(--a)' }]}
+      />,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 42,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 42,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // An Escape still owned by an active IME composition must pass through:
+    // the pin stays locked and the event is not marked defaultPrevented (so
+    // the IME, not the chart, consumes it).
+    const composingEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      isComposing: true,
+    });
+    act(() => {
+      document.dispatchEvent(composingEsc);
+    });
+    expect(composingEsc.defaultPrevented).toBe(false);
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // keyCode 229 (IME-processed) is likewise left alone.
+    const imeEsc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+      keyCode: 229,
+    });
+    act(() => {
+      document.dispatchEvent(imeEsc);
+    });
+    expect(imeEsc.defaultPrevented).toBe(false);
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // A normal Escape afterwards still unlocks.
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+  });
+
   it('notifies the parent once per bucket, not on every mouse event inside it', () => {
     const onChange = vi.fn();
     const el = render(

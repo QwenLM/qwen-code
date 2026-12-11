@@ -686,6 +686,19 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
       );
     });
     expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+
+    // Pin again and tap the sync bar itself (not its Clear button): the bar is
+    // an inside surface, so the pinned comparison must survive (guards
+    // `[data-metrics-sync-bar]` in the outside-tap exemption chain).
+    tapSvg(svgs[0]!, 0, 18);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    act(() => {
+      syncBar.dispatchEvent(mkTouch('pointerdown', 19, 60, 30));
+      syncBar.dispatchEvent(mkTouch('pointerup', 19, 60, 30));
+      syncBar.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(container.querySelector('[data-metrics-sync-clear]')).not.toBeNull();
   });
 
   it('never re-arms an evicted pin when the same timestamp reappears in a later poll', () => {
