@@ -62,7 +62,19 @@ const SECRET_KEY_NAMES = [
   '_authToken',
   'aws[_-]?(?:secret[_-]?)?access[_-]?key(?:[_-]?id)?',
   'aws[_-]?session[_-]?token',
+  'secret[_-]?access[_-]?keys?',
+  // Separator-less spellings the repo's own credential-name authority
+  // (scripts/verify-pr-bwrap-host.mjs SECRET_ENV_NAME_RE) lists as exceptions.
+  'pgpassword',
+  'mysql[_-]?pwd',
 ].join('|');
+
+// Structural rule, not another spelling list: mirrors that same authority's
+// segment test — a name is secret when a credential word is a whole
+// underscore-delimited segment (`X_TOKEN`, `X_PASSWORD`, `AWS_SECRET_…_KEY`).
+// Underscore-only and segment-anchored so `sort-key`, `tokenizer`, `keyword`,
+// `monkey` and a bare `pwd=/work/demo` stay byte-identical.
+const SECRET_ENV_SEGMENT_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,120}_(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|COOKIE|AUTH|KEY)S?(?:_[A-Za-z0-9]+)*`;
 
 // `<prefix>_<suffix>` names (OPENAI_API_KEY, GITHUB_TOKEN, x-acs-…-access-token).
 // Require underscore before `key` (hyphenated secret key names like `api-key`
@@ -85,8 +97,11 @@ const FOLDABLE_AUTH_SCHEMES =
   'bearer|basic|digest|negotiate|ntlm|oauth|hmac|token|aws4(?:-[a-z0-9-]+)?|apikey|bot|qqbot|ssws';
 
 // Quoted spans honour backslash escapes, JSON-escaped `\"...\"` pairs, and
-// truncated/dangling quotes at end-of-line so a cut-off `"s3cret` still redacts.
-const QUOTED = String.raw`(?:\\"(?:[^"\\\r\n]|\\(?!").)*(?:\\"|$)|"(?:[^"\\\r\n]|\\.)*(?:"|$)|'(?:[^'\\\r\n]|\\.)*(?:'|$))`;
+// truncated/dangling quotes so a cut-off `"s3cret` still redacts. The dangling
+// branch terminates at END OF LINE, not end of input: without the lookahead a
+// cut-off quote followed by more log lines matched nothing at all and the
+// credential survived verbatim.
+const QUOTED = String.raw`(?:\\"(?:[^"\\\r\n]|\\(?!").)*(?:\\"|(?=[\r\n]|$))|"(?:[^"\\\r\n]|\\.)*(?:"|(?=[\r\n]|$))|'(?:[^'\\\r\n]|\\.)*(?:'|(?=[\r\n]|$)))`;
 
 // One value matcher: a structured scheme's first `param="value"`, a quoted span
 // (apostrophes included), or a bare token. The `param=` alternative comes first
@@ -100,7 +115,7 @@ const AUTH_ASSIGNMENT_RE = new RegExp(
 );
 
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\\"|["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY}|${SECRET_ENV_SEGMENT_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
@@ -112,11 +127,14 @@ const COOKIE_ASSIGNMENT_RE = new RegExp(
 );
 
 // Multi-parameter auth schemes (Digest, AWS4, OAuth) carry further credentials
-// in trailing named params. Scoped strictly to clauses starting with those
-// schemes so ordinary diagnostic text (`response=503`, `username=alice`) stays
-// intact.
-const STRUCTURED_AUTH_CLAUSE_RE =
-  /\b(?:Digest|AWS4(?:-[A-Za-z0-9-]+)?|OAuth)[ \t]+[^\r\n]+/gi;
+// in trailing named params. The clause must start at a REAL auth header key, not
+// at any line merely mentioning the scheme word: prose such as
+// `OAuth login failed: response=401` or `workspace digest mismatch: response=409`
+// has no header key, so its status code survives for triage.
+const STRUCTURED_AUTH_CLAUSE_RE = new RegExp(
+  String.raw`(?:\\"|["']?)\b(?:authorization|proxy-authorization)\b(?:\\"|["']?)${ASSIGN_SEP}(?:Digest|AWS4(?:-[A-Za-z0-9-]+)?|OAuth)[ \t]+[^\r\n]+`,
+  'gi',
+);
 
 const AUTH_TRAILING_PARAM_RE = new RegExp(
   String.raw`\b(username|response|cnonce|opaque|password|passwd|signature|oauth_token|oauth_signature|oauth_consumer_key)(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
@@ -160,8 +178,20 @@ function redactAuthValue(raw: string): string {
 /**
  * Best-effort sanitizer for structured and recognized credential shapes
  * (headers, cookies, URL userinfo, query secrets, JSON/env assignments, PEM
- * private keys, JWTs, and common provider token prefixes). Arbitrary unmarked
- * secrets in free-form strings cannot be detected heuristically.
+ * private keys, JWTs, and common provider token prefixes).
+ *
+ * Credential NAMES are matched by class, not by an endless spelling list: the
+ * explicit name list, the `<prefix>_<suffix>` compound rule, and a segment rule
+ * mirroring this repo's own authority (`scripts/verify-pr-bwrap-host.mjs`
+ * `SECRET_ENV_NAME_RE`) together cover any `*_TOKEN` / `*_SECRET` / `*_PASSWORD`
+ * / `*_API_KEY` / `*_JWT` / `*_CREDENTIAL` / `*_COOKIE` / `*_AUTH` / `*_KEY` name
+ * plus the separator-less exceptions that authority lists.
+ *
+ * Residual boundary: a secret carried under a name that is not a credential word
+ * at all (or in unmarked free-form prose) cannot be detected heuristically. The
+ * alternative — dropping issue message bodies entirely — would remove the
+ * diagnostic text this export exists to share, so the body is kept and sanitized
+ * by shape instead.
  */
 export function redactDiagnosticText(value: string): string {
   return (

@@ -861,7 +861,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     expect(summaryReload).toHaveBeenCalledTimes(2);
   });
 
-  it('copies a duplicated forward-compat summary code+section exactly once when both reports carry it', async () => {
+  it('dedupes a forward-compat summary code+section exactly once while keeping the same code in another section', async () => {
     const writeText = vi.fn(async () => undefined);
     const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
@@ -876,11 +876,19 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
       section: 'runtime.future',
       message: 'future summary warning.',
     };
+    // Same unknown code, DIFFERENT section: only the `code + section` key keeps
+    // this full-only row. Keying on `code` alone would drop it as a duplicate.
+    const otherSectionIssue = {
+      code: 'future_summary_issue',
+      severity: 'warning' as const,
+      section: 'runtime.other',
+      message: 'future other-section warning.',
+    };
     fullState = {
       report: {
         ...fullReport,
         generatedAt: '2026-12-10T08:00:00.000Z',
-        issues: [sharedIssue],
+        issues: [sharedIssue, otherSectionIssue],
       },
       loading: false,
       error: undefined,
@@ -903,7 +911,13 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
         await Promise.resolve();
       });
       const copied = (writeText.mock.calls[0] as unknown as [string])[0];
-      expect(copied.match(/future_summary_issue/g)).toHaveLength(1);
+      // The shared code+section row appears exactly once, and the other-section
+      // row survives — both halves of the forward-compat key are load-bearing.
+      expect(copied).toContain('future summary warning.');
+      expect(copied).toContain('future other-section warning.');
+      expect(copied.match(/future summary warning\./g)).toHaveLength(1);
+      expect(copied.match(/future other-section warning\./g)).toHaveLength(1);
+      expect(copied.match(/future_summary_issue/g)).toHaveLength(2);
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,

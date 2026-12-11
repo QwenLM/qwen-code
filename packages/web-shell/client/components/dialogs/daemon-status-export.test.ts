@@ -806,6 +806,21 @@ describe('daemon-status-export', () => {
         'folded unlisted scheme',
         'Authorization: CustomScheme\n  foldedSecret99',
       ],
+      // Credential names the repo's own authority treats as secret, including
+      // the separator-less spellings and the camelCase AWS JSON field.
+      ['pg env password', 'PGPASSWORD=hunter2Secret99'],
+      ['mysql env pwd', 'MYSQL_PWD=hunter2Secret99'],
+      ['json secretAccessKey', '{"secretAccessKey":"wJalrXUtnFEMISecret99"}'],
+      // Only the segment rule covers these: JWT/COOKIE are neither in the
+      // hyphen-suffix compound list nor in the explicit name list.
+      ['env segment jwt', 'SESSION_JWT=segJwtSecret99'],
+      ['env segment cookie', 'APP_COOKIE=segCookieSecret99'],
+      // A cut-off quote must terminate at end of LINE: with more log lines after
+      // it the dangling branch previously matched nothing and leaked verbatim.
+      [
+        'dangling quote followed by another line',
+        'access_token="danglingLineSecret99\nnext log line',
+      ],
     ];
     const secrets = [
       'npm_abcdefghijklmnopqrstuvwx',
@@ -839,6 +854,11 @@ describe('daemon-status-export', () => {
       'respColonSecret99',
       'respArrowSecret99',
       'foldedSecret99',
+      'hunter2Secret99',
+      'wJalrXUtnFEMISecret99',
+      'danglingLineSecret99',
+      'segJwtSecret99',
+      'segCookieSecret99',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
@@ -888,6 +908,11 @@ describe('daemon-status-export', () => {
       // credential, even though the scheme is not on the whitelist.
       'Authorization: CustomScheme\n  processing request',
       'Authorization: CustomScheme\r\n  Content-Type: application/json',
+      // Prose that merely mentions a structured-auth scheme word is not an auth
+      // header: its status code / grant error must survive for triage.
+      'OAuth login failed: response=401',
+      'oauth token refresh failed, response=invalid_grant',
+      'workspace digest mismatch: response=409',
     ]) {
       expect(redactDiagnosticText(benign)).toBe(benign);
     }
@@ -944,6 +969,41 @@ describe('daemon-status-export', () => {
     expect(text).not.toContain('health=ok');
     expect(text).not.toContain('droppedRecords=1234');
     expect(text).not.toContain('init_failed');
+  });
+
+  it('prints droppedRecords and log issues when the full report is the fresher source', () => {
+    // Positive counterpart of the stale-full case above: these two fields exist
+    // only in `detail=full`, so the full report must be the newer one. Without
+    // this, deleting both logParts entries would leave the suite green while the
+    // paste loses the only evidence that the log writer is dropping records.
+    const olderSummary = makeSummaryReport({
+      generatedAt: '2026-12-10T10:00:00.000Z',
+      daemon: {
+        ...makeSummaryReport().daemon,
+        logMode: 'stable',
+        logHealth: 'ok',
+      },
+    });
+    const fresherFull = makeSummaryReport({
+      detail: 'full',
+      generatedAt: '2026-12-10T10:05:00.000Z',
+      daemon: {
+        ...makeSummaryReport().daemon,
+        logMode: 'fallback',
+        logHealth: 'degraded',
+        logDroppedRecords: 1234,
+        logIssues: ['init_failed'],
+      },
+    });
+    const text = formatDaemonDiagnosticsSummary({
+      report: olderSummary,
+      fullReport: fresherFull,
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    expect(text).toContain('Logging: mode=fallback, health=degraded');
+    expect(text).toContain('droppedRecords=1234');
+    expect(text).toContain('issues=init_failed');
   });
 
   it('keeps the summary as the live source on tied and unparseable timestamps', () => {
