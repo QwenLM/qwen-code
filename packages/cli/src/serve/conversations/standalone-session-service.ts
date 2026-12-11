@@ -415,7 +415,10 @@ interface ConditionalListRecord {
   etag: string;
   archiveState: SessionArchiveState;
   liveFingerprint: string;
-  persistedVersions: Record<SessionArchiveState, PersistedListVersions>;
+  persistedVersions: Partial<
+    Record<SessionArchiveState, PersistedListVersions>
+  >;
+  missingArchiveState?: SessionArchiveState;
   journalFingerprint: string;
   durableValidations: ReadonlyArray<{
     sessionId: string;
@@ -1050,22 +1053,47 @@ export class StandaloneSessionService {
       if (journalBefore !== record.journalFingerprint) return undefined;
       const [active, archived] = await Promise.all(
         (['active', 'archived'] as const).map((archiveState) =>
-          this.readFreshPersistedListVersions(runtime, archiveState, signal),
+          record.missingArchiveState === archiveState
+            ? Promise.resolve(undefined)
+            : this.readFreshPersistedListVersions(
+                runtime,
+                archiveState,
+                signal,
+              ),
         ),
       );
+      for (const [archiveState, fresh] of [
+        ['active', active],
+        ['archived', archived],
+      ] as const) {
+        if (record.missingArchiveState === archiveState) {
+          if (
+            !(await this.isMissingChatsDirectory(runtime, archiveState, signal))
+          ) {
+            return undefined;
+          }
+          continue;
+        }
+        const expected = record.persistedVersions[archiveState];
+        if (
+          !fresh ||
+          !expected ||
+          fresh.contentVersion !== expected.contentVersion ||
+          fresh.sidecarVersion !== expected.sidecarVersion
+        ) {
+          return undefined;
+        }
+      }
+      const hasHealthyWatcher =
+        record.missingArchiveState !== undefined
+          ? record.missingArchiveState === 'active'
+            ? archived?.hasHealthyWatcher === true
+            : active?.hasHealthyWatcher === true
+          : active?.hasHealthyWatcher === true &&
+            archived?.hasHealthyWatcher === true;
       if (
-        !active ||
-        !archived ||
-        active.contentVersion !==
-          record.persistedVersions.active.contentVersion ||
-        active.sidecarVersion !==
-          record.persistedVersions.active.sidecarVersion ||
-        archived.contentVersion !==
-          record.persistedVersions.archived.contentVersion ||
-        archived.sidecarVersion !==
-          record.persistedVersions.archived.sidecarVersion ||
-        ((!active.hasHealthyWatcher || !archived.hasHealthyWatcher) &&
-          Date.now() - record.recordedAt >= UNWATCHED_LIST_MAX_AGE_MS)
+        !hasHealthyWatcher &&
+        Date.now() - record.recordedAt >= UNWATCHED_LIST_MAX_AGE_MS
       ) {
         return undefined;
       }
@@ -1140,12 +1168,14 @@ export class StandaloneSessionService {
       ) {
         return;
       }
+      const reverseArchiveState =
+        archiveState === 'active' ? 'archived' : 'active';
       const other = await this.captureReversePersistedListVersions(
         runtime,
-        archiveState === 'active' ? 'archived' : 'active',
+        reverseArchiveState,
         signal,
       );
-      if (!other) return;
+      if (!other || (!other.missingArchive && !other.versions)) return;
       const liveFingerprint =
         archiveState === 'archived'
           ? 'no-live'
@@ -1165,10 +1195,17 @@ export class StandaloneSessionService {
         liveFingerprint,
         persistedVersions: {
           active:
-            archiveState === 'active' ? observation.persistedVersions : other,
+            archiveState === 'active'
+              ? observation.persistedVersions
+              : other.versions,
           archived:
-            archiveState === 'archived' ? observation.persistedVersions : other,
+            archiveState === 'archived'
+              ? observation.persistedVersions
+              : other.versions,
         },
+        ...(other.missingArchive
+          ? { missingArchiveState: reverseArchiveState }
+          : {}),
         journalFingerprint: journalAfter,
         durableValidations: observation.validations
           .filter(
@@ -1199,13 +1236,22 @@ export class StandaloneSessionService {
     runtime: WorkspaceRuntime,
     archiveState: SessionArchiveState,
     signal?: AbortSignal,
-  ): Promise<PersistedListVersions | undefined> {
+  ): Promise<
+    | {
+        versions: PersistedListVersions | undefined;
+        missingArchive: boolean;
+      }
+    | undefined
+  > {
     const fresh = await this.readFreshPersistedListVersions(
       runtime,
       archiveState,
       signal,
     );
-    if (fresh) return fresh;
+    if (fresh) return { versions: fresh, missingArchive: false };
+    if (await this.isMissingChatsDirectory(runtime, archiveState, signal)) {
+      return { versions: undefined, missingArchive: true };
+    }
     let observed: PersistedListVersions | undefined;
     await listWorkspaceSessionsForResponse(
       runtime.bridge,
@@ -1219,7 +1265,29 @@ export class StandaloneSessionService {
         onCatalogVersionsObserved: (versions) => (observed = versions),
       },
     );
-    return observed;
+    return observed === undefined
+      ? undefined
+      : { versions: observed, missingArchive: false };
+  }
+
+  private async isMissingChatsDirectory(
+    runtime: WorkspaceRuntime,
+    archiveState: SessionArchiveState,
+    signal?: AbortSignal,
+  ): Promise<boolean> {
+    const directory = runWithWorkspaceRuntimeStorage(runtime, () =>
+      createWorkspaceRuntimeSessionService(runtime).getChatsDirForArchiveState(
+        archiveState,
+      ),
+    );
+    try {
+      signal?.throwIfAborted();
+      await fsPromises.lstat(directory);
+      return false;
+    } catch (error) {
+      signal?.throwIfAborted();
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
   }
 
   private async readFreshPersistedListVersions(
@@ -2057,14 +2125,17 @@ export class StandaloneSessionService {
               ...caseNames,
             ].join(':');
           } catch (error) {
-            if (
-              (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
-              target.kind === 'directory' ||
-              target.state === expectedLocation
-            ) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
               return undefined;
             }
-            return [target.path, target.kind, 'missing'].join(':');
+            if (target.kind === 'directory') {
+              return target.state === expectedLocation
+                ? undefined
+                : [target.path, target.kind, target.state, 'missing'].join(':');
+            }
+            return target.state === expectedLocation
+              ? undefined
+              : [target.path, target.kind, 'missing'].join(':');
           }
         }),
       );

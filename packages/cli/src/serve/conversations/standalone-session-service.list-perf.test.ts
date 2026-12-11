@@ -47,6 +47,7 @@ vi.mock('../server/session-list.js', () => ({
 
 const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const workspaceCwd = '/conversations';
+let observedArchiveDirectory: string | undefined;
 
 function summary(id = sessionId, isArchived = false): BridgeSessionSummary {
   return {
@@ -119,7 +120,21 @@ function createHarness(pageItems = [summary()]) {
     },
   );
   versions.mockImplementation(readVersions);
-  freshVersions.mockImplementation(async (scope) => readVersions(scope));
+  freshVersions.mockImplementation(async (scope) => {
+    if (
+      (scope as { archiveState: string }).archiveState === 'archived' &&
+      observedArchiveDirectory !== undefined
+    ) {
+      try {
+        if (!(await fs.stat(observedArchiveDirectory)).isDirectory()) {
+          return undefined;
+        }
+      } catch {
+        return undefined;
+      }
+    }
+    return readVersions(scope);
+  });
   const deletionJournal = {
     listSessionIds: vi.fn(async () => journalIds),
     hasRecord: vi.fn(async (id: string) => journalIds.includes(id)),
@@ -196,7 +211,8 @@ async function createFileFixture() {
   );
   const activeDirectory = path.join(directory, 'chats');
   const archivedDirectory = path.join(activeDirectory, 'archive');
-  await fs.mkdir(archivedDirectory, { recursive: true });
+  observedArchiveDirectory = archivedDirectory;
+  await fs.mkdir(activeDirectory, { recursive: true });
   const activeFile = path.join(activeDirectory, `${sessionId}.jsonl`);
   const archivedFile = path.join(archivedDirectory, `${sessionId}.jsonl`);
   await fs.writeFile(activeFile, '{}\n');
@@ -211,7 +227,11 @@ async function createFileFixture() {
     'findSessionIdIgnoringCase',
   ).mockImplementation(async () => {
     for (const dir of [activeDirectory, archivedDirectory]) {
-      for (const filename of await fs.readdir(dir)) {
+      const filenames = await fs.readdir(dir).catch((error) => {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+      });
+      for (const filename of filenames) {
         const candidate = filename.slice(0, -'.jsonl'.length);
         if (
           filename.toLowerCase() === `${sessionId}.jsonl`.toLowerCase() &&
@@ -239,14 +259,23 @@ async function createFileFixture() {
     SessionService.prototype,
     'readCreationMetadataIfReadable',
   ).mockResolvedValue({ sourceType: 'standalone' });
-  return { directory, activeDirectory, activeFile, archivedFile };
+  return {
+    directory,
+    activeDirectory,
+    archivedDirectory,
+    activeFile,
+    archivedFile,
+  };
 }
 
 async function removeFixture(fixture: { directory: string }): Promise<void> {
   await fs.rm(fixture.directory, { recursive: true, force: true });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  observedArchiveDirectory = undefined;
+  vi.restoreAllMocks();
+});
 
 describe('standalone list performance', () => {
   it('bounds concurrency while retaining original order and error behavior', async () => {
@@ -299,6 +328,9 @@ describe('standalone list performance', () => {
   it('reuses durable metadata and skips full inspection on a fast 304', async () => {
     const fixture = await createFileFixture();
     try {
+      await expect(fs.stat(fixture.archivedDirectory)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
       const harness = createHarness();
       const lookup = vi.spyOn(
         SessionService.prototype,
@@ -341,6 +373,7 @@ describe('standalone list performance', () => {
   it('primes an absent reverse archive snapshot before issuing a fast 304', async () => {
     const fixture = await createFileFixture();
     try {
+      await fs.mkdir(fixture.archivedDirectory);
       const harness = createHarness();
       let primed = false;
       const list = listPage.getMockImplementation()!;
@@ -396,6 +429,7 @@ describe('standalone list performance', () => {
           await fs.writeFile(replacement, '{"replacement":true}\n');
           await fs.rename(replacement, fixture.activeFile);
         } else if (mutation === 'archive') {
+          await fs.mkdir(fixture.archivedDirectory);
           await fs.rename(fixture.activeFile, fixture.archivedFile);
         } else if (mutation === 'delete') {
           await fs.unlink(fixture.activeFile);
@@ -443,6 +477,7 @@ describe('standalone list performance', () => {
         (await harness.service.listConditional({}, liveChanged.etag)).result,
       ).toBeUndefined();
 
+      await fs.mkdir(fixture.archivedDirectory);
       harness.setRevision(1, 3);
       expect(
         (await harness.service.listConditional({}, liveChanged.etag)).result,
@@ -455,6 +490,7 @@ describe('standalone list performance', () => {
   it('keeps archive query validators independent and uses the requested scope', async () => {
     const fixture = await createFileFixture();
     try {
+      await fs.mkdir(fixture.archivedDirectory);
       await fs.rename(fixture.activeFile, fixture.archivedFile);
       const harness = createHarness([summary(sessionId, true)]);
       const archived = await harness.service.listConditional({
