@@ -26,6 +26,8 @@ import type {
   TurnResultErrorPayload,
   SessionExternalRecordRequest,
   SessionExternalRecordResponse,
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
 import type {
   CancelNotification,
@@ -49,10 +51,12 @@ import type {
   SubscribeOptions,
 } from './eventBus.js';
 import type { PermissionPolicy } from './permission.js';
+import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
   DaemonSessionArtifact,
   SessionArtifactInput,
+  SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
 } from './sessionArtifacts.js';
@@ -81,6 +85,7 @@ import type {
   ServeWorkspaceToolsStatus,
   ServeSessionContextUsageStatus,
   ServeSessionStatsStatus,
+  SessionModelUsage,
 } from './status.js';
 
 import type {
@@ -589,6 +594,8 @@ export interface BridgeRestoreSessionRequest {
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
   historyPageSize?: number;
+  /** Private cold-load request for transcript-backed prompt reconciliation. */
+  promptReconciliationTarget?: SessionPromptReconciliationTarget;
   /** Load-only live-turn replay projection; defaults to the complete journal. */
   liveReplayMode?: LiveReplayMode;
   /** Load response projection for durable replay; defaults to full. */
@@ -886,6 +893,8 @@ export type BridgeSessionState = (
 export interface BridgeRestoredSession extends BridgeSession {
   /** ACP state returned by `session/load` / `session/resume`. */
   state: BridgeSessionState;
+  /** Private non-enumerable cold-load verdict consumed by the serve ledger. */
+  promptTerminalReconciliation?: SessionPromptReconciliationResult;
   /** Artifact restore warnings surfaced during session load/resume. */
   artifactWarnings?: string[];
   /**
@@ -1299,6 +1308,8 @@ export interface BridgeSessionSummary {
   workspaceCwd: string;
   createdAt: string;
   updatedAt?: string;
+  /** Latest logical turn start, independent of output and maintenance writes. */
+  recencyAt?: string;
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;
@@ -1480,7 +1491,11 @@ export interface SessionPrActivityInfo {
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
@@ -2112,11 +2127,22 @@ export interface BridgeDaemonSessionDiagnostic {
   maxJournalBytes: number;
 }
 
+export interface BridgeChannelQuarantineSnapshot {
+  channelId: string;
+  reason: BridgeChannelUnavailableReason;
+  startedAt: number | null;
+  drainDeadlineAt: number | null;
+  exitUnverified: boolean;
+  executionEngine?: BridgeExecutionEngine;
+}
+
 export interface BridgeDaemonStatusSnapshot {
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
   pendingPermissionCount: number;
   channelLive: boolean;
+  /** Present only when at least one ACP channel is currently quarantined. */
+  quarantinedChannels?: BridgeChannelQuarantineSnapshot[];
   permissionPolicy: PermissionPolicy;
   sessions: BridgeDaemonSessionDiagnostic[];
 }
@@ -2298,6 +2324,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Read-only daemon diagnostics for status endpoints. */
   getDaemonStatusSnapshot(): BridgeDaemonStatusSnapshot;
+
+  /**
+   * Snapshot of ACP channels currently quarantined (refusing fresh sessions).
+   * Cheap O(channels) read for `/health?deep=1` without serializing sessions.
+   */
+  getQuarantinedChannels?(): BridgeChannelQuarantineSnapshot[];
 
   /**
    * Installs the daemon-owned capture handler used by the dedicated Live
@@ -2706,6 +2738,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionArtifacts(
     sessionId: string,
     context?: BridgeClientRequestContext,
+    filter?: SessionArtifactListFilter,
   ): Promise<SessionArtifactsEnvelope>;
 
   /**
@@ -2816,7 +2849,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T>;
+  queryWorkspaceStatus<T>(
+    method: string,
+    idle: () => T,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -3208,6 +3245,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       text: string;
     }>,
     model: string,
+  ): Promise<void>;
+
+  /** Add a daemon-side model call (Live, voice) to the session's usage. */
+  recordSessionModelUsage(
+    sessionId: string,
+    usage: SessionModelUsage,
   ): Promise<void>;
 
   /**
@@ -3620,6 +3663,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * session has no other live attaches/subscribers.
    */
   detachClient(sessionId: string, clientId?: string): Promise<void>;
+
+  /** Release detached grace entries, oldest first, under daemon memory pressure. */
+  releaseDetachedRetainedSessions?(): Promise<void>;
 
   /**
    * Suspend one disconnected ACP registration for designated workflow

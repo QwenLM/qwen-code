@@ -79,6 +79,7 @@ import {
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
+import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -118,7 +119,6 @@ import {
 import {
   type HostedApprovalTurnOptions,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -200,6 +200,7 @@ interface AdmittedHostedPrompt {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
+  readonly eventDelivery?: 'ingest';
 }
 
 export async function hostedApprovalForTurn(
@@ -378,15 +379,34 @@ export async function startHostedRecoveredTurn(
   // so the turn's already-computed stopReason outlives the raw cause —
   // an armed write latch reports that only as ManagedSessionWritesStoppedError.
   const parentContext = otelContext.active();
+  let recoveredApprovalMode: string | undefined;
+  let recoveredModelId: string | undefined;
+  if (session.approval) {
+    try {
+      recoveredApprovalMode = (
+        await readHostedTurnApprovalSelection(session.managed, resume.promptId)
+      )?.mode;
+    } catch {
+      // Let executeHostedTurn surface invalid admission records through its normal error path.
+    }
+  }
+  try {
+    recoveredModelId = (
+      await readHostedTurnModelSelection(session.managed, resume.promptId)
+    )?.modelId;
+  } catch {
+    // Let executeHostedTurn surface invalid admission records through its normal error path.
+  }
   let turnResult: ChatRecord | undefined;
   const resumed = withInteractionSpan(
     {
       getSessionId: () => sessionId,
-      getApprovalMode: () => session.approval?.mode ?? 'default',
+      getApprovalMode: () =>
+        recoveredApprovalMode ?? session.approval?.mode ?? 'default',
     },
     {
       promptId: resume.promptId,
-      model: 'hosted-harness',
+      model: recoveredModelId ?? 'hosted-harness',
       messageType: 'recovered',
       parentContext,
     },
@@ -489,12 +509,15 @@ export async function executeHostedTurn(
       (await readHostedInput(session.managed, promptId, text)));
   const harness = createManagedHarnessHandle(session.managed);
   let questionRecoveryBroker: HostedWorkspaceBroker | undefined;
+  const ephemeralDeltasEnabled =
+    (admitted === undefined || admitted.eventDelivery === 'ingest') &&
+    session.stores?.supportsEphemeralTextDeltas?.() === true;
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
-    session.workspaceContext = resumeModel.workspaceContext ?? undefined;
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
       resumeModel.messageId,
       resumeModel,
+      ephemeralDeltasEnabled,
     );
     const attempt = authority
       .eventsInSequenceRange(1, authority.committedSequence)
@@ -829,7 +852,14 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const deltas = new HostedTextDeltaStream(session.managed, promptId);
+        const deltas = new HostedTextDeltaStream(
+          session.managed,
+          promptId,
+          () => session.eventIngests?.get(promptId)?.wake(),
+          ephemeralDeltasEnabled
+            ? ensureHostedPromptDeltaBuffer(session, promptId)
+            : undefined,
+        );
         const commit = async (
           type: 'assistant' | 'tool_result',
           parts: Part[],
@@ -849,15 +879,7 @@ export async function executeHostedTurn(
           parentUuid = message.uuid;
           return message.uuid;
         };
-        const workspaceContext: HostedWorkspaceContextSlot = {
-          read: () => session.workspaceContext,
-          write: (context) => {
-            session.workspaceContext = context;
-          },
-          invalidate: () => {
-            session.workspaceContext = undefined;
-          },
-        };
+        const workspaceContext = { read: () => session.workspaceContext };
         // #13803: a workflow Turn owns no tool turn — its work is the
         // runner's own dispatch, and the Session's broker-backed tool
         // surface belongs to model turns.
@@ -897,7 +919,6 @@ export async function executeHostedTurn(
                   allowedToolNames: session.extensionAgentTools,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
-                  context: workspaceContext,
                   childRuns: session.childRuns,
                   monitors: session.monitors,
                   loops: session.loops,
@@ -967,6 +988,8 @@ export async function executeHostedTurn(
                   signal: abort.signal,
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
+                  userInstructions: session.userInstructions,
+                  workspaceInstructions: session.workspaceContext,
                 })
               : await runHostedHarnessTextTurn({
                   sessionId,
@@ -1053,6 +1076,7 @@ export async function executeHostedTurn(
                     session.agentDefinition,
                     session.managed.resources,
                   ),
+                  userInstructions: session.userInstructions,
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
@@ -1191,6 +1215,7 @@ export async function executeHostedTurn(
         });
         onTurnResult?.(turnResult);
         await session.managed.sink.write(turnResult);
+        session.eventIngests?.get(promptId)?.wake();
         try {
           session.cleanupHolds?.delete(promptId);
           retainHostedCleanupHolds(session, await toolTurn?.cleanup());
@@ -1889,7 +1914,12 @@ export function registerHostedPromptRoute({
               undefined,
               undefined,
               workflowLaunch,
-              { input: promptInput, modelSelection, approvalSelection },
+              {
+                input: promptInput,
+                modelSelection,
+                approvalSelection,
+                ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
+              },
             ),
           (result) => {
             const state = (
@@ -1928,6 +1958,7 @@ export function registerHostedPromptRoute({
                   storeFailure ?? outcome.stopReason,
                 ),
             );
+            session.eventIngests?.get(promptId)?.wake();
           } catch (settleCause) {
             // The settlement write couldn't commit (#13800): keep the named
             // failure for the status surface instead of a bare boolean. The

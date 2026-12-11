@@ -1089,7 +1089,12 @@ describe('package scripts', () => {
     );
 
     // A post-merge run is the only witness of a regression on main, so
-    // consecutive merges must not cancel each other.
+    // consecutive merges must not cancel each other — neither in-progress nor
+    // while queued (GitHub keeps only one pending run per concurrency group
+    // regardless of cancel-in-progress).
+    expect(workflow.concurrency.group).toBe(
+      "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}",
+    );
     expect(workflow.concurrency['cancel-in-progress']).toBe(
       "${{ github.event_name == 'pull_request' }}",
     );
@@ -2606,6 +2611,14 @@ describe('package scripts', () => {
   it('bounds the CI unit step so a hang fails instead of stalling', () => {
     // #10490's run 3 was cancelled at ~60 minutes, leaving behind
     // orphaned test processes; a stall reads as a timeout, not a failure.
+    // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
+    // lane measured 41.1min honest on the two-leg lane of that date, so 45 left
+    // under four minutes of headroom and contended push runs timed out with
+    // zero assertion failures.
+    // Coverage is not the only route there — a pull_request run with coverage
+    // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
+    // the headroom; the measurements are in docs/developers/development/
+    // ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
@@ -3083,8 +3096,11 @@ describe('package scripts', () => {
 
     for (const jobName of ['integration_none', 'integration_docker']) {
       const integrationJob = getWorkflowJob(workflow, jobName);
+      expect(integrationJob).toContain('- *download_release_build');
+      expect(integrationJob).toContain('- *unpack_release_build');
       const buildStep = getWorkflowStep(integrationJob, 'Build Bundle');
-      expect(buildStep).toContain('npm run build && npm run bundle');
+      expect(buildStep).toContain('npm run bundle');
+      expect(buildStep).not.toContain('npm run build');
     }
 
     const publishJob = getWorkflowJob(workflow, 'publish');

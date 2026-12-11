@@ -178,7 +178,13 @@ npm run preflight  # Full check: clean → install → format → lint → build
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
 - **Tests**: Collocated with source (`file.test.ts` next to `file.ts`),
-  vitest framework
+  vitest framework. Prefer keeping test files under ~1,000 lines by splitting
+  new topic suites into sibling `file.<topic>.test.ts` files (reusing shared
+  helpers) rather than appending to large files. CI emits an advisory warning
+  for new test files over 1,000 lines or net additions of 80+ lines to existing
+  files over 1,000 lines, and blocks new test files over 2,500 lines or net
+  additions of >30 lines to existing files over 2,500 lines (editing existing
+  assertions stays allowed; maintainers can bypass with `large-test-approved`).
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.

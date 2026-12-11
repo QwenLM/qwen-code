@@ -25,6 +25,7 @@ import {
   createSessionPageHideState,
   detachDaemonSessionBestEffort,
   detachOutgoingSession,
+  isReconnectSuperseded,
   isSessionEventStreamLive,
   registerSessionPageHideRelease,
   restartSessionEventStream,
@@ -34,6 +35,22 @@ import {
 } from './session-event-stream.js';
 
 describe('session-event-stream helpers', () => {
+  it('treats only an external takeover as superseding a reconnect runner', () => {
+    const runner = { sessionId: 'session-1' } as unknown as DaemonSessionClient;
+    const other = { sessionId: 'session-2' } as unknown as DaemonSessionClient;
+
+    // Still owns the session: the reconnect must proceed.
+    expect(isReconnectSuperseded(runner, runner)).toBe(false);
+    // A switch moved the ref to another session.
+    expect(isReconnectSuperseded(runner, other)).toBe(true);
+    // A clear or pagehide emptied the ref while the runner still holds one.
+    expect(isReconnectSuperseded(runner, undefined)).toBe(true);
+    // A resync clears the runner's own session too, so it must still reconnect.
+    expect(isReconnectSuperseded(undefined, undefined)).toBe(false);
+    // The runner has not attached yet; nothing has superseded it.
+    expect(isReconnectSuperseded(undefined, runner)).toBe(false);
+  });
+
   it('checks liveness and restarts live or backoff streams appropriately', () => {
     const liveCtrl = new AbortController();
     const handle: SessionEventStreamHandle = {

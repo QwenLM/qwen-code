@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile as realExecFile, execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
@@ -28,25 +28,34 @@ import {
   RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_BYTES,
   RUST_PROMPT_TIME_SCAN_DEFAULT_MIN_FILES,
   SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+  clearWarmPromptPrefixCache,
   collectPromptTimeScanBatchCandidates,
   estimatePromptScanNodeBytes,
   estimateStringBytes,
   getActivePromptTimeScanBatchLookup,
   getRustPromptTimeScanMinBytes,
   getRustPromptTimeScanMinFiles,
+  getWarmPromptPrefixCacheStatsForTesting,
   hasRustPromptTimeScanHelper,
+  hasWarmPromptPrefixStateForTesting,
   isMetadataReanchorRecord,
+  isPromptTimeSidecarEligibleForFastPath,
   isRustPromptTimeScanDisabled,
   parsePromptScanEnvelope,
+  rememberWarmPromptPrefixState,
   resetSessionPromptTimeScannerCacheForTesting,
   runWithPromptTimeScanBatch,
   scanSessionPromptTimesBatchWithRust,
+  seedVerifiedPromptPrefixStateAsync,
+  setPromptTimeChunkDigestMinBytesForTesting,
   setSessionPromptTimeScanSpawnForTesting,
   startPromptTimeScanBatch,
   tryScanPromptTimeWithRust,
+  verifyAndExtendPromptPrefix,
   verifyAndExtendPromptPrefixSha256,
   type PromptScanNode,
   type SessionPromptTimeScanSpawn,
+  type WarmPromptPrefixState,
 } from './session-prompt-time-scanner.js';
 import {
   buildPromptUuidBloom,
@@ -56,7 +65,14 @@ import {
 import {
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
+  setSessionScannerExecFileForTesting,
+  type SessionScannerExecFile,
 } from './session-scanner.js';
+import {
+  OpenSslPrefixChunkHasher,
+  PREFIX_CHUNK_SIZE,
+  Sha256Incremental,
+} from './session-transcript-prefix-hash.js';
 import {
   SessionTranscriptPageTooLargeError,
   SessionTranscriptReader,
@@ -799,6 +815,11 @@ describe('session-prompt-time-scanner protocol and guards', () => {
 
 const realBinary = resolveSessionScanner();
 const describeRealHelper = realBinary ? describe : describe.skip;
+if (!realBinary) {
+  process.stderr.write(
+    'Skipping native prompt-time parity tests: qwen-session-scan is disabled or unavailable.\n',
+  );
+}
 
 describeRealHelper(
   'session-prompt-time-scanner real-helper dual-track parity',
@@ -2048,5 +2069,487 @@ describeRealHelper(
       expect(o1?.get('ord')?.status).toBe('fallback');
       expect(o4?.get('ord')).toEqual(o1?.get('ord'));
     });
+
+    it('upgrades legacy prefixSha256 to prefixChunkDigest, prefers Mode A --expected-chunk-root (warm + cold), and fails closed on tamper (#19751)', async () => {
+      const prefixChunk = Buffer.from(
+        `${'{"uuid":"u0","type":"user"}\n'.repeat(200)}`,
+        'utf8',
+      );
+      const tail1 = Buffer.from('{"uuid":"a1","type":"assistant"}\n', 'utf8');
+      const tail2 = Buffer.from('{"uuid":"a2","type":"assistant"}\n', 'utf8');
+      const tail3 = Buffer.from('{"uuid":"a3","type":"assistant"}\n', 'utf8');
+      const filePath = path.join(tmpRoot, 'chunk-prefix-lifecycle.jsonl');
+      await fs.writeFile(filePath, Buffer.concat([prefixChunk, tail1]));
+      const st1 = await fs.stat(filePath);
+      const fileIdentity = { dev: st1.dev, ino: st1.ino };
+
+      const sha0 = crypto
+        .createHash('sha256')
+        .update(prefixChunk)
+        .digest('hex');
+      const sha1 = crypto
+        .createHash('sha256')
+        .update(Buffer.concat([prefixChunk, tail1]))
+        .digest('hex');
+      const sha2 = crypto
+        .createHash('sha256')
+        .update(Buffer.concat([prefixChunk, tail1, tail2]))
+        .digest('hex');
+
+      const refHasher = OpenSslPrefixChunkHasher.create();
+      refHasher.update(prefixChunk);
+      refHasher.update(tail1);
+      const expectedChunk1 = refHasher.toSerializedDigest()!;
+      refHasher.update(tail2);
+      const expectedChunk2 = refHasher.toSerializedDigest()!;
+      refHasher.update(tail3);
+      const expectedChunk3 = refHasher.toSerializedDigest()!;
+
+      const verifyCalls: string[][] = [];
+      setSessionScannerExecFileForTesting(((bin, args, opts, cb) => {
+        if (Array.isArray(args) && args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return realExecFile(
+          bin,
+          args as string[],
+          opts as Parameters<typeof realExecFile>[2],
+          cb as Parameters<typeof realExecFile>[3],
+        );
+      }) as SessionScannerExecFile);
+
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      setPromptTimeChunkDigestMinBytesForTesting(0);
+      try {
+        // 1. Legacy prefixSha256-only sidecar -> Mode B verifies and upgrades to prefixChunkDigest + warm state.
+        const step1 = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: prefixChunk.length,
+          snapshotSize: st1.size,
+          expectedSha256: sha0,
+          tailChunks: [tail1],
+          tailBufferedBytes: tail1.length,
+        });
+        expect(step1.matched).toBe(true);
+        expect(step1.nextPrefixSha256).toBe(sha1);
+        expect(step1.nextPrefixChunkDigest).toEqual(expectedChunk1);
+        expect(step1.nextWarmState).toBeDefined();
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-sha256');
+        expect(verifyCalls[0]).not.toContain('--expected-chunk-root');
+
+        rememberWarmPromptPrefixState(filePath, step1.nextWarmState!);
+        expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(1);
+
+        // 2. Warm consecutive append -> Fast Path 1 uses Mode A --expected-chunk-root
+        //    and preserves BOTH prefixSha256 and prefixChunkDigest.
+        await fs.appendFile(filePath, tail2);
+        const st2 = await fs.stat(filePath);
+        verifyCalls.length = 0;
+        const step2 = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: st1.size,
+          snapshotSize: st2.size,
+          expectedSha256: sha1,
+          expectedChunkDigest: expectedChunk1,
+          tailChunks: [tail2],
+          tailBufferedBytes: tail2.length,
+        });
+        expect(step2.matched).toBe(true);
+        expect(step2.nextPrefixSha256).toBe(sha2);
+        expect(step2.nextPrefixChunkDigest).toEqual(expectedChunk2);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        expect(verifyCalls[0]).not.toContain('--expected-sha256');
+
+        // 3. Cold restart (empty warm cache) with BOTH prefixSha256 and prefixChunkDigest:
+        //    MUST prefer Mode A --expected-chunk-root (not linear --expected-sha256!),
+        //    and works with streaming tail (tailChunks: undefined).
+        clearWarmPromptPrefixCache();
+        await fs.appendFile(filePath, tail3);
+        const st3 = await fs.stat(filePath);
+        verifyCalls.length = 0;
+        const step3 = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: st2.size,
+          snapshotSize: st3.size,
+          expectedSha256: sha2,
+          expectedChunkDigest: expectedChunk2,
+          tailChunks: undefined,
+          tailBufferedBytes: 0,
+        });
+        expect(step3.matched).toBe(true);
+        expect(step3.nextPrefixSha256).toBeUndefined();
+        expect(step3.nextPrefixChunkDigest).toEqual(expectedChunk3);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+        expect(verifyCalls[0]).not.toContain('--expected-sha256');
+
+        // 4. Rust-disabled JS fallback produces byte-identical prefixChunkDigest.
+        process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'] = '1';
+        verifyCalls.length = 0;
+        const step3Js = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: st2.size,
+          snapshotSize: st3.size,
+          expectedSha256: sha2,
+          expectedChunkDigest: expectedChunk2,
+          tailChunks: [tail3],
+          tailBufferedBytes: tail3.length,
+        });
+        expect(step3Js.matched).toBe(true);
+        expect(step3Js.nextPrefixChunkDigest).toEqual(expectedChunk3);
+        expect(verifyCalls).toHaveLength(0);
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+
+        // 5. Equal-length in-place prefix tamper fails closed & clears warm cache.
+        rememberWarmPromptPrefixState(filePath, step3.nextWarmState!);
+        const tampered = await fs.readFile(filePath);
+        tampered[10] ^= 0x01;
+        await fs.writeFile(filePath, tampered);
+        const tail4 = Buffer.from('{"uuid":"a4","type":"assistant"}\n', 'utf8');
+        await fs.appendFile(filePath, tail4);
+        const st4 = await fs.stat(filePath);
+        const tamperedRes = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity: { dev: st4.dev, ino: st4.ino },
+          prefixSize: st3.size,
+          snapshotSize: st4.size,
+          expectedChunkDigest: expectedChunk3,
+          tailChunks: [tail4],
+          tailBufferedBytes: tail4.length,
+        });
+        expect(tamperedRes).toEqual({ matched: false });
+        expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(0);
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+        delete process.env['QWEN_DISABLE_RUST_PROMPT_TIME_SCAN'];
+      }
+    });
+
+    it('evicts a warm prefix entry whose digest disagrees with the sidecar and fails closed', async () => {
+      const base = Buffer.from('{"uuid":"w0","type":"user"}\n'.repeat(200));
+      const t1 = Buffer.from('{"uuid":"w1","type":"assistant"}\n');
+      const t2 = Buffer.from('{"uuid":"w2","type":"assistant"}\n');
+      const filePath = path.join(tmpRoot, 'warm-digest-mismatch.jsonl');
+      await fs.writeFile(filePath, Buffer.concat([base, t1]));
+      const st1 = await fs.stat(filePath);
+      const fileIdentity = { dev: st1.dev, ino: st1.ino };
+      const baseSha = crypto.createHash('sha256').update(base).digest('hex');
+
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      setPromptTimeChunkDigestMinBytesForTesting(0);
+      try {
+        // Seed a warm entry that describes exactly [0, st1.size).
+        const seeded = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: base.length,
+          snapshotSize: st1.size,
+          expectedSha256: baseSha,
+          tailChunks: [t1],
+          tailBufferedBytes: t1.length,
+        });
+        expect(seeded.matched).toBe(true);
+        expect(seeded.nextWarmState?.snapshotSize).toBe(st1.size);
+        rememberWarmPromptPrefixState(filePath, seeded.nextWarmState!);
+        expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(1);
+
+        // The transcript is untouched, so the warm chunk state still describes
+        // the real bytes. Only the warm/sidecar digest agreement guard can
+        // reject a sidecar that claims a different chunk root for that prefix.
+        await fs.appendFile(filePath, t2);
+        const st2 = await fs.stat(filePath);
+        const forged = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: st1.size,
+          snapshotSize: st2.size,
+          expectedChunkDigest: {
+            ...seeded.nextPrefixChunkDigest!,
+            chunkRoot: 'd'.repeat(64),
+          },
+          tailChunks: [t2],
+          tailBufferedBytes: t2.length,
+        });
+        expect(forged.matched).toBe(false);
+        expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(0);
+      } finally {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      }
+    });
+
+    it('treats chunk-only sidecars as fast-path eligible and seeds ChatRecordingService state via Mode A / Mode B', async () => {
+      const bloom = buildPromptUuidBloom(['u1', 'a1'], 2)!;
+      const chunkDigest = {
+        chunkSize: 1024 * 1024,
+        chunkRoot: 'c'.repeat(64),
+        fullChunkHashes: '',
+      };
+      const baseSidecar = {
+        version: 1 as const,
+        fileIdentity: { dev: 1, ino: 99 },
+        snapshotSize: 500,
+        lastUpdated: '2026-12-10T00:00:00.000Z',
+        lastUserPromptAt: '2026-12-10T00:00:00.000Z',
+        leafUuid: 'a1',
+        firstRecordOwner: { sessionId: 's1', cwd: '/repo' },
+        prefixUuidBloom: bloom,
+      };
+      expect(
+        isPromptTimeSidecarEligibleForFastPath(
+          { ...baseSidecar, prefixChunkDigest: chunkDigest },
+          { dev: 1, ino: 99 },
+          800,
+          '2026-12-10T00:01:00.000Z',
+        ),
+      ).toBe(true);
+      expect(
+        isPromptTimeSidecarEligibleForFastPath(
+          baseSidecar,
+          { dev: 1, ino: 99 },
+          800,
+          '2026-12-10T00:01:00.000Z',
+        ),
+      ).toBe(false);
+      expect(
+        isPromptTimeSidecarEligibleForFastPath(
+          {
+            ...baseSidecar,
+            prefixUuidBloom: undefined,
+            prefixChunkDigest: chunkDigest,
+          },
+          { dev: 1, ino: 99 },
+          800,
+          '2026-12-10T00:01:00.000Z',
+        ),
+      ).toBe(false);
+
+      // seedVerifiedPromptPrefixStateAsync: Mode A chunk adopt, Mode B legacy upgrade,
+      // sub-threshold OpenSSL dual-state, and fail-closed on tamper.
+      const payload = Buffer.from('{"uuid":"u0","type":"user"}\n'.repeat(120));
+      const filePath = path.join(tmpRoot, 'seed-writer-prefix.jsonl');
+      await fs.writeFile(filePath, payload);
+      const sha = crypto.createHash('sha256').update(payload).digest('hex');
+      const hasher = OpenSslPrefixChunkHasher.create();
+      hasher.update(payload);
+      const digest = hasher.toSerializedDigest()!;
+
+      const verifyCalls: string[][] = [];
+      setSessionScannerExecFileForTesting(((bin, args, opts, cb) => {
+        if (Array.isArray(args) && args[0] === 'verify-prefix') {
+          verifyCalls.push([...args]);
+        }
+        return realExecFile(
+          bin,
+          args as string[],
+          opts as Parameters<typeof realExecFile>[2],
+          cb as Parameters<typeof realExecFile>[3],
+        );
+      }) as SessionScannerExecFile);
+
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      setPromptTimeChunkDigestMinBytesForTesting(0);
+      try {
+        const modeA = await seedVerifiedPromptPrefixStateAsync({
+          filePath,
+          prefixSize: payload.length,
+          expectedSha256: sha,
+          expectedChunkDigest: digest,
+          requireTrailingNewline: true,
+        });
+        expect(modeA?.linearHash).toBeUndefined();
+        expect(modeA?.chunkHasher.toSerializedDigest()).toEqual(digest);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-chunk-root');
+
+        verifyCalls.length = 0;
+        const modeB = await seedVerifiedPromptPrefixStateAsync({
+          filePath,
+          prefixSize: payload.length,
+          expectedSha256: sha,
+          requireTrailingNewline: true,
+        });
+        expect(modeB?.linearHash).toBeUndefined();
+        expect(modeB?.chunkHasher.toSerializedDigest()).toEqual(digest);
+        expect(verifyCalls).toHaveLength(1);
+        expect(verifyCalls[0]).toContain('--expected-sha256');
+
+        // Sub-threshold legacy sidecar keeps both linearHash + chunkHasher via OpenSSL.
+        setPromptTimeChunkDigestMinBytesForTesting(payload.length + 1024);
+        verifyCalls.length = 0;
+        const subThreshold = await seedVerifiedPromptPrefixStateAsync({
+          filePath,
+          prefixSize: payload.length,
+          expectedSha256: sha,
+          requireTrailingNewline: true,
+        });
+        expect(subThreshold?.linearHash?.copy().digest('hex')).toBe(sha);
+        expect(subThreshold?.chunkHasher.toSerializedDigest()).toEqual(digest);
+        expect(verifyCalls).toHaveLength(0);
+
+        // Tamper rejects both Mode A and Mode B.
+        setPromptTimeChunkDigestMinBytesForTesting(0);
+        const tampered = Buffer.from(payload);
+        tampered[5] ^= 0x01;
+        await fs.writeFile(filePath, tampered);
+        expect(
+          await seedVerifiedPromptPrefixStateAsync({
+            filePath,
+            prefixSize: tampered.length,
+            expectedChunkDigest: digest,
+            requireTrailingNewline: true,
+          }),
+        ).toBeUndefined();
+        expect(
+          await seedVerifiedPromptPrefixStateAsync({
+            filePath,
+            prefixSize: tampered.length,
+            expectedSha256: sha,
+            requireTrailingNewline: true,
+          }),
+        ).toBeUndefined();
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      }
+    });
   },
 );
+
+describe('warm prompt prefix cache bounds', () => {
+  const MAX_ENTRIES = 256;
+  const MAX_BYTES = 8 * 1024 * 1024;
+  const BASE_BYTES = 256;
+
+  const mkState = (ino: number, fullChunks: number): WarmPromptPrefixState => {
+    const totalLength = fullChunks * PREFIX_CHUNK_SIZE;
+    return {
+      dev: 1,
+      ino,
+      snapshotSize: totalLength,
+      chunkState: {
+        chunkSize: PREFIX_CHUNK_SIZE,
+        totalLength,
+        fullChunkHashes: Buffer.alloc(fullChunks * 32),
+        chunkRoot: 'a'.repeat(64),
+        tailMidstate: Sha256Incremental.create().exportMidstate(),
+      },
+    };
+  };
+
+  beforeEach(() => {
+    clearWarmPromptPrefixCache();
+  });
+
+  afterEach(() => {
+    clearWarmPromptPrefixCache();
+  });
+
+  it('evicts the oldest entries once the entry cap is exceeded', () => {
+    for (let i = 0; i < MAX_ENTRIES + 44; i++) {
+      rememberWarmPromptPrefixState(`/repo/s-${i}.jsonl`, mkState(i + 1, 1));
+    }
+    const stats = getWarmPromptPrefixCacheStatsForTesting();
+    expect(stats.entries).toBe(MAX_ENTRIES);
+    expect(stats.bytes).toBe(MAX_ENTRIES * (BASE_BYTES + 32));
+    // The 44 oldest keys are gone; the boundary and newest survive.
+    for (let i = 0; i < 44; i++) {
+      expect(hasWarmPromptPrefixStateForTesting(`/repo/s-${i}.jsonl`)).toBe(
+        false,
+      );
+    }
+    expect(hasWarmPromptPrefixStateForTesting('/repo/s-44.jsonl')).toBe(true);
+    expect(
+      hasWarmPromptPrefixStateForTesting(`/repo/s-${MAX_ENTRIES + 43}.jsonl`),
+    ).toBe(true);
+  });
+
+  it('evicts on the byte cap even while under the entry cap', () => {
+    // 2048 full chunks => 64 KiB + 256 B per entry; seeding 140 entries stays
+    // strictly below the 256-entry cap so every eviction is driven solely by
+    // the 8 MiB byte budget.
+    const perEntry = BASE_BYTES + 2048 * 32;
+    const seeded = 140;
+    expect(seeded).toBeLessThan(MAX_ENTRIES);
+    for (let i = 0; i < seeded; i++) {
+      rememberWarmPromptPrefixState(
+        `/repo/big-${i}.jsonl`,
+        mkState(i + 1, 2048),
+      );
+    }
+    const stats = getWarmPromptPrefixCacheStatsForTesting();
+    expect(stats.bytes).toBeLessThanOrEqual(MAX_BYTES);
+    expect(stats.entries).toBe(Math.floor(MAX_BYTES / perEntry));
+    expect(stats.entries).toBeLessThan(seeded);
+    expect(stats.bytes).toBe(stats.entries * perEntry);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/big-0.jsonl')).toBe(false);
+    expect(
+      hasWarmPromptPrefixStateForTesting(`/repo/big-${seeded - 1}.jsonl`),
+    ).toBe(true);
+  });
+
+  it('accepts an exact-budget state and rejects an oversize state without disturbing entries already cached', () => {
+    const exactBudgetChunks = (MAX_BYTES - BASE_BYTES) / 32;
+    rememberWarmPromptPrefixState(
+      '/repo/exact.jsonl',
+      mkState(1, exactBudgetChunks),
+    );
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: MAX_BYTES,
+    });
+    expect(hasWarmPromptPrefixStateForTesting('/repo/exact.jsonl')).toBe(true);
+
+    clearWarmPromptPrefixCache();
+    rememberWarmPromptPrefixState('/repo/keep.jsonl', mkState(2, 1));
+    rememberWarmPromptPrefixState(
+      '/repo/huge.jsonl',
+      mkState(3, exactBudgetChunks + 1),
+    );
+    // Rejecting up front matters: relying on the eviction loop instead would
+    // insert the oversize state and then evict the whole cache, including the
+    // unrelated entry that was already warm.
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: BASE_BYTES + 32,
+    });
+    expect(hasWarmPromptPrefixStateForTesting('/repo/huge.jsonl')).toBe(false);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/keep.jsonl')).toBe(true);
+  });
+
+  it('does not double-count bytes when re-remembering or clearing a path', () => {
+    rememberWarmPromptPrefixState('/repo/a.jsonl', mkState(1, 1));
+    expect(getWarmPromptPrefixCacheStatsForTesting().bytes).toBe(
+      BASE_BYTES + 32,
+    );
+    // Same path, larger state: replaces rather than accumulates.
+    rememberWarmPromptPrefixState('/repo/a.jsonl', mkState(1, 3));
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: BASE_BYTES + 96,
+    });
+    // Re-remembering also refreshes recency, so a later insert evicts the
+    // other path rather than this one.
+    rememberWarmPromptPrefixState('/repo/b.jsonl', mkState(2, 1));
+    rememberWarmPromptPrefixState('/repo/a.jsonl', mkState(1, 3));
+    // One insert past the cap: exactly one eviction, which must take the
+    // least-recently-used 'b' rather than the refreshed 'a'.
+    for (let i = 0; i < MAX_ENTRIES - 1; i++) {
+      rememberWarmPromptPrefixState(`/repo/f-${i}.jsonl`, mkState(i + 3, 1));
+    }
+    expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(MAX_ENTRIES);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/b.jsonl')).toBe(false);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/a.jsonl')).toBe(true);
+    clearWarmPromptPrefixCache();
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 0,
+      bytes: 0,
+    });
+  });
+});
