@@ -41,12 +41,15 @@ if (args[0] === 'ps') {
   let filter = '';
   let format = '';
   let quiet = false;
+  let all = false;
   for (let i = 1; i < args.length; i++) {
     if (args[i] === '--quiet') quiet = true;
+    else if (args[i] === '--all') all = true;
     else if (args[i] === '--filter') filter = args[++i] ?? '';
     else if (args[i] === '--format') format = args[++i] ?? '';
   }
   let list = readContainers();
+  if (!all) list = list.filter((c) => c.running !== false);
   if (filter.startsWith('label=')) {
     const expr = filter.slice('label='.length);
     const eq = expr.indexOf('=');
@@ -136,7 +139,10 @@ function run({
         BUSY: busy ? '1' : '0',
         FAIL: fail ? '1' : '0',
       },
-      timeout: 5000,
+      // Each docker mock call is a cold Node start (~25 in the container-heavy
+      // fixture), so this cap is priced for the self-hosted pool's documented
+      // 2-4x step slowdown; 5000 ETIMEDOUTs under contention.
+      timeout: 30000,
     });
     assert.ifError(result.error);
     const remainingIds = JSON.parse(
@@ -222,6 +228,15 @@ test('reaps stale Actions job containers and owner-labelled containers while spa
         labels: { '2fc8a5': '' },
       },
       {
+        // A killed job leaves an exited container — the leak shape #18603
+        // describes — so this is the fixture `--all` exists for.
+        id: 'actions-stale-exited',
+        name: 'ffffffffffffffffffffffffffffffff_node22bookworm_555555',
+        created: staleCreated,
+        running: false,
+        labels: { '2fc8a5': '' },
+      },
+      {
         id: 'owner-stale',
         name: 'custom-owner-container',
         created: staleCreated,
@@ -285,6 +300,7 @@ test('reaps stale Actions job containers and owner-labelled containers while spa
   assert.match(result.calls, /^rm --force actions-stale-hz8$/m);
   assert.match(result.calls, /^rm --force actions-stale-extra-labels$/m);
   assert.match(result.calls, /^rm --force actions-stale-digest-image$/m);
+  assert.match(result.calls, /^rm --force actions-stale-exited$/m);
   assert.match(result.calls, /^rm --force owner-stale$/m);
 });
 
