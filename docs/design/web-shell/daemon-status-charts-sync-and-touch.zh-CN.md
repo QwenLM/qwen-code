@@ -85,7 +85,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 更新 `DaemonStatusDialog.module.css` 中的 `.tabs` 与 `.tab`：
 
 - `.tabs` 增加 `flex: 0 0 auto`、`overflow-x: auto`、`overflow-y: hidden`、`scrollbar-width: none`、`-webkit-overflow-scrolling: touch`、隐藏 `::-webkit-scrollbar`，并用 `box-shadow: inset 0 -1px 0 ...` 替代外底边线，使激活 Tab 的 `2px` 下划线无缝齐平贴合底线而不被裁切。显式 `flex: 0 0 auto` 防止 `overflow-x: auto` 使 flex 自动最小高度归零而被压缩裁切。
-- `.tab` 增加 `white-space: nowrap` 与 `flex-shrink: 0`，移除负 `margin-bottom`，避免激活下划线被 `overflow-y: hidden` 裁掉；并加 `.tab:focus-visible { outline-offset: -2px }`，使滚动容器不会裁掉焦点环。在 `report` 就绪且页签栏挂载后（`!connectionsOnly && Boolean(report)`）以及 `activeTab` 切换或页签栏 `ResizeObserver` 尺寸变化时，通过 effect 调用 `scrollIntoView({ block: 'nearest', inline: 'nearest' })`——不使用 `focus()`，以免抢走 roving tabindex 页签列表的焦点——让视口外的选中页签对鼠标可达，并在程序化打开加载完成或窄屏缩放后保持可见。
+- `.tab` 增加 `white-space: nowrap` 与 `flex-shrink: 0`，移除负 `margin-bottom`，避免激活下划线被 `overflow-y: hidden` 裁掉；并加 `.tab:focus-visible { outline-offset: -2px }`，使滚动容器不会裁掉焦点环。在 `report` 就绪且页签栏挂载后（`!connectionsOnly && Boolean(report)`）以及 `activeTab` 切换或页签栏 `ResizeObserver` 尺寸变化时，通过 effect 仅调整页签条自身的水平 `scrollLeft`——不调用 `scrollIntoView`（避免用户滚到底部图表后缩放窗口时纵向滚回顶部），也不调用 `focus()`（以免抢走 roving tabindex 页签列表的焦点）——让视口外的选中页签对鼠标可达，并在程序化打开加载完成或窄屏缩放后保持可见。
 
 ### 6. 多语言支持
 

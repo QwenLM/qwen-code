@@ -206,6 +206,8 @@ export function useOutsideTapDismiss(
         suppressNextClick = false;
       }, 0);
     };
+    const eventTarget = (e: Event): EventTarget | null =>
+      e.composedPath?.()[0] ?? e.target;
     const onDocPointerDown = (e: globalThis.PointerEvent) => {
       clearSuppressResetTimer();
       if (e.isPrimary === false) {
@@ -214,7 +216,7 @@ export function useOutsideTapDismiss(
         suppressNextClick = true;
         return;
       }
-      if (isInsideRef.current(e.target)) {
+      if (isInsideRef.current(eventTarget(e))) {
         outsideStart = null;
         suppressNextClick = true;
         return;
@@ -257,7 +259,7 @@ export function useOutsideTapDismiss(
           e.clientY - outsideStart.y,
         );
         outsideStart = null;
-        if (moved <= TAP_MOVE_SLOP_PX && !isInsideRef.current(e.target)) {
+        if (moved <= TAP_MOVE_SLOP_PX && !isInsideRef.current(eventTarget(e))) {
           suppressNextClick = true;
           scheduleSuppressReset();
           onDismissRef.current();
@@ -274,7 +276,7 @@ export function useOutsideTapDismiss(
         suppressNextClick = false;
         return;
       }
-      if (!isInsideRef.current(e.target)) {
+      if (!isInsideRef.current(eventTarget(e))) {
         onDismissRef.current();
       }
     };

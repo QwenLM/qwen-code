@@ -160,6 +160,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     null,
   );
   const syncBarRef = useRef<HTMLDivElement>(null);
+  const barHadFocusRef = useRef(false);
   const focusTimerRef = useRef<number | null>(null);
   const resolvedIndex = (() => {
     if (!selection || series.length === 0) return null;
@@ -188,9 +189,15 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
 
   const clearSelection = useCallback(() => {
     const activeEl = document.activeElement;
-    const restoreToBar = Boolean(
-      activeEl instanceof Node && syncBarRef.current?.contains(activeEl),
-    );
+    // Track focus via `barHadFocusRef` as well as `document.activeElement` so
+    // rolling-poll eviction — which unmounts Clear during render before the
+    // cleanup effect runs — still hands keyboard focus to the surviving bar.
+    const restoreToBar =
+      barHadFocusRef.current ||
+      Boolean(
+        activeEl instanceof Node && syncBarRef.current?.contains(activeEl),
+      );
+    barHadFocusRef.current = false;
     setSelection(null);
     if (restoreToBar) {
       // The Clear button unmounts with the pin, and Chromium resets focus to
@@ -209,7 +216,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   }, []);
 
   useEffect(() => {
-    if (selection?.mode === 'pin' && resolvedIndex === null) {
+    if (selection && resolvedIndex === null) {
       clearSelection();
     }
   }, [selection, resolvedIndex, clearSelection]);
@@ -553,7 +560,10 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   };
 
   return (
-    <div className={styles.metricsChartsWrap}>
+    <div
+      className={styles.metricsChartsWrap}
+      onPointerLeave={handleGridPointerLeave}
+    >
       <div
         ref={syncBarRef}
         tabIndex={-1}
@@ -567,6 +577,19 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
         data-sync-mode={
           isPinned ? 'pinned' : resolvedIndex !== null ? 'comparing' : 'live'
         }
+        onFocusCapture={() => {
+          barHadFocusRef.current = true;
+        }}
+        onBlurCapture={(e) => {
+          if (
+            !(
+              e.relatedTarget instanceof Node &&
+              e.currentTarget.contains(e.relatedTarget)
+            )
+          ) {
+            barHadFocusRef.current = false;
+          }
+        }}
       >
         {resolvedIndex !== null && activeTimestamp !== undefined ? (
           <>
@@ -609,10 +632,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           </>
         )}
       </div>
-      <div
-        className={`${styles.grid} ${styles.chartsGrid}`}
-        onPointerLeave={handleGridPointerLeave}
-      >
+      <div className={`${styles.grid} ${styles.chartsGrid}`}>
         {charts.map((c) => (
           <Card key={c.titleKey} title={t(c.titleKey)} help={t(c.helpKey)}>
             <SvgLineChart
@@ -1011,16 +1031,23 @@ function DaemonStatusDialogInner({
   // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
   // outside the viewport is unreachable by mouse and invisible on a
   // programmatic open (whose first commit renders the loading state before the
-  // tablist mounts) or after a narrow resize. Scroll it in without touching
-  // focus: the tablist uses a roving tabindex and `selectTabAndFocus` owns
-  // focus.
+  // tablist mounts) or after a narrow resize. Adjust only `strip.scrollLeft`
+  // (never `scrollIntoView`, which would jump the panel's vertical scroller
+  // back to the top when resizing down among the charts) and never call
+  // `focus()` (roving-tabindex focus belongs to `selectTabAndFocus`).
   const hasTablist = !connectionsOnly && Boolean(report);
   const scrollActiveTabIntoView = useCallback((tab: DaemonTab) => {
+    const strip = tabListRef.current;
     const index = DAEMON_TABS.findIndex((item) => item.id === tab);
-    tabRefs.current[index]?.scrollIntoView?.({
-      block: 'nearest',
-      inline: 'nearest',
-    });
+    const button = tabRefs.current[index];
+    if (!strip || !button || strip.scrollWidth <= strip.clientWidth) return;
+    const sr = strip.getBoundingClientRect();
+    const br = button.getBoundingClientRect();
+    if (br.left < sr.left) {
+      strip.scrollLeft += br.left - sr.left;
+    } else if (br.right > sr.right) {
+      strip.scrollLeft += br.right - sr.right;
+    }
   }, []);
   useEffect(() => {
     if (!hasTablist) return;

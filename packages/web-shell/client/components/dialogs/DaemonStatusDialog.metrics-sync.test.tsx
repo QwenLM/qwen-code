@@ -207,8 +207,6 @@ let fullState: HookState = {
   loading: false,
   error: undefined,
 };
-const seenDetails: Array<string | undefined> = [];
-const seenAutoLoads: Array<boolean | undefined> = [];
 const usagePrefetch = vi.fn(async () => undefined);
 const workspaceActionsState = {
   loadUsageDashboard: usagePrefetch,
@@ -233,8 +231,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     reload: vi.fn(async () => undefined),
   }),
   useStatusReport: (options: { autoLoad?: boolean; detail?: string } = {}) => {
-    seenDetails.push(options.detail);
-    seenAutoLoads.push(options.autoLoad);
     if (options.detail === 'full') {
       return { ...fullState, data: fullState.report, reload: fullReload };
     }
@@ -294,8 +290,6 @@ beforeEach(() => {
   window.sessionStorage.clear();
   summaryState = { report: summaryReport, loading: false, error: undefined };
   fullState = { report: fullReport, loading: false, error: undefined };
-  seenDetails.length = 0;
-  seenAutoLoads.length = 0;
   summaryReload.mockReset();
   summaryReload.mockImplementation(async () => undefined);
   fullReload.mockReset();
@@ -617,6 +611,20 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
     });
     expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
     expect(infoTrigger.getAttribute('aria-expanded')).toBe('true');
+    // Tapping inside the portaled help popover itself must also preserve the
+    // pinned crosshair and Clear affordance (guards `[data-info-hint-popover]`
+    // in the outside-tap exemption chain).
+    const infoPopover = document.querySelector<HTMLElement>(
+      '[data-info-hint-popover]',
+    )!;
+    expect(infoPopover).not.toBeNull();
+    act(() => {
+      infoPopover.dispatchEvent(mkTouch('pointerdown', 103, 30, 40));
+      infoPopover.dispatchEvent(mkTouch('pointerup', 103, 30, 40));
+      infoPopover.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(container.querySelector('[data-metrics-sync-clear]')).not.toBeNull();
     // Close the help popover via re-click; pin still stays active.
     act(() => {
       infoTrigger.dispatchEvent(mkTouch('pointerdown', 102, 20, 20));
@@ -1039,25 +1047,79 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
         .querySelector('[data-metrics-sync-bar]')!
         .contains(document.activeElement),
     ).toBe(false);
+
+    // Re-pin bucket 0, focus Clear, then roll the pinned bucket out of the
+    // window: the eviction render unmounts Clear before the cleanup effect
+    // runs, so bar focus tracking must still hand focus to the surviving bar.
+    for (const type of ['pointerdown', 'pointerup']) {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 0,
+        clientY: 160,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: 55 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      act(() => {
+        svg.dispatchEvent(ev);
+      });
+    }
+    const clearEvict = container!.querySelector<HTMLButtonElement>(
+      '[data-metrics-sync-clear]',
+    )!;
+    clearEvict.focus();
+    expect(document.activeElement).toBe(clearEvict);
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          metrics: {
+            series: [10, 11, 12, 13].map((i) =>
+              makeBucket(baseTs + i * 60_000),
+            ),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.render(dialogElement());
+    });
+    await act(async () => {
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
+    });
+    expect(container!.querySelector('[data-metrics-sync-clear]')).toBeNull();
+    expect(
+      container!
+        .querySelector('[data-metrics-sync-bar]')!
+        .contains(document.activeElement),
+    ).toBe(true);
   });
 
-  it('scrolls the selected tab into view without stealing focus on programmatic open after loading and on strip resize', () => {
-    const calls: Element[] = [];
+  it('scrolls only the horizontal tab strip (never scrollIntoView or focus) on programmatic open after loading and on strip resize, and disconnects ResizeObserver on unmount', () => {
+    const scrollIntoViewCalls: Element[] = [];
     const original = Element.prototype.scrollIntoView;
     const originalRO = globalThis.ResizeObserver;
     const resizeCallbacks: ResizeObserverCallback[] = [];
+    const observed: Element[] = [];
+    let disconnectCount = 0;
     class FakeResizeObserver {
-      private cb: ResizeObserverCallback;
       constructor(cb: ResizeObserverCallback) {
-        this.cb = cb;
         resizeCallbacks.push(cb);
       }
-      observe() {}
+      observe(target: Element) {
+        observed.push(target);
+      }
       unobserve() {}
-      disconnect() {}
+      disconnect() {
+        disconnectCount += 1;
+      }
     }
     Element.prototype.scrollIntoView = function scrollIntoViewStub() {
-      calls.push(this);
+      scrollIntoViewCalls.push(this);
     };
     globalThis.ResizeObserver =
       FakeResizeObserver as unknown as typeof ResizeObserver;
@@ -1085,10 +1147,11 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
         );
       });
       expect(container.querySelector('#daemon-tab-diagnostics')).toBeNull();
-      expect(calls).toHaveLength(0);
+      expect(observed).toHaveLength(0);
 
-      // Once the report lands and the tablist mounts, the already-selected tab
-      // scrolls into view without stealing focus.
+      // Once the report lands and the tablist mounts, the ResizeObserver
+      // attaches directly to `[role="tablist"]` and does not steal focus or
+      // invoke `scrollIntoView` (which would jump the vertical panel scroller).
       summaryState = {
         report: summaryReport,
         loading: false,
@@ -1106,17 +1169,67 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
           </I18nProvider>,
         );
       });
-      const selected = container.querySelector('#daemon-tab-diagnostics')!;
+      const strip =
+        container.querySelector<HTMLDivElement>('[role="tablist"]')!;
+      const selected = container.querySelector<HTMLButtonElement>(
+        '#daemon-tab-diagnostics',
+      )!;
+      expect(strip).not.toBeNull();
       expect(selected).not.toBeNull();
-      expect(calls).toEqual([selected]);
+      expect(observed).toEqual([strip]);
       expect(document.activeElement).not.toBe(selected);
+      expect(scrollIntoViewCalls).toHaveLength(0);
 
-      // Subsequent strip resize also keeps the active tab scrolled into view.
+      // Simulate an overflowing 200px strip where the selected tab sits at
+      // 260..360px, then fire the strip ResizeObserver: strip.scrollLeft must
+      // advance horizontally by 160px without calling scrollIntoView.
+      Object.defineProperty(strip, 'scrollWidth', {
+        configurable: true,
+        value: 400,
+      });
+      Object.defineProperty(strip, 'clientWidth', {
+        configurable: true,
+        value: 200,
+      });
+      strip.scrollLeft = 0;
+      strip.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 0,
+          right: 200,
+          bottom: 34,
+          width: 200,
+          height: 34,
+          x: 0,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+      selected.getBoundingClientRect = () =>
+        ({
+          left: 260,
+          top: 0,
+          right: 360,
+          bottom: 34,
+          width: 100,
+          height: 34,
+          x: 260,
+          y: 0,
+          toJSON: () => ({}),
+        }) as DOMRect;
+
       expect(resizeCallbacks.length).toBeGreaterThan(0);
       act(() => {
         resizeCallbacks[0]!([], {} as unknown as ResizeObserver);
       });
-      expect(calls).toEqual([selected, selected]);
+      expect(strip.scrollLeft).toBe(160);
+      expect(scrollIntoViewCalls).toHaveLength(0);
+
+      // Unmounting disconnects the ResizeObserver cleanly.
+      act(() => {
+        root!.unmount();
+      });
+      root = null;
+      expect(disconnectCount).toBe(1);
     } finally {
       Element.prototype.scrollIntoView = original;
       globalThis.ResizeObserver = originalRO;
