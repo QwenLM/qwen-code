@@ -313,7 +313,7 @@ final class AgentStoreRows {
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId, String turnId) {
-        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, true);
+        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,

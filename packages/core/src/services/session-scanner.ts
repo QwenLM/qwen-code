@@ -560,6 +560,71 @@ function isTransientScanFailure(error: ExecFileException): boolean {
   );
 }
 
+export interface HelperChildLike {
+  exitCode?: number | null;
+  signalCode?: NodeJS.Signals | null;
+  unref?: () => void;
+  kill?: (signal?: NodeJS.Signals | number) => boolean;
+  once?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  off?: (event: string, listener: (...args: unknown[]) => void) => unknown;
+  stdin?: unknown;
+  stdout?: unknown;
+  stderr?: unknown;
+}
+
+const terminatingChildren = new WeakSet<object>();
+
+function isChildExited(child: HelperChildLike): boolean {
+  return (
+    (child.exitCode !== undefined && child.exitCode !== null) ||
+    (child.signalCode !== undefined && child.signalCode !== null)
+  );
+}
+
+export function unrefSessionScannerChild(
+  child: HelperChildLike | undefined,
+): void {
+  if (!child) return;
+  child.unref?.();
+  (child.stdin as { unref?: () => void } | null | undefined)?.unref?.();
+  (child.stdout as { unref?: () => void } | null | undefined)?.unref?.();
+  (child.stderr as { unref?: () => void } | null | undefined)?.unref?.();
+}
+
+export function terminateSessionScannerChild(
+  child: HelperChildLike | undefined,
+): void {
+  if (!child || terminatingChildren.has(child) || isChildExited(child)) {
+    return;
+  }
+  terminatingChildren.add(child);
+  try {
+    child.kill?.('SIGTERM');
+  } catch {
+    return;
+  }
+  if (isChildExited(child)) {
+    return;
+  }
+  const clearGrace = () => {
+    clearTimeout(graceTimer);
+    child.off?.('exit', clearGrace);
+    child.off?.('close', clearGrace);
+  };
+  const graceTimer = setTimeout(() => {
+    clearGrace();
+    if (isChildExited(child)) return;
+    try {
+      child.kill?.('SIGKILL');
+    } catch {
+      // Process already exited.
+    }
+  }, PRUNE_CLOSE_GRACE_MS);
+  graceTimer.unref?.();
+  child.once?.('exit', clearGrace);
+  child.once?.('close', clearGrace);
+}
+
 function runSessionScanner(
   binary: string,
   args: string[],
@@ -577,70 +642,121 @@ function runSessionScanner(
   const scanSignal = attempt.background ? undefined : signal;
 
   return new Promise((resolve, reject) => {
+    let child: HelperChildLike | undefined;
+    let probeTimer: ReturnType<typeof setTimeout> | undefined;
+    let callbackDone = false;
+    let probeTimedOut = false;
+
+    const clearProbeTimer = () => {
+      if (probeTimer !== undefined) {
+        clearTimeout(probeTimer);
+        probeTimer = undefined;
+      }
+    };
+
     try {
-      execFileImpl(
-        binary,
-        args,
-        {
-          encoding: 'utf8',
-          maxBuffer: MAX_SCAN_STDOUT_BYTES,
-          timeout: SCAN_TIMEOUT_MS,
-          signal: scanSignal,
-        },
-        (error, stdout) => {
-          if (scanSignal?.aborted) {
-            if (!error) {
-              consecutiveSigkillCounts.delete(binary);
-            }
+      const execOptions = attempt.background
+        ? {
+            encoding: 'utf8' as const,
+            maxBuffer: MAX_SCAN_STDOUT_BYTES,
+            signal: scanSignal,
+          }
+        : {
+            encoding: 'utf8' as const,
+            maxBuffer: MAX_SCAN_STDOUT_BYTES,
+            timeout: SCAN_TIMEOUT_MS,
+            signal: scanSignal,
+          };
+
+      child = execFileImpl(binary, args, execOptions, (error, stdout) => {
+        callbackDone = true;
+        clearProbeTimer();
+        if (probeTimedOut) {
+          resolve(undefined);
+          return;
+        }
+        if (scanSignal?.aborted) {
+          if (!error) {
+            consecutiveSigkillCounts.delete(binary);
+          }
+          attempt.release();
+          reject(scanSignal.reason);
+          return;
+        }
+        if (error) {
+          if (failedBinaryReasons.has(binary)) {
             attempt.release();
-            reject(scanSignal.reason);
+            resolve(undefined);
             return;
           }
-          if (error) {
-            if (failedBinaryReasons.has(binary)) {
-              attempt.release();
-              resolve(undefined);
-              return;
-            }
-            const code = (error as NodeJS.ErrnoException).code as
-              | string
-              | number
-              | undefined;
-            if (isPermanentSpawnErrorCode(code)) {
-              retireSessionScannerBinary(
-                binary,
-                `permanent spawn error (${String(code)})`,
-              );
-              resolve(undefined);
-              return;
-            }
-            if (isEmptyOutputSigkillFailure(error, stdout)) {
-              if (recordEmptyOutputSigkill(binary, subcommand)) {
-                resolve(undefined);
-                return;
-              }
-            } else {
-              consecutiveSigkillCounts.delete(binary);
-            }
-            const transient = isTransientScanFailure(error);
-            attempt.settle(
-              transient ? 'transient' : 'unclassified',
-              String(code ?? error.signal ?? (transient ? 'killed' : 'error')),
+          const code = (error as NodeJS.ErrnoException).code as
+            | string
+            | number
+            | undefined;
+          if (isPermanentSpawnErrorCode(code)) {
+            retireSessionScannerBinary(
+              binary,
+              `permanent spawn error (${String(code)})`,
             );
             resolve(undefined);
             return;
           }
-          consecutiveSigkillCounts.delete(binary);
-          attempt.settle('healthy');
-          // A background probe never answers a caller, even when the exec
-          // callback runs synchronously and wins the race to settle.
-          resolve(attempt.background ? undefined : stdout);
-        },
-      );
-      // The triggering caller already gets its fallback; the probe settles the
-      // cooldown on its own when the scan finishes.
-      if (attempt.background) resolve(undefined);
+          const emptySigkill = isEmptyOutputSigkillFailure(error, stdout);
+          if (emptySigkill) {
+            if (recordEmptyOutputSigkill(binary, subcommand)) {
+              resolve(undefined);
+              return;
+            }
+          } else {
+            consecutiveSigkillCounts.delete(binary);
+          }
+          const transient = isTransientScanFailure(error);
+          attempt.settle(
+            emptySigkill
+              ? 'sigkill-empty'
+              : transient
+                ? 'transient'
+                : 'unclassified',
+            String(code ?? error.signal ?? (transient ? 'killed' : 'error')),
+          );
+          resolve(undefined);
+          return;
+        }
+        consecutiveSigkillCounts.delete(binary);
+        attempt.settle('healthy');
+        // A background probe never answers a caller, even when the exec
+        // callback runs synchronously and wins the race to settle.
+        resolve(attempt.background ? undefined : stdout);
+      }) as unknown as HelperChildLike | undefined;
+
+      if (attempt.background) {
+        if (!callbackDone) {
+          // Detach child and stdio handles and enforce the scan budget with an
+          // unref'd timer rather than execFile's built-in timeout (which keeps
+          // a referenced timer alive for 30s and only sends SIGTERM).
+          unrefSessionScannerChild(child);
+          probeTimer = setTimeout(() => {
+            probeTimer = undefined;
+            if (callbackDone) return;
+            probeTimedOut = true;
+            if (failedBinaryReasons.has(binary)) {
+              attempt.release();
+            } else {
+              // Internal timeout is not an external empty-stdout SIGKILL; reset
+              // the streak before SIGKILL escalation can produce empty stdout.
+              consecutiveSigkillCounts.delete(binary);
+              attempt.settle('transient', 'probe-timeout');
+            }
+            terminateSessionScannerChild(child);
+          }, SCAN_TIMEOUT_MS);
+          probeTimer.unref?.();
+        }
+        // The triggering caller already gets its fallback; the probe settles the
+        // cooldown on its own when the scan finishes.
+        resolve(undefined);
+      }
     } catch (err) {
+      clearProbeTimer();
       attempt.release();
       reject(err);
     }
