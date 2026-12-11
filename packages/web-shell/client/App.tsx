@@ -259,6 +259,9 @@ import { DaemonStatusCardsContext } from './components/messages/daemon-status-ca
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
+import { AskInSideTaskContext } from './components/messages/askInSideTaskContext';
+import { QuoteToComposerContext } from './components/messages/quoteToComposerContext';
+import { insertQuoteIntoComposer } from './utils/quoteReference';
 import {
   mapRestoredInputAnnotationsAfterTextChange,
   type ComposerSubmitCommit,
@@ -6433,6 +6436,7 @@ export function App({
       initialPrompt?: string,
       detailsRequestId?: string,
       existingChildSessionId?: string,
+      initialQuote?: string,
     ) => {
       const parentSessionId = connection.sessionId;
       if (!parentSessionId || !sideTasksAvailable) return false;
@@ -6503,6 +6507,11 @@ export function App({
               ...(initialPrompt?.trim()
                 ? { initialPrompt: initialPrompt.trim() }
                 : {}),
+              // New children only: the pane seeds this into the composer as
+              // a quote chip (never sent) once the child settles empty.
+              ...(initialQuote?.trim()
+                ? { initialQuote: initialQuote.trim() }
+                : {}),
             }),
       };
       setArtifactPanelTabs((tabs) => {
@@ -6535,6 +6544,14 @@ export function App({
     }
     pushToast('error', t('sideTask.createFailed'));
   }, [createSideTask, pushToast, t]);
+  // Selection-menu entry: the quote lands in the new side task's composer as
+  // a chip; the user writes the prompt (no auto-send).
+  const askInSideTaskFromSelection = useCallback(
+    (text: string) => {
+      createSideTask(undefined, undefined, undefined, text);
+    },
+    [createSideTask],
+  );
   const openWebPreviewTab = useCallback(() => {
     const id = `web-preview:${randomUUID()}`;
     setArtifactPanelTabs((tabs) => [
@@ -10478,6 +10495,9 @@ export function App({
   }, []);
   const restoreConversationSearchFocus = useCallback(() => {
     editorRef.current?.focus();
+  }, []);
+  const handleQuoteSelection = useCallback((text: string) => {
+    insertQuoteIntoComposer(editorRef.current, text);
   }, []);
   const notifiedComposerReadyRef = useRef<WeakSet<EditorHandle> | null>(null);
   const publicComposerApiRef = useRef<WebShellComposerApi>(emptyComposerApi);
@@ -29900,6 +29920,12 @@ export function App({
                 >
                   <WebShellCustomizationProvider value={mainChatCustomization}>
                     <McpAppVisibilityContext.Provider value={chatActive && !showMissingSessionState}>
+                      {/* The Ask action is scoped to the main chat surface:
+                          panes publish null over this context, and surfaces
+                          outside the chat subtree see no creator at all. */}
+                      <AskInSideTaskContext.Provider
+                        value={sideTasksAvailable ? askInSideTaskFromSelection : null}
+                      >
                       <ChatSurface
                         controller={mainSurfaceController}
                         className={styles.chatSurface}
@@ -29934,282 +29960,290 @@ export function App({
                           sideTasksAvailable ? handleAskUserDetails : undefined
                         }
                         transcriptContent={
-                          <TodoContextsProvider
-                            timeline={todoTimeline}
-                            details={todoDetails}
+                          <QuoteToComposerContext.Provider
+                            value={
+                              approvalOverlayActive
+                                ? null
+                                : handleQuoteSelection
+                            }
                           >
-                        <InteractionBlockContext.Provider
-                          value={registerInteractionBlocker}
-                        >
-                          {(() => {
-                            const contentClassName = [
-                              styles.content,
-                              showFloatingTodos ||
-                              displayMessages.length > 0 ||
-                              pendingApproval
-                                ? styles.contentHasMessages
-                                : undefined,
-                            ]
-                              .filter(Boolean)
-                              .join(' ');
+                            <TodoContextsProvider
+                              timeline={todoTimeline}
+                              details={todoDetails}
+                            >
+                          <InteractionBlockContext.Provider
+                            value={registerInteractionBlocker}
+                          >
+                            {(() => {
+                              const contentClassName = [
+                                styles.content,
+                                showFloatingTodos ||
+                                displayMessages.length > 0 ||
+                                pendingApproval
+                                  ? styles.contentHasMessages
+                                  : undefined,
+                              ]
+                                .filter(Boolean)
+                                .join(' ');
 
-                            const messageListContent = (
-                              <ConversationSearch
-                                key={`${connection.workspaceCwd ?? connection.sessionContext?.kind}:${connection.sessionId}`}
-                                threshold={conversationSearchThreshold}
-                                active={chatActive}
-                                registerInteractionBlocker={registerInteractionBlocker}
-                                messageListRef={messageListRef}
-                                className={styles.conversationSearchButton}
-                                onRestoreFocus={restoreConversationSearchFocus}
-                              >
-                                {(searchTrigger) => (
-                              <LiveMessageList
-                                ref={messageListRef}
-                                sessionKey={connection.sessionId}
-                                baselineBlocks={blocks}
-                                baselineSummary={blockChangeSummary}
-                                baselineMessages={messages}
-                                recapMessage={recapMessage}
-                                messagesRef={messagesRef}
-                                onTranscriptChange={onTranscriptChange}
-                                t={t}
-                                terminalBackgroundShellTaskIds={
-                                  terminalBackgroundShellTaskIds
-                                }
-                                pendingApproval={pendingToolApproval}
-                                approvalOverlayActive={approvalOverlayActive}
-                                onShowContextDetail={
-                                  contextUsageAvailable
-                                    ? openCurrentContextUsagePanel
-                                    : undefined
-                                }
-                                onOpenMemoryFile={
-                                  contextUsageAvailable
-                                    ? openMemoryFilePreview
-                                    : undefined
-                                }
-                                loadingTranscript={connection.loadingTranscript}
-                                catchingUp={connection.catchingUp}
-                                hasOlderHistory={transcriptHistory.hasMore}
-                                loadingOlderHistory={transcriptHistory.loading}
-                                historyCapacityReached={
-                                  transcriptHistory.capacityReached
-                                }
-                                historyPaginationError={
-                                  transcriptHistory.paginationError}
-                                onLoadOlderHistory={transcriptHistory.loadMore}
-                                transcriptActivity={store}
-                                onReloadTranscript={
-                                  transcriptReloadSupported
-                                    ? reloadTranscript
-                                    : undefined
-                                }
-                                isResponding={
-                                  streamingState !== 'idle' &&
-                                  !suppressFailedPromptRetryStreaming
-                                }
-                                transcriptReloadPaused={
-                                  streamingState !== 'idle'
-                                }
-                                activeTurnStartedAt={
-                                  suppressFailedPromptRetryStreaming
-                                    ? undefined
-                                    : (failedPromptRetry?.startedAt ??
-                                      activeTurnStartedAt)
-                                }
-                                workspaceCwd={connection.workspaceCwd || ''}
-                                timelineAction={connection.sessionId ? searchTrigger : undefined}
-                                hideSessionTimeline={
-                                  effectiveChatWidthMode === 'wide'
-                                }
-                                showRetryHint={showCurrentRetryHint}
-                                onRetryClick={handleRetry}
-                                failedPromptMessageId={
-                                  isPreparingPrompt ||
-                                  streamingState !== 'idle' ||
-                                  sessionHasActivePrompt
-                                    ? undefined
-                                    : visibleFailedPromptBlock?.id
-                                }
-                                failedPromptStatus={
-                                  isPreparingPrompt ||
-                                  streamingState !== 'idle' ||
-                                  sessionHasActivePrompt ||
-                                  !visibleFailedPromptBlock
-                                    ? undefined
-                                    : failedPrompt?.reason
-                                }
-                                onRetryFailedPrompt={handleFailedPromptRetry}
-                                onEditUserMessage={
-                                  userMessageEditing
-                                    ? beginUserMessageEdit
-                                    : undefined
-                                }
-                                onSubmitUserMessageEdit={
-                                  userMessageEditing
-                                    ? submitUserMessageEdit
-                                    : undefined
-                                }
-                                onBranchSession={handleBranchCurrentSession}
-                                bottomOverlayInset={bottomPanelInset}
-                                welcomeHeader={
-                                  isChatEmptyState ? welcomeHeader : undefined
-                                }
-                                centerWelcomeHeader={
-                                  showMobileWelcomeFooterMiddle || undefined
-                                }
-                                tailContent={transcriptTail}
-                                tailKey={transcriptTailKey}
-                                onLocateTail={currentRunFocus?.reveal}
-                                onCanScrollToBottomChange={
-                                  handleCanScrollToBottomChange
-                                }
-                                virtualScrollThreshold={virtualScrollThreshold}
-                                turnFileChanges={
-                                  visibleTurnOutputKinds.has('file')
-                                    ? fileChangesByTurn
-                                    : undefined
-                                }
-                                sourceEntries={sourceEntries}
-                                sourceSessionId={connection.sessionId}
-                                onSourceOpen={openTurnSource}
-                                turnArtifacts={
-                                  visibleTurnOutputKinds.has('artifact')
-                                    ? artifactsByTurn
-                                    : undefined
-                                }
-                                turnScheduledTasks={
-                                  visibleTurnOutputKinds.has('scheduled_task')
-                                    ? enrichedScheduledTasksByTurn
-                                    : undefined
-                                }
-                                onTurnOutputOpen={handleTurnOutputOpen}
-                                onImagePreview={openImagePanel}
-                                onAttachmentPreview={openAttachmentPanel}
-                                onInsightReportOpen={onInsightReportOpen}
-                                onReviewChanges={openReviewPanel}
-                                onOpenArtifact={openArtifactPanel}
-                                onOpenScheduledTask={openScheduledTaskPanel}
-                                onError={reportError}
-                                generateContent={
-                                  connection.capabilities?.features.includes(
-                                    'session_generation',
-                                  )
-                                    ? sessionActions.generateSessionContent
-                                    : undefined
-                                }
-                              />
-                                )}
-                              </ConversationSearch>
-                            );
-                            const messageListWithTurnCalls = (
-                              <TurnCallsProvider
-                                onOpen={showToolCalls ? openTurnCalls : undefined}
-                              >
-                                {messageListContent}
-                              </TurnCallsProvider>
-                            );
-                            const messageListWithWorkflowDetails = (
-                              <WorkflowDetailsProvider tasks={sessionTasks}>
-                                <ToolRevealProvider store={toolRevealStore}>
-                                  {messageListWithTurnCalls}
-                                </ToolRevealProvider>
-                              </WorkflowDetailsProvider>
-                            );
-                            const messageListWithSubagentDetails = (
-                              <SubagentDetailsProvider
-                                onOpen={openSubagentPanel}
-                                onOpenBackground={(turn) => {
-                                  if (!connection.sessionId) return;
-                                  handleTurnOutputOpen({
-                                    id: `background:${connection.sessionId}:${turn.taskId}`,
-                                    kind: 'background_task',
-                                    title: turn.label ?? turn.kind,
-                                    turnId: turn.turnId,
-                                    backgroundTurn: turn,
-                                    sourceSessionId: connection.sessionId,
-                                    workspaceCwd: connection.workspaceCwd,
-                                  });
-                                }}
-                                onOpenSession={(request) => {
-                                  // Without a workspace in the link, the
-                                  // session runs beside this one.
-                                  const workspaceCwd =
-                                    request.workspaceCwd ??
-                                    connection.workspaceCwd;
-                                  if (!workspaceCwd) return;
-                                  openSessionPanel({
-                                    sessionId: request.sessionId,
-                                    workspaceCwd,
-                                    label: request.title,
-                                  });
-                                }}
-                              >
-                                {messageListWithWorkflowDetails}
-                              </SubagentDetailsProvider>
-                            );
-                            const messageList = monitorDetailsSupported ? (
-                              <MonitorDetailsProvider
-                                onOpen={openMonitorPanelFromTool}
-                              >
-                                {messageListWithSubagentDetails}
-                              </MonitorDetailsProvider>
-                            ) : (
-                              messageListWithSubagentDetails
-                            );
-
-                            const btwPanel =
-                              !showMobileWelcomeFooterMiddle &&
-                              btwMessage?.role === 'btw' ? (
-                                <div
-                                  className={
-                                    effectiveComposerCollapsed &&
-                                    collapsedComposerVoice.hasExtras
-                                      ? `${styles.btwPanel} ${styles.btwPanelCollapsedStacked}`
-                                      : styles.btwPanel
-                                  }
+                              const messageListContent = (
+                                <ConversationSearch
+                                  key={`${connection.workspaceCwd ?? connection.sessionContext?.kind}:${connection.sessionId}`}
+                                  threshold={conversationSearchThreshold}
+                                  active={chatActive}
+                                  registerInteractionBlocker={registerInteractionBlocker}
+                                  messageListRef={messageListRef}
+                                  className={styles.conversationSearchButton}
+                                  onRestoreFocus={restoreConversationSearchFocus}
                                 >
-                                  <BtwMessage
-                                    key={btwMessage.id}
-                                    question={btwMessage.question}
-                                    answer={btwMessage.answer}
-                                    isPending={btwMessage.isPending}
-                                    hidePrefix={Boolean(btwMessage.taskId)}
-                                  />
-                                </div>
-                              ) : null;
+                                  {(searchTrigger) => (
+                                <LiveMessageList
+                                  ref={messageListRef}
+                                  sessionKey={connection.sessionId}
+                                  baselineBlocks={blocks}
+                                  baselineSummary={blockChangeSummary}
+                                  baselineMessages={messages}
+                                  recapMessage={recapMessage}
+                                  messagesRef={messagesRef}
+                                  onTranscriptChange={onTranscriptChange}
+                                  t={t}
+                                  terminalBackgroundShellTaskIds={
+                                    terminalBackgroundShellTaskIds
+                                  }
+                                  pendingApproval={pendingToolApproval}
+                                  approvalOverlayActive={approvalOverlayActive}
+                                  onShowContextDetail={
+                                    contextUsageAvailable
+                                      ? openCurrentContextUsagePanel
+                                      : undefined
+                                  }
+                                  onOpenMemoryFile={
+                                    contextUsageAvailable
+                                      ? openMemoryFilePreview
+                                      : undefined
+                                  }
+                                  loadingTranscript={connection.loadingTranscript}
+                                  catchingUp={connection.catchingUp}
+                                  hasOlderHistory={transcriptHistory.hasMore}
+                                  loadingOlderHistory={transcriptHistory.loading}
+                                  historyCapacityReached={
+                                    transcriptHistory.capacityReached
+                                  }
+                                  historyPaginationError={
+                                    transcriptHistory.paginationError}
+                                  onLoadOlderHistory={transcriptHistory.loadMore}
+                                  transcriptActivity={store}
+                                  onReloadTranscript={
+                                    transcriptReloadSupported
+                                      ? reloadTranscript
+                                      : undefined
+                                  }
+                                  isResponding={
+                                    streamingState !== 'idle' &&
+                                    !suppressFailedPromptRetryStreaming
+                                  }
+                                  transcriptReloadPaused={
+                                    streamingState !== 'idle'
+                                  }
+                                  activeTurnStartedAt={
+                                    suppressFailedPromptRetryStreaming
+                                      ? undefined
+                                      : (failedPromptRetry?.startedAt ??
+                                        activeTurnStartedAt)
+                                  }
+                                  workspaceCwd={connection.workspaceCwd || ''}
+                                  timelineAction={connection.sessionId ? searchTrigger : undefined}
+                                  hideSessionTimeline={
+                                    effectiveChatWidthMode === 'wide'
+                                  }
+                                  showRetryHint={showCurrentRetryHint}
+                                  onRetryClick={handleRetry}
+                                  failedPromptMessageId={
+                                    isPreparingPrompt ||
+                                    streamingState !== 'idle' ||
+                                    sessionHasActivePrompt
+                                      ? undefined
+                                      : visibleFailedPromptBlock?.id
+                                  }
+                                  failedPromptStatus={
+                                    isPreparingPrompt ||
+                                    streamingState !== 'idle' ||
+                                    sessionHasActivePrompt ||
+                                    !visibleFailedPromptBlock
+                                      ? undefined
+                                      : failedPrompt?.reason
+                                  }
+                                  onRetryFailedPrompt={handleFailedPromptRetry}
+                                  onEditUserMessage={
+                                    userMessageEditing
+                                      ? beginUserMessageEdit
+                                      : undefined
+                                  }
+                                  onSubmitUserMessageEdit={
+                                    userMessageEditing
+                                      ? submitUserMessageEdit
+                                      : undefined
+                                  }
+                                  onBranchSession={handleBranchCurrentSession}
+                                  bottomOverlayInset={bottomPanelInset}
+                                  welcomeHeader={
+                                    isChatEmptyState ? welcomeHeader : undefined
+                                  }
+                                  centerWelcomeHeader={
+                                    showMobileWelcomeFooterMiddle || undefined
+                                  }
+                                  tailContent={transcriptTail}
+                                  tailKey={transcriptTailKey}
+                                  onLocateTail={currentRunFocus?.reveal}
+                                  onCanScrollToBottomChange={
+                                    handleCanScrollToBottomChange
+                                  }
+                                  virtualScrollThreshold={virtualScrollThreshold}
+                                  turnFileChanges={
+                                    visibleTurnOutputKinds.has('file')
+                                      ? fileChangesByTurn
+                                      : undefined
+                                  }
+                                  sourceEntries={sourceEntries}
+                                  sourceSessionId={connection.sessionId}
+                                  onSourceOpen={openTurnSource}
+                                  turnArtifacts={
+                                    visibleTurnOutputKinds.has('artifact')
+                                      ? artifactsByTurn
+                                      : undefined
+                                  }
+                                  turnScheduledTasks={
+                                    visibleTurnOutputKinds.has('scheduled_task')
+                                      ? enrichedScheduledTasksByTurn
+                                      : undefined
+                                  }
+                                  onTurnOutputOpen={handleTurnOutputOpen}
+                                  onImagePreview={openImagePanel}
+                                  onAttachmentPreview={openAttachmentPanel}
+                                  onInsightReportOpen={onInsightReportOpen}
+                                  onReviewChanges={openReviewPanel}
+                                  onOpenArtifact={openArtifactPanel}
+                                  onOpenScheduledTask={openScheduledTaskPanel}
+                                  onError={reportError}
+                                  generateContent={
+                                    connection.capabilities?.features.includes(
+                                      'session_generation',
+                                    )
+                                      ? sessionActions.generateSessionContent
+                                      : undefined
+                                  }
+                                />
+                                  )}
+                                </ConversationSearch>
+                              );
+                              const messageListWithTurnCalls = (
+                                <TurnCallsProvider
+                                  onOpen={showToolCalls ? openTurnCalls : undefined}
+                                >
+                                  {messageListContent}
+                                </TurnCallsProvider>
+                              );
+                              const messageListWithWorkflowDetails = (
+                                <WorkflowDetailsProvider tasks={sessionTasks}>
+                                  <ToolRevealProvider store={toolRevealStore}>
+                                    {messageListWithTurnCalls}
+                                  </ToolRevealProvider>
+                                </WorkflowDetailsProvider>
+                              );
+                              const messageListWithSubagentDetails = (
+                                <SubagentDetailsProvider
+                                  onOpen={openSubagentPanel}
+                                  onOpenBackground={(turn) => {
+                                    if (!connection.sessionId) return;
+                                    handleTurnOutputOpen({
+                                      id: `background:${connection.sessionId}:${turn.taskId}`,
+                                      kind: 'background_task',
+                                      title: turn.label ?? turn.kind,
+                                      turnId: turn.turnId,
+                                      backgroundTurn: turn,
+                                      sourceSessionId: connection.sessionId,
+                                      workspaceCwd: connection.workspaceCwd,
+                                    });
+                                  }}
+                                  onOpenSession={(request) => {
+                                    // Without a workspace in the link, the
+                                    // session runs beside this one.
+                                    const workspaceCwd =
+                                      request.workspaceCwd ??
+                                      connection.workspaceCwd;
+                                    if (!workspaceCwd) return;
+                                    openSessionPanel({
+                                      sessionId: request.sessionId,
+                                      workspaceCwd,
+                                      label: request.title,
+                                    });
+                                  }}
+                                >
+                                  {messageListWithWorkflowDetails}
+                                </SubagentDetailsProvider>
+                              );
+                              const messageList = monitorDetailsSupported ? (
+                                <MonitorDetailsProvider
+                                  onOpen={openMonitorPanelFromTool}
+                                >
+                                  {messageListWithSubagentDetails}
+                                </MonitorDetailsProvider>
+                              ) : (
+                                messageListWithSubagentDetails
+                              );
 
-                            if (showMobileWelcomeFooterMiddle) {
+                              const btwPanel =
+                                !showMobileWelcomeFooterMiddle &&
+                                btwMessage?.role === 'btw' ? (
+                                  <div
+                                    className={
+                                      effectiveComposerCollapsed &&
+                                      collapsedComposerVoice.hasExtras
+                                        ? `${styles.btwPanel} ${styles.btwPanelCollapsedStacked}`
+                                        : styles.btwPanel
+                                    }
+                                  >
+                                    <BtwMessage
+                                      key={btwMessage.id}
+                                      question={btwMessage.question}
+                                      answer={btwMessage.answer}
+                                      isPending={btwMessage.isPending}
+                                      hidePrefix={Boolean(btwMessage.taskId)}
+                                    />
+                                  </div>
+                                ) : null;
+
+                              if (showMobileWelcomeFooterMiddle) {
+                                return (
+                                  <div className={styles.mobileWelcomeGroup}>
+                                    <div
+                                      style={contentStyle}
+                                      className={contentClassName}
+                                    >
+                                      {messageList}
+                                      {btwPanel}
+                                    </div>
+                                    <div
+                                      className={styles.mobileWelcomeFooterMiddle}
+                                    >
+                                      {welcomeFooter}
+                                    </div>
+                                  </div>
+                                );
+                              }
                               return (
-                                <div className={styles.mobileWelcomeGroup}>
-                                  <div
-                                    style={contentStyle}
-                                    className={contentClassName}
-                                  >
-                                    {messageList}
-                                    {btwPanel}
-                                  </div>
-                                  <div
-                                    className={styles.mobileWelcomeFooterMiddle}
-                                  >
-                                    {welcomeFooter}
-                                  </div>
+                                <div
+                                  style={contentStyle}
+                                  className={contentClassName}
+                                >
+                                  {messageList}
+                                  {btwPanel}
                                 </div>
                               );
-                            }
-                            return (
-                              <div
-                                style={contentStyle}
-                                className={contentClassName}
-                              >
-                                {messageList}
-                                {btwPanel}
-                              </div>
-                            );
-                          })()}
-                        </InteractionBlockContext.Provider>
-                      </TodoContextsProvider>
+                            })()}
+                          </InteractionBlockContext.Provider>
+                        </TodoContextsProvider>
+                          </QuoteToComposerContext.Provider>
                         }
                         footerRef={footerRef}
                         footerStyle={contentStyle}
@@ -31056,6 +31090,7 @@ export function App({
                           </>
                         }
                       />
+                      </AskInSideTaskContext.Provider>
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>
                 </div>

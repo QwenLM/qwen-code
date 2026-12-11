@@ -122,7 +122,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // managed-session message projection; third-party input mix unchanged,
 // FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
 // retain the derived 713 / 1,713 byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_191_367;
+// The quote-chip and side-task question catalog entries (#14204:
+// `assistant.quoteToComposer`, `assistant.askInSideTask`,
+// `composer.quote.shellMode`, and `composer.quote.blocksShellMode` across
+// en/zh-CN; third-party input mix unchanged, FORBIDDEN_DOCUMENT_INPUTS
+// passes) measure 2,193,114 injected JS bytes on the merged tree; retain the
+// derived 713 / 1,713 byte warning and ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_114;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
