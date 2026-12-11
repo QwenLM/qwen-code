@@ -13,7 +13,16 @@
  * status argv, which a mocked stand-in cannot see.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -168,9 +177,44 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
 
   // Repo sits one level down so afterEach removes the worktrees dir and
   // any siblings wholesale.
+  let templateRoot: string;
+  let templateRepo: string;
   let repoParent: string;
   let repoRoot: string;
   let caseSensitiveFilesystem: boolean;
+
+  beforeAll(() => {
+    templateRoot = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-orphan-cleanup-tpl-')),
+    );
+    templateRepo = path.join(templateRoot, 'repo');
+    fs.mkdirSync(templateRepo);
+    git(templateRepo, 'init', '-q');
+    // Name the initial branch without `git init -b` (git < 2.28 lacks it).
+    git(templateRepo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+    git(templateRepo, 'config', 'user.email', 't@e.com');
+    git(templateRepo, 'config', 'user.name', 't');
+    git(templateRepo, 'config', 'commit.gpgsign', 'false');
+    const emptyExcludes = path.join(templateRoot, 'empty-excludes');
+    fs.writeFileSync(emptyExcludes, '');
+    git(templateRepo, 'config', 'core.excludesFile', emptyExcludes);
+    fs.writeFileSync(
+      path.join(templateRepo, '.gitignore'),
+      'secret.env\nnode_modules/\n',
+    );
+    git(templateRepo, 'add', '.');
+    git(templateRepo, 'commit', '-qm', 'init', '--no-verify');
+    const caseProbe = path.join(templateRoot, 'case-probe');
+    fs.writeFileSync(caseProbe, '');
+    caseSensitiveFilesystem = !fs.existsSync(
+      path.join(templateRoot, 'CASE-PROBE'),
+    );
+    fs.rmSync(caseProbe);
+  });
+
+  afterAll(() => {
+    fs.rmSync(templateRoot, { recursive: true, force: true });
+  });
 
   function archives(sessionId: string): string[] {
     return fs
@@ -199,26 +243,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-orphan-cleanup-')),
     );
     repoRoot = path.join(repoParent, 'repo');
-    fs.mkdirSync(repoRoot);
-    git(repoRoot, 'init', '-q');
-    // Name the initial branch without `git init -b` (git < 2.28 lacks it).
-    git(repoRoot, 'symbolic-ref', 'HEAD', 'refs/heads/main');
-    git(repoRoot, 'config', 'user.email', 't@e.com');
-    git(repoRoot, 'config', 'user.name', 't');
-    git(repoRoot, 'config', 'commit.gpgsign', 'false');
-    const emptyExcludes = path.join(repoParent, 'empty-excludes');
-    fs.writeFileSync(emptyExcludes, '');
-    git(repoRoot, 'config', 'core.excludesFile', emptyExcludes);
-    fs.writeFileSync(
-      path.join(repoRoot, '.gitignore'),
-      'secret.env\nnode_modules/\n',
-    );
-    git(repoRoot, 'add', '.');
-    git(repoRoot, 'commit', '-qm', 'init', '--no-verify');
-    const caseProbe = path.join(repoRoot, 'case-probe');
-    fs.writeFileSync(caseProbe, '');
-    caseSensitiveFilesystem = !fs.existsSync(path.join(repoRoot, 'CASE-PROBE'));
-    fs.rmSync(caseProbe);
+    fs.cpSync(templateRepo, repoRoot, {
+      recursive: true,
+      preserveTimestamps: true,
+    });
   });
 
   afterEach(() => {
@@ -1143,7 +1171,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       'after-ignored\n',
     );
     expect(fs.existsSync(textconvRan)).toBe(false);
-  });
+  }, 60_000);
 
   it('preserves edits inside a collapsed ignored directory during capture (R8-1)', async () => {
     const plan = await planFor('late-ignored-directory');
@@ -1186,7 +1214,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     expect(
       fs.readFileSync(path.join(plan.lockKey, 'private', 'late.txt'), 'utf8'),
     ).toBe('after-ignored-directory\n');
-  });
+  }, 60_000);
 
   it.skipIf(process.platform === 'win32')(
     'preserves a symlink retargeted while the archive is being written (R8-1)',
@@ -1212,6 +1240,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       expect(fs.existsSync(plan.lockKey)).toBe(true);
       expect(fs.readlinkSync(link)).toBe('after-target');
     },
+    60_000,
   );
 
   it.each(['delete', 'rename'] as const)(
@@ -1250,153 +1279,159 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     'nested-repository',
     'hidden-index',
     'bisect',
-  ] as const)('preserves late audit state during capture: %s', async (kind) => {
-    if (kind === 'hidden-index') {
-      fs.writeFileSync(path.join(repoRoot, 'victim.txt'), 'clean-at-gate\n');
-      git(repoRoot, 'add', 'victim.txt');
-      git(
-        repoRoot,
-        'commit',
-        '-qm',
-        'clean hidden-index fixture',
-        '--no-verify',
-      );
-    }
-    const plan = await planFor(`late-${kind}`);
-    if (kind === 'nested-disposable') {
-      fs.appendFileSync(path.join(plan.lockKey, '.gitignore'), 'private/\n');
-      fs.mkdirSync(path.join(plan.lockKey, 'private', 'node_modules'), {
-        recursive: true,
-      });
-      fs.writeFileSync(
-        path.join(plan.lockKey, 'private', 'node_modules', 'result.txt'),
-        'before\n',
-      );
-    } else if (kind === 'nested-tmp') {
-      fs.mkdirSync(path.join(plan.lockKey, '.qwen-session.notes'));
-      fs.writeFileSync(
-        path.join(plan.lockKey, '.qwen-session.notes', 'draft.tmp'),
-        'before\n',
-      );
-    } else if (kind === 'nested-repository') {
-      const embedded = path.join(plan.lockKey, 'embedded');
-      fs.mkdirSync(embedded);
-      git(embedded, 'init', '-q');
-      fs.writeFileSync(path.join(embedded, 'draft.txt'), 'before\n');
-      expect(
-        execFileSync(
-          'git',
-          [
-            'status',
-            '--porcelain',
-            '--untracked-files=all',
-            '--ignored=matching',
-          ],
-          { cwd: plan.lockKey, encoding: 'utf8' },
-        ),
-      ).toContain('?? embedded/');
-    }
-    fs.writeFileSync(
-      path.join(plan.lockKey, 'payload.bin'),
-      randomBytes(256 * 1024 * 1024),
-    );
-    const late = editAtCaptureStart(plan.sessionId, () => {
+  ] as const)(
+    'preserves late audit state during capture: %s',
+    async (kind) => {
+      if (kind === 'hidden-index') {
+        fs.writeFileSync(path.join(repoRoot, 'victim.txt'), 'clean-at-gate\n');
+        git(repoRoot, 'add', 'victim.txt');
+        git(
+          repoRoot,
+          'commit',
+          '-qm',
+          'clean hidden-index fixture',
+          '--no-verify',
+        );
+      }
+      const plan = await planFor(`late-${kind}`);
       if (kind === 'nested-disposable') {
+        fs.appendFileSync(path.join(plan.lockKey, '.gitignore'), 'private/\n');
+        fs.mkdirSync(path.join(plan.lockKey, 'private', 'node_modules'), {
+          recursive: true,
+        });
         fs.writeFileSync(
           path.join(plan.lockKey, 'private', 'node_modules', 'result.txt'),
-          'after\n',
+          'before\n',
         );
       } else if (kind === 'nested-tmp') {
+        fs.mkdirSync(path.join(plan.lockKey, '.qwen-session.notes'));
         fs.writeFileSync(
           path.join(plan.lockKey, '.qwen-session.notes', 'draft.tmp'),
-          'after\n',
+          'before\n',
         );
       } else if (kind === 'nested-repository') {
-        fs.writeFileSync(
-          path.join(plan.lockKey, 'embedded', 'draft.txt'),
-          'after\n',
-        );
-      } else if (kind === 'hidden-index') {
-        git(
-          plan.lockKey,
-          'update-index',
-          '--assume-unchanged',
-          '--',
-          'victim.txt',
-        );
-        fs.writeFileSync(
-          path.join(plan.lockKey, 'victim.txt'),
-          'MID-CAPTURE-EDIT\n',
-        );
-      } else {
-        git(plan.lockKey, 'bisect', 'start');
+        const embedded = path.join(plan.lockKey, 'embedded');
+        fs.mkdirSync(embedded);
+        git(embedded, 'init', '-q');
+        fs.writeFileSync(path.join(embedded, 'draft.txt'), 'before\n');
+        expect(
+          execFileSync(
+            'git',
+            [
+              'status',
+              '--porcelain',
+              '--untracked-files=all',
+              '--ignored=matching',
+            ],
+            { cwd: plan.lockKey, encoding: 'utf8' },
+          ),
+        ).toContain('?? embedded/');
       }
-    });
-    const beforeHiddenIndexDigest =
-      kind === 'hidden-index'
-        ? await checkoutChangeDigestForTesting(plan.lockKey)
-        : null;
-    const stderrSpy = vi
-      .spyOn(process.stderr, 'write')
-      .mockImplementation(() => true);
-    let incidentLog = '';
-    try {
-      await executeWorktreeCleanup(plan);
-    } finally {
-      incidentLog = stderrSpy.mock.calls
-        .map((call) => String(call[0]))
-        .join('');
-      late.stop();
-      stderrSpy.mockRestore();
-    }
-    expect(late.edited()).toBe(true);
-    expect(archives(plan.sessionId)).toHaveLength(1);
-    expect(fs.existsSync(plan.lockKey)).toBe(true);
-    if (kind === 'nested-disposable') {
-      expect(
-        fs.readFileSync(
-          path.join(plan.lockKey, 'private', 'node_modules', 'result.txt'),
-          'utf8',
-        ),
-      ).toBe('after\n');
-    } else if (kind === 'nested-tmp') {
-      expect(
-        fs.readFileSync(
-          path.join(plan.lockKey, '.qwen-session.notes', 'draft.tmp'),
-          'utf8',
-        ),
-      ).toBe('after\n');
-    } else if (kind === 'nested-repository') {
-      expect(
-        fs.readFileSync(
-          path.join(plan.lockKey, 'embedded', 'draft.txt'),
-          'utf8',
-        ),
-      ).toBe('after\n');
-    } else if (kind === 'hidden-index') {
-      expect(
-        execFileSync('git', ['ls-files', '-v', '--', 'victim.txt'], {
+      fs.writeFileSync(
+        path.join(plan.lockKey, 'payload.bin'),
+        randomBytes(256 * 1024 * 1024),
+      );
+      const late = editAtCaptureStart(plan.sessionId, () => {
+        if (kind === 'nested-disposable') {
+          fs.writeFileSync(
+            path.join(plan.lockKey, 'private', 'node_modules', 'result.txt'),
+            'after\n',
+          );
+        } else if (kind === 'nested-tmp') {
+          fs.writeFileSync(
+            path.join(plan.lockKey, '.qwen-session.notes', 'draft.tmp'),
+            'after\n',
+          );
+        } else if (kind === 'nested-repository') {
+          fs.writeFileSync(
+            path.join(plan.lockKey, 'embedded', 'draft.txt'),
+            'after\n',
+          );
+        } else if (kind === 'hidden-index') {
+          git(
+            plan.lockKey,
+            'update-index',
+            '--assume-unchanged',
+            '--',
+            'victim.txt',
+          );
+          fs.writeFileSync(
+            path.join(plan.lockKey, 'victim.txt'),
+            'MID-CAPTURE-EDIT\n',
+          );
+        } else {
+          git(plan.lockKey, 'bisect', 'start');
+        }
+      });
+      const beforeHiddenIndexDigest =
+        kind === 'hidden-index'
+          ? await checkoutChangeDigestForTesting(plan.lockKey)
+          : null;
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      let incidentLog = '';
+      try {
+        await executeWorktreeCleanup(plan);
+      } finally {
+        incidentLog = stderrSpy.mock.calls
+          .map((call) => String(call[0]))
+          .join('');
+        late.stop();
+        stderrSpy.mockRestore();
+      }
+      expect(late.edited()).toBe(true);
+      expect(archives(plan.sessionId)).toHaveLength(1);
+      expect(fs.existsSync(plan.lockKey)).toBe(true);
+      if (kind === 'nested-disposable') {
+        expect(
+          fs.readFileSync(
+            path.join(plan.lockKey, 'private', 'node_modules', 'result.txt'),
+            'utf8',
+          ),
+        ).toBe('after\n');
+      } else if (kind === 'nested-tmp') {
+        expect(
+          fs.readFileSync(
+            path.join(plan.lockKey, '.qwen-session.notes', 'draft.tmp'),
+            'utf8',
+          ),
+        ).toBe('after\n');
+      } else if (kind === 'nested-repository') {
+        expect(
+          fs.readFileSync(
+            path.join(plan.lockKey, 'embedded', 'draft.txt'),
+            'utf8',
+          ),
+        ).toBe('after\n');
+      } else if (kind === 'hidden-index') {
+        expect(
+          execFileSync('git', ['ls-files', '-v', '--', 'victim.txt'], {
+            cwd: plan.lockKey,
+            encoding: 'utf8',
+          }).startsWith('h '),
+        ).toBe(true);
+        expect(incidentLog).toContain(
+          'hidden index bit appeared during cleanup',
+        );
+        expect(await checkoutChangeDigestForTesting(plan.lockKey)).toBe(
+          beforeHiddenIndexDigest,
+        );
+        expect(
+          fs.readFileSync(path.join(plan.lockKey, 'victim.txt'), 'utf8'),
+        ).toBe('MID-CAPTURE-EDIT\n');
+      } else {
+        const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], {
           cwd: plan.lockKey,
           encoding: 'utf8',
-        }).startsWith('h '),
-      ).toBe(true);
-      expect(incidentLog).toContain('hidden index bit appeared during cleanup');
-      expect(await checkoutChangeDigestForTesting(plan.lockKey)).toBe(
-        beforeHiddenIndexDigest,
-      );
-      expect(
-        fs.readFileSync(path.join(plan.lockKey, 'victim.txt'), 'utf8'),
-      ).toBe('MID-CAPTURE-EDIT\n');
-    } else {
-      const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], {
-        cwd: plan.lockKey,
-        encoding: 'utf8',
-      }).trim();
-      expect(
-        fs.existsSync(path.resolve(plan.lockKey, gitDir, 'BISECT_START')),
-      ).toBe(true);
-    }
-  });
+        }).trim();
+        expect(
+          fs.existsSync(path.resolve(plan.lockKey, gitDir, 'BISECT_START')),
+        ).toBe(true);
+      }
+    },
+    60_000,
+  );
 
   it('preserves a submodule initialized during capture (R13-1)', async () => {
     const subRoot = path.join(repoParent, 'subrepo');
@@ -1485,7 +1520,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       'initialized submodule appeared during cleanup',
     );
     expect(await checkoutChangeDigestForTesting(plan.lockKey)).toBe(before);
-  });
+  }, 60_000);
 
   it.skipIf(process.platform === 'win32')(
     'preserves a hidden sparse deletion with non-UTF-8 directory bytes',

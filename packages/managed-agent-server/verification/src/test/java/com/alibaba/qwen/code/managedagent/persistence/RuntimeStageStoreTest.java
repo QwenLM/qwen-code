@@ -1,12 +1,14 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.VerificationFixtures;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitTransactionRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ParkedTurn;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WakeStamp;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -491,6 +493,24 @@ class RuntimeStageStoreTest {
         }
         List<PullableRun> runs = stageStore.findPullableRuns();
         assertThat(runs).extracting(PullableRun::executionCallId).containsExactly("call-bg");
+    }
+
+    @Test
+    void aReplayedExecutionAdmissionKeepsTheFirstTraceContext() {
+        ManagedTracer tracer = new SpanRecorder().tracer;
+        bindingRepo.configureTracer(tracer);
+        String first = tracer.spanBuilder("first").call(span -> {
+            seedPreparedBackgroundProcess("call-traced");
+            return span.traceContext().orElseThrow().traceparent();
+        });
+        tracer.spanBuilder("second").call(span -> {
+            seedPreparedBackgroundProcess("call-traced");
+            return null;
+        });
+        assertThat(jdbc.queryForList("SELECT traceparent FROM ma_tool_execution", String.class))
+                .containsExactly(first);
+        assertThat(stageStore.findPullableRuns()).extracting(run -> run.trace().traceparent())
+                .containsExactly(first);
     }
 
     private void seedPreparedBackgroundProcess(String executionCallId) {

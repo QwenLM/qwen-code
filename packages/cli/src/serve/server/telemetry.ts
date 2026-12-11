@@ -645,6 +645,233 @@ export const legacySessionTelemetryRoutes = [
   },
 ] as const satisfies readonly LegacySessionTelemetryRoute[];
 
+const hostedHarnessSessionTelemetryRoutes = [
+  {
+    method: 'POST',
+    path: '/session/:id/lifecycle',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/lifecycle',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/managed-runtime/continue',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/managed-runtime/continue',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/managed-runtime/cancel',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/managed-runtime/cancel',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/recovery/recheck',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/recovery/recheck',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/actions/:requestId/resolve',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/actions/:requestId/resolve',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/events/push',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/events/push',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/ownership:release',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/ownership:release',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/context/compress',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/context/compress',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/context/compressions/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/context/compressions/:operationId',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/files/history',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/files/history',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/files/rewind',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/files/rewind',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/title',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/title',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/automations/operations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/automations/operations',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/children/operations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/children/operations',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/messages/operations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/messages/operations',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/channels/operations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/channels/operations',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/client-files',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/client-files',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/hooks/operations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/hooks/operations',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/hooks/operations/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/hooks/operations/:operationId',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/hooks/operations/:operationId/cancel',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/hooks/operations/:operationId/cancel',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/hooks/registrations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/hooks/registrations',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/extensions/management',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/extensions/management',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/extensions/management',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/extensions/management',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/extensions/management/operations/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/extensions/management/operations/:operationId',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/extensions/management/operations/:operationId/continue',
+    attribution: 'handler_resolved',
+    route:
+      'POST /session/:id/extensions/management/operations/:operationId/continue',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/extensions/management/operations/:operationId/recover-previous',
+    attribution: 'handler_resolved',
+    route:
+      'POST /session/:id/extensions/management/operations/:operationId/recover-previous',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/extensions/skills/candidates',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/extensions/skills/candidates',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/extensions/skills/snapshot',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/extensions/skills/snapshot',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/extensions/skills/archives/:preparationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/extensions/skills/archives/:preparationId',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/mcp/management',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/mcp/management',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mcp/management',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mcp/management',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/mcp/management/operations/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/mcp/management/operations/:operationId',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/mcp-catalog',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/mcp-catalog',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mcp/configurations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mcp/configurations',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mcp/operations',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mcp/operations',
+  },
+  {
+    method: 'GET',
+    path: '/session/:id/mcp/operations/:operationId',
+    attribution: 'handler_resolved',
+    route: 'GET /session/:id/mcp/operations/:operationId',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/mcp/operations/:operationId/cancel',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/mcp/operations/:operationId/cancel',
+  },
+] as const satisfies readonly LegacySessionTelemetryRoute[];
+
 interface ResolvedDaemonTelemetryRoute {
   route: string;
   sessionId?: string;
@@ -660,7 +887,8 @@ function decodePathSegment(value: string): string {
   }
 }
 
-function matchLegacySessionTelemetryRoute(
+function matchSessionTelemetryRouteList(
+  routes: readonly LegacySessionTelemetryRoute[],
   method: string,
   requestPath: string,
 ): ResolvedDaemonTelemetryRoute | undefined {
@@ -678,7 +906,7 @@ function matchLegacySessionTelemetryRoute(
     return undefined;
   }
 
-  for (const entry of legacySessionTelemetryRoutes) {
+  for (const entry of routes) {
     if (entry.method !== method) continue;
     const templateSegments = entry.path.split('/').slice(1);
     if (templateSegments.length !== requestSegments.length) continue;
@@ -768,9 +996,32 @@ function computeDaemonTelemetryRoute(
   method: string,
   reqPath: string,
 ): ResolvedDaemonTelemetryRoute | undefined {
-  const legacyRoute = matchLegacySessionTelemetryRoute(method, reqPath);
+  const legacyRoute = matchSessionTelemetryRouteList(
+    legacySessionTelemetryRoutes,
+    method,
+    reqPath,
+  );
   if (legacyRoute) return legacyRoute;
+  const hostedRoute = matchSessionTelemetryRouteList(
+    hostedHarnessSessionTelemetryRoutes,
+    method,
+    reqPath,
+  );
+  if (hostedRoute) return hostedRoute;
   const path = reqPath.replace(/\/$/, '') || '/';
+  if (method === 'POST' && path === '/side-queries') {
+    return { route: 'POST /side-queries' };
+  }
+  const sideQueryOp = path.match(/^\/side-queries\/[^/]+\/(status|cancel)$/);
+  if (method === 'POST' && sideQueryOp?.[1]) {
+    return { route: `POST /side-queries/:id/${sideQueryOp[1]}` };
+  }
+  if (
+    method === 'POST' &&
+    path === '/internal/hosted-harness/v1/instance:drain'
+  ) {
+    return { route: 'POST /internal/hosted-harness/v1/instance:drain' };
+  }
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
@@ -972,6 +1223,9 @@ function computeDaemonTelemetryRoute(
         };
       }
     }
+    if (method === 'DELETE' && suffix === '/workspace/settings') {
+      return { route: 'DELETE /workspace/settings' };
+    }
     if (
       method === 'DELETE' &&
       /^\/workspace\/mcp\/servers\/[^/]+$/.test(suffix)
@@ -1036,6 +1290,7 @@ function computeDaemonTelemetryRoute(
   if (path === '/workspace/settings') {
     if (method === 'GET') return { route: 'GET /workspace/settings' };
     if (method === 'POST') return { route: 'POST /workspace/settings' };
+    if (method === 'DELETE') return { route: 'DELETE /workspace/settings' };
   }
   if (path === '/workspace/permissions') {
     if (method === 'GET') return { route: 'GET /workspace/permissions' };

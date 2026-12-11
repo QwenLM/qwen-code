@@ -6147,6 +6147,7 @@ describe('createAcpSessionBridge', () => {
           sessionId: 'session-1',
           direction: 'backward',
           limit: 1,
+          flushOnly: true,
         },
       },
     ]);
@@ -31479,6 +31480,35 @@ describe('createAcpSessionBridge', () => {
       });
       await bridge.shutdown();
     });
+
+    it('forwards daemon-side model usage to the owning ACP child', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const session = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const usage = {
+        model: 'qwen3.5-omni-plus-realtime',
+        source: 'live' as const,
+        inputTokens: 485,
+        outputTokens: 184,
+        cachedTokens: 0,
+        totalTokens: 669,
+        durationMs: 2306,
+      };
+
+      await bridge.recordSessionModelUsage(session.sessionId, usage);
+
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.sessionModelUsage,
+        params: { sessionId: session.sessionId, ...usage },
+      });
+      await expect(
+        bridge.recordSessionModelUsage('missing-session', usage),
+      ).rejects.toThrow();
+      await bridge.shutdown();
+    });
   });
 
   describe('parentSessionId', () => {
@@ -38658,6 +38688,8 @@ describe('createAcpSessionBridge', () => {
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
           },
         },
@@ -38671,6 +38703,8 @@ describe('createAcpSessionBridge', () => {
         headSha: 'a'.repeat(40),
         checks: 'failing',
         failingChecks: ['CI / unit'],
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 2,
         reviewDecision: 'changes_requested',
       });
 
@@ -38685,11 +38719,45 @@ describe('createAcpSessionBridge', () => {
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
           },
         },
       ]);
       expect(bridge.getSessionCatalogVersion().revision).toBe(v2);
+
+      // Updating isDraft, mergeStateStatus, or unresolvedReviewThreads bumps the catalog revision.
+      bridge.setSessionPrs?.(session.sessionId, [
+        {
+          number: 42,
+          url: 'https://github.com/o/r/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-01T10:05:00Z',
+            headSha: 'a'.repeat(40),
+            isDraft: true,
+            checks: 'failing',
+            failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
+            reviewDecision: 'changes_requested',
+            mergeStateStatus: 'blocked',
+            unresolvedReviewThreads: 2,
+            unresolvedReviewThreadsTruncated: true,
+          },
+        },
+      ]);
+      const v3 = bridge.getSessionCatalogVersion().revision;
+      expect(v3).toBeGreaterThan(v2);
+      expect(
+        bridge.getSessionSummary(session.sessionId).prs?.[0]?.activity,
+      ).toMatchObject({
+        isDraft: true,
+        mergeStateStatus: 'blocked',
+        unresolvedReviewThreads: 2,
+        unresolvedReviewThreadsTruncated: true,
+      });
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();

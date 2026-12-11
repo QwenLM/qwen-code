@@ -1459,6 +1459,7 @@ describe('App session callbacks', () => {
     });
     await flush();
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe('below');
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(true);
     expect(
       container.querySelector('[data-testid="chat-header-workspace"]'),
     ).toBeNull();
@@ -1469,6 +1470,7 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.contextChipPlacement).toBe(
       'header',
     );
+    expect(testState.latestChatEditorProps?.mobileControlsRow).toBe(false);
     expect(
       container
         .querySelector('[data-testid="chat-header-workspace"]')
@@ -2153,6 +2155,54 @@ describe('App session callbacks', () => {
     // included, so they need the unfiltered snapshot.
     expect(testState.latestTaskChipsTasks).toEqual([agent, shell]);
     expect(testState.latestTaskChipsIncludeAgents).toBe(true);
+  });
+
+  it('hands the task chips the full-width slot that precedes the shared status row', () => {
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-running',
+      label: 'npm run build',
+      description: 'npm run build',
+      status: 'running',
+      startTime: 2,
+      runtimeMs: 20,
+      command: 'npm run build',
+      cwd: '/tmp/project',
+    };
+    testState.backgroundTasks = [shell];
+    testState.streamingState = 'responding';
+
+    const { container } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+      environmentPanel: {
+        items: [
+          'environment',
+          'sources',
+          'subagents',
+          'backgroundTasks',
+          'artifacts',
+        ],
+      },
+    });
+
+    const row = container.querySelector('[data-web-shell-composer-status-row]');
+    expect(row).not.toBeNull();
+    // The chips are mocked here, so the portal cannot run; pin the wiring it
+    // depends on instead. Without `listContainerRef` the component silently
+    // renders the expanded list inside its own root and no browser-free test
+    // would notice.
+    // `?? null` matters: `expect(undefined).not.toBeNull()` passes, so without
+    // it a dropped prop would crash on the next line instead of failing here.
+    const slot = testState.latestTaskChipsListContainerRef?.current ?? null;
+    expect(slot).not.toBeNull();
+    expect(slot!.nextElementSibling).toBe(row);
+    expect(row!.contains(slot!)).toBe(false);
+    expect(
+      row!.querySelector('[data-testid="composer-task-chips"]'),
+    ).not.toBeNull();
+    expect(
+      row!.querySelector('[data-testid="streaming-status"]'),
+    ).not.toBeNull();
   });
 
   it('keeps background agents out of the chips in headerless embeds', () => {
@@ -7225,13 +7275,13 @@ describe('App session callbacks', () => {
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-tool-1');
   });
 
-  it('loads an out-of-band fork after the floating drawer opens with reduced motion', async () => {
+  it('loads an out-of-band fork after the floating drawer opens under default motion', async () => {
     vi.stubGlobal('CSS', { escape: (value: string) => value });
     const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
-        matches: query.includes('prefers-reduced-motion'),
+        matches: false,
         media: query,
         addEventListener: vi.fn(),
         removeEventListener: vi.fn(),
@@ -7289,6 +7339,60 @@ describe('App session callbacks', () => {
       if (drawer) dispatchAnimationEnd(drawer, 'slideFromRight');
       await Promise.resolve();
     });
+    expect(
+      mockWorkspace.client.resolveSubagentSession,
+    ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');
+  });
+
+  it('loads an out-of-band fork immediately in the floating drawer when reduced motion is enabled', async () => {
+    vi.stubGlobal('CSS', { escape: (value: string) => value });
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout');
+    Object.defineProperty(window, 'matchMedia', {
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: query.includes('prefers-reduced-motion'),
+        media: query,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      })),
+    });
+    testState.backgroundTasks = [
+      {
+        kind: 'agent',
+        id: 'fork-agent-1',
+        label: 'Review current changes',
+        description: 'Review current changes',
+        status: 'running',
+        startTime: 1,
+        runtimeMs: 10,
+        isBackgrounded: true,
+      },
+    ];
+    const { container } = renderApp();
+
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Toggle environment information"]',
+        )
+        ?.click();
+    });
+    const forkButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="environment-panel"] ul button',
+      ),
+    ).find((button) => button.textContent?.includes('Review current changes'));
+
+    await act(async () => {
+      forkButton?.click();
+      await Promise.resolve();
+    });
+
+    const drawer = document.querySelector<HTMLElement>(
+      '[data-slot="drawer-content"]',
+    );
+    expect(drawer).not.toBeNull();
+    expect(setTimeoutSpy).not.toHaveBeenCalledWith(expect.any(Function), 700);
     expect(
       mockWorkspace.client.resolveSubagentSession,
     ).toHaveBeenCalledExactlyOnceWith('session-1', 'fork-agent-1');

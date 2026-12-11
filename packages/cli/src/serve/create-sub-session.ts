@@ -73,9 +73,11 @@ import type {
 import {
   isReservedStandaloneSessionSourceType,
   isScheduledTaskRunSource,
+  SUB_SESSION_SOURCE_TYPE,
+  WORKSPACE_SEND_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import { isWithinRoot } from '../config/path-comparison.js';
-import { normalizeSessionIdForLookup } from '../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../utils/stdioHelpers.js';
 import {
   resolveLinkedWorkspace,
@@ -139,6 +141,10 @@ export const MAX_CONCURRENT_SUB_SESSIONS_TOTAL = 24;
 /** Wall-clock ceiling for `first-turn`: a hung sub-session turn must not block
  * the caller forever. On timeout we return whatever text accumulated so far. */
 const FIRST_TURN_TIMEOUT_MS = 5 * 60_000;
+
+/** A linked target starts its own first-turn timer before it accepts a
+ * launch; this covers only the delivery of its answer. */
+const LINKED_FIRST_TURN_SLACK_MS = 5_000;
 
 const SENT_MODE_DISPATCH_TIMEOUT_MS = 30_000;
 
@@ -255,8 +261,9 @@ interface OutgoingReport {
   readonly signal: AbortSignal;
   reserve(): () => void;
   /**
-   * Counted apart from `reserve`, so a first-turn launch never refuses a
-   * send. Undefined past its own cap: the launch then runs unlisted.
+   * For a launch that reports nothing back (first-turn, or a plain sent one).
+   * Counted apart from `reserve`, so it never refuses a send. Undefined past
+   * its own cap: the launch then runs unlisted.
    */
   reserveFirstTurn(): (() => void) | undefined;
   started(
@@ -936,10 +943,12 @@ async function awaitSentCompletionAcceptance(
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
   deadline: number,
+  assertCallerCurrent?: () => void,
 ): Promise<'accepted' | 'missing'> {
   let lastError: unknown;
   let attempt = 0;
   while (!stopSignal.aborted) {
+    assertCallerCurrent?.();
     try {
       const acknowledgement = await bridge.enqueueBackgroundNotification(
         parentSessionId,
@@ -969,6 +978,7 @@ async function deliverSentCompletion(
   parentSessionId: string,
   notification: BridgeBackgroundNotification,
   stopSignal: AbortSignal,
+  assertCallerCurrent?: () => void,
   isolatedWorkspace?: IsolatedWorkspace,
   standaloneService?: StandaloneSubSessionService,
 ): Promise<void> {
@@ -979,9 +989,11 @@ async function deliverSentCompletion(
     notification,
     stopSignal,
     deadline,
+    assertCallerCurrent,
   );
   if (initialDelivery === 'accepted') return;
 
+  assertCallerCurrent?.();
   if (standaloneService) {
     await standaloneService.resume(parentSessionId);
     let ownerBridge: AcpSessionBridge | undefined;
@@ -1001,6 +1013,7 @@ async function deliverSentCompletion(
           notification,
           stopSignal,
           deadline,
+          assertCallerCurrent,
         );
       },
     );
@@ -1089,6 +1102,7 @@ async function deliverSentCompletion(
       notification,
       stopSignal,
       deadline,
+      assertCallerCurrent,
     );
     if (recoveredDelivery === 'missing') {
       throw new SessionNotFoundError(parentSessionId);
@@ -1692,15 +1706,19 @@ export function createSubSessionLauncher(
           : 'This workspace uses consensus approvals and does not support tool follow-ups. Open the destination session and send the message there.',
       );
     }
+    const reportsBack = notifySentCompletion || remote || reusing || byPerson;
     const report =
-      info.completion === 'sent' &&
-      (notifySentCompletion || remote || reusing || byPerson)
+      info.completion === 'sent' && reportsBack
         ? (remote?.report ?? localReport)
         : undefined;
-    // The tool returns a first-turn result itself, but a target waiting on a
-    // person would show nowhere on the caller's page.
-    const firstTurnReport =
-      info.completion === 'first-turn'
+    // A first-turn launch returns its result through the tool and a plain
+    // sent one returns nothing, but a target waiting on a person would show
+    // nowhere on the caller's page. A scheduled run has its own place.
+    const listedReport =
+      info.completion === 'first-turn' ||
+      (info.completion === 'sent' &&
+        !reportsBack &&
+        !isScheduledTaskRunSource(info))
         ? (remote?.report ?? localReport)
         : undefined;
     const localToolFollowUp = reusing && !byPerson && !remote;
@@ -1853,7 +1871,9 @@ export function createSubSessionLauncher(
           // Record the caller as the sub-session's parent so the UI can link it
           // back. Persisted into the sub-session's transcript at spawn time.
           parentSessionId: info.callerSessionId,
-          ...(info.sourceType ? { sourceType: info.sourceType } : {}),
+          sourceType:
+            info.sourceType ||
+            (byPerson ? WORKSPACE_SEND_SOURCE_TYPE : SUB_SESSION_SOURCE_TYPE),
           ...(info.sourceId ? { sourceId: info.sourceId } : {}),
           ...(info.model ? { modelServiceId: info.model } : {}),
         });
@@ -1976,7 +1996,7 @@ export function createSubSessionLauncher(
           throw new Error('The target workspace stopped before dispatch.');
         }
         lastEventId = bridge.getSessionLastEventId(sessionId);
-        if (report || firstTurnReport) {
+        if (report || listedReport) {
           pendingPermissionIds =
             bridge.getSessionPendingPermissionIds(sessionId);
         }
@@ -2143,7 +2163,7 @@ export function createSubSessionLauncher(
         // A person's message goes into the caller's conversation as a record;
         // the reply comes back as a turn in which the caller's model tells the
         // person what the target said, named by where it came from.
-        const notify = notifySentCompletion || remote || reusing || byPerson;
+        const notify = reportsBack;
         const notificationLabel = byPerson
           ? `${basename(boundWorkspace)} · ${label}`
           : label;
@@ -2154,7 +2174,9 @@ export function createSubSessionLauncher(
         const sentRecord = byPerson
           ? sentMessageRecord(task, info.prompt)
           : undefined;
-        report?.started(task, sentRecord);
+        const releaseListed = listedReport?.reserveFirstTurn();
+        const listed = report ?? (releaseListed ? listedReport : undefined);
+        listed?.started(task, sentRecord);
         // Hold the concurrency slot until the sub-session's turn finishes
         // (or the daemon shuts down via stop(), or a wall-clock ceiling is
         // reached). Without this the cap is a no-op for sent mode — the
@@ -2194,9 +2216,9 @@ export function createSubSessionLauncher(
                   drainSignal,
                   {
                     requirePromptId: reusing,
-                    ...(report
+                    ...(listed
                       ? {
-                          onWaitingChange: (waiting) => report.waiting(waiting),
+                          onWaitingChange: (waiting) => listed.waiting(waiting),
                           pendingPermissionIds,
                         }
                       : {}),
@@ -2263,7 +2285,8 @@ export function createSubSessionLauncher(
                 sentRecord?.modelText,
               );
             } finally {
-              report?.settled(settledStatus);
+              listed?.settled(settledStatus);
+              releaseListed?.();
               if (remote) {
                 drainAc.abort();
                 releaseOnce();
@@ -2281,6 +2304,7 @@ export function createSubSessionLauncher(
                   info.callerSessionId,
                   notification,
                   stopAc.signal,
+                  undefined,
                   isolatedWorkspace,
                   standaloneService,
                 );
@@ -2343,10 +2367,10 @@ export function createSubSessionLauncher(
         // while the target waits on a person; the wait above must not pause,
         // or an unanswered approval would hold the caller's turn. Subscribing
         // second leaves a full event bus to refuse the record, not the launch.
-        const releaseListed = firstTurnReport?.reserveFirstTurn();
-        if (firstTurnReport && releaseListed) {
+        const releaseListed = listedReport?.reserveFirstTurn();
+        if (listedReport && releaseListed) {
           slotFollowsTurn = remote?.link !== undefined;
-          const listed = firstTurnReport;
+          const listed = listedReport;
           listed.started({
             id: completionTaskId,
             sessionId,
@@ -2871,11 +2895,17 @@ export function createSubSessionLauncher(
     const record = releaseListed ? report : undefined;
     inflight.set(key, (inflight.get(key) ?? 0) + 1);
     inflightTotal += 1;
+    let launchReleased = false;
+    const releaseLaunch = () => {
+      if (launchReleased) return;
+      launchReleased = true;
+      release(key);
+    };
     let released = false;
     const releaseSlot = () => {
       if (released) return;
       released = true;
-      release(key);
+      releaseLaunch();
       releaseListed?.();
     };
     try {
@@ -2911,9 +2941,16 @@ export function createSubSessionLauncher(
       type FinalStatus = BridgeBackgroundNotification['status'];
       let deliveredStatus: FinalStatus | undefined;
       let settledStatus: FinalStatus | undefined;
+      let firstTurnTimer: ReturnType<typeof setTimeout> | undefined;
+      const unlistedRead = !sent && !record ? new AbortController() : undefined;
       const answer = (result: CreateSubSessionResult | Error) => {
         if (answered) return;
         answered = true;
+        clearTimeout(firstTurnTimer);
+        // As for a local launch, an answered first turn stops counting
+        // against the caps; its row keeps following the target.
+        if (!sent) releaseLaunch();
+        unlistedRead?.abort();
         if (result instanceof Error) reject(result);
         else resolve(result);
       };
@@ -2928,6 +2965,7 @@ export function createSubSessionLauncher(
           callerSessionId,
           notification,
           stopAc.signal,
+          assertCallerCurrent,
         ).catch((error: unknown) => {
           writeStderrLine(
             `qwen serve: could not deliver a completion from daemon "${link.name}" to session ${callerSessionId}: ${error instanceof Error ? error.message : String(error)}`,
@@ -2939,7 +2977,7 @@ export function createSubSessionLauncher(
         request,
         (event) => {
           switch (event.type) {
-            case 'accepted':
+            case 'accepted': {
               if (sessionId !== undefined) return;
               sessionId = event.sessionId;
               workspaceCwd = event.workspaceCwd;
@@ -2953,8 +2991,25 @@ export function createSubSessionLauncher(
                 workspaceId: event.workspaceId,
                 workspaceGeneration: event.workspaceGeneration,
               });
-              if (sent) answer({ sessionId, workspaceCwd, taskId: sessionId });
+              if (sent) {
+                answer({ sessionId, workspaceCwd, taskId: sessionId });
+                return;
+              }
+              // Bounded here too, whatever the target does.
+              const timedOut: CreateSubSessionResult = {
+                sessionId,
+                workspaceCwd,
+                result: '',
+                stopReason: 'timeout',
+              };
+              const timer = setTimeout(
+                () => answer(timedOut),
+                firstTurnTimeoutMs + LINKED_FIRST_TURN_SLACK_MS,
+              );
+              timer.unref();
+              firstTurnTimer = timer;
               return;
+            }
             case 'waiting':
               record?.waiting(event.waitingForInput);
               return;
@@ -2987,7 +3042,9 @@ export function createSubSessionLauncher(
               return;
           }
         },
-        stopAc.signal,
+        unlistedRead
+          ? AbortSignal.any([stopAc.signal, unlistedRead.signal])
+          : stopAc.signal,
       )
         .then(
           () => {

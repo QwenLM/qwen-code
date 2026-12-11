@@ -10,8 +10,14 @@ import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  isValidSessionPrMergeStateStatus,
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  type SessionPrCommentActivity,
+  type SessionPrMergeStateStatus,
+  type SessionPrReviewDecision,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import { openNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open.js';
 import { isSameProcess } from '@qwen-code/qwen-code-core/utils/process-liveness.js';
@@ -21,16 +27,12 @@ import {
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
 import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
-import type {
-  SessionPrCommentActivity,
-  SessionPrReviewDecision,
-} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  PR_TRANSITION_TYPES,
+  type PrTransitionType,
+} from './pr-watch-config.js';
 
-export type PrTransitionType =
-  | 'ci_failure'
-  | 'merge_conflict'
-  | 'head_change'
-  | 'state_change';
+export { PR_TRANSITION_TYPES, type PrTransitionType };
 
 export type PrWatchRoleGroup = 'review' | 'verify' | 'fix' | 'untyped';
 
@@ -68,13 +70,26 @@ export interface PrWatchState {
   state?: 'open' | 'merged' | 'closed';
   title?: string;
   headSha?: string;
+  isDraft?: boolean;
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  /**
+   * Undefined means this snapshot never learned approvers (the comment query
+   * did not run, failed, or pre-dates the field); `[]` means a comment read
+   * observed no active approval and clears stored approvers.
+   */
+  approvedBy?: string[];
+  approvedByTotal?: number;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: SessionPrMergeStateStatus;
   latestComment?: SessionPrCommentActivity;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
   ciFired?: string[];
   delivered?: string[];
   pending?: PrWatchPendingEntry[];
@@ -84,17 +99,6 @@ export const PR_WATCH_CI_FIRED_CAP = 16;
 export const PR_WATCH_DELIVERED_CAP = 64;
 export const PR_WATCH_PENDING_CAP = 16;
 
-/**
- * The closed transition vocabulary. Exported so the operator setting's
- * validation and the persisted-entry check cannot drift apart.
- */
-export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
-  new Set<PrTransitionType>([
-    'ci_failure',
-    'merge_conflict',
-    'head_change',
-    'state_change',
-  ]);
 const ROLE_GROUPS = new Set<PrWatchRoleGroup>([
   'review',
   'verify',
@@ -315,6 +319,9 @@ export function parsePrWatchState(
   if (state.headSha !== undefined && !isNonEmptyString(state.headSha)) {
     return null;
   }
+  if (state.isDraft !== undefined && typeof state.isDraft !== 'boolean') {
+    return null;
+  }
   if (
     state.checks !== undefined &&
     state.checks !== 'passing' &&
@@ -340,6 +347,12 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.mergeStateStatus !== undefined &&
+    !isValidSessionPrMergeStateStatus(state.mergeStateStatus)
+  ) {
+    return null;
+  }
+  if (
     state.failingChecks !== undefined &&
     (!Array.isArray(state.failingChecks) ||
       state.failingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
@@ -359,6 +372,25 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.pendingChecks !== undefined &&
+    (!Array.isArray(state.pendingChecks) ||
+      state.pendingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.pendingChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.pendingChecksTotal !== undefined &&
+    (typeof state.pendingChecksTotal !== 'number' ||
+      !Number.isInteger(state.pendingChecksTotal) ||
+      state.pendingChecksTotal <= 0 ||
+      state.pendingChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.reviewDecision !== undefined &&
     state.reviewDecision !== 'approved' &&
     state.reviewDecision !== 'changes_requested' &&
@@ -367,8 +399,43 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.approvedBy !== undefined &&
+    (!Array.isArray(state.approvedBy) ||
+      state.approvedBy.length > SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT ||
+      !state.approvedBy.every((login) =>
+        isSafeText(login, SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.approvedByTotal !== undefined &&
+    (typeof state.approvedByTotal !== 'number' ||
+      !Number.isInteger(state.approvedByTotal) ||
+      state.approvedByTotal <= 0 ||
+      state.approvedByTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.latestComment !== undefined &&
     !isCommentActivity(state.latestComment)
+  ) {
+    return null;
+  }
+  if (
+    state.unresolvedReviewThreads !== undefined &&
+    (typeof state.unresolvedReviewThreads !== 'number' ||
+      !Number.isInteger(state.unresolvedReviewThreads) ||
+      state.unresolvedReviewThreads <= 0 ||
+      state.unresolvedReviewThreads > 10_000)
+  ) {
+    return null;
+  }
+  if (
+    state.unresolvedReviewThreadsTruncated !== undefined &&
+    (state.unresolvedReviewThreadsTruncated !== true ||
+      state.unresolvedReviewThreads === undefined)
   ) {
     return null;
   }
@@ -418,6 +485,7 @@ export function parsePrWatchState(
     ...(state.state !== undefined ? { state: state.state } : {}),
     ...(state.title !== undefined ? { title: state.title } : {}),
     ...(state.headSha !== undefined ? { headSha: state.headSha } : {}),
+    ...(state.isDraft !== undefined ? { isDraft: state.isDraft } : {}),
     ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(state.failingChecks !== undefined
       ? { failingChecks: [...state.failingChecks] }
@@ -425,15 +493,39 @@ export function parsePrWatchState(
     ...(state.failingChecksTotal !== undefined
       ? { failingChecksTotal: state.failingChecksTotal }
       : {}),
+    ...(state.pendingChecks !== undefined
+      ? { pendingChecks: [...state.pendingChecks] }
+      : {}),
+    ...(state.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: state.pendingChecksTotal }
+      : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
       : {}),
     ...(state.mergeable !== undefined ? { mergeable: state.mergeable } : {}),
     ...(state.mergeableObserved !== undefined
       ? { mergeableObserved: state.mergeableObserved }
       : {}),
+    ...(state.mergeStateStatus !== undefined
+      ? { mergeStateStatus: state.mergeStateStatus }
+      : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
+      : {}),
+    ...(state.unresolvedReviewThreads !== undefined
+      ? { unresolvedReviewThreads: state.unresolvedReviewThreads }
+      : {}),
+    ...(state.unresolvedReviewThreadsTruncated !== undefined
+      ? {
+          unresolvedReviewThreadsTruncated:
+            state.unresolvedReviewThreadsTruncated,
+        }
       : {}),
     ...(state.ciFired !== undefined ? { ciFired: [...state.ciFired] } : {}),
     ...(state.delivered !== undefined

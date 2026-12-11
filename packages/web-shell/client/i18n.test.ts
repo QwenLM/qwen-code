@@ -27,6 +27,11 @@ import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
+import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import { ZH } from './i18n-zh-cn';
+import { RU } from './i18n-ru';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -1212,6 +1217,16 @@ describe('web-shell ru locale', () => {
     expect(t('session.new')).toBe('Новая сессия');
     expect(t('sidebar.project')).toBe('Рабочие области');
     expect(t('settings.category.General')).toBe('Общие');
+    expect(t('settings.category.Review')).toBe('Ревью');
+    expect(t('settings.localControl.openDaemonStatus')).toBe(
+      'Состояние демона',
+    );
+    expect(t('settings.localControl.openConnections')).toBe(
+      'Удалённый доступ и подключения',
+    );
+    expect(t('settings.localControl.openInSettings')).toBe(
+      'Открыть Local Control в настройках',
+    );
     expect(t('settings.label.ui.theme')).toBe('Тема');
     expect(t('hooks.status.success')).toBe('Успешно');
     expect(t('hooks.status.running')).not.toBe(en('hooks.status.running'));
@@ -1408,6 +1423,7 @@ const TOUCH_FOLLOWUP_KEYS = [
   'composerMobile.caretDown',
   'composerMobile.caretRight',
   'composerMobile.insertSlash',
+  'composerMobile.insertAt',
   'composerMobile.collapseComposer',
   'composerMobile.expandComposer',
   'composerMobile.expandComposerWithDraft',
@@ -1436,6 +1452,30 @@ describe('touch follow-up catalog parity', () => {
     }
     for (const key of MOBILE_COLLAPSE_KEYS) {
       const en = getTranslator('en')(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+const SETTINGS_NAV_KEYS = [
+  'settings.category.Review',
+  'settings.localControl.openDaemonStatus',
+  'settings.localControl.openConnections',
+  'settings.localControl.openInSettings',
+] as const;
+
+describe('settings navigation catalog parity', () => {
+  it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
+    for (const key of SETTINGS_NAV_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
@@ -1549,17 +1589,19 @@ describe('PR attention catalog parity', () => {
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
     const varsA = {
       count: 42,
+      number: 42,
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
     };
     const varsB = {
       count: 99,
+      number: 43,
       author: 'hubot',
       sha: 'def5678',
       time: '9m ago',
     };
-    const paramNames = ['count', 'author', 'sha', 'time'] as const;
+    const paramNames = ['count', 'number', 'author', 'sha', 'time'] as const;
     let interpolatedKeyCount = 0;
 
     for (const key of PR_ATTENTION_KEYS) {
@@ -1593,8 +1635,40 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 8 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(8);
+    // Non-vacuity floor: all 16 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(16);
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
+    ).toBe('1 unresolved review thread');
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 3 }),
+    ).toBe('3 unresolved review threads');
+    expect(
+      getTranslator('en')('sidebar.sessionPrUnresolvedThreadsOverflow', {
+        count: 5,
+      }),
+    ).toBe('5+ unresolved review threads');
+  });
+
+  it('pins exact pending-checks wording and cross-surface dialog alignment across all five locales (R2-1, R1-1)', () => {
+    const expectedPendingLabels = {
+      en: 'Checks pending',
+      'zh-CN': '检查待完成',
+      'zh-TW': '檢查待完成',
+      ru: 'Проверки ожидаются',
+      ar: 'الفحوصات معلقة',
+    } as const;
+    for (const [language, expected] of Object.entries(expectedPendingLabels)) {
+      const sidebarLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('sidebar.sessionPrCiPending');
+      const dialogLabel = getTranslator(
+        language as keyof typeof expectedPendingLabels,
+      )('githubPrs.checksPending');
+      expect(sidebarLabel).toBe(expected);
+      expect(dialogLabel).toBe(expected);
+      expect(sidebarLabel).toBe(dialogLabel);
+    }
   });
 });
 
@@ -1955,6 +2029,32 @@ const BACKGROUND_ROUND_KEYS = [
   'background.rounds.collapse',
 ] as const;
 
+const DAEMON_CHARTS_SYNC_KEYS = [
+  'daemon.charts.syncBarLabel',
+  'daemon.charts.syncLive',
+  'daemon.charts.syncComparing',
+  'daemon.charts.syncPinned',
+  'daemon.charts.syncHint',
+  'daemon.charts.syncClear',
+] as const;
+
+describe('daemon charts sync catalog parity', () => {
+  it('carries all daemon charts sync keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of DAEMON_CHARTS_SYNC_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('background rounds catalog parity', () => {
   it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
     for (const key of [...BACKGROUND_ROUND_KEYS, 'askUser.recommended']) {
@@ -1968,6 +2068,179 @@ describe('background rounds catalog parity', () => {
       expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+const DAEMON_STATUS_INVARIANT_KEYS = new Set(['daemon.memory.source.rss']);
+
+describe('daemon status rich diagnostics catalog parity', () => {
+  // Compare the packs' OWN key sets. Reading through getTranslator cannot prove
+  // presence: its `messages[key] ?? EN[key] ?? key` fallback lets the English
+  // entry satisfy the very assertion meant to prove a locale defines the key.
+  it('defines every daemon-status key in each locale pack directly', () => {
+    const enKeys = Object.keys(DAEMON_STATUS_MESSAGES_EN).sort();
+    for (const [name, pack] of [
+      ['ZH', daemonStatusReal.DAEMON_STATUS_MESSAGES_ZH],
+      ['ZH_TW', daemonStatusReal.DAEMON_STATUS_MESSAGES_ZH_TW],
+      ['RU', daemonStatusReal.DAEMON_STATUS_MESSAGES_RU],
+      ['AR', daemonStatusReal.DAEMON_STATUS_MESSAGES_AR],
+    ] as const) {
+      expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
+        `${name}:${enKeys.join(',')}`,
+      );
+    }
+    // The locale files own `daemon.runtime.channel*`; assert them on the
+    // catalogs too, so a deletion cannot hide behind the English fallback.
+    for (const [name, catalog] of [
+      ['ZH', ZH],
+      ['ZH_TW', ZH_TW],
+      ['RU', RU],
+    ] as const) {
+      for (const key of [
+        'daemon.runtime.channel',
+        'daemon.runtime.channelWorker',
+      ]) {
+        expect(`${name}:${key}:${Object.hasOwn(catalog, key)}`).toBe(
+          `${name}:${key}:true`,
+        );
+      }
+    }
+  });
+
+  // The stub must cover exactly the real module's export set — pinning five
+  // known names let a sixth locale pack ship without a stub and silently spread
+  // its full catalog into the transcript bundle.
+  it('keeps one empty transcript stub per real catalog export', () => {
+    expect(Object.keys(daemonStatusStub).sort()).toEqual(
+      Object.keys(daemonStatusReal).sort(),
+    );
+    for (const value of Object.values(daemonStatusStub)) {
+      expect(value).toEqual({});
+    }
+  });
+
+  it('translates every non-invariant key away from English and keeps zh-TW traditional', () => {
+    const vars = {
+      count: 3,
+      active: 4,
+      sampled: 2,
+      reported: 1,
+      spaces: 'new_lo_space',
+      value: 5,
+    };
+    for (const key of Object.keys(DAEMON_STATUS_MESSAGES_EN)) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        if (DAEMON_STATUS_INVARIANT_KEYS.has(key)) {
+          expect(translated).toBe(en);
+        } else {
+          expect(translated).not.toBe(en);
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+
+  // CLDR Arabic: 1 -> one, 2 -> two (dual), 3..10 -> few, 11..99 -> many
+  // (singular counted noun), 100+ -> other. A real daemon advertises 60-157
+  // features, so the hard-coded 3..10 plural was ungrammatical in production.
+  it('uses CLDR Arabic forms for the counted daemon-status titles', () => {
+    const ar = getTranslator('ar');
+    expect(ar('daemon.config.featuresCount', { count: 1 })).toBe('ميزة واحدة');
+    expect(ar('daemon.config.featuresCount', { count: 2 })).toBe('ميزتان');
+    expect(ar('daemon.config.featuresCount', { count: 3 })).toBe('3 ميزات');
+    expect(ar('daemon.config.featuresCount', { count: 60 })).toBe('60 ميزة');
+    expect(ar('daemon.config.featuresCount', { count: 157 })).toBe('157 ميزة');
+    expect(ar('daemon.workspaces.titleCount', { count: 1 })).toBe(
+      'مساحة عمل (1)',
+    );
+    expect(ar('daemon.workspaces.titleCount', { count: 2 })).toBe(
+      'مساحتا عمل (2)',
+    );
+    expect(ar('daemon.workspaces.titleCount', { count: 3 })).toBe(
+      'مساحات عمل (3)',
+    );
+    expect(ar('daemon.workspaces.titleCount', { count: 11 })).toBe(
+      'مساحة عمل (11)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 1 })).toBe(
+      'عامل قنوات (1)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 2 })).toBe(
+      'عاملا قنوات (2)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 5 })).toBe(
+      'عوامل قنوات (5)',
+    );
+    expect(ar('daemon.channelWorkers.titleCount', { count: 20 })).toBe(
+      'عامل قنوات (20)',
+    );
+    // The Arabic heap term must match the basis badge in the same card.
+    expect(ar('daemon.memory.mainProcess')).toBe(
+      'العملية الرئيسية (RSS / كومة)',
+    );
+    expect(ar('daemon.memory.source.heap')).toContain('كومة');
+  });
+
+  it('names the listener dimension by identity, not by port, in Chinese', () => {
+    expect(getTranslator('zh-CN')('daemon.transport.byListener')).toBe(
+      '按监听端',
+    );
+    expect(getTranslator('zh-TW')('daemon.transport.byListener')).toBe(
+      '依監聽端',
+    );
+  });
+
+  it('keeps ACP channel and messaging channel worker distinct in every locale', () => {
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      const tr = getTranslator(language);
+      expect(tr('daemon.runtime.channel')).not.toBe(
+        tr('daemon.runtime.channelWorker'),
+      );
+    }
+    expect(getTranslator('en')('daemon.runtime.channel')).toBe('ACP channel');
+    expect(getTranslator('zh-CN')('daemon.runtime.channel')).toBe('ACP 通道');
+    expect(getTranslator('zh-CN')('daemon.runtime.channelWorker')).toBe(
+      '消息通道 Worker',
+    );
+    expect(getTranslator('zh-TW')('daemon.runtime.channelWorker')).toBe(
+      '訊息通道 Worker',
+    );
+  });
+});
+
+const SPLIT_VIEW_SLICE1_KEYS = [
+  'splitView.openInChat',
+  'splitView.paneReconnect',
+  'splitView.paneReconnecting',
+  'splitView.paneStatusRunning',
+  'splitView.paneStatusApproval',
+  'splitView.paneStatusError',
+  'splitView.paneTabs',
+  'splitView.pickerSearchPlaceholder',
+  'splitView.pickerSearchLabel',
+  'splitView.pickerNoMatches',
+] as const;
+
+describe('splitView slice 1 catalog parity', () => {
+  it('carries all 10 split-view slice 1 keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of SPLIT_VIEW_SLICE1_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
         expect(translated).not.toBe(en);
         if (language === 'zh-TW') {

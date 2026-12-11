@@ -117,7 +117,25 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // unchanged at 1,932,619 bytes, FORBIDDEN_DOCUMENT_INPUTS passes) measures
 // 2,189,651 injected JS bytes; retain the derived 713 / 1,713 byte warning and
 // ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_189_651;
+// Managed WebShell user-shell status copy (#19560: `managed.userShell.timedOut`
+// and `managed.userShell.exitCode` keys across en/zh-CN/zh-TW/ru/ar plus the
+// managed-session message projection; third-party input mix unchanged,
+// FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
+// retain the derived 713 / 1,713 byte warning and ceiling margins below.
+// Split View slice 1 i18n keys (10 `splitView.*` keys in the two eager
+// catalogs statically inlined into `transcript.js`, `en` and `zh-CN` — `zh-TW`,
+// `ru`, and `ar` stay lazy-loaded outside the transcript bundle; none of the
+// Split View component code reaches the transcript entry, third-party input
+// mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measured 2,193,140 injected
+// JS bytes against its own base 7bdee4b1cb (#19878), the +1,773 over #19560
+// being those keys plus the web-shell drift up to that base. After merging
+// `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
+// are that merge's own catalog keys, absorbed by the existing margin, so the
+// baseline was left at this change's own measurement.
+// Main 6467eef0e0bb (CI run 48806168725) measures 2,194,876 JS bytes,
+// 23 above the previous ceiling, after the forbidden-input guard passes.
+// Re-track that measurement with the existing 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_876;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -521,6 +539,27 @@ if (
       'It is interpolated into the renderer URL, so it is validated rather than trusted.',
   );
 }
+if (rendererDelegateIdentity) {
+  const delegatedVersion = rendererDelegateIdentity.split('+')[0];
+  // Classify the release core, not the exact tag: nightlies of an in-range core
+  // (0.29.7-nightly.…) shipped both assets, while the first core that stopped
+  // shipping them is 0.29.8. The emitted unpkg URL keeps the prerelease because
+  // that is the only version the registry serves, so classifying on the tag would
+  // reject usable nightlies while still accepting the pre-removal cores it names.
+  const [major, minor, patch] = delegatedVersion
+    .split('-')[0]
+    .split('.')
+    .map(Number);
+  const belowFloor = major === 0 && (minor < 23 || (minor === 23 && patch < 3));
+  const aboveCeiling =
+    major > 0 || (major === 0 && (minor > 29 || (minor === 29 && patch > 7)));
+  if (belowFloor || aboveCeiling) {
+    throw new Error(
+      `QWEN_EXPORT_RENDERER_IDENTITY version ${delegatedVersion} is outside the delegated range 0.23.3 through v0.29.7; ` +
+        'only those versions published both renderer assets, so a pin outside the range produces an export that fails closed.',
+    );
+  }
+}
 if (
   rendererDelegateIntegrity &&
   !/^sha384-[A-Za-z0-9+/]{64}={0,2}$/.test(rendererDelegateIntegrity)
@@ -702,10 +741,10 @@ const documentRendererIntegrity =
   rendererDelegateIntegrity ?? jsAsset.integrity;
 const documentRendererCssIntegrity =
   rendererDelegateCssIntegrity ?? cssAsset.integrity;
-// Delegated builds point at a renderer already published to npm/unpkg, the
-// only hosting that serves every published version while the npm tarball still
-// ships the renderer assets. Local builds publish to OSS and derive
-// content-addressed URLs from their own SRI digests.
+// Delegated builds point at a renderer already published to npm/unpkg. The
+// delegated identity must name a version published before the renderer left
+// the npm tarball (0.23.3 through v0.29.7). Local builds publish to OSS and
+// derive content-addressed URLs from their own SRI digests.
 const documentRendererUrl = rendererDelegateIdentity
   ? `https://unpkg.com/@qwen-code/qwen-code@${exportTranscriptRendererVersion.split('+')[0]}/export-transcript-document.js`
   : jsAsset.url;

@@ -95,6 +95,10 @@
     "qwen.managed-agent.session-resources": {
       "en": "Externalization of oversized private Session resources and cold storage of closed Session journals into immutable object storage, with independent default-off controls for resource writes, pack building, and SQL body eviction.",
       "zh": "将超大的私有 Session 资源与已关闭 Session 的日志冷藏到不可变对象存储；资源写入、pack 构建与 SQL 正文腾空由各自独立、默认关闭的开关控制。"
+    },
+    "qwen.managed-agent.telemetry": {
+      "en": "Optional built-in OpenTelemetry distributed tracing for the Managed Agent control plane, Session Store and Runtime Broker, exporting OTLP traces over HTTP/protobuf or gRPC.",
+      "zh": "Managed Agent 控制面、Session Store 与 Runtime Broker 的可选内置 OpenTelemetry 分布式追踪，支持通过 HTTP/protobuf 或 gRPC 导出 OTLP traces。"
     }
   },
   "properties": {
@@ -380,6 +384,10 @@
     "qwen.managed-agent.events.batch-max-events": {
       "en": "How many streamed text deltas one event batch may collect before it is written early; the queue between the Harness stream reader and the writer also holds twice this many, at least 128. Startup refuses a zero or negative value.",
       "zh": "单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。"
+    },
+    "qwen.managed-agent.events.delta-materialize-delay": {
+      "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize immediately on the next `qwen.managed-agent.events.materialize-interval` tick. Startup refuses a negative value. A plain number is seconds.",
+      "zh": "后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。"
     },
     "qwen.managed-agent.events.heartbeat-interval": {
       "en": "How often an idle Session event stream (SSE) sends a `keepalive` comment. A plain number is seconds.",
@@ -968,9 +976,56 @@
       "en": "Whether newly resolved ordinary Workspace bindings select the attested managed-workspace-execution/2 profile and Tool v4 numeric execution/file measurements. Defaults to false; existing bindings and extension/MCP owners retain their contracts. Deploy compatible Worker/Broker readers first. Measurement commits reuse existing activity evidence and require a storage-version-5 grant; no separate collector flag is introduced. See the [execution diagnostics design](../design/2026-11-07-managed-execution-diagnostics.md).",
       "zh": "是否让新解析的普通 Workspace binding 选择经过 attestation 的 managed-workspace-execution/2 profile 和 Tool v4 数值执行/文件测量。默认 false；已有 binding 和 extension/MCP owner 保留原契约。先部署兼容 Worker/Broker reader。测量提交复用现有 activity evidence，并要求 storage grant 支持 version 5；不引入独立 collector 开关。参见[执行诊断设计](../design/2026-11-07-managed-execution-diagnostics.zh-CN.md)。"
     },
+    "management.tracing.enabled": {
+      "en": "Spring Boot Micrometer Tracing switch for HTTP and JDBC auto-instrumentation. Follows `qwen.managed-agent.telemetry.enabled` by default so tracing stays completely off unless explicitly enabled.",
+      "zh": "Spring Boot Micrometer Tracing 开关，用于控制 HTTP 与 JDBC 自动插桩。默认跟随 `qwen.managed-agent.telemetry.enabled`，未显式开启时保持完全关闭。",
+      "type": "boolean"
+    },
+    "qwen.managed-agent.telemetry.enabled": {
+      "en": "Enables built-in OpenTelemetry trace export and Micrometer Tracing auto-instrumentation. Defaults to false (zero-overhead no-op tracer). Requires optional `micrometer-tracing-bridge-otel` and `opentelemetry-exporter-otlp` dependencies on the classpath.",
+      "zh": "开启内置 OpenTelemetry traces 导出与 Micrometer Tracing 自动插桩。默认 false（零开销 no-op tracer）。需要 classpath 上存在可选依赖 `micrometer-tracing-bridge-otel` 与 `opentelemetry-exporter-otlp`。"
+    },
+    "qwen.managed-agent.telemetry.service-name": {
+      "en": "Logical OpenTelemetry `service.name` resource attribute reported for this control plane instance. Falls back to `OTEL_SERVICE_NAME` and then `qwen-managed-agent-server`.",
+      "zh": "本控制面实例上报的 OpenTelemetry `service.name` 资源属性。依次回退到 `OTEL_SERVICE_NAME` 与 `qwen-managed-agent-server`。"
+    },
+    "qwen.managed-agent.telemetry.otlp-endpoint": {
+      "en": "Base OTLP collector endpoint URL used when `qwen.managed-agent.telemetry.otlp-traces-endpoint` is empty. Under `http/protobuf`, `/v1/traces` is appended unless already present. Falls back to `OTEL_EXPORTER_OTLP_ENDPOINT` and then `http://127.0.0.1:4318`.",
+      "zh": "当 `qwen.managed-agent.telemetry.otlp-traces-endpoint` 为空时使用的基础 OTLP collector 地址。在 `http/protobuf` 协议下若未以 `/v1/traces` 结尾会自动补全。依次回退到 `OTEL_EXPORTER_OTLP_ENDPOINT` 与 `http://127.0.0.1:4318`。"
+    },
+    "qwen.managed-agent.telemetry.otlp-protocol": {
+      "en": "OTLP traces transport protocol: `http/protobuf` (default, compatible with Aliyun AgentLoop/ARMS and standard collectors), `http` (alias for `http/protobuf`), or `grpc`. Falls back to `OTEL_EXPORTER_OTLP_PROTOCOL`.",
+      "zh": "OTLP traces 传输协议：`http/protobuf`（默认，兼容阿里云 AgentLoop/ARMS 与标准 collector）、`http`（`http/protobuf` 别名）或 `grpc`。回退到 `OTEL_EXPORTER_OTLP_PROTOCOL`。"
+    },
+    "qwen.managed-agent.telemetry.otlp-traces-endpoint": {
+      "en": "Signal-specific OTLP traces endpoint URL used verbatim without appending `/v1/traces` (for example an Aliyun AgentLoop/ARMS full ingestion URL). Takes precedence over `qwen.managed-agent.telemetry.otlp-endpoint`. Falls back to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`.",
+      "zh": "信号级 OTLP traces 完整上报地址，按原样使用且不会拼接 `/v1/traces`（例如阿里云 AgentLoop/ARMS 的完整接入点 URL）。优先于 `qwen.managed-agent.telemetry.otlp-endpoint`。回退到 `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`。"
+    },
+    "qwen.managed-agent.telemetry.otlp-headers": {
+      "en": "Additional HTTP or gRPC headers sent to the OTLP traces endpoint (such as authentication headers). Merged over `OTEL_EXPORTER_OTLP_HEADERS` (`k1=v1,k2=v2`, percent-decoded). Secrets: configure via environment file or private config.",
+      "zh": "发送到 OTLP traces 端点的附加 HTTP 或 gRPC 请求头（如鉴权头）。覆盖合并于 `OTEL_EXPORTER_OTLP_HEADERS`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。属于机密：请通过私有环境文件或私有配置提供。",
+      "default": ""
+    },
+    "qwen.managed-agent.telemetry.sampling-ratio": {
+      "en": "Head-based root trace sampling ratio in `[0.0, 1.0]` used by `ParentBased(TraceIdRatioBased)`. Startup refuses values outside `[0.0, 1.0]` or non-finite numbers when telemetry is enabled.",
+      "zh": "`ParentBased(TraceIdRatioBased)` 使用的头部根采样比例，取值范围 `[0.0, 1.0]`。开启遥测时，超出范围或非有限数值会在启动时拒绝。"
+    },
+    "qwen.managed-agent.telemetry.inbound-force-sampled": {
+      "en": "When true, an inbound valid W3C `traceparent` whose sampled flag is `00` is promoted to sampled inside this service so downstream spans are not silently dropped under `ParentBased` sampling (matching `qwen serve` behavior).",
+      "zh": "为 true 时，即使入站合法 W3C `traceparent` 的采样位为 `00`，也会在本服务内提升为采样状态，避免在 `ParentBased` 采样器下静默丢失下游 span（与 `qwen serve` 行为一致）。"
+    },
+    "qwen.managed-agent.telemetry.resource-attributes": {
+      "en": "Additional OpenTelemetry Resource attributes attached to every exported span (for example `deployment.environment` or `service.namespace`; `service.name`, `service.version`, and `session.id` are reserved). Merged over `OTEL_RESOURCE_ATTRIBUTES` (`k1=v1,k2=v2`, percent-decoded).",
+      "zh": "附加到所有导出 span 的额外 OpenTelemetry Resource 属性（如 `deployment.environment` 或 `service.namespace`；`service.name`、`service.version` 与 `session.id` 为保留键）。覆盖合并于 `OTEL_RESOURCE_ATTRIBUTES`（`k1=v1,k2=v2` 格式，支持百分号解码）之上。",
+      "default": ""
+    },
     "qwen.managed-agent.runtime-broker.web-terminal": {
       "en": "Whether newly resolved ordinary local Workspace bindings select the terminal-capable measured profile (managed-workspace-execution/2 plus web-terminal/1), whose worker serves the interactive user-terminal upgrade route. Defaults to false and requires tool-measurements. The capability digest is a frozen binding input: deploy matching control-plane, Harness and Runtime artifacts together before enabling. SSH, extension and external-scratch placements keep their existing profiles. See the [Managed Web Terminal design](../design/2026-11-10-managed-web-terminal.md).",
       "zh": "是否让新解析的普通本地 Workspace binding 选择带终端能力的测量 profile（managed-workspace-execution/2 加 web-terminal/1），其 worker 提供交互式用户终端 upgrade 路由。默认 false，且要求开启 tool-measurements。capability digest 是冻结的 binding 输入：启用前先协同部署配套的控制平面、Harness 与 Runtime 制品。SSH、extension 与 external-scratch 放置保留现有 profile。参见 [Managed Web 终端设计](../design/2026-11-10-managed-web-terminal.zh-CN.md)。"
+    },
+    "qwen.managed-agent.runtime-broker.external-user-shell": {
+      "en": "Whether external Shell workers (hosted-workspace-external-shell/1 and developer-capability hosted-workspace-shell/1) admit direct user-initiated `!cmd` shell commands. Defaults to false. Kept distinct from `qwen.managed-agent.runtime-broker.web-terminal` so external hosts opt in without exposing interactive WebSocket PTYs; the two switches stay independent. See the [Managed session user shell design](../design/2026-12-08-managed-user-shell.md).",
+      "zh": "外部 Shell Worker（hosted-workspace-external-shell/1 与 developer-capability hosted-workspace-shell/1）是否接受用户直接发起的 `!cmd` shell 命令。默认 false。与 `qwen.managed-agent.runtime-broker.web-terminal` 分开，使外部宿主在显式开启的同时不暴露交互式 WebSocket PTY；两个开关彼此独立。参见 [Managed 会话用户 Shell 设计](../design/2026-12-08-managed-user-shell.zh-CN.md)。"
     }
   }
 }

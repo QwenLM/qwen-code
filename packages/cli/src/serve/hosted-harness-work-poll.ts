@@ -11,11 +11,11 @@ import {
   HOSTED_HARNESS_PROTOCOL_HEADER,
   HOSTED_HARNESS_PROTOCOL_VERSION,
   HOSTED_HARNESS_WORK_URL_ENV,
+  HOSTED_TURN_RECEIVED_HEADER,
   type HostedHarnessContract,
 } from './hosted-harness-contract.js';
 import type { HostedHarnessHealthReporter } from './hosted-harness-health.js';
 import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
-import { HOSTED_TURN_RECEIVED_HEADER } from './hosted-turn-timing.js';
 import { isServeDebugMode } from './debug-mode.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
@@ -24,9 +24,10 @@ const REPLY_PATH = '/internal/managed-harness-work/v1/requests/';
 const ABANDON_PATH = '/internal/managed-harness-work/v1/claims:abandon';
 // The control plane holds a poll at most this long.
 const WAIT_MILLIS = 20_000;
-// While no Turn slot is free, the control plane learns of the next one only
-// from a poll, so a full Harness polls this often.
-const TURN_LIMITED_WAIT_MILLIS = 250;
+// While no Turn slot is free, or claim loads take every cold-open slot, the
+// control plane learns of the next one only from a poll, so a full Harness
+// polls this often.
+const FULL_WAIT_MILLIS = 250;
 // The control plane delivers a Turn start only into a reported free slot.
 const TURN_START = /^\/session\/[^/?]+\/prompt$/u;
 // How long a Session-free answer may take to post, even while stopping.
@@ -480,9 +481,9 @@ export function startHostedHarnessWorkPoll(options: {
     freeSlots: number,
     preparationSlots: number,
     turnSlots: number | undefined,
+    waitMillis: number,
     document: Record<string, unknown>,
   ): Promise<PollOutcome> => {
-    const waitMillis = turnSlots === 0 ? TURN_LIMITED_WAIT_MILLIS : WAIT_MILLIS;
     try {
       const response = await fetch(pollUrl, {
         method: 'POST',
@@ -542,6 +543,7 @@ export function startHostedHarnessWorkPoll(options: {
     let capabilitiesRetryMs = Math.min(pauseMs, CAPABILITIES_RETRY_MS);
     while (!stopping.signal.aborted) {
       const freeSlots = options.freeSlots();
+      const loadsFillSlots = freeSlots <= 0 && loading.size > 0;
       const preparationSlots =
         unanswered.size > 0 ? 0 : (options.preparationSlots?.() ?? 0);
       // A claim's load takes a cold-open slot, so without one even a
@@ -561,10 +563,14 @@ export function startHostedHarnessWorkPoll(options: {
         capabilitiesRetryMs = Math.min(capabilitiesRetryMs * 2, pauseMs);
         continue;
       }
+      const turnSlots = options.turnSlots?.(new Set(delivering.values()));
+      const waitMillis =
+        turnSlots === 0 || loadsFillSlots ? FULL_WAIT_MILLIS : WAIT_MILLIS;
       const outcome = await poll(
         freeSlots,
         preparationSlots,
-        options.turnSlots?.(new Set(delivering.values())),
+        turnSlots,
+        waitMillis,
         document,
       );
       if (stopping.signal.aborted) return;

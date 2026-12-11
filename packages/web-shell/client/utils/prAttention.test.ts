@@ -617,17 +617,33 @@ describe('prAttention', () => {
         activity: {
           observedAt: '2026-12-01T10:00:00Z',
           commentsObservedAt: '2026-12-01T10:00:00Z',
+          isDraft: true,
           mergeable: 'conflicting',
+          mergeStateStatus: 'clean',
           checks: 'failing',
           reviewDecision: 'changes_requested',
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
+          unresolvedReviewThreads: 4,
+          unresolvedReviewThreadsTruncated: true,
         },
       });
       expect(derivePrAttention('s1', terminal)).toEqual({
+        isDraft: false,
         hasConflict: false,
         hasFailingCi: false,
         hasPendingCi: false,
         failingChecksCount: 0,
         failingChecks: [],
+        pendingChecksCount: 0,
+        pendingChecks: [],
+        isMergeReady: false,
+        isBehind: false,
+        isMergeBlocked: false,
+        unresolvedReviewThreadsCount: 0,
+        unresolvedReviewThreadsTruncated: false,
+        approvedByCount: 0,
+        approvedBy: [],
         hasNewComment: false,
         hasRemoteUpdate: false,
         commentsStale: false,
@@ -1266,5 +1282,265 @@ describe('prAttention', () => {
         ).hasPendingCi,
       ).toBe(false);
     }
+  });
+
+  it('derives pending details independently of a failing aggregate', () => {
+    const mixed = derivePrAttention(
+      's-mixed-checks',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
+        },
+      }),
+    );
+    expect(mixed.hasFailingCi).toBe(true);
+    expect(mixed.hasPendingCi).toBe(false);
+    expect(mixed.pendingChecks).toEqual(['CI / e2e']);
+    expect(mixed.pendingChecksCount).toBe(3);
+
+    const legacy = derivePrAttention(
+      's-legacy-checks',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'pending',
+        },
+      }),
+    );
+    expect(legacy.hasPendingCi).toBe(true);
+    expect(legacy.pendingChecksCount).toBe(0);
+    expect(legacy.pendingChecks).toEqual([]);
+  });
+
+  it('derives isDraft, isMergeReady, isBehind, isMergeBlocked, and unresolved review threads with per-clause guards', () => {
+    const baseClean = {
+      observedAt: '2026-12-01T10:00:00Z',
+      commentsObservedAt: '2026-12-01T10:00:00Z',
+      mergeable: 'mergeable' as const,
+      mergeStateStatus: 'clean' as const,
+      checks: 'passing' as const,
+      reviewDecision: 'approved' as const,
+    };
+
+    // CLEAN and HAS_HOOKS both yield isMergeReady when unblocked, including
+    // repos without required reviews where reviewDecision is absent (R2-1).
+    expect(
+      derivePrAttention('s-mr', pr({ activity: baseClean })).isMergeReady,
+    ).toBe(true);
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({ activity: { ...baseClean, mergeStateStatus: 'has_hooks' } }),
+      ).isMergeReady,
+    ).toBe(true);
+    const { reviewDecision: _noDecision, ...cleanWithoutDecision } = baseClean;
+    expect(
+      derivePrAttention('s-mr', pr({ activity: cleanWithoutDecision }))
+        .isMergeReady,
+    ).toBe(true);
+
+    // Each individual blocker clause prevents isMergeReady even if mergeStateStatus is clean.
+    const blockers = [
+      { isDraft: true },
+      { mergeStateStatus: 'draft' as const },
+      { mergeStateStatus: 'blocked' as const },
+      { mergeStateStatus: 'behind' as const },
+      { mergeStateStatus: 'unknown' as const },
+      { mergeStateStatus: 'unstable' as const },
+      { mergeable: 'conflicting' as const },
+      { checks: 'failing' as const },
+      { checks: 'pending' as const },
+      { reviewDecision: 'changes_requested' as const },
+      { reviewDecision: 'review_required' as const },
+      { unresolvedReviewThreads: 1 },
+      { commentsObservedAt: undefined },
+      { commentsObservedAt: '2026-12-01T09:55:00Z' },
+      {
+        commentsObservedAt: undefined,
+        latestComment: {
+          id: 'IC_legacy',
+          createdAt: '2026-12-01T09:50:00Z',
+        },
+      },
+    ];
+    for (const override of blockers) {
+      expect(
+        derivePrAttention(
+          's-mr',
+          pr({ activity: { ...baseClean, ...override } }),
+        ).isMergeReady,
+      ).toBe(false);
+    }
+
+    // isDraft triggers from either isDraft: true or mergeStateStatus: 'draft'.
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({ activity: { ...baseClean, isDraft: true } }),
+      ).isDraft,
+    ).toBe(true);
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({ activity: { ...baseClean, mergeStateStatus: 'draft' } }),
+      ).isDraft,
+    ).toBe(true);
+
+    // isBehind requires behind + non-draft + non-conflicting.
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({ activity: { ...baseClean, mergeStateStatus: 'behind' } }),
+      ).isBehind,
+    ).toBe(true);
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({
+          activity: {
+            ...baseClean,
+            mergeStateStatus: 'behind',
+            mergeable: 'conflicting',
+          },
+        }),
+      ).isBehind,
+    ).toBe(false);
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({
+          activity: {
+            ...baseClean,
+            isDraft: true,
+            mergeStateStatus: 'behind',
+          },
+        }),
+      ).isBehind,
+    ).toBe(false);
+
+    // isMergeBlocked surfaces only when no more specific blocker explains the gate.
+    expect(
+      derivePrAttention(
+        's-mr',
+        pr({ activity: { ...baseClean, mergeStateStatus: 'blocked' } }),
+      ).isMergeBlocked,
+    ).toBe(true);
+    for (const explained of [
+      { isDraft: true },
+      { mergeable: 'conflicting' as const },
+      { checks: 'failing' as const },
+      { checks: 'pending' as const },
+      { reviewDecision: 'changes_requested' as const },
+      { reviewDecision: 'review_required' as const },
+      { unresolvedReviewThreads: 2 },
+      { commentsObservedAt: undefined },
+      { commentsObservedAt: '2026-12-01T09:55:00Z' },
+      {
+        commentsObservedAt: undefined,
+        latestComment: {
+          id: 'IC_legacy',
+          createdAt: '2026-12-01T09:50:00Z',
+        },
+      },
+    ]) {
+      expect(
+        derivePrAttention(
+          's-mr',
+          pr({
+            activity: {
+              ...baseClean,
+              mergeStateStatus: 'blocked',
+              ...explained,
+            },
+          }),
+        ).isMergeBlocked,
+      ).toBe(false);
+    }
+
+    // Unresolved review threads count & truncation flag.
+    const threaded = derivePrAttention(
+      's-mr',
+      pr({
+        activity: {
+          ...baseClean,
+          unresolvedReviewThreads: 5,
+          unresolvedReviewThreadsTruncated: true,
+        },
+      }),
+    );
+    expect(threaded.unresolvedReviewThreadsCount).toBe(5);
+    expect(threaded.unresolvedReviewThreadsTruncated).toBe(true);
+    expect(threaded.isMergeReady).toBe(false);
+  });
+
+  it('derives approvedBy logins and count while clearing them on terminal or legacy PRs', () => {
+    const withApprovers = derivePrAttention(
+      's-approvers',
+      pr({
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          commentsObservedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+          approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+          approvedByTotal: 6,
+        },
+      }),
+    );
+    expect(withApprovers.approvedBy).toEqual([
+      'yiliang114',
+      'qwen-code-review-bot',
+    ]);
+    expect(withApprovers.approvedByCount).toBe(6);
+
+    const legacy = derivePrAttention(
+      's-approvers',
+      pr({
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+        },
+      }),
+    );
+    expect(legacy.approvedBy).toEqual([]);
+    expect(legacy.approvedByCount).toBe(0);
+
+    const merged = derivePrAttention(
+      's-approvers',
+      pr({
+        state: 'merged',
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+          approvedBy: ['yiliang114'],
+        },
+      }),
+    );
+    expect(merged.approvedBy).toEqual([]);
+    expect(merged.approvedByCount).toBe(0);
+  });
+
+  it('drops approver logins that outlived their approval: changes_requested or a missing decision clears them', () => {
+    // Only a later comment read replaces the list, so it can still name a
+    // reviewer whose approval GitHub's decision no longer counts.
+    const activity = {
+      observedAt: '2026-12-11T02:41:50Z',
+      commentsObservedAt: '2026-12-11T02:41:50Z',
+      approvedBy: ['yiliang114'],
+      approvedByTotal: 2,
+    };
+    const changesRequested = derivePrAttention(
+      's-approvers',
+      pr({ activity: { ...activity, reviewDecision: 'changes_requested' } }),
+    );
+    expect(changesRequested.approvedBy).toEqual([]);
+    expect(changesRequested.approvedByCount).toBe(0);
+
+    const undecided = derivePrAttention('s-approvers', pr({ activity }));
+    expect(undecided.approvedBy).toEqual([]);
+    expect(undecided.approvedByCount).toBe(0);
   });
 });
