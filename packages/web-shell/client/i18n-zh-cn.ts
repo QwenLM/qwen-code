@@ -1496,6 +1496,7 @@ export const ZH: Messages = {
   'session.unarchive': '取消归档',
   'session.unarchiveFailed': '取消归档失败。',
   'session.workspaceActionUnavailable': '该操作仅适用于项目会话。',
+  'session.backendActionUnavailable': '当前会话后端不支持此操作。',
   'common.save': '保存',
   'common.navigate': '↑↓ 导航',
   'common.next': '下一步',

@@ -10,25 +10,47 @@
 
 ## 改了什么
 
-`classify_pr` 的 `pick_runner` 现在发布两套路由，而不是一套，且两者都从同一份
-解析好的 fleet 标签赋值：
+`classify_pr` 的 `pick_runner` 从 `AUTHOR_ASSOCIATION` 推导出 `trusted_author`
+（`OWNER`、`MEMBER` 或 `COLLABORATOR` 为 `true`，其余为 `false`）并发布三套路由。
+常驻机群（persistent fleet）的分配统一取自解析好的 `fleet_runner` 阶梯
+（`["self-hosted", "linux", "x64", "ecs-qwen"]`，或当 `LINUX_RUNNER_FLEET=arm64`
+时为 `["self-hosted", "linux", "arm64"]`）；而未受信的跨 fork PR（`EVENT_NAME == "pull_request"`、
+`SAME_REPO == "false"`、`trusted_author == "false"`）除非被 `ECS_DISABLED=true` 或
+`LINUX_RUNNER_FLEET=hosted` 覆盖，否则在 `pr_test_runner` 与 `lint_runner` 上都会
+路由到一次性容器池 `["self-hosted", "ecs-qwen-ephemeral"]`：
 
-| 输出            | 接纳对象                                                                                    | 读取方                                                                                                                                                                            |
-| --------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ubuntu_runner` | 同仓库 head、`OWNER` / `MEMBER` / `COLLABORATOR` 作者、`merge_group`、`push`，其余走 hosted | `integration_cli`、`web_shell_e2e_smoke`（`test` 已改读 `pr_test_runner`；本文被 [2026-11-07-ephemeral-container-runners](2026-11-07-ephemeral-container-runners.zh-CN.md) 取代） |
-| `lint_runner`   | 每一个 `pull_request`，未受信 fork 也算；其余情况与 `ubuntu_runner` 相同                    | `lint_and_static`、`integration_no_ak`（2026-11-02 加入）                                                                                                                         |
+| 输出             | 接纳对象                                                                                                                                                                                        | 读取方                                                                                                                                                                                                      |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ubuntu_runner`  | 同仓库 head（`SAME_REPO=true`）、`trusted_author=true`（`OWNER` / `MEMBER` / `COLLABORATOR`）、`merge_group`、`push`、`self-hosted` / `self-hosted-arm64` 的 `workflow_dispatch`，其余走 hosted | `test_ubuntu`、`web_shell_e2e_smoke`、`web_shell_e2e_smoke_result`、`integration_no_ak_result`、`integration_cli`                                                                                           |
+| `pr_test_runner` | 继承 `ubuntu_runner`；未受信跨 fork PR（`SAME_REPO=false && trusted_author=false`）路由到 `["self-hosted", "ecs-qwen-ephemeral"]`                                                               | `test_build`、`test`（2026-11-07；见 [2026-11-07-ephemeral-container-runners](2026-11-07-ephemeral-container-runners.zh-CN.md)）                                                                            |
+| `lint_runner`    | 继承 `ubuntu_runner`；未受信跨 fork PR（`SAME_REPO=false && trusted_author=false`）路由到 `["self-hosted", "ecs-qwen-ephemeral"]`                                                               | `lint_and_static`、`integration_no_ak`（2026-11-02 加入；fork 路由已于 2026-11-07 迁至 `ecs-qwen-ephemeral`，见 [2026-11-07-ephemeral-container-runners](2026-11-07-ephemeral-container-runners.zh-CN.md)） |
 
-`classify_pr` 自身的 runner 走 association 门禁的 ECS（kill-switch 除外）：
-同仓库 head、`OWNER` / `MEMBER` / `COLLABORATOR` 的 fork 作者、`merge_group`、
-`push` 与 `workflow_dispatch` 进池——但 `linux_runner` 输入为 `hosted` 的调度
-除外，按下方 2026-11-14 修订仍走 hosted；不可信 fork PR 退回 `ubuntu-latest`。
-门禁 job 只执行可信 base-SHA 的代码、拿只读 token——暴露面严格小于 lint 车道。
+`classify_pr` 自身的 runner 走受规范仓库身份约束的 association 门禁 ECS
+（`github.repository == 'QwenLM/qwen-code'`，kill-switch 除外）：在
+`QwenLM/qwen-code` 内，同仓库 head、`OWNER` / `MEMBER` / `COLLABORATOR` 的 fork
+作者、`merge_group`、`push` 与 `workflow_dispatch` 进池——但 `linux_runner` 输入为
+`hosted` 的调度除外，按下方 2026-11-14 修订仍走 hosted；不可信 fork PR 以及任何
+非规范仓库（例如名为 `qwen-code` 的 fork）内的运行退回 `ubuntu-latest`。门禁 job
+只执行可信 base-SHA 的代码、拿只读 token——暴露面严格小于 lint 车道。
 
-2026-11-14（PR #17178）反转了 2026-10-31 把门禁扩到无条件 ECS 的决定：门禁
-很轻量，不可信 fork 排 hosted 队的延迟可以接受，而默认把未评审 fork 挡在持久
-池外是值得的。这是吞吐策略，不是围栏——fork 能改写这条 `runs-on`（见下方
-残余面说明）。association 门禁仍在真正约束重 PR 代码执行的地方生效：
-`ubuntu_runner`（test 车道与仅 merge-queue 的 CLI 集成车道读取）。
+2026-11-14（PR #17178）反转了 2026-10-31 把门禁扩到无条件 ECS 的决定，并在
+`classify_pr` 的 `runs-on` 上加入了 `github.repository == 'QwenLM/qwen-code'`
+合取项：门禁很轻量，不可信 fork 排 hosted 队的延迟可以接受，默认把未评审 fork
+挡在持久池外是值得的，同时避免名为 `qwen-code` 的 fork 在不可达的上游池上无限排队。
+这是吞吐策略，不是围栏——fork 能改写这条 `runs-on`（见下方残余面说明）。注意
+`pick_runner` 本身目前尚未携带 `github.repository == 'QwenLM/qwen-code'` 守卫
+（另见 #17222；PR #17231 已未合并关闭）。association 门禁仍在 `ubuntu_runner`
+（`integration_cli`、`web_shell_e2e_smoke` 及结果汇总 job）上约束常驻池执行，并
+在 `pr_test_runner` 与 `lint_runner` 上划分常驻机群与 `ecs-qwen-ephemeral` 路由。
+
+2026-11-07（PR #16551）：`lint_runner`（`lint_and_static`、`integration_no_ak`）
+与 `pr_test_runner`（`test_build`、`test`）上的未受信跨 fork PR
+（`SAME_REPO=false && trusted_author=false`）从共享常驻 ECS 池迁至一次性容器池
+`["self-hosted", "ecs-qwen-ephemeral"]`，且不依赖仓库变量（fork 触发的运行拿到的
+仓库变量为空，因此只要 `ECS_DISABLED != "true"` 且 `LINUX_RUNNER_FLEET != "hosted"`
+即直接命中一次性池分支）。同仓库 PR 与 `trusted_author=true` 的 PR 继续使用解析好的
+常驻 `fleet_runner`。容器生命周期与部署边界见
+[2026-11-07-ephemeral-container-runners](2026-11-07-ephemeral-container-runners.zh-CN.md)。
 
 2026-11-02：`integration_no_ak` 加入 `lint_runner`。与 lint 同信任类——该车
 道从 checkout 与 install 步骤起就执行 fork 代码（生命周期脚本加
@@ -52,9 +74,14 @@ scripts/prepare.js）——但按构造零密钥：集成门禁清空所有模�
 
 ## 为什么可以接纳未受信 fork
 
-这条车道的定位是"判决只取决于代码树的那批检查"。把它放到自建池纯粹是吞吐决定：
-每个 PR 往返一次 hosted 会拖慢真正卡合并的检查。代价是 PR 代码——`pnpm install`
-的生命周期脚本与 lint/static 工具链——现在会在共享池上执行，作者并未经过任何审核。
+这条车道的定位是"判决只取决于代码树的那批检查"。把它放到自托管 runner 上纯粹是
+吞吐决定：每个 PR 往返一次 hosted 会拖慢真正卡合并的检查。在 2026-10-31 的原始
+决定中，代价是 PR 代码——`pnpm install` 的生命周期脚本与 lint/static 工具链——会在
+共享常驻 ECS 池上执行，作者并未经过审核。自 2026-11-07（PR #16551）起，默认路由
+已将未受信跨 fork PR（`SAME_REPO=false && trusted_author=false`）送往一次性容器池
+`["self-hosted", "ecs-qwen-ephemeral"]` 而非常驻 `ecs-qwen` 池，同仓库与
+`trusted_author` PR 则继续留在常驻机群。由于 `pull_request` 运行仍执行 PR 自己的
+workflow YAML，下文的 per-run HOME 隔离与残余风险说明对常驻池依然有效。
 
 ## 隔离边界（以及它的洞）
 
@@ -84,7 +111,8 @@ job 级 `env` 读不到 `runner` 上下文（GitHub 会拒绝整个 workflow 文
   替换三种写法**都**让投毒字节落地（`reused 1, downloaded 0`），只有让 mtime
   保持被 bump 的状态才会触发重新拉取。所以门控依据是信任而非校验：
   `SHARED_STORE_ELIGIBLE` 要求 `runner.environment == 'self-hosted'`，并排除
-  `pick_runner` 分配给不可信 fork 的 `ephemeral` 池。那些 fork 保持 per-run 数据
+  `pick_runner` 分配给不可信 fork 的 `ecs-qwen-ephemeral` 池
+  （`!contains(needs.classify_pr.outputs.lint_runner, 'ephemeral')`）。那些 fork 保持 per-run 数据
   目录，仍付冷装成本。受信任 fleet 上 `verifyStoreIntegrity` 也必须保持默认值
   （它是那里的损坏防护网），且两个配置面都被钉住——pnpm 除 `.npmrc` 外也会从
   `pnpm-workspace.yaml` 读该设置。
@@ -153,16 +181,22 @@ smoke 60、no-AK 集成 30。
 
 `.github/scripts/ci-runner-routing.test.mjs`（在 `HELPER_TESTS` 里，因此门禁
 每个 full-profile PR）钉住：门禁 job 在全 association 矩阵下的 association
-门禁默认路由（可信/同仓库 → ECS、不可信 fork → hosted、kill-switch 对所有人
-退回，且 merge_group/push/dispatch 进 ECS）、把 association 与 head-repo 子句
-作为防漂移保留的结构断言（不是围栏——fork 会改写整份 YAML）、生产者绑定
-（`classify_pr.outputs.lint_runner` ← `pick_runner`）、真实选择器 shell 在全
-association/事件矩阵下的行为、`lint_runner` 的两车道范围（超集必须更新本记录）、
-首步发布的 run 唯一 HOME（先清后建、共享可校验缓存）、清理步骤先于收集器、
-以及两个输出在未建模的 fleet 值下仍走同一份标签。
+门禁默认路由（可信/同仓库 → ECS、不可信 fork → hosted、`github.repository == 'QwenLM/qwen-code'`
+让名为 `qwen-code` 的 fork 留在 hosted、kill-switch 对所有人退回、`workflow_dispatch`
+遵守 `linux_runner=hosted`，以及 `merge_group`/`push` 进 ECS）、把 association
+与 head-repo 子句作为防漂移保留的结构断言（不是围栏——fork 会改写整份 YAML）、
+生产者绑定（`classify_pr.outputs.pr_test_runner` 与 `lint_runner` ← `pick_runner`）、真实 `pick_runner` shell 在全 association /
+事件 / fleet / kill-switch 矩阵下的行为（校验 `trusted_author` 推导，以及未受信
+跨 fork PR 将 `pr_test_runner` 与 `lint_runner` 同时路由到
+`["self-hosted", "ecs-qwen-ephemeral"]` 且标签与
+`scripts/ci/ephemeral-runner/config.example.json` 一致）、记录的车道范围
+（`lint_runner` 覆盖 `lint_and_static` 与 `integration_no_ak`；`pr_test_runner`
+覆盖 `test_build` 与 `test`）、首步发布的 run 唯一 HOME（先清后建、共享可校验缓存，
+以及 `SHARED_STORE_ELIGIBLE` 排除 `ephemeral`）、清理步骤先于收集器、以及信任子句
+成立时 `ubuntu_runner` 与 `lint_runner` 在未建模的 fleet 值下仍走同一份标签。
 `scripts/tests/ci-platform-lanes.test.js` 钉住
-`runs-on` 字面量（lint 读 `lint_runner`、test 读 `ubuntu_runner`），并按各车道
-自己的路由输出求值 timeout；注意该套件在 test job 的旁路 lane 上对每个
+`runs-on` 字面量（`lint_and_static` 读 `lint_runner`、`test` 读 `pr_test_runner`），
+并按各车道自己的路由输出求值 timeout；注意该套件在 test job 的旁路 lane 上对每个
 full-profile PR 运行。路由电池在 lint_and_static 的依赖安装之后运行（它
 import `yaml` 包，进不了免依赖快车道），且对 `github_ci_only` PR 在其自身
 的 run 里根本不跑——被剥掉的隔离要等下一个 full-profile PR 或 main push
@@ -178,12 +212,20 @@ lane。
   并注明 association 门禁对改写 workflow YAML 的 fork 不可强制，因此接受范围
   覆盖上述残余暴露面，而不是一道单车道围栏。欢迎第二位维护者确认（triage
   stage-3 正是因此暂缓）；这是人的决定，不是代码变更。
+- 2026-11-07 修订（PR #16551）：未受信跨 fork PR
+  （`SAME_REPO=false && trusted_author=false`，其中 `trusted_author` 由
+  `OWNER` / `MEMBER` / `COLLABORATOR` 推导）在 `pr_test_runner`（`test_build`、
+  `test`）与 `lint_runner`（`lint_and_static`、`integration_no_ak`）上均从常驻
+  `ecs-qwen` 机群迁至一次性容器池 `["self-hosted", "ecs-qwen-ephemeral"]`，而
+  `ubuntu_runner` 对这类 fork 仍走 hosted。见
+  [2026-11-07-ephemeral-container-runners](2026-11-07-ephemeral-container-runners.zh-CN.md)。
 - 2026-11-14 修订（PR #17178）：classify_pr 门禁回到 association 门禁的默认
-  路由（不可信 fork → hosted），反转上面同日扩到无条件 ECS 的决定。门禁足够
-  轻量，hosted 排队延迟可以接受，且默认路由应把未评审 fork 挡在持久池外。
-  风险接受不变——池已在 lint 与 no-AK 车道执行 fork 代码，association 门禁
-  仍是吞吐策略、不是可强制边界（fork 会改写 workflow YAML）。dispatch 路由
-  不再无条件：门禁改为跟随 `linux_runner` 输入，`hosted` 落 `ubuntu-latest`，
+  路由（不可信 fork → hosted），并在 `classify_pr` 的 `runs-on` 上增加仓库身份
+  合取项 `github.repository == 'QwenLM/qwen-code'`（使名为 `qwen-code` 的 fork
+  退回 `ubuntu-latest`，不再在不可达的上游池上无限排队），反转上面同日扩到无条件
+  ECS 的决定。门禁足够轻量，hosted 排队延迟可以接受，且默认路由应把未评审 fork
+  挡在持久池外。风险接受不变——association 门禁仍是吞吐策略、不是可强制边界（fork
+  会改写 workflow YAML）。dispatch 路由不再无条件：门禁改为跟随 `linux_runner` 输入，`hosted` 落 `ubuntu-latest`，
   `self-hosted` 与 `self-hosted-arm64` 落 `ecs-qwen`。这是本次修订记录的行为
   变化——无条件门禁不带任何 event 子句、一律送 `ecs-qwen`——所以移动的不只是
   不可信 fork 的 classify，dispatch 这条边也一并变了（ECS → hosted）。
@@ -197,9 +239,11 @@ lane。
   恰恰是没人会接走门禁的时候。
 - PR 自身 CI 在池上验证路由管道（作者是 collaborator，该运行中两个输出一致）；
   fork 分歧由路由回归矩阵证明，其首个线上端到端见证是下一个不可信 fork PR。
-- 另行拥有的后续：磁盘下限门覆盖 `/tmp` inode；fleet metadata 加固；`test`
-  车道固定 `qwen-ci-home` 的持久化问题；若重新审视已接受的残余暴露面，则建
-  隔离 fleet。2026-11-27 已落地：两条 ungated 车道的热共享 pnpm store，通过
+- 另行拥有的后续：`pick_runner` 内部的仓库身份守卫（当前仅 `classify_pr`
+  自身的 `runs-on` 检查 `github.repository == 'QwenLM/qwen-code'`；PR #17231
+  未合并关闭后 #17222 仍处于开放状态）；磁盘下限门覆盖 `/tmp` inode；fleet
+  metadata 加固；`test` 车道固定 `qwen-ci-home` 的持久化问题；若重新审视已接受的
+  残余暴露面，则建隔离 fleet。2026-11-27 已落地：两条 ungated 车道的热共享 pnpm store，通过
   `XDG_DATA_HOME` 并置于信任门控之后（见上文隔离边界）。该修订的初稿曾用
   pnpm 的「每次命中校验」为共享作论证，评审证伪了它——size 与 mtime 一致时
   校验被跳过，保持元数据的写入会被采纳——门控依据因此从「内容可校验的路径」
