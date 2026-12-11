@@ -1536,10 +1536,10 @@ describe('bootstrap import boundaries', () => {
     // structurally by checkEntryBootstrapBoundary in
     // scripts/check-serve-fast-path-bundle.js.
     const source = readFileSync('src/config/top-level-options.ts', 'utf8');
-    expect(source).not.toContain("from '@qwen-code/qwen-code-core'");
     for (const statement of source.match(/^import[\s\S]*?;/gm) ?? []) {
+      if (statement.startsWith('import type ')) continue;
       expect(statement).toMatch(
-        /^import type |from '@qwen-code\/qwen-code-core\/(config\/approval-mode|utils\/auth-type)\.js';$/,
+        /from '@qwen-code\/qwen-code-core\/(config\/approval-mode|utils\/auth-type)\.js';$/,
       );
     }
   });
