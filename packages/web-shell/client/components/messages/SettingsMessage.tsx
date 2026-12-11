@@ -545,13 +545,29 @@ export function SettingsMessage({
   // the Workspace tab would only offer rows whose session-routed writes are
   // refused (the UI language row). Start on the User tab there instead.
   const defaultScope: Scope = workspaceSettingsWritable ? 'workspace' : 'user';
-  const [scope, setScope] = useState<Scope>(initialScope ?? defaultScope);
-  const appliedInitialScopeRef = useRef<Scope | undefined>(initialScope);
+  // A standalone session cannot write workspace settings, so a deep-linked or
+  // bookmarked `scope=workspace` must clamp to User instead of offering rows
+  // whose saves the session refuses.
+  const resolveScope = useCallback(
+    (next?: Scope): Scope =>
+      workspaceSettingsWritable ? (next ?? defaultScope) : 'user',
+    [workspaceSettingsWritable, defaultScope],
+  );
+  const [scope, setScope] = useState<Scope>(() => resolveScope(initialScope));
+  const appliedInitialScopeRef = useRef<Scope | undefined>(undefined);
   useEffect(() => {
     if (initialScope === appliedInitialScopeRef.current) return;
     appliedInitialScopeRef.current = initialScope;
-    if (initialScope) setScope(initialScope);
-  }, [initialScope]);
+    if (initialScope) {
+      const resolved = resolveScope(initialScope);
+      setScope(resolved);
+      // Repair the URL when the clamp overrides the requested scope so a
+      // reload or shared link does not keep claiming the unhonored tab.
+      if (resolved !== initialScope) {
+        onNavigationChange?.({ scope: resolved });
+      }
+    }
+  }, [initialScope, resolveScope, onNavigationChange]);
   const [activeCategory, setActiveCategory] = useState('');
   const appliedInitialCategoryRef = useRef<string | undefined>(undefined);
   const navRef = useRef<HTMLElement | null>(null);
@@ -567,162 +583,170 @@ export function SettingsMessage({
   const hasArrowKeyHistory = arrowKeyHistory !== null;
   const hasNotifications = notifications !== undefined;
   const showInitialLoading = loading && !status;
-  const categories = useMemo(() => {
-    const visibleSettings = settings.filter(
-      (setting) =>
-        !HIDDEN_SETTING_KEYS.has(setting.key) &&
-        !LIVE_SETTING_KEYS.has(setting.key) &&
-        (scope === 'user' || setting.key !== 'general.displayLanguage'),
-    );
-    const groups: SettingsPageCategory[] = groupByCategory(visibleSettings).map(
-      (group) => ({
+  const buildCategories = useCallback(
+    (forScope: Scope): SettingsPageCategory[] => {
+      const visibleSettings = settings.filter(
+        (setting) =>
+          !HIDDEN_SETTING_KEYS.has(setting.key) &&
+          !LIVE_SETTING_KEYS.has(setting.key) &&
+          (forScope === 'user' || setting.key !== 'general.displayLanguage'),
+      );
+      const groups: SettingsPageCategory[] = groupByCategory(
+        visibleSettings,
+      ).map((group) => ({
         id: group.category,
         label: formatSettingCategory(group.category, t),
         items: group.items.map((setting) => ({
           type: 'setting' as const,
           setting,
         })),
-      }),
-    );
-    const localItems: LocalSettingItem[] = [
-      { type: 'local', localKey: 'chatWidth' },
-    ];
-    if (hasArrowKeyHistory) {
-      localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
-    }
-    const uiGroup =
-      groups.find((group) => group.id === 'UI') ??
-      groups.find((group) =>
-        group.items.some(
+      }));
+      const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'chatWidth' },
+      ];
+      if (hasArrowKeyHistory) {
+        localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
+      }
+      const uiGroup =
+        groups.find((group) => group.id === 'UI') ??
+        groups.find((group) =>
+          group.items.some(
+            (item) =>
+              item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
+          ),
+        );
+      if (uiGroup) {
+        const themeIndex = uiGroup.items.findIndex(
           (item) =>
             item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
-        ),
-      );
-    if (uiGroup) {
-      const themeIndex = uiGroup.items.findIndex(
-        (item) =>
-          item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
-      );
-      uiGroup.items.splice(themeIndex + 1, 0, ...localItems);
-    } else {
-      groups.push({
-        id: 'UI',
-        label: formatSettingCategory('UI', t),
-        items: localItems,
-      });
-    }
-    if (hasNotifications) {
-      (uiGroup?.items ?? localItems).push({
-        type: 'local',
-        localKey: 'browserNotifications',
-      });
-    }
-    if (liveSetup?.supported) {
-      const experimental = groups.find((group) => group.id === 'Experimental');
-      if (experimental) {
-        experimental.items.unshift({ type: 'live' });
+        );
+        uiGroup.items.splice(themeIndex + 1, 0, ...localItems);
       } else {
         groups.push({
-          id: 'Experimental',
-          label: formatSettingCategory('Experimental', t),
-          items: [{ type: 'live' }],
+          id: 'UI',
+          label: formatSettingCategory('UI', t),
+          items: localItems,
         });
       }
-    }
-    const daemon = groups.find((group) => group.id === 'Daemon');
-    if (daemon) {
-      daemon.items.unshift({ type: 'local-control' });
-    } else {
-      groups.push({
-        id: 'Daemon',
-        label: formatSettingCategory('Daemon', t),
-        items: [{ type: 'local-control' }],
-      });
-    }
-    if (modelManagementSectionProps && !showInitialLoading) {
-      const model = groups.find((group) => group.id === 'Model');
-      if (model) model.items.push({ type: 'model-management' });
-      else
-        groups.push({
-          id: 'Model',
-          label: formatSettingCategory('Model', t),
-          items: [{ type: 'model-management' }],
+      if (hasNotifications) {
+        (uiGroup?.items ?? localItems).push({
+          type: 'local',
+          localKey: 'browserNotifications',
         });
-    }
-    if (connections) {
-      groups.push({
-        id: 'Connections',
-        label: formatSettingCategory('Connections', t),
-        items: [{ type: 'connections' }],
-      });
-    }
-    if (archivedSessions) {
-      groups.push({
-        id: 'Archived',
-        label: formatSettingCategory('Archived', t),
-        items: [{ type: 'archived-sessions' }],
-      });
-    }
-    // Extra directories are a workspace-scope concept; the User tab has no
-    // equivalent list to show.
-    if (workspaceDirectoriesSection && scope === 'workspace') {
-      groups.push({
-        id: 'Workspace',
-        label: t('workspaceDirectories.title'),
-        items: [{ type: 'workspace-directories' }],
-      });
-    }
-    // The desktop Conversations root is a shell-level choice, not a daemon
-    // workspace/user setting, so it shows under both scope tabs.
-    if (desktopConversationsSection) {
-      groups.push({
-        id: 'Desktop',
-        label: formatSettingCategory('Desktop', t),
-        items: [{ type: 'desktop-conversations' }],
-      });
-    }
-    return groups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter((item) => {
-          if (item.type === 'setting') {
-            return isSettingVisible(item.setting.key, presentation);
-          }
-          const id =
-            item.type === 'local'
-              ? LOCAL_SETTING_IDS[item.localKey]
-              : item.type === 'live'
-                ? 'builtin:live-setup'
-                : item.type === 'local-control'
-                  ? 'builtin:local-control'
-                  : item.type === 'connections'
-                    ? 'builtin:connections'
-                    : item.type === 'archived-sessions'
-                      ? 'builtin:archived-sessions'
-                      : item.type === 'workspace-directories'
-                        ? 'builtin:workspace-directories'
-                        : item.type === 'desktop-conversations'
-                          ? 'builtin:desktop-conversations'
-                          : 'builtin:model-management';
-          return isItemVisible(id, presentation);
-        }),
-      }))
-      .filter((group) => group.items.length > 0);
-  }, [
-    liveSetup,
-    settings,
-    t,
-    hasArrowKeyHistory,
-    hasNotifications,
-    modelManagementSectionProps,
-    connections,
-    archivedSessions,
-    workspaceDirectoriesSection,
-    desktopConversationsSection,
-    scope,
-    presentation,
-    showInitialLoading,
-  ]);
+      }
+      if (liveSetup?.supported) {
+        const experimental = groups.find(
+          (group) => group.id === 'Experimental',
+        );
+        if (experimental) {
+          experimental.items.unshift({ type: 'live' });
+        } else {
+          groups.push({
+            id: 'Experimental',
+            label: formatSettingCategory('Experimental', t),
+            items: [{ type: 'live' }],
+          });
+        }
+      }
+      const daemon = groups.find((group) => group.id === 'Daemon');
+      if (daemon) {
+        daemon.items.unshift({ type: 'local-control' });
+      } else {
+        groups.push({
+          id: 'Daemon',
+          label: formatSettingCategory('Daemon', t),
+          items: [{ type: 'local-control' }],
+        });
+      }
+      if (modelManagementSectionProps && !showInitialLoading) {
+        const model = groups.find((group) => group.id === 'Model');
+        if (model) model.items.push({ type: 'model-management' });
+        else
+          groups.push({
+            id: 'Model',
+            label: formatSettingCategory('Model', t),
+            items: [{ type: 'model-management' }],
+          });
+      }
+      if (connections) {
+        groups.push({
+          id: 'Connections',
+          label: formatSettingCategory('Connections', t),
+          items: [{ type: 'connections' }],
+        });
+      }
+      if (archivedSessions) {
+        groups.push({
+          id: 'Archived',
+          label: formatSettingCategory('Archived', t),
+          items: [{ type: 'archived-sessions' }],
+        });
+      }
+      // Extra directories are a workspace-scope concept; the User tab has no
+      // equivalent list to show.
+      if (workspaceDirectoriesSection && forScope === 'workspace') {
+        groups.push({
+          id: 'Workspace',
+          label: t('workspaceDirectories.title'),
+          items: [{ type: 'workspace-directories' }],
+        });
+      }
+      // The desktop Conversations root is a shell-level choice, not a daemon
+      // workspace/user setting, so it shows under both scope tabs.
+      if (desktopConversationsSection) {
+        groups.push({
+          id: 'Desktop',
+          label: formatSettingCategory('Desktop', t),
+          items: [{ type: 'desktop-conversations' }],
+        });
+      }
+      return groups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => {
+            if (item.type === 'setting') {
+              return isSettingVisible(item.setting.key, presentation);
+            }
+            const id =
+              item.type === 'local'
+                ? LOCAL_SETTING_IDS[item.localKey]
+                : item.type === 'live'
+                  ? 'builtin:live-setup'
+                  : item.type === 'local-control'
+                    ? 'builtin:local-control'
+                    : item.type === 'connections'
+                      ? 'builtin:connections'
+                      : item.type === 'archived-sessions'
+                        ? 'builtin:archived-sessions'
+                        : item.type === 'workspace-directories'
+                          ? 'builtin:workspace-directories'
+                          : item.type === 'desktop-conversations'
+                            ? 'builtin:desktop-conversations'
+                            : 'builtin:model-management';
+            return isItemVisible(id, presentation);
+          }),
+        }))
+        .filter((group) => group.items.length > 0);
+    },
+    [
+      liveSetup,
+      settings,
+      t,
+      hasArrowKeyHistory,
+      hasNotifications,
+      modelManagementSectionProps,
+      connections,
+      archivedSessions,
+      workspaceDirectoriesSection,
+      desktopConversationsSection,
+      presentation,
+      showInitialLoading,
+    ],
+  );
+  const categories = useMemo(
+    () => buildCategories(scope),
+    [buildCategories, scope],
+  );
 
   const categoryIdsKey = categories.map((category) => category.id).join('\0');
   const hasConnectionsCategory = categories.some(
@@ -780,10 +804,18 @@ export function SettingsMessage({
     const last = nav.lastElementChild;
     if (!first || !last) return;
     const navRect = nav.getBoundingClientRect();
+    // Compare against the content box, not the border box: the nav's inline
+    // padding would otherwise swallow any overflow smaller than the padding
+    // and hide the cue while the strip is still scrollable.
+    const style = window.getComputedStyle(nav);
+    const contentLeft =
+      navRect.left + (Number.parseFloat(style.paddingLeft) || 0);
+    const contentRight =
+      navRect.right - (Number.parseFloat(style.paddingRight) || 0);
     const firstRect = first.getBoundingClientRect();
     const lastRect = last.getBoundingClientRect();
-    const left = Math.min(firstRect.left, lastRect.left) < navRect.left - 1;
-    const right = Math.max(firstRect.right, lastRect.right) > navRect.right + 1;
+    const left = Math.min(firstRect.left, lastRect.left) < contentLeft - 1;
+    const right = Math.max(firstRect.right, lastRect.right) > contentRight + 1;
     setNavOverflow((prev) =>
       prev.left === left && prev.right === right ? prev : { left, right },
     );
@@ -799,6 +831,12 @@ export function SettingsMessage({
         ? new ResizeObserver(updateNavOverflow)
         : undefined;
     observer?.observe(nav);
+    // Observe the pills too: a UI-language switch widens every label without
+    // changing the nav's own box or the category ids, so only the buttons'
+    // resize reveals the new overflow.
+    for (const button of categoryButtonRefs.current.values()) {
+      observer?.observe(button);
+    }
     return () => {
       nav.removeEventListener('scroll', updateNavOverflow);
       observer?.disconnect();
@@ -1102,8 +1140,29 @@ export function SettingsMessage({
         className="flex min-h-0 flex-1 flex-col gap-0"
         onValueChange={(next) => {
           const nextScope = next as Scope;
+          // Mark the user-chosen scope as applied so echoing it back through
+          // initialScope does not trigger the deep-link clamp on a deliberate
+          // manual switch (e.g. inspecting Workspace settings in standalone).
+          appliedInitialScopeRef.current = nextScope;
           setScope(nextScope);
-          onNavigationChange?.({ scope: nextScope });
+          const nextCategories = buildCategories(nextScope);
+          if (
+            nextCategories.some((category) => category.id === activeCategory)
+          ) {
+            onNavigationChange?.({ scope: nextScope });
+            return;
+          }
+          // The next scope no longer offers the active category (e.g. the
+          // workspace-only Workspace group). Emit the resolved fallback
+          // category (or undefined to clear when none remain) so the URL never
+          // claims a hidden category.
+          const resolved =
+            initialCategory &&
+            nextCategories.some((category) => category.id === initialCategory)
+              ? initialCategory
+              : nextCategories[0]?.id;
+          if (resolved) setActiveCategory(resolved);
+          onNavigationChange?.({ scope: nextScope, category: resolved });
         }}
       >
         {restartPending &&
@@ -1400,9 +1459,16 @@ export function SettingsMessage({
                                         variant="outline"
                                         size="sm"
                                         className="max-md:min-h-10"
-                                        onClick={() =>
-                                          selectCategory('Connections')
-                                        }
+                                        onClick={() => {
+                                          selectCategory('Connections');
+                                          // The pressed button unmounts with
+                                          // the swapped item group; move focus
+                                          // to the destination nav pill so
+                                          // keyboard users do not drop to body.
+                                          categoryButtonRefs.current
+                                            .get('Connections')
+                                            ?.focus();
+                                        }}
                                       >
                                         <CableIcon
                                           data-icon="inline-start"

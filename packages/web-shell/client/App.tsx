@@ -13226,7 +13226,13 @@ export function App({
   }, [notifyControlledSplitClose, openPanel]);
   const canOpenLocalControlSettings =
     settingsAvailable &&
+    hostSidebar?.footer !== false &&
+    (hostSidebar?.footer?.items?.includes('settings') ?? true) &&
     isItemVisible('builtin:local-control', settingsPresentation);
+  const canOpenDaemonStatus =
+    !managedMode &&
+    hostSidebar?.footer !== false &&
+    (hostSidebar?.footer?.items?.includes('daemonStatus') ?? true);
   // Built-in pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -28805,7 +28811,9 @@ export function App({
                             initialScope={settingsInitialScope}
                             onNavigationChange={handleSettingsNavigationChange}
                             onOpenDaemonStatus={
-                              !managedMode ? handleOpenDaemonStatus : undefined
+                              canOpenDaemonStatus
+                                ? handleOpenDaemonStatus
+                                : undefined
                             }
                             onLanguageChange={(nextLanguage, scope) =>
                               handleSettingsLanguageChange(

@@ -2120,7 +2120,16 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
     expect(excluded.textContent).not.toContain('Usage Statistics');
   });
 
-  it('scrolls the active category button into view on deep link, manual switch, and async load, and degrades safely without scrollIntoView', () => {
+  it('scrolls the active category button into view on deep link, manual switch, and async load, and degrades safely without scrollIntoView', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
+    );
     const scrollIntoView = vi.fn();
     const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
     HTMLElement.prototype.scrollIntoView = scrollIntoView;
@@ -2182,36 +2191,211 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
         inline: 'center',
         block: 'nearest',
       });
+      expect(scrollIntoView.mock.instances.at(-1)).toBe(reviewBtn);
 
       scrollIntoView.mockClear();
       const daemonBtn = Array.from(
         container.querySelectorAll<HTMLButtonElement>('nav button'),
       ).find((btn) => btn.textContent?.startsWith('Daemon'));
-      act(() => daemonBtn!.click());
+      await act(async () => {
+        daemonBtn!.click();
+        await Promise.resolve();
+      });
       expect(scrollIntoView).toHaveBeenCalledWith({
         inline: 'center',
         block: 'nearest',
       });
-    } finally {
-      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
-    }
+      expect(scrollIntoView.mock.instances.at(-1)).toBe(daemonBtn);
 
-    // Safe degradation when jsdom/host omits scrollIntoView.
-    const saved = HTMLElement.prototype.scrollIntoView;
-    // @ts-expect-error testing missing DOM method fallback
-    HTMLElement.prototype.scrollIntoView = undefined;
-    try {
+      // Safe degradation when jsdom/host omits scrollIntoView.
+      // @ts-expect-error testing missing DOM method fallback
+      HTMLElement.prototype.scrollIntoView = undefined;
       expect(() =>
         renderPanel(makeState([boolSetting()], vi.fn()), {
           initialCategory: 'Daemon',
         }),
       ).not.toThrow();
+      await act(async () => {
+        await Promise.resolve();
+      });
     } finally {
-      HTMLElement.prototype.scrollIntoView = saved;
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+      vi.unstubAllGlobals();
     }
   });
 
-  it('portals OutputLanguageCombobox into WebShellPortalRoot and preserves touch tap selection when blur precedes click', async () => {
+  it('consumes pending initialCategory on manual click before async descriptors arrive', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    const renderWith = (descriptors: DaemonSettingDescriptor[]) =>
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={makeState(descriptors, vi.fn())}
+              onLanguageChange={vi.fn()}
+              onSubDialog={vi.fn()}
+              onThemeChange={vi.fn()}
+              chatWidthMode="1000"
+              onChatWidthModeChange={vi.fn()}
+              initialCategory="Review"
+            />
+          </I18nProvider>,
+        );
+      });
+
+    // Mount before review.* arrives; user manually picks UI.
+    renderWith([]);
+    const uiBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((btn) => btn.textContent?.startsWith('UI'));
+    expect(uiBtn).toBeTruthy();
+    act(() => uiBtn!.click());
+
+    // Review arrives asynchronously; manual UI choice must not snap back.
+    renderWith([
+      {
+        ...boolSetting(),
+        key: 'review.strict',
+        category: 'General',
+        label: 'Strict Review',
+      },
+    ]);
+    const active = container.querySelector<HTMLButtonElement>(
+      'nav button[aria-current="page"]',
+    );
+    expect(active?.textContent).toContain('UI');
+  });
+
+  it('measures content-box scroll cues (even when overflow <= padding) and re-measures when pills resize', () => {
+    const observed: Element[] = [];
+    let resizeCallback: (() => void) | undefined;
+    class FakeResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = () => cb([], this as unknown as ResizeObserver);
+      }
+      observe(el: Element) {
+        observed.push(el);
+      }
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    const originalGetComputedStyle = window.getComputedStyle;
+    try {
+      const container = renderPanel(
+        makeState(
+          [
+            boolSetting(),
+            {
+              ...boolSetting(),
+              key: 'review.strict',
+              category: 'General',
+              label: 'Strict Review',
+            },
+          ],
+          vi.fn(),
+        ),
+      );
+      const nav = container.querySelector<HTMLElement>('nav')!;
+      const buttons = Array.from(
+        nav.querySelectorAll<HTMLButtonElement>('button'),
+      );
+      expect(buttons.length).toBeGreaterThanOrEqual(2);
+      // Both nav and category pills are observed so label widening re-measures.
+      expect(observed).toContain(nav);
+      expect(observed).toContain(buttons[0]);
+
+      let navScrollWidth = 300;
+      const navClientWidth = 390;
+      let firstRect = { left: 12, right: 120 };
+      let lastRect = { left: 200, right: 300 };
+
+      Object.defineProperty(nav, 'scrollWidth', {
+        configurable: true,
+        get: () => navScrollWidth,
+      });
+      Object.defineProperty(nav, 'clientWidth', {
+        configurable: true,
+        get: () => navClientWidth,
+      });
+      nav.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          right: 390,
+          top: 0,
+          bottom: 56,
+          width: 390,
+          height: 56,
+        }) as DOMRect;
+      buttons[0]!.getBoundingClientRect = () =>
+        ({
+          ...firstRect,
+          top: 0,
+          bottom: 44,
+          width: firstRect.right - firstRect.left,
+          height: 44,
+        }) as DOMRect;
+      buttons[buttons.length - 1]!.getBoundingClientRect = () =>
+        ({
+          ...lastRect,
+          top: 0,
+          bottom: 44,
+          width: lastRect.right - lastRect.left,
+          height: 44,
+        }) as DOMRect;
+      vi.spyOn(window, 'getComputedStyle').mockImplementation((el) => {
+        if (el === nav) {
+          return {
+            paddingLeft: '12px',
+            paddingRight: '12px',
+          } as CSSStyleDeclaration;
+        }
+        return originalGetComputedStyle(el);
+      });
+
+      // Initially fits -> no cues.
+      act(() => resizeCallback?.());
+      expect(
+        container.querySelector('[data-nav-scroll-cue="left"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-nav-scroll-cue="right"]'),
+      ).toBeNull();
+
+      // Language switch widens pills so overflow is 7px (< 12px padding):
+      // lastRect.right = 385 is inside border box (390) but past content box (378).
+      navScrollWidth = 397;
+      lastRect = { left: 260, right: 385 };
+      act(() => resizeCallback?.());
+      expect(
+        container.querySelector('[data-nav-scroll-cue="left"]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-nav-scroll-cue="right"]'),
+      ).not.toBeNull();
+
+      // Scrolling right reveals overflow on both edges (firstRect.left = 4 < 12 contentLeft).
+      firstRect = { left: 4, right: 112 };
+      act(() => {
+        nav.dispatchEvent(new Event('scroll'));
+      });
+      expect(
+        container.querySelector('[data-nav-scroll-cue="left"]'),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-nav-scroll-cue="right"]'),
+      ).not.toBeNull();
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('portals OutputLanguageCombobox into WebShellPortalRoot, handles deferred touch blur/click release, and rolls back rejected commits', async () => {
     const portalRoot = document.createElement('div');
     portalRoot.setAttribute('data-testid', 'portal-root');
     document.body.appendChild(portalRoot);
@@ -2222,27 +2406,30 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
     const onOutputLanguageChange = vi.fn();
 
     try {
-      act(() => {
-        root.render(
-          <WebShellPortalRootContext.Provider value={portalRoot}>
-            <I18nProvider language="en">
-              <SettingsMessage
-                settingsState={makeState(
-                  [outputLanguageSetting('French')],
-                  vi.fn(),
-                )}
-                onLanguageChange={vi.fn()}
-                onOutputLanguageChange={onOutputLanguageChange}
-                onSubDialog={vi.fn()}
-                onThemeChange={vi.fn()}
-                chatWidthMode="1000"
-                onChatWidthModeChange={vi.fn()}
-                initialScope="user"
-              />
-            </I18nProvider>
-          </WebShellPortalRootContext.Provider>,
-        );
-      });
+      const renderCombo = (commitFn: (next: string) => unknown) =>
+        act(() => {
+          root.render(
+            <WebShellPortalRootContext.Provider value={portalRoot}>
+              <I18nProvider language="en">
+                <SettingsMessage
+                  settingsState={makeState(
+                    [outputLanguageSetting('French')],
+                    vi.fn(),
+                  )}
+                  onLanguageChange={vi.fn()}
+                  onOutputLanguageChange={commitFn}
+                  onSubDialog={vi.fn()}
+                  onThemeChange={vi.fn()}
+                  chatWidthMode="1000"
+                  onChatWidthModeChange={vi.fn()}
+                  initialScope="user"
+                />
+              </I18nProvider>
+            </WebShellPortalRootContext.Provider>,
+          );
+        });
+
+      renderCombo(onOutputLanguageChange);
 
       const input = container.querySelector<HTMLInputElement>(
         'input[name="general.outputLanguage"]',
@@ -2267,11 +2454,12 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
       ).find((node) => node.textContent === '中文 (Chinese)');
       expect(chineseOption).toBeTruthy();
 
-      // Simulate iOS Safari touch tap order: pointerdown on option -> input blur
-      // (before click) -> pointerup -> click on option. Blur must not close the
-      // popover or commit the partial "Chi" draft.
+      // Gap test: pointerdown -> pointerup -> late focusout BEFORE click in the
+      // same tick. Deferred setTimeout(0) release must still suppress the blur
+      // so a synchronous reset mutant fails here.
       await act(async () => {
         listbox!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        window.dispatchEvent(new Event('pointerup'));
         input!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
         await Promise.resolve();
       });
@@ -2279,7 +2467,6 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
       expect(onOutputLanguageChange).not.toHaveBeenCalled();
 
       await act(async () => {
-        window.dispatchEvent(new Event('pointerup'));
         chineseOption!.click();
         await Promise.resolve();
       });
@@ -2287,106 +2474,313 @@ describe('SettingsMessage mobile nav, portal combobox, URL sync, and category re
       expect(onOutputLanguageChange).toHaveBeenCalledTimes(1);
       expect(onOutputLanguageChange).toHaveBeenCalledWith('Chinese');
       expect(input?.value).toBe('Chinese');
+
+      // Rejection rollback: returning false restores the saved value ("French").
+      const rejectingCommit = vi.fn().mockResolvedValue(false);
+      renderCombo(rejectingCommit);
+      act(() => {
+        input!.focus();
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, 'German');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const lbAfter =
+        portalRoot.querySelector<HTMLElement>('[role="listbox"]')!;
+      // Post-macrotask blur test: pointerdown -> pointerup -> wait macrotask
+      // -> focusout commits the draft (kills a deleted setTimeout body mutant).
+      await act(async () => {
+        lbAfter.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        window.dispatchEvent(new Event('pointerup'));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      });
+      await act(async () => {
+        input!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(rejectingCommit).toHaveBeenCalledWith('German');
+      expect(input?.value).toBe('French');
     } finally {
       portalRoot.remove();
     }
   });
 
-  it('restores initialScope and emits onNavigationChange only on explicit user interaction', () => {
-    const onNavigationChange = vi.fn();
-    const container = renderPanel(
-      makeState(
-        [
-          {
-            ...boolSetting(),
-            key: 'general.a',
-            category: 'General',
-            label: 'A',
-          },
-          {
-            ...boolSetting(),
-            key: 'review.enabled',
-            category: 'General',
-            label: 'R',
-          },
-        ],
-        vi.fn(),
-      ),
-      {
-        initialCategory: 'Review',
-        initialScope: 'user',
-        onNavigationChange,
-      },
+  it('restores and re-applies initialScope, clamps standalone workspace deep links, and clears dropped categories on scope switch', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
     );
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      mounted.push({ root, container });
+      const onNavigationChange = vi.fn();
+      const descriptors = [
+        {
+          ...boolSetting(),
+          key: 'general.a',
+          category: 'General',
+          label: 'A',
+        },
+        {
+          ...boolSetting(),
+          key: 'review.enabled',
+          category: 'General',
+          label: 'R',
+        },
+      ];
+      const renderScoped = (opts: {
+        initialCategory?: string;
+        initialScope?: 'workspace' | 'user';
+        workspaceSettingsWritable?: boolean;
+        workspaceDirectoriesSection?: ReactNode;
+      }) =>
+        act(() => {
+          root.render(
+            <I18nProvider language="en">
+              <SettingsMessage
+                settingsState={makeState(descriptors, vi.fn())}
+                onLanguageChange={vi.fn()}
+                onSubDialog={vi.fn()}
+                onThemeChange={vi.fn()}
+                chatWidthMode="1000"
+                onChatWidthModeChange={vi.fn()}
+                initialCategory={opts.initialCategory}
+                initialScope={opts.initialScope}
+                workspaceSettingsWritable={opts.workspaceSettingsWritable}
+                workspaceDirectoriesSection={opts.workspaceDirectoriesSection}
+                onNavigationChange={onNavigationChange}
+              />
+            </I18nProvider>,
+          );
+        });
 
-    const userTab = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).find((tab) => tab.textContent?.trim() === 'User');
-    expect(userTab?.getAttribute('data-state')).toBe('active');
-    // Mounting with defaults/deep-link does not emit synthetic URL writes.
-    expect(onNavigationChange).not.toHaveBeenCalled();
+      renderScoped({ initialCategory: 'Review', initialScope: 'user' });
+      const getTab = (label: string) =>
+        Array.from(
+          container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+        ).find((tab) => tab.textContent?.trim() === label);
+      expect(getTab('User')?.getAttribute('data-state')).toBe('active');
+      // Mounting with defaults/deep-link does not emit synthetic URL writes.
+      expect(onNavigationChange).not.toHaveBeenCalled();
 
-    const daemonBtn = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('nav button'),
-    ).find((btn) => btn.textContent?.startsWith('Daemon'));
-    act(() => daemonBtn!.click());
-    expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Daemon' });
+      // Re-rendering with a changed initialScope updates the active tab.
+      renderScoped({ initialCategory: 'Review', initialScope: 'workspace' });
+      expect(getTab('Workspace')?.getAttribute('data-state')).toBe('active');
 
-    const workspaceTab = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
-    ).find((tab) => tab.textContent?.trim() === 'Workspace');
-    act(() => {
-      workspaceTab!.dispatchEvent(
-        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      const daemonBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((btn) => btn.textContent?.startsWith('Daemon'));
+      await act(async () => {
+        daemonBtn!.click();
+        await Promise.resolve();
+      });
+      expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Daemon' });
+
+      // Switching from workspace-only Workspace category to User emits the resolved
+      // fallback category in the same update so URL never holds a stale category.
+      onNavigationChange.mockClear();
+      renderScoped({
+        initialCategory: 'Workspace',
+        initialScope: 'workspace',
+        workspaceDirectoriesSection: <div data-testid="ws-dirs">dirs</div>,
+      });
+      expect(
+        container.querySelector<HTMLButtonElement>(
+          'nav button[aria-current="page"]',
+        )?.textContent,
+      ).toContain('Workspace');
+      act(() => {
+        const userTab = getTab('User')!;
+        userTab.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+        );
+        userTab.click();
+      });
+      expect(onNavigationChange).toHaveBeenCalledWith({
+        scope: 'user',
+        category: 'General',
+      });
+
+      // Standalone session clamps initialScope="workspace" to User and repairs URL,
+      // while a subsequent deliberate manual click on Workspace still works when
+      // the parent echoes the chosen scope back through initialScope.
+      onNavigationChange.mockClear();
+      let echoedScope: 'workspace' | 'user' | undefined = 'workspace';
+      const standaloneContainer = document.createElement('div');
+      document.body.appendChild(standaloneContainer);
+      const standaloneRoot = createRoot(standaloneContainer);
+      mounted.push({ root: standaloneRoot, container: standaloneContainer });
+      const renderStandalone = () =>
+        act(() => {
+          standaloneRoot.render(
+            <I18nProvider language="en">
+              <SettingsMessage
+                settingsState={makeState(descriptors, vi.fn())}
+                onLanguageChange={vi.fn()}
+                onSubDialog={vi.fn()}
+                onThemeChange={vi.fn()}
+                chatWidthMode="1000"
+                onChatWidthModeChange={vi.fn()}
+                initialScope={echoedScope}
+                workspaceSettingsWritable={false}
+                onNavigationChange={(next) => {
+                  onNavigationChange(next);
+                  if ('scope' in next) echoedScope = next.scope;
+                }}
+              />
+            </I18nProvider>,
+          );
+        });
+      renderStandalone();
+      const getStandaloneTab = (label: string) =>
+        Array.from(
+          standaloneContainer.querySelectorAll<HTMLButtonElement>(
+            '[role="tab"]',
+          ),
+        ).find((tab) => tab.textContent?.trim() === label);
+      expect(getStandaloneTab('User')?.getAttribute('data-state')).toBe(
+        'active',
       );
-      workspaceTab!.click();
-    });
-    expect(onNavigationChange).toHaveBeenCalledWith({ scope: 'workspace' });
+      expect(onNavigationChange).toHaveBeenCalledWith({ scope: 'user' });
+      renderStandalone();
+
+      act(() => {
+        const wsTab = getStandaloneTab('Workspace')!;
+        wsTab.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+        );
+        wsTab.click();
+      });
+      renderStandalone();
+      expect(getStandaloneTab('Workspace')?.getAttribute('data-state')).toBe(
+        'active',
+      );
+
+      // Switching from workspace-only Workspace to a User scope with no remaining
+      // categories clears category explicitly ({ scope: 'user', category: undefined }).
+      onNavigationChange.mockClear();
+      const emptyUserScopeContainer = renderPanel(makeState([], vi.fn()), {
+        initialCategory: 'Workspace',
+        initialScope: 'workspace',
+        workspaceDirectoriesSection: <div data-testid="ws-only">dirs</div>,
+        presentation: { includeItems: ['builtin:workspace-directories'] },
+        onNavigationChange,
+      });
+      const emptyUserTab = Array.from(
+        emptyUserScopeContainer.querySelectorAll<HTMLButtonElement>(
+          '[role="tab"]',
+        ),
+      ).find((tab) => tab.textContent?.trim() === 'User')!;
+      act(() => {
+        emptyUserTab.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+        );
+        emptyUserTab.click();
+      });
+      expect(onNavigationChange).toHaveBeenCalledWith({
+        scope: 'user',
+        category: undefined,
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
-  it('renders Daemon cross-links to Connections and Daemon Status and respects builtin:local-control exclusion', () => {
-    const onOpenDaemonStatus = vi.fn();
-    const onNavigationChange = vi.fn();
-    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
-      initialCategory: 'Daemon',
-      connections: <div data-testid="connections-panel">connections</div>,
-      onOpenDaemonStatus,
-      onNavigationChange,
-    });
-
-    const linksBar = container.querySelector(
-      '[data-testid="daemon-settings-links"]',
+  it('renders Daemon cross-links with focus transfer and suppresses them when builtin:local-control is excluded while Daemon survives', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: true,
+        status: 200,
+        statusText: 'OK',
+        text: () => Promise.resolve(JSON.stringify({ active: false })),
+      }),
     );
-    expect(linksBar).toBeTruthy();
-    const statusButton = Array.from(
-      linksBar!.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((btn) => btn.textContent?.includes('Daemon status'));
-    const connectionsButton = Array.from(
-      linksBar!.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((btn) => btn.textContent?.includes('Remote access & connections'));
-    expect(statusButton).toBeTruthy();
-    expect(connectionsButton).toBeTruthy();
+    try {
+      const onOpenDaemonStatus = vi.fn();
+      const onNavigationChange = vi.fn();
+      const survivingDaemonSetting: DaemonSettingDescriptor = {
+        ...boolSetting(),
+        key: 'serve.maxSessions',
+        category: 'Daemon',
+        label: 'Max Sessions',
+      };
+      const container = renderPanel(
+        makeState([boolSetting(), survivingDaemonSetting], vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          connections: <div data-testid="connections-panel">connections</div>,
+          onOpenDaemonStatus,
+          onNavigationChange,
+        },
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
 
-    act(() => statusButton!.click());
-    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+      const linksBar = container.querySelector(
+        '[data-testid="daemon-settings-links"]',
+      );
+      expect(linksBar).toBeTruthy();
+      const statusButton = Array.from(
+        linksBar!.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) => btn.textContent?.includes('Daemon status'));
+      const connectionsButton = Array.from(
+        linksBar!.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((btn) => btn.textContent?.includes('Remote access & connections'));
+      expect(statusButton).toBeTruthy();
+      expect(connectionsButton).toBeTruthy();
 
-    act(() => connectionsButton!.click());
-    expect(onNavigationChange).toHaveBeenCalledWith({
-      category: 'Connections',
-    });
-    expect(
-      container.querySelector('[data-testid="connections-panel"]'),
-    ).toBeTruthy();
+      act(() => statusButton!.click());
+      expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
 
-    // Excluding builtin:local-control suppresses the Daemon cross-links too.
-    const excluded = renderPanel(makeState([boolSetting()], vi.fn()), {
-      initialCategory: 'Daemon',
-      connections: <div data-testid="connections-panel">connections</div>,
-      onOpenDaemonStatus,
-      presentation: { excludeItems: ['builtin:local-control'] },
-    });
-    expect(
-      excluded.querySelector('[data-testid="daemon-settings-links"]'),
-    ).toBeNull();
+      // Focus moves to the destination Connections nav pill instead of dropping to body.
+      const connectionsNavBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((btn) => btn.textContent?.startsWith('Connections'));
+      expect(connectionsNavBtn).toBeTruthy();
+      act(() => {
+        connectionsButton!.focus();
+        connectionsButton!.click();
+      });
+      expect(onNavigationChange).toHaveBeenCalledWith({
+        category: 'Connections',
+      });
+      expect(
+        container.querySelector('[data-testid="connections-panel"]'),
+      ).toBeTruthy();
+      expect(document.activeElement).toBe(connectionsNavBtn);
+
+      // Excluding builtin:local-control keeps the Daemon category alive via
+      // survivingDaemonSetting, proving the toolbar itself is gated by item visibility.
+      const excluded = renderPanel(
+        makeState([boolSetting(), survivingDaemonSetting], vi.fn()),
+        {
+          initialCategory: 'Daemon',
+          connections: <div data-testid="connections-panel">connections</div>,
+          onOpenDaemonStatus,
+          presentation: { excludeItems: ['builtin:local-control'] },
+        },
+      );
+      const daemonNavBtn = Array.from(
+        excluded.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((btn) => btn.textContent?.startsWith('Daemon'));
+      expect(daemonNavBtn?.getAttribute('aria-current')).toBe('page');
+      expect(excluded.textContent).toContain('Max Sessions');
+      expect(
+        excluded.querySelector('[data-testid="daemon-settings-links"]'),
+      ).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

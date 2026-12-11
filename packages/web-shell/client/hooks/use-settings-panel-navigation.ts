@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useRef,
   useState,
   type Dispatch,
   type MutableRefObject,
@@ -100,11 +101,17 @@ export function useSettingsPanelNavigation({
     }
   }, [initialConnectionsSettingsCategory]);
 
+  // Reset only on a real transition away from settings. A mount-time reset
+  // would clobber the category that App's route effect just synced: under
+  // StrictMode the mount effects replay with the stale `activePanel === null`
+  // closure after the sync, and navigationAppliedRef then blocks a re-sync.
+  const previousPanelRef = useRef(activePanel);
   useEffect(() => {
-    if (activePanel !== 'settings') {
+    if (previousPanelRef.current === 'settings' && activePanel !== 'settings') {
       setSettingsInitialCategory(undefined);
       setSettingsInitialScope(undefined);
     }
+    previousPanelRef.current = activePanel;
   }, [activePanel]);
 
   const syncFromSettingsRoute = useCallback(

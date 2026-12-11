@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
-import { act, useEffect, type ReactNode } from 'react';
+import { StrictMode, act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
@@ -3745,6 +3745,7 @@ function renderApp(
   standalone = false,
   urlNavigation = false,
   availability?: ReturnType<typeof offlineDaemon>['availability'],
+  strictMode = false,
 ): {
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
@@ -3778,15 +3779,14 @@ function renderApp(
           </TurnNotificationNavigationContext.Provider>
         </StandaloneContext.Provider>
       );
-      root.render(
-        availability ? (
-          <DaemonAvailabilityContext.Provider value={availability}>
-            {content}
-          </DaemonAvailabilityContext.Provider>
-        ) : (
-          content
-        ),
+      const tree = availability ? (
+        <DaemonAvailabilityContext.Provider value={availability}>
+          {content}
+        </DaemonAvailabilityContext.Provider>
+      ) : (
+        content
       );
+      root.render(strictMode ? <StrictMode>{tree}</StrictMode> : tree);
     });
   };
   doRender(props);

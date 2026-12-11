@@ -45,7 +45,7 @@ import {
   formatBytes,
   formatCount,
   formatDurationMs,
-  formatPercent,
+  formatPercentValue,
   formatUptime,
 } from './daemon-status-formatters';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
@@ -545,7 +545,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
       )}
       {chart(
         'daemon.charts.cpu',
-        formatPercent,
+        formatPercentValue,
         [
           {
             label: t('daemon.charts.cpuDaemon'),

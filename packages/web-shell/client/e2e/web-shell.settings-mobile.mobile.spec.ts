@@ -242,7 +242,9 @@ async function installSettingsScenario(page: Page, testInfo: TestInfo) {
       }),
     });
   });
-  await page.route('**/local-control*', async (route) => {
+  // Exact path: `**/local-control*` would also intercept the app's own
+  // `/components/local-control-api.ts` ES module during boot and break it.
+  await page.route('**/local-control', async (route) => {
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -295,6 +297,9 @@ test('mobile settings deep-link, category reorg, scroll-into-view, and Daemon cr
   expect(metrics.docOverflow).toBeLessThanOrEqual(0);
   expect(metrics.activeHeight).toBeGreaterThanOrEqual(44);
   expect(metrics.inView).toBe(true);
+  // Pin the horizontal scroller itself: a stacked (vertical) nav would still
+  // satisfy the three assertions above, so assert the strip actually overflows.
+  expect(metrics.navScrollWidth).toBeGreaterThan(metrics.navClientWidth);
 
   // Switch scope to Workspace and verify single-row top bar with multi-workspace select.
   const historyBefore = await page.evaluate(() => window.history.length);
@@ -353,23 +358,43 @@ test('mobile OutputLanguageCombobox portals outside scroll container and commits
   const listbox = page.getByRole('listbox');
   await expect(listbox).toBeVisible();
 
-  // Verify the listbox is portaled outside the settings <section> scroll container
-  // and is fully within the viewport horizontally.
-  const portalCheck = await page.evaluate(() => {
-    const lb = document.querySelector('[role="listbox"]');
-    const section = document.querySelector('section');
-    const rect = lb?.getBoundingClientRect();
-    return {
-      insideSection: Boolean(lb && section && section.contains(lb)),
-      inViewport:
-        Boolean(rect) &&
-        rect!.left >= 0 &&
-        rect!.right <= window.innerWidth + 1 &&
-        rect!.height > 20,
-    };
-  });
-  expect(portalCheck.insideSection).toBe(false);
-  expect(portalCheck.inViewport).toBe(true);
+  // Verify the listbox is portaled outside the settings <section> scroll container,
+  // fits within the viewport, and stays anchored flush against the input even after
+  // filtering shrinks its height (guards WebKit flipped-popover detachment).
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const lb = document.querySelector('[role="listbox"]');
+        const input = document.querySelector(
+          'input[name="general.outputLanguage"]',
+        );
+        const section = document.querySelector('section');
+        const rect = lb?.getBoundingClientRect();
+        const inputRect = input?.getBoundingClientRect();
+        const gap =
+          rect && inputRect
+            ? rect.top >= inputRect.bottom
+              ? rect.top - inputRect.bottom
+              : inputRect.top >= rect.bottom
+                ? inputRect.top - rect.bottom
+                : 0
+            : Number.POSITIVE_INFINITY;
+        return {
+          insideSection: Boolean(lb && section && section.contains(lb)),
+          inViewport:
+            Boolean(rect) &&
+            rect!.left >= 0 &&
+            rect!.right <= window.innerWidth + 1 &&
+            rect!.height > 20,
+          anchoredFlush: gap <= 16,
+        };
+      }),
+    )
+    .toEqual({
+      insideSection: false,
+      inViewport: true,
+      anchoredFlush: true,
+    });
 
   await listbox.getByRole('option', { name: '中文 (Chinese)' }).click();
   await expect(combobox).toHaveValue('Chinese');

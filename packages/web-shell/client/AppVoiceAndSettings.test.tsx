@@ -2726,4 +2726,86 @@ describe('App session callbacks', () => {
     ).toBeTruthy();
     expect(testState.latestDaemonStatusOnOpenDaemonSettings).toBeUndefined();
   });
+
+  it('preserves a cold-loaded /settings?category=Model&scope=user deep link under React.StrictMode and re-syncs on popstate', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/settings?category=Model&scope=user',
+    );
+    try {
+      const { container } = renderApp(
+        {},
+        undefined,
+        true,
+        true,
+        undefined,
+        true,
+      );
+      await flush();
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeTruthy();
+      expect(testState.latestSettingsInitialCategory).toBe('Model');
+      expect(testState.latestSettingsInitialScope).toBe('user');
+
+      window.history.replaceState(
+        window.history.state,
+        '',
+        '/settings?category=Review&scope=workspace',
+      );
+      await act(async () => {
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await flush();
+      expect(testState.latestSettingsInitialCategory).toBe('Review');
+      expect(testState.latestSettingsInitialScope).toBe('workspace');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('omits cross-links when the host footer hides settings or daemonStatus', async () => {
+    for (const footer of [
+      false,
+      { items: ['daemonStatus'] as const },
+    ] as const) {
+      const { container, unmount } = renderApp({
+        sidebar: {
+          enabled: true,
+          footer: footer === false ? false : { items: [...footer.items] },
+        },
+      });
+      await flush();
+
+      const statusTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="open-daemon-status"]',
+      );
+      expect(statusTrigger).toBeTruthy();
+      await act(async () => {
+        statusTrigger!.click();
+      });
+      await flush();
+
+      expect(
+        container.querySelector('[data-testid="daemon-status-dialog"]'),
+      ).toBeTruthy();
+      expect(testState.latestDaemonStatusOnOpenDaemonSettings).toBeUndefined();
+      unmount();
+    }
+
+    // Symmetrically, hiding daemonStatus omits the Settings -> Daemon status link.
+    const { container, unmount } = renderApp({
+      sidebar: { enabled: true, footer: { items: ['settings'] } },
+    });
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    expect(
+      container.querySelector('[data-testid="settings-message"]'),
+    ).toBeTruthy();
+    expect(testState.latestSettingsOnOpenDaemonStatus).toBeUndefined();
+    unmount();
+  });
 });

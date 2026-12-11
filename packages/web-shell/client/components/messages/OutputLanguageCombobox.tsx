@@ -262,6 +262,10 @@ export function OutputLanguageCombobox({
         align="start"
         sideOffset={4}
         collisionPadding={8}
+        // Recompute position on every frame while open so filtering a long list
+        // down to a few options on WebKit/iOS never leaves a flipped top popover
+        // detached above the input.
+        updatePositionStrategy="always"
         className="w-[min(240px,80vw)] p-1"
         onOpenAutoFocus={(event) => event.preventDefault()}
         onCloseAutoFocus={(event) => event.preventDefault()}
@@ -285,7 +289,7 @@ export function OutputLanguageCombobox({
           ref={listboxRef}
           role="listbox"
           id={listId}
-          className="max-h-64 overflow-y-auto"
+          className="max-h-[min(16rem,calc(var(--radix-popover-content-available-height,16rem)-0.5rem))] overflow-y-auto"
           // Keep focus in the input on desktop mouse presses so clicking an
           // option does not blur and commit the typed draft first.
           onMouseDown={(event) => event.preventDefault()}
