@@ -1812,13 +1812,18 @@ describe('multi-workspace session dispatch', () => {
         unknown: 404,
         untrusted: 403,
         ambiguous: 500,
-        replacing: 404,
+        replacing: 503,
       }[state];
       expect(responses.map((response) => response.status)).toEqual([
         status,
         status,
         status,
       ]);
+      if (state === 'replacing') {
+        for (const response of responses) {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
+      }
       for (const bridge of [harness.primaryBridge, harness.secondaryBridge]) {
         expect(bridge.getSessionSources).not.toHaveBeenCalled();
         expect(bridge.upsertSessionSource).not.toHaveBeenCalled();
@@ -3518,7 +3523,7 @@ describe('multi-workspace session dispatch', () => {
         unknown: [404, 'session_not_found'],
         untrusted: [403, 'untrusted_workspace'],
         ambiguous: [500, 'ambiguous_session_owner'],
-        draining: [404, 'session_not_found'],
+        draining: [503, 'workspace_runtime_unavailable'],
         closed: [503, 'workspace_runtime_unavailable'],
       }[state];
       expect([response.status, response.body.code]).toEqual(expected);
@@ -3812,10 +3817,13 @@ describe('multi-workspace session dispatch', () => {
           .send({ path: path.join(SECONDARY_CWD, 'session-a') });
 
         expect(response.status).toBe(
-          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 404 }[
+          { unknown: 404, untrusted: 403, ambiguous: 500, replacing: 503 }[
             state
           ],
         );
+        if (state === 'replacing') {
+          expect(response.body.code).toBe('workspace_runtime_unavailable');
+        }
         expect(primaryBridge.primaryOnlyMutationCalls).toEqual([]);
         expect(secondaryBridge.primaryOnlyMutationCalls).toEqual([]);
       },
