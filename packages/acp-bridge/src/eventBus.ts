@@ -22,6 +22,7 @@
 import { randomUUID } from 'node:crypto';
 import { summarizeReplayEvent } from './replay-summary.js';
 import {
+  hasAvailableSkillDetailBodies,
   isAvailableCommandsEvent,
   omitAvailableSkillDetails,
 } from './available-commands-retention.js';
@@ -32,9 +33,11 @@ export interface SessionReplaySnapshot {
   compactedTurns: BridgeEvent[];
   liveJournal: BridgeEvent[];
   lastEventId: number;
+  /** Publish-time summary/unverified-seed boundary; absent on summary reads. */
+  replayProjectionWatermark?: number;
   /**
-   * Present (and `true`) once the compaction engine threw during
-   * `ingest`/`seedReplayEvents` for this bus. The snapshot may be
+   * Present (and `true`) once publication retention or compaction failed
+   * for this bus. The snapshot may be
    * silently missing events from that point on; consumers should
    * prefer a full transcript reload over trusting it.
    */
@@ -119,6 +122,12 @@ export interface SubscribeOptions {
   /** Aborts the subscription cleanly. */
   signal?: AbortSignal;
   /**
+   * Optional owning client identifier (e.g. `X-Qwen-Client-Id` on REST SSE).
+   * Lets `closeClientSubscribers(clientId)` tear down this client's stream
+   * when it explicitly detaches without disturbing anonymous or other clients.
+   */
+  clientId?: string;
+  /**
    * Per-subscriber backlog cap. When exceeded the subscriber is evicted
    * with a final `client_evicted` event. Defaults to 256.
    */
@@ -190,6 +199,30 @@ export interface EventBusOptions {
    * failures only keep the degraded flag set, silently.
    */
   onCompactionError?: (err: unknown) => void;
+  /**
+   * Invoked when the last active subscriber disconnects (transitions from
+   * non-empty to zero subscribers while the bus is still open). Used by the
+   * session control plane to re-evaluate close-on-last-detach after a
+   * trailing SSE stream finishes closing.
+   */
+  onLastSubscriberRemoved?: () => void;
+  /**
+   * Retained event size threshold (bytes) above which an entry is subject to
+   * bounded oversized-frame ring retention. Default: 256 KiB.
+   */
+  oversizedFrameThresholdBytes?: number;
+  /**
+   * Maximum total bytes of oversized (`>= oversizedFrameThresholdBytes`)
+   * frames kept in the replay ring before older oversized frames are evicted.
+   * Default: `min(2 MiB, maxRingBytes)`.
+   */
+  maxOversizedRingBytes?: number;
+  /**
+   * Maximum age (ms) an oversized frame stays in the replay ring before a
+   * contiguous prefix up through that frame is evicted. `0` or `Infinity`
+   * disables TTL eviction. Default: 60_000 (60s).
+   */
+  oversizedFrameRetentionMs?: number;
 }
 
 const DEFAULT_MAX_QUEUED = 256;
@@ -197,6 +230,45 @@ export const DEFAULT_MAX_QUEUED_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_REPLAY_BUDGET_BYTES = 4 * DEFAULT_MAX_QUEUED_BYTES;
 export const DEFAULT_RING_MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_RING_MAX_BYTES = 256 * 1024 * 1024;
+export const DEFAULT_OVERSIZED_RING_FRAME_BYTES = 256 * 1024;
+export const DEFAULT_MAX_OVERSIZED_RING_BYTES = 2 * 1024 * 1024;
+export const DEFAULT_OVERSIZED_RING_RETENTION_MS = 60_000;
+
+function normalizeOversizedThresholdBytes(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_OVERSIZED_RING_FRAME_BYTES;
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(
+      'oversizedFrameThresholdBytes must be a positive safe integer',
+    );
+  }
+  return value;
+}
+
+function normalizeMaxOversizedRingBytes(
+  value: number | undefined,
+  maxRingBytes: number,
+): number {
+  if (value === undefined) {
+    return Math.min(DEFAULT_MAX_OVERSIZED_RING_BYTES, maxRingBytes);
+  }
+  if (!Number.isSafeInteger(value) || value < 1) {
+    throw new TypeError(
+      'maxOversizedRingBytes must be a positive safe integer',
+    );
+  }
+  return value;
+}
+
+function normalizeOversizedRetentionMs(value: number | undefined): number {
+  if (value === undefined) return DEFAULT_OVERSIZED_RING_RETENTION_MS;
+  if (value === 0 || value === Infinity) return Infinity;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError(
+      'oversizedFrameRetentionMs must be a non-negative safe integer or Infinity',
+    );
+  }
+  return value;
+}
 
 export function normalizeMaxRingBytes(value: number | undefined): number {
   if (value === undefined) return DEFAULT_RING_MAX_BYTES;
@@ -362,6 +434,7 @@ function logSlowClientWarning(data: Record<string, unknown>): void {
 interface InternalSub {
   queue: BoundedAsyncQueue<BridgeEvent>;
   evicted: boolean;
+  clientId?: string;
   /** Cap remembered per subscriber so the warning ratio + reset can be
    * checked without rummaging through the queue's private state. */
   maxQueued: number;
@@ -401,7 +474,7 @@ interface InternalSub {
    * signal stay live until the AbortSignal itself goes out of scope.
    * The eviction path calls this to break that retention.
    */
-  dispose: () => void;
+  dispose: (notify?: boolean) => void;
 }
 
 function subscriberDiagnosticHandled(
@@ -449,13 +522,28 @@ export class EventBus {
    */
   readonly epoch: string = randomUUID();
   private compactionDegraded = false;
+  private projectionWatermark = 0;
   private readonly onCompactionError?: (err: unknown) => void;
-  private readonly ring: Array<{ event: BridgeEvent; bytes: number }> = [];
+  private readonly onLastSubscriberRemoved?: () => void;
+  private readonly ring: Array<{
+    event: BridgeEvent;
+    bytes: number;
+    oversized: boolean;
+    publishedAt: number;
+  }> = [];
   private ringBytes = 0;
+  private oversizedRingBytes = 0;
+  private oversizedRingCount = 0;
+  private oldestOversizedExpiresAt = Infinity;
+  private oversizedExpiryTimer?: ReturnType<typeof setTimeout>;
+  private oversizedExpiryTargetId?: number;
   private ringEvictedEvents = 0;
   private ringEvictedBytes = 0;
   private latestAvailableCommands?: { event: BridgeEvent; bytes: number };
   private readonly maxRingBytes: number;
+  private readonly oversizedFrameThresholdBytes: number;
+  private readonly maxOversizedRingBytes: number;
+  private readonly oversizedFrameRetentionMs: number;
   private readonly subs = new Set<InternalSub>();
   private readonly maxQueuedBytes: number;
   private readonly replayBudgetBytes: number;
@@ -468,9 +556,20 @@ export class EventBus {
     opts: EventBusOptions = {},
   ) {
     this.maxRingBytes = normalizeMaxRingBytes(opts.maxRingBytes);
+    this.oversizedFrameThresholdBytes = normalizeOversizedThresholdBytes(
+      opts.oversizedFrameThresholdBytes,
+    );
+    this.maxOversizedRingBytes = normalizeMaxOversizedRingBytes(
+      opts.maxOversizedRingBytes,
+      this.maxRingBytes,
+    );
+    this.oversizedFrameRetentionMs = normalizeOversizedRetentionMs(
+      opts.oversizedFrameRetentionMs,
+    );
     this.maxQueuedBytes = normalizeMaxQueuedBytes(opts.maxQueuedBytes);
     this.replayBudgetBytes = normalizeReplayBudgetBytes(opts.replayBudgetBytes);
     this.onCompactionError = opts.onCompactionError;
+    this.onLastSubscriberRemoved = opts.onLastSubscriberRemoved;
   }
 
   snapshotReplay(
@@ -478,7 +577,7 @@ export class EventBus {
   ): SessionReplaySnapshot | undefined {
     const snapshot = this.compactionEngine?.snapshot(liveReplayMode);
     if (!snapshot) return undefined;
-    return {
+    const result: SessionReplaySnapshot = {
       ...snapshot,
       compactedTurns: snapshot.compactedTurns.map((event) =>
         this.restoreLatestCommandSnapshot(event),
@@ -488,6 +587,12 @@ export class EventBus {
       ),
       ...(this.compactionDegraded ? { degraded: true as const } : {}),
     };
+    if (liveReplayMode === 'full') {
+      result.replayProjectionWatermark = this.projectionWatermark;
+    } else {
+      delete result.replayProjectionWatermark;
+    }
+    return result;
   }
 
   /**
@@ -535,6 +640,11 @@ export class EventBus {
     return this.nextId - 1;
   }
 
+  /** Same-epoch source boundary, including filtering that did not assign an ID. */
+  get replayProjectionWatermark(): number {
+    return this.projectionWatermark;
+  }
+
   /** Snapshot of the live subscriber count. */
   get subscriberCount(): number {
     return this.subs.size;
@@ -548,6 +658,7 @@ export class EventBus {
     evictedBytes: number;
     availableCommandsSnapshotBytes: number;
   } {
+    this.evictExpiredOversizedEntries();
     return {
       ringCount: this.ring.length,
       ringBytes: this.retainedBytes(),
@@ -570,19 +681,127 @@ export class EventBus {
   }
 
   private retainCommandSnapshot(event: BridgeEvent): BridgeEvent {
-    const retained = omitAvailableSkillDetails(event);
-    if (isAvailableCommandsEvent(event)) {
-      this.latestAvailableCommands =
-        retained === event
-          ? undefined
-          : { event, bytes: serializedBridgeEventByteLength(event) ?? 0 };
+    if (!isAvailableCommandsEvent(event)) return event;
+    if (!hasAvailableSkillDetailBodies(event)) {
+      this.latestAvailableCommands = undefined;
+      return event;
     }
+    const retained = omitAvailableSkillDetails(event);
+    this.latestAvailableCommands = {
+      event,
+      bytes: serializedBridgeEventByteLength(event) ?? 0,
+    };
     return retained;
   }
 
+  private clearOversizedExpiryTimer(): void {
+    if (this.oversizedExpiryTimer !== undefined) {
+      clearTimeout(this.oversizedExpiryTimer);
+      this.oversizedExpiryTimer = undefined;
+    }
+    this.oversizedExpiryTargetId = undefined;
+  }
+
+  private evictRingHead(): void {
+    const dropped = this.ring.shift()!;
+    this.ringBytes -= dropped.bytes;
+    if (dropped.oversized) {
+      this.oversizedRingBytes -= dropped.bytes;
+      this.oversizedRingCount -= 1;
+      if (
+        this.oversizedRingCount === 0 ||
+        !Number.isFinite(this.oversizedFrameRetentionMs)
+      ) {
+        this.oldestOversizedExpiresAt = Infinity;
+      } else {
+        const nextOldest = this.ring.find((entry) => entry.oversized);
+        this.oldestOversizedExpiresAt = nextOldest
+          ? nextOldest.publishedAt + this.oversizedFrameRetentionMs
+          : Infinity;
+      }
+    }
+    this.ringEvictedEvents += 1;
+    this.ringEvictedBytes += dropped.bytes;
+  }
+
+  private rescheduleOversizedExpiryTimer(now = Date.now()): void {
+    if (
+      this.closed ||
+      this.oversizedRingCount === 0 ||
+      !Number.isFinite(this.oversizedFrameRetentionMs)
+    ) {
+      this.clearOversizedExpiryTimer();
+      return;
+    }
+    const oldestOversized = this.ring.find((entry) => entry.oversized);
+    if (!oldestOversized) {
+      this.clearOversizedExpiryTimer();
+      return;
+    }
+    if (
+      this.oversizedExpiryTimer !== undefined &&
+      this.oversizedExpiryTargetId === oldestOversized.event.id
+    ) {
+      return;
+    }
+    this.clearOversizedExpiryTimer();
+    const delayMs = Math.min(
+      2_147_483_647,
+      Math.max(
+        1,
+        oldestOversized.publishedAt + this.oversizedFrameRetentionMs - now,
+      ),
+    );
+    this.oversizedExpiryTargetId = oldestOversized.event.id;
+    this.oversizedExpiryTimer = setTimeout(() => {
+      this.oversizedExpiryTimer = undefined;
+      this.oversizedExpiryTargetId = undefined;
+      if (!this.closed) {
+        this.evictExpiredOversizedEntries();
+        this.rescheduleOversizedExpiryTimer();
+      }
+    }, delayMs);
+    this.oversizedExpiryTimer.unref?.();
+  }
+
+  private evictExpiredOversizedEntries(now = Date.now()): void {
+    if (this.oversizedRingCount === 0 || now < this.oldestOversizedExpiresAt) {
+      return;
+    }
+    let lastExpiredIdx = -1;
+    for (let i = 0; i < this.ring.length; i += 1) {
+      const entry = this.ring[i]!;
+      if (
+        entry.oversized &&
+        now - entry.publishedAt >= this.oversizedFrameRetentionMs
+      ) {
+        lastExpiredIdx = i;
+      }
+    }
+    if (lastExpiredIdx < 0) return;
+    for (let i = 0; i <= lastExpiredIdx; i += 1) {
+      this.evictRingHead();
+    }
+    this.rescheduleOversizedExpiryTimer(now);
+  }
+
+  private canEvictOversizedPrefix(): boolean {
+    if (this.oversizedRingBytes <= this.maxOversizedRingBytes) return false;
+    if (this.ring.length <= 1) return false;
+    if (this.oversizedRingCount > 1) return true;
+    return (
+      this.oversizedRingCount === 1 &&
+      !this.ring[this.ring.length - 1]!.oversized
+    );
+  }
+
   private clearRetention(): void {
+    this.clearOversizedExpiryTimer();
     this.ring.length = 0;
     this.ringBytes = 0;
+    this.oversizedRingBytes = 0;
+    this.oversizedRingCount = 0;
+    this.oldestOversizedExpiresAt = Infinity;
     this.latestAvailableCommands = undefined;
   }
 
@@ -611,6 +830,8 @@ export class EventBus {
       };
       events.push(event);
     }
+    // Seeds can copy projected cached replay and assign it newer IDs.
+    this.projectionWatermark = this.lastEventId;
     this.clearRetention();
     try {
       const retainedEvents = events.map((event) =>
@@ -682,7 +903,10 @@ export class EventBus {
     };
     if (this.eventDetailMode === 'summary') {
       const projected = summarizeReplayEvent(event);
-      if (!projected) return undefined;
+      if (!projected) {
+        this.projectionWatermark = this.lastEventId;
+        return undefined;
+      }
       event = projected;
     }
     // Eager sizing doubles as the serializability gate (DAEMON-011): an
@@ -696,24 +920,32 @@ export class EventBus {
     const eventBytes = serializedBridgeEventByteLength(event);
     if (eventBytes === undefined) {
       logEventSizingFailed(event.type);
+      this.markCompactionDegraded(new Error('Event serialization failed'));
       return undefined;
     }
     let retained: BridgeEvent;
     let retainedBytes: number | undefined;
     let commandSnapshot: boolean;
     try {
-      retained = omitAvailableSkillDetails(event);
       commandSnapshot = isAvailableCommandsEvent(event);
+      retained =
+        commandSnapshot && hasAvailableSkillDetailBodies(event)
+          ? omitAvailableSkillDetails(event)
+          : event;
       retainedBytes =
         retained === event
           ? eventBytes
           : serializedBridgeEventByteLength(retained);
-    } catch {
+    } catch (error) {
       logEventSizingFailed(event.type);
+      this.markCompactionDegraded(error);
       return undefined;
     }
     if (retainedBytes === undefined) {
       logEventSizingFailed(event.type);
+      this.markCompactionDegraded(
+        new Error('Retained event serialization failed'),
+      );
       return undefined;
     }
     if (commandSnapshot) {
@@ -721,8 +953,28 @@ export class EventBus {
         retained === event ? undefined : { event, bytes: eventBytes };
     }
     this.nextId += 1;
-    this.ring.push({ event: retained, bytes: retainedBytes });
+    if (this.eventDetailMode === 'summary') {
+      this.projectionWatermark = this.lastEventId;
+    }
+    const publishedAt = Date.now();
+    const oversized = retainedBytes >= this.oversizedFrameThresholdBytes;
+    this.ring.push({
+      event: retained,
+      bytes: retainedBytes,
+      oversized,
+      publishedAt,
+    });
     this.ringBytes += retainedBytes;
+    if (oversized) {
+      this.oversizedRingBytes += retainedBytes;
+      this.oversizedRingCount += 1;
+      if (Number.isFinite(this.oversizedFrameRetentionMs)) {
+        const expiresAt = publishedAt + this.oversizedFrameRetentionMs;
+        if (expiresAt < this.oldestOversizedExpiresAt) {
+          this.oldestOversizedExpiresAt = expiresAt;
+        }
+      }
+    }
     try {
       this.compactionEngine?.ingest(retained, retainedBytes);
     } catch (err) {
@@ -731,6 +983,7 @@ export class EventBus {
       // degraded so consumers stop trusting it silently (DAEMON-008).
       this.markCompactionDegraded(err);
     }
+    this.evictExpiredOversizedEntries(publishedAt);
     // Eviction-by-shift is O(n) once the ring is full. At the current
     // default `ringSize=8000` (the target) the per-publish shift work
     // measures in low milliseconds on chatty sessions — still well
@@ -738,19 +991,30 @@ export class EventBus {
     // would push it to O(1) but adds index bookkeeping; deferred until
     // profiling actually flags it, or the operator bumps
     // `--event-ring-size` to an order of magnitude larger.
+    const evictionsBeforePublish = this.ringEvictedEvents;
     while (
       this.ring.length > this.ringSize ||
-      (this.retainedBytes() > this.maxRingBytes && this.ring.length > 1)
+      (this.retainedBytes() > this.maxRingBytes && this.ring.length > 1) ||
+      this.canEvictOversizedPrefix()
     ) {
-      const dropped = this.ring.shift()!;
-      this.ringBytes -= dropped.bytes;
-      this.ringEvictedEvents += 1;
-      this.ringEvictedBytes += dropped.bytes;
+      this.evictRingHead();
+    }
+    // Appending at the tail cannot change the oldest oversized entry, so a
+    // small publish with no eviction leaves the armed timer untouched. Only
+    // those three cases can move the expiry target, and skipping the rest
+    // keeps `rescheduleOversizedExpiryTimer`'s ring scan off the hot path.
+    if (
+      oversized ||
+      this.ringEvictedEvents !== evictionsBeforePublish ||
+      this.oversizedExpiryTimer === undefined
+    ) {
+      this.rescheduleOversizedExpiryTimer(publishedAt);
     }
     const getEventBytes = () => eventBytes;
     // Snapshot the subscribers so an in-loop `this.subs.delete(sub)`
     // (the new immediate-eviction cleanup below) doesn't mutate the
     // Set we're iterating.
+    let evictedSubscriber = false;
     for (const sub of Array.from(this.subs)) {
       if (sub.evicted) continue;
       const pushResult = sub.queue.push(event, getEventBytes, () => {
@@ -813,7 +1077,10 @@ export class EventBus {
         // retained until the AbortSignal itself went out of scope.
         // Under attack (thousands of stalled SSE clients) this
         // amplified into significant heap retention.
-        sub.dispose();
+        // Defer `onLastSubscriberRemoved` until after the fan-out loop finishes
+        // so a teardown callback cannot re-enter `close()` mid-publish.
+        sub.dispose(false);
+        evictedSubscriber = true;
         continue;
       }
       // Backpressure warning: synthetic `slow_client_warning` frame to
@@ -893,6 +1160,13 @@ export class EventBus {
         sub.queue.forcePush(warningFrame);
       }
     }
+    if (evictedSubscriber && !this.closed && this.subs.size === 0) {
+      try {
+        this.onLastSubscriberRemoved?.();
+      } catch {
+        // Diagnostics/teardown callback must not break EventBus publish.
+      }
+    }
     return event;
   }
 
@@ -938,6 +1212,7 @@ export class EventBus {
     const sub: InternalSub = {
       queue,
       evicted: false,
+      ...(opts.clientId !== undefined ? { clientId: opts.clientId } : {}),
       maxQueued,
       warnThreshold: WARN_THRESHOLD_RATIO * maxQueued,
       warnResetThreshold: WARN_RESET_RATIO * maxQueued,
@@ -951,6 +1226,7 @@ export class EventBus {
     this.subs.add(sub);
 
     if (opts.lastEventId !== undefined) {
+      this.evictExpiredOversizedEntries();
       // Detect ring eviction on resume
       // (ring eviction detection): if the earliest event still in the ring has
       // `id > lastEventId + 1`, then events between `lastEventId + 1`
@@ -1144,11 +1420,18 @@ export class EventBus {
     }
 
     let disposed = false;
-    const dispose = () => {
+    const dispose = (notify = true) => {
       if (disposed) return;
       disposed = true;
-      this.subs.delete(sub);
+      const removed = this.subs.delete(sub);
       opts.signal?.removeEventListener('abort', onAbort);
+      if (notify && removed && !this.closed && this.subs.size === 0) {
+        try {
+          this.onLastSubscriberRemoved?.();
+        } catch {
+          // Diagnostics/teardown callback must not break EventBus disposal.
+        }
+      }
     };
     sub.dispose = dispose;
 
@@ -1168,11 +1451,12 @@ export class EventBus {
     // consumer.
     const onAbort = () => {
       queue.close({ drain: false });
-      dispose();
+      dispose(true);
     };
     if (opts.signal) {
       if (opts.signal.aborted) {
-        onAbort();
+        queue.close({ drain: false });
+        dispose(false);
       } else {
         opts.signal.addEventListener('abort', onAbort, { once: true });
       }
@@ -1182,22 +1466,40 @@ export class EventBus {
       [Symbol.asyncIterator]: (): AsyncIterator<BridgeEvent> => ({
         async next(): Promise<IteratorResult<BridgeEvent>> {
           const r = await queue.next();
-          if (r.done) dispose();
+          if (r.done) dispose(true);
           return r;
         },
         async return(): Promise<IteratorResult<BridgeEvent>> {
           queue.close();
-          dispose();
+          dispose(true);
           return { value: undefined as unknown as BridgeEvent, done: true };
         },
       }),
     };
   }
 
+  /**
+   * Close and remove live subscriptions tagged with `clientId`. Anonymous
+   * subscriptions and other clients' streams are untouched. Callers are
+   * expected to re-evaluate session teardown right after, so this does not
+   * fire `onLastSubscriberRemoved`.
+   */
+  closeClientSubscribers(clientId: string): number {
+    let closedCount = 0;
+    for (const sub of [...this.subs]) {
+      if (sub.clientId !== clientId) continue;
+      sub.queue.close({ drain: false });
+      sub.dispose(false);
+      closedCount += 1;
+    }
+    return closedCount;
+  }
+
   /** Close all live subscribers and prevent further `publish`/`subscribe`. */
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.clearOversizedExpiryTimer();
     for (const sub of this.subs) {
       sub.queue.close();
       // Dispose, not just close: `dispose()` also detaches the
@@ -1209,7 +1511,7 @@ export class EventBus {
       // on the close() path (DAEMON-010). Dispose is idempotent, and
       // mutating `this.subs` mid-iteration is safe for Sets when only
       // deleting the current element.
-      sub.dispose();
+      sub.dispose(false);
     }
     this.subs.clear();
     this.clearRetention();

@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -52,6 +53,7 @@ final class HostedEventStreamRelay implements AutoCloseable {
     private final ServerSocket server;
     private final int upstreamPort;
     private final Pattern relayHost;
+    private final Consumer<String> beforeRequest;
     private final Set<Connection> open = ConcurrentHashMap.newKeySet();
     private final List<Long> keepalives = new CopyOnWriteArrayList<>();
     private final List<String> faults = new CopyOnWriteArrayList<>();
@@ -60,7 +62,12 @@ final class HostedEventStreamRelay implements AutoCloseable {
     private volatile long lastEventStreamByte;
 
     HostedEventStreamRelay(int upstreamPort) throws IOException {
+        this(upstreamPort, request -> {});
+    }
+
+    HostedEventStreamRelay(int upstreamPort, Consumer<String> beforeRequest) throws IOException {
         this.upstreamPort = upstreamPort;
+        this.beforeRequest = beforeRequest;
         server = new ServerSocket(0, 50, InetAddress.getLoopbackAddress());
         relayHost = Pattern.compile("(?i)(\r\nhost:[ \t]*127\\.0\\.0\\.1):"
                 + server.getLocalPort() + "(?=\r\n)");
@@ -244,6 +251,12 @@ final class HostedEventStreamRelay implements AutoCloseable {
                 // The SDK sends every body with a Content-Length.
                 fault("a request with a Transfer-Encoding: "
                         + head.lines().findFirst().orElse(""));
+                return -1;
+            }
+            try {
+                beforeRequest.accept(head.substring(0, head.indexOf('\r')));
+            } catch (RuntimeException | AssertionError failure) {
+                fault("request gate failed: " + failure.getMessage());
                 return -1;
             }
             // The flag is set before the request reaches the Harness, so

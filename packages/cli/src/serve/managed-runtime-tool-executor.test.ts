@@ -23,6 +23,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { ToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { LocalShellCaptureRequest } from '@qwen-code/qwen-code-core/managed-runtime/managed-shell-result-session.js';
 import { formatRecordArtifactReminder } from '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js';
+import { isPdftotextAvailable } from '@qwen-code/qwen-code-core/utils/pdf.js';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
 import {
@@ -58,6 +59,7 @@ import {
   type ManagedShellCapturePublisher,
   type ManagedShellCaptureSink,
   type ManagedToolReference,
+  type ManagedToolResultPayload,
   type ManagedToolSet,
 } from './managed-runtime-tool-executor.js';
 
@@ -620,9 +622,12 @@ describe.skipIf(process.platform === 'win32')(
         finish: async () => {},
         setStarted: () => {},
         setProcessResult: () => {},
-        finalize: async (): Promise<ToolResultEnvelope> => ({
-          executionStatus: 'success',
-          responseParts: [],
+        finalize: async (
+          executionStatus: ToolResultEnvelope['executionStatus'],
+          responseParts: readonly unknown[],
+        ): Promise<ToolResultEnvelope> => ({
+          executionStatus,
+          responseParts,
           capture: {
             captureStatus: 'complete',
             captureReason: null,
@@ -666,7 +671,17 @@ describe.skipIf(process.platform === 'win32')(
           .readLedgerDocument(ledgerFile)
           ?.groups.some((group) => group.pgid === pgid),
       ).toBe(true);
-      expect((await running).state).toBe('settled');
+      expect(await running).toMatchObject({
+        state: 'settled',
+        result: {
+          executionStatus: 'success',
+          responseParts: [
+            {
+              text: expect.stringMatching(/^Command: sleep 0\.2\nDirectory: /),
+            },
+          ],
+        },
+      });
       const retirementId = '550e8400-e29b-41d4-a716-446655440000';
       await expect(exec.retireSsh(retirementId)).rejects.toBeInstanceOf(
         ManagedToolUnavailableError,
@@ -679,6 +694,74 @@ describe.skipIf(process.platform === 'win32')(
       });
       await expect(exec.retireSsh(retirementId)).resolves.toBeUndefined();
       expect(existsSync(ledgerFile)).toBe(false);
+      expect(processGroupLiveness(pgid)).toBe('gone');
+      strayGroups.delete(pgid);
+    });
+
+    it('retires a drain-proof lane on its settled capture without a committed ACK', async () => {
+      // The external worker holds no control-plane credential: the Broker is
+      // its publication's producer and acknowledges the worker's sequences
+      // out of band, so no ACK ever reaches this journal. stopDrained calls
+      // retireSsh only after every stream's EOF is acknowledged, so requiring
+      // a committed ACK here would refuse every external close. Removing the
+      // retiresOnDrainProof check in retireSsh turns this red.
+      const tools = createManagedToolSet(workspace, 'session-b');
+      const identity = { ...csiAckFixture.response.captureIdentity };
+      const manifest = { ...csiAckFixture.request.acknowledgement.manifest };
+      const sink = {
+        identity,
+        write: async () => {},
+        finish: async () => {},
+        setStarted: () => {},
+        setProcessResult: () => {},
+        finalize: async (): Promise<ToolResultEnvelope> => ({
+          executionStatus: 'success',
+          responseParts: [],
+          capture: {
+            captureStatus: 'complete',
+            captureReason: null,
+            manifest,
+            deliveryStatus: 'pending',
+            previewTruncated: false,
+          },
+        }),
+      } as unknown as ManagedShellCaptureSink;
+      const exec = new ManagedToolExecutor(
+        async () => tools,
+        {
+          retiresOnDrainProof: true,
+          prepare: async () => ({ identity, sink }),
+        },
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { ledger },
+      );
+      const input = {
+        command: 'sleep 0.2',
+        description: 'captured foreground command',
+      };
+      const ref = reference('ssh-drain-proof', input);
+      const capture = {
+        ...csiAckFixture.capture,
+        sessionId: ref.sessionId,
+        turnId: ref.promptId,
+      };
+      const running = exec.executeV3({
+        reference: ref,
+        toolName: 'run_shell_command',
+        input,
+        capture,
+      });
+      const pgid = await recordedGroup();
+      strayGroups.add(pgid);
+      expect((await running).state).toBe('settled');
+      await expect(
+        exec.retireSsh('550e8400-e29b-41d4-a716-446655440000'),
+      ).resolves.toBeUndefined();
       expect(processGroupLiveness(pgid)).toBe('gone');
       strayGroups.delete(pgid);
     });
@@ -904,6 +987,137 @@ const reference = {
   callId: 'call-a',
   argsDigest: managedToolDigest(input),
 };
+
+describe('confined Shell executor', () => {
+  const success = {
+    executionStatus: 'success' as const,
+    responseParts: [{ type: 'text' as const, text: 'original' }],
+  };
+
+  function executor(
+    gate = Promise.resolve(),
+    confinedShell = vi.fn(
+      async (): Promise<ManagedToolResultPayload | undefined> => success,
+    ),
+  ) {
+    return new ManagedToolExecutor(
+      async ({ sessionId }) => {
+        await gate;
+        return {
+          sessionId,
+          directory: '/workspace',
+          tools: new Map(),
+          admitsDirectory: () => true,
+        };
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { confinedShell },
+    );
+  }
+
+  it('keeps the original result when a changed replay is refused', async () => {
+    const launch = vi.fn(async () => success);
+    const runtime = executor(undefined, launch);
+    const shell = 'run_shell_command';
+    expect(await runtime.execute(reference, shell, input)).toEqual(success);
+    await expect(
+      runtime.execute(reference, shell, { ...input, is_background: true }),
+    ).rejects.toBeInstanceOf(ManagedToolConflictError);
+    expect(await runtime.execute(reference, shell, input)).toEqual(success);
+    expect(launch).toHaveBeenCalledTimes(1);
+  });
+
+  it('fences only the Session whose pending start could still launch', async () => {
+    const gate = deferred();
+    const launch = vi.fn(async () => success);
+    const runtime = executor(gate.promise, launch);
+    const pending = runtime.execute(reference, 'run_shell_command', input);
+
+    expect(runtime.closeConfinedSessionAdmission('other-session')).toBe(true);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+    expect(runtime.isSessionAdmissionClosed(reference.sessionId)).toBe(true);
+    gate.resolve();
+    await expect(pending).rejects.toBeInstanceOf(ManagedToolConflictError);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+    expect(launch).not.toHaveBeenCalled();
+  });
+
+  it('allows handback after a proven pre-execution failure', async () => {
+    const result = {
+      executionStatus: 'not_started' as const,
+      responseParts: [],
+    };
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => result),
+    );
+
+    await expect(
+      runtime.execute(reference, 'run_shell_command', input),
+    ).resolves.toEqual(result);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+  });
+
+  it('blocks handback while launch completion is unknown', async () => {
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => undefined),
+    );
+
+    await expect(
+      runtime.execute(reference, 'run_shell_command', input),
+    ).rejects.toBeInstanceOf(ManagedMcpToolUnknownError);
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+  });
+
+  it('allows handback after verified cancellation settles the original call', async () => {
+    const started = deferred();
+    const stopped = deferred();
+    const cancelled = {
+      executionStatus: 'cancelled' as const,
+      responseParts: [],
+    };
+    const runtime = executor(
+      undefined,
+      vi.fn(async () => {
+        started.resolve();
+        await stopped.promise;
+        return cancelled;
+      }),
+    );
+    const run = runtime.execute(reference, 'run_shell_command', input);
+    await started.promise;
+    expect(runtime.cancel(reference)).toMatchObject({
+      state: 'cancel_requested',
+    });
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      false,
+    );
+    stopped.resolve();
+    await expect(run).resolves.toEqual(cancelled);
+    expect(runtime.acknowledge(reference)).toMatchObject({
+      state: 'acknowledged',
+    });
+    expect(runtime.closeConfinedSessionAdmission(reference.sessionId)).toBe(
+      true,
+    );
+  });
+});
+
 const capture = {
   tenantId: 'tenant-a',
   sessionId: 'session-a',
@@ -1985,6 +2199,7 @@ async function originalCsiExecutor(
     | 'not_started' = 'complete',
   beforeExecute?: () => Promise<void>,
   accept?: ManagedShellCapturePublisher['accept'],
+  retiresOnDrainProof = false,
 ) {
   const identity = { ...fixture.response.captureIdentity };
   const manifest = { ...fixture.request.acknowledgement.manifest };
@@ -2028,6 +2243,7 @@ async function originalCsiExecutor(
     prepare,
     hasInstalledPublication: true,
     ...(accept ? { accept } : {}),
+    ...(retiresOnDrainProof ? { retiresOnDrainProof } : {}),
   });
   const resultPromise = executor.executeV3({
     reference: fixture.request.reference,
@@ -2049,6 +2265,45 @@ async function originalCsiExecutor(
     resultPromise,
   };
 }
+
+describe('a capture lane that retires on its own drain proof', () => {
+  it('drops the acknowledgement blocker but keeps every other lifecycle gate', async () => {
+    const { executor, fixture } = await originalCsiExecutor(
+      undefined,
+      'complete',
+      undefined,
+      undefined,
+      true,
+    );
+    executor.sealAdmission(fixture.request.retirementId);
+    const observed = executor.getDrainObservation(fixture.request.retirementId);
+    // The external worker holds no control-plane credential, so no ACK ever
+    // reaches its journal: requiring one would refuse every close.
+    expect(observed.blockers).not.toContain('capture_uncommitted');
+    expect(observed.workState).toBe('BLOCKED');
+    for (const blocker of [
+      'shell_lifecycle_unqualified',
+      'capture_preparation_unqualified',
+      'publication_lifecycle_unqualified',
+    ])
+      expect(observed.blockers).toContain(blocker);
+  });
+
+  it('still refuses an incomplete capture, which no drain could publish', async () => {
+    const { executor, fixture } = await originalCsiExecutor(
+      undefined,
+      'partial',
+      undefined,
+      undefined,
+      true,
+    );
+    executor.sealAdmission(fixture.request.retirementId);
+    const observed = executor.getDrainObservation(fixture.request.retirementId);
+    expect(observed.blockers).toContain('capture_incomplete');
+    expect(observed.blockers).not.toContain('capture_uncommitted');
+    expect(observed.workState).toBe('BLOCKED');
+  });
+});
 
 describe('original CSI worker synchronous ACK confirmation', () => {
   it('confirms the actual sink identity, preserves lifecycle blockers and never starts new work', async () => {
@@ -2621,7 +2876,7 @@ describe.skipIf(process.platform === 'win32')(
     });
 
     it.each(['', '1'])(
-      'leaves it out of a Shell result that wrote a file (QWEN_CODE_ENABLE_ARTIFACT=%j)',
+      'keeps the command header and omits artifact guidance from a Shell result (QWEN_CODE_ENABLE_ARTIFACT=%j)',
       async (flag) => {
         vi.stubEnv('QWEN_CODE_ENABLE_ARTIFACT', flag);
         const exec = ManagedToolExecutor.forWorkspace(
@@ -2635,6 +2890,7 @@ describe.skipIf(process.platform === 'win32')(
         expect(await readFile(path.join(workspace, 'notes.md'), 'utf8')).toBe(
           'hello\n',
         );
+        expect(text).toMatch(/^Command: echo hello > notes\.md\nDirectory: /);
         expect(text).not.toContain('record_artifact');
         // The reminder was the only reason this path parsed the command, and
         // loading the parser is what grows each resident Worker.
@@ -3028,6 +3284,122 @@ describe('readWorkspaceContext', () => {
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
+  });
+});
+
+describe('ManagedToolExecutor PDF page reads', () => {
+  const markers = [
+    'FIRST_PAGE_MARKER',
+    'SECOND_PAGE_MARKER',
+    'THIRD_PAGE_MARKER',
+  ];
+  let workspace: string;
+  let runtimeDir: string;
+  let executor: ManagedToolExecutor;
+
+  function pdfFixture(): Buffer {
+    const objects = [
+      '<< /Type /Catalog /Pages 2 0 R >>',
+      '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>',
+      ...markers.map(
+        (_, index) =>
+          `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Resources << /Font << /F1 6 0 R >> >> /Contents ${7 + index} 0 R >>`,
+      ),
+      '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>',
+      ...markers.map((marker) => {
+        const stream = `BT /F1 12 Tf 20 100 Td (${marker}) Tj ET`;
+        return `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}\nendstream`;
+      }),
+    ];
+    const offsets: number[] = [];
+    let pdf = '%PDF-1.4\n';
+    objects.forEach((object, index) => {
+      offsets.push(Buffer.byteLength(pdf));
+      pdf += `${index + 1} 0 obj\n${object}\nendobj\n`;
+    });
+    const xref = Buffer.byteLength(pdf);
+    pdf += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+    pdf += offsets
+      .map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`)
+      .join('');
+    pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    return Buffer.from(pdf);
+  }
+
+  beforeEach(async () => {
+    workspace = fs.realpathSync(
+      await mkdtemp(path.join(tmpdir(), 'qwen-managed-pdf-')),
+    );
+    runtimeDir = await mkdtemp(
+      path.join(tmpdir(), 'qwen-managed-pdf-runtime-'),
+    );
+    Storage.setRuntimeBaseDir(runtimeDir);
+    executor = ManagedToolExecutor.forWorkspace(workspace, 'pdf-session');
+    await writeFile(path.join(workspace, 'document.pdf'), pdfFixture());
+  });
+
+  afterEach(async () => {
+    await executor.close();
+    unregisterSessionModel('pdf-session');
+    unregisterSessionProjectDir('pdf-session');
+    Storage.setRuntimeBaseDir(undefined);
+    await rm(workspace, { recursive: true, force: true });
+    await rm(runtimeDir, { recursive: true, force: true });
+  });
+
+  function read(input: Record<string, unknown>) {
+    return executor.execute(
+      {
+        sessionId: 'pdf-session',
+        promptId: 'pdf-prompt',
+        callId: 'pdf-read',
+        argsDigest: managedToolDigest(input),
+      },
+      'read_file',
+      input,
+    );
+  }
+
+  it('extracts only page 2 from a real three-page PDF', async ({ skip }) => {
+    if (!(await isPdftotextAvailable())) return skip();
+    const result = await read({ file_path: 'document.pdf', pages: '2' });
+    expect(result.executionStatus).toBe('success');
+    const output = JSON.stringify(result.responseParts);
+    expect(output).toContain(markers[1]);
+    expect(output).not.toContain(markers[0]);
+    expect(output).not.toContain(markers[2]);
+  });
+
+  it.each([
+    ['0', 'Invalid pages parameter'],
+    ['3-1', 'Invalid pages parameter'],
+    ['2-', 'Open-ended page ranges'],
+    ['1-21', 'maximum of 20 pages'],
+  ])(
+    'rejects unsupported PDF pages %s through Core',
+    async (pages, message) => {
+      const result = await read({ file_path: 'document.pdf', pages });
+      expect(result.executionStatus).toBe('error');
+      expect(result.error?.message).toContain(message);
+    },
+  );
+
+  it('retains text line selection when PDF pages are omitted with null', async () => {
+    await writeFile(
+      path.join(workspace, 'notes.txt'),
+      'FIRST_TEXT_LINE\nSECOND_TEXT_LINE\nTHIRD_TEXT_LINE\n',
+    );
+    const result = await read({
+      file_path: 'notes.txt',
+      offset: 1,
+      limit: 1,
+      pages: null,
+    });
+    expect(result.executionStatus).toBe('success');
+    const output = JSON.stringify(result.responseParts);
+    expect(output).toContain('SECOND_TEXT_LINE');
+    expect(output).not.toContain('FIRST_TEXT_LINE');
+    expect(output).not.toContain('THIRD_TEXT_LINE');
   });
 });
 

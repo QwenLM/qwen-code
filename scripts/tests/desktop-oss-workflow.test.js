@@ -29,9 +29,21 @@ const syncWorkflow = readFileSync(
   '.github/workflows/sync-desktop-to-oss.yml',
   'utf8',
 );
-const tauriConfig = JSON.parse(
-  readFileSync('packages/desktop/src-tauri/tauri.conf.json', 'utf8'),
+const tauriMain = readFileSync(
+  'packages/desktop/src-tauri/src/main.rs',
+  'utf8',
 );
+// The updater endpoints moved out of tauri.conf.json into `UPDATE_FEED_URLS`
+// (main.rs): the first entry is the default feed the sync workflow publishes to.
+const updateFeedUrls = (() => {
+  const declaration = tauriMain.match(
+    /const UPDATE_FEED_URLS: \[&str; \d+\] = \[([\s\S]*?)\];/,
+  );
+  if (!declaration) {
+    throw new Error('main.rs no longer declares UPDATE_FEED_URLS');
+  }
+  return [...declaration[1].matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+})();
 const hasJq = (() => {
   try {
     execFileSync('jq', ['--version'], { stdio: 'ignore' });
@@ -97,22 +109,58 @@ exit 1
 set -euo pipefail
 target=''
 url=''
+attempts=1
+retry_delay=''
+retry_all_errors=false
+connect_timeout=''
+max_time=''
 while [ "$#" -gt 0 ]; do
   if [ "$1" = '-o' ]; then
     shift
     target="$1"
+  elif [ "$1" = '--retry' ]; then
+    shift
+    attempts=$(( $1 + 1 ))
+  elif [ "$1" = '--retry-delay' ]; then
+    shift
+    retry_delay="$1"
+  elif [ "$1" = '--retry-all-errors' ]; then
+    retry_all_errors=true
+  elif [ "$1" = '--connect-timeout' ]; then
+    shift
+    connect_timeout="$1"
+  elif [ "$1" = '--max-time' ]; then
+    shift
+    max_time="$1"
   elif [[ "$1" == https://* ]]; then
     url="$1"
   fi
   shift
 done
 [ "$url" = 'https://assets.example.test/desktop/latest/desktop-latest.json' ]
-case "$OSS_FEED_STATE" in
-  current) printf '%s\n' '{"version":"1.2.3"}' > "$target" ;;
-  different) printf '%s\n' '{"version":"1.2.2"}' > "$target" ;;
-  malformed) printf '%s\n' '{' > "$target" ;;
-  missing) exit 1 ;;
-esac
+[ "$attempts" -eq 3 ]
+[ "$retry_delay" = '2' ]
+[ "$retry_all_errors" = true ]
+[ "$connect_timeout" = '15' ]
+[ "$max_time" = '60' ]
+attempt=0
+while :; do
+  attempt=$(( attempt + 1 ))
+  case "$OSS_FEED_STATE" in
+    current) printf '%s\n' '{"version":"1.2.3"}' > "$target"; exit 0 ;;
+    different) printf '%s\n' '{"version":"1.2.2"}' > "$target"; exit 0 ;;
+    malformed) printf '%s\n' '{' > "$target"; exit 0 ;;
+    missing) exit 1 ;;
+    flaky)
+      if [ "$attempt" -eq 1 ]; then
+        [ "$attempts" -ge 2 ] || exit 1
+        continue
+      fi
+      printf '%s\n' '{"version":"1.2.3"}' > "$target"
+      exit 0
+      ;;
+  esac
+done
 `,
   );
   chmodSync(join(bin, 'gh'), 0o755);
@@ -223,6 +271,10 @@ describe('Desktop OSS mirror workflow', () => {
         name === 'Check whether stable release is already published',
     );
     expect(published.id).toBe('published');
+    const stepNames = prepare.steps.map(({ name }) => name);
+    expect(stepNames.indexOf('Resolve version')).toBeLessThan(
+      stepNames.indexOf('Check whether stable release is already published'),
+    );
     expect(published.env).toMatchObject({
       ALIYUN_OSS_PUBLIC_BASE_URL:
         "${{ vars.ALIYUN_OSS_PUBLIC_BASE_URL || 'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com' }}",
@@ -231,11 +283,12 @@ describe('Desktop OSS mirror workflow', () => {
       RELEASE_CLOBBER: '${{ inputs.clobber }}',
       RELEASE_DRAFT: '${{ inputs.draft }}',
       RELEASE_DRY_RUN: '${{ inputs.dry_run }}',
-      RELEASE_ELECTRON_BRIDGE: '${{ inputs.electron_bridge }}',
       RELEASE_PRERELEASE: '${{ inputs.prerelease }}',
       RELEASE_TAG: '${{ steps.version.outputs.tag }}',
       RELEASE_VERSION: '${{ steps.version.outputs.version }}',
     });
+    expect(published.env).not.toHaveProperty('RELEASE_ELECTRON_BRIDGE');
+    expect(published.run).not.toContain('$RELEASE_ELECTRON_BRIDGE');
     expect(published.run).toContain(
       '::notice::Desktop $RELEASE_VERSION is already published; skipping build, publish and sync-oss.',
     );
@@ -319,6 +372,11 @@ describe('Desktop OSS mirror workflow', () => {
       { OSS_FEED_STATE: 'malformed' },
       'already_published=false',
     ],
+    [
+      'OSS feed that recovers on retry',
+      { OSS_FEED_STATE: 'flaky' },
+      'already_published=true',
+    ],
     ['dry run', { RELEASE_DRY_RUN: 'true' }, 'already_published=false'],
     ['draft dispatch', { RELEASE_DRAFT: 'true' }, 'already_published=false'],
     [
@@ -332,12 +390,50 @@ describe('Desktop OSS mirror workflow', () => {
       'already_published=false',
     ],
     [
-      'Electron bridge dispatch',
+      'Electron bridge dispatch over a completed release',
       { RELEASE_ELECTRON_BRIDGE: 'true' },
-      'already_published=false',
+      'already_published=true',
     ],
   ])('reports %s conservatively', (_name, overrides, expected) => {
     expect(runAlreadyPublishedProbe(overrides).output).toBe(expected);
+  });
+
+  it.skipIf(!replayable).each([
+    [
+      'GitHub feed lags',
+      { GH_FEED_STATE: 'different' },
+      "the GitHub stable feed is '1.2.2', expected 1.2.3",
+    ],
+    [
+      'release is missing',
+      { RELEASE_STATE: 'missing' },
+      "release 'desktop-v1.2.3' could not be inspected",
+    ],
+    [
+      'release is not stable',
+      { RELEASE_STATE: 'draft' },
+      "release 'desktop-v1.2.3' is not a published stable release",
+    ],
+    [
+      'GitHub feed is missing',
+      { GH_FEED_STATE: 'missing' },
+      "the GitHub stable feed 'desktop-latest' has no readable desktop-latest.json",
+    ],
+    [
+      'OSS mirror lags',
+      { OSS_FEED_STATE: 'different' },
+      "the OSS mirror feed is '1.2.2', expected 1.2.3",
+    ],
+    [
+      'OSS mirror is unreachable',
+      { OSS_FEED_STATE: 'missing' },
+      'the OSS mirror feed could not be downloaded',
+    ],
+  ])('says why %s did not short-circuit', (_name, overrides, reason) => {
+    const { output, stdout } = runAlreadyPublishedProbe(overrides);
+    expect(output).toBe('already_published=false');
+    expect(stdout).toContain('::notice::Already-published check stopped:');
+    expect(stdout).toContain(reason);
   });
 
   it.skipIf(!replayable)('explains a successful short-circuit', () => {
@@ -377,19 +473,45 @@ describe('Desktop OSS mirror workflow', () => {
     expect(syncOss).not.toContain('secrets: inherit');
   });
 
-  it('passes only the OSS credentials into the reusable workflow', () => {
+  it('uses OIDC instead of static OSS secrets in the reusable workflow', () => {
     expect(releaseWorkflow).toContain("permissions:\n  contents: 'read'");
     const syncOss = getWorkflowJob(releaseWorkflow, 'sync-oss');
     expect(syncOss).toContain(
-      "permissions:\n      actions: 'read'\n      contents: 'read'",
+      "permissions:\n      actions: 'read'\n      contents: 'read'\n      id-token: 'write'",
     );
+    expect(syncWorkflow).toContain(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
+    );
+    expect(syncWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(syncWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
     for (const secret of [
       'ALIYUN_OSS_ACCESS_KEY_ID',
       'ALIYUN_OSS_ACCESS_KEY_SECRET',
     ]) {
-      expect(syncWorkflow).toContain(`${secret}:\n        required: true`);
-      expect(syncOss).toContain(`${secret}: '\${{ secrets.${secret} }}'`);
+      expect(syncWorkflow).not.toContain(secret);
+      expect(syncOss).not.toContain(secret);
     }
+  });
+
+  it('grants the sync-oss permissions in the daily Desktop Checks caller', () => {
+    const checkWorkflow = readFileSync(
+      '.github/workflows/desktop-packaging-check.yml',
+      'utf8',
+    );
+    // A caller must grant every permission the called workflow's jobs declare,
+    // or the run fails to load before any `if` is evaluated.
+    expect(checkWorkflow).toContain("actions: 'read'");
+    expect(checkWorkflow).toContain("contents: 'write'");
+    expect(checkWorkflow).toContain("id-token: 'write'");
+  });
+
+  it('configures the STS session token and authenticates before configuring', () => {
+    expect(syncWorkflow).toContain('-t "$ALIBABA_CLOUD_SECURITY_TOKEN"');
+    expect(
+      syncWorkflow.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncWorkflow.indexOf("name: 'Configure Aliyun OSS credentials'"),
+    );
   });
 
   it('publishes verified versioned assets before advancing the OSS feed', () => {
@@ -409,7 +531,7 @@ describe('Desktop OSS mirror workflow', () => {
       'find . -maxdepth 1 -name "*-${suffix}.rpm" -print -quit',
     );
     expect(prepare).toContain(
-      'manifest_args=(--allow-missing-platform linux-aarch64)',
+      'manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb)',
     );
     // Pin the containment, not only the pieces: hoisting the tolerant
     // assignment into the unconditional declaration above the guard leaves
@@ -420,7 +542,7 @@ describe('Desktop OSS mirror workflow', () => {
     expect(prepare).toContain(
       'manifest_args=()\n' +
         `          if [ "$SOURCE" = 'release' ]; then\n` +
-        '            manifest_args=(--allow-missing-platform linux-aarch64)\n' +
+        '            manifest_args=(--allow-missing-platform linux-aarch64 --allow-missing-platform linux-aarch64-deb)\n' +
         '          fi',
     );
     // Pin the effect, not only the pieces: the declaration and the `if` guard
@@ -610,8 +732,8 @@ describe('Desktop OSS mirror workflow', () => {
   });
 
   it('keeps the workflow default aligned with the shipped updater endpoint', () => {
-    const firstEndpoint = tauriConfig.plugins.updater.endpoints[0];
-    expect(syncWorkflow).toContain(new URL(firstEndpoint).origin);
+    expect(updateFeedUrls.length).toBeGreaterThan(0);
+    expect(syncWorkflow).toContain(new URL(updateFeedUrls[0]).origin);
   });
 
   it('admits the release path in the reusable sync job gate', () => {

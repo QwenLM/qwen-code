@@ -29,6 +29,10 @@ import type { FileExclusions } from '../utils/ignorePatterns.js';
 import { ToolErrorType } from './tool-error.js';
 import { isCommandAvailable } from '../utils/shell-utils.js';
 import { recordGrepResultFileReads } from './grepReadTracking.js';
+import {
+  type CodeModeMatch,
+  getCurrentToolCallSource,
+} from '../code-mode/tool-call-runtime.js';
 
 const debugLogger = createDebugLogger('GREP');
 
@@ -67,6 +71,175 @@ interface GrepMatch {
   absoluteFilePath: string;
   lineNumber: number;
   line: string;
+}
+
+interface GrepSearchResult {
+  matches: GrepMatch[];
+  incomplete: boolean;
+}
+
+/**
+ * Ignore-aware tracked + untracked candidates for the fallback strategies.
+ * A plain recursive walk also scans ignored build output (dist/). If the
+ * listing is unavailable, null preserves the legacy unscoped fallback.
+ */
+async function gitAwareFileList(
+  cwd: string,
+  signal: AbortSignal,
+): Promise<string[] | null> {
+  // An abort must not be mistaken for "no git here": null sends the search to
+  // the recursive branch below, which has no abort handling at all.
+  signal.throwIfAborted();
+  if (!isGitRepository(cwd) || !isCommandAvailable('git').available) {
+    return null;
+  }
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = spawn(
+        'git',
+        [
+          ...NO_EXEC_CONFIG,
+          'ls-files',
+          '-z',
+          '--cached',
+          '--others',
+          '--exclude-standard',
+        ],
+        { cwd, windowsHide: true },
+      );
+      const onAbort = () => child.kill('SIGKILL');
+      signal.addEventListener('abort', onAbort, { once: true });
+      const chunks: Buffer[] = [];
+      child.stdout.on('data', (c) => chunks.push(c));
+      // drained and discarded: the failure below is swallowed by the catch, and
+      // an unread pipe would block the child the same way grep's does
+      child.stderr.on('data', () => {});
+      child.on('error', reject);
+      child.on('close', (code) => {
+        signal.removeEventListener('abort', onAbort);
+        if (code === 0) resolve(Buffer.concat(chunks).toString('utf8'));
+        else reject(new Error(`git ls-files exited with code ${code}`));
+      });
+    });
+    const entries = output.split('\0').filter(Boolean);
+    // git also lists symlinks, submodule gitlinks and index entries whose file
+    // is gone. grep dereferences a symlink passed as an explicit operand, which
+    // would read targets outside the search root — something neither `git grep`
+    // nor a recursive walk does — so keep only operands grep can search.
+    // Chunked: one lstat promise per entry over a large corpus costs more memory
+    // and time than the same work in bounded batches.
+    const LSTAT_BATCH = 1024;
+    const searchable: string[] = [];
+    for (let i = 0; i < entries.length; i += LSTAT_BATCH) {
+      const stats = await Promise.all(
+        entries.slice(i, i + LSTAT_BATCH).map(async (entry) => {
+          try {
+            return (await fsPromises.lstat(path.resolve(cwd, entry))).isFile()
+              ? entry
+              : null;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      for (const entry of stats) {
+        if (entry !== null) searchable.push(entry);
+      }
+    }
+    return searchable;
+  } catch (error) {
+    if (signal.aborted) throw error;
+    return null;
+  }
+}
+
+/**
+ * System grep over an explicit file list, batched to stay under ARG_MAX.
+ * --include still applies to explicit operands, so the glob filter holds.
+ */
+async function grepOverFileList(
+  files: string[],
+  cwd: string,
+  pattern: string,
+  glob: string | undefined,
+  signal: AbortSignal,
+  parse: (output: string, basePath: string) => GrepMatch[],
+): Promise<GrepSearchResult> {
+  const ARGV_BUDGET_BYTES = 128 * 1024;
+  const STDERR_SUMMARY_BYTES = 4096;
+  const matches: GrepMatch[] = [];
+  let incomplete = false;
+  let batch: string[] = [];
+  let bytes = 0;
+  const flush = async () => {
+    if (batch.length === 0) return;
+    // A listener added after the abort already fired never runs, so without
+    // this every batch past a cancellation would spawn unkillable.
+    signal.throwIfAborted();
+    const args = ['-n', '-H', '-E', '--null', '--ignore-case'];
+    if (glob) args.push(`--include=${glob}`);
+    args.push('-e', pattern, '--', ...batch);
+    batch = [];
+    bytes = 0;
+    const output = await new Promise<string>((resolve, reject) => {
+      const child = spawn('grep', args, { cwd, windowsHide: true });
+      const onAbort = () => child.kill('SIGKILL');
+      signal.addEventListener('abort', onAbort, { once: true });
+      const chunks: Buffer[] = [];
+      // Drained in full: grep writes one diagnostic per operand it cannot open,
+      // and an unread pipe fills and blocks the child forever. Only what the
+      // recursive branch would not tolerate is retained, bounded.
+      const unexpected: Buffer[] = [];
+      let unexpectedBytes = 0;
+      child.stdout.on('data', (c) => chunks.push(c));
+      child.stderr.on('data', (c: Buffer) => {
+        const text = c.toString('utf8');
+        if (text.includes('Permission denied')) {
+          incomplete = true;
+          return;
+        }
+        if (/grep:.*: Is a directory/i.test(text)) return;
+        const room = STDERR_SUMMARY_BYTES - unexpectedBytes;
+        if (room <= 0) return;
+        const kept = c.length > room ? c.subarray(0, room) : c;
+        unexpected.push(kept);
+        unexpectedBytes += kept.length;
+      });
+      child.on('error', reject);
+      child.on('close', (code) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          reject(new Error('system grep was aborted'));
+          return;
+        }
+        // GNU grep can warn about an unsupported pattern and still exit 0/1.
+        // Only trust output without unexpected diagnostics, regardless of code.
+        if (unexpectedBytes === 0) {
+          resolve(Buffer.concat(chunks).toString('utf8'));
+        } else {
+          const summary = Buffer.concat(unexpected).toString('utf8').trim();
+          reject(
+            new Error(
+              `system grep exited with code ${code}${
+                summary ? `: ${summary}` : ''
+              }`,
+            ),
+          );
+        }
+      });
+    });
+    // loop instead of spread: a single batch can exceed the argument limit
+    for (const match of parse(output, cwd)) matches.push(match);
+  };
+  for (const file of files) {
+    const operand = file === '-' ? './-' : file;
+    const size = Buffer.byteLength(operand) + 1;
+    if (bytes + size > ARGV_BUDGET_BYTES && batch.length > 0) await flush();
+    batch.push(operand);
+    bytes += size;
+  }
+  await flush();
+  return { matches, incomplete };
 }
 
 class GrepToolInvocation extends BaseToolInvocation<
@@ -134,13 +307,15 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // Perform grep search across all directories
       let rawMatches: GrepMatch[] = [];
+      let searchIncomplete = false;
       for (const searchDir of searchDirs) {
-        const matches = await this.performGrepSearch({
+        const { matches, incomplete } = await this.performGrepSearch({
           pattern: this.params.pattern,
           path: searchDir,
           glob: this.params.glob,
           signal,
         });
+        searchIncomplete ||= incomplete;
         // When searching multiple directories, convert relative file paths
         // to absolute paths so results from different directories are
         // unambiguous.
@@ -171,9 +346,16 @@ class GrepToolInvocation extends BaseToolInvocation<
         : '';
 
       // Check if we have any matches
+      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
       if (rawMatches.length === 0) {
         const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
-        return { llmContent: noMatchMsg, returnDisplay: `No matches found` };
+        return {
+          llmContent: noMatchMsg,
+          returnDisplay: `No matches found`,
+          ...(codeMode && {
+            codeModeData: { matches: [], truncated: searchIncomplete },
+          }),
+        };
       }
 
       const charLimit = this.config.getTruncateToolOutputThreshold();
@@ -212,9 +394,10 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // Build grep output
       let grepOutput = '';
-      const visibleMatches: GrepMatch[] = [];
+      const visiblePaths = new Set<string>();
+      const matches: CodeModeMatch[] | undefined = codeMode ? [] : undefined;
       let truncatedByCharLimit = false;
-      const appendChunk = (chunk: string, match?: GrepMatch): boolean => {
+      const appendChunk = (chunk: string): boolean => {
         if (
           Number.isFinite(charLimit) &&
           grepOutput.length + chunk.length > charLimit
@@ -224,12 +407,10 @@ class GrepToolInvocation extends BaseToolInvocation<
             Math.max(charLimit - grepOutput.length, 0),
           );
           grepOutput += '...';
-          if (match) visibleMatches.push(match);
           truncatedByCharLimit = true;
           return false;
         }
         grepOutput += chunk;
-        if (match) visibleMatches.push(match);
         return true;
       };
 
@@ -238,10 +419,16 @@ class GrepToolInvocation extends BaseToolInvocation<
         let stopRendering = false;
         for (const match of matchesByFile[filePath]) {
           const trimmedLine = match.line.trim();
-          if (!appendChunk(`L${match.lineNumber}: ${trimmedLine}\n`, match)) {
+          if (match.absoluteFilePath) visiblePaths.add(match.absoluteFilePath);
+          if (!appendChunk(`L${match.lineNumber}: ${trimmedLine}\n`)) {
             stopRendering = true;
             break;
           }
+          matches?.push({
+            path: match.absoluteFilePath,
+            line: match.lineNumber,
+            text: trimmedLine,
+          });
         }
         if (stopRendering || !appendChunk('---\n')) break;
       }
@@ -270,19 +457,20 @@ class GrepToolInvocation extends BaseToolInvocation<
         displayMessage += ` (truncated)`;
       }
 
-      const resultFilePaths = Array.from(
-        new Set(
-          visibleMatches
-            .map((match) => match.absoluteFilePath)
-            .filter((filePath) => filePath !== ''),
-        ),
-      );
+      const resultFilePaths = Array.from(visiblePaths);
       await recordGrepResultFileReads(this.config, resultFilePaths);
 
       return {
         llmContent: llmContent.trim(),
         returnDisplay: displayMessage,
         resultFilePaths,
+        ...(matches && {
+          codeModeData: {
+            matches,
+            truncated:
+              searchIncomplete || truncatedByLineLimit || truncatedByCharLimit,
+          },
+        }),
         // This render is already bounded, so the scheduler must not measure
         // its own body and report it as the raw size. The pre-reduction size
         // existed only inside the append loop that skipped it, and rebuilding
@@ -431,14 +619,14 @@ class GrepToolInvocation extends BaseToolInvocation<
   /**
    * Performs the actual search using the prioritized strategies.
    * @param options Search options including pattern, absolute path, and glob filter.
-   * @returns A promise resolving to an array of match objects.
+   * @returns The matches and whether the strategy that supplied them skipped unreadable inputs.
    */
   private async performGrepSearch(options: {
     pattern: string;
     path: string; // Expects absolute path
     glob?: string;
     signal: AbortSignal;
-  }): Promise<GrepMatch[]> {
+  }): Promise<GrepSearchResult> {
     const { pattern, path: absolutePath, glob } = options;
     let strategyUsed = 'none';
 
@@ -473,6 +661,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
 
         try {
+          let incomplete = false;
           const output = await new Promise<string>((resolve, reject) => {
             const child = spawn('git', gitArgs, {
               cwd: absolutePath,
@@ -489,6 +678,7 @@ class GrepToolInvocation extends BaseToolInvocation<
             child.on('close', (code) => {
               const stdoutData = Buffer.concat(stdoutChunks).toString('utf8');
               const stderrData = Buffer.concat(stderrChunks).toString('utf8');
+              incomplete = stderrData.includes('Permission denied');
               if (code === 0) resolve(stdoutData);
               else if (code === 1)
                 resolve(''); // No matches
@@ -498,7 +688,10 @@ class GrepToolInvocation extends BaseToolInvocation<
                 );
             });
           });
-          return this.parseGrepOutput(output, absolutePath);
+          return {
+            matches: this.parseGrepOutput(output, absolutePath),
+            incomplete,
+          };
         } catch (gitError: unknown) {
           debugLogger.debug(
             `GrepLogic: git grep failed: ${getErrorMessage(
@@ -510,30 +703,69 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       // --- Strategy 2: System grep ---
       const { available: grepAvailable } = isCommandAvailable('grep');
-      if (grepAvailable) {
+      // Extract directory names from exclusion patterns. Both system-grep
+      // branches need them: the recursive one as --exclude-dir, the corpus one
+      // as a filter, because --exclude-dir is inert against explicit operands.
+      const globExcludes = this.fileExclusions.getGlobExcludes();
+      const commonExcludes = globExcludes
+        .map((pattern) => {
+          let dir = pattern;
+          if (dir.startsWith('**/')) {
+            dir = dir.substring(3);
+          }
+          if (dir.endsWith('/**')) {
+            dir = dir.slice(0, -3);
+          } else if (dir.endsWith('/')) {
+            dir = dir.slice(0, -1);
+          }
+
+          // Only consider patterns that are likely directories. This filters out file patterns.
+          if (dir && !dir.includes('/') && !dir.includes('*')) {
+            return dir;
+          }
+          return null;
+        })
+        .filter((dir): dir is string => !!dir);
+      const corpus = grepAvailable
+        ? await gitAwareFileList(absolutePath, options.signal)
+        : null;
+      if (corpus) {
+        strategyUsed = 'system grep';
+        const excludedDirs = new Set(commonExcludes);
+        // Strategy 3 hands the same list to globStream as `ignore:`, so drop the
+        // same directories here and keep the two fallbacks on one file set. Only
+        // path segments count: the last one is the file name.
+        const scopedCorpus = corpus.filter(
+          (entry) =>
+            !entry
+              .split('/')
+              .slice(0, -1)
+              .some((segment) => excludedDirs.has(segment)),
+        );
+        try {
+          return await grepOverFileList(
+            scopedCorpus,
+            absolutePath,
+            pattern,
+            glob,
+            options.signal,
+            (output, basePath) => this.parseGrepOutput(output, basePath),
+          );
+        } catch (scopedGrepError: unknown) {
+          // Recover into the JavaScript strategy, not into the recursive grep
+          // below: that one searches the whole tree, which is the scope this
+          // corpus exists to keep the fallbacks out of. A cancellation is not a
+          // grep failure, so it must not start another search.
+          if (options.signal.aborted) throw scopedGrepError;
+          debugLogger.debug(
+            `GrepLogic: scoped system grep failed: ${getErrorMessage(
+              scopedGrepError,
+            )}. Falling back...`,
+          );
+        }
+      } else if (grepAvailable) {
         strategyUsed = 'system grep';
         const grepArgs = ['-r', '-n', '-H', '-E', '--null'];
-        // Extract directory names from exclusion patterns for grep --exclude-dir
-        const globExcludes = this.fileExclusions.getGlobExcludes();
-        const commonExcludes = globExcludes
-          .map((pattern) => {
-            let dir = pattern;
-            if (dir.startsWith('**/')) {
-              dir = dir.substring(3);
-            }
-            if (dir.endsWith('/**')) {
-              dir = dir.slice(0, -3);
-            } else if (dir.endsWith('/')) {
-              dir = dir.slice(0, -1);
-            }
-
-            // Only consider patterns that are likely directories. This filters out file patterns.
-            if (dir && !dir.includes('/') && !dir.includes('*')) {
-              return dir;
-            }
-            return null;
-          })
-          .filter((dir): dir is string => !!dir);
         commonExcludes.forEach((dir) => grepArgs.push(`--exclude-dir=${dir}`));
         if (glob) {
           grepArgs.push(`--include=${glob}`);
@@ -547,6 +779,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         grepArgs.push('.');
 
         try {
+          let incomplete = false;
           const output = await new Promise<string>((resolve, reject) => {
             const child = spawn('grep', grepArgs, {
               cwd: absolutePath,
@@ -559,10 +792,9 @@ class GrepToolInvocation extends BaseToolInvocation<
             const onStderr = (chunk: Buffer) => {
               const stderrStr = chunk.toString();
               // Suppress common harmless stderr messages
-              if (
-                !stderrStr.includes('Permission denied') &&
-                !/grep:.*: Is a directory/i.test(stderrStr)
-              ) {
+              if (stderrStr.includes('Permission denied')) {
+                incomplete = true;
+              } else if (!/grep:.*: Is a directory/i.test(stderrStr)) {
                 stderrChunks.push(chunk);
               }
             };
@@ -605,7 +837,10 @@ class GrepToolInvocation extends BaseToolInvocation<
             child.on('error', onError);
             child.on('close', onClose);
           });
-          return this.parseGrepOutput(output, absolutePath);
+          return {
+            matches: this.parseGrepOutput(output, absolutePath),
+            incomplete,
+          };
         } catch (grepError: unknown) {
           debugLogger.debug(
             `GrepLogic: System grep failed: ${getErrorMessage(
@@ -623,6 +858,22 @@ class GrepToolInvocation extends BaseToolInvocation<
       const globPattern = glob ? glob : '**/*';
       const ignorePatterns = this.fileExclusions.getGlobExcludes();
 
+      const jsCorpus = await gitAwareFileList(absolutePath, options.signal);
+      // Where the filesystem folds case, git reports the index spelling while
+      // the walk below reports the on-disk one, and `--others` lists only the
+      // first because git treats them as one file — so a case-only rename git
+      // missed would drop every match. Where it does not fold, the two are
+      // distinct paths and `--others` lists both, so exact comparison is right.
+      const foldsCase =
+        process.platform === 'darwin' || process.platform === 'win32';
+      const corpusIdentity = (file: string) => {
+        const resolved = path.resolve(absolutePath, file);
+        return foldsCase ? resolved.toLowerCase() : resolved;
+      };
+      const allowedFiles = jsCorpus
+        ? new Set(jsCorpus.map(corpusIdentity))
+        : null;
+
       const filesIterator = globStream(globPattern, {
         cwd: absolutePath,
         dot: true,
@@ -634,8 +885,12 @@ class GrepToolInvocation extends BaseToolInvocation<
 
       const regex = new RegExp(pattern, 'i');
       const allMatches: GrepMatch[] = [];
+      let incomplete = false;
 
       for await (const filePath of filesIterator) {
+        if (allowedFiles && !allowedFiles.has(corpusIdentity(filePath))) {
+          continue;
+        }
         const fileAbsolutePath = filePath as string;
         try {
           const content = await fsPromises.readFile(fileAbsolutePath, 'utf8');
@@ -655,6 +910,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         } catch (readError: unknown) {
           // Ignore errors like permission denied or file gone during read
           if (!isNodeError(readError) || readError.code !== 'ENOENT') {
+            incomplete = true;
             debugLogger.debug(
               `GrepLogic: Could not read/process ${fileAbsolutePath}: ${getErrorMessage(
                 readError,
@@ -664,7 +920,7 @@ class GrepToolInvocation extends BaseToolInvocation<
         }
       }
 
-      return allMatches;
+      return { matches: allMatches, incomplete };
     } catch (error: unknown) {
       debugLogger.error(
         `GrepLogic: Error in performGrepSearch (Strategy: ${strategyUsed}): ${getErrorMessage(
@@ -683,6 +939,7 @@ class GrepToolInvocation extends BaseToolInvocation<
  */
 export class GrepTool extends BaseDeclarativeTool<GrepToolParams, ToolResult> {
   static readonly Name = ToolNames.GREP;
+  override readonly codeModeResultKind = 'matches';
 
   override get maxOutputChars(): number {
     return 20_000;

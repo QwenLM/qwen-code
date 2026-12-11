@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   activityNeedsAttention,
+  activityRecency,
   activityState,
   clearReadActivitySnapshot,
   DEFAULT_ACTIVITY_PREFERENCES as defaults,
@@ -73,6 +74,24 @@ describe('activity model', () => {
       'unread',
     );
     expect(activityState(entry('error', { hasTurnError: true }))).toBe('error');
+    // The monitor shape: background work the daemon grades idle is still
+    // active, and the Activity archive confirmation reads this same predicate.
+    expect(
+      activityState(
+        entry('monitor', {
+          hasRunningBackgroundTasks: true,
+          activeWorkState: 'idle',
+        }),
+      ),
+    ).toBe('active');
+    expect(
+      activityState(
+        entry('finished', {
+          hasRunningBackgroundTasks: false,
+          activeWorkState: 'idle',
+        }),
+      ),
+    ).toBe('idle');
   });
 
   it('uses only the shared in-memory completion flag, not historical timestamps', () => {
@@ -149,6 +168,36 @@ describe('activity model', () => {
     ).toBe(true);
   });
 
+  it('can include child sessions without relaxing other eligibility rules', () => {
+    expect(
+      isActivityEligible(
+        entry('child', { parentSessionId: 'parent' }),
+        defaults,
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      isActivityEligible(
+        entry('scheduled-child', {
+          parentSessionId: 'parent',
+          sourceType: 'scheduled_task',
+        }),
+        defaults,
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      isActivityEligible(
+        entry('voice-child', {
+          parentSessionId: 'parent',
+          sourceId: 'realtime_voice:call',
+        }),
+        defaults,
+        true,
+      ),
+    ).toBe(false);
+  });
+
   it('uses seven calendar days only for recent and deduplicates sections', () => {
     const cutoff = new Date(2026, 9, 25).getTime();
     const entries = [
@@ -200,4 +249,21 @@ describe('activity model', () => {
       }).recent.flatMap((group) => group.entries.map((item) => item.key)),
     ).toEqual(['newer', 'older', 'old-unread']);
   });
+});
+
+it('groups a restored session by its turn date rather than maintenance writes', () => {
+  const yesterday = now - 86400000;
+  const restored = entry('restored', {
+    recencyAt: new Date(yesterday).toISOString(),
+    updatedAt: stamp,
+  });
+  expect(activityRecency(restored)).toBe(yesterday);
+  const sections = selectActivitySections(
+    openActivitySnapshot([restored], defaults, now),
+    [restored],
+    defaults,
+  );
+  const expected = new Date(yesterday);
+  expected.setHours(0, 0, 0, 0);
+  expect(sections.recent[0].dayStart).toBe(expected.getTime());
 });

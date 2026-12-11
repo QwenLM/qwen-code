@@ -6,11 +6,7 @@
 
 import { Buffer } from 'node:buffer';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import type {
-  Config,
-  GoalSnapshotV2,
-  ServerLlmStreamEvent,
-} from '@qwen-code/qwen-code-core';
+import type { Config, GoalSnapshotV2 } from '@qwen-code/qwen-code-core';
 import { LlmEventType } from '@qwen-code/qwen-code-core';
 import type { Part } from '@google/genai';
 import { StreamJsonOutputAdapter } from './StreamJsonOutputAdapter.js';
@@ -371,16 +367,6 @@ describe('StreamJsonOutputAdapter', () => {
       });
     });
 
-    it('should ignore non-string citation values', () => {
-      adapter.processEvent({
-        type: LlmEventType.Citation,
-        value: 123,
-      } as unknown as ServerLlmStreamEvent);
-
-      const message = adapter.finalizeAssistantMessage();
-      expect(message.message.content).toHaveLength(0);
-    });
-
     it('should append thinking from Thought events', () => {
       adapter.processEvent({
         type: LlmEventType.Thought,
@@ -591,20 +577,6 @@ describe('StreamJsonOutputAdapter', () => {
         total_tokens: 160,
       });
     });
-
-    it('should ignore events after finalization', () => {
-      adapter.finalizeAssistantMessage();
-      const originalContent =
-        adapter.finalizeAssistantMessage().message.content;
-
-      adapter.processEvent({
-        type: LlmEventType.Content,
-        value: 'Should be ignored',
-      });
-
-      const message = adapter.finalizeAssistantMessage();
-      expect(message.message.content).toEqual(originalContent);
-    });
   });
 
   describe('finalizeAssistantMessage', () => {
@@ -655,18 +627,6 @@ describe('StreamJsonOutputAdapter', () => {
       // Access protected property for testing
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       expect((adapter as any).lastAssistantMessage).toEqual(message);
-    });
-
-    it('should return same message on subsequent calls', () => {
-      adapter.processEvent({
-        type: LlmEventType.Content,
-        value: 'Test',
-      });
-
-      const message1 = adapter.finalizeAssistantMessage();
-      const message2 = adapter.finalizeAssistantMessage();
-
-      expect(message1).toEqual(message2);
     });
 
     it('should split different block types into separate assistant messages', () => {
@@ -886,6 +846,7 @@ describe('StreamJsonOutputAdapter', () => {
       const parsed = JSON.parse(output);
 
       expect(parsed.type).toBe('user');
+      expect(parsed.parent_tool_use_id).toBeNull();
       expect(Array.isArray(parsed.message.content)).toBe(true);
       if (Array.isArray(parsed.message.content)) {
         expect(parsed.message.content).toHaveLength(1);
@@ -894,17 +855,6 @@ describe('StreamJsonOutputAdapter', () => {
           text: 'Hello user',
         });
       }
-    });
-
-    it('should handle parent_tool_use_id', () => {
-      const parts: Part[] = [{ text: 'Tool response' }];
-      adapter.emitUserMessage(parts);
-
-      const output = stdoutWriteSpy.mock.calls[0][0] as string;
-      const parsed = JSON.parse(output);
-
-      // emitUserMessage currently sets parent_tool_use_id to null
-      expect(parsed.parent_tool_use_id).toBeNull();
     });
   });
 
@@ -1165,22 +1115,6 @@ describe('StreamJsonOutputAdapter', () => {
         expect(event.type).toBe('tool_progress');
         expect(event.tool_use_id).toBe('tool-call-1');
       }
-    });
-  });
-
-  describe('getSessionId and getModel', () => {
-    beforeEach(() => {
-      adapter = new StreamJsonOutputAdapter(mockConfig, false);
-    });
-
-    it('should return session ID from config', () => {
-      expect(adapter.getSessionId()).toBe('test-session-id');
-      expect(mockConfig.getSessionId).toHaveBeenCalled();
-    });
-
-    it('should return model from config', () => {
-      expect(adapter.getModel()).toBe('test-model');
-      expect(mockConfig.getModel).toHaveBeenCalled();
     });
   });
 

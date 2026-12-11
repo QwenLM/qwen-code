@@ -11,6 +11,46 @@ import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
 import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
 
 describe('daemon transcript rewind', () => {
+  it('projects a Stop hook notice outside the assistant answer and its branch anchor', () => {
+    const promptId = 'prompt';
+    const notice = normalizeDaemonEvent({
+      v: 1,
+      type: 'session_update',
+      promptId,
+      data: {
+        sessionId: 'session',
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '' },
+          _meta: {
+            source: 'stop_hook_notice',
+            qwenDiscreteMessage: true,
+            stopReason: 'Build is red.',
+          },
+        },
+      },
+    });
+    const state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+      { type: 'assistant.text.delta', text: '{"ok":true}', promptId },
+      ...notice,
+      {
+        type: 'assistant.done',
+        reason: 'end_turn',
+        promptId,
+        branchRecordId: 'model-record',
+      },
+    ]);
+
+    expect(state.blocks).toMatchObject([
+      {
+        kind: 'assistant',
+        text: '{"ok":true}',
+        branchRecordId: 'model-record',
+      },
+      { kind: 'status', source: 'stop_hook_notice', text: 'Build is red.' },
+    ]);
+  });
+
   it('retains subscription quota display context through normalization and replay', () => {
     const subscriptionQuota = {
       type: 'subscription_quota',
@@ -1157,4 +1197,474 @@ it('preserves local command identity on read-only status results', () => {
     state.blocks.every((block) => block.id.startsWith('local-command:tools:')),
   ).toBe(true);
   expect(new Set(state.blocks.map((block) => block.id)).size).toBe(2);
+});
+
+describe('tool name carried only by the lifecycle metadata', () => {
+  const producerFrame = (patch: Record<string, unknown> = {}) => ({
+    v: 1 as const,
+    id: 1,
+    type: 'session_update' as const,
+    data: {
+      update: {
+        sessionUpdate: 'tool_call_update' as const,
+        toolCallId: 'call-1',
+        _meta: {
+          toolLifecycle: {
+            v: 1,
+            kind: 'tool',
+            sessionId: 'session',
+            executionId: 'exec-1',
+            callId: 'call-1',
+            toolName: 'read_file',
+            phase: 'ended',
+            executionStatus: 'success',
+            startedAt: 100,
+            endedAt: 120,
+            executionDurationMs: 20,
+            outcome: 'success',
+          },
+        },
+        ...patch,
+      },
+    },
+  });
+  const createdFrame = {
+    v: 1 as const,
+    id: 0,
+    type: 'session_update' as const,
+    data: {
+      update: {
+        sessionUpdate: 'tool_call' as const,
+        toolCallId: 'call-1',
+        status: 'in_progress',
+      },
+    },
+  };
+
+  it('names an existing block from the producer lifecycle frame', () => {
+    const created = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 1 }),
+      normalizeDaemonEvent(createdFrame),
+      { now: 1 },
+    );
+    expect(created.blocks).toHaveLength(1);
+    expect(created.blocks[0]).toMatchObject({ kind: 'tool', title: 'Tool' });
+
+    const named = reduceDaemonTranscriptEvents(
+      created,
+      normalizeDaemonEvent(producerFrame()),
+      { now: 2 },
+    );
+    expect(named.blocks).toHaveLength(1);
+    expect(named.blocks[0]).toMatchObject({
+      kind: 'tool',
+      toolName: 'read_file',
+      // The human-readable title is never replaced by the bare tool name.
+      title: 'Tool',
+    });
+  });
+
+  it('keeps an explicit title and _meta.toolName ahead of the lifecycle name', () => {
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 1 }),
+      normalizeDaemonEvent(
+        producerFrame({
+          status: 'completed',
+          title: 'Output retained',
+          _meta: {
+            toolLifecycle: producerFrame().data.update._meta.toolLifecycle,
+            toolName: 'explicit_tool',
+          },
+        }),
+      ),
+      { now: 1 },
+    );
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'tool',
+      toolName: 'explicit_tool',
+      title: 'Output retained',
+    });
+  });
+
+  it('does not rename an already-named block from a later lifecycle frame', () => {
+    const explicit = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 1 }),
+      normalizeDaemonEvent(
+        producerFrame({
+          status: 'completed',
+          title: 'Output retained',
+          _meta: {
+            toolLifecycle: producerFrame().data.update._meta.toolLifecycle,
+            toolName: 'explicit_tool',
+          },
+        }),
+      ),
+      { now: 1 },
+    );
+    const afterLifecycle = reduceDaemonTranscriptEvents(
+      explicit,
+      // The lifecycle stream normally ends after the result frame; the name
+      // must not overwrite the explicit one.
+      normalizeDaemonEvent(producerFrame()),
+      { now: 2 },
+    );
+    expect(afterLifecycle.blocks).toHaveLength(1);
+    expect(afterLifecycle.blocks[0]).toMatchObject({
+      kind: 'tool',
+      toolName: 'explicit_tool',
+      title: 'Output retained',
+    });
+  });
+
+  it('drops a lifecycle name that fails the v1 validator when a status rides along', () => {
+    const state = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 1 }),
+      normalizeDaemonEvent(
+        producerFrame({
+          status: 'completed',
+          title: 'Output retained',
+          _meta: {
+            // Schema bump: the metadata-only arm already rejects `v !== 1`;
+            // the status-bearing path must make the same decision.
+            toolLifecycle: {
+              ...producerFrame().data.update._meta.toolLifecycle,
+              v: 2,
+            },
+          },
+        }),
+      ),
+      { now: 1 },
+    );
+    expect(state.blocks[0]).toMatchObject({
+      kind: 'tool',
+      title: 'Output retained',
+    });
+    expect(state.blocks[0].toolName).toBeUndefined();
+  });
+
+  // Producer-shaped create frame: the literal `createTranscriptToolCallStartUpdate`
+  // emits (title + content + locations + kind + rawInput + `_meta.toolName`).
+  const startFrame = {
+    v: 1 as const,
+    id: 2,
+    type: 'session_update' as const,
+    data: {
+      update: {
+        sessionUpdate: 'tool_call' as const,
+        toolCallId: 'call-1',
+        status: 'pending',
+        title: 'Read file',
+        content: [],
+        locations: [],
+        kind: 'read',
+        rawInput: {},
+        _meta: { toolName: 'read_file', provenance: 'builtin' },
+      },
+    },
+  };
+  const lifecycleFrame = (phase: 'started' | 'ended') => ({
+    v: 1 as const,
+    id: 3,
+    type: 'session_update' as const,
+    data: {
+      update: {
+        sessionUpdate: 'tool_call_update' as const,
+        toolCallId: 'call-1',
+        _meta: {
+          toolLifecycle: {
+            v: 1,
+            kind: 'tool',
+            sessionId: 'session',
+            executionId: 'exec-1',
+            callId: 'call-1',
+            toolName: 'read_file',
+            phase,
+            executionStatus: phase === 'ended' ? 'success' : 'running',
+            startedAt: 100,
+            ...(phase === 'ended'
+              ? {
+                  endedAt: 120,
+                  executionDurationMs: 20,
+                  outcome: 'success',
+                }
+              : {}),
+          },
+        },
+      },
+    },
+  });
+
+  it('a name-only frame for an unseen call id creates no card and a later create frame still builds one', () => {
+    const attached = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 1 }),
+      normalizeDaemonEvent(lifecycleFrame('started')),
+      { now: 1 },
+    );
+    // Name-only frames never create a card, even for an unseen call id.
+    expect(attached.blocks).toHaveLength(0);
+
+    const created = reduceDaemonTranscriptEvents(
+      attached,
+      normalizeDaemonEvent(startFrame),
+      { now: 2 },
+    );
+    expect(created.blocks).toHaveLength(1);
+    expect(created.blocks[0]).toMatchObject({
+      kind: 'tool',
+      toolName: 'read_file',
+      title: 'Read file',
+    });
+  });
+
+  it('seeds the late name when the status frame carries none', () => {
+    const attached = reduceDaemonTranscriptEvents(
+      createDaemonTranscriptState({ now: 1 }),
+      normalizeDaemonEvent(lifecycleFrame('started')),
+      { now: 1 },
+    );
+    const completed = reduceDaemonTranscriptEvents(
+      attached,
+      normalizeDaemonEvent({
+        v: 1 as const,
+        id: 4,
+        type: 'session_update' as const,
+        data: {
+          update: {
+            sessionUpdate: 'tool_call_update' as const,
+            toolCallId: 'call-1',
+            status: 'completed',
+          },
+        },
+      }),
+      { now: 2 },
+    );
+    expect(completed.blocks).toHaveLength(1);
+    expect(completed.blocks[0]).toMatchObject({
+      kind: 'tool',
+      toolName: 'read_file',
+      title: 'read_file',
+      status: 'completed',
+    });
+  });
+
+  it('bounds the parked names and evicts the oldest first', () => {
+    let state = createDaemonTranscriptState({ now: 1 });
+    for (let i = 0; i < 257; i += 1) {
+      state = reduceDaemonTranscriptEvents(
+        state,
+        normalizeDaemonEvent({
+          v: 1 as const,
+          id: 100 + i,
+          type: 'session_update' as const,
+          data: {
+            update: {
+              sessionUpdate: 'tool_call_update' as const,
+              toolCallId: `call-${i}`,
+              _meta: {
+                toolLifecycle: {
+                  v: 1,
+                  kind: 'tool',
+                  sessionId: 'session',
+                  executionId: `exec-${i}`,
+                  callId: `call-${i}`,
+                  toolName: 'read_file',
+                  phase: 'started',
+                  executionStatus: 'running',
+                  startedAt: 100,
+                },
+              },
+            },
+          },
+        }),
+        { now: 2 },
+      );
+    }
+    const parked = Object.keys(state.pendingToolNameByCallId);
+    expect(parked).toHaveLength(256);
+    // Oldest first: `call-0` is evicted, the newest entry survives.
+    expect(state.pendingToolNameByCallId['call-0']).toBeUndefined();
+    expect(state.pendingToolNameByCallId['call-256']).toBe('read_file');
+    // Parking a name must never create a card on its own.
+    expect(state.blocks).toHaveLength(0);
+  });
+});
+
+describe('incremental trimmed tool and permission eviction', () => {
+  it('caps TRIMMED_TOOL_BLOCK_ID sentinels in FIFO order, clears dangling parentBlockId, and matches deserialized fallback', () => {
+    const maxBlocks = 4;
+    let fast = createDaemonTranscriptState({
+      maxBlocks,
+      retainSubagentBlocks: true,
+      now: 0,
+    });
+    // Build a parent tool block (call-0), a child tool block referencing it (call-1),
+    // then push enough tool calls to evict call-0 and overflow maxBlocks trimmed entries.
+    const events = [
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-0',
+        title: 'parent',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-1',
+        title: 'child',
+        status: 'completed' as const,
+        parentToolCallId: 'call-0',
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        type: 'tool.update' as const,
+        toolCallId: `call-${idx + 2}`,
+        title: `tool-${idx + 2}`,
+        status: 'completed' as const,
+      })),
+    ];
+
+    // Feed events one by one (driving repeated trimTranscriptState evictions).
+    for (let i = 0; i < events.length; i += 1) {
+      fast = reduceDaemonTranscriptEvents(fast, [events[i]!], {
+        maxBlocks,
+        retainSubagentBlocks: true,
+        now: i + 1,
+      });
+      if (i === 1) {
+        const child = fast.blocks.find(
+          (b) => b.kind === 'tool' && b.toolCallId === 'call-1',
+        );
+        expect(child?.kind).toBe('tool');
+        expect(
+          child?.kind === 'tool' ? child.parentBlockId : undefined,
+        ).toBeDefined();
+      }
+      if (i === 4) {
+        // Right after call-0 is evicted while call-1 still survives,
+        // call-1's dangling parentBlockId must be cleared.
+        const child = fast.blocks.find(
+          (b) => b.kind === 'tool' && b.toolCallId === 'call-1',
+        );
+        expect(child?.kind).toBe('tool');
+        expect(
+          child?.kind === 'tool' ? child.parentBlockId : 'missing',
+        ).toBeUndefined();
+      }
+    }
+
+    expect(fast.blocks).toHaveLength(maxBlocks);
+    // Live entries: call-10..call-13 (4). Trimmed sentinels capped to maxBlocks (4): call-6..call-9.
+    const trimmedCallIds = Object.entries(fast.toolBlockByCallId)
+      .filter(([, blockId]) => blockId === '__trimmed_tool_block__')
+      .map(([callId]) => callId);
+    expect(trimmedCallIds).toEqual(['call-6', 'call-7', 'call-8', 'call-9']);
+    expect(fast.toolBlockByCallId['call-0']).toBeUndefined();
+    expect(fast.toolBlockByCallId['call-5']).toBeUndefined();
+
+    // Deserialized state (no WeakMap entry) falls back to full scan and yields identical trimming.
+    const deserialized = JSON.parse(JSON.stringify(fast)) as typeof fast;
+    const afterDeserializedTrim = reduceDaemonTranscriptEvents(
+      deserialized,
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-14',
+          title: 'tool-14',
+          status: 'completed',
+        },
+      ],
+      { maxBlocks, now: 99 },
+    );
+    const afterFastTrim = reduceDaemonTranscriptEvents(
+      fast,
+      [
+        {
+          type: 'tool.update',
+          toolCallId: 'call-14',
+          title: 'tool-14',
+          status: 'completed',
+        },
+      ],
+      { maxBlocks, now: 99 },
+    );
+    expect(afterFastTrim.toolBlockByCallId).toEqual(
+      afterDeserializedTrim.toolBlockByCallId,
+    );
+    expect(afterFastTrim.blocks).toEqual(afterDeserializedTrim.blocks);
+  });
+
+  it('removes a recreated trimmed tool call from the FIFO eviction set before end-of-dispatch trim', () => {
+    const maxBlocks = 3;
+    let fast = createDaemonTranscriptState({ maxBlocks, now: 0 });
+    let oracle = JSON.parse(JSON.stringify(fast)) as typeof fast;
+    const steps = [
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-a',
+        title: 'a',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'plan-1',
+        toolKind: 'updated_plan' as const,
+        title: 'plan 1',
+        status: 'completed' as const,
+      },
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-b',
+        title: 'b',
+        status: 'completed' as const,
+      },
+      // Evicts call-a -> tracked = [call-a]
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-c',
+        title: 'c',
+        status: 'completed' as const,
+      },
+      // Evicts plan-1 -> tracked = [call-a, plan-1]
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-d',
+        title: 'd',
+        status: 'completed' as const,
+      },
+      // Evicts call-b -> tracked = [call-a, plan-1, call-b] (size 3 === maxBlocks)
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'call-e',
+        title: 'e',
+        status: 'completed' as const,
+      },
+      // Recreates plan-1 via shouldRecreateTrimmedToolBlock (toolKind === 'updated_plan').
+      // Deleting plan-1 from trimmedToolCallIdSets when the recreated block is registered keeps
+      // tracked = [call-a, call-b, call-c] (size 3 === maxBlocks), so call-a survives end-of-dispatch trim.
+      // Without that delete, end-of-dispatch trim sees size 4 and evicts call-a early.
+      {
+        type: 'tool.update' as const,
+        toolCallId: 'plan-1',
+        toolKind: 'updated_plan' as const,
+        title: 'plan 2',
+        status: 'completed' as const,
+      },
+    ];
+
+    for (let i = 0; i < steps.length; i += 1) {
+      fast = reduceDaemonTranscriptEvents(fast, [steps[i]!], {
+        maxBlocks,
+        now: i + 1,
+      });
+      oracle = reduceDaemonTranscriptEvents(
+        JSON.parse(JSON.stringify(oracle)) as typeof fast,
+        [steps[i]!],
+        { maxBlocks, now: i + 1 },
+      );
+    }
+
+    expect(fast.toolBlockByCallId['call-a']).toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId['call-b']).toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId['call-c']).toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId['plan-1']).not.toBe('__trimmed_tool_block__');
+    expect(fast.toolBlockByCallId).toEqual(oracle.toolBlockByCallId);
+  });
 });

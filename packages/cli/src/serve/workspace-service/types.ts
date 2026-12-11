@@ -94,6 +94,7 @@ export interface WorkspaceRequestContext {
 export type QueryWorkspaceStatusFn = <T>(
   method: string,
   idle: () => T,
+  params?: Record<string, unknown>,
 ) => Promise<T>;
 
 /**
@@ -303,7 +304,7 @@ export interface DaemonWorkspaceService {
   /** Reload only the runtime model-provider registry and spawn environment. */
   reloadModelProviders(
     ctx: WorkspaceRequestContext,
-    options?: { subscriptionSignedOut?: boolean },
+    options?: { subscriptionSignedOut?: boolean; refreshModels?: boolean },
   ): Promise<ServeModelProviderRuntimeSyncResult>;
 
   /** Drop cached skill status so extension skill changes are re-enumerated. */
@@ -365,6 +366,10 @@ export interface WorkspaceSettingsWrite {
   key: string;
   value: unknown;
 }
+
+export type WorkspaceSettingsWrites =
+  | WorkspaceSettingsWrite[]
+  | ((settings: LoadedSettings) => WorkspaceSettingsWrite[]);
 
 export class WorkspaceSettingsPartialPersistError extends Error {
   readonly committedWrites: WorkspaceSettingsWrite[];
@@ -600,6 +605,7 @@ export interface DaemonWorkspaceServiceDeps {
    * instead of querying the ACP child.
    */
   workspaceProvidersStatusProvider?: WorkspaceProvidersStatusProvider;
+  workspaceModelPreferences?: boolean;
 
   /**
    * Daemon-local skill enumeration. Used as a fallback for

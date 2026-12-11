@@ -806,9 +806,7 @@ export function createEventMapper(
       }
       case 'loop_detected': {
         closeThought();
-        // ink shows a disable/keep confirmation dialog; until that dialog
-        // exists here, surface the halt itself (the dialog's "keep" outcome,
-        // which ink adds as `{type: 'info'}`).
+        // ink parity: the halt is an `{type: 'info'}` item.
         out.push({
           type: 'info',
           text: formatInteractiveLoopDetectedMessage(
@@ -953,8 +951,16 @@ export function createEventMapper(
         out.push({ type: 'retry-countdown-clear' });
         // ink parity: handleFinishedEvent adds `{type: 'info'}` for
         // non-STOP finish reasons.
-        const reason = (ev.value as { reason?: string } | undefined)?.reason;
-        const message = reason ? FINISH_REASON_NOTICES[reason] : undefined;
+        const value = ev.value as
+          | { reason?: string; finishMessage?: string }
+          | undefined;
+        const reason = value?.reason;
+        // `finishMessage` is provider-authored free text; only the safety path
+        // curates it (Anthropic refusal details), so other reasons keep their
+        // maintained notice even if a provider fills the field (#9005).
+        const message =
+          (reason === 'SAFETY' ? value?.finishMessage : undefined) ??
+          (reason ? FINISH_REASON_NOTICES[reason] : undefined);
         if (message) out.push({ type: 'info', text: `⚠  ${message}` });
         // Segment marker only — the turn settles when the live generator
         // returns (backend emits `done`), NOT here: `finished` arrives

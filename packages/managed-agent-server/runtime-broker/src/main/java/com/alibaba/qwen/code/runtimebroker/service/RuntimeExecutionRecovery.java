@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.runtimebroker.service;
 
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
+import com.alibaba.qwen.code.runtimebroker.ExecutionReconciliation;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
@@ -10,13 +12,16 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.failed;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.invalid;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.mapFailure;
@@ -33,6 +38,7 @@ final class RuntimeExecutionRecovery {
     private final RuntimeTransport transport;
     private final RuntimeExecutionReconciler executionReconciler;
     private final AtomicBoolean closed;
+    private volatile BiFunction<String, String, CompletionStage<SessionContext>> adoptedSessions;
 
     RuntimeExecutionRecovery(RuntimeBindingRegistry bindingRegistry,
             RuntimeExecutionState executionState,
@@ -48,6 +54,53 @@ final class RuntimeExecutionRecovery {
         this.transport = transport;
         this.executionReconciler = executionReconciler;
         this.closed = closed;
+        this.adoptedSessions = bindingRegistry::requireReadySession;
+    }
+
+    void setAdoptedSessionLookup(
+            BiFunction<String, String, CompletionStage<SessionContext>> lookup) {
+        this.adoptedSessions = lookup;
+    }
+
+    /**
+     * Performs one bounded, cooled reconciliation attempt for an {@code UNKNOWN}
+     * execution occupying a shared Workspace dispatch slot. Checks durable
+     * finished publication or local session first, then adopts the occupant's
+     * persisted Session if this Broker process does not hold it locally.
+     */
+    CompletionStage<ToolExecutionRecord> reconcileUnknownOccupant(
+            ToolExecutionRecord unknown) {
+        requireOpen(closed);
+        String executionId = unknown.getExecutionCallId();
+        return executionReconciler.observeExecution(
+                        unknown.getHarnessSessionId(),
+                        unknown.getRuntimeSessionId(),
+                        executionId)
+                .thenApply(ExecutionReconciliation::getRecord)
+                .exceptionallyCompose(error -> {
+                    Throwable cause = RuntimeBrokerSupport.unwrap(error);
+                    if (!(cause instanceof RuntimeBrokerException problem)
+                            || !"runtime_reconciliation_required"
+                                    .equals(problem.getCode())) {
+                        return CompletableFuture.failedFuture(cause);
+                    }
+                    return adoptedSessions.apply(
+                                    unknown.getHarnessSessionId(),
+                                    unknown.getRuntimeSessionId())
+                            .thenCompose(context -> {
+                                ToolExecutionRecord current = executionRepository
+                                        .findByExecutionCallId(executionId);
+                                if (current == null
+                                        || current.getState()
+                                                != ToolExecutionRecord.State.UNKNOWN) {
+                                    return CompletableFuture.completedFuture(
+                                            current == null ? unknown : current);
+                                }
+                                return executionReconciler.reconcileInContext(
+                                                context, current, false, true)
+                                        .thenApply(ExecutionReconciliation::getRecord);
+                            });
+                });
     }
 
     /**
@@ -62,7 +115,7 @@ final class RuntimeExecutionRecovery {
         requireOpen(closed);
         String invocationId = BrokerValues.requireId(executionCallId,
                 "executionCallId");
-        return bindingRegistry.requireReadySession(harnessSessionId, runtimeSessionId)
+        return adoptedSessions.apply(harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
                     ToolExecutionRecord invocation = executionState.requireExecution(context, invocationId);
                     ToolExecutionRecord process = executionState.requireExecution(context, invocationId + ":process");
@@ -93,7 +146,20 @@ final class RuntimeExecutionRecovery {
             return failed(notFound("runtime_execution_not_found",
                     "The background process was not found"));
         }
-        return bindingRegistry.requireReadySession(harnessSessionId, row.getRuntimeSessionId())
+        // Tenant-scoped read-only pre-check before any adoption side effect.
+        // Adoption resolves the tenant from harnessSessionId (not the caller's)
+        // and may recover a binding and send control RPCs that settle rows, so
+        // a mismatched caller tenant must 404 here with zero side effects —
+        // the raw registry lookup this replaces was a read-only map check.
+        if (sessionRepository.findHistorical(
+                tenantId, harnessSessionId, row.getRuntimeSessionId()) == null) {
+            return failed(notFound("runtime_execution_not_found",
+                    "The background process was not found"));
+        }
+        // Adopt the durable Session like observeBackgroundProcess does: a
+        // cancel can land on a Broker that restarted (or a replica) and has
+        // no in-memory registry entry yet, and the raw registry would 404.
+        return adoptedSessions.apply(harnessSessionId, row.getRuntimeSessionId())
                 .thenCompose(context -> {
                     if (!context.session().getScope().getTenantId()
                             .equals(tenantId)) {
@@ -354,6 +420,55 @@ final class RuntimeExecutionRecovery {
                     .exceptionally(failure -> null));
         }
         return chain;
+    }
+
+    /**
+     * The mount handback's guarded second half, after the observe-only sweep:
+     * re-check the claim under the lock, refuse while any operation is active
+     * (the swept background rows excluded), then re-read WITHOUT the exclusion
+     * so a background row the sweep could not prove stopped keeps the mount
+     * instead of being handed back over a running writer (#13800
+     * observe-and-hold). A settled execution whose capture never proved its
+     * writer stopped keeps the mount for good. Kept beside the sweep so the
+     * broker facade stays under its size ratchet.
+     */
+    CompletionStage<Boolean> releaseMountAfterSweep(SessionContext context,
+            String claimId, String runtimeId) {
+        context.lock();
+        try {
+            if (!claimId.equals(context.mountClaim())) {
+                throw conflict("runtime_session_conflict",
+                        "Mount claim was superseded by a later acquire");
+            }
+            if (context.hasActiveControl()
+                    || executionRepository.hasActiveByRuntimeSession(
+                            context.binding().getBindingId(),
+                            context.binding().getGeneration(), runtimeId,
+                            new HashSet<>(context.backgroundProcesses()))) {
+                throw conflict("runtime_session_busy",
+                        "Runtime Session has an active operation");
+            }
+            // The observation settles only provable exits; a background row
+            // still live or unproven keeps the mount. Re-read without the
+            // exclusion so a row the sweep could not settle is never handed
+            // back over.
+            if (executionRepository.hasActiveByRuntimeSession(
+                    context.binding().getBindingId(),
+                    context.binding().getGeneration(), runtimeId)) {
+                throw conflict("runtime_session_busy",
+                        "Runtime Session has an active background process");
+            }
+            if (executionRepository.hasUnprovenCaptureByRuntimeSession(
+                    context.binding().getBindingId(),
+                    context.binding().getGeneration(), runtimeId)) {
+                throw conflict("workspace_writer_unproven",
+                        "A settled execution never proved its writer stopped");
+            }
+            return safeStage(() -> transport.releaseMount(context.lease(),
+                    context.session())).toCompletableFuture();
+        } finally {
+            context.unlock();
+        }
     }
 
     /**

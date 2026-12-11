@@ -73,6 +73,8 @@ export type DaemonStandaloneSessionLookup =
   | DaemonStandaloneSessionCreating;
 
 export interface DaemonStandaloneSessionListOptions {
+  /** Descending order. Recency sort requires session_recency_sort; question sort requires session_last_user_prompt_sort. */
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;

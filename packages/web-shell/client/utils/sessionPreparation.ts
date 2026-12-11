@@ -3,10 +3,25 @@ import {
   type DaemonApprovalMode,
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
-import type { ReasoningSelection } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionClient,
+  ReasoningSelection,
+  ReasoningSelectionOptions,
+  SessionStartupConfig,
+} from '@qwen-code/sdk/daemon';
 import { WEB_SHELL_SESSION_SOURCE_TYPE } from '../constants/sessions';
+import type { SessionCreationNavigation } from '../daemon/session/types.js';
+import { isAbortError } from './errorDetail.js';
 
 const SESSION_CREATED_CALLBACK_TIMEOUT_MS = 30_000;
+
+type CreatedPromptSession = {
+  sessionId: string;
+  worktree?: { slug: string; path: string; branch: string };
+  branch?: { name: string; baseBranch: string };
+  modelApplied?: boolean;
+  updateMetadata?: DaemonSessionClient['updateMetadata'];
+};
 
 type PromptSessionActions = {
   createSession: (options?: {
@@ -14,16 +29,16 @@ type PromptSessionActions = {
     getCurrentWorkspaceCwd?: () => string | undefined;
     sessionContext?: DaemonProductSessionContext;
     modelServiceId?: string;
+    startupConfig?: SessionStartupConfig;
     approvalMode?: DaemonApprovalMode;
     sourceType?: string;
     worktree?: { slug?: string };
     branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-    modelApplied?: boolean;
-  }>;
+    keepOnNavigation?: boolean;
+    navigationOutcome?: SessionCreationNavigation;
+    sourceVersion?: number;
+    getCurrentSourceVersion?: () => number;
+  }) => Promise<CreatedPromptSession>;
   attachSession: () => Promise<void>;
   clearSession: () => Promise<void>;
   releaseSession: (sessionId: string) => Promise<void>;
@@ -34,7 +49,7 @@ type PromptSessionActions = {
   setModel: (modelId: string) => Promise<unknown>;
   setReasoningEffort: (
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
   ) => Promise<void>;
 };
 
@@ -53,6 +68,8 @@ function isSupersededSessionLoad(error: unknown): boolean {
 export async function createAndAttachSessionForPrompt({
   sessionActions,
   modelId,
+  startupConfig,
+  supportsSessionStartupConfig,
   reasoningEffort,
   modeId,
   planMode = false,
@@ -65,10 +82,15 @@ export async function createAndAttachSessionForPrompt({
   onSessionAllocated,
   getCurrentSessionId,
   getCurrentWorkspaceCwd,
+  sourceVersion,
+  getCurrentSourceVersion,
+  retainAttachedSession,
   warn = console.warn,
 }: {
   sessionActions: PromptSessionActions;
   modelId?: string;
+  startupConfig?: SessionStartupConfig;
+  supportsSessionStartupConfig?: boolean;
   reasoningEffort?: ReasoningSelection;
   modeId?: string;
   planMode?: boolean;
@@ -81,14 +103,26 @@ export async function createAndAttachSessionForPrompt({
    * value so their sessions stay distinguishable from browser Web Shell ones.
    */
   sessionSourceType?: string;
-  onSessionCreated?: (sessionId: string) => Promise<void> | void;
+  /**
+   * `detachedSession` is set when navigation takes ownership of the view.
+   * Session-targeted actions must then use the created client directly.
+   */
+  onSessionCreated?: (
+    sessionId: string,
+    detachedSession: DaemonSessionClient | undefined,
+    createdSession: CreatedPromptSession,
+  ) => Promise<void> | void;
   onSessionAllocated?: (sessionId: string) => void;
   getCurrentSessionId: () => string | undefined;
   getCurrentWorkspaceCwd?: () => string | undefined;
+  sourceVersion?: number;
+  getCurrentSourceVersion?: () => number;
+  retainAttachedSession?: () => boolean;
   warn?: (message?: unknown, ...optionalParams: unknown[]) => void;
 }): Promise<{
   worktree?: { slug: string; path: string; branch: string };
   branch?: { name: string; baseBranch: string };
+  detachedSession?: DaemonSessionClient;
 }> {
   // Seed the approval mode in the create request itself so the daemon applies
   // it atomically at spawn (`POST /session` → `spawnOrAttach({ approvalMode })`),
@@ -100,29 +134,65 @@ export async function createAndAttachSessionForPrompt({
   // failed best-effort switch.
   const approvalMode =
     modeId && isDaemonApprovalMode(modeId) ? modeId : undefined;
-  const {
-    sessionId,
-    worktree: worktreeInfo,
-    branch: branchInfo,
-    modelApplied,
-  } = await sessionActions.createSession(
+  // A submitted prompt owns its session: when the user navigates away mid
+  // create, keep the created client (unbound) instead of aborting, so the
+  // prompt can still be dispatched. Only this first-prompt flow opts in.
+  const navigationOutcome: SessionCreationNavigation = {
+    bound: true,
+    ...(retainAttachedSession ? { retainAttachedSession } : {}),
+  };
+  const navigationOwnership =
+    sourceVersion !== undefined
+      ? { sourceVersion, getCurrentSourceVersion }
+      : {};
+  // The SDK verifies that startupConfig was applied before returning. Older
+  // backends keep the existing post-create reasoning setter.
+  const standaloneStartupConfig =
+    sessionContext?.kind === 'standalone' &&
+    supportsSessionStartupConfig &&
+    modelId &&
+    reasoningEffort !== undefined
+      ? { modelServiceId: modelId, reasoningEffort }
+      : undefined;
+  const created = await sessionActions.createSession(
     sessionContext?.kind === 'standalone'
       ? {
           sessionContext,
-          ...(modelId ? { modelServiceId: modelId } : {}),
+          ...(standaloneStartupConfig
+            ? { startupConfig: standaloneStartupConfig }
+            : modelId
+              ? { modelServiceId: modelId }
+              : {}),
           ...(approvalMode ? { approvalMode } : {}),
+          keepOnNavigation: true,
+          navigationOutcome,
+          ...navigationOwnership,
         }
       : {
           workspaceCwd,
           getCurrentWorkspaceCwd,
           sessionContext,
           sourceType: sessionSourceType,
+          ...(startupConfig ? { startupConfig } : {}),
           ...(approvalMode ? { approvalMode } : {}),
           ...(worktree ? { worktree } : {}),
           ...(branch ? { branch } : {}),
+          keepOnNavigation: true,
+          navigationOutcome,
+          ...navigationOwnership,
         },
   );
+  const {
+    sessionId,
+    worktree: worktreeInfo,
+    branch: branchInfo,
+    modelApplied,
+  } = created;
   onSessionAllocated?.(sessionId);
+  const getDetachedSession = () =>
+    navigationOutcome.bound
+      ? undefined
+      : (created as unknown as DaemonSessionClient);
   let preparationStep = 'prepare new session';
   try {
     if (onSessionCreated) {
@@ -130,7 +200,7 @@ export async function createAndAttachSessionForPrompt({
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
         await Promise.race([
-          onSessionCreated(sessionId),
+          onSessionCreated(sessionId, getDetachedSession(), created),
           new Promise<never>((_, reject) => {
             timeout = setTimeout(
               () => reject(new Error('onSessionCreated timed out')),
@@ -142,27 +212,36 @@ export async function createAndAttachSessionForPrompt({
         clearTimeout(timeout);
       }
     }
-    preparationStep = 'verify session identity';
-    const sessionIdBeforeAttach = getCurrentSessionId();
-    if (
-      sessionIdBeforeAttach !== undefined &&
-      sessionIdBeforeAttach !== sessionId
-    ) {
-      throw new Error(
-        `Session changed before attach: expected ${sessionId}, found ${sessionIdBeforeAttach}`,
-      );
-    }
-    preparationStep = 'attach new session';
-    await sessionActions.attachSession();
-    preparationStep = 'verify attached session';
-    const sessionIdAfterAttach = getCurrentSessionId();
-    if (
-      sessionIdAfterAttach !== undefined &&
-      sessionIdAfterAttach !== sessionId
-    ) {
-      throw new Error(
-        `Session changed while attaching: expected ${sessionId}, found ${sessionIdAfterAttach}`,
-      );
+    if (navigationOutcome.bound) {
+      preparationStep = 'verify session identity';
+      const sessionIdBeforeAttach = getCurrentSessionId();
+      if (
+        sessionIdBeforeAttach !== undefined &&
+        sessionIdBeforeAttach !== sessionId
+      ) {
+        throw new Error(
+          `Session changed before attach: expected ${sessionId}, found ${sessionIdBeforeAttach}`,
+        );
+      }
+      preparationStep = 'attach new session';
+      try {
+        await sessionActions.attachSession();
+      } catch (error) {
+        if (navigationOutcome.bound || !isAbortError(error)) {
+          throw error;
+        }
+      }
+      preparationStep = 'verify attached session';
+      const sessionIdAfterAttach = getCurrentSessionId();
+      if (
+        navigationOutcome.bound &&
+        sessionIdAfterAttach !== undefined &&
+        sessionIdAfterAttach !== sessionId
+      ) {
+        throw new Error(
+          `Session changed while attaching: expected ${sessionId}, found ${sessionIdAfterAttach}`,
+        );
+      }
     }
 
     // The model is normally best-effort because the composer may already match
@@ -191,8 +270,10 @@ export async function createAndAttachSessionForPrompt({
     }
     if (modelId && sessionContext?.kind !== 'standalone') {
       preparationStep = 'set model for new session';
+      const detachedSession = getDetachedSession();
       try {
-        await sessionActions.setModel(modelId);
+        if (detachedSession) await detachedSession.setModel(modelId);
+        else await sessionActions.setModel(modelId);
       } catch (error) {
         if (reasoningEffort) throw error;
         warn('[WebShell] failed to set model for new session:', error);
@@ -200,30 +281,54 @@ export async function createAndAttachSessionForPrompt({
     }
     if (planMode) {
       preparationStep = 'enable Plan for new session';
+      const detachedSession = getDetachedSession();
       if (
         !approvalMode ||
         approvalMode === 'plan' ||
-        !sessionActions.setApprovalMode
+        (!detachedSession && !sessionActions.setApprovalMode)
       )
         throw new Error(
           'Plan requires an execution approval mode and session mode control.',
         );
       const currentSessionId = getCurrentSessionId();
-      if (currentSessionId !== undefined && currentSessionId !== sessionId) {
+      if (
+        !detachedSession &&
+        currentSessionId !== undefined &&
+        currentSessionId !== sessionId
+      ) {
         throw new Error('Session changed before enabling Plan.');
       }
-      const result = await sessionActions.setApprovalMode(approvalMode, {
-        planMode: true,
-      });
-      if (result.mode !== 'plan') {
+      const result = detachedSession
+        ? await detachedSession.client.setSessionApprovalMode(
+            sessionId,
+            approvalMode,
+            { clientId: detachedSession.clientId, planMode: true },
+          )
+        : await sessionActions.setApprovalMode?.(approvalMode, {
+            planMode: true,
+          });
+      if (result?.mode !== 'plan') {
         throw new Error('Daemon did not confirm Plan mode.');
       }
     }
-    if (reasoningEffort) {
+    if (reasoningEffort && !standaloneStartupConfig) {
       preparationStep = 'set reasoning effort';
-      await sessionActions.setReasoningEffort(reasoningEffort, {
-        persist: sessionContext?.kind !== 'standalone',
-      });
+      const detachedSession = getDetachedSession();
+      const reasoningOptions = {
+        persistIfUnset: sessionContext?.kind !== 'standalone',
+      };
+      if (detachedSession) {
+        await detachedSession.setConfigOption(
+          'reasoning_effort',
+          reasoningEffort,
+          reasoningOptions,
+        );
+      } else {
+        await sessionActions.setReasoningEffort(
+          reasoningEffort,
+          reasoningOptions,
+        );
+      }
     }
   } catch (error) {
     warn(`[WebShell] failed to ${preparationStep}:`, error);
@@ -237,6 +342,16 @@ export async function createAndAttachSessionForPrompt({
         '[WebShell] first-prompt preparation superseded; keeping session for later attach:',
         sessionId,
       );
+      throw error;
+    }
+    const detachedSession = getDetachedSession();
+    if (detachedSession) {
+      // releaseSession/clearSession target the provider's current session,
+      // which is the one the user navigated to; release through the created
+      // client instead and leave the connection alone.
+      await detachedSession.close().catch((releaseError: unknown) => {
+        warn('[WebShell] failed to release unattached session:', releaseError);
+      });
       throw error;
     }
     await sessionActions
@@ -259,5 +374,8 @@ export async function createAndAttachSessionForPrompt({
   return {
     ...(worktreeInfo ? { worktree: worktreeInfo } : {}),
     ...(branchInfo ? { branch: branchInfo } : {}),
+    get detachedSession() {
+      return getDetachedSession();
+    },
   };
 }

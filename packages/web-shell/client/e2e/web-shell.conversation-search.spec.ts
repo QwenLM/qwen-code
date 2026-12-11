@@ -49,6 +49,62 @@ test('search locates persisted history outside the live window without changing 
   await expect(prompt).toHaveText('Unsaved synthetic draft');
 });
 
+for (const { history, longMessage } of [
+  { history: false, longMessage: 'assistant' },
+  { history: true, longMessage: 'assistant' },
+  { history: false, longMessage: 'user' },
+] as const) {
+  test(`search reveals the match near the end of a long ${history ? 'archived' : 'loaded'} ${longMessage} message`, async ({
+    page,
+    baseURL,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 720 });
+    await setup(page, baseURL, {
+      count: !history && longMessage === 'assistant' ? 224 : 40,
+      history,
+      longMessage,
+    });
+    await searchButton(page).click();
+    const dialog = page.locator('[data-conversation-search]');
+    await dialog.getByRole('combobox').fill('search-target');
+    await dialog.getByRole('option').click();
+    await expect(dialog).toHaveCount(0);
+
+    const viewport = page.locator(
+      `[data-history-viewport="${history ? 'historical' : 'live'}"]`,
+    );
+    const match = viewport.getByText(
+      'The exact SEARCH-TARGET appears after both tables.',
+      { exact: longMessage === 'assistant' },
+    );
+    if (longMessage === 'assistant') {
+      await expect(match).toBeInViewport({ ratio: 1 });
+    } else {
+      await expect
+        .poll(() =>
+          match.evaluate((element) => {
+            const body = element.closest('[data-web-shell-user-bubble]')!;
+            const scroll = body.closest('[data-web-shell-message-list]')!;
+            const node = [...element.childNodes].find((child) =>
+              child.textContent?.includes('The exact SEARCH-TARGET'),
+            )!;
+            const offset = node.textContent!.indexOf('SEARCH-TARGET');
+            const range = document.createRange();
+            range.setStart(node, offset);
+            range.setEnd(node, offset + 'SEARCH-TARGET'.length);
+            const rect = range.getBoundingClientRect();
+            return (
+              rect.top >= scroll.getBoundingClientRect().top &&
+              rect.bottom <= scroll.getBoundingClientRect().bottom &&
+              rect.bottom <= body.getBoundingClientRect().bottom
+            );
+          }),
+        )
+        .toBe(true);
+    }
+  });
+}
+
 for (const theme of ['light', 'dark']) {
   for (const language of ['en', 'zh-CN']) {
     for (const width of [1600, 1440, 390]) {
@@ -81,7 +137,7 @@ for (const theme of ['light', 'dark']) {
         });
         expect(searchBox!.width).toBeLessThanOrEqual(20);
         expect(searchBox!.height).toBe(24);
-        if (width === 1600) {
+        if (width >= 1440) {
           await expect(
             timeline.getByRole('button', {
               name: /Search this conversation|搜索当前会话/,
@@ -208,7 +264,7 @@ test('search keyboard and previous/next controls wrap and Enter locates the sele
   ).toContainText(/Synthetic message 1$/);
 });
 
-test('search stays reachable when the expanded rail hides the timeline', async ({
+test('search stays reachable with the expanded rail and visible timeline', async ({
   page,
   baseURL,
 }) => {
@@ -218,7 +274,7 @@ test('search stays reachable when the expanded rail hides the timeline', async (
   await expect(button).toBeVisible();
   await expect(
     page.getByRole('navigation', { name: /Session timeline/ }),
-  ).toBeHidden();
+  ).toBeVisible();
   await button.click();
   await expect(page.locator('[data-conversation-search] input')).toBeFocused();
 });

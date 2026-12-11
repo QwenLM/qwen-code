@@ -51,18 +51,26 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   [/^qwen3\.5-plus/, { image: true, video: true }],
   [/^qwen3\.6-plus/, { image: true, video: true }],
   [/^qwen3\.7-plus/, { image: true, video: true }],
-  // Qwen 3.8 series: flash/plus support image + video; max supports image only
+  // The stable Qwen 3.8 chat models accept images and video. Max variants
+  // without catalog metadata default to image input.
   [/^qwen3\.8-flash/, { image: true, video: true }],
   [/^qwen3\.8-plus/, { image: true, video: true }],
+  [/^qwen3\.8-max$/, { image: true, video: true }],
   [/^qwen3\.8-max/, { image: true }],
+  // qwen4-max is native multimodal (text/image/video input). Named ahead of
+  // the text-only /^qwen/ fallback so a served id without catalog metadata
+  // still accepts media.
+  [/^qwen4-max/, { image: true, video: true }],
   [/^coder-model$/, { image: true, video: true }],
 
   // Qwen VL (vision-language) models: image + video
   [/^qwen-vl-/, { image: true, video: true }],
-  [/^qwen3-vl-/, { image: true, video: true }],
+  // Ollama names these `qwen3-vl:8b` and `qwen2.5vl:7b`, so the tag strip
+  // leaves a bare `qwen3-vl` or a `qwen2.5vl` with no hyphen.
+  [/^qwen3-?vl(?:-|$)/, { image: true, video: true }],
   // Open-weight Qwen2-VL / Qwen2.5-VL, including sizes and quantized builds
   // the bundled catalog has no entry for (32B, 3B, -AWQ, -FP8).
-  [/^qwen2(?:\.5)?-vl-/, { image: true, video: true }],
+  [/^qwen2(?:\.5)?-?vl(?:-|$)/, { image: true, video: true }],
   // QVQ visual reasoning models.
   [/^qvq-/, { image: true }],
 
@@ -93,9 +101,9 @@ const MODALITY_PATTERNS: Array<[RegExp, InputModalities]> = [
   [/^glm-/, {}],
 
   // -------------------
-  // MiniMax — M3 supports image + video input; older models default to text-only
+  // MiniMax — M3 and M4 support image + video input; older models default to text-only
   // -------------------
-  [/^minimax-m3/i, { image: true, video: true }],
+  [/^minimax-m[34]/i, { image: true, video: true }],
   [/^minimax-/, {}],
 
   // -------------------
@@ -192,7 +200,8 @@ export function isTieredEffortQwenPrefix(model: string | undefined): boolean {
 
 /**
  * A configured Qwen reasoning protocol takes precedence over the legacy
- * qwen3.8-max family fallback. Other providers use independent wire rules.
+ * qwen3.8-max/flash family fallback. Other providers use independent wire
+ * rules.
  */
 export function isTieredEffortWireModel(
   model: string | undefined,
@@ -209,8 +218,10 @@ export function isTieredEffortWireModel(
       reasoning.disableField === 'reasoning_effort'
     );
   }
+  const normalized = model.toLowerCase();
   return (
-    model.toLowerCase().startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-max') ||
+    normalized.startsWith('qwen3.8-flash') ||
     isTieredEffortQwenPrefix(model)
   );
 }

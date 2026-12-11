@@ -14,10 +14,20 @@ import {
   hashDaemonWorkspace,
   withDaemonSpan,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
-import type { SessionGroupCatalog } from '@qwen-code/qwen-code-core';
+import type {
+  SessionArchiveState,
+  SessionGroupCatalog,
+} from '@qwen-code/qwen-code-core';
+import type {
+  AcpSessionBridge,
+  BridgeSessionCatalogVersion,
+  BridgeSessionSummary,
+} from '../acp-session-bridge.js';
 import {
   InvalidCursorError,
+  invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
+  reconcileWorkspaceSessionListCache,
   type ListWorkspaceSessionsResult,
 } from '../server/session-list.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
@@ -32,6 +42,7 @@ import {
   resolveWorkspaceEntryBySelector,
 } from '../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 
 const READ_CONCURRENCY = 4;
 
@@ -53,6 +64,9 @@ const catalogRequestSchema = z
     ]),
     options: z
       .object({
+        sortBy: z
+          .enum(['updatedAt', 'lastUserPromptAt', 'recencyAt'])
+          .optional(),
         size: z.number().int().min(1).max(100).optional(),
         archiveState: z.enum(['active', 'archived']).optional(),
         view: z.literal('organized').optional(),
@@ -78,6 +92,138 @@ type CatalogMember = CatalogMemberIdentity &
     | (ListWorkspaceSessionsResult & { groups?: SessionGroupCatalog })
     | { error: { code: string; message: string; status: number } }
   );
+
+export interface SessionListCacheInvalidationTarget {
+  bridge: Pick<AcpSessionBridge, 'markSessionCatalogChanged'>;
+  sessionRuntimeBaseDir: string;
+  workspaceCwd: string;
+}
+
+export function invalidateSessionLists(
+  runtime: SessionListCacheInvalidationTarget,
+  archiveStates: readonly SessionArchiveState[],
+  reconcile?: { sessionIds?: readonly string[] },
+): void {
+  const scope = {
+    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+    workspaceCwd: runtime.workspaceCwd,
+    archiveStates,
+  };
+  if (reconcile !== undefined) {
+    reconcileWorkspaceSessionListCache({ ...scope, ...reconcile });
+    return;
+  }
+  invalidateWorkspaceSessionListCache(scope);
+}
+
+// Combined operation for catalog mutations whose conservative
+// finally-semantics match (delete/archive/unarchive/close): invalidate or
+// reconcile the persisted cache scopes, then advance the runtime bridge's
+// catalog revision so a newly exposed version never precedes the cache update.
+export function invalidateSessionListsAndMarkCatalog(
+  runtime: SessionListCacheInvalidationTarget,
+  archiveStates: readonly SessionArchiveState[],
+  reconcile?: { sessionIds?: readonly string[] },
+): void {
+  invalidateSessionLists(runtime, archiveStates, reconcile);
+  runtime.bridge.markSessionCatalogChanged?.();
+}
+
+export async function runWithSessionListInvalidation<T>(
+  runtime: SessionListCacheInvalidationTarget,
+  archiveStates: readonly SessionArchiveState[],
+  mutation: () => Promise<T>,
+  reconcile?: { sessionIds?: readonly string[] },
+): Promise<T> {
+  try {
+    return await mutation();
+  } finally {
+    invalidateSessionListsAndMarkCatalog(runtime, archiveStates, reconcile);
+  }
+}
+
+export function createRuntimeSessionListCacheControls(
+  target: SessionListCacheInvalidationTarget,
+) {
+  return {
+    reconcileActiveSession: (sessionId: string): void => {
+      invalidateSessionLists(target, ['active'], { sessionIds: [sessionId] });
+    },
+    reconcileOrgLists: (): void => {
+      invalidateSessionListsAndMarkCatalog(target, ['active', 'archived'], {});
+    },
+    runWithInvalidation: <T>(
+      archiveStates: readonly SessionArchiveState[],
+      mutation: () => Promise<T>,
+    ): Promise<T> =>
+      runWithSessionListInvalidation(target, archiveStates, mutation),
+  };
+}
+
+export interface LiveStateCatalogReconcileTarget {
+  bridge: AcpSessionBridge;
+  sessionRuntimeBaseDir: string;
+  workspaceCwd: string;
+}
+
+/**
+ * Tracks the last catalog version and live session membership exposed per
+ * bridge by the live-state routes. When a newer version (or first exposure) is
+ * observed, reconciles both catalog scopes before answering without wiping a
+ * healthy watched snapshot: live sessions (current plus any that just closed
+ * since the previous exposure) are marked dirty in `active`, while both
+ * `active` and `archived` schedule a lightweight directory reconcile so newly
+ * created or removed transcripts surface on the next catalog read. The
+ * returned commit callback records the exposed version only after response
+ * preparation and runtime-open checks pass, so a throwing request safely
+ * re-reconciles on the next poll instead of skipping an unexposed version.
+ */
+export function createLiveStateCatalogReconciler(): (
+  target: LiveStateCatalogReconcileTarget,
+  catalogVersion: BridgeSessionCatalogVersion,
+  liveSessions: readonly BridgeSessionSummary[],
+) => () => void {
+  const lastExposedByBridge = new WeakMap<
+    AcpSessionBridge,
+    {
+      version: BridgeSessionCatalogVersion;
+      liveSessionIds: ReadonlySet<string>;
+    }
+  >();
+  return (target, catalogVersion, liveSessions) => {
+    const lastExposed = lastExposedByBridge.get(target.bridge);
+    const currentLiveIds = new Set(
+      liveSessions.map((session) => session.sessionId),
+    );
+    if (
+      lastExposed === undefined ||
+      lastExposed.version.generation !== catalogVersion.generation ||
+      lastExposed.version.revision !== catalogVersion.revision
+    ) {
+      const affectedLiveIds =
+        lastExposed === undefined
+          ? [...currentLiveIds]
+          : [...new Set([...currentLiveIds, ...lastExposed.liveSessionIds])];
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['active'],
+        sessionIds: affectedLiveIds,
+      });
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['archived'],
+      });
+    }
+    return () => {
+      lastExposedByBridge.set(target.bridge, {
+        version: catalogVersion,
+        liveSessionIds: currentLiveIds,
+      });
+    };
+  };
+}
 
 export function registerSessionCatalogRoutes(
   app: Application,
@@ -189,9 +335,11 @@ export function registerSessionCatalogRoutes(
                   { ...options, cursor },
                   {
                     mergeLive: runtime.trusted,
+                    allowSidecarWrite: runtime.trusted,
                     paginateMerged: true,
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                     signal: controller.signal,
                   },
                 );
