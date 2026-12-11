@@ -27,10 +27,8 @@ import type {
   ManagedToolResultResponse,
 } from './managed-tool-result-types';
 import type {
-  ManagedDeliverableArtifact,
   ManagedDeliverableArtifactPage,
   ManagedDeliverableContentOptions,
-  ManagedDeliverableCreateRequest,
   ManagedDeliverableQueryRequest,
 } from './managed-deliverables-types';
 import type {
@@ -1006,42 +1004,6 @@ export class JavaManagedAgentClient {
     return this.post<ManagedDeliverableArtifactPage>(
       '/deliverables/query',
       request,
-      signal,
-    );
-  }
-
-  getDeliverable(
-    sessionId: string,
-    deliverableId: string,
-    signal?: AbortSignal,
-  ) {
-    return this.post<ManagedDeliverableArtifact>(
-      '/deliverables/get',
-      { sessionId, deliverableId },
-      signal,
-    );
-  }
-
-  createDeliverable(
-    request: ManagedDeliverableCreateRequest,
-    signal?: AbortSignal,
-  ) {
-    return this.post<ManagedDeliverableArtifact>(
-      '/deliverables/create',
-      request,
-      signal,
-    );
-  }
-
-  deleteDeliverable(
-    sessionId: string,
-    deliverableId: string,
-    turnId?: string,
-    signal?: AbortSignal,
-  ) {
-    return this.post<ManagedDeliverableArtifact>(
-      '/deliverables/delete',
-      { sessionId, deliverableId, ...(turnId ? { turnId } : {}) },
       signal,
     );
   }

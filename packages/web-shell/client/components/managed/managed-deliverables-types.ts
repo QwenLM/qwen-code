@@ -10,10 +10,6 @@ export type ManagedDeliverableArtifactPage =
   Schemas['WebShellDeliverableArtifactPage'];
 export type ManagedDeliverableQueryRequest =
   Schemas['WebShellDeliverableQueryRequest'];
-export type ManagedDeliverableCreateRequest =
-  Schemas['WebShellDeliverableCreateRequest'];
-export type ManagedDeliverableDeleteRequest =
-  Schemas['WebShellDeliverableDeleteRequest'];
 
 export interface ManagedDeliverableContentOptions {
   revision?: number;
@@ -34,20 +30,6 @@ export interface ManagedDeliverablesProvider {
     sessionId: string,
     options: ManagedDeliverableQueryOptions,
   ): Promise<ManagedDeliverableArtifactPage>;
-  get(
-    sessionId: string,
-    deliverableId: string,
-    options: ManagedAgentRequestOptions,
-  ): Promise<ManagedDeliverableArtifact>;
-  create?(
-    request: ManagedDeliverableCreateRequest,
-    options: ManagedAgentRequestOptions,
-  ): Promise<ManagedDeliverableArtifact>;
-  delete?(
-    sessionId: string,
-    deliverableId: string,
-    options: ManagedAgentRequestOptions & { turnId?: string },
-  ): Promise<ManagedDeliverableArtifact>;
   downloadContent(
     sessionId: string,
     deliverableId: string,

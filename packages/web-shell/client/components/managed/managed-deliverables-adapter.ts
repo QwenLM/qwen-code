@@ -82,17 +82,7 @@ export function toWebShellDeliverableArtifact(
   };
 }
 
-export interface ManagedDeliverablesFetchResult {
-  artifacts: WebShellSessionArtifact[];
-  truncated: boolean;
-}
-
-/**
- * Fetches active deliverable pages for a Managed Agent session (bounded for
- * safety) and reports whether pagination hit the page cap before exhausting
- * server results.
- */
-export async function fetchManagedDeliverables(
+async function fetchManagedDeliverables(
   deliverables: ManagedDeliverablesProvider,
   sessionId: string,
   options: {
@@ -101,7 +91,7 @@ export async function fetchManagedDeliverables(
     turnIds?: readonly string[];
     signal?: AbortSignal;
   },
-): Promise<ManagedDeliverablesFetchResult> {
+): Promise<{ artifacts: WebShellSessionArtifact[]; truncated: boolean }> {
   const collected: WebShellSessionArtifact[] = [];
   const seenIds = new Set<string>();
   let cursor: string | undefined;
@@ -128,28 +118,6 @@ export async function fetchManagedDeliverables(
     cursor = response.nextCursor;
   }
   return { artifacts: collected, truncated };
-}
-
-/**
- * Fetches all active deliverable pages for a Managed Agent session (bounded
- * for safety) and projects them onto `WebShellSessionArtifact[]`.
- */
-export async function listManagedDeliverables(
-  deliverables: ManagedDeliverablesProvider,
-  sessionId: string,
-  options: {
-    clientId: string;
-    turnId?: string;
-    turnIds?: readonly string[];
-    signal?: AbortSignal;
-  },
-): Promise<WebShellSessionArtifact[]> {
-  const { artifacts } = await fetchManagedDeliverables(
-    deliverables,
-    sessionId,
-    options,
-  );
-  return artifacts;
 }
 
 /**

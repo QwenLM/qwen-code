@@ -4,12 +4,9 @@ import {
   type WebShellArtifactsProvider,
   type WebShellSessionArtifact,
 } from '../artifacts/session-artifact-contract';
-import {
-  artifactDisplayName,
-  downloadBlobFile,
-} from '../artifacts/artifactUtils';
+import { createProviderArtifactDownloader } from '../artifacts/artifactUtils';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
-import { fetchManagedDeliverables } from './managed-deliverables-adapter';
+import { createManagedDeliverablesArtifactsProvider } from './managed-deliverables-adapter';
 import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 
 const EMPTY_DELIVERABLES: WebShellSessionArtifact[] = [];
@@ -45,18 +42,9 @@ export interface ManagedDeliverablesState {
   downloadArtifact?: (artifact: WebShellSessionArtifact) => Promise<void>;
 }
 
-/**
- * Loads and keeps session-scoped Managed Agent deliverable artifacts in sync
- * with `artifact.created|updated|removed` SSE events. Completely separate from
- * raw tool stdout/stderr captures (`provider.toolResults`).
- *
- * Gracefully degrades to an empty list when connected to an older server that
- * does not expose `/api/agent/web-shell/v1/deliverables/query` (404/405/501).
- */
 interface ManagedDeliverablesRecord {
   readonly sessionId?: string;
-  readonly deliverables?: ManagedDeliverablesProvider;
-  readonly artifactsProvider?: WebShellArtifactsProvider;
+  readonly provider?: WebShellArtifactsProvider;
   readonly artifacts: readonly WebShellSessionArtifact[];
   readonly error: string | null;
   readonly truncated: boolean;
@@ -68,6 +56,11 @@ const EMPTY_RECORD: ManagedDeliverablesRecord = {
   truncated: false,
 };
 
+/**
+ * Loads session-scoped Managed Agent deliverable artifacts and refreshes on
+ * `artifact.*` SSE version bumps. Degrades silently to an empty list on older
+ * servers returning 404/405/501.
+ */
 export function useManagedDeliverables({
   sessionId,
   clientId,
@@ -75,16 +68,21 @@ export function useManagedDeliverables({
   artifactsProvider,
   version,
 }: UseManagedDeliverablesOptions): ManagedDeliverablesState {
+  const activeProvider = useMemo(
+    () =>
+      artifactsProvider ??
+      (deliverables
+        ? createManagedDeliverablesArtifactsProvider(deliverables, clientId)
+        : undefined),
+    [artifactsProvider, clientId, deliverables],
+  );
   const [record, setRecord] = useState<ManagedDeliverablesRecord>(EMPTY_RECORD);
   const [loading, setLoading] = useState(false);
   const requestIdRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
-  const hasSource = Boolean(artifactsProvider || deliverables);
   const recordMatchesScope =
-    record.sessionId === sessionId &&
-    record.deliverables === deliverables &&
-    record.artifactsProvider === artifactsProvider;
+    record.sessionId === sessionId && record.provider === activeProvider;
   const artifacts = recordMatchesScope ? record.artifacts : EMPTY_DELIVERABLES;
   const error = recordMatchesScope ? record.error : null;
   const truncated = recordMatchesScope ? record.truncated : false;
@@ -93,11 +91,10 @@ export function useManagedDeliverables({
     const requestId = ++requestIdRef.current;
     abortRef.current?.abort();
     abortRef.current = null;
-    if (!sessionId || !hasSource) {
+    if (!sessionId || !activeProvider) {
       setRecord({
         sessionId,
-        deliverables,
-        artifactsProvider,
+        provider: activeProvider,
         artifacts: EMPTY_DELIVERABLES,
         error: null,
         truncated: false,
@@ -109,22 +106,16 @@ export function useManagedDeliverables({
     abortRef.current = controller;
     setLoading(true);
     try {
-      const result = artifactsProvider
-        ? await artifactsProvider.listArtifacts({
-            sessionId,
-            signal: controller.signal,
-          })
-        : await fetchManagedDeliverables(deliverables!, sessionId, {
-            clientId,
-            signal: controller.signal,
-          });
+      const result = await activeProvider.listArtifacts({
+        sessionId,
+        signal: controller.signal,
+      });
       if (controller.signal.aborted || requestIdRef.current !== requestId) {
         return;
       }
       setRecord({
         sessionId,
-        deliverables,
-        artifactsProvider,
+        provider: activeProvider,
         artifacts: [...result.artifacts],
         error: null,
         truncated: result.truncated === true,
@@ -136,8 +127,7 @@ export function useManagedDeliverables({
       if (isUnsupportedEndpointError(caught)) {
         setRecord({
           sessionId,
-          deliverables,
-          artifactsProvider,
+          provider: activeProvider,
           artifacts: EMPTY_DELIVERABLES,
           error: null,
           truncated: false,
@@ -148,12 +138,10 @@ export function useManagedDeliverables({
         setRecord((current) => {
           const sameScope =
             current.sessionId === sessionId &&
-            current.deliverables === deliverables &&
-            current.artifactsProvider === artifactsProvider;
+            current.provider === activeProvider;
           return {
             sessionId,
-            deliverables,
-            artifactsProvider,
+            provider: activeProvider,
             artifacts: sameScope ? current.artifacts : EMPTY_DELIVERABLES,
             error: message,
             truncated: sameScope ? current.truncated : false,
@@ -165,7 +153,7 @@ export function useManagedDeliverables({
         setLoading(false);
       }
     }
-  }, [artifactsProvider, clientId, deliverables, hasSource, sessionId]);
+  }, [activeProvider, sessionId]);
 
   useEffect(() => {
     void refresh();
@@ -176,18 +164,16 @@ export function useManagedDeliverables({
   }, [refresh, version]);
 
   useEffect(() => {
-    if (!artifactsProvider?.subscribe || !sessionId) return;
-    return artifactsProvider.subscribe(sessionId, () => {
+    if (!activeProvider?.subscribe || !sessionId) return;
+    return activeProvider.subscribe(sessionId, () => {
       void refresh();
     });
-  }, [artifactsProvider, refresh, sessionId]);
+  }, [activeProvider, refresh, sessionId]);
 
-  const hasContentReader = artifactsProvider
-    ? Boolean(artifactsProvider.readArtifactContent)
-    : Boolean(deliverables);
-
-  const readArtifactContentImpl = useCallback(
-    async (
+  const readArtifactContent = useMemo(() => {
+    const reader = activeProvider?.readArtifactContent;
+    if (!reader) return undefined;
+    return async (
       artifact: WebShellSessionArtifact,
       signal?: AbortSignal,
     ): Promise<Blob> => {
@@ -195,42 +181,18 @@ export function useManagedDeliverables({
       if (!targetSessionId || isArtifactContentReadBlocked(artifact)) {
         throw new Error('Deliverable content is not readable');
       }
-      if (artifactsProvider) {
-        if (!artifactsProvider.readArtifactContent) {
-          throw new Error('No deliverable content reader is configured');
-        }
-        return artifactsProvider.readArtifactContent(artifact, {
-          sessionId: targetSessionId,
-          signal,
-        });
-      }
-      if (deliverables) {
-        return deliverables.downloadContent(targetSessionId, artifact.id, {
-          revision: artifact.revision,
-          signal,
-        });
-      }
-      throw new Error('No deliverable content reader is configured');
-    },
-    [artifactsProvider, deliverables, sessionId],
-  );
+      return reader(artifact, { sessionId: targetSessionId, signal });
+    };
+  }, [activeProvider, sessionId]);
 
-  const downloadArtifactImpl = useCallback(
-    async (artifact: WebShellSessionArtifact) => {
-      const targetSessionId = artifact.sessionId ?? sessionId;
-      if (!targetSessionId || isArtifactContentReadBlocked(artifact)) {
-        return;
-      }
-      const blob = await readArtifactContentImpl(artifact);
-      downloadBlobFile(blob, artifactDisplayName(artifact));
-    },
-    [readArtifactContentImpl, sessionId],
+  const downloadArtifact = useMemo(
+    () =>
+      createProviderArtifactDownloader(
+        activeProvider?.readArtifactContent,
+        sessionId,
+      ),
+    [activeProvider, sessionId],
   );
-
-  const readArtifactContent = hasContentReader
-    ? readArtifactContentImpl
-    : undefined;
-  const downloadArtifact = hasContentReader ? downloadArtifactImpl : undefined;
 
   const artifactById = useMemo(
     () => new Map(artifacts.map((artifact) => [artifact.id, artifact])),

@@ -431,15 +431,11 @@ import {
 } from './components/artifacts/turnOutputSelectors';
 import {
   artifactDisplayName,
-  downloadBlobFile,
+  createProviderArtifactDownloader,
   resolvePendingArtifactJumpOpen,
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
 } from './components/artifacts/artifactUtils';
-import {
-  isArtifactContentReadBlocked,
-  type WebShellSessionArtifact,
-} from './components/artifacts/session-artifact-contract';
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
@@ -5743,17 +5739,14 @@ export function App({
     hydrated: artifactsHydrated,
     artifactCountHint,
   } = useSessionArtifacts({ artifactsProvider });
-  const handleProviderArtifactDownload = useMemo(() => {
-    const readContent = artifactsProvider?.readArtifactContent;
-    if (!readContent) return undefined;
-    return async (artifact: WebShellSessionArtifact) => {
-      if (isArtifactContentReadBlocked(artifact)) return;
-      const blob = await readContent(artifact, {
-        sessionId: artifact.sessionId ?? connection.sessionId,
-      });
-      downloadBlobFile(blob, artifactDisplayName(artifact));
-    };
-  }, [artifactsProvider, connection.sessionId]);
+  const handleProviderArtifactDownload = useMemo(
+    () =>
+      createProviderArtifactDownloader(
+        artifactsProvider?.readArtifactContent,
+        connection.sessionId,
+      ),
+    [artifactsProvider, connection.sessionId],
+  );
   const sourcesState = useSessionSources();
   const refreshSources = sourcesState.refresh;
   const [sourceRegistrationRetries, setSourceRegistrationRetries] = useState<

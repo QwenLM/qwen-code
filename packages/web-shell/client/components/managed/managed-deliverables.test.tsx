@@ -397,7 +397,6 @@ describe('ManagedAgentWebShell page-level onClick intercept', () => {
           nextCursor: null,
           hasMore: false,
         }),
-        get: vi.fn(),
         downloadContent: vi.fn(),
       },
     };
@@ -459,7 +458,6 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
           nextCursor: null,
           hasMore: false,
         }),
-      get: vi.fn(),
       downloadContent: vi.fn().mockResolvedValue(blob),
     };
 
@@ -493,7 +491,6 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
       );
     const mockProvider: ManagedDeliverablesProvider = {
       query,
-      get: vi.fn(),
       downloadContent: vi.fn(),
     };
 
@@ -538,7 +535,6 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
       .mockResolvedValue(new Blob(['ok'], { type: 'text/plain' }));
     const mockProvider: ManagedDeliverablesProvider = {
       query,
-      get: vi.fn(),
       downloadContent,
     };
 
@@ -729,7 +725,6 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
     const downloadContent = vi.fn();
     const deliverables: ManagedDeliverablesProvider = {
       query: vi.fn(),
-      get: vi.fn(),
       downloadContent,
     };
     const hostOnlyProvider = {
@@ -766,7 +761,6 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
         nextCursor: `next-${options?.cursor ?? '0'}`,
         hasMore: true,
       })),
-      get: vi.fn(),
       downloadContent: vi.fn(),
     };
 

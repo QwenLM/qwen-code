@@ -3,6 +3,11 @@ import type {
   DaemonWorkspaceFileBytes,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellArtifactsProvider,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract.js';
 import { escapeAttribute } from '../preview/web-preview.js';
 import {
   AUDIO_EXTENSIONS,
@@ -882,4 +887,18 @@ export function fileExtensionLabel(value: string): string {
     tsx: 'TSX',
   };
   return labels[extension] ?? extension.slice(0, 3).toUpperCase();
+}
+
+export function createProviderArtifactDownloader(
+  readContent: WebShellArtifactsProvider['readArtifactContent'],
+  fallbackSessionId?: string,
+): ((artifact: WebShellSessionArtifact) => Promise<void>) | undefined {
+  if (!readContent) return undefined;
+  return async (artifact: WebShellSessionArtifact) => {
+    if (isArtifactContentReadBlocked(artifact)) return;
+    const blob = await readContent(artifact, {
+      sessionId: artifact.sessionId ?? fallbackSessionId,
+    });
+    downloadBlobFile(blob, artifactDisplayName(artifact));
+  };
 }

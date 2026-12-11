@@ -71,8 +71,6 @@ export type {
   ManagedDeliverableArtifact,
   ManagedDeliverableArtifactPage,
   ManagedDeliverableContentOptions,
-  ManagedDeliverableCreateRequest,
-  ManagedDeliverableDeleteRequest,
   ManagedDeliverableQueryOptions,
   ManagedDeliverableQueryRequest,
   ManagedDeliverableTurnAttribution,
@@ -100,7 +98,6 @@ export {
   type WebShellArtifactsProvider,
   type WebShellSessionArtifact,
 } from './components/artifacts/session-artifact-contract';
-export const supportsSessionArtifacts = true;
 export {
   type ManagedAgentCommandOptions,
   type ManagedAgentPendingAction,

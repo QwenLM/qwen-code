@@ -873,17 +873,6 @@ export function createJavaManagedAgentProvider(
           },
           request.signal,
         ),
-      get: (sessionId, deliverableId, request) =>
-        client.getDeliverable(sessionId, deliverableId, request.signal),
-      create: (request, options) =>
-        client.createDeliverable(request, options.signal),
-      delete: (sessionId, deliverableId, options) =>
-        client.deleteDeliverable(
-          sessionId,
-          deliverableId,
-          options.turnId,
-          options.signal,
-        ),
       downloadContent: (sessionId, deliverableId, options) =>
         client.fetchDeliverableContent(sessionId, deliverableId, options),
     },

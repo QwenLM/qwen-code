@@ -480,6 +480,16 @@ function ManagedSessionsContent({
   >(undefined);
   const deliverablePanelOpen =
     Boolean(sessionId) && deliverablePanelState?.sessionId === sessionId;
+  const toggleDeliverablePanel = useCallback(
+    (targetSessionId: string | undefined) => {
+      if (!targetSessionId) return;
+      if (!deliverablePanelOpen) setTaskPanelSession(undefined);
+      setDeliverablePanelState(
+        deliverablePanelOpen ? undefined : { sessionId: targetSessionId },
+      );
+    },
+    [deliverablePanelOpen],
+  );
   const handleTurnOutputOpen = useCallback(
     (request: TurnOutputOpenRequest) => {
       if (onRightPanelOpen && onRightPanelOpen(request) !== false) {
@@ -2687,16 +2697,7 @@ function ManagedSessionsContent({
                 artifactsTabActive={deliverablePanelOpen}
                 onOpenArtifacts={
                   deliverablesState.artifacts.length > 0 || deliverablePanelOpen
-                    ? () => {
-                        if (!deliverablePanelOpen) {
-                          setTaskPanelSession(undefined);
-                        }
-                        setDeliverablePanelState(
-                          deliverablePanelOpen
-                            ? undefined
-                            : { sessionId: summary.sessionId },
-                        );
-                      }
+                    ? () => toggleDeliverablePanel(summary.sessionId)
                     : undefined
                 }
               />
@@ -2784,16 +2785,7 @@ function ManagedSessionsContent({
                   size="sm"
                   aria-expanded={deliverablePanelOpen}
                   data-testid="managed-deliverables-trigger"
-                  onClick={() => {
-                    if (!deliverablePanelOpen) {
-                      setTaskPanelSession(undefined);
-                    }
-                    setDeliverablePanelState(
-                      deliverablePanelOpen
-                        ? undefined
-                        : { sessionId: summary.sessionId },
-                    );
-                  }}
+                  onClick={() => toggleDeliverablePanel(sessionId)}
                 >
                   {t('environment.artifacts')} (
                   {deliverablesState.artifacts.length})

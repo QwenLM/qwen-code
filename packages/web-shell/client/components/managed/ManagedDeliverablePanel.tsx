@@ -20,9 +20,7 @@ import {
 const MAX_INLINE_PREVIEW_BYTES = 256 * 1024;
 
 function readBlobAsText(blob: Blob): Promise<string> {
-  if (typeof blob.text === 'function') {
-    return blob.text();
-  }
+  if (typeof blob.text === 'function') return blob.text();
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () =>
