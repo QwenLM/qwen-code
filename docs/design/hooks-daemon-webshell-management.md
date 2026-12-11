@@ -275,8 +275,8 @@ carries the hooks keys; other locales keep the existing EN fallback.
   (byte-identical moves) so both files stay under their pins. The
   document-export renderer budget is unchanged from main: moving the
   management copy into an interactive-only pack removed the growth that
-  previously forced a re-track (paired measurement against the current
-  merge-base: base 2,193,907 bytes, head 2,193,788 bytes).
+  previously forced a re-track (paired measurement against the then
+  merge-base `335559b6fc3`: base 2,193,907 bytes, head 2,193,788 bytes).
 
 ## Risks
 
@@ -360,8 +360,8 @@ Changes made in response to the triage review and the sandboxed verification at
   `acp-integration/hooks-wire.ts` and the settings broadcaster to
   `serve/settings-broadcast.ts`; both moves are byte-identical. The
   document-export renderer budget re-track is reverted: with the management
-  copy in an interactive-only pack, the paired measurement against the current
-  merge-base is base 2,193,907 / head 2,193,788 bytes, so main's own pin passes
+  copy in an interactive-only pack, the paired measurement against the then
+  merge-base `335559b6fc3` is base 2,193,907 / head 2,193,788 bytes, so main's own pin passes
   without a warning.
 - **Honest disable copy.** Until PR 1's registry consumption lands, the badge
   reads "Disabled (not yet enforced)" and the switch note says the list is
