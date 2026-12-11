@@ -227,3 +227,91 @@ test('hides desktop header PR summary while sidebar is open and reveals it when 
   await expect(summary).toHaveCount(0);
   await expect(details).toHaveCount(0);
 });
+
+test('keeps each conversation on its own bindings when switching sessions @smoke', async ({
+  page,
+}, testInfo) => {
+  const observedAt = new Date().toISOString();
+  const binding = (number: number): DaemonSessionPrInfo => ({
+    number,
+    url: `https://github.com/example/repo/pull/${number}`,
+    state: 'open',
+    activity: { observedAt, commentsObservedAt: observedAt },
+  });
+  const sessionA = 'session-pr-cross-a';
+  const sessionB = 'session-pr-cross-b';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: sessionA,
+    displayName: 'Cross session A',
+    sessions: [
+      {
+        sessionId: sessionA,
+        displayName: 'Cross session A',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: observedAt,
+        prs: [binding(200)],
+      },
+      {
+        sessionId: sessionB,
+        displayName: 'Cross session B',
+        workspaceCwd,
+        clientCount: 0,
+        hasActivePrompt: false,
+        updatedAt: observedAt,
+        prs: [binding(300)],
+      },
+    ],
+    capabilities: {
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+      ],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(`/session/${sessionA}?lang=en`);
+  await daemon.sse.waitForConnection(sessionA);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: sessionA,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  const summary = page.locator('[data-web-shell-session-pr-summary]');
+  const collapseToggle = page.locator('[data-web-shell-sidebar-collapse]');
+  await collapseToggle.click();
+  await expect(summary).toContainText('#200');
+
+  // Switching conversations must answer /status with the addressed session's
+  // own identity; a primary-identity answer carrying the other session's
+  // bindings trips the cross-session guard and loses the pill entirely.
+  await collapseToggle.click();
+  await page
+    .locator('[data-sidebar-shell]')
+    .getByText('Cross session B', { exact: true })
+    .first()
+    .click();
+  await daemon.sse.waitForConnection(sessionB);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: sessionB,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  await collapseToggle.click();
+  await expect(summary).toContainText('#300');
+  await expect(summary).not.toContainText('#200');
+  await summary.click();
+  const details = page.locator('[data-web-shell-session-details-content]');
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('#300');
+  await expect(details).not.toContainText('#200');
+});

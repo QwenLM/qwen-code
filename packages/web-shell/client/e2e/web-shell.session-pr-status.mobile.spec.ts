@@ -176,6 +176,11 @@ test('renders a single-row compact PR action button on touch with zero extra hea
       actionCenterY: centerY(action),
       qrCenterY: centerY(qr),
       qrWidth: qr.width,
+      qrHeight: qr.height,
+      hamburgerWidth: hamburger.width,
+      hamburgerHeight: hamburger.height,
+      actionWidth: action.width,
+      actionHeight: action.height,
       scrollWidth: document.documentElement.scrollWidth,
       clientWidth: document.documentElement.clientWidth,
     };
@@ -183,7 +188,17 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
   expect(lineMetrics.prWidth).toBeLessThanOrEqual(34);
   expect(lineMetrics.prHeight).toBeLessThanOrEqual(34);
-  expect(lineMetrics.qrWidth).toBeGreaterThan(0);
+  // Upper bounds alone would still pass if a control shrank below the design's
+  // 30x30 touch floor, so every header control is bounded from both sides.
+  for (const [width, height] of [
+    [lineMetrics.prWidth, lineMetrics.prHeight],
+    [lineMetrics.qrWidth, lineMetrics.qrHeight],
+    [lineMetrics.hamburgerWidth, lineMetrics.hamburgerHeight],
+    [lineMetrics.actionWidth, lineMetrics.actionHeight],
+  ]) {
+    expect(width).toBeGreaterThanOrEqual(30);
+    expect(height).toBeGreaterThanOrEqual(30);
+  }
   expect(
     Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
   ).toBeLessThan(2);
@@ -213,6 +228,14 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await expect(sheet).toBeVisible();
   await waitForStableY(sheet);
   await expect(sheet).toContainText('#200');
+  // Terminal bindings start collapsed behind the shared summary toggle, so the
+  // older PR is only listed once the reviewer opens that group.
+  const terminalToggle = sheet.locator(
+    '[data-web-shell-session-pr-terminal-toggle]',
+  );
+  await expect(terminalToggle).toContainText('Merged / closed PRs (9)');
+  await expect(sheet).not.toContainText('#100');
+  await terminalToggle.tap();
   await expect(sheet).toContainText('#100');
   await expect(sheet).toContainText('CI failing (2)');
   await expect(sheet).toContainText(
@@ -326,11 +349,24 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
     const prAction = document
       .querySelector('[data-web-shell-session-pr-summary]')!
       .getBoundingClientRect();
+    const hamburger = document
+      .querySelector('button[aria-label="Toggle menu"]')!
+      .getBoundingClientRect();
+    const qr = document
+      .querySelector('button[aria-label="Mobile access"]')!
+      .getBoundingClientRect();
+    const action = document
+      .querySelector('[data-web-shell-environment-toggle]')!
+      .getBoundingClientRect();
     return {
       headerHeight: header.height,
       titleWidth: title.width,
       prLeft: prAction.left,
       prRight: prAction.right,
+      controlSizes: [prAction, hamburger, qr, action].map((rect) => ({
+        width: rect.width,
+        height: rect.height,
+      })),
       scrollWidth: Math.max(
         document.documentElement.scrollWidth,
         document.body.scrollWidth,
@@ -339,6 +375,10 @@ test('keeps single-row compact PR action and readable title at 320px and hands o
   });
   expect(narrowMetrics.headerHeight).toBeLessThanOrEqual(56);
   expect(narrowMetrics.titleWidth).toBeGreaterThanOrEqual(30);
+  for (const size of narrowMetrics.controlSizes) {
+    expect(size.width).toBeGreaterThanOrEqual(30);
+    expect(size.height).toBeGreaterThanOrEqual(30);
+  }
   expect(narrowMetrics.prLeft).toBeGreaterThanOrEqual(0);
   expect(narrowMetrics.prRight).toBeLessThanOrEqual(320);
   expect(narrowMetrics.scrollWidth).toBe(320);

@@ -315,9 +315,18 @@ export interface ChatHeaderRenderInfo {
   onOpenScheduledTasks?: () => void;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
-  /** Bound pull requests for the active session when `'sessionPr'` is enabled. */
+  /**
+   * Openable PR bindings of the active chat session. Populated only when
+   * `'sessionPr'` is enabled and that session resolves with at least one
+   * openable binding, whatever the session list's visibility. `undefined`
+   * means there is nothing to show — the item is disabled, no chat session is
+   * active, or the session has no openable binding — not "zero bindings".
+   */
   sessionPrs?: readonly DaemonSessionPrInfo[];
-  /** Triggers a lightweight single-session status refresh for bound PRs. */
+  /**
+   * Triggers a lightweight single-session status refresh for bound PRs.
+   * Populated exactly when `sessionPrs` is.
+   */
   onRefreshSessionPrs?: () => void;
 }
 

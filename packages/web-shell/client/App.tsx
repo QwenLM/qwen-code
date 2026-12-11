@@ -307,12 +307,9 @@ import {
 } from './components/panels/EnvironmentPanel';
 import { ChatContextHeader } from './components/ChatContextHeader';
 import {
-  isHeaderPrEligible,
-  isSessionSidebarVisible,
-  resolveHeaderPrSession,
   SessionPrHeaderStatus,
+  useHeaderPrSession,
 } from './components/SessionPrHeaderStatus';
-import { openableSessionPrs } from './components/SessionPrBadge';
 import {
   restoreSessionStatusSummary,
   useSessionPrHeaderSync,
@@ -27264,27 +27261,23 @@ export function App({
     ],
   );
 
-  const sessionSidebarVisible = isSessionSidebarVisible({
+  const {
+    activeSession: activeHeaderPrSession,
+    headerSession: headerPrSession,
+    openable: headerPrOpenable,
+  } = useHeaderPrSession({
+    summary: currentSessionSummary,
+    sessionId: connection.sessionId,
+    hasActivePrompt: sessionHasActivePrompt,
+    mainView,
+    isChatEmptyState,
+    sessionPrHeaderItemVisible,
     compactShell,
     sidebarEnabled: sidebarOptions.enabled,
     sidebarCollapsed: sidebarCollapsedEffective,
     sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
-  const activeHeaderPrSession = isHeaderPrEligible({
-    mainView,
-    isChatEmptyState,
-    sessionPrHeaderItemVisible,
-  })
-    ? resolveHeaderPrSession(
-        currentSessionSummary,
-        connection.sessionId,
-        sessionHasActivePrompt,
-      )
-    : undefined;
-  const headerPrSession = sessionSidebarVisible
-    ? undefined
-    : activeHeaderPrSession;
   const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
 
@@ -28402,9 +28395,7 @@ export function App({
                             : undefined,
                         ...(activeHeaderPrSession
                           ? {
-                              sessionPrs: openableSessionPrs(
-                                activeHeaderPrSession.prs ?? [],
-                              ),
+                              sessionPrs: headerPrOpenable,
                               onRefreshSessionPrs: refreshCurrentSessionStatus,
                             }
                           : {}),

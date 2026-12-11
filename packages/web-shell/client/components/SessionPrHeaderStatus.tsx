@@ -4,8 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
 import {
   derivePrAttention,
@@ -67,17 +77,6 @@ function selectPrimaryAttentionItem(
     }
   }
   return chosen;
-}
-
-function selectCompactAttentionDot(
-  items: readonly PrAttentionDetailItem[],
-): { tone: PrAttentionTone; pulse: boolean } | undefined {
-  const chosen = selectPrimaryAttentionItem(items);
-  if (!chosen) return undefined;
-  return {
-    tone: chosen.tone,
-    pulse: chosen.kind === 'ci_pending',
-  };
 }
 
 /**
@@ -145,6 +144,70 @@ export function resolveHeaderPrSession(
     : { ...summary, hasActivePrompt: true };
 }
 
+/**
+ * Resolves the header PR session once per summary change and derives its
+ * openable bindings alongside it, so a streaming turn's per-token App renders
+ * neither rebuild the session object nor re-filter the binding list.
+ */
+export function useHeaderPrSession({
+  summary,
+  sessionId,
+  hasActivePrompt,
+  mainView,
+  isChatEmptyState,
+  sessionPrHeaderItemVisible,
+  compactShell,
+  sidebarEnabled,
+  sidebarCollapsed,
+  sidebarRailLayout,
+  sidebarPage,
+}: {
+  summary: DaemonSessionSummary | undefined;
+  sessionId: string | undefined;
+  hasActivePrompt: boolean;
+  mainView: string;
+  isChatEmptyState: boolean;
+  sessionPrHeaderItemVisible: boolean;
+  compactShell: boolean;
+  sidebarEnabled: boolean;
+  sidebarCollapsed: boolean;
+  sidebarRailLayout: boolean;
+  sidebarPage: string;
+}): {
+  activeSession: DaemonSessionSummary | undefined;
+  headerSession: DaemonSessionSummary | undefined;
+  openable: readonly DaemonSessionPrInfo[];
+} {
+  const eligible = isHeaderPrEligible({
+    mainView,
+    isChatEmptyState,
+    sessionPrHeaderItemVisible,
+  });
+  const activeSession = useMemo(
+    () =>
+      eligible
+        ? resolveHeaderPrSession(summary, sessionId, hasActivePrompt)
+        : undefined,
+    [eligible, summary, sessionId, hasActivePrompt],
+  );
+  const openable = useMemo(
+    () => openableSessionPrs(activeSession?.prs ?? []),
+    [activeSession],
+  );
+  const sidebarVisible = isSessionSidebarVisible({
+    compactShell,
+    sidebarEnabled,
+    sidebarCollapsed,
+    sidebarRailLayout,
+    sidebarPage,
+  });
+  return {
+    activeSession,
+    headerSession: sidebarVisible ? undefined : activeSession,
+    openable,
+  };
+}
+
 interface SessionPrHeaderStatusProps {
   session: DaemonSessionSummary;
   label: string;
@@ -153,7 +216,7 @@ interface SessionPrHeaderStatusProps {
   onOpen: () => void;
 }
 
-export function SessionPrHeaderStatus({
+export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   session,
   label,
   compact,
@@ -164,13 +227,15 @@ export function SessionPrHeaderStatus({
   const [openForCompact, setOpenForCompact] = useState<boolean | null>(null);
   const [summaryElement, setSummaryElement] =
     useState<HTMLButtonElement | null>(null);
-  const sheetOpenRef = useRef(false);
+  const presentationOpenRef = useRef(false);
   useEffect(
     () => () => {
-      if (!sheetOpenRef.current) return;
-      // Unmounting with the drawer open destroys it without an open→false
-      // transition, so vaul's finishClose never runs and focus would fall to
-      // <body>; hand it to a still-connected header control instead.
+      if (!presentationOpenRef.current) return;
+      // Unmounting with a presentation open destroys it without an open→false
+      // transition, so neither vaul's finishClose nor the popover's
+      // onCloseAutoFocus runs and focus would fall to <body> (the tooltip's own
+      // fallback needs a `[data-web-shell-session-panel]` ancestor the chat
+      // header does not have); hand it to a still-connected header control.
       document
         .querySelector('[data-testid="chat-context-header"]')
         ?.querySelector<HTMLButtonElement>('button:not([disabled])')
@@ -178,32 +243,44 @@ export function SessionPrHeaderStatus({
     },
     [],
   );
-  const openable = openableSessionPrs(session.prs ?? []);
+  const openable = useMemo(
+    () => openableSessionPrs(session.prs ?? []),
+    [session.prs],
+  );
   const latest = openable.at(-1);
-  useSyncExternalStore(
+  const ackVersion = useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
+  const attention = useMemo(
+    () => (latest ? derivePrAttention(session.sessionId, latest) : undefined),
+    // ackVersion is the acknowledgement store's change signal: derivePrAttention
+    // reads it without taking it as an argument.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session.sessionId, latest, ackVersion],
+  );
+  const described = useMemo(
+    () => (attention ? describePrAttention(attention, t) : undefined),
+    [attention, t],
+  );
   useEffect(() => {
-    for (const pr of openableSessionPrs(session.prs ?? [])) {
+    for (const pr of openable) {
       ensurePrAttentionBaseline(session.sessionId, pr);
     }
-  }, [session.sessionId, session.prs]);
+  }, [session.sessionId, openable]);
   useEffect(() => {
     if (openForCompact !== null && openForCompact !== compact) {
       setOpenForCompact(null);
     }
   }, [compact, openForCompact]);
-  if (!latest) return null;
+  if (!latest || !attention || !described) return null;
 
   const detailsOpen = openForCompact === compact;
-  sheetOpenRef.current = compact && detailsOpen;
-  const attention = derivePrAttention(session.sessionId, latest);
+  presentationOpenRef.current = detailsOpen;
   const stateLabel = sessionPrStateLabel(t, latest.state, attention.isDraft);
-  const described = describePrAttention(attention, t);
-  const primaryLabel =
-    selectPrimaryAttentionItem(described.items)?.label ?? stateLabel;
+  const primaryItem = selectPrimaryAttentionItem(described.items);
+  const primaryLabel = compact ? undefined : (primaryItem?.label ?? stateLabel);
   const isTerminal =
     described.items.length === 0 &&
     (latest.state === 'merged' || latest.state === 'closed');
@@ -229,7 +306,13 @@ export function SessionPrHeaderStatus({
     if (nextOpen) onOpen();
   };
 
-  const compactDot = selectCompactAttentionDot(described.items);
+  const compactDot =
+    compact && primaryItem
+      ? {
+          tone: primaryItem.tone,
+          pulse: primaryItem.kind === 'ci_pending',
+        }
+      : undefined;
   const trigger = compact ? (
     <button
       ref={setSummaryElement}
@@ -326,4 +409,4 @@ export function SessionPrHeaderStatus({
       />
     </>
   );
-}
+});

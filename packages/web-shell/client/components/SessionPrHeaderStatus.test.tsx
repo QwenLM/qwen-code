@@ -14,12 +14,16 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
-import { resetPrAttentionAckForTests } from '../utils/prAttention';
+import {
+  acknowledgePrAttention,
+  resetPrAttentionAckForTests,
+} from '../utils/prAttention';
 import {
   isHeaderPrEligible,
   isSessionSidebarVisible,
   resolveHeaderPrSession,
   SessionPrHeaderStatus,
+  useHeaderPrSession,
 } from './SessionPrHeaderStatus';
 
 vi.mock('../hooks/useExternalLinkOpener', () => ({
@@ -730,6 +734,46 @@ describe('SessionPrHeaderStatus', () => {
     expect(group!.querySelector('[data-pr-signal="comment"]')).not.toBeNull();
   });
 
+  it('refreshes the memoized attention from the acknowledgement store without a prop change', () => {
+    const activity = {
+      observedAt: nowIso,
+      commentsObservedAt: nowIso,
+      headSha: 'a'.repeat(40),
+      latestComment: {
+        id: 'comment-1',
+        createdAt: nowIso,
+        author: 'octocat',
+      },
+    };
+    const { container, rerender } = renderStatus({
+      session: makeSession([makePr(42, { activity })]),
+      compact: true,
+    });
+    const newerPr = makePr(42, {
+      activity: {
+        ...activity,
+        latestComment: {
+          id: 'comment-2',
+          createdAt: new Date(Date.parse(nowIso) + 60_000).toISOString(),
+          author: 'octocat',
+        },
+      },
+    });
+    const newerSession = makeSession([newerPr]);
+    rerender({ session: newerSession, compact: true });
+    const dot = () =>
+      container.querySelector('[data-pr-attention-dot]') ?? null;
+    expect(dot()?.getAttribute('data-pr-attention-tone')).toBe('info');
+    // Acknowledging only notifies the store — no prop changes — so a derivation
+    // memoized without that signal would keep showing the stale comment dot.
+    act(() => {
+      acknowledgePrAttention(newerSession.sessionId, newerPr);
+    });
+    expect(dot()?.getAttribute('data-pr-attention-tone') ?? null).not.toBe(
+      'info',
+    );
+  });
+
   it('hands focus to a live header control when unmounted with the sheet open', () => {
     const header = document.createElement('div');
     header.setAttribute('data-testid', 'chat-context-header');
@@ -749,6 +793,129 @@ describe('SessionPrHeaderStatus', () => {
     expect(document.activeElement).toBe(headerButton);
     expect(headerButton.isConnected).toBe(true);
     header.remove();
+  });
+
+  it('hands focus to a live header control when unmounted with the desktop popover open', () => {
+    const header = document.createElement('div');
+    header.setAttribute('data-testid', 'chat-context-header');
+    const headerButton = document.createElement('button');
+    headerButton.type = 'button';
+    header.append(headerButton);
+    document.body.append(header);
+    const { container, portalRoot } = renderStatus();
+    act(() => summary(container).click());
+    const dialog = portalRoot.querySelector(
+      '[data-web-shell-session-details-content]',
+    );
+    expect(dialog).not.toBeNull();
+    // The wide variant has no sheet, and the tooltip's own unmount fallback
+    // needs a `[data-web-shell-session-panel]` ancestor the chat header lacks.
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
+    ).toBeNull();
+    act(() => mountedRoots.at(-1)!.unmount());
+    expect(document.activeElement).toBe(headerButton);
+    header.remove();
+  });
+
+  it('leaves focus alone when unmounted with no presentation open', () => {
+    const header = document.createElement('div');
+    header.setAttribute('data-testid', 'chat-context-header');
+    const headerButton = document.createElement('button');
+    headerButton.type = 'button';
+    header.append(headerButton);
+    document.body.append(header);
+    const composer = document.createElement('button');
+    composer.type = 'button';
+    document.body.append(composer);
+    // Revealing the sidebar or unbinding unmounts the pill with nothing open;
+    // the handoff must not yank focus out of the composer then.
+    for (const compact of [true, false]) {
+      renderStatus({ compact });
+      act(() => composer.focus());
+      expect(document.activeElement).toBe(composer);
+      act(() => mountedRoots.at(-1)!.unmount());
+      expect(document.activeElement).toBe(composer);
+    }
+    header.remove();
+    composer.remove();
+  });
+});
+
+describe('useHeaderPrSession', () => {
+  const baseArgs = {
+    summary: makeSession([makePr(42)]),
+    sessionId: 'sess-pr-header',
+    hasActivePrompt: false,
+    mainView: 'chat',
+    isChatEmptyState: false,
+    sessionPrHeaderItemVisible: true,
+    compactShell: false,
+    sidebarEnabled: true,
+    sidebarCollapsed: true,
+    sidebarRailLayout: true,
+    sidebarPage: 'home',
+  };
+
+  function renderHook(args: Partial<typeof baseArgs> = {}) {
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    mountedRoots.push(root);
+    const snapshots: ReturnType<typeof useHeaderPrSession>[] = [];
+    function Harness({ tick }: { tick: number }) {
+      snapshots.push(useHeaderPrSession({ ...baseArgs, ...args }));
+      return <span>{tick}</span>;
+    }
+    act(() => root.render(<Harness tick={0} />));
+    return {
+      snapshots,
+      rerender: (tick: number) =>
+        act(() => root.render(<Harness tick={tick} />)),
+    };
+  }
+
+  it('keeps the resolved session and openable list identical across unrelated re-renders', () => {
+    const { snapshots, rerender } = renderHook();
+    expect(snapshots[0]!.headerSession).toBe(baseArgs.summary);
+    rerender(1);
+    rerender(2);
+    // A streaming turn re-renders App per token; rebuilding either value here
+    // would defeat the memoized child and re-filter the bindings every token.
+    expect(snapshots[2]!.activeSession).toBe(snapshots[0]!.activeSession);
+    expect(snapshots[2]!.openable).toBe(snapshots[0]!.openable);
+    expect(snapshots[2]!.headerSession).toBe(snapshots[0]!.headerSession);
+  });
+
+  it('stamps an active prompt once and keeps that object across later renders', () => {
+    const { snapshots, rerender } = renderHook({ hasActivePrompt: true });
+    expect(snapshots[0]!.activeSession).not.toBe(baseArgs.summary);
+    expect(snapshots[0]!.activeSession?.hasActivePrompt).toBe(true);
+    rerender(1);
+    expect(snapshots[1]!.activeSession).toBe(snapshots[0]!.activeSession);
+  });
+
+  it('withholds only the built-in header entry while the session list is on screen', () => {
+    const { snapshots } = renderHook({ sidebarCollapsed: false });
+    // A custom renderChatHeader host replaces the built-in header, so it still
+    // receives the bindings when the sidebar shows them.
+    expect(snapshots[0]!.headerSession).toBeUndefined();
+    expect(snapshots[0]!.activeSession).toBe(baseArgs.summary);
+    expect(snapshots[0]!.openable).toHaveLength(1);
+  });
+
+  it('reports nothing to show when the item is disabled or no binding is openable', () => {
+    for (const args of [
+      { sessionPrHeaderItemVisible: false },
+      { summary: makeSession([]) },
+      { mainView: 'cockpit' },
+      { isChatEmptyState: true },
+    ]) {
+      const { snapshots } = renderHook(args);
+      expect(snapshots[0]!.activeSession).toBeUndefined();
+      expect(snapshots[0]!.headerSession).toBeUndefined();
+      expect(snapshots[0]!.openable).toEqual([]);
+    }
   });
 });
 

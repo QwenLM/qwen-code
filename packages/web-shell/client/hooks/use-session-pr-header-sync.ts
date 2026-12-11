@@ -150,12 +150,26 @@ function mergeNonRegressingStatusPrs(
     seen.add(prev.number);
     merged.push(next ? mergeSingleStatusPr(prev, next) : prev);
   }
-  if (prevPrs.length < SESSION_PR_LIST_LIMIT) {
-    for (const next of nextPrs) {
-      if (seen.has(next.number)) continue;
-      seen.add(next.number);
-      merged.push(next);
+  // Below the cap every unseen /status number is a new binding. At the cap the
+  // list is a sliding window: an unseen number is either a binding the server
+  // just appended (evicting the front) or one it already evicted, which a
+  // bind-time-frozen bridge still reports. Only an observation newer than the
+  // entry about to be evicted can tell those apart, so the front stays the
+  // eviction boundary and `slice` drops it once the newer entry is admitted.
+  const atCap = prevPrs.length >= SESSION_PR_LIST_LIMIT;
+  const evictionBoundaryMs = atCap
+    ? parseTimestampMs(prevPrs[0]!.activity?.observedAt)
+    : -Infinity;
+  for (const next of nextPrs) {
+    if (seen.has(next.number)) continue;
+    if (
+      atCap &&
+      parseTimestampMs(next.activity?.observedAt) <= evictionBoundaryMs
+    ) {
+      continue;
     }
+    seen.add(next.number);
+    merged.push(next);
   }
   return merged.slice(-SESSION_PR_LIST_LIMIT);
 }
@@ -256,6 +270,58 @@ type SessionStatusSetters = Pick<
   | 'setSessionStatusDisplayName'
 >;
 
+/**
+ * Stamps a new request generation and returns the predicate every response
+ * handler must check before touching a setter. Restore and refresh share it so
+ * a late response from a previous session cannot overwrite the current one.
+ */
+function createGuardedStatusRequest(
+  {
+    sessionOwnerGuard,
+    sessionStatusRequestRef,
+    worktreeSessionKeyRef,
+  }: Pick<
+    SessionStatusSetters,
+    'sessionOwnerGuard' | 'sessionStatusRequestRef' | 'worktreeSessionKeyRef'
+  >,
+  logicalSessionKey: string | undefined,
+): () => boolean {
+  const owner = sessionOwnerGuard.capture();
+  const requestId = ++sessionStatusRequestRef.current;
+  worktreeSessionKeyRef.current = logicalSessionKey;
+  return () =>
+    sessionStatusRequestRef.current === requestId &&
+    worktreeSessionKeyRef.current === logicalSessionKey &&
+    owner.isCurrent();
+}
+
+type StatusSummarySetters = Pick<
+  SessionStatusSetters,
+  | 'setCurrentSessionSummary'
+  | 'setSessionWorktree'
+  | 'setSessionBranch'
+  | 'setSessionStatusDisplayName'
+> & {
+  setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
+};
+
+/** The one apply sequence both status paths run once their guard holds. */
+function applyStatusSummary(
+  setters: StatusSummarySetters,
+  sessionId: string,
+  summary: DaemonSessionSummary,
+  withWorktree: boolean,
+  source: SessionSummaryMergeSource = 'status',
+): void {
+  setters.setSessionWorktree(withWorktree ? summary.worktree : undefined);
+  setters.setSessionBranch(withWorktree ? summary.branch : undefined);
+  setters.setWorktreeResolvedSessionId(sessionId);
+  setters.setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
+  setters.setCurrentSessionSummary((prev) =>
+    mergeSessionSummary(prev, summary, source),
+  );
+}
+
 interface RestoreSessionStatusOptions extends SessionStatusSetters {
   sessionContextKind: string | undefined;
   connectionStatus: string;
@@ -266,9 +332,9 @@ interface RestoreSessionStatusOptions extends SessionStatusSetters {
 
 /**
  * Restores worktree, branch and PR summary for an already-connected session.
- * Shares the request-generation, logical-session-key and owner guards with
- * `useSessionPrHeaderSync` so a late response from a previous session cannot
- * overwrite the current one.
+ * Runs the same `createGuardedStatusRequest` / `applyStatusSummary` protocol as
+ * `useSessionPrHeaderSync`'s refresh; its own deltas are the catalog follow-up
+ * and the readiness-clearing catch.
  */
 export function restoreSessionStatusSummary({
   client,
@@ -287,9 +353,10 @@ export function restoreSessionStatusSummary({
   setSessionStatusDisplayName,
   setWorktreeResolvedSessionId,
 }: RestoreSessionStatusOptions): void {
-  const owner = sessionOwnerGuard.capture();
-  const requestId = ++sessionStatusRequestRef.current;
-  worktreeSessionKeyRef.current = logicalSessionKey;
+  const isCurrentRequest = createGuardedStatusRequest(
+    { sessionOwnerGuard, sessionStatusRequestRef, worktreeSessionKeyRef },
+    logicalSessionKey,
+  );
   if (!sessionId) {
     setSessionWorktree(undefined);
     setSessionBranch(undefined);
@@ -301,29 +368,19 @@ export function restoreSessionStatusSummary({
   if (connectionStatus !== 'connected' || loadingTranscript || catchingUp) {
     return;
   }
-  const isCurrentRequest = () =>
-    sessionStatusRequestRef.current === requestId &&
-    worktreeSessionKeyRef.current === logicalSessionKey &&
-    owner.isCurrent();
-  const applyStatusSummary = (
-    summary: DaemonSessionSummary,
-    withWorktree: boolean,
-    source: SessionSummaryMergeSource = 'status',
-  ) => {
-    setSessionWorktree(withWorktree ? summary.worktree : undefined);
-    setSessionBranch(withWorktree ? summary.branch : undefined);
-    setWorktreeResolvedSessionId(sessionId);
-    setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-    setCurrentSessionSummary((prev) =>
-      mergeSessionSummary(prev, summary, source),
-    );
+  const setters: StatusSummarySetters = {
+    setCurrentSessionSummary,
+    setSessionWorktree,
+    setSessionBranch,
+    setSessionStatusDisplayName,
+    setWorktreeResolvedSessionId,
   };
   if (sessionContextKind === 'standalone') {
     client
       .getStandaloneSession(sessionId)
       .then((summary) => {
         if ('state' in summary || !isCurrentRequest()) return;
-        applyStatusSummary(summary, false, 'standalone');
+        applyStatusSummary(setters, sessionId, summary, false, 'standalone');
       })
       .catch(() => undefined);
     return;
@@ -332,7 +389,9 @@ export function restoreSessionStatusSummary({
     .sessionStatus(sessionId)
     .then((summary) => {
       const isLive = sessionContextKind === 'live';
-      if (isCurrentRequest()) applyStatusSummary(summary, !isLive);
+      if (isCurrentRequest()) {
+        applyStatusSummary(setters, sessionId, summary, !isLive);
+      }
       if (isLive) return;
       return loadSessionCatalogOnce(
         client,
@@ -446,27 +505,24 @@ export function useSessionPrHeaderSync({
 
   const refresh = useCallback(() => {
     if (!sessionId || !canRefresh) return;
-    const sessionKey = logicalSessionKey;
-    const owner = sessionOwnerGuard.capture();
-    const requestId = ++sessionStatusRequestRef.current;
-    worktreeSessionKeyRef.current = sessionKey;
-    const isCurrent = () =>
-      sessionStatusRequestRef.current === requestId &&
-      worktreeSessionKeyRef.current === sessionKey &&
-      owner.isCurrent();
+    const isCurrent = createGuardedStatusRequest(
+      { sessionOwnerGuard, sessionStatusRequestRef, worktreeSessionKeyRef },
+      logicalSessionKey,
+    );
+    const setters: StatusSummarySetters = {
+      setCurrentSessionSummary,
+      setSessionWorktree,
+      setSessionBranch,
+      setSessionStatusDisplayName,
+      setWorktreeResolvedSessionId,
+    };
 
     if (sessionContextKind === 'standalone') {
       client
         .getStandaloneSession(sessionId)
         .then((summary) => {
           if ('state' in summary || !isCurrent()) return;
-          setSessionWorktree(undefined);
-          setSessionBranch(undefined);
-          setWorktreeResolvedSessionId(sessionId);
-          setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-          setCurrentSessionSummary((prev) =>
-            mergeSessionSummary(prev, summary, 'standalone'),
-          );
+          applyStatusSummary(setters, sessionId, summary, false, 'standalone');
         })
         .catch(() => undefined);
       return;
@@ -476,17 +532,11 @@ export function useSessionPrHeaderSync({
       .sessionStatus(sessionId)
       .then((summary) => {
         if (!isCurrent()) return;
-        if (sessionContextKind === 'live') {
-          setSessionWorktree(undefined);
-          setSessionBranch(undefined);
-        } else {
-          setSessionWorktree(summary.worktree);
-          setSessionBranch(summary.branch);
-        }
-        setWorktreeResolvedSessionId(sessionId);
-        setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-        setCurrentSessionSummary((prev) =>
-          mergeSessionSummary(prev, summary, 'status'),
+        applyStatusSummary(
+          setters,
+          sessionId,
+          summary,
+          sessionContextKind !== 'live',
         );
       })
       .catch(() => undefined);
