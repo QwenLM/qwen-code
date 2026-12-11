@@ -121,3 +121,9 @@ The final loopback A/B used 20 workspaces with 50 persisted sessions each, real 
 Warm-refresh bytes fell from 628,616 to 4,776 (99.2% less), with 300/300 unchanged members reused. At a hypothetical 10-second idle cadence, this corresponds to 226.30 MB to 1.72 MB and 65.34 s to 18.92 s of median service time per hour. These are loopback measurements, not remote-network guarantees; absolute timings vary with corpus and machine load. Full responses grew by 860 bytes (20 member validators) and paid the recording cost shown above. A real PR-sidecar mutation returned one full changed member while the other 19 remained `notModified`.
 
 Build and full-repository typecheck passed. Focused suites passed 200 CLI/OpenAPI tests, 651 SDK tests, and 50 Web Shell tests. ESLint and Prettier passed for every changed file. The file-size ratchet reported only the pre-existing `acpAgent.ts` one-line overflow (two repository assertions fail on that same baseline issue); no changed file added a ratchet violation.
+
+## Follow-up validation (2026-12-11, main `e7da6a4c0fb`)
+
+The first CI run found that the new SDK serialization case grew an already oversized test file by 39 lines, beyond the 30-line net-growth buffer. The case moved to a 56-line `DaemonClient.catalog.test.ts` sibling without changing test counts. The guard's own evaluator then reported zero blocking findings and two non-blocking advisories for larger existing suites.
+
+CI also reproduced the inherited production ratchet overflow because it checks the PR head rather than the latest merge ref. Merging `origin/main` at `e7da6a4c0fb3ffdd9ea97057e3f1ebafe3850c3d` brought in the upstream reduction. The production files in this design had an empty diff across that merge, so the A/B above still describes the same production delta. After the merge, build and full-repository typecheck passed again, all 200/651/50 focused tests passed again, and the production ratchet passed 9/9.
