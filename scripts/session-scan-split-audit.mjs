@@ -121,12 +121,21 @@ const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 // compares them; only non-doc `//` tails are blanked.
 function maskComments(lines) {
   let depth = 0;
+  // String state spans lines: resetting it per line let a multi-line string's
+  // content line `}` read as the body's closing brace, truncating fnBodies and
+  // hiding every later statement-level attribute swap from all comparators.
+  let inStr = false;
+  let esc = false;
+  let rawHashes = -1;
   return lines.map((line) => {
-    if (depth === 0 && line.trimStart().startsWith('///')) return line;
+    if (
+      depth === 0 &&
+      !inStr &&
+      rawHashes < 0 &&
+      line.trimStart().startsWith('///')
+    )
+      return line;
     const out = [...line];
-    let inStr = false;
-    let esc = false;
-    let rawHashes = -1;
     for (let i = 0; i < line.length; i++) {
       const ch = line[i];
       if (depth > 0) {
@@ -156,6 +165,7 @@ function maskComments(lines) {
         continue;
       }
       if (inStr) {
+        out[i] = ' ';
         if (esc) esc = false;
         else if (ch === '\\') esc = true;
         else if (ch === '"') inStr = false;
@@ -170,6 +180,7 @@ function maskComments(lines) {
       }
       if (ch === '"') {
         inStr = true;
+        out[i] = ' ';
         continue;
       }
       if (ch === "'") {

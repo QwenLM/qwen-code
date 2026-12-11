@@ -64,12 +64,15 @@ describe('session-scan split audit lexing', () => {
       ]);
       expect(keys(baseline, baseline)).toEqual([]);
     }
-    // A nested block comment must not close early either.
+    // A nested block comment must not close early either. The `}` sits AFTER
+    // the inner close, so only the nesting depth keeps it inside the comment:
+    // with `depth += 0` on the nested opener the inner `*/` ends the comment
+    // and the brace closes the struct early, dropping `field S::b`.
     const nested = [
       'struct S {',
       '    /// First.',
       '    a: u32,',
-      '    /* outer /* } */ still comment */',
+      '    /* outer /* inner */ } */',
       '    /// Second.',
       '    b: u32,',
       '}',
@@ -80,21 +83,76 @@ describe('session-scan split audit lexing', () => {
     ]);
   });
 
+  it('does not let a multi-line string move the function-body boundary', () => {
+    // R7-1 residual: a string content line that is exactly `}` used to read as
+    // the body's closing brace, truncating fnBodies so a later statement-level
+    // attribute swap compared clean — fn-body was cut short, order skips
+    // attribute lines, and a swap leaves the line multiset unchanged.
+    const swapAttrs = (lines) => {
+      const out = [...lines];
+      const a = lines.indexOf('    #[cfg(unix)]');
+      const b = lines.indexOf('    #[cfg(not(unix))]');
+      out[a] = lines[b];
+      out[b] = lines[a];
+      return out;
+    };
+    const body = (open, close) => [
+      'fn f() {',
+      `    let s = ${open}`,
+      '}',
+      close,
+      '    #[cfg(unix)]',
+      '    let x = 1;',
+      '    #[cfg(not(unix))]',
+      '    let y = 2;',
+      '}',
+    ];
+    const fnBody = (baseline, port) =>
+      findings(baseline, port).filter((f) => f.startsWith('fn-body:'));
+    for (const [open, close] of [
+      ['r#"', '"#;'],
+      ['"', '";'],
+    ]) {
+      const baseline = body(open, close);
+      expect(fnBody(baseline, swapAttrs(baseline))).toEqual([
+        'fn-body: f @ s.rs:1 differs',
+      ]);
+      expect(findings(baseline, baseline)).toEqual([]);
+    }
+    // Control: the same swap with no multi-line string is reported as well, so
+    // the assertions above are not carried by an unrelated difference.
+    const control = [
+      'fn f() {',
+      '    let s = 1;',
+      '    #[cfg(unix)]',
+      '    let x = 1;',
+      '    #[cfg(not(unix))]',
+      '    let y = 2;',
+      '}',
+    ];
+    expect(fnBody(control, swapAttrs(control))).toEqual([
+      'fn-body: f @ s.rs:1 differs',
+    ]);
+  });
+
   it('ends an attribute at its bracket close and replays the rest as code', () => {
+    // The remainder has to open a container. A `mod` opens none, so its inner
+    // items are indexed as top-level whether or not the remainder is replayed;
+    // a struct remainder makes the replay load-bearing.
     const baseline = [
       'struct S {',
       '    a: u32,',
       '}',
-      '#[cfg(test)] mod tests {',
+      '#[cfg(unix)] struct T {',
       '    /// First.',
-      '    fn t1() {}',
+      '    a: u32,',
       '    /// Second.',
-      '    fn t2() {}',
+      '    b: u32,',
       '}',
     ];
     expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
-      'fn t1',
-      'fn t2',
+      'field T::a',
+      'field T::b',
     ]);
     expect(keys(baseline, baseline)).toEqual([]);
 
