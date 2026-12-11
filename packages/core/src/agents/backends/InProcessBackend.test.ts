@@ -9,6 +9,7 @@ import { InProcessBackend } from './InProcessBackend.js';
 import { DISPLAY_MODE } from './types.js';
 import type { AgentSpawnConfig, InProcessSpawnConfig } from './types.js';
 import { AgentCore } from '../runtime/agent-core.js';
+import { AgentStatus } from '../runtime/agent-types.js';
 import { getTeammateContext } from '../team/identity.js';
 import { createContentGenerator } from '../../core/contentGenerator.js';
 import { ApprovalMode, Config } from '../../config/config.js';
@@ -444,6 +445,57 @@ describe('InProcessBackend', () => {
     expect(backend.writeToAgent('agent-1', 'follow-up')).toBe(true);
     backend.switchTo('agent-1');
     expect(backend.getActiveAgentId()).toBe('agent-1');
+  });
+
+  it("a stopped agent's late completion watcher leaves its same-id respawn alone", async () => {
+    // The spawn-time watcher releases monitor routing and reports the exit for
+    // the id it was created for. `abort()` only settles status when no round is
+    // in flight, so a round that outlives `stopAgent` settles afterwards — by
+    // then the id can belong to a respawned agent, which the watcher must
+    // neither tear down nor report as exited.
+    const config = mockConfig();
+    config.createToolRegistry = vi
+      .fn()
+      .mockImplementation(() => Promise.resolve(createMockToolRegistry()));
+    const localBackend = new InProcessBackend(config as never);
+    await localBackend.init();
+    const exitCallback = vi.fn();
+    localBackend.setOnAgentExit(exitCallback);
+
+    // Hold the first agent's round open across the stop/respawn so its watcher
+    // settles only after the id has been reused.
+    let releaseFirst!: () => void;
+    const firstRound = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    runReasoningLoopMock.mockImplementationOnce(() =>
+      firstRound.then(() => ({
+        text: 'Done',
+        terminateMode: null,
+        turnsUsed: 1,
+      })),
+    );
+
+    await localBackend.spawnAgent(createSpawnConfig('agent-1'));
+    const stopped = localBackend.getAgent('agent-1')!;
+
+    localBackend.stopAgent('agent-1');
+
+    await localBackend.spawnAgent(createSpawnConfig('agent-1'));
+    const respawned = localBackend.getAgent('agent-1')!;
+    expect(respawned).not.toBe(stopped);
+    const respawnedRegistry = registriesOf(localBackend).get('agent-1')!;
+
+    releaseFirst();
+    await stopped.waitForCompletion();
+    // Anchors the precondition: the aborted round really did settle terminally,
+    // so the assertions below cannot pass by the watcher never running.
+    expect(stopped.getStatus()).toBe(AgentStatus.CANCELLED);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(exitCallback).not.toHaveBeenCalled();
+    expect(respawnedRegistry.stop).not.toHaveBeenCalled();
+    expect(localBackend.getAgent('agent-1')).toBe(respawned);
   });
 
   it('stopAgent reassigns the active agent and removes the stopped id from navigation', async () => {
