@@ -189,9 +189,19 @@ export function useOutsideTapDismiss(
       }
     };
     const onDocKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onDismissRef.current();
+      // App's window-level Escape handler bails only on `defaultPrevented`, so
+      // an unlock that does not mark the event would also close the whole
+      // status panel. Leave IME-owned keys alone (same guard as App).
+      if (
+        e.key !== 'Escape' ||
+        e.defaultPrevented ||
+        e.isComposing ||
+        e.keyCode === 229
+      ) {
+        return;
       }
+      e.preventDefault();
+      onDismissRef.current();
     };
     document.addEventListener('pointerdown', onDocPointerDown, true);
     document.addEventListener('pointermove', onDocPointerMove, true);
@@ -286,6 +296,9 @@ export function SvgLineChart({
   } | null>(null);
   // Flip the tooltip below the cursor near a scroll container's top edge.
   const [tooltipBelow, setTooltipBelow] = useState(false);
+  // Measured px nudge that keeps the centred readout inside the plot.
+  const [tooltipShiftPx, setTooltipShiftPx] = useState(0);
+  const tooltipRef = useRef<HTMLDivElement>(null);
   // Nearest scroll container, resolved once on first interaction (undefined =
   // not yet looked up; null = none found).
   const scrollParentRef = useRef<Element | null | undefined>(undefined);
@@ -345,6 +358,13 @@ export function SvgLineChart({
   const isPinned = isControlled
     ? Boolean(syncedPinned && active != null)
     : localSelection?.mode === 'pin' && active != null;
+  // Read by the stable placement callback so it measures the current bucket.
+  const activeRef = useRef<number | null>(active);
+  activeRef.current = active;
+  const maxLenRef = useRef(maxLen);
+  maxLenRef.current = maxLen;
+  // Last hover bucket this chart reported, so a same-bucket sweep stays quiet.
+  const lastHoverIdxRef = useRef<number | null>(null);
 
   // Standalone (uncontrolled) touch pin dismissal: an outside tap/click or
   // Escape clears the locked point, while scrolling the page keeps it locked.
@@ -378,9 +398,25 @@ export function SvgLineChart({
     if (stickyHeader) {
       clipTop = Math.max(clipTop, stickyHeader.getBoundingClientRect().bottom);
     }
-    setTooltipBelow(
-      svg.getBoundingClientRect().top - clipTop < TOOLTIP_CLEARANCE_PX,
+    const rect = svg.getBoundingClientRect();
+    setTooltipBelow(rect.top - clipTop < TOOLTIP_CLEARANCE_PX);
+    // Centre the readout on the cursor, then clamp by its measured half-width so
+    // a wide `nowrap` box still fits inside a narrow plot. Without layout
+    // measurements (jsdom) the nudge is 0 and the box stays simply centred.
+    const tip = tooltipRef.current;
+    const idx = activeRef.current;
+    const len = maxLenRef.current;
+    if (!tip || idx == null || len <= 1 || rect.width === 0) {
+      setTooltipShiftPx(0);
+      return;
+    }
+    const half = Math.min(
+      tip.getBoundingClientRect().width / 2,
+      rect.width / 2,
     );
+    const cursorPx = (idx / (len - 1)) * rect.width;
+    const centre = Math.min(Math.max(cursorPx, half), rect.width - half);
+    setTooltipShiftPx(Math.round(centre - cursorPx));
   }, []);
 
   // Re-evaluate upward/downward flip while a tooltip is visible so scrolling a
@@ -467,6 +503,10 @@ export function SvgLineChart({
     const idx = resolveBucketIndex(e.clientX);
     if (idx === null) return;
     syncTooltipPlacement();
+    // A sweep inside one bucket must not notify the parent: in a synced grid
+    // that would re-render and re-path all peer charts on every mouse event.
+    if (lastHoverIdxRef.current === idx) return;
+    lastHoverIdxRef.current = idx;
     if (!isControlled) {
       setLocalSelection({ index: idx, mode: 'hover' });
     }
@@ -498,6 +538,7 @@ export function SvgLineChart({
     const idx = resolveBucketIndex(e.clientX);
     if (idx === null) return;
     syncTooltipPlacement();
+    lastHoverIdxRef.current = null;
     if (isPinned && showTooltip && active === idx) {
       if (!isControlled) setLocalSelection(null);
       onActiveIndexChange?.(null, 'pin');
@@ -513,15 +554,22 @@ export function SvgLineChart({
     // Touch lift dispatches pointerleave right after pointerup; never dismiss
     // a touch-pinned readout on leave.
     if (e.pointerType === 'touch' || isPinned) return;
-    if (!isControlled) {
-      setLocalSelection(null);
+    lastHoverIdxRef.current = null;
+    if (isControlled) {
+      // Leaving one chart of a synced grid is not leaving the grid: the browser
+      // dispatches this before the next chart's pointermove, so clearing here
+      // would blank every peer cursor and flash the bar back to Live mid-sweep.
+      // The grid container owns the hover clear.
+      return;
     }
+    setLocalSelection(null);
     onActiveIndexChange?.(null, 'hover');
   };
 
   const cursorX = active != null ? xAt(active) : 0;
-  // Position the tooltip horizontally as a percentage of the plot and shift by
-  // the same percentage so it stays flush inside the plot at both edges.
+  // Anchor the readout at the cursor and centre it on that anchor; the measured
+  // clamp below keeps the box inside the plot at both edges. Scaling the offset
+  // by position instead would drift the box off the bucket it describes.
   const tooltipLeftPct =
     active != null && maxLen > 1 ? (active / (maxLen - 1)) * 100 : 50;
 
@@ -637,12 +685,13 @@ export function SvgLineChart({
         </svg>
         {active != null && showTooltip && (
           <div
+            ref={tooltipRef}
             className={`${styles.tooltip} ${
               tooltipBelow ? styles.tooltipBelow : ''
             }`}
             style={{
               left: `${tooltipLeftPct}%`,
-              transform: `translateX(-${tooltipLeftPct}%)`,
+              transform: `translateX(-50%) translateX(${tooltipShiftPx}px)`,
             }}
             data-tooltip-below={tooltipBelow ? 'true' : 'false'}
             role="tooltip"

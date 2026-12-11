@@ -50,10 +50,10 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 - 维护单一共享状态 `selection`（`{ index, sourceId, mode, timestamp }`）。
 - 向全部 12 张图传入 `syncedIndex={resolvedIndex}`、`syncedPinned={isPinned}` 以及 `showTooltip={selection?.sourceId === titleKey}`：所有 12 张图同步绘制竖向游标、高亮圆点与带胶囊高亮样式（`legendValueActive`）的聚焦图例数值，仅当前直接交互的那张图渲染浮动 tooltip。
 - 5 秒轮询滑动窗口防漂移：`mode === 'pin'` 时按锁定时间戳 `selection.timestamp` 在最新 `series` 中查找索引；若该时间桶已滑出环形缓冲，则自动解除锁定。
-- 防跨图切换闪烁：当鼠标从图 A 快速移入图 B、图 A 迟到派发 `pointerleave` 时，若 `prev.sourceId !== chartId` 则忽略旧离开事件。
+- 跨图扫动不断线：受控模式下单图 leave 不再清除，改由网格容器负责悬停清除（`relatedTarget` 仍在网格内时忽略），触屏锁定在离开网格后仍保留。同一时间桶内的鼠标扫动每桶只通知父组件一次，避免每个事件都让 12 张图重渲染与重算路径。
 - 在图表网格上方常驻一条固定最小高度（`34px`）的吸顶联动状态条（`[data-metrics-sync-bar]`，`max-width: 100%; overflow: hidden; z-index: 5`），避免在 **实时（Live）**（展示窗口首末时间、跨度与提示）和 **对比时刻 / 已锁定（Comparing / Pinned）**（展示对比时间戳与触屏 `Clear` 按钮）之间切换时引起布局跳动（CLS）。次要提示使用更高收缩权重（`flex: 0 100 auto`，并在 `<= 640px` 隐藏），确保中等宽度或长译文下优先截断提示而非先挤裁时间范围。实测效果是收缩优先级而非防溢出：在同一夹具内撤销该加固后，全部 48 格（rail 与 in-flow `300px` 侧栏两种布局、`en`/`ru`、`645–1440px`）的文档/状态条/滚动容器/网格横向溢出仍为 `0`，而分栏布局 `800px` 下俄语时间范围从 `167px` 被挤到 `95px`。`max-width` / `overflow` 作为本轮未驱动布局的防御性加固保留。
 - 状态条标记 `data-chart-sticky-header`，`SvgLineChart` 在计算 tooltip 翻转空间时以滚动容器顶边与吸顶条下沿的较大值为界（小于 `112px` 时自动翻到曲线下方），并在 tooltip 展示期间监听 passive `scroll` / `resize` 实时重算；同时将 `.tooltip` 置于 `z-index: 4`（低于吸顶条的 `z-index: 5`），确保滚过顶部的旧图 tooltip 不会覆盖 `Clear` 按钮。
-- tooltip 水平定位使用 `transform: translateX(-${tooltipLeftPct}%)`，在 `0%` 左贴齐、`50%` 居中、`100%` 右贴齐，避免在窄屏左右边缘溢出。
+- tooltip 以吸附后的时间桶为中心（`left: p%` + `translateX(-50%)`），再按实测半宽夹取（上限为绘图区半宽），既两端不溢出，也不会偏离它所描述的桶。
 
 ### 2. X 轴起止时间刻度与窗口跨度
 
@@ -68,7 +68,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 - 按 `e.pointerType` 明确区分指针交互：
   - **鼠标 / 非触屏**：保持原有的 `onPointerMove` 实时跟随与 `onPointerLeave` 自动收起（零星鼠标移出不会清掉已触屏锁定的点；触屏锁定期间滚屏时 WebKit 在原触控坐标 `4px` 内派发的合成 `mouse` `pointermove` 会被忽略，而真实鼠标移动超过 `4px` 则无缝接管为 hover）。
   - **触屏（`e.pointerType === 'touch'`）**：在 `pointerdown` 记录起点坐标，`pointermove` 不触发 hover（移动超过 `10px`、触发 `pointercancel` 或第二根手指按下进入多指缩放手势时作废本次轻点，让 `pan-y` 原生滚动与缩放零干扰）。仅当 `pointerup` 位移 `<= 10px` 时锁定该时间桶（若在当前源图再次轻点同一时间桶则解锁）。触屏 `pointerleave` 直接忽略，避免松手即失。
-- 触屏锁点支持四种解除方式：在当前源图再次轻点同一点、点击吸顶状态条的「清除」按钮、按 `Escape` 键、或轻点任意 `[data-chart-interactive]` 之外区域。在外部按下并滑动（位移 `> 10px`）或多指缩放不会解除锁定，确保用户在手机上锁定一个时刻后可以顺畅向下滑屏逐一对照全部 12 张图。
+- 触屏锁点支持四种解除方式：在当前源图再次轻点同一点、点击吸顶状态条的「清除」按钮、按 `Escape` 键、或轻点任意 `[data-chart-interactive]` / `[data-metrics-sync-bar]` 之外区域。`Escape` 监听会把事件标记为已处理，避免 App 的 window 级处理连带关掉整个面板，并放行输入法占用的按键。「清除」按钮随锁定一起卸载，因此在下一个任务把焦点交给仍存在的吸顶条（浏览器的失焦善后发生在激活任务结束之后）。在外部按下并滑动（位移 `> 10px`）或多指缩放不会解除锁定，确保用户在手机上锁定一个时刻后可以顺畅向下滑屏逐一对照全部 12 张图。
 
 ### 4. 可点击且防窄屏溢出的 `InfoHint`
 
@@ -76,7 +76,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 
 - 复用 `useWebShellPortalRoot()` 与 `React.forwardRef`（兼容 React 18/19）。
 - 在 `ⓘ` `<button>` 上维护 `aria-expanded` 与 `aria-controls`，保持 `<button>` 为 `<h3>` 的兄弟节点而非子节点，并保留 `aria-label={text}`，确保标题无障碍名称不受污染。
-- 点击/轻点切换 `clickOpen`（再次点击、外部交互或按 `Escape` 均可关闭，并阻止 `onCloseAutoFocus` 以免外部关闭时移动端页面回弹到触发按钮）；桌面鼠标悬停支持带 `120ms` 关闭延迟的预览，移入气泡时取消关闭。
+- 点击/轻点切换 `clickOpen`（再次点击、外部交互或按 `Escape` 均可关闭，并阻止 `onCloseAutoFocus` 以免外部关闭时移动端页面回弹到触发按钮）；桌面鼠标悬停支持带 `120ms` 关闭延迟的预览。仅悬停预览态带 `pointer-events: none`，不会挡住下方图表；点击展开态保持可交互。
 - 通过 Floating UI `collisionPadding={8}` 与 `max-width: min(260px, calc(100vw - 24px))` 避免在窄屏右边缘溢出裁切。
 - 使用负纵向外边距将按钮热区扩至 `22px`（`@media (pointer: coarse)` 下扩至 `28px`），在不撑高卡片标题行的前提下提升移动端点击成功率。
 
@@ -85,7 +85,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 更新 `DaemonStatusDialog.module.css` 中的 `.tabs` 与 `.tab`：
 
 - `.tabs` 增加 `flex: 0 0 auto`、`overflow-x: auto`、`overflow-y: hidden`、`scrollbar-width: none`、`-webkit-overflow-scrolling: touch`、隐藏 `::-webkit-scrollbar`，并用 `box-shadow: inset 0 -1px 0 ...` 替代外底边线，使激活 Tab 的 `2px` 下划线无缝齐平贴合底线而不被裁切。显式 `flex: 0 0 auto` 防止 `overflow-x: auto` 使 flex 自动最小高度归零而被压缩裁切。
-- `.tab` 增加 `white-space: nowrap` 与 `flex-shrink: 0`，移除负 `margin-bottom`，避免激活下划线被 `overflow-y: hidden` 裁掉。
+- `.tab` 增加 `white-space: nowrap` 与 `flex-shrink: 0`，移除负 `margin-bottom`，避免激活下划线被 `overflow-y: hidden` 裁掉；并加 `.tab:focus-visible { outline-offset: -2px }`，使滚动容器不会裁掉焦点环。另有以当前页签为依赖的 effect 调用 `scrollIntoView({ block: 'nearest', inline: 'nearest' })`——不使用 `focus()`，以免抢走 roving tabindex 页签列表的焦点——让视口外的选中页签对鼠标可达、程序化打开时也可见。
 
 ### 6. 多语言支持
 

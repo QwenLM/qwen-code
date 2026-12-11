@@ -50,10 +50,10 @@ In `MetricsCharts` (`DaemonStatusDialog.tsx`):
 - Maintain a single `selection` state (`{ index, sourceId, mode, timestamp }`).
 - Pass `syncedIndex={resolvedIndex}`, `syncedPinned={isPinned}`, and `showTooltip={selection?.sourceId === titleKey}` to all 12 charts so every chart renders the vertical crosshair, active point markers, and highlighted legend values (`legendValueActive` pill), while only the active source chart opens a floating tooltip.
 - Keep pinned timestamps stable across 5-second rolling polls: when `mode === 'pin'`, resolve the active index by matching `selection.timestamp` against the latest `series`; if that bucket rolls out of the ring buffer, clear the pin automatically.
-- Guard late `pointerleave` events when the mouse moves directly from chart A to chart B (`prev.sourceId !== chartId` ignores chart A's stale leave).
+- Keep the crosshair alive while sweeping between charts: a chart-level leave no longer clears in synced mode, the grid container owns the hover clear (ignoring leaves whose `relatedTarget` is still inside it), and a touch pin survives leaving the grid. A same-bucket mouse sweep notifies the parent once per bucket, so peer charts are not re-rendered or re-pathed on every event.
 - Render a sticky, fixed-minimum-height (`34px`) timeline bar (`[data-metrics-sync-bar]`, `max-width: 100%; overflow: hidden; z-index: 5`) above the grid to eliminate layout shift between **Live** (window start–end + span + hint) and **Comparing / Pinned** (active timestamp + touch `Clear` button). The secondary hint uses higher shrink priority (`flex: 0 100 auto`, hidden at `<= 640px`) so medium widths and long translations truncate the hint before the timestamp range. The measured effect is shrink priority, not overflow prevention: reverting the hardening inside the same fixture left document/bar/scroller/grid horizontal overflow at `0` in all 48 measured cells (rail and in-flow `300px` sidebar layouts, `en`/`ru`, `645–1440px`), while the Russian timestamp range at `800px` in the split layout shrank from `167px` to `95px`. `max-width` / `overflow` are kept as defensive hardening for layouts not driven here.
 - Mark the sticky bar with `data-chart-sticky-header` so `SvgLineChart` flips upward tooltips below the plot whenever a chart's plot top sits within `112px` of the sticky header, re-evaluating on passive `scroll` / `resize` events while a tooltip is open, and layers `.tooltip` at `z-index: 4` (below the `z-index: 5` sticky bar) so scrolled-past tooltips never cover the `Clear` button.
-- Shift tooltips horizontally via `transform: translateX(-${tooltipLeftPct}%)` so tooltips stay flush inside the plot at both `0%` and `100%` edges.
+- Centre the readout on its snapped bucket (`left: p%` + `translateX(-50%)`) and clamp it by the measured half-width, capped at half the plot width, so it stays inside the plot at both edges without drifting off the bucket it describes.
 
 ### 2. X-Axis Time Ticks and Span
 
@@ -68,7 +68,7 @@ When `timestamps` is non-empty and finite for the active data range:
 - Separate pointer handling by `e.pointerType`:
   - **Mouse / non-touch**: preserve immediate `onPointerMove` tracking and `onPointerLeave` dismissal (a stray mouse leave never clears an active touch pin; synthetic `mouse` `pointermove` events dispatched by WebKit within `4px` of the last touch point when scrolling a pinned grid are ignored, while genuine mouse motion beyond `4px` seamlessly takes over as hover).
   - **Touch (`e.pointerType === 'touch'`)**: record `pointerdown` coordinates and ignore `pointermove` (canceling the pending tap if travel exceeds `10px`, if `pointercancel` fires, or if a second finger joins a multi-touch pinch gesture so native scrolling and zoom never pin a point). On `pointerup` within `10px`, pin the resolved bucket (or unlock if re-tapping the same bucket on the active source chart). Ignore `pointerleave` for touch pointers so lifting a finger keeps the readout locked.
-- Dismiss a pinned selection via: re-tapping the same bucket on the active source chart, clicking the sticky bar's `Clear` button, pressing `Escape`, or tapping outside any `[data-chart-interactive]` surface. Outside touch drags (`> 10px` travel) and multi-touch gestures do not dismiss the pin, allowing users to scroll vertically down through all 12 charts while comparing the locked timestamp.
+- Dismiss a pinned selection via: re-tapping the same bucket on the active source chart, clicking the sticky bar's `Clear` button, pressing `Escape`, or tapping outside any `[data-chart-interactive]` / `[data-metrics-sync-bar]` surface. The `Escape` listener marks the event handled so App's window-level handler does not also close the panel, and leaves IME-owned keys alone. `Clear` unmounts with the pin, so focus is handed to the surviving bar on the next task (the browser resets focus to `<body>` only after the activating task ends). Outside touch drags (`> 10px` travel) and multi-touch gestures do not dismiss the pin, allowing users to scroll vertically down through all 12 charts while comparing the locked timestamp.
 
 ### 4. Accessible, Viewport-Safe `InfoHint`
 
@@ -76,7 +76,7 @@ Replace the CSS-only `:hover` / `:focus-within` bubble with the shared `Popover`
 
 - Uses `useWebShellPortalRoot()` and `React.forwardRef` (React 18/19 compatible).
 - Maintains `aria-expanded` and `aria-controls` on the `ⓘ` `<button>`, keeping the button as a sibling of `<h3>` (never nested inside the heading) and preserving `aria-label={text}`.
-- Clicking/tapping toggles `clickOpen` (closing cleanly on re-click, outside interaction, or `Escape`, with `onCloseAutoFocus` prevented so outside dismissal never jumps mobile scroll back to the trigger); desktop mouse hover previews with a `120ms` close delay that cancels when moving into the popover.
+- Clicking/tapping toggles `clickOpen` (closing cleanly on re-click, outside interaction, or `Escape`, with `onCloseAutoFocus` prevented so outside dismissal never jumps mobile scroll back to the trigger); desktop mouse hover previews with a `120ms` close delay. The hover-only preview carries `pointer-events: none` so it cannot freeze the chart underneath it, while a click-opened popover stays interactive.
 - Uses Floating UI `collisionPadding={8}` and `max-width: min(260px, calc(100vw - 24px))` so the bubble stays inside narrow mobile viewports.
 - Expands the button tap target to `22px` (and `28px` on `@media (pointer: coarse)`) using negative vertical margins so the card header height stays unchanged.
 
@@ -85,7 +85,7 @@ Replace the CSS-only `:hover` / `:focus-within` bubble with the shared `Popover`
 Update `.tabs` and `.tab` in `DaemonStatusDialog.module.css`:
 
 - `.tabs`: add `flex: 0 0 auto`, `overflow-x: auto`, `overflow-y: hidden`, `scrollbar-width: none`, `-webkit-overflow-scrolling: touch`, hide `::-webkit-scrollbar`, and replace the outer bottom border with `box-shadow: inset 0 -1px 0 ...` so the active tab's `2px` underline sits flush against the hairline without clipping. `flex: 0 0 auto` prevents flex block-size collapse caused by `overflow-x: auto` zeroing the automatic minimum size.
-- `.tab`: add `white-space: nowrap` and `flex-shrink: 0`, removing negative bottom margin so the active underline is not clipped by `overflow-y: hidden`.
+- `.tab`: add `white-space: nowrap` and `flex-shrink: 0`, removing negative bottom margin so the active underline is not clipped by `overflow-y: hidden`, plus `.tab:focus-visible { outline-offset: -2px }` so the strip's overflow cannot clip the focus ring. An effect on the active tab calls `scrollIntoView({ block: 'nearest', inline: 'nearest' })` — never `focus()`, which would steal focus from the roving-tabindex tablist — so a selected tab outside the viewport is reachable by mouse and visible on a programmatic open.
 
 ### 6. Localization
 

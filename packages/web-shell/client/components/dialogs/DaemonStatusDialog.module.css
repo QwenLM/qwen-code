@@ -116,6 +116,14 @@
   color: var(--foreground);
 }
 
+/* The strip's overflow would clip the UA outer outline, so paint the focus ring
+   inside the tab box (WCAG 2.4.7 — the same reason the chart help button uses a
+   filled focus state). */
+.tab:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: -2px;
+}
+
 /* Active tab: underline in the accent color, matching the dashboard's chart
    accents; carries the selected state that `aria-selected` announces. */
 .tabActive {
@@ -345,6 +353,14 @@
   letter-spacing: normal;
   white-space: normal;
   overflow-wrap: break-word;
+}
+
+/* A hover-only preview must not intercept the pointer: it opens 6px under the ⓘ
+   and covers the top of the plot, so an opaque-to-pointer bubble would freeze
+   the chart readout and swallow the tap that pins a bucket. A click-opened
+   popover keeps `auto` so it can be read and dismissed interactively. */
+.infoHintPopover[data-info-hint-hover-only] {
+  pointer-events: none;
 }
 
 .row {

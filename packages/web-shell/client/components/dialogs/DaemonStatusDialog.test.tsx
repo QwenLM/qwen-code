@@ -4078,13 +4078,20 @@ describe('DaemonStatusDialog', () => {
       svgs[1]!.parentElement?.querySelector('[role="tooltip"]'),
     ).toBeNull();
 
-    // Moving onto chart 2 followed by a late pointerout/leave on chart 1 keeps
-    // chart 2 active without flickering off.
+    // Real A→B sweep: the browser dispatches pointerout(A) carrying B as
+    // relatedTarget, then pointermove(B). The crosshair must never blank in
+    // between (R1-6), so assert the bar right after the leave, in its own act.
+    const outToChart2 = mkPtr('pointerout', { pointerType: 'mouse' });
+    Object.defineProperty(outToChart2, 'relatedTarget', { value: svgs[1]! });
+    act(() => {
+      svgs[0]!.dispatchEvent(outToChart2);
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('comparing');
+    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
     act(() => {
       svgs[1]!.dispatchEvent(
         mkPtr('pointermove', { pointerType: 'mouse', clientX: 200 }),
       );
-      svgs[0]!.dispatchEvent(mkPtr('pointerout', { pointerType: 'mouse' }));
     });
     expect(
       container!.querySelectorAll('[data-chart-active-index="2"]'),
@@ -4094,9 +4101,13 @@ describe('DaemonStatusDialog', () => {
       svgs[1]!.parentElement?.querySelector('[role="tooltip"]'),
     ).not.toBeNull();
 
-    // Leaving chart 2 returns all 12 charts to Live.
+    // Leaving the whole grid (relatedTarget outside it) returns to Live.
+    const outOfGrid = mkPtr('pointerout', { pointerType: 'mouse' });
+    Object.defineProperty(outOfGrid, 'relatedTarget', {
+      value: document.body,
+    });
     act(() => {
-      svgs[1]!.dispatchEvent(mkPtr('pointerout', { pointerType: 'mouse' }));
+      svgs[1]!.dispatchEvent(outOfGrid);
     });
     expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
     expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
@@ -4470,6 +4481,199 @@ describe('DaemonStatusDialog', () => {
     }
   });
 
+  it('keeps focus inside the panel when the Clear button unmounts with the pin', async () => {
+    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          metrics: {
+            series: [0, 1, 2, 3].map((i) => makeBucket(baseTs + i * 60_000)),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    act(() => {
+      container!
+        .querySelector('#daemon-tab-metrics')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    svg.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 120,
+        right: 300,
+        bottom: 260,
+        width: 300,
+        height: 140,
+        x: 0,
+        y: 120,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    for (const type of ['pointerdown', 'pointerup']) {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 100,
+        clientY: 160,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: 51 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      act(() => {
+        svg.dispatchEvent(ev);
+      });
+    }
+    const clear = container!.querySelector<HTMLButtonElement>(
+      '[data-metrics-sync-clear]',
+    )!;
+    expect(clear).not.toBeNull();
+    clear.focus();
+    expect(document.activeElement).toBe(clear);
+    act(() => {
+      clear.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    // Focus is handed over on the next task, after the browser's own
+    // focused-node-removed cleanup has run.
+    await act(async () => {
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
+    });
+    expect(
+      container!
+        .querySelector('[data-metrics-sync-bar]')!
+        .contains(document.activeElement),
+    ).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+  });
+
+  it('scrolls the selected tab into view without stealing focus', () => {
+    const calls: Element[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function scrollIntoViewStub() {
+      calls.push(this);
+    };
+    try {
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: undefined,
+      };
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="diagnostics" tabRequestKey={1} />
+          </I18nProvider>,
+        );
+      });
+      const selected = container.querySelector('#daemon-tab-diagnostics')!;
+      expect(calls).toContain(selected);
+      expect(document.activeElement).not.toBe(selected);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+
+  it('marks the help popover hover-only so it cannot block the chart, and keeps click-open interactive', () => {
+    summaryState = {
+      report: summaryWithSeries(2),
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    act(() => {
+      container!
+        .querySelector('#daemon-tab-metrics')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      '[data-info-hint-trigger]',
+    )!;
+    // React synthesizes onPointerEnter from a bubbling pointerover.
+    const enter = new MouseEvent('pointerover', { bubbles: true });
+    Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
+    act(() => {
+      trigger.dispatchEvent(enter);
+    });
+    const hoverPop = document.querySelector('[data-info-hint-popover]')!;
+    expect(hoverPop).not.toBeNull();
+    expect(hoverPop.hasAttribute('data-info-hint-hover-only')).toBe(true);
+
+    // Clicking promotes it to a pinned-open popover, which stays interactive.
+    act(() => {
+      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const clickPop = document.querySelector('[data-info-hint-popover]')!;
+    expect(clickPop.hasAttribute('data-info-hint-hover-only')).toBe(false);
+  });
+
+  it('keeps a touch pin when the pointer leaves the chart grid', () => {
+    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          metrics: {
+            series: [0, 1, 2, 3].map((i) => makeBucket(baseTs + i * 60_000)),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    act(() => {
+      container!
+        .querySelector('#daemon-tab-metrics')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    svg.getBoundingClientRect = () =>
+      ({
+        left: 0,
+        top: 120,
+        right: 300,
+        bottom: 260,
+        width: 300,
+        height: 140,
+        x: 0,
+        y: 120,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    for (const type of ['pointerdown', 'pointerup']) {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 100,
+        clientY: 160,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: 61 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      act(() => {
+        svg.dispatchEvent(ev);
+      });
+    }
+    const bar = container!.querySelector('[data-metrics-sync-bar]')!;
+    expect(bar.getAttribute('data-sync-mode')).toBe('pinned');
+    const out = new MouseEvent('pointerout', { bubbles: true });
+    Object.defineProperty(out, 'pointerType', { value: 'mouse' });
+    Object.defineProperty(out, 'relatedTarget', { value: document.body });
+    act(() => {
+      svg.dispatchEvent(out);
+    });
+    expect(bar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
+  });
+
   it('pins narrow-viewport horizontal scrolling, flush tab hairline, and sync-bar overflow guards in DaemonStatusDialog.module.css', () => {
     const css = readFileSync(
       resolve(__dirname, './DaemonStatusDialog.module.css'),
@@ -4500,5 +4704,11 @@ describe('DaemonStatusDialog', () => {
     expect(syncBar['overflow']).toBe('hidden');
     expect(syncBar['z-index']).toBe('5');
     expect(syncHint['flex']).toBe('0 100 auto');
+    // The strip's overflow clips an outer outline, so focus must paint inside.
+    expect(declsFor('.tab:focus-visible')['outline-offset']).toBe('-2px');
+    // A hover-only help preview must not intercept chart pointer events.
+    expect(
+      declsFor('.infoHintPopover[data-info-hint-hover-only]')['pointer-events'],
+    ).toBe('none');
   });
 });

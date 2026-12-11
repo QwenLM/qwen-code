@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type PointerEvent,
   type ReactNode,
 } from 'react';
 import { StandaloneContext } from '../../config/standalone';
@@ -340,6 +341,7 @@ function InfoHint({ text }: { text: string }) {
         collisionPadding={8}
         className={styles.infoHintPopover}
         data-info-hint-popover=""
+        data-info-hint-hover-only={open && !clickOpen ? '' : undefined}
         onOpenAutoFocus={(e) => e.preventDefault()}
         onCloseAutoFocus={(e) => e.preventDefault()}
         onPointerDownOutside={(e) => {
@@ -543,7 +545,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   const [selection, setSelection] = useState<MetricsChartSelection | null>(
     null,
   );
-
+  const syncBarRef = useRef<HTMLDivElement>(null);
   const resolvedIndex = (() => {
     if (!selection || series.length === 0) return null;
     if (selection.mode === 'pin' && selection.timestamp !== undefined) {
@@ -573,7 +575,12 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     isPinned,
     (target) =>
       target instanceof Element &&
-      Boolean(target.closest('[data-chart-interactive]')),
+      // The timeline bar is part of the comparison UI: treating its Clear
+      // button as "outside" would dismiss (and unmount it) in the document
+      // capture phase, before its own click handler can hand focus over.
+      Boolean(
+        target.closest('[data-chart-interactive],[data-metrics-sync-bar]'),
+      ),
     () => setSelection(null),
   );
 
@@ -615,12 +622,29 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
       });
       return;
     }
-    setSelection({
-      index,
-      sourceId: chartId,
-      mode,
-      timestamp: series[index]?.t,
+    setSelection((prev) => {
+      // Keep the previous object when nothing observable changed so a hover
+      // sweep does not re-render (and re-path) all 12 charts.
+      if (
+        prev &&
+        prev.index === index &&
+        prev.mode === mode &&
+        prev.sourceId === chartId
+      ) {
+        return prev;
+      }
+      return { index, sourceId: chartId, mode, timestamp: series[index]?.t };
     });
+  };
+
+  // Leaving the whole grid ends a hover comparison; a touch pin survives so the
+  // user can keep scrolling the locked timestamp across charts.
+  const handleGridPointerLeave = (e: PointerEvent<HTMLDivElement>): void => {
+    // Moving between charts keeps the pointer inside the grid: the browser
+    // reports the next chart as `relatedTarget`, so only a real exit clears.
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) return;
+    setSelection((prev) => (prev && prev.mode !== 'pin' ? null : prev));
   };
 
   const chart = (
@@ -648,6 +672,8 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   return (
     <div className={styles.metricsChartsWrap}>
       <div
+        ref={syncBarRef}
+        tabIndex={-1}
         className={`${styles.metricsSyncBar} ${
           resolvedIndex !== null ? styles.metricsSyncBarActive : ''
         }`}
@@ -674,7 +700,13 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
                 type="button"
                 className={styles.metricsSyncClear}
                 data-metrics-sync-clear=""
-                onClick={() => setSelection(null)}
+                onClick={() => {
+                  setSelection(null);
+                  // This button unmounts with the pin, and Chromium resets focus
+                  // to <body> only after the activating task finishes, so hand
+                  // focus to the surviving bar on the next task.
+                  window.setTimeout(() => syncBarRef.current?.focus(), 0);
+                }}
               >
                 {t('daemon.charts.syncClear')}
               </button>
@@ -700,7 +732,10 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
           </>
         )}
       </div>
-      <div className={`${styles.grid} ${styles.chartsGrid}`}>
+      <div
+        className={`${styles.grid} ${styles.chartsGrid}`}
+        onPointerLeave={handleGridPointerLeave}
+      >
         {chart(
           'daemon.charts.concurrency',
           formatCount,
@@ -1220,6 +1255,17 @@ function DaemonStatusDialogInner({
       setActiveTab(initialTab);
     }
   }, [initialTab, tabRequestKey]);
+  // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
+  // outside the viewport is unreachable by mouse and invisible on a
+  // programmatic open. Scroll it in without touching focus: the tablist uses a
+  // roving tabindex and `selectTabAndFocus` owns focus.
+  useEffect(() => {
+    const index = DAEMON_TABS.findIndex((tab) => tab.id === activeTab);
+    tabRefs.current[index]?.scrollIntoView?.({
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  }, [activeTab]);
   const overloadCopy = getDaemonOverloadCopy(language);
   // WAI-ARIA tabs keyboard support: roving tabindex (only the active tab is in
   // the tab order) + Arrow/Home/End moving focus and selection across the

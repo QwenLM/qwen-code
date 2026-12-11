@@ -713,6 +713,107 @@ describe('SvgLineChart', () => {
     expect(el.querySelector('[role="tooltip"]')).toBeNull();
   });
 
+  it('marks Escape as handled so the app-level Escape handler does not also close the panel', () => {
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'A', values: [1, 5, 9], color: 'var(--a)' }]}
+      />,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 41,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 41,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // Mirror App.tsx's window predicate: it bails only on defaultPrevented.
+    let appClosedPanel = false;
+    const appHandler = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      if (e.key === 'Escape') appClosedPanel = true;
+    };
+    window.addEventListener('keydown', appHandler);
+    const esc = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    try {
+      act(() => {
+        document.dispatchEvent(esc);
+      });
+      expect(esc.defaultPrevented).toBe(true);
+      expect(appClosedPanel).toBe(false);
+      expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+    } finally {
+      window.removeEventListener('keydown', appHandler);
+    }
+  });
+
+  it('notifies the parent once per bucket, not on every mouse event inside it', () => {
+    const onChange = vi.fn();
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'A', values: [1, 5, 9, 13], color: 'var(--a)' }]}
+        syncedIndex={null}
+        onActiveIndexChange={onChange}
+      />,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+    const move = (clientX: number) =>
+      act(() => {
+        svg.dispatchEvent(
+          pointerEvent('pointermove', { pointerType: 'mouse', clientX }),
+        );
+      });
+    // Three events inside bucket 1 (clientX 100..140 of 300 with 4 buckets).
+    move(100);
+    move(110);
+    move(140);
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange).toHaveBeenLastCalledWith(1, 'hover');
+    // Crossing into bucket 2 notifies again.
+    move(200);
+    expect(onChange).toHaveBeenCalledTimes(2);
+    expect(onChange).toHaveBeenLastCalledWith(2, 'hover');
+  });
+
+  it('centres the readout on the cursor instead of scaling the offset by position', () => {
+    const el = render(
+      <SvgLineChart
+        series={[{ label: 'A', values: [1, 5, 9, 13, 17], color: 'var(--a)' }]}
+      />,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+    // Bucket 1 of 5 -> 25% along the plot.
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointermove', { pointerType: 'mouse', clientX: 75 }),
+      );
+    });
+    const tip = el.querySelector<HTMLElement>('[role="tooltip"]')!;
+    expect(tip.style.left).toBe('25%');
+    expect(tip.style.transform).toContain('translateX(-50%)');
+    expect(tip.style.transform).not.toContain('translateX(-25%)');
+  });
+
   it('pins touch-action: pan-y, LTR x-axis direction, and tooltip layering in SvgLineChart.module.css', () => {
     const css = readFileSync(
       resolve(__dirname, './SvgLineChart.module.css'),
