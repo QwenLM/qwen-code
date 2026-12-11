@@ -165,8 +165,8 @@ Known limitation, identical before and after this change: a tick whose probe fai
 
 ### Round-2 validation counts
 
-- `disk-space-monitor.test.ts`: 14 tests (adds `EIO`-warning and `EPERM`-critical resolution-stage arms).
-- `DaemonStatusDialog.disk-freshness.test.tsx`: 4 tests (new sibling file).
+- `disk-space-monitor.test.ts`: 17 tests (adds `EIO`-warning and `EPERM`-critical resolution-stage arms, plus consecutive-failure persistence, departed-target pruning while another path fails, and re-mount onto a different device).
+- `DaemonStatusDialog.disk-freshness.test.tsx`: 5 tests (new sibling file, including an arm proving disk recovery does not launder an unrelated retained full-report error).
 - `DaemonStatusDialog.test.tsx`: no net growth from this PR; the follow-up's dialog assertions live in the sibling file.
 - Mutation witnesses: dropping the remembered-device marking fails both resolution arms (`ok` vs `warning`, `warning` vs `critical`); requiring parseable timestamps inside `hadStaleDiskIssue` fails exactly the identity-fallback completed-sample arm and no other.
 

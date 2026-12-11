@@ -424,6 +424,91 @@ describe('createDiskSpaceMonitor', () => {
     monitor.dispose();
   });
 
+  it('preserves hysteresis across several consecutive resolution failures', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 2 * GIB;
+    let failing = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => {
+        if (failing) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return { dev: 1 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+    failing = true;
+    await monitor.refresh();
+    await monitor.refresh();
+    await monitor.refresh();
+    failing = false;
+
+    // The remembered device must survive repeated failing ticks, not just one:
+    // pruning it on any of them would restart hysteresis at ok.
+    freeBytes = 5.5 * GIB;
+    expect((await monitor.refresh()).level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('prunes a departed target even while another path fails resolution', async () => {
+    const GIB = 1024 ** 3;
+    let includeSecond = true;
+    let failFirst = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () =>
+        includeSecond
+          ? [
+              { path: '/a', role: 'qwen_home' },
+              { path: '/b', role: 'workspace' },
+            ]
+          : [{ path: '/a', role: 'qwen_home' }],
+      stat: async (p) => {
+        if (p === '/a' && failFirst) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+        return { dev: p === '/a' ? 1 : 2 };
+      },
+      statfs: async (p) =>
+        p === '/a'
+          ? statFsBytes(50 * GIB, 200 * GIB)
+          : statFsBytes(2 * GIB, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+    includeSecond = false;
+    failFirst = true;
+    expect((await monitor.refresh()).level).toBe('ok');
+
+    // Preservation applies only to still-targeted paths: the departed device
+    // must not resurrect its old level when it comes back inside the band.
+    includeSecond = true;
+    failFirst = false;
+    expect((await monitor.refresh()).level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('starts fresh when a path is re-mounted onto a different device', async () => {
+    const GIB = 1024 ** 3;
+    let dev = 1;
+    let freeBytes = 2 * GIB;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev }),
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+    dev = 2;
+    freeBytes = 5.5 * GIB;
+    // Same path, different filesystem: the old device's band must not leak.
+    expect((await monitor.refresh()).level).toBe('ok');
+    monitor.dispose();
+  });
+
   it('preserves critical across an EPERM resolution failure on a still-targeted path', async () => {
     const GIB = 1024 ** 3;
     let freeBytes = 500 * 1024 ** 2;

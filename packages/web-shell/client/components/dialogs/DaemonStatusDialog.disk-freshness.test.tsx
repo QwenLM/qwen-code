@@ -284,6 +284,41 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(topBadgeText()).toBe('OK');
   });
 
+  it('clears only the disk row when the full report keeps an unrelated error', () => {
+    // Recovery evidence must not launder other failures: the disk row goes
+    // away, the retained full-only error keeps the badge at Error.
+    const unrelatedError = {
+      code: 'preflight_error',
+      severity: 'error',
+      section: 'workspace.preflight',
+      message: 'preflight failed: node version too old',
+    };
+    fullState = {
+      report: {
+        ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+        issues: [criticalDiskIssue, unrelatedError],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: summaryWithDisk('2026-12-11T08:03:00.000Z', {
+        enabled: true,
+        level: 'ok',
+        sampledAtMs: Date.parse('2026-12-11T08:03:00.000Z'),
+        mounts: [{ ...criticalMount, level: 'ok', reason: null }],
+      }),
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+    expect(container!.textContent).toContain(unrelatedError.message);
+    expect(topBadgeText()).toBe('Error');
+  });
+
   it('clears on the identity-fallback path with an unparseable timestamp once sampled', () => {
     // No full report loaded ⇒ the summary IS the rollup, so freshness comes
     // from report identity rather than timestamp comparison, and the disk row

@@ -165,8 +165,8 @@
 
 ### 第 2 轮验证计数
 
-- `disk-space-monitor.test.ts`：14 个用例（新增 `EIO`-warning 与 `EPERM`-critical 两条解析阶段臂）。
-- `DaemonStatusDialog.disk-freshness.test.tsx`：4 个用例（新建 sibling 文件）。
+- `disk-space-monitor.test.ts`：17 个用例（新增 `EIO`-warning 与 `EPERM`-critical 两条解析阶段臂，以及连续多轮失败保持、另一路径失败时仍清理已离开目标、换设备重挂载三条）。
+- `DaemonStatusDialog.disk-freshness.test.tsx`：5 个用例（新建 sibling 文件，含「磁盘恢复不得洗白 full 报告中其它保留错误」一条）。
 - `DaemonStatusDialog.test.tsx`：本 PR 无净增长；跟进的对话框断言都在 sibling 文件中。
 - 变异见证：撤掉记忆设备标记后两条解析臂分别以 `ok`≠`warning`、`warning`≠`critical` 失败；在 `hadStaleDiskIssue` 内要求时间戳可解析后，恰好只有 identity-fallback 已采样那条失败。
 
