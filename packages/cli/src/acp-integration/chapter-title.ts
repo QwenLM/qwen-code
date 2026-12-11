@@ -9,9 +9,9 @@ import { RequestError } from '@agentclientprotocol/sdk';
 import { sanitizeTitle } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
 import { runSideQuery } from '@qwen-code/qwen-code-core/utils/sideQuery.js';
 
-export async function handleSessionChapterTitle(
+export async function handleChapterTitle(
   params: Record<string, unknown>,
-  getSessionConfig: (sessionId: string) => Config,
+  getSession: (sessionId: string) => { getConfig(): Config },
 ): Promise<{ title: string | null }> {
   const { sessionId, dialogue } = params;
   if (
@@ -22,9 +22,8 @@ export async function handleSessionChapterTitle(
   ) {
     throw RequestError.invalidParams(undefined, 'Invalid chapter excerpt');
   }
-  return {
-    title: await generateChapterTitle(getSessionConfig(sessionId), dialogue),
-  };
+  const config = getSession(sessionId).getConfig();
+  return { title: await generateChapterTitle(config, dialogue) };
 }
 
 export async function generateChapterTitle(

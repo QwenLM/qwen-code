@@ -28,10 +28,13 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
-import type { DaemonSessionTurnChapter } from './session-turn-chapter-types.js';
+import type { DaemonSessionTurnIndexPageOptions } from './session-turn-chapter-types.js';
 export type {
   DaemonSessionTurnChapter,
   DaemonSessionTurnChapterTitleRequest,
+  DaemonSessionTurnIndexEntry,
+  DaemonSessionTurnIndexPage,
+  DaemonSessionTurnIndexPageOptions,
 } from './session-turn-chapter-types.js';
 
 export type {
@@ -2121,38 +2124,6 @@ export type DaemonSessionTurnHooksPage =
   import('./ui/hook-lifecycle.js').HookTurnPage;
 export type DaemonSessionTurnHooksPageOptions =
   DaemonSessionTurnIndexPageOptions;
-
-export interface DaemonSessionTurnIndexPageOptions {
-  snapshot?: string;
-  start?: number;
-  limit?: number;
-  clientId?: string;
-  chapterTimeZone?: string;
-}
-
-export interface DaemonSessionTurnIndexEntry {
-  ordinal: number;
-  turnId: string;
-  kind: 'prompt' | 'realtime' | 'scheduled';
-  promptId?: string;
-  /** Canonical persisted identity for per-turn history queries. */
-  historyPromptId?: string;
-  timestamp?: string;
-  label: string;
-  detail?: string;
-}
-
-export interface DaemonSessionTurnIndexPage {
-  v: 1;
-  sessionId: string;
-  snapshot: string;
-  totalTurns: number;
-  start: number;
-  turns: DaemonSessionTurnIndexEntry[];
-  chapters?: DaemonSessionTurnChapter[];
-  startTime?: string;
-  lastUpdated?: string;
-}
 
 export interface DaemonSubagentSessionResolution {
   sessionId: string;

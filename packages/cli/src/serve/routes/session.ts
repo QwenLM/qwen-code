@@ -149,7 +149,10 @@ import {
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
-import { readClosedChapterTitleInput } from './session-chapter-title.js';
+import {
+  parseChapterTitleRange,
+  readClosedChapterTitleInput,
+} from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
   parseReplayMode,
@@ -10678,28 +10681,8 @@ export function registerSessionRoutes(
     withOwnerReadSession(
       'POST /session/:id/turn-chapter-title',
       async (req, res, sessionId, runtime) => {
-        const body = safeBody(req);
-        const firstTurnId = parseTranscriptTurnAnchorQuery(
-          body['firstTurnId'],
-          res,
-        );
-        if (firstTurnId === null) return;
-        const lastTurnId = parseTranscriptTurnAnchorQuery(
-          body['lastTurnId'],
-          res,
-        );
-        if (lastTurnId === null) return;
-        const chapterTimeZone = parseChapterTimeZoneQuery(
-          body['chapterTimeZone'],
-          res,
-        );
-        if (chapterTimeZone === null) return;
-        if (!firstTurnId || !lastTurnId || !chapterTimeZone) {
-          res
-            .status(400)
-            .json({ error: 'Chapter turn IDs and time zone are required' });
-          return;
-        }
+        const range = parseChapterTitleRange(safeBody(req), res);
+        if (!range) return;
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
         const generateTitle = runtime.bridge.generateSessionChapterTitle;
@@ -10717,9 +10700,7 @@ export function registerSessionRoutes(
               return readClosedChapterTitleInput(
                 new SessionTranscriptReader(runtime.workspaceCwd),
                 sessionId,
-                firstTurnId,
-                lastTurnId,
-                chapterTimeZone,
+                range,
                 signal,
               );
             }),
