@@ -216,10 +216,44 @@ describe('session-transcript-turn-projection cold native construction', () => {
       ),
     ).rejects.toMatchObject({ code: 'ENOENT' });
 
+    // The cold-rebuilt Bloom must retain non-turn physical UUIDs so a later
+    // cross-pass duplicate (rewind/crash replay) fails closed to dense rebuild.
+    const duplicateUuid = seedUuids[1]!;
+    const persistedRaw = await fs.readFile(
+      persistedTranscriptTurnProjectionCachePath(runtimeDir, filePath),
+      'utf8',
+    );
+    const persisted = parsePersistedTurnHookProjection(persistedRaw, filePath);
+    expect(persisted?.appendState?.uuidBloom).toBeDefined();
+    expect(
+      promptUuidBloomMayContain(
+        persisted!.appendState!.uuidBloom!,
+        duplicateUuid,
+      ),
+    ).toBe(true);
+
+    clearTurnProjectionCache();
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await fs.appendFile(
+      filePath,
+      `${makeRecord({
+        uuid: duplicateUuid,
+        parentUuid: collidingUuid,
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: '' }] },
+      })}\n`,
+      'utf8',
+    );
+    events.length = 0;
+    const duplicatePage =
+      await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+
     await forceDenseOracle();
     const densePage =
       await newDenseOracleReader().readTurnIndexPage(SESSION_ID);
-    expect(nativePage).toEqual(densePage);
+    expect(duplicatePage).toEqual(densePage);
   });
 
   it('preserves cold turn_result and hook_lifecycle pages exactly', async () => {

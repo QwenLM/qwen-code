@@ -1858,6 +1858,17 @@ mod tests {
             .join(",")
     }
 
+    fn legacy_record_frames(output: &[u8]) -> String {
+        std::str::from_utf8(output)
+            .unwrap()
+            .lines()
+            .filter(|line| {
+                !line.starts_with("{\"version\"") && !line.starts_with("#hash\t")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     fn run_prune(
         path: &str,
         threads: usize,
@@ -1992,6 +2003,51 @@ mod tests {
         assert_eq!(
             json_string_field(&legacy_1, "tailMidstate"),
             json_string_field(&compact_1, "tailMidstate")
+        );
+
+        // Orthogonal shape: compact projection WITH the legacy linear hash.
+        let compact_linear_1 = run_prune(path_text, 1, false, true, 32 * 1024 * 1024).unwrap();
+        let compact_linear_4 = run_prune(path_text, 4, false, true, 32 * 1024 * 1024).unwrap();
+        assert_eq!(compact_items(&compact_linear_1), compact_items(&compact_1));
+        assert_eq!(compact_items(&compact_linear_4), compact_items(&compact_1));
+        let compact_linear_text = std::str::from_utf8(&compact_linear_1).unwrap();
+        assert!(compact_linear_text.contains("\"projection\":\"compact-turn-v1\""));
+        assert!(!compact_linear_text.contains("\"linearOmitted\":true"));
+        for output in [&compact_linear_1, &compact_linear_4] {
+            assert_eq!(
+                json_string_field(&legacy_1, "sha256"),
+                json_string_field(output, "sha256")
+            );
+            assert_eq!(
+                json_string_field(&legacy_1, "linearMidstate"),
+                json_string_field(output, "linearMidstate")
+            );
+        }
+
+        // Orthogonal shape: chunk-only hash WITHOUT compact projection.
+        let chunk_legacy_1 = run_prune(path_text, 1, true, false, 32 * 1024 * 1024).unwrap();
+        let chunk_legacy_4 = run_prune(path_text, 4, true, false, 32 * 1024 * 1024).unwrap();
+        assert_eq!(chunk_legacy_1, chunk_legacy_4);
+        assert_eq!(
+            legacy_record_frames(&chunk_legacy_1),
+            legacy_record_frames(&legacy_1)
+        );
+        let chunk_legacy_text = std::str::from_utf8(&chunk_legacy_1).unwrap();
+        assert!(!chunk_legacy_text.contains("\"projection\":\"compact-turn-v1\""));
+        assert!(chunk_legacy_text.contains("\"linearOmitted\":true"));
+        assert!(!chunk_legacy_text.contains("\"sha256\":"));
+        assert!(!chunk_legacy_text.contains("\"linearMidstate\":"));
+        assert_eq!(
+            json_string_field(&legacy_1, "chunkRoot"),
+            json_string_field(&chunk_legacy_1, "chunkRoot")
+        );
+        assert_eq!(
+            json_string_field(&legacy_1, "deltaFullChunkHashes"),
+            json_string_field(&chunk_legacy_1, "deltaFullChunkHashes")
+        );
+        assert_eq!(
+            json_string_field(&legacy_1, "tailMidstate"),
+            json_string_field(&chunk_legacy_1, "tailMidstate")
         );
 
         let err_1 = run_prune(path_text, 1, true, true, 70 * 1024).unwrap_err();

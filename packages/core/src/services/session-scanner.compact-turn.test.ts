@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
   forEachPrunedTranscriptLine,
+  resetSessionScannerCacheForTesting,
   resolveSessionScanner,
   setSessionScannerSpawnForTesting,
   type RustPrunedTranscriptMeta,
@@ -33,10 +34,32 @@ interface CompactEntry {
   value: Record<string, unknown> | null;
 }
 
+interface MockSpawnWitness {
+  calls: Array<{ binary: string; args: readonly string[] }>;
+  kills: string[];
+}
+
+const mockBinaryDirs: string[] = [];
+
 afterEach(() => {
   vi.unstubAllEnvs();
   setSessionScannerSpawnForTesting(undefined);
+  resetSessionScannerCacheForTesting();
+  for (const dir of mockBinaryDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
+
+function useMockScannerBinary(): MockSpawnWitness {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scanner-mock-'));
+  mockBinaryDirs.push(dir);
+  const binaryPath = path.join(dir, 'qwen-session-scan');
+  fs.writeFileSync(binaryPath, '#!/bin/sh\nexit 0\n', 'utf8');
+  fs.chmodSync(binaryPath, 0o755);
+  vi.stubEnv('QWEN_SESSION_SCAN_BIN', binaryPath);
+  resetSessionScannerCacheForTesting();
+  return { calls: [], kills: [] };
+}
 
 function parseCompactBatch(text: string): CompactEntry[] {
   const batch: unknown = JSON.parse(text);
@@ -80,17 +103,24 @@ function normalize(value: Record<string, unknown> | null): unknown {
   };
 }
 
-function fakeChild(output: string): SessionScannerSpawn {
-  return (() => {
+function fakeChild(
+  output: string,
+  witness?: MockSpawnWitness,
+): SessionScannerSpawn {
+  return ((binary: string, args: readonly string[]) => {
+    witness?.calls.push({ binary, args });
     const child = new EventEmitter() as EventEmitter & {
       stdout: PassThrough;
       stderr: PassThrough;
-      kill: () => boolean;
+      kill: (signal?: string) => boolean;
       unref: () => void;
     };
     child.stdout = new PassThrough();
     child.stderr = new PassThrough();
-    child.kill = () => true;
+    child.kill = (signal = 'SIGTERM') => {
+      witness?.kills.push(signal);
+      return true;
+    };
     child.unref = () => undefined;
     queueMicrotask(() => {
       child.stdout.end(output);
@@ -260,7 +290,8 @@ describe('compact-turn native protocol', () => {
     'rejects a projection header mismatch',
     async ({ compact, projection }) => {
       const output = `${JSON.stringify({ version: 1, bytesRead: 0, endsWithNewline: false, ...(projection ? { projection } : {}) })}\n`;
-      setSessionScannerSpawnForTesting(fakeChild(output));
+      const witness = useMockScannerBinary();
+      setSessionScannerSpawnForTesting(fakeChild(output, witness));
       await expect(
         forEachPrunedTranscriptLine(
           '/tmp/unused-s7.jsonl',
@@ -273,13 +304,19 @@ describe('compact-turn native protocol', () => {
           () => {},
         ),
       ).resolves.toBeUndefined();
+      expect(witness.calls).toHaveLength(1);
+      expect(witness.calls[0]!.args.includes('--compact-turn-projection')).toBe(
+        compact,
+      );
+      expect(witness.kills).toContain('SIGTERM');
     },
   );
 
   it('rejects contradictory linear omission metadata', async () => {
     const header = `${JSON.stringify({ version: 1, bytesRead: 0, endsWithNewline: false })}\n`;
     const trailer = `#hash\t${JSON.stringify({ version: 1, linearOmitted: true, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}\n`;
-    setSessionScannerSpawnForTesting(fakeChild(header + trailer));
+    const witness = useMockScannerBinary();
+    setSessionScannerSpawnForTesting(fakeChild(header + trailer, witness));
     await expect(
       forEachPrunedTranscriptLine(
         '/tmp/unused-s7.jsonl',
@@ -293,6 +330,8 @@ describe('compact-turn native protocol', () => {
         () => {},
       ),
     ).resolves.toBeUndefined();
+    expect(witness.calls).toHaveLength(1);
+    expect(witness.kills).toContain('SIGTERM');
   });
 
   it.each([
@@ -325,8 +364,9 @@ describe('compact-turn native protocol', () => {
     'rejects hash trailer mismatched with chunkOnly ($name)',
     async ({ chunkOnly, trailer }) => {
       const header = `${JSON.stringify({ version: 1, bytesRead: 0, endsWithNewline: false })}\n`;
+      const witness = useMockScannerBinary();
       setSessionScannerSpawnForTesting(
-        fakeChild(`${header}#hash\t${JSON.stringify(trailer)}\n`),
+        fakeChild(`${header}#hash\t${JSON.stringify(trailer)}\n`, witness),
       );
       await expect(
         forEachPrunedTranscriptLine(
@@ -341,13 +381,15 @@ describe('compact-turn native protocol', () => {
           () => {},
         ),
       ).resolves.toBeUndefined();
+      expect(witness.calls).toHaveLength(1);
+      expect(witness.kills).toContain('SIGTERM');
     },
   );
 
   it('refuses chunkOnly combined with initialLinearMidstate without spawning', async () => {
-    let spawned = false;
+    const witness = useMockScannerBinary();
     setSessionScannerSpawnForTesting((() => {
-      spawned = true;
+      witness.calls.push({ binary: 'unexpected', args: [] });
       throw new Error('must not spawn');
     }) as unknown as SessionScannerSpawn);
     await expect(
@@ -364,7 +406,27 @@ describe('compact-turn native protocol', () => {
         () => {},
       ),
     ).resolves.toBeUndefined();
-    expect(spawned).toBe(false);
+    expect(witness.calls).toHaveLength(0);
+    expect(witness.kills).toHaveLength(0);
+  });
+
+  it('returns undefined without spawning when the Rust transcript index is disabled', async () => {
+    const witness = useMockScannerBinary();
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+    setSessionScannerSpawnForTesting(fakeChild('', witness));
+    await expect(
+      forEachPrunedTranscriptLine(
+        '/tmp/unused-s7.jsonl',
+        {
+          startOffset: 0,
+          endOffset: 1,
+          maxLineBytes: 1024,
+        },
+        () => {},
+      ),
+    ).resolves.toBeUndefined();
+    expect(witness.calls).toHaveLength(0);
+    expect(witness.kills).toHaveLength(0);
   });
 
   it.each([
@@ -387,11 +449,13 @@ describe('compact-turn native protocol', () => {
   ])(
     'rejects malformed compact-turn batch frame ($name)',
     async ({ frame }) => {
-      if (!resolveSessionScanner()) return;
       vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
       const header = `${JSON.stringify({ version: 1, bytesRead: 10, endsWithNewline: true, projection: 'compact-turn-v1' })}\n`;
       const trailer = `#hash\t${JSON.stringify({ version: 1, linearOmitted: true, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:10:${'00'.repeat(10)}`, snapshotStable: true })}\n`;
-      setSessionScannerSpawnForTesting(fakeChild(header + frame + trailer));
+      const witness = useMockScannerBinary();
+      setSessionScannerSpawnForTesting(
+        fakeChild(header + frame + trailer, witness),
+      );
       const baseChunks = PrefixChunkAccumulator.create(1024);
       baseChunks.update(Buffer.alloc(10));
       await expect(
@@ -412,6 +476,8 @@ describe('compact-turn native protocol', () => {
           onRecord: () => true,
         }),
       ).rejects.toThrow(/invalid compact-turn batch/);
+      expect(witness.calls).toHaveLength(1);
+      expect(witness.kills).toContain('SIGTERM');
     },
   );
 
