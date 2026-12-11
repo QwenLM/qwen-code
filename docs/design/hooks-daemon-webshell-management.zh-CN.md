@@ -396,6 +396,13 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **对第 4 轮披露的更正。** 其为「env 留在 wire 上」给出的理由——「settings
   面本就暴露」——方向相反，在此撤回。第 4 轮「78 条 acpAgent.test.ts 失败属
   继承」的披露在第 5 轮容器中也不再复现：该容器两臂均报 1030/1030。
+- **serve 包边界（#19476）。** 第 4 轮把共享键契约放在
+  `packages/cli/src/runtime/hooks-key.ts`，触发了 serve 边界门禁：serve 只能
+  导入允许清单上的 CLI 模块，而清单只经 #19476 增长。契约现位于
+  `packages/serve/src/support/runtime/hooks-key.ts`；serve 管理面与 ACP 子进程
+  列表都经 `@qwen-code/serve/support/runtime/hooks-key.js` 导入，#8084 方向
+  规则允许该包说明符。旧 CLI 路径直接删除而非留 shim，因为已无导入方。
+  `check:serve-boundary` 通过：63 条导入对 63 条清单。
 - **验证。** cli hooks 电池六文件 70/70（含新增 wire 边界套件）；workspace
   hooks 列表期望通过；cli typecheck 0 错误；改动文件 Prettier 与 ESLint 干净。
   变异：重新加回 `env` 打红两条 wire 用例、加回 `headers` 打红一条，源码逐

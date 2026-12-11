@@ -19,10 +19,11 @@ import type { ServeHookHealthStatus } from '@qwen-code/acp-bridge/status';
 import {
   computeHookKey,
   type HookContractConfig,
-} from '../runtime/hooks-key.js';
+} from '@qwen-code/serve/support/runtime/hooks-key.js';
 
 // The key contract is lifecycle-free and shared with the ACP child listing,
-// so it lives in runtime/; re-exported here for the serve surface.
+// so it lives in the serve package's support layer (#19476); re-exported here
+// for the serve surface.
 export { computeHookKey, type HookContractConfig };
 
 function isFile(candidate: string): boolean {

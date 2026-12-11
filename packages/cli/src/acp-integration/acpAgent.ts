@@ -312,7 +312,7 @@ import {
 } from './workspace-settings.js';
 import { reloadHooks } from './hooks-reload.js';
 import { serializeHookConfig } from './hooks-wire.js';
-import { computeHookKey } from '../runtime/hooks-key.js';
+import { computeHookKey } from '@qwen-code/serve/support/runtime/hooks-key.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,

@@ -473,6 +473,16 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   and is withdrawn here. The round-4 note that 78 `acpAgent.test.ts` failures
   are inherited also no longer reproduces in the round-5 container, which
   reports 1030/1030 on both arms.
+- **Serve package boundary (#19476).** The round-4 placement of the shared key
+  contract in `packages/cli/src/runtime/hooks-key.ts` tripped the serve boundary
+  gate: serve may only import CLI modules on the allowlist, and the allowlist
+  grows only through #19476. The contract now lives at
+  `packages/serve/src/support/runtime/hooks-key.ts`; both the serve management
+  surface and the ACP child listing import it through
+  `@qwen-code/serve/support/runtime/hooks-key.js`, which the #8084 direction
+  rule permits. The old CLI path is removed rather than kept as a shim, since
+  no importer remains. `check:serve-boundary` passes with 63 imports against 63
+  allowlist entries.
 - **Verification.** cli hooks battery 70/70 across six files including the new
   wire-boundary suite; the workspace hooks listing expectation passes; cli
   typecheck 0 errors; Prettier and ESLint clean on the changed files.
