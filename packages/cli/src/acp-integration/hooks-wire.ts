@@ -6,7 +6,14 @@
 
 /**
  * Hook config -> serve wire shape. Extracted from acpAgent.ts so the agent
- * file stays under its size ratchet; the mapping itself is unchanged.
+ * file stays under its size ratchet.
+ *
+ * Secret-bearing fields never cross this wire: exec-form `args` are replaced
+ * by the placeholder-preserving display text, and command `env` / http
+ * `headers` are omitted entirely. The settings loader resolves `${VAR}`
+ * inside both, the management UI reads neither (they take no part in
+ * `hookKey`, health or delete), and the core settings surface already masks
+ * the same two fields via `redactHookSecrets`.
  */
 
 import type { ServeHookConfig } from '@qwen-code/acp-bridge/status';
@@ -31,7 +38,6 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           ? { description: config.description }
           : {}),
         ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.env ? { env: config.env } : {}),
         ...(config.async !== undefined ? { async: config.async } : {}),
         ...(config.shell ? { shell: config.shell } : {}),
         ...(config.statusMessage !== undefined
@@ -47,7 +53,6 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
           ? { description: config.description }
           : {}),
         ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-        ...(config.headers ? { headers: config.headers } : {}),
         ...(config.allowedEnvVars
           ? { allowedEnvVars: config.allowedEnvVars }
           : {}),

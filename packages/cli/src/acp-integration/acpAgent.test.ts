@@ -13549,7 +13549,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             command: './guard.sh',
             commandText: './guard.sh ${HOOK_TOKEN} "check this"',
             timeout: 10,
-            env: { TOKEN: 'from-settings' },
+            // `env` is deliberately absent: resolved secrets stay off the wire.
           },
           hookKey: 'v1:PreToolUse:run_shell_command:6b7715c7a1db275f',
           source: 'user',
@@ -13564,7 +13564,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           config: {
             type: 'http',
             url: 'https://hooks.example.com/stop',
-            headers: { 'X-Team': 'core' },
+            // `headers` is deliberately absent: auth values stay off the wire.
             once: true,
           },
           hookKey: 'v1:Stop:*:6d73f9365ff94c09',

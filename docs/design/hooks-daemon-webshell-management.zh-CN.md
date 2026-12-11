@@ -382,7 +382,26 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **session 只读的 E2E 层真正落地**（发现 2）：第 3 轮 harness/spec 改动在
   提交前被配对测量的 checkout 还原丢失；本轮重新应用、跑通并提交。门禁杀
   数纠正：开关门杀 1 条、批量门杀 2 条。
-- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。env 值按 main 序列化契约原样过 wire；脱敏覆盖 exec command/args/显示文本。
+- **7dac9082f01 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池 1688/1688 且此前红的 hooks 列表用例转绿；Web Shell 六套件 803/803；SDK hooks 4/4；棘轮 9/9；diff-scoped 测试体积门禁 15 文件；全 diff lint 0、Prettier 干净；managed-host 0/8 标记且正例齐全；transcript 无 daemon 标记；对 merge-base a9a529b4a5c 的配对导出测量 base 2,194,876 / head 2,194,757（main 已把自己的 pin 重track 到 base；head 低 119 字节、不告警）；Chromium E2E 3/3、容器 WebKit 1/1；第 4 轮 6 个变异全杀且还原逐字节一致；真实 daemon 探针 16/16（dummy 凭据会话起双活 ACP 子进程、无模型调用：user 作用域扇出 reloaded true、各 runtime 按 shadow 重推导、双 runtime 持久键覆盖、双会话流 settings_changed、冷 daemon reloaded false 且持久化、精确删除保留兄弟/无关配置/secret、空事件与空容器 prune、字面键 env hook 删除、exec 形态 wire 脱敏与子进程键奇偶及删除、未知键 404、qualified user 作用域 400、重注入覆盖）。78 条 managed-parent acpAgent 失败在纯 main 对照臂复现（缺 getProjectMemoryOwner mock），属继承、本 PR 不夹带修复。第 4 轮「env 值可原样过 wire」的说法由下面第 5 轮修订取代，该继承失败披露在第 5 轮 head 上也不再复现。
+
+## 修订（评审第 5 轮）
+
+- **解析后的 `env` 与 http `headers` 不再过 hooks 管理 wire。** settings 加载
+  会在两者内部展开 `${VAR}`，因此列表此前把解析后的 secret 下发到浏览器。
+  管理 UI 两个字段都不读，它们也不参与 `hookKey`、health 与删除；core 的
+  settings 面本就对同类两字段脱敏（`redactHookSecrets`），而
+  `GET /workspace/settings` 根本不服务 `hooks`。序列化器现在省略两者，两条
+  workspace 列表期望同步更新，并新增 wire 边界套件以解析态 secret 夹具钉住
+  该省略。
+- **对第 4 轮披露的更正。** 其为「env 留在 wire 上」给出的理由——「settings
+  面本就暴露」——方向相反，在此撤回。第 4 轮「78 条 acpAgent.test.ts 失败属
+  继承」的披露在第 5 轮容器中也不再复现：该容器两臂均报 1030/1030。
+- **验证。** cli hooks 电池六文件 70/70（含新增 wire 边界套件）；workspace
+  hooks 列表期望通过；cli typecheck 0 错误；改动文件 Prettier 与 ESLint 干净。
+  变异：重新加回 `env` 打红两条 wire 用例、加回 `headers` 打红一条，源码逐
+  字节还原。本机 `acpAgent.test.ts` 为 952/1030，78 条失败全部带
+  MCP/managed-parent 家族的继承签名 `getProjectMemoryOwner is not a function`
+  ——即第 4 轮在纯 main 对照臂复现的同一签名，与本次两字段省略无关。
 
 ## 后续
 
