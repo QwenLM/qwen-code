@@ -177,6 +177,7 @@ import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
 import { SessionPrBadge, orderSessionPrsForDisplay } from '../SessionPrBadge';
+import { openableSessionPrs } from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
@@ -6977,8 +6978,7 @@ export function WebShellSidebar({
       // its row keeps the slot at the hover actions' width instead of growing
       // it on hover — growing slid `#N` left and put Pin where it had been.
       const reserveActionsWidth =
-        orderSessionPrsForDisplay(session.prs ?? []).length > 0 ||
-        hasGoalMarker;
+        openableSessionPrs(session.prs ?? []).length > 0 || hasGoalMarker;
       const withDetails = (row: ReactElement) => (
         <Fragment key={sessionIdentity}>
           {sessionActionItems.has('details') ? (

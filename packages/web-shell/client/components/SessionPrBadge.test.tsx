@@ -12,7 +12,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import type { DaemonAutofixPrWatch } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../i18n';
-import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
+import {
+  indexAutofixPrWatches,
+  isPrOpenForAutofix,
+} from '../utils/autofixPrWatches';
 import { resetPrAttentionAckForTests } from '../utils/prAttention';
 import {
   AutofixPrContext,
@@ -1393,6 +1396,13 @@ describe('SessionPrBadge', () => {
     expect(isTerminalSessionPr({ state: 'open' })).toBe(false);
     expect(isTerminalSessionPr({})).toBe(false);
 
+    // The partition predicate and the autofix launch gate must stay exact
+    // complements: a state added to only one of them would promote a PR as
+    // active while suppressing its watch dot, or the reverse.
+    for (const state of [undefined, 'open', 'draft', 'merged', 'closed']) {
+      expect(isTerminalSessionPr({ state })).toBe(!isPrOpenForAutofix(state));
+    }
+
     const mixed: DaemonSessionPrInfo[] = [
       pr(101, 'open'),
       pr(102, 'merged'),
@@ -1440,6 +1450,59 @@ describe('SessionPrBadge', () => {
     expect(
       orderSessionPrsForDisplay([{ number: 1, url: 'javascript:alert(1)' }]),
     ).toEqual([]);
+  });
+
+  it('derives other-PR attention only while the tooltip portal is mounted', async () => {
+    const prAttention = await import('../utils/prAttention');
+    const deriveSpy = vi.spyOn(prAttention, 'derivePrAttention');
+    const { container, root } = mountRoot();
+    const entries = [pr(201, 'open'), pr(202, 'open'), pr(203, 'merged')];
+    const renderBadgeTwice = () => {
+      for (let i = 0; i < 2; i += 1) {
+        act(() => {
+          root.render(
+            <I18nProvider language="en">
+              <SessionPrBadge prs={entries} sessionId="s-lazy-other" />
+            </I18nProvider>,
+          );
+        });
+      }
+    };
+    try {
+      // Positive control: the spy must observe the primary PR's derivation,
+      // otherwise a zero count below would prove nothing.
+      deriveSpy.mockClear();
+      renderBadgeTwice();
+      const closedCalls = deriveSpy.mock.calls.length;
+      expect(closedCalls).toBeGreaterThan(0);
+      expect(
+        container.querySelector('[data-web-shell-pr-badge-other-prs]'),
+      ).toBeNull();
+      // Closed portal: only the primary PR is derived, never the other two.
+      const primaryNumber = orderSessionPrsForDisplay(entries)[0]!.number;
+      expect(primaryNumber).toBe(202);
+      const closedOtherCalls = deriveSpy.mock.calls.filter(
+        ([, entry]) => entry.number !== primaryNumber,
+      ).length;
+      expect(closedOtherCalls).toBe(0);
+
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        anchor.focus();
+      });
+      const tip = document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      );
+      expect(tip).not.toBeNull();
+      expect(
+        tip!.querySelectorAll('[data-web-shell-pr-badge-other-pr]'),
+      ).toHaveLength(2);
+    } finally {
+      deriveSpy.mockRestore();
+      act(() => root.unmount());
+    }
   });
 
   it('promotes the remaining active PR and its signals when the latest bound PR is merged', () => {
@@ -1601,11 +1664,70 @@ describe('SessionPrBadge', () => {
       expect(otherRows[2]?.textContent).toContain('Closed');
       expect(otherRows[3]?.textContent).toContain('#104');
       expect(otherRows[3]?.textContent).toContain('Merged');
+      // The row label comes from entryStatusLabel, so the drawn glyph needs its
+      // own assertion: rendering the primary PR's state on every row would
+      // otherwise leave the text, attribute map and tone classes untouched.
+      const rowIcon = (row: HTMLElement | undefined) =>
+        row?.querySelector('svg') ?? null;
+      expect(
+        rowIcon(otherRows[0])?.classList.contains('lucide-git-pull-request'),
+      ).toBe(true);
+      expect(
+        rowIcon(otherRows[0])?.classList.contains(styles.sessionPrStateOpen),
+      ).toBe(true);
+      expect(
+        rowIcon(otherRows[1])?.classList.contains('lucide-git-pull-request'),
+      ).toBe(true);
+      expect(
+        rowIcon(otherRows[2])?.classList.contains(
+          'lucide-git-pull-request-closed',
+        ),
+      ).toBe(true);
+      expect(
+        rowIcon(otherRows[2])?.classList.contains(styles.sessionPrStateClosed),
+      ).toBe(true);
+      expect(
+        rowIcon(otherRows[3])?.classList.contains('lucide-git-merge'),
+      ).toBe(true);
+      expect(
+        rowIcon(otherRows[3])?.classList.contains(styles.sessionPrStateMerged),
+      ).toBe(true);
       expect(
         mixedTip.querySelector(
           '[data-web-shell-pr-badge-other-terminal-summary]',
         ),
       ).toBeNull();
+      closeTooltip();
+
+      // A draft active row keeps the draft glyph rather than the plain open one.
+      const draftOther: DaemonSessionPrInfo = {
+        ...pr(108, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:06:00Z',
+          commentsObservedAt: '2026-12-11T10:06:00Z',
+          headSha: '8'.repeat(40),
+          isDraft: true,
+          mergeStateStatus: 'draft',
+        },
+      };
+      // Bound before #103 so the draft lands in the "Other PRs" rows rather
+      // than becoming the primary badge.
+      renderPrs([draftOther, pr103Approved]);
+      const draftTip = openTooltip();
+      const draftRow = draftTip.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-other-pr="108"]',
+      );
+      expect(draftRow?.textContent).toContain('Draft');
+      expect(
+        rowIcon(draftRow ?? undefined)?.classList.contains(
+          'lucide-git-pull-request-draft',
+        ),
+      ).toBe(true);
+      expect(
+        rowIcon(draftRow ?? undefined)?.classList.contains(
+          styles.sessionPrStateDraft,
+        ),
+      ).toBe(true);
       closeTooltip();
 
       // 3 other terminal PRs collapse into a single summary line while other

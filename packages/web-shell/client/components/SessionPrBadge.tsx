@@ -543,10 +543,15 @@ export function openableSessionPrs(
   return prs.filter((pr) => isExternalOpenUrl(pr.url));
 }
 
+/**
+ * The exact complement of the autofix launch gate, so a state added to one
+ * literal can never make the badge promote a PR as active while its watch dot
+ * is suppressed (or the reverse).
+ */
 export function isTerminalSessionPr(
   pr: Pick<DaemonSessionPrInfo, 'state'>,
 ): boolean {
-  return pr.state === 'merged' || pr.state === 'closed';
+  return !isPrOpenForAutofix(pr.state);
 }
 
 export function partitionSessionPrsForDisplay(
@@ -574,6 +579,81 @@ export function orderSessionPrsForDisplay(
 }
 
 const TOOLTIP_MAX_INDIVIDUAL_TERMINAL_PRS = 2;
+
+/**
+ * Lives in its own component so the per-row attention derivation only runs
+ * while the tooltip portal is actually mounted. Inline JSX in the badge body
+ * would recompute every non-primary PR on each sidebar re-render even though
+ * at most one tooltip is open at a time.
+ */
+function PrTooltipOtherPrs({
+  sessionId,
+  entries,
+  collapsedTerminalCount,
+}: {
+  sessionId: SessionPrBadgeProps['sessionId'];
+  entries: readonly DaemonSessionPrInfo[];
+  collapsedTerminalCount: number;
+}) {
+  const { t } = useI18n();
+  return (
+    <div
+      className={styles.prTooltipOtherSection}
+      data-web-shell-pr-badge-other-prs=""
+    >
+      <div className={styles.prTooltipOtherHeading}>
+        {t('sidebar.sessionPrOtherHeading')}
+      </div>
+      {entries.map((entry, index) => {
+        const entryAttention = derivePrAttention(sessionId, entry);
+        const entryDescribed = describePrAttention(entryAttention, t);
+        const entrySignal =
+          selectPrimaryPrAttentionItem(entryDescribed) ??
+          entryDescribed.items[0];
+        const entryStateLabel = sessionPrStateLabel(
+          t,
+          entry.state,
+          entryAttention.isDraft,
+        );
+        const entryStatusLabel = entrySignal?.label ?? entryStateLabel;
+        return (
+          <div
+            key={`${index}-${entry.number}`}
+            className={styles.prTooltipOtherRow}
+            data-web-shell-pr-badge-other-pr={entry.number}
+          >
+            <SessionPrStateIcon
+              state={entry.state}
+              isDraft={entryAttention.isDraft}
+            />
+            <span className={styles.prTooltipOtherNumber}>#{entry.number}</span>
+            {entryStatusLabel ? (
+              <span
+                className={`${styles.prTooltipOtherStatus} ${
+                  entrySignal
+                    ? TONE_CLASS[entrySignal.tone]
+                    : styles.attentionMuted
+                }`}
+              >
+                {entryStatusLabel}
+              </span>
+            ) : null}
+          </div>
+        );
+      })}
+      {collapsedTerminalCount > 0 ? (
+        <div
+          className={styles.prTooltipOtherSummary}
+          data-web-shell-pr-badge-other-terminal-summary=""
+        >
+          {t('sidebar.sessionPrCompletedCount', {
+            count: collapsedTerminalCount,
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 /**
  * The `#N (+M)` pull-request badge shared by the sidebar session row, the
@@ -770,67 +850,11 @@ export function SessionPrBadge({
             {otherPrs.length > 0 ? (
               <>
                 <div className={styles.prTooltipDivider} />
-                <div
-                  className={styles.prTooltipOtherSection}
-                  data-web-shell-pr-badge-other-prs=""
-                >
-                  <div className={styles.prTooltipOtherHeading}>
-                    {t('sidebar.sessionPrOtherHeading')}
-                  </div>
-                  {listedOtherPrs.map((entry, index) => {
-                    const entryAttention = derivePrAttention(sessionId, entry);
-                    const entryDescribed = describePrAttention(
-                      entryAttention,
-                      t,
-                    );
-                    const entrySignal =
-                      selectPrimaryPrAttentionItem(entryDescribed) ??
-                      entryDescribed.items[0];
-                    const entryStateLabel = sessionPrStateLabel(
-                      t,
-                      entry.state,
-                      entryAttention.isDraft,
-                    );
-                    const entryStatusLabel =
-                      entrySignal?.label ?? entryStateLabel;
-                    return (
-                      <div
-                        key={`${index}-${entry.number}`}
-                        className={styles.prTooltipOtherRow}
-                        data-web-shell-pr-badge-other-pr={entry.number}
-                      >
-                        <SessionPrStateIcon
-                          state={entry.state}
-                          isDraft={entryAttention.isDraft}
-                        />
-                        <span className={styles.prTooltipOtherNumber}>
-                          #{entry.number}
-                        </span>
-                        {entryStatusLabel ? (
-                          <span
-                            className={`${styles.prTooltipOtherStatus} ${
-                              entrySignal
-                                ? TONE_CLASS[entrySignal.tone]
-                                : styles.attentionMuted
-                            }`}
-                          >
-                            {entryStatusLabel}
-                          </span>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                  {collapsedOtherTerminalCount > 0 ? (
-                    <div
-                      className={styles.prTooltipOtherSummary}
-                      data-web-shell-pr-badge-other-terminal-summary=""
-                    >
-                      {t('sidebar.sessionPrCompletedCount', {
-                        count: collapsedOtherTerminalCount,
-                      })}
-                    </div>
-                  ) : null}
-                </div>
+                <PrTooltipOtherPrs
+                  sessionId={sessionId}
+                  entries={listedOtherPrs}
+                  collapsedTerminalCount={collapsedOtherTerminalCount}
+                />
               </>
             ) : null}
           </div>
