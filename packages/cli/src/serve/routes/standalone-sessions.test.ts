@@ -18,6 +18,7 @@ import {
 import { SystemOverloadedError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { sendBridgeError } from '../server/error-response.js';
 import { InvalidCursorError } from '../server/session-list.js';
+import { gzipJsonResponses } from '../gzip-response.js';
 import { registerStandaloneSessionRoutes } from './standalone-sessions.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
@@ -373,6 +374,72 @@ describe('standalone session routes', () => {
       error: 'Invalid cursor: "invalid" is not a valid metadata cursor',
       code: 'invalid_cursor',
     });
+  });
+
+  it('tells pollers to revalidate the standalone list rather than reuse it', async () => {
+    const { app, service } = createHarness();
+
+    const first = await request(app).get('/standalone/sessions');
+    expect(first.status).toBe(200);
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+
+    // The header must not displace the conditional GET this route already
+    // serves: a matching validator still answers an empty 304, and that
+    // response carries the header too.
+    const etag = first.headers['etag'] as string;
+    expect(etag).toBeTruthy();
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('If-None-Match', etag);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
+    expect(revalidated.headers['cache-control']).toBe('private, no-cache');
+    // Revalidation recomputes the listing; it is not a cached replay.
+    expect(service.list).toHaveBeenCalledTimes(2);
+  });
+
+  // The case above mounts a bare app, so it pins the identity path only.
+  // Production mounts gzipJsonResponses ahead of the routes and its compress
+  // branch ends the response itself; this pins the combination the directive
+  // actually depends on.
+  it('revalidates a compressed standalone list behind the gzip middleware', async () => {
+    const { service, mutate } = createHarness();
+    const sessions = Array.from({ length: 8 }, (_, i) => ({
+      sessionId: `session-${i}-0123456789abcdef`,
+      title: `Conversation ${i} with a reasonably long title`,
+      workingDirectory: `/home/user/projects/example-${i}`,
+      createdAt: '2026-12-10T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:05:00.000Z',
+      model: 'qwen3-coder-plus',
+      approvalMode: 'default',
+      state: 'idle',
+    }));
+    service.list.mockResolvedValue({ sessions } as never);
+
+    const app = express();
+    app.use(express.json());
+    app.use(gzipJsonResponses());
+    registerStandaloneSessionRoutes(app, {
+      service: service as unknown as StandaloneSessionService,
+      mutate,
+      sendBridgeError,
+      isWorkspaceTrusted: () => true,
+    });
+
+    const first = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip');
+    expect(first.status).toBe(200);
+    expect(first.headers['content-encoding']).toBe('gzip');
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+    expect(first.headers['etag']).toBeTruthy();
+
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', first.headers['etag'] as string);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
   });
 
   it('aborts a standalone catalog scan when the request disconnects', async () => {
