@@ -8,11 +8,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadSettings, SettingScope } from './settings.js';
+import type { LoadedSettings } from './settings.js';
 import {
   addDisabledEntry,
   collectManagedHooks,
   computeHookKey,
   dedupeEntries,
+  disabledEntryUnion,
   removeDisabledEntries,
   removeHookFromSettings,
   resolveHookTarget,
@@ -335,6 +337,43 @@ describe('hook management with real settings files', () => {
     expect(scopesStillDisabling(settings, hook)).toEqual([
       SettingScope.Workspace,
     ]);
+  });
+
+  it('re-enables a hook disabled only in workspace settings', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    const hook = hooks[0]!;
+    writeDisabledEntries(settings, SettingScope.Workspace, [hook.key]);
+    expect(toggleHookDisabled(settings, { key: hook.key })).toBe(false);
+    expect(
+      (fixture.readWorkspace()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
+  });
+
+  it('treats a minimal settings projection as having no disabled entries', () => {
+    const settings = {
+      merged: { hooks: { disabled: ['merged-only-entry'] } },
+    } as unknown as LoadedSettings;
+    expect(disabledEntryUnion(settings)).toEqual(new Set());
+  });
+
+  it('persists a user-scope toggle in an untrusted workspace', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+    const settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: false,
+    });
+    expect(settings.isTrusted).toBe(false);
+    const { hooks } = collectManagedHooks(settings);
+    const hook = hooks[0]!;
+    expect(toggleHookDisabled(settings, { key: hook.key })).toBe(true);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([hook.key]);
   });
 
   it('removes one hook and keeps its sibling and unrelated keys', () => {

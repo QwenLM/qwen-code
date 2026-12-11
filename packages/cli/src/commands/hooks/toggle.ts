@@ -20,6 +20,7 @@ import {
   loadHookSettings,
   requireTarget,
   runWrite,
+  sanitizeText,
   scopeLabel,
   switchScope,
 } from './common.js';
@@ -65,7 +66,7 @@ export function handleDisable(argv: DisableArgs): void {
     writeStdoutLine(
       `Disabled ${broken.length} broken hook(s) in ${label} settings:`,
     );
-    for (const hook of broken) writeStdoutLine(`  ${hook.key}`);
+    for (const hook of broken) writeStdoutLine(`  ${sanitizeText(hook.key)}`);
     return;
   }
 
@@ -76,7 +77,9 @@ export function handleDisable(argv: DisableArgs): void {
   runWrite(() =>
     writeDisabledEntries(settings, scope, addDisabledEntry(existing, hook.key)),
   );
-  writeStdoutLine(`Added ${hook.key} to hooks.disabled in ${label} settings.`);
+  writeStdoutLine(
+    `Added ${sanitizeText(hook.key)} to hooks.disabled in ${label} settings.`,
+  );
 }
 
 export function handleEnable(argv: EnableArgs): void {
@@ -108,7 +111,7 @@ export function handleEnable(argv: EnableArgs): void {
     ),
   );
   writeStdoutLine(
-    `Removed ${hook.key} from hooks.disabled in ${label} settings.`,
+    `Removed ${sanitizeText(hook.key)} from hooks.disabled in ${label} settings.`,
   );
   const remaining = scopesStillDisabling(settings, hook);
   if (remaining.length > 0) {

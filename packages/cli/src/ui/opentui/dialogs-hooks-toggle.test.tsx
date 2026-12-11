@@ -195,6 +195,39 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(screen.getByText(/Space or d to toggle/)).toBeTruthy();
   });
 
+  it('renders with a minimal settings projection', async () => {
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND])}
+        settings={{ merged: {} } as LoadedSettings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    expect(screen.getByText('Hooks')).toBeTruthy();
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/broken/)).toBeTruthy();
+  });
+
+  it('does not toggle before a hook row is selected', async () => {
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND])}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('d');
+    await press('space');
+    expect(onToggleHook).not.toHaveBeenCalled();
+    await press('return');
+    expect(screen.getByText('PreToolUse - Matchers')).toBeTruthy();
+  });
+
   it('calls onToggleHook with the selected row on d', async () => {
     const onToggleHook = vi.fn();
     render(

@@ -5,8 +5,12 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
-import { toggleHookDisabled } from '../../../config/hook-management.js';
+import {
+  scopesStillDisabling,
+  toggleHookDisabled,
+} from '../../../config/hook-management.js';
 import { reloadHooksFromSettings } from '../../../config/hook-reload.js';
 import { t } from '../../../i18n/index.js';
 
@@ -41,9 +45,22 @@ export async function toggleHookFromDialog(
       const reloadError = await reloadHooksFromSettings(config, settings);
       if (reloadError) throw reloadError;
     }
-    return disabled
-      ? t('Hook disabled in user settings.')
-      : t('Hook enabled in user settings.');
+    if (!disabled) return t('Hook enabled in user settings.');
+    const remaining = scopesStillDisabling(settings, target);
+    if (remaining.some((scope) => scope !== SettingScope.User)) {
+      return t('Still disabled by hooks.disabled in: {{scopes}}.', {
+        scopes: remaining
+          .map((scope) =>
+            scope === SettingScope.Workspace
+              ? 'workspace'
+              : scope === SettingScope.User
+                ? 'user'
+                : 'system',
+          )
+          .join(', '),
+      });
+    }
+    return t('Hook disabled in user settings.');
   } catch (error) {
     return t('Failed to toggle hook: {{error}}', {
       error: error instanceof Error ? error.message : String(error),

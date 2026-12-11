@@ -133,7 +133,13 @@ export function readDisabledEntries(
   settings: LoadedSettings,
   scope: SettingScope,
 ): string[] {
-  const hooks = settings.forScope(scope).settings.hooks as
+  // Native-render harnesses may supply only `{ merged }`; a missing scope
+  // contributes no disabled entries instead of breaking dialog rendering.
+  const settingsFile =
+    typeof settings.forScope === 'function'
+      ? settings.forScope(scope)
+      : undefined;
+  const hooks = (settingsFile?.settings ?? {}).hooks as
     | Record<string, unknown>
     | undefined;
   if (!isRecord(hooks)) return [];
@@ -162,7 +168,7 @@ export function disabledEntryUnion(settings: LoadedSettings): Set<string> {
 /** Scopes whose disabled list still names this hook, by key or by name. */
 export function scopesStillDisabling(
   settings: LoadedSettings,
-  hook: ManagedHook,
+  hook: Pick<ManagedHook, 'key' | 'name'>,
 ): SettingScope[] {
   return DISABLED_SCOPES.filter((scope) => {
     const entries = readDisabledEntries(settings, scope);
@@ -320,27 +326,40 @@ export function writeDisableAllHooks(
 }
 
 /**
- * Flips one hook's persisted switch and returns whether it is now disabled.
- * Always writes the user scope: that file is writable even in an untrusted
- * folder, and the union of the scopes' lists makes the entry disable a hook
- * defined in the workspace, system or an extension just the same.
+ * Flips one hook's persisted switch and returns whether it remains disabled.
+ * Disabling always writes the user scope, which is writable in an untrusted
+ * folder. Enabling removes the identity from the user and workspace files;
+ * administrator-owned scopes are never edited.
  */
 export function toggleHookDisabled(
   settings: LoadedSettings,
   target: { key: string; name?: string },
 ): boolean {
-  const entries = readDisabledEntries(settings, SettingScope.User);
   const identities =
     target.name !== undefined ? [target.key, target.name] : [target.key];
-  const wasDisabled = identities.some((identity) => entries.includes(identity));
+  const wasDisabled = scopesStillDisabling(settings, target).length > 0;
+  if (wasDisabled) {
+    for (const scope of [SettingScope.User, SettingScope.Workspace]) {
+      const entries = readDisabledEntries(settings, scope);
+      if (identities.some((identity) => entries.includes(identity))) {
+        writeDisabledEntries(
+          settings,
+          scope,
+          removeDisabledEntries(entries, identities),
+        );
+      }
+    }
+    return scopesStillDisabling(settings, target).length > 0;
+  }
   writeDisabledEntries(
     settings,
     SettingScope.User,
-    wasDisabled
-      ? removeDisabledEntries(entries, identities)
-      : addDisabledEntry(entries, target.key),
+    addDisabledEntry(
+      readDisabledEntries(settings, SettingScope.User),
+      target.key,
+    ),
   );
-  return !wasDisabled;
+  return true;
 }
 
 /**

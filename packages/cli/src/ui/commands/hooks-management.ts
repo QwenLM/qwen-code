@@ -19,6 +19,7 @@ import {
   writeDisabledEntries,
 } from '../../config/hook-management.js';
 import type { ManagedHook } from '../../config/hook-management.js';
+import { sanitizeText } from '../../commands/hooks/common.js';
 
 export interface HooksManagementRequest {
   action: 'doctor' | 'disable' | 'enable';
@@ -82,12 +83,16 @@ function resolveTarget(
   if (resolution.reason === 'ambiguous') {
     return {
       error: t('"{{target}}" matches more than one hook: {{candidates}}', {
-        target,
-        candidates: resolution.candidates.map((hook) => hook.key).join(', '),
+        target: sanitizeText(target),
+        candidates: resolution.candidates
+          .map((hook) => sanitizeText(hook.key))
+          .join(', '),
       }),
     };
   }
-  return { error: t('No hook matches "{{target}}".', { target }) };
+  return {
+    error: t('No hook matches "{{target}}".', { target: sanitizeText(target) }),
+  };
 }
 
 /** The single positional target, or the usage error it violates. */
@@ -121,10 +126,10 @@ function doctorReport(settings: LoadedSettings): string {
     return output + t('No hook problems found.');
   }
   for (const hook of found) {
-    output += `- [${hook.health.status}] \`${hook.key}\` (${scopeName(hook.scope)} · ${hook.eventName})\n`;
-    output += `  ${hook.health.message ?? ''}\n`;
+    output += `- [${hook.health.status}] \`${sanitizeText(hook.key)}\` (${scopeName(hook.scope)} · ${hook.eventName})\n`;
+    output += `  ${sanitizeText(hook.health.message ?? '')}\n`;
     if (hook.health.status === 'broken') {
-      output += `  ${t('Disable: /hooks disable {{key}}', { key: hook.key })}\n`;
+      output += `  ${t('Disable: /hooks disable {{key}}', { key: sanitizeText(hook.key) })}\n`;
     }
   }
   if (broken.length > 0) {
@@ -180,7 +185,7 @@ export async function runHooksManagementSubcommand(
             count: String(broken.length),
           }) +
           '\n' +
-          broken.map((hook) => `- \`${hook.key}\``).join('\n');
+          broken.map((hook) => `- \`${sanitizeText(hook.key)}\``).join('\n');
       } else {
         const picked = singleTarget(
           request,
@@ -198,7 +203,7 @@ export async function runHooksManagementSubcommand(
           ),
         );
         summary = t('Added {{key}} to hooks.disabled in user settings.', {
-          key: resolved.hook.key,
+          key: sanitizeText(resolved.hook.key),
         });
       }
     } else {
@@ -225,7 +230,7 @@ export async function runHooksManagementSubcommand(
           removeDisabledEntries(readDisabledEntries(settings, scope), drop),
         );
         summary = t('Removed {{key}} from hooks.disabled in user settings.', {
-          key: hook.key,
+          key: sanitizeText(hook.key),
         });
         const remaining = scopesStillDisabling(settings, hook);
         if (remaining.length > 0) {

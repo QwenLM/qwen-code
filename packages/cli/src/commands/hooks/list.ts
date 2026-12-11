@@ -41,7 +41,7 @@ export function handleList(argv: ListArgs): void {
   }
 
   for (const hook of rows) {
-    writeStdoutLine(hook.key);
+    writeStdoutLine(sanitizeText(hook.key));
     writeStdoutLine(
       `  ${hookAttributeLine(hook, disableAllHooks)} — ${sanitizeText(hook.displayText)}`,
     );

@@ -140,6 +140,26 @@ describe('qwen hooks list', () => {
     expect(text).not.toContain('user · Stop');
   });
 
+  it('sanitizes control characters in a hook key', () => {
+    fixture.writeUser({
+      hooks: hookBlock(
+        'PreToolUse',
+        [commandHook('/Users/dev/no-tool')],
+        'Bash\x1b[31m\nInjected',
+      ),
+    });
+    handleList({});
+    for (const line of state.out) {
+      expect(line).not.toContain('\x1b');
+    }
+    state.out = [];
+    handleList({ json: true });
+    const row = state.out
+      .map((line) => JSON.parse(line))
+      .find((value) => value.eventName === 'PreToolUse')!;
+    expect(row.hookKey).toContain('\x1b[31m\nInjected');
+  });
+
   it('reports an empty configuration', () => {
     fixture.writeUser({});
     fixture.writeWorkspace({});

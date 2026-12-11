@@ -129,7 +129,7 @@ export function requireTarget(
     writeStderrLine(`Error: "${target}" matches more than one hook:`);
     for (const candidate of resolution.candidates) {
       writeStderrLine(
-        `  ${candidate.key}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
+        `  ${sanitizeText(candidate.key)}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
       );
     }
     process.exit(1);

@@ -8,9 +8,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { loadSettings } from '../../../config/settings.js';
+import { loadSettings, SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
-import { computeHookKey } from '../../../config/hook-management.js';
+import {
+  computeHookKey,
+  writeDisabledEntries,
+} from '../../../config/hook-management.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   commandHook,
@@ -106,6 +109,14 @@ describe('toggleHookFromDialog', () => {
     const notice = await toggleHookFromDialog(config(), settings, { key });
     expect(notice).toContain('System settings could not be read');
     expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
+  it('reports a remaining system disable without editing that file', async () => {
+    writeDisabledEntries(settings, SettingScope.System, [key]);
+    const notice = await toggleHookFromDialog(undefined, settings, { key });
+    expect(notice).toContain('Still disabled by hooks.disabled');
+    expect(notice).toContain('system');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
   it('still persists without a config to reload', async () => {

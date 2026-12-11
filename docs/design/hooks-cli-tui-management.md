@@ -265,6 +265,10 @@ searching user then workspace; an explicit scope restricts the search.
 pipeline never receives prose. Human output sanitizes hook-derived text before
 it reaches the terminal, following the `sessions list` precedent.
 
+Each suggested per-hook disable command shell-escapes its key with the existing
+`escapeShellArg` utility: a matcher containing whitespace, shell metacharacters or
+command substitutions remains one argument when pasted, never another command.
+
 Exit codes: 0 on success, 1 on a not-found, ambiguous or refused target and on a
 write failure. `doctor` exits 0 even when it reports broken hooks; the report is
 the product, and a non-zero status would break `doctor --json | jq`.
@@ -298,11 +302,13 @@ The Ink dialog toggles from the handler list and the hook detail view. The
 OpenTUI dialog toggles from its handlers step and its detail step. Navigation,
 Enter and Escape behaviour are unchanged.
 
-TUI toggles always write to the user scope. One rule avoids the trust branch
-entirely: the user file is writable in an untrusted folder, and the union means
-the entry disables a project or system hook just the same. The notice names the
-scope written. Session hooks are not toggleable: they are registered in memory
-by a skill or the SDK and have no settings entry to persist.
+Disabling from a TUI writes the user scope: that file is writable in an
+untrusted folder, and the union means the entry disables a project or system
+hook just the same. Enabling removes both key and name forms from the user and
+workspace lists. Administrator-owned scopes are never edited; if one still
+disables the hook, the notice names the remaining scope instead of claiming an
+enable. Session hooks are not toggleable: they are registered in memory by a
+skill or the SDK and have no settings entry to persist.
 
 After a toggle the dialog recomputes its rows from the settings it just wrote,
 so the marker reflects the new state without closing the dialog. Both dialogs
@@ -311,8 +317,11 @@ way and report the same outcome.
 
 The OpenTUI detail view already carries the registry's own status field, so the
 persisted switch is labelled by its config key rather than adding a second
-status row. In a handler row the registry's disabled reason wins; the persisted
-switch is shown only for a row the registry still runs.
+status row. Health and disabled-list membership are memoized on the listing, not
+re-probed synchronously on every selection keypress. In a handler row the
+registry's disabled reason wins; the persisted switch is shown only for a row the
+registry still runs. The toggle key is consumed only when the current step has a
+hook row to act on.
 
 ## Design decisions and rationale
 
@@ -333,8 +342,10 @@ switch is shown only for a row the registry still runs.
   them from `disable --broken`, which is the one command that fixes the reported
   case, and a path that happens to exist here still does not make the hook
   portable.
-- **User scope as the TUI write target.** A single rule with no trust edge case,
-  and the union makes it effective for hooks defined elsewhere.
+- **Symmetric writable-scope handling.** Disabling always goes to the user scope,
+  while enabling clears the user and workspace entries rather than appending a
+  contradictory user entry when the hook is disabled only in workspace settings.
+  A remaining administrator entry is surfaced, not edited or hidden.
 - **`doctor` exits 0 with findings.** The report is the deliverable; a non-zero
   exit would make the JSON form unusable in a pipeline.
 

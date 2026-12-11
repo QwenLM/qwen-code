@@ -16,6 +16,7 @@ import {
   loadHookSettings,
   requireTarget,
   runWrite,
+  sanitizeText,
   scopeLabel,
 } from './common.js';
 
@@ -46,7 +47,7 @@ export function handleRemove(argv: RemoveArgs): void {
   const hook = requireTarget(pool, argv.target);
   runWrite(() => removeHookFromSettings(settings, hook));
   writeStdoutLine(
-    `Removed ${hook.key} from ${scopeLabel(hook.scope)} settings.`,
+    `Removed ${sanitizeText(hook.key)} from ${scopeLabel(hook.scope)} settings.`,
   );
 }
 

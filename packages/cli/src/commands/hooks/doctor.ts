@@ -8,6 +8,10 @@ import type { Argv, CommandModule } from 'yargs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { ManagedHook } from '../../config/hook-management.js';
 import {
+  escapeShellArg,
+  getShellConfiguration,
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import {
   hookToJson,
   listManagedHooks,
   sanitizeText,
@@ -24,7 +28,7 @@ function findings(hooks: readonly ManagedHook[]): ManagedHook[] {
 
 /** The command a user can paste to silence one broken hook. */
 function disableSuggestion(hook: ManagedHook): string {
-  return `qwen hooks disable ${hook.key}`;
+  return `qwen hooks disable ${escapeShellArg(sanitizeText(hook.key), getShellConfiguration().shell)}`;
 }
 
 export function handleDoctor(argv: DoctorArgs): void {
@@ -59,7 +63,7 @@ export function handleDoctor(argv: DoctorArgs): void {
   }
   for (const hook of found) {
     writeStdoutLine(
-      `[${hook.health.status}] ${hook.key}  ${scopeLabel(hook.scope)} · ${hook.eventName}`,
+      `[${hook.health.status}] ${sanitizeText(hook.key)}  ${scopeLabel(hook.scope)} · ${hook.eventName}`,
     );
     writeStdoutLine(`  ${sanitizeText(hook.health.message ?? '')}`);
     if (hook.health.status === 'broken') {

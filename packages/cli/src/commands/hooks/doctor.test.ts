@@ -5,6 +5,13 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import {
+  escapeShellArg,
+  getShellConfiguration,
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
   commandHook,
   createHookSettingsFixture,
@@ -78,7 +85,7 @@ describe('qwen hooks doctor', () => {
   it('prints a pasteable disable command for each broken hook', () => {
     handleDoctor({});
     const suggestions = state.out.filter((line) =>
-      line.trimStart().startsWith('disable: qwen hooks disable v1:'),
+      line.trimStart().startsWith('disable: qwen hooks disable '),
     );
     expect(suggestions).toHaveLength(2);
     expect(state.out.join('\n')).toContain(
@@ -108,10 +115,51 @@ describe('qwen hooks doctor', () => {
     expect(broken).toHaveLength(2);
     for (const finding of broken) {
       expect(finding.disableCommand).toBe(
-        `qwen hooks disable ${finding.hookKey}`,
+        `qwen hooks disable ${escapeShellArg(finding.hookKey, getShellConfiguration().shell)}`,
       );
     }
     exit.mockRestore();
+  });
+
+  it('shell-quotes a hookKey before pasting it into a command', () => {
+    const marker = path.join(fixture.root, 'injected');
+    const capture = path.join(fixture.root, 'argv');
+    const matcher = `Bash $(touch ${marker})`;
+    fixture.writeUser({
+      hooks: hookBlock(
+        'PreToolUse',
+        [commandHook('/Users/dev/no-tool')],
+        matcher,
+      ),
+    });
+    handleDoctor({});
+    const suggestion = state.out
+      .find((line) => line.trimStart().startsWith('disable: '))!
+      .trim();
+    const bin = path.join(fixture.root, 'bin');
+    fs.mkdirSync(bin);
+    const command = 'qwen ' + suggestion.slice('disable: '.length);
+    if (process.platform === 'win32') {
+      expect(command).toContain(marker);
+      expect(fs.existsSync(marker)).toBe(false);
+      return;
+    }
+    fs.writeFileSync(
+      path.join(bin, 'qwen'),
+      '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
+      { mode: 0o755 },
+    );
+    execFileSync('/bin/bash', ['-c', command], {
+      env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
+    });
+    const args = fs.readFileSync(capture, 'utf8').trimEnd().split('\n');
+    expect(args).toEqual([
+      'qwen',
+      'hooks',
+      'disable',
+      expect.stringContaining(':Bash $(touch '),
+    ]);
+    expect(fs.existsSync(marker)).toBe(false);
   });
 
   it('reports a healthy configuration', () => {

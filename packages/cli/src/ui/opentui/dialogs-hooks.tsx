@@ -7,7 +7,7 @@
  */
 
 /**
- * OpenTUI /hooks: a read-only browser over the hooks this session can run,
+ * OpenTUI /hooks: a health and enable/disable manager for configured hooks,
  * moving from events to matchers to hooks to one hook's details, like the
  * ink HooksManagementDialog. The rows come from core `buildHooksListing`, so
  * they carry the registry's real enabled state and include the hooks skills,
@@ -238,11 +238,6 @@ export function hookStatusText(row: HooksListingRow): string {
     : t('disabled');
 }
 
-/** Static health of one listed row, from the hook it would run. */
-function hookRowHealth(row: HooksListingRow): HookHealthStatus {
-  return inspectHookHealth(row.config);
-}
-
 /** Whether some scope's `hooks.disabled` names this row, by key or by name. */
 function isRowDisabledByList(
   row: HooksListingRow,
@@ -256,14 +251,15 @@ function isRowDisabledByList(
 
 function rowDetailExtras(
   row: HooksListingRow,
-  disabled: ReadonlySet<string>,
+  healthByRow: ReadonlyMap<HooksListingRow, HookHealthStatus>,
+  disabledByListRows: ReadonlySet<HooksListingRow>,
 ): Array<[label: string, value: string]> {
   const extras: Array<[string, string]> = [];
-  const health = hookRowHealth(row);
-  if (health.status !== 'ok') {
+  const health = healthByRow.get(row);
+  if (health && health.status !== 'ok') {
     extras.push([t('Health:'), `[${health.status}] ${health.message ?? ''}`]);
   }
-  if (isRowDisabledByList(row, disabled)) {
+  if (disabledByListRows.has(row)) {
     // The registry's own Status field is already in hookDetailFields; name
     // the persisted switch by its config key so the two cannot be confused.
     extras.push(['hooks.disabled:', t('disabled (hooks.disabled)')]);
@@ -375,6 +371,21 @@ export function OpenTuiHooksDialog({
     () => disabledEntryUnion(settings),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- same invalidation trigger as the listing above
     [settings, refreshToken],
+  );
+  // Probe once when the listing changes, not on every selection keypress.
+  const healthByRow = useMemo(
+    () =>
+      new Map<HooksListingRow, HookHealthStatus>(
+        listing.rows.map((row) => [row, inspectHookHealth(row.config)]),
+      ),
+    [listing.rows],
+  );
+  const disabledByListRows = useMemo(
+    () =>
+      new Set(
+        listing.rows.filter((row) => isRowDisabledByList(row, disabledEntries)),
+      ),
+    [listing.rows, disabledEntries],
   );
   const [view, setView] = useState<HooksDialogView>({ step: 'events' });
 
@@ -571,8 +582,10 @@ export function OpenTuiHooksDialog({
           : view.step === 'detail'
             ? handlerRows[view.index]
             : undefined;
-      if (row) void onToggleHook?.(row);
-      return;
+      if (row) {
+        void onToggleHook?.(row);
+        return;
+      }
     }
     if (name !== 'escape') return;
     const previous = previousHooksDialogView(view);
@@ -756,9 +769,9 @@ export function OpenTuiHooksDialog({
                 ? `${row.hookType} async`
                 : row.hookType;
               const budget = labelBudget(handlerItems.length);
-              const health = hookRowHealth(row);
+              const health = healthByRow.get(row);
               const healthRun =
-                health.status === 'ok' ? '' : `[${health.status}] `;
+                health && health.status !== 'ok' ? `[${health.status}] ` : '';
               const mainRun = clipToWidth(
                 sanitizeTerminalLine(
                   `[${type}] ${healthRun}${row.displayText}`,
@@ -769,7 +782,7 @@ export function OpenTuiHooksDialog({
                 `  · ${formatSourceLabel(row.source)}`,
                 Math.max(0, budget - getCachedStringWidth(mainRun)),
               );
-              const listDisabled = isRowDisabledByList(row, disabledEntries);
+              const listDisabled = disabledByListRows.has(row);
               // The registry's reason wins when it already disables the row;
               // the persisted switch is shown only for a row it still runs.
               const disabledLabel = !row.enabled
@@ -828,7 +841,7 @@ export function OpenTuiHooksDialog({
         ) : null}
         {[
           ...hookDetailFields(row),
-          ...rowDetailExtras(row, disabledEntries),
+          ...rowDetailExtras(row, healthByRow, disabledByListRows),
         ].map(([label, value]) => (
           <box
             key={label}
