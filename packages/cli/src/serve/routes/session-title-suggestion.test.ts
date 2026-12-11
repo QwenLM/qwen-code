@@ -280,6 +280,42 @@ describe('session-title-suggestion routes', () => {
     expect(res.body.code).toBe('session_workspace_conflict');
   });
 
+  it('returns 503 for an unavailable live owner without calling either bridge', async () => {
+    const suggestA = vi.fn();
+    const suggestB = vi.fn();
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      suggestImpl: suggestA,
+    });
+    const rtB = makeRuntime({
+      workspaceId: 'ws-b',
+      workspaceCwd: wsB,
+      runtimeBaseDir,
+      primary: false,
+      trusted: true,
+      suggestImpl: suggestB,
+    });
+    const { app, registry } = buildApp([rtA, rtB]);
+    vi.spyOn(registry, 'resolveLiveSessionOwner').mockReturnValue({
+      kind: 'unavailable',
+    });
+
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(wsB)}/session/${SESSION_A}/title/suggest`,
+      )
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(suggestA).not.toHaveBeenCalled();
+    expect(suggestB).not.toHaveBeenCalled();
+  });
+
   it('fails closed with 500 ambiguous_session_owner when the session is live in two workspaces', async () => {
     const suggestA = vi.fn();
     const suggestB = vi.fn();

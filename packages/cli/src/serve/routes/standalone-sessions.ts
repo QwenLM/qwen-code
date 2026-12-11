@@ -29,6 +29,7 @@ import {
   sessionExportFormatValues,
   writeSessionExportBody,
 } from '../server/session-export.js';
+import { isClientDisconnected } from '../server/client-disconnect.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 
 const MAX_PAGE_SIZE = 100;
@@ -556,6 +557,9 @@ export function registerStandaloneSessionRoutes(
             }
           };
           res.once('close', onResponseClose);
+          if (isClientDisconnected(res)) {
+            suggestAbort.abort();
+          }
           try {
             const result = await deps.service.suggestTitle(
               req.params['id'] ?? '',

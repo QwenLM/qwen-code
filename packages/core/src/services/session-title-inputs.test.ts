@@ -280,13 +280,88 @@ describe('extractSessionTitleInputs', () => {
     expect(inputs.history.some((entry) => entry.role === 'user')).toBe(true);
   });
 
+  it('keeps every prompt after a long final turn without exceeding the API-history cap', () => {
+    const records: ChatRecord[] = [];
+    for (let p = 0; p < 5; p++) {
+      records.push(
+        makeRecord({
+          uuid: `u-${p}`,
+          parentUuid: p === 0 ? null : `a-${p - 1}`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt-${p}` }] },
+          systemPayload: { displayText: `prompt-${p}`, hookContext: '' },
+        }),
+        makeRecord({
+          uuid: `a-${p}`,
+          parentUuid: `u-${p}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `answer-${p}` }] },
+        }),
+      );
+    }
+    for (let s = 0; s < 510; s++) {
+      records.push(
+        makeRecord({
+          uuid: `step-${s}`,
+          parentUuid: s === 0 ? 'a-4' : `step-${s - 1}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `step-${s}` }] },
+        }),
+      );
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    expect(inputs.userDisplayTexts).toEqual([
+      'prompt-0',
+      'prompt-1',
+      'prompt-2',
+      'prompt-3',
+      'prompt-4',
+    ]);
+    expect(inputs.history).toHaveLength(MAX_TITLE_TAIL_RECORDS);
+    expect(inputs.history.at(-1)?.parts?.[0]?.text).toBe('step-509');
+  });
+
+  it('retains the latest twenty prompts even when they straddle the record cap', () => {
+    const records: ChatRecord[] = [];
+    for (let p = 0; p < 21; p++) {
+      records.push(
+        makeRecord({
+          uuid: `u-${p}`,
+          parentUuid: p === 0 ? null : `a-${p - 1}-19`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `prompt-${p}` }] },
+          systemPayload: { displayText: `prompt-${p}`, hookContext: '' },
+        }),
+      );
+      for (let s = 0; s < 20; s++) {
+        records.push(
+          makeRecord({
+            uuid: `a-${p}-${s}`,
+            parentUuid: s === 0 ? `u-${p}` : `a-${p}-${s - 1}`,
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: `step-${p}-${s}` }] },
+          }),
+        );
+      }
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    expect(inputs.userDisplayTexts).toEqual(
+      Array.from({ length: 20 }, (_, p) => `prompt-${p + 1}`),
+    );
+    expect(inputs.history.length).toBeLessThanOrEqual(MAX_TITLE_TAIL_RECORDS);
+  });
+
   it('keeps the only prompt when a single long turn exceeds the record cap', async () => {
     const records: ChatRecord[] = [
       makeRecord({
         uuid: 'u-0',
         type: 'user',
         message: { role: 'user', parts: [{ text: 'Long single turn' }] },
-        systemPayload: { displayText: 'Long single turn', hookContext: '' },
+        // Older persisted user records can omit the display projection.
       }),
     ];
     for (let i = 0; i < 600; i++) {
@@ -302,10 +377,10 @@ describe('extractSessionTitleInputs', () => {
 
     const inputs = extractSessionTitleInputs(records);
 
-    // The bounded scan finds no prompt inside the cap; the slicer must walk
-    // back to the only prompt instead of returning an assistant-only tail.
     expect(inputs.userDisplayTexts).toEqual(['Long single turn']);
-    expect(inputs.history[0]?.role).toBe('user');
+    expect(inputs.history[0]?.role).toBe('model');
+    expect(inputs.history).toHaveLength(MAX_TITLE_TAIL_RECORDS);
+    expect(inputs.history.at(-1)?.parts?.[0]?.text).toBe('step-599');
 
     const config = {
       getFastModel: () => 'fast',
@@ -325,7 +400,7 @@ describe('extractSessionTitleInputs', () => {
         modPromptKeys: inputs.modPromptKeys,
       },
     );
-    expect(outcome.ok).toBe(true);
+    expect(outcome).toMatchObject({ ok: true });
   });
 
   it('caps the cold projection at the recorder’s shared window constant', () => {

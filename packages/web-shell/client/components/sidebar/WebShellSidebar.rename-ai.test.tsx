@@ -100,7 +100,11 @@ if (typeof window !== 'undefined' && !window.localStorage) {
 
 const aiCapabilities = {
   qwenCodeVersion: '1.2.3',
-  features: ['workspace_session_metadata', 'session_title_suggestion'],
+  features: [
+    'workspace_session_metadata',
+    'workspace_qualified_rest_core',
+    'session_title_suggestion',
+  ],
 };
 const noAiCapabilities = {
   qwenCodeVersion: '1.2.3',
@@ -152,6 +156,8 @@ beforeEach(() => {
   useSessionCatalogQueries.mockReturnValue([]);
   loadSession.mockReset();
   workspace.client.updateSessionMetadata.mockClear();
+  workspace.client.suggestSessionTitle.mockClear();
+  workspace.client.suggestStandaloneSessionTitle.mockClear();
   workspace.client.workspaceByCwd.mockClear();
   refreshWorkspace.mockClear();
 });
@@ -162,10 +168,12 @@ afterEach(() => {
   window.localStorage.clear();
 });
 
-async function openRenameEditor(): Promise<void> {
-  const trigger = container.querySelector<HTMLButtonElement>(
-    'button[aria-label="More actions"]',
-  );
+async function openRenameEditor(index = 0): Promise<void> {
+  const trigger = Array.from(
+    container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    ),
+  )[index];
   expect(trigger).not.toBeNull();
   act(() => {
     trigger!.dispatchEvent(
@@ -197,12 +205,37 @@ describe('WebShellSidebar rename AI wiring', () => {
     expect(aiButton()).not.toBeNull();
   });
 
-  it('omits the per-row AI title button without the capability', async () => {
-    connection.capabilities = noAiCapabilities;
+  it('omits the button when only the selected workspace lacks the capability', async () => {
     workspace.capabilities = noAiCapabilities;
     renderSidebar();
     await flushSidebar();
     await openRenameEditor();
     expect(aiButton()).toBeNull();
+  });
+
+  it('uses only the selected workspace capability, not the connection envelope', async () => {
+    connection.capabilities = noAiCapabilities;
+    renderSidebar();
+    await flushSidebar();
+    await openRenameEditor();
+    expect(aiButton()).not.toBeNull();
+  });
+
+  it('requests a title for the selected row, not a sibling session', async () => {
+    active.sessions = [makeSession('s1'), makeSession('s2')];
+    active.data = active.sessions;
+    renderSidebar();
+    await flushSidebar();
+    await openRenameEditor(1);
+
+    await act(async () => {
+      aiButton()?.click();
+    });
+
+    expect(workspace.client.suggestSessionTitle).toHaveBeenCalledOnce();
+    expect(workspace.client.suggestSessionTitle).toHaveBeenCalledWith('s2', {
+      signal: expect.any(AbortSignal),
+    });
+    expect(document.querySelector('input')?.value).toBe('Suggested row title');
   });
 });

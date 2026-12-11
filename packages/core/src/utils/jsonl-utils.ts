@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomicFileWrite.js';
 import readline from 'node:readline';
-import { addAbortSignal, type Readable } from 'node:stream';
+import { addAbortSignal, Readable } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { Mutex } from 'async-mutex';
 import {
@@ -40,7 +40,15 @@ const debugLogger = createDebugLogger('JSONL');
 type JsonlReadOptions = {
   throwOnNonEnoentError?: boolean;
   onIncompleteRead?: () => void;
+  maxBytes?: number;
 };
+
+export class JsonlTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`JSONL input exceeds the ${maxBytes}-byte limit`);
+    this.name = 'JsonlTooLargeError';
+  }
+}
 
 type JsonlReadLinesOptions = {
   signal?: AbortSignal;
@@ -315,9 +323,25 @@ export async function read<T = unknown>(
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    fileStream = fs.createReadStream(filePath);
+    fileStream = fs.createReadStream(filePath, {
+      ...(options.maxBytes !== undefined ? { end: options.maxBytes } : {}),
+    });
+    let replay: Readable | undefined;
+    if (options.maxBytes !== undefined) {
+      // Stat checks alone cannot protect a transcript that grows afterward.
+      const chunks: Uint8Array[] = [];
+      let byteLength = 0;
+      for await (const chunk of fileStream as AsyncIterable<Uint8Array>) {
+        chunks.push(chunk);
+        byteLength += chunk.byteLength;
+      }
+      if (byteLength > options.maxBytes) {
+        throw new JsonlTooLargeError(options.maxBytes);
+      }
+      replay = Readable.from(Buffer.concat(chunks, byteLength));
+    }
     rl = readline.createInterface({
-      input: fileStream,
+      input: replay ?? fileStream,
       crlfDelay: Infinity,
     });
 
@@ -335,7 +359,10 @@ export async function read<T = unknown>(
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       options.onIncompleteRead?.();
       debugLogger.error(`Error reading ${filePath}:`, error);
-      if (options.throwOnNonEnoentError) {
+      if (
+        error instanceof JsonlTooLargeError ||
+        options.throwOnNonEnoentError
+      ) {
         throw error;
       }
     }

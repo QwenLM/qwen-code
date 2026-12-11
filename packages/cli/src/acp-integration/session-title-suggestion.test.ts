@@ -5,9 +5,20 @@
  */
 
 import path from 'node:path';
+import {
+  appendFile,
+  mkdir,
+  mkdtemp,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import type { Content } from '@google/genai';
 import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from '@qwen-code/acp-bridge';
 import {
@@ -243,6 +254,22 @@ describe('handleSessionTitleSuggest', () => {
     expect(createSessionService).not.toHaveBeenCalled();
   });
 
+  it('does not collide with a same-id workspace controller when cancelling a title', () => {
+    const titleControllers = new Map([
+      ['title-suggest:shared', new AbortController()],
+    ]);
+    const workspaceControllers = new Map([['shared', new AbortController()]]);
+
+    expect(
+      cancelSessionTitleSuggestion(titleControllers, { requestId: 'shared' }),
+    ).toEqual({ requestId: 'shared', cancelled: true });
+    expect(titleControllers.size).toBe(0);
+    expect(workspaceControllers.get('shared')?.signal.aborted).toBe(false);
+
+    abortControllerMaps(workspaceControllers, titleControllers);
+    expect(workspaceControllers.size).toBe(0);
+  });
+
   it('rejects a cold session on a managed host without reading local storage', async () => {
     const { config: workspaceConfig } = makeConfig();
     const createSessionService = vi.fn(() => ({
@@ -261,7 +288,7 @@ describe('handleSessionTitleSuggest', () => {
 
     await expect(
       handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ code: -32002 });
     expect(createSessionService).not.toHaveBeenCalled();
   });
 
@@ -384,6 +411,7 @@ describe('handleSessionTitleSuggest', () => {
       worktreeRoot: '/tmp/wt',
     });
     expect(loadSession).toHaveBeenCalledWith(VALID_ID, {
+      maxBytes: COLD_TITLE_SUGGESTION_MAX_BYTES,
       throwOnNonEnoentError: true,
     });
     expect(loadArchivedSession).not.toHaveBeenCalled();
@@ -462,9 +490,172 @@ describe('handleSessionTitleSuggest', () => {
     );
   });
 
+  it('accepts an active transcript exactly at the cold byte cap', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const loadSession = vi.fn(async () => makeResumedData(VALID_ID));
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        loadSession,
+        loadArchivedSession: vi.fn(),
+      }),
+      statFile: vi.fn(async () => ({ size: COLD_TITLE_SUGGESTION_MAX_BYTES })),
+    };
+
+    await expect(
+      handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
+    ).resolves.toEqual({
+      sessionId: VALID_ID,
+      title: 'Add AI title button to rename',
+    });
+    expect(loadSession).toHaveBeenCalledWith(VALID_ID, {
+      maxBytes: COLD_TITLE_SUGGESTION_MAX_BYTES,
+      throwOnNonEnoentError: true,
+    });
+  });
+
+  it('falls through to loading when the active transcript stat reports ENOENT', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const loadSession = vi.fn(async () => makeResumedData(VALID_ID));
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        loadSession,
+        loadArchivedSession: vi.fn(),
+      }),
+      statFile: vi.fn(async () => {
+        throw Object.assign(new Error('file vanished'), { code: 'ENOENT' });
+      }),
+    };
+
+    await expect(
+      handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
+    ).resolves.toMatchObject({ title: 'Add AI title button to rename' });
+    expect(loadSession).toHaveBeenCalledOnce();
+  });
+
+  it('propagates non-ENOENT active stat errors', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        loadSession: vi.fn(),
+        loadArchivedSession: vi.fn(),
+      }),
+      statFile: vi.fn(async () => {
+        throw Object.assign(new Error('permission denied'), {
+          code: 'EACCES',
+        });
+      }),
+    };
+
+    await expect(
+      handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
+    ).rejects.toThrow('permission denied');
+  });
+
+  it('rejects a transcript appended after the outer stat before loading', async () => {
+    const root = await mkdtemp(path.join(tmpdir(), 'title-cap-race-'));
+    const workspace = path.join(root, 'workspace');
+    const qwenHome = path.join(root, '.qwen');
+    const { config: workspaceConfig, generateJson } = makeConfig();
+    vi.spyOn(workspaceConfig, 'getTargetDir').mockReturnValue(workspace);
+    try {
+      await mkdir(workspace, { recursive: true });
+      const filePath = await Storage.runWithRuntimeBaseDir(
+        qwenHome,
+        workspace,
+        () => {
+          const service = new SessionService(workspace);
+          return path.join(
+            service.getChatsDirForArchiveState('active'),
+            `${VALID_ID}.jsonl`,
+          );
+        },
+      );
+      const records: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < 602; i++) {
+        records.push({
+          uuid: `record-${i}`,
+          parentUuid: i === 0 ? null : `record-${i - 1}`,
+          sessionId: VALID_ID,
+          timestamp: new Date(1_700_000_000_000 + i).toISOString(),
+          type: i === 0 ? 'user' : 'assistant',
+          cwd: workspace,
+          version: '1.0.0',
+          message: {
+            role: i === 0 ? 'user' : 'model',
+            parts: [{ text: i === 0 ? 'Cold cap race' : `Answer ${i}` }],
+          },
+        });
+      }
+      const [first, ...rest] = records;
+      await mkdir(path.dirname(filePath), { recursive: true });
+      await writeFile(filePath, `${JSON.stringify(first)}\n`);
+      const append = rest
+        .map((record, i) =>
+          JSON.stringify({
+            ...record,
+            padding: `padding-${i}-` + 'x'.repeat(30_000),
+          }),
+        )
+        .join('\n');
+      const host: SessionTitleSuggestionHost = {
+        workspaceConfig,
+        hostExecutionEngine: 'local',
+        controllers: new Map(),
+        getLiveSession: () => undefined,
+        runWithPinnedRuntimeBaseDir: async (cwd, fn) =>
+          Storage.runWithRuntimeBaseDir(qwenHome, cwd, fn),
+        createSessionService: (cwd) => new SessionService(cwd),
+        statFile: async (filePath) => {
+          const before = await stat(filePath);
+          expect(before.size).toBeLessThan(COLD_TITLE_SUGGESTION_MAX_BYTES);
+          await appendFile(filePath, append);
+          return before;
+        },
+      };
+
+      await expect(
+        handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
+      ).resolves.toEqual({
+        sessionId: VALID_ID,
+        title: null,
+        reason: 'transcript_too_large',
+      });
+      expect((await stat(filePath)).size).toBeGreaterThan(
+        COLD_TITLE_SUGGESTION_MAX_BYTES,
+      );
+      expect(generateJson).not.toHaveBeenCalled();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('stats the storage id active transcript when storageSessionId differs', async () => {
     const { config: workspaceConfig } = makeConfig();
     const loadSession = vi.fn();
+    const getChatsDirForArchiveState = vi.fn(
+      (state: 'active' | 'archived') => `/tmp/workspace/${state}`,
+    );
     const statFile = vi.fn(async () => ({
       size: COLD_TITLE_SUGGESTION_MAX_BYTES + 1,
     }));
@@ -476,7 +667,7 @@ describe('handleSessionTitleSuggest', () => {
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
       createSessionService: () => ({
         getSessionLocation: vi.fn(async () => 'active' as const),
-        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        getChatsDirForArchiveState,
         loadSession,
         loadArchivedSession: vi.fn(),
       }),
@@ -490,8 +681,9 @@ describe('handleSessionTitleSuggest', () => {
     });
 
     expect(result.reason).toBe('transcript_too_large');
+    expect(getChatsDirForArchiveState).toHaveBeenCalledWith('active');
     expect(statFile).toHaveBeenCalledWith(
-      path.join('/tmp/workspace/chats', `${STORAGE_ID}.jsonl`),
+      path.join('/tmp/workspace/active', `${STORAGE_ID}.jsonl`),
     );
     expect(loadSession).not.toHaveBeenCalled();
   });
@@ -704,6 +896,7 @@ describe('handleSessionTitleSuggest', () => {
       title: 'Arena coder sub-session',
     });
     expect(loadSession).toHaveBeenCalledWith(arenaId, {
+      maxBytes: COLD_TITLE_SUGGESTION_MAX_BYTES,
       throwOnNonEnoentError: true,
     });
   });

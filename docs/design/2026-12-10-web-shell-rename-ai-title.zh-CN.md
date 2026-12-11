@@ -32,7 +32,7 @@
 
 ### 1. Core 层（`packages/core/src/services/sessionTitle.ts`）
 
-- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，先将大转录按有界尾窗切片，再复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。尾窗按最近若干条**用户提示**计数（而非全部对话记录，因此一个产生多条 assistant 记录的回合仍会保留每条提示），并跨越压缩边界以对齐 live 记录器的 `titleText` 缓冲；窗口目标与投影上限均派生自记录器导出的 `MAX_TITLE_USER_DISPLAY_TEXTS`，使冷侧与 live 侧不会分叉。`MAX_TITLE_TAIL_RECORDS = 400` 是硬性记录上限，当这些提示跨越的记录数超过该上限时用于约束瞬时堆占用；若有界扫描会使尾窗完全不含提示（单个极长的 agentic 回合），切片器会回溯到最近的提示，使尾窗不会从回合中间开始，标题生成也不会以 `empty_history` 失败闭合。
+- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。`MAX_TITLE_TAIL_RECORDS = 400` 严格限制转换为 API 历史的记录数；提示词投影独立保留最近 `MAX_TITLE_USER_DISPLAY_TEXTS` 条用户提示，包括位于历史尾窗之前的提示。因此，超长 agentic 回合不会丢弃更早的提示，也不会因输入只剩 assistant 记录而失败闭合。提示词与 Mod 顺序跨越压缩边界保持，展示文本规则与 `ChatRecordingService` 一致。仅在有界历史没有可用用户文本时，缺失 `displayText` 的旧普通用户记录才回退到其原始可见文本；其它普通原始记录和 tool_result 不会被伪造为展示提示。
 - 新增导出 `tryGenerateSessionTitleFromHistory(config, history, abortSignal, options)`，支持 `{ preferOpening?, userDisplayTexts?, modPromptKeys?, allowMainModelFallback? }`：
   - 当 `allowMainModelFallback` 为 `true` 时，模型解析优先使用 `config.getFastModel()`，未配置时回退到 `config.getModel()`。
   - 在允许回退的情况下若两者均为空，返回 `{ ok: false, reason: 'no_model' }`。
@@ -50,7 +50,7 @@
   - **冷会话 / 归档会话路径**：若会话未在内存中活跃（或内存历史尚为空），在 `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` 内通过 `SessionService` 只读加载：
     - 优先按显式传入的 `archiveState` 加载，否则通过 `sessionService.getSessionLocation(lookupId)` 定位。
     - 遇 `'conflict'` 返回结构化 `session_conflict`（409），缺失时返回 `resourceNotFound`（404）。
-    - 对冷活跃（在调用 `loadSession` 前做 `fs.stat` 预检）与归档（`loadArchivedSession(..., { maxBytes })`）统一施加对称的 16 MiB 字节上限（`COLD_TITLE_SUGGESTION_MAX_BYTES`），超限与 `SessionTranscriptTooLargeError` 均映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
+    - 对冷活跃与归档统一施加对称的 16 MiB 字节上限（`COLD_TITLE_SUGGESTION_MAX_BYTES`）。冷活跃保留 `fs.stat` 预检，活跃与归档恢复均向共享的有界读取器传递 `maxBytes`；读取器最多读取 `maxBytes + 1` 字节，并在解析超限内容前拒绝，因此 stat 之后追加内容也不能绕过载荷预算。超限与 `SessionTranscriptTooLargeError` 均映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
     - 用 `extractSessionTitleInputs` 提取输入后，使用 `this.config` 以 `preferOpening: false`、`allowMainModelFallback: true` 调用 `tryGenerateSessionTitleFromHistory`。
 - 在 `packages/acp-bridge/src/session-title-suggestion.ts` 中实现：
   - 只要存在活跃 entry 就校验 `resolveTrustedClientId`——该校验上提到健康通道分支之上，使得通道缺失或垂死时走的工作区控制回退不会把活跃会话的转录提供给从未附着该会话的客户端。

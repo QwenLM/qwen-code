@@ -12,17 +12,13 @@ import {
 } from './chatRecordingService.js';
 import { buildApiHistoryFromConversation } from './session-api-history.js';
 import { modPromptTitleKey } from './sessionTitle.js';
+import { isApiHistoryDirectoryContext } from '../utils/api-history-metadata.js';
 
 // The live recorder's titleText buffer keeps the last
-// MAX_TITLE_USER_DISPLAY_TEXTS user prompts regardless of compaction, so the
-// cold tail window counts user prompts — not all dialog records — to reach the
-// same projection. Both the window target and the projection cap derive from
-// the recorder's exported constant so the two sides cannot diverge. A turn
-// that emits many assistant records per prompt must not exhaust the budget
-// before its prompts are covered, and a compaction boundary must not truncate
-// the projection. MAX_TITLE_TAIL_RECORDS bounds transient heap on long
-// transcripts; the slicer still walks back to the nearest prompt when the cap
-// would otherwise leave the tail with no prompt at all.
+// MAX_TITLE_USER_DISPLAY_TEXTS user prompts regardless of compaction. Keep
+// that projection independent of the bounded API-history tail: a sufficiently
+// long turn may place every user prompt before the last
+// MAX_TITLE_TAIL_RECORDS records.
 const TARGET_TITLE_USER_PROMPTS = MAX_TITLE_USER_DISPLAY_TEXTS;
 export const MAX_TITLE_TAIL_RECORDS = 400;
 
@@ -32,42 +28,17 @@ export interface SessionTitleInputs {
   modPromptKeys: Set<string>;
 }
 
-function sliceTailRecordsForTitle(
+function takeRecentTitlePromptRecords(
   records: readonly ChatRecord[],
 ): readonly ChatRecord[] {
-  if (records.length <= TARGET_TITLE_USER_PROMPTS) {
-    return records;
-  }
-  const minStart = Math.max(0, records.length - MAX_TITLE_TAIL_RECORDS);
-  let userPrompts = 0;
-  let start = records.length;
-
-  for (let i = records.length - 1; i >= minStart; i--) {
-    start = i;
+  const prompts: ChatRecord[] = [];
+  for (let i = records.length - 1; i >= 0; i--) {
     const record = records[i];
-    if (record.type === 'user' && record.subtype === undefined) {
-      userPrompts += 1;
-      if (userPrompts >= TARGET_TITLE_USER_PROMPTS) {
-        break;
-      }
-    }
+    if (record.type !== 'user' || record.subtype !== undefined) continue;
+    prompts.unshift(record);
+    if (prompts.length >= TARGET_TITLE_USER_PROMPTS) break;
   }
-
-  // A single long agentic turn can push every prompt before the cap, leaving
-  // the bounded scan with zero prompts and an assistant-only tail that fails
-  // closed as empty_history. Walk back to the nearest prompt so the tail never
-  // begins mid-turn and always holds at least one prompt when one exists.
-  if (userPrompts === 0) {
-    for (let i = minStart - 1; i >= 0; i--) {
-      const record = records[i];
-      if (record.type === 'user' && record.subtype === undefined) {
-        start = i;
-        break;
-      }
-    }
-  }
-
-  return start === 0 ? records : records.slice(start);
+  return prompts;
 }
 
 /**
@@ -79,16 +50,36 @@ function sliceTailRecordsForTitle(
 export function extractSessionTitleInputs(
   records: readonly ChatRecord[],
 ): SessionTitleInputs {
-  const tailRecords = sliceTailRecordsForTitle(records);
+  const titleRecords = takeRecentTitlePromptRecords(records);
+  const tailRecords = records.slice(
+    Math.max(0, records.length - MAX_TITLE_TAIL_RECORDS),
+  );
   const history = buildApiHistoryFromConversation({ messages: tailRecords });
+  const needsRawPromptFallback = !history.some(
+    (message) =>
+      message.role === 'user' &&
+      !isApiHistoryDirectoryContext(message) &&
+      message.parts?.some(
+        (part) => !part.thought && !part.thoughtSignature && part.text?.trim(),
+      ),
+  );
   const userDisplayTexts: Array<string | null | undefined> = [];
   const modPromptKeys = new Set<string>();
 
-  for (const record of tailRecords) {
-    if (record.type !== 'user' || record.subtype !== undefined) continue;
+  for (const record of titleRecords) {
     const payload = record.systemPayload as UserPromptRecordPayload | undefined;
+    const [rawPart] = record.message?.parts ?? [];
+    const rawText =
+      !needsRawPromptFallback ||
+      record.message?.role !== 'user' ||
+      rawPart?.thought ||
+      rawPart?.thoughtSignature
+        ? undefined
+        : rawPart?.text;
     const displayText =
-      record.provenance === 'mod_prompt' ? null : payload?.displayText;
+      record.provenance === 'mod_prompt'
+        ? null
+        : (payload?.displayText ?? (rawText?.trim() ? rawText : undefined));
     userDisplayTexts.push(displayText);
     if (userDisplayTexts.length > MAX_TITLE_USER_DISPLAY_TEXTS) {
       userDisplayTexts.shift();

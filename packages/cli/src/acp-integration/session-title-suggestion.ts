@@ -224,6 +224,7 @@ export async function handleSessionTitleSuggest(
                   throwOnNonEnoentError: true,
                 })
               : await sessionService.loadSession(lookupId, {
+                  maxBytes: COLD_TITLE_SUGGESTION_MAX_BYTES,
                   throwOnNonEnoentError: true,
                 });
           if (!loaded) {

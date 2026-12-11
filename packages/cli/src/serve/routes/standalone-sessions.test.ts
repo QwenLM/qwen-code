@@ -790,6 +790,72 @@ describe('standalone session routes', () => {
     }
   });
 
+  it('aborts when the client disconnects during an async mutation gate', async () => {
+    const { service } = createHarness();
+    let entered!: () => void;
+    let advance!: () => void;
+    let advanceMiddleware!: () => void;
+    const middlewareEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const middlewareGate = new Promise<void>((resolve) => {
+      advanceMiddleware = resolve;
+    });
+    const middlewareAdvanced = new Promise<void>((resolve) => {
+      advance = resolve;
+    });
+    const app = express();
+    app.use(express.json());
+    registerStandaloneSessionRoutes(app, {
+      service: service as unknown as StandaloneSessionService,
+      mutate: () => async (_req, _res, next) => {
+        entered();
+        await middlewareGate;
+        next();
+        advance();
+      },
+      sendBridgeError,
+      isWorkspaceTrusted: () => true,
+    });
+    const server = createServer(app);
+    let socketClosed!: () => void;
+    const serverSocketClosed = new Promise<void>((resolve) => {
+      socketClosed = resolve;
+    });
+    server.on('connection', (socket) => socket.once('close', socketClosed));
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+
+    try {
+      const clientReq = httpRequest({
+        hostname: '127.0.0.1',
+        port,
+        path: `/standalone/sessions/${sessionId}/title/suggest`,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+      clientReq.on('error', () => undefined);
+      clientReq.end('{}');
+      await middlewareEntered;
+      clientReq.destroy();
+      await serverSocketClosed;
+      advanceMiddleware();
+      await middlewareAdvanced;
+
+      await vi.waitFor(() => {
+        expect(service.suggestTitle).toHaveBeenCalledWith(
+          sessionId,
+          undefined,
+          expect.objectContaining({ aborted: true }),
+        );
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('streams an export with the existing renderer metadata', async () => {
     const { app, service } = createHarness();
 
