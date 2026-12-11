@@ -2523,138 +2523,44 @@ describe('SplitView', () => {
     });
   });
 
-  describe('outer SSE deduplication lifecycle (R1-7)', () => {
-    it('suspends outer SSE only while a live connected pane owns the outer session, and resumes immediately on ErrorBoundary crash, disconnect, pane removal, or unmount', async () => {
-      const consoleErrorSpy = vi
-        .spyOn(console, 'error')
-        .mockImplementation(() => {});
-      let outerSuspended = false;
-      const onSuspend = (next: boolean) => {
-        outerSuspended = next;
-      };
-
+  describe('outer SSE suspension gate', () => {
+    // Pausing an outer stream that has not settled strands it in that transient
+    // state and latches the sidebar's session-transition gate. Pane crash and
+    // resume coverage lives in the wire-level suspension suite.
+    it.each([
+      ['connecting', { status: 'connecting' }],
+      ['loading transcript', { loadingTranscript: true }],
+      ['catching up', { catchingUp: true }],
+      ['settled', {}],
+    ])('outer session %s -> suspended=%s', async (_label, patch) => {
       connectionState = {
         ...connectionState,
         sessionId: 's1',
+        status: 'connected',
+        loadingTranscript: false,
+        catchingUp: false,
+        ...patch,
       };
-      sessionsState = [
-        { sessionId: 's1', displayName: 'Outer Session' },
-        { sessionId: 's2', displayName: 'Other Session' },
-      ];
-
+      sessionsState = [{ sessionId: 's1', displayName: 'Outer' }];
+      let suspended = false;
       container = document.createElement('div');
       document.body.appendChild(container);
       root = createRoot(container);
-
-      const renderWrapped = (sessionIds: string[]) => {
-        act(() => {
-          root!.render(
-            <I18nProvider language="en">
-              <DaemonSessionEventStreamSuspensionProvider value={onSuspend}>
-                <SplitView sessionIds={sessionIds} />
-              </DaemonSessionEventStreamSuspensionProvider>
-            </I18nProvider>,
-          );
-        });
-      };
-
-      try {
-        // 1) Outer session absent from split -> outer SSE stays active.
-        renderWrapped(['s2']);
-        await flushAsync();
-        expect(outerSuspended).toBe(false);
-
-        // 2) Outer session mounted & connected in split -> outer SSE suspends.
-        renderWrapped(['s1', 's2']);
-        await flushAsync();
-        expect(outerSuspended).toBe(true);
-
-        // 3) Outer pane crashes into its ErrorBoundary -> PaneLiveReporter
-        //    unmounts inside the boundary and outer SSE resumes immediately.
-        sessionsState = [
-          { sessionId: 's1', displayName: 'BOOM' },
-          { sessionId: 's2', displayName: 'Other Session' },
-        ];
-        act(() => {
-          pushSettledPrimarySessions?.(sessionsState);
-        });
-        await flushAsync();
-        expect(container.querySelector('[role="alert"]')).not.toBeNull();
-        expect(outerSuspended).toBe(false);
-
-        // 4) Recovering with a clean remount suspends again, and unmounting
-        //    SplitView (exiting split view) resumes outer SSE cleanly.
-        sessionsState = [
-          { sessionId: 's1', displayName: 'Outer Session' },
-          { sessionId: 's2', displayName: 'Other Session' },
-        ];
-        act(() => {
-          pushSettledPrimarySessions?.(sessionsState);
-        });
-        renderWrapped(['s2']);
-        await flushAsync();
-        renderWrapped(['s1', 's2']);
-        await flushAsync();
-        expect(outerSuspended).toBe(true);
-
-        act(() => {
-          root!.unmount();
-        });
-        root = null;
-        expect(outerSuspended).toBe(false);
-      } finally {
-        consoleErrorSpy.mockRestore();
-      }
-    });
-
-    it('never suspends the outer stream while the outer session is still connecting, loading its transcript, or catching up', async () => {
-      // Pausing a still-settling outer stream strands it in that transient
-      // state, which latches the sidebar's session-transition gate and stalls
-      // unrelated loaders (regression witnessed by the split-view smoke test).
-      const cases: Array<Partial<typeof connectionState>> = [
-        { status: 'connecting' },
-        { loadingTranscript: true },
-        { catchingUp: true },
-      ];
-      for (const patch of cases) {
-        connectionState = {
-          ...connectionState,
-          sessionId: 's1',
-          status: 'connected',
-          loadingTranscript: false,
-          catchingUp: false,
-          ...patch,
-        };
-        sessionsState = [
-          { sessionId: 's1', displayName: 'Outer Session' },
-          { sessionId: 's2', displayName: 'Other Session' },
-        ];
-        let outerSuspended = false;
-        container = document.createElement('div');
-        document.body.appendChild(container);
-        root = createRoot(container);
-        act(() => {
-          root!.render(
-            <I18nProvider language="en">
-              <DaemonSessionEventStreamSuspensionProvider
-                value={(next) => {
-                  outerSuspended = next;
-                }}
-              >
-                <SplitView sessionIds={['s1', 's2']} />
-              </DaemonSessionEventStreamSuspensionProvider>
-            </I18nProvider>,
-          );
-        });
-        await flushAsync();
-        expect(outerSuspended).toBe(false);
-        act(() => {
-          root!.unmount();
-        });
-        root = null;
-        container.remove();
-        container = null;
-      }
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <DaemonSessionEventStreamSuspensionProvider
+              value={(next: boolean) => {
+                suspended = next;
+              }}
+            >
+              <SplitView onExit={() => {}} sessionIds={['s1']} />
+            </DaemonSessionEventStreamSuspensionProvider>
+          </I18nProvider>,
+        ),
+      );
+      await flushAsync();
+      expect(suspended).toBe(Object.keys(patch).length === 0);
     });
   });
 });
