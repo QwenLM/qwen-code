@@ -123,7 +123,13 @@ function scanCodeLine(line, base) {
   let parens = 0;
   let angleBrackets = 0;
   let squareBrackets = 0;
-  const top = { brace: null, paren: null, semi: null, comma: null };
+  const top = {
+    brace: null,
+    paren: null,
+    semi: null,
+    comma: null,
+    where: null,
+  };
   const b0 = base?.braces ?? 0;
   const p0 = base?.parens ?? 0;
   const a0 = base?.angleBrackets ?? 0;
@@ -177,6 +183,18 @@ function scanCodeLine(line, base) {
       if (atTop && top.semi === null) top.semi = i;
     } else if (ch === ',') {
       if (atTop && top.comma === null) top.comma = i;
+    } else if (
+      ch === 'w' &&
+      atTop &&
+      top.where === null &&
+      line.startsWith('where', i) &&
+      // Neither a longer identifier (`somewhere`, `where_`) nor the raw
+      // identifier `r#where`, which is a legal declaration name.
+      !/[A-Za-z0-9_#]/.test(line[i - 1] ?? '') &&
+      !/[A-Za-z0-9_]/.test(line[i + 5] ?? '')
+    ) {
+      top.where = i;
+      i += 4;
     }
   }
   return { braces, parens, angleBrackets, squareBrackets, top };
@@ -221,16 +239,11 @@ function items(lines) {
     if (braces > 0 || parens > 0)
       pushContainer(kind, name, braces, parens, delim);
   };
-  const whereIndex = (text) => {
-    const m = text.match(/\bwhere\b/);
-    return m ? m.index : -1;
-  };
   // A `(` only opens a tuple body ahead of any `where` clause; past it, parens
   // belong to bounds such as `T: Fn(u32)`.
-  const parenOpener = (text, top, sawWhere) => {
+  const parenOpener = (top, sawWhere) => {
     if (top.paren === null || sawWhere) return null;
-    const w = whereIndex(text);
-    return w === -1 || top.paren < w ? top.paren : null;
+    return top.where === null || top.paren < top.where ? top.paren : null;
   };
   const headerDepth = (s) => ({
     braces: s.braces,
@@ -262,7 +275,7 @@ function items(lines) {
     // on a later line, and those lines still belong to the variant's header.
     if (pending) {
       const s = scanCodeLine(lines[i], pending.depth);
-      const pIdx = parenOpener(lines[i], s.top, pending.sawWhere);
+      const pIdx = parenOpener(s.top, pending.sawWhere);
       if (s.top.brace !== null) {
         openBody(pending.kind, pending.name, 'brace', lines[i], s.top.brace);
         pending = null;
@@ -301,7 +314,7 @@ function items(lines) {
         );
       } else {
         pending.depth = depth;
-        if (whereIndex(lines[i]) !== -1) pending.sawWhere = true;
+        if (s.top.where !== null) pending.sawWhere = true;
         continue;
       }
     }
@@ -321,7 +334,7 @@ function items(lines) {
             const name = `${container.name}::${vm[1]}`;
             record(`variant ${name}`, i + 1, '');
             const s = scanCodeLine(lines[i]);
-            const pIdx = parenOpener(lines[i], s.top, false);
+            const pIdx = parenOpener(s.top, false);
             if (s.top.brace !== null) {
               openBody('struct', name, 'brace', lines[i], s.top.brace);
               continue;
@@ -384,7 +397,7 @@ function items(lines) {
         // visibility group are not the tuple-struct body.
         const rest = lines[i].slice(m.index + m[0].length);
         const s = scanCodeLine(rest);
-        const pIdx = parenOpener(rest, s.top, false);
+        const pIdx = parenOpener(s.top, false);
         if (s.top.brace !== null) {
           openBody(m[2], m[3], 'brace', rest, s.top.brace);
         } else if (pIdx !== null) {
@@ -394,7 +407,7 @@ function items(lines) {
             kind: m[2],
             name: m[3],
             inEnum: false,
-            sawWhere: whereIndex(rest) !== -1,
+            sawWhere: s.top.where !== null,
             depth: headerDepth(s),
           };
         }

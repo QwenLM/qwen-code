@@ -795,6 +795,43 @@ describe('session-scan split audit declarations', () => {
     expect(attrKeys(wrapped, wrapped)).toEqual([]);
   });
 
+  it('reads the where keyword from code, not from names, strings or comments', () => {
+    // `r#where` is a legal declaration name; treating it as the clause keyword
+    // would suppress the tuple body opener and leave the fields unindexed.
+    for (const variant of ['r#where', 'whereabouts']) {
+      const rawVariant = [
+        'enum E {',
+        `    ${variant}(`,
+        '        /// First.',
+        '        u32,',
+        '        /// Second.',
+        '        u64,',
+        '    ),',
+        '}',
+      ];
+      expect(attrKeys(rawVariant, swapDocs(rawVariant))).toEqual([
+        `field E::${variant}::0`,
+        `field E::${variant}::1`,
+      ]);
+      expect(attrKeys(rawVariant, rawVariant)).toEqual([]);
+    }
+    const fields = [
+      '    /// First.',
+      '    u32,',
+      '    /// Second.',
+      '    u64,',
+    ];
+    for (const head of [
+      'struct r#where(',
+      'struct S<const N: usize = { "where".len() }>(',
+      'struct S( // where',
+    ]) {
+      const baseline = [head, ...fields, ');'];
+      expect(attrKeys(baseline, swapDocs(baseline))).toHaveLength(2);
+      expect(attrKeys(baseline, baseline)).toEqual([]);
+    }
+  });
+
   it('fails closed on a declaration header it cannot classify', () => {
     expect(() =>
       attrKeys(['struct S<T>', 'where', '    T: Clone,'], []),
