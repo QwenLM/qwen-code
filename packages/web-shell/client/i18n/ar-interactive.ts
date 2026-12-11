@@ -2441,6 +2441,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrBehindBase': 'الفرع متأخر عن الفرع الأساسي',
   'sidebar.sessionPrMergeBlocked': 'محظور بقواعد الدمج',
   'sidebar.sessionPrApproved': 'موافق عليه',
+  'sidebar.sessionPrApprovedCount': (v) => `موافق عليه (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} آخرين`,
   'sidebar.sessionPrChangesRequested': 'مطلوب تعديلات',
   'sidebar.sessionPrReviewRequired': 'مطلوب مراجعة',
   'sidebar.sessionPrNewComment': 'تعليق جديد',
