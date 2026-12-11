@@ -157,6 +157,11 @@ export function useOutsideTapDismiss(
       if (outsideStart?.pointerId === e.pointerId) {
         outsideStart = null;
         suppressNextClick = true;
+      } else {
+        // A cancelled sequence never produces a click, so any suppression left
+        // by an inside-chart drag must not swallow the next keyboard-driven
+        // outside click.
+        suppressNextClick = false;
       }
     };
     const onDocPointerUp = (e: globalThis.PointerEvent) => {

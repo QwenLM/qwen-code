@@ -4294,6 +4294,97 @@ describe('DaemonStatusDialog', () => {
     expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
   });
 
+  it('never re-arms an evicted pin when the same timestamp reappears in a later poll', () => {
+    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+    const makeSeries = (startIndex: number): DaemonMetricsSeriesBucket[] =>
+      [0, 1, 2, 3].map((offset) => {
+        const k = startIndex + offset;
+        return {
+          ...makeBucket(baseTs + k * 60_000),
+          eventLoopLagP99Ms: k === 1 ? 456 : 10 + k,
+        };
+      });
+    const renderWith = (startIndex: number) => {
+      summaryState = {
+        report: {
+          ...summaryReport,
+          runtime: {
+            ...summaryReport.runtime,
+            metrics: { series: makeSeries(startIndex) },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
+          </I18nProvider>,
+        );
+      });
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    renderWith(0);
+
+    const svgs = Array.from(
+      container.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
+    );
+    expect(svgs.length).toBe(12);
+    for (const svg of svgs) {
+      svg.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 120,
+          right: 300,
+          bottom: 260,
+          width: 300,
+          height: 140,
+          x: 0,
+          y: 120,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    }
+    const tap = (svg: SVGSVGElement, clientX: number, id: number) => {
+      for (const type of ['pointerdown', 'pointerup', 'pointerout']) {
+        const ev = new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY: 160,
+        });
+        Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+        Object.defineProperty(ev, 'pointerId', { value: id });
+        Object.defineProperty(ev, 'isPrimary', { value: true });
+        act(() => {
+          svg.dispatchEvent(ev);
+        });
+      }
+    };
+    const syncBar = () =>
+      container!
+        .querySelector('[data-metrics-sync-bar]')!
+        .getAttribute('data-sync-mode');
+
+    // Pin bucket 1 (t = baseTs + 60s).
+    tap(svgs[0]!, 100, 21);
+    expect(syncBar()).toBe('pinned');
+
+    // A later poll evicts that bucket entirely: the pin must fall back to Live.
+    renderWith(4);
+    expect(syncBar()).toBe('live');
+    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
+
+    // The daemon then reports the original window again (restart/replay). The
+    // dismissed pin must NOT silently re-arm just because its timestamp is back.
+    renderWith(0);
+    expect(syncBar()).toBe('live');
+    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
+    expect(container.querySelector('[data-metrics-sync-clear]')).toBeNull();
+  });
+
   it('portals InfoHint into WebShellPortalRootContext and closes on Escape, re-click, or outside click', async () => {
     summaryState = {
       report: summaryWithSeries(2),

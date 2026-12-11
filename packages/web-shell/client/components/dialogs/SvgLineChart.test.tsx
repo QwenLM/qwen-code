@@ -636,6 +636,83 @@ describe('SvgLineChart', () => {
     expect(el.querySelector('[role="tooltip"]')?.textContent).toContain('25ms');
   });
 
+  it('still dismisses on a keyboard-driven outside click after a cancelled scroll that began on the chart', () => {
+    const el = render(
+      <div>
+        <button type="button" data-outside="">
+          Outside
+        </button>
+        <SvgLineChart
+          series={[{ label: 'A', values: [1, 5, 9], color: 'var(--a)' }]}
+        />
+      </div>,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    const outside = el.querySelector<HTMLButtonElement>('[data-outside]')!;
+    mockSvgRect(svg, 300);
+
+    // Pin a bucket.
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 31,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 31,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // Scroll starting on the chart: the browser takes over and cancels the
+    // pointer, so no click follows this sequence.
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 32,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointermove', {
+          pointerType: 'touch',
+          pointerId: 32,
+          clientX: 152,
+          clientY: 240,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointercancel', {
+          pointerType: 'touch',
+          pointerId: 32,
+          clientX: 152,
+          clientY: 240,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // A keyboard-activated outside control produces a click with no preceding
+    // pointer events; the aborted scroll must not swallow that dismissal.
+    act(() => {
+      outside.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+    expect(el.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
   it('pins touch-action: pan-y, LTR x-axis direction, and tooltip layering in SvgLineChart.module.css', () => {
     const css = readFileSync(
       resolve(__dirname, './SvgLineChart.module.css'),

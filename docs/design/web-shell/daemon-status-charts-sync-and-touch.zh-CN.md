@@ -51,7 +51,7 @@ Daemon 状态面板的 **Metrics** 页签会基于同一份按时间桶采样的
 - 向全部 12 张图传入 `syncedIndex={resolvedIndex}`、`syncedPinned={isPinned}` 以及 `showTooltip={selection?.sourceId === titleKey}`：所有 12 张图同步绘制竖向游标、高亮圆点与带胶囊高亮样式（`legendValueActive`）的聚焦图例数值，仅当前直接交互的那张图渲染浮动 tooltip。
 - 5 秒轮询滑动窗口防漂移：`mode === 'pin'` 时按锁定时间戳 `selection.timestamp` 在最新 `series` 中查找索引；若该时间桶已滑出环形缓冲，则自动解除锁定。
 - 防跨图切换闪烁：当鼠标从图 A 快速移入图 B、图 A 迟到派发 `pointerleave` 时，若 `prev.sourceId !== chartId` 则忽略旧离开事件。
-- 在图表网格上方常驻一条固定最小高度（`34px`）的吸顶联动状态条（`[data-metrics-sync-bar]`，`max-width: 100%; overflow: hidden; z-index: 5`），避免在 **实时（Live）**（展示窗口首末时间、跨度与提示）和 **对比时刻 / 已锁定（Comparing / Pinned）**（展示对比时间戳与触屏 `Clear` 按钮）之间切换时引起布局跳动（CLS）。次要提示使用更高收缩权重（`flex: 0 100 auto`，并在 `<= 640px` 隐藏），确保中等宽度或长译文下优先截断提示而非挤裁时间戳或横向撑出图表网格。
+- 在图表网格上方常驻一条固定最小高度（`34px`）的吸顶联动状态条（`[data-metrics-sync-bar]`，`max-width: 100%; overflow: hidden; z-index: 5`），避免在 **实时（Live）**（展示窗口首末时间、跨度与提示）和 **对比时刻 / 已锁定（Comparing / Pinned）**（展示对比时间戳与触屏 `Clear` 按钮）之间切换时引起布局跳动（CLS）。次要提示使用更高收缩权重（`flex: 0 100 auto`，并在 `<= 640px` 隐藏），确保中等宽度或长译文下优先截断提示而非先挤裁时间范围。实测效果是收缩优先级而非防溢出：在同一夹具内撤销该加固后，全部 48 格（rail 与 in-flow `300px` 侧栏两种布局、`en`/`ru`、`645–1440px`）的文档/状态条/滚动容器/网格横向溢出仍为 `0`，而分栏布局 `800px` 下俄语时间范围从 `167px` 被挤到 `95px`。`max-width` / `overflow` 作为本轮未驱动布局的防御性加固保留。
 - 状态条标记 `data-chart-sticky-header`，`SvgLineChart` 在计算 tooltip 翻转空间时以滚动容器顶边与吸顶条下沿的较大值为界（小于 `112px` 时自动翻到曲线下方），并在 tooltip 展示期间监听 passive `scroll` / `resize` 实时重算；同时将 `.tooltip` 置于 `z-index: 4`（低于吸顶条的 `z-index: 5`），确保滚过顶部的旧图 tooltip 不会覆盖 `Clear` 按钮。
 - tooltip 水平定位使用 `transform: translateX(-${tooltipLeftPct}%)`，在 `0%` 左贴齐、`50%` 居中、`100%` 右贴齐，避免在窄屏左右边缘溢出。
 
