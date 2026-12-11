@@ -45,7 +45,7 @@
 - **桌面端侧栏折叠 / 无侧栏 / 切离 Home 时（`!compactShell`）**：`ChatContextHeader` 在现有单行标题旁通过 `secondaryContent` 渲染 PR 摘要胶囊（`#N`、可选 `+M`、生命周期/draft 图标、与移动端圆点共享优先级的主结论文字，以及 `PrAttentionSignals`）。
 - **移动端 / 窄屏（`compactShell`）**：`App.tsx` 通过 `ChatContextHeader` 既有的 `renderLeadingAction` 槽位，在右侧动作区放入一枚 `30 × 30 px` 的紧凑 PR 图标按钮。`.chatHeaderRow` 与 `App.module.css` 保持完全不变，在 `390 px` 与 `320 px` 下严格维持原本的 `52 px` 单行顶栏高度（`0 px` 垂直空间损耗）与 3 层 DOM 祖先结构。在 `<= 420 px` 下，`ChatContextHeader` 收紧外层左右内边距（`4px 8px`）与动作按钮间距（`2px`），保留全部按钮 `30 × 30 px` 触摸热区的同时，保证 `320 px` 极窄屏下会话标题仍可读（`>= 30 px`）。
 
-两端状态呈现共用同一优先级顺序（`danger` 冲突/CI 失败 > `warning` 未解决线程/Changes requested > `ci_pending` > `ready_to_merge` > `review_required` > `behind` > `merge_blocked` > `approved` > `comment`/`remote`）：
+两端状态呈现共用同一优先级顺序（即 `SessionPrBadge.tsx` 中的共享 `PRIMARY_ATTENTION_PRIORITY`，头部、侧栏徽标与详情面板共用同一条链：`conflict` > `ci` > `changes_requested` > `unresolved_threads` > `behind` > `merge_blocked` > `ci_pending` > `review_required` > `ready_to_merge` > `approved` > `comment` > `remote`）：
 
 - **移动端紧凑单图标按钮**：复用 `SessionPrStateIcon`（`15 × 15 px`，按 open/draft/merged/closed 着色），并在右上角叠加一枚 `6 × 6 px` 语义状态点，由上述优先级选出（`ci_pending` 带轻脉冲；`review_required`/`behind`/`merge_blocked` 为静态灰点；终态或无待办时不显示圆点）。完整的本地化 PR 编号、数量、生命周期和去重 attention 标签保留在 `aria-label` 与 `title` 上。
 - **桌面折叠态摘要胶囊**：显示 `#N`（额外绑定显示 `+M`）、生命周期/draft 图标、由完全相同的优先级选出的主结论文字（或生命周期回退标签）与 `PrAttentionSignals`。
@@ -63,11 +63,11 @@
 
 ### 目录同步与轻量刷新
 
-`SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`，**提交序号优先**排序：保留页即使最近一次刷新失败或被在途刷新标为 `stale` 仍是 last-known-good，健康态与 `updatedAt` 只在同序号内兜底决胜）与工作区页提交订阅（`subscribeWorkspacePages`，排除每 2 秒的 `applyLiveState`），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
+`SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`，**提交序号优先**排序：保留页即使最近一次刷新失败或被在途刷新标为 `stale` 仍是 last-known-good，健康态与 `updatedAt` 只在同序号内兜底决胜）与工作区页提交订阅（`subscribeWorkspacePages`，排除 `applyLiveState` 心跳，其节奏由可配置的 `SESSION_LIVE_STATE_POLL_MS` 决定——默认 5 秒、下限 1 秒，与 daemon 在 `/capabilities` 上公布的默认值/下限一致），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
 
 1. **首帧同步预读（workspace 会话）**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，让移动端按钮和刚折叠的桌面侧栏零延迟呈现 PR 状态。
 2. **后台目录实时同步（workspace 会话）**：订阅工作区目录页提交，用户停留在会话内时，后台 PR watch 刷新结果会自动反映到顶部入口。目录合并在 `next.prs` 缺省（sidecar 不可读/绑定未知）时保留 `prev.prs`，在显式 `prs: []` 时权威解绑清空，同时保留 `worktree`、`branch` 和 `displayName` 回退值。standalone 会话没有工作区目录，直接通过 `getStandaloneSession(sid)` 拉取与刷新。
-3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)` 并权威替换非 `undefined` 的 `prs`），绝不再触发 200 条 legacy 目录重扫。workspace 状态合并按 PR 编号建键、未达 daemon 的 10 条绑定上限时自由采纳 `/status` 的新编号、达到上限时仅当其 `activity.observedAt` 严格新于即将被淘汰的队首条目才采纳（刚绑定但尚未产生观测的 PR 会保持隐藏，直到它被观测到或权威目录页到达）、采信 `/status` 清空的 `worktree`/`branch`、将 `observedAt` 与 `commentsObservedAt` 分开合并，并把 `latestComment`、`unresolvedReviewThreads`、`unresolvedReviewThreadsTruncated` 与较新的 `commentsObservedAt` 一起移植（daemon 仅在同时取得有效线程数观测时才推进该时间戳）、`merged` 永不倒退回 `open`，且仅当双侧均有 `observedAt` 且新值严格更新时才允许重新打开 `closed`。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
+3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)` 并权威替换非 `undefined` 的 `prs`），绝不再触发 200 条 legacy 目录重扫。workspace 状态合并按 PR 编号建键、完全按 daemon 自身 `mergeSummaryPrs` 的口径、以权威列表的长度门控 `/status` 的新编号——未达 10 条上限时它们确为新绑定并追加，达到上限时不再重新采纳，因为服务端按来源权威淘汰（`capSessionPrListByAuthority`），按位置或时间戳都无法选出同一个淘汰对象；绑定路由会失效目录缓存，由权威页送达新编号、采信 `/status` 清空的 `worktree`/`branch`、将 `observedAt` 与 `commentsObservedAt` 分开合并，并把 `latestComment`、`unresolvedReviewThreads`、`unresolvedReviewThreadsTruncated` 与较新的 `commentsObservedAt` 一起移植（daemon 仅在同时取得有效线程数观测时才推进该时间戳）、`merged` 永不倒退回 `open`，且仅当双侧均有 `observedAt` 且新值严格更新时才允许重新打开 `closed`。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
 
 ## 涉及文件
 
@@ -86,7 +86,7 @@
 - 桌面左侧 Home 侧栏展开时，顶栏不得重复渲染 PR 胶囊；折叠侧栏后应立即出现，重新展开后立即消失并关闭已打开的 Popover。
 - 打开详情不得触发额外的 200 条 legacy 目录扫描。
 - daemon 在绑定列表为空时会省略 `prs` 字段，因此「空 sidecar」与「sidecar 不可读」在线上无法区分。当 live bridge entry 仍冻结在绑定时刻时，其 `/status` 响应会在 sidecar 被清空后继续提供这些绑定；待 live entry 自身观测到解绑后顶栏才会清空。
-- 多 PR 触发器仍只反映最新绑定；详情按最新在前列出全部绑定，不得把最新状态暗示为聚合状态。
+- 多 PR 触发器只反映**主绑定**，其选取与其它所有摘要界面共用 `orderSessionPrsForDisplay` 规则（活跃绑定优先于终态绑定，组内最新在前），因此最新绑定已合并时不会遮住仍需处理的旧 PR。详情列出全部绑定，不得把主绑定的状态暗示为聚合状态。
 - 过期、部分、待完成（pending CI）或合并阻塞 activity 继续保持保守语义，绝不误报绿色可合并结论或圆点。
 - 桌面 Chromium 的窄视口测试不是 iOS 触摸证据；验收必须运行 `mobile-webkit` 并目检 WebKit 截图。
 

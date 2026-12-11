@@ -69,6 +69,10 @@ describe('SessionCatalogStore PR summary ranking', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     legacy = vi.fn();
+    // A real default page: without it the background refresh hits an
+    // un-stubbed mock, throws inside fetchPage and takes the error path, so
+    // listener counts would pin the failed request instead of the publication.
+    legacy.mockImplementation(() => Promise.resolve(page('s1')));
     qualified = vi.fn();
     const client = {
       listWorkspaceSessionsPage: legacy,
@@ -168,7 +172,10 @@ describe('SessionCatalogStore PR summary ranking', () => {
       autoLoad: true,
     });
     await flushMicrotasks();
-    expect(pageListener).toHaveBeenCalledTimes(2);
+    // Three publications: the first page (PR 42), the background refresh the
+    // invalidate above scheduled (default page), and this fresh pageSize-20
+    // page (PR 99). Stale marks and live-state ticks publish nothing.
+    expect(pageListener).toHaveBeenCalledTimes(3);
     expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
 
     // Advance time and load a newer legacy page: its commit sequence is newer,
@@ -198,7 +205,8 @@ describe('SessionCatalogStore PR summary ranking', () => {
       autoLoad: true,
     });
     await flushMicrotasks();
-    expect(pageListener).toHaveBeenCalledTimes(3);
+    // Fourth publication: this newer pageSize-50 page (PR 88).
+    expect(pageListener).toHaveBeenCalledTimes(4);
     // Before marking stale, the strictly newer fresh page (#88) wins.
     expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(88);
     // Failing a refresh on newerStaleTarget retains its last-known-good page
@@ -450,5 +458,47 @@ describe('SessionCatalogStore PR summary ranking', () => {
       's2',
     );
     unsubscribe();
+  });
+
+  it('keeps the fresher retained-error page ahead of an older healthy one when one patch touches both', async () => {
+    const pr = (number: number) => ({
+      number,
+      url: `https://github.com/example/repo/pull/${number}`,
+      state: 'open' as const,
+    });
+    const withPr = (number: number) => ({
+      ...page('s1'),
+      sessions: [{ sessionId: 's1', workspaceCwd: '/work', prs: [pr(number)] }],
+    });
+    const older = query('/work');
+    legacy.mockResolvedValueOnce(withPr(42));
+    const unsubOlder = store.subscribe(older, vi.fn(), { autoLoad: true });
+    await flushMicrotasks();
+
+    const newer: SessionCatalogQuery = {
+      ...query('/work'),
+      options: { ...query('/work').options, pageSize: 20 },
+    };
+    legacy.mockResolvedValueOnce(withPr(99));
+    const unsubNewer = store.subscribe(newer, vi.fn(), { autoLoad: true });
+    await flushMicrotasks();
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+
+    // The fresher page's refresh fails and is retained as last-known-good.
+    legacy.mockRejectedValueOnce(new Error('HTTP 503'));
+    await expect(store.refresh(newer)).rejects.toThrow('HTTP 503');
+    expect(store.getSnapshot(newer).error).toBeDefined();
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+
+    // A rename touches both pages. One shared stamp would tie them and let the
+    // health tiebreak demote the fresher errored page to the older healthy one.
+    store.patchSession('/work', 's1', { displayName: 'Renamed' });
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+    expect(store.peekSessionSummary('s1', '/work')?.displayName).toBe(
+      'Renamed',
+    );
+
+    unsubNewer();
+    unsubOlder();
   });
 });

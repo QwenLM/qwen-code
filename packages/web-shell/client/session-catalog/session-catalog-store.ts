@@ -735,33 +735,38 @@ export class SessionCatalogStore {
   ): void {
     const notifiesSummaryMetadata =
       'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
-    // One sequence for the whole patch: stamping each entry separately would
-    // make the last entry in Map insertion order outrank the freshest page.
-    const patchSeq = notifiesSummaryMetadata ? ++this.commitSeq : undefined;
+    // Stamp each matching page with its own sequence, visited in the order of
+    // the sequence it already holds. One shared stamp would tie the pages and
+    // let the health tiebreak demote a fresher retained-error page below an
+    // older healthy one; stamping in Map order would instead let insertion
+    // order outrank freshness. Sorting first keeps both outranked by freshness.
+    const matching = [...this.entries.values()]
+      .filter(
+        (entry) =>
+          entry.query.workspaceCwd === workspaceCwd &&
+          entry.snapshot.page?.sessions.some(
+            (session) =>
+              session.workspaceCwd === workspaceCwd &&
+              session.sessionId === sessionId,
+          ),
+      )
+      .sort((a, b) => (a.lastCommittedSeq ?? 0) - (b.lastCommittedSeq ?? 0));
     let notifiedAny = false;
-    for (const entry of this.entries.values()) {
-      if (entry.query.workspaceCwd !== workspaceCwd || !entry.snapshot.page) {
-        continue;
-      }
-      let changed = false;
-      const sessions = entry.snapshot.page.sessions.map((session) => {
-        if (
-          session.workspaceCwd !== workspaceCwd ||
-          session.sessionId !== sessionId
-        ) {
-          return session;
-        }
-        changed = true;
-        return { ...session, ...patch };
-      });
-      if (!changed) continue;
-      if (patchSeq !== undefined) {
-        entry.lastCommittedSeq = patchSeq;
+    for (const entry of matching) {
+      const page = entry.snapshot.page;
+      if (!page) continue;
+      const sessions = page.sessions.map((session) =>
+        session.workspaceCwd === workspaceCwd && session.sessionId === sessionId
+          ? { ...session, ...patch }
+          : session,
+      );
+      if (notifiesSummaryMetadata) {
+        entry.lastCommittedSeq = ++this.commitSeq;
         notifiedAny = true;
       }
       this.setSnapshot(entry, {
         ...entry.snapshot,
-        page: { ...entry.snapshot.page, sessions },
+        page: { ...page, sessions },
       });
     }
     if (notifiedAny) {

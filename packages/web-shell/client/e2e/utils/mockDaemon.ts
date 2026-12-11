@@ -2769,16 +2769,24 @@ async function handleDaemonRoute(
       (session) => session.sessionId === statusSessionId,
     );
     await json(route, {
-      sessionId:
-        statusAlloc?.sessionId ?? statusEntry?.sessionId ?? scenario.sessionId,
-      workspaceCwd:
-        statusAlloc?.workspaceCwd ??
-        statusEntry?.workspaceCwd ??
-        scenario.workspaceCwd,
-      displayName:
-        statusAlloc?.displayName ??
-        statusEntry?.displayName ??
-        scenario.displayName,
+      // Branch on the addressed entry rather than a ?? chain: an allocated
+      // session's displayName is legitimately null, and falling through would
+      // answer the primary's name under the new session's id.
+      sessionId: statusAlloc
+        ? statusAlloc.sessionId
+        : statusEntry
+          ? statusEntry.sessionId
+          : scenario.sessionId,
+      workspaceCwd: statusAlloc
+        ? statusAlloc.workspaceCwd
+        : statusEntry
+          ? statusEntry.workspaceCwd
+          : scenario.workspaceCwd,
+      displayName: statusAlloc
+        ? statusAlloc.displayName
+        : statusEntry
+          ? statusEntry.displayName
+          : scenario.displayName,
       ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
     });
     return;

@@ -384,66 +384,73 @@ describe('mergeSessionSummary', () => {
     ]);
   });
 
-  it('adopts a newly bound PR at the cap only when it is observably newer than the entry about to be evicted', () => {
+  it('gates unseen status numbers on the authoritative list size, exactly as the daemon merge does', () => {
     const stamp = (minute: number) =>
       `2026-12-11T06:${String(minute).padStart(2, '0')}:00.000Z`;
-    const binding = (number: number, minute?: number) => ({
+    const binding = (
+      number: number,
+      minute?: number,
+      source?: 'create' | 'review',
+    ) => ({
       number,
       url: `https://github.com/example/repo/pull/${number}`,
       state: 'open' as const,
+      ...(source === undefined ? {} : { source }),
       ...(minute === undefined
         ? {}
         : { activity: { observedAt: stamp(minute) } }),
     });
-    // The cached catalog page holds b1..b10; the server appended b11 and
-    // evicted b1, so /status answers b2..b11 while `prev` still lags.
-    const laggingPage = makeSummary('s1', {
-      prs: Array.from({ length: 10 }, (_, index) =>
-        binding(index + 1, index + 10),
-      ),
-    });
-    const serverWindow = makeSummary('s1', {
-      prs: [
-        ...Array.from({ length: 9 }, (_, index) =>
-          binding(index + 2, index + 11),
-        ),
-        binding(11, 20),
-      ],
-    });
-    const adopted = mergeSessionSummary(laggingPage, serverWindow, 'status');
-    expect(adopted.prs?.map((pr) => pr.number)).toEqual([
-      2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
-    ]);
 
-    // An unseen number that is older than, exactly as old as, or unstamped
-    // relative to the front entry is an already-evicted binding a frozen bridge
-    // still reports; admitting any of them would drop a live binding for it.
-    for (const evicted of [binding(0, 9), binding(0, 10), binding(0)]) {
-      const kept = mergeSessionSummary(
-        laggingPage,
-        makeSummary('s1', { prs: [evicted, binding(10, 19)] }),
-        'status',
-      );
-      expect(kept.prs?.map((pr) => pr.number)).toEqual([
-        1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
-      ]);
-    }
-
-    // With no stamp on the front entry there is no provable boundary, so any
-    // stamped unseen number is newer and wins the tail slot.
-    const unstampedFront = makeSummary('s1', {
-      prs: [
-        binding(1),
-        ...Array.from({ length: 9 }, (_, i) => binding(i + 2, i)),
-      ],
+    // Below the cap an unseen /status number is genuinely the newest binding.
+    const nine = makeSummary('s1', {
+      prs: Array.from({ length: 9 }, (_, index) => binding(index + 1, index)),
     });
     expect(
       mergeSessionSummary(
-        unstampedFront,
-        makeSummary('s1', { prs: [binding(11, 20)] }),
+        nine,
+        makeSummary('s1', { prs: [binding(10, 20)] }),
         'status',
       ).prs?.map((pr) => pr.number),
-    ).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    ).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    // At the cap the server evicts by provenance authority, so the client must
+    // not re-admit: the session's own created PR #1 sits at the front while a
+    // bind-time-frozen bridge still lists review PR #2, which the sidecar
+    // already dropped when #11 was bound.
+    const authoritative = makeSummary('s1', {
+      prs: [
+        binding(1, undefined, 'create'),
+        ...Array.from({ length: 9 }, (_, index) =>
+          binding(index + 3, index + 10, 'review'),
+        ),
+      ],
+    });
+    const frozenBridge = makeSummary('s1', {
+      prs: [
+        binding(1, undefined, 'create'),
+        binding(2, 30, 'review'),
+        ...Array.from({ length: 8 }, (_, index) =>
+          binding(index + 3, index + 10, 'review'),
+        ),
+      ],
+    });
+    const merged = mergeSessionSummary(authoritative, frozenBridge, 'status');
+    expect(merged.prs?.map((pr) => pr.number)).toEqual([
+      1, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+    ]);
+    expect(merged.prs?.some((pr) => pr.number === 2)).toBe(false);
+    expect(merged.prs?.[0]?.source).toBe('create');
+
+    // A freshly observed unseen number is refused at the cap too: the response
+    // cannot distinguish it from an evicted one, and the authoritative catalog
+    // page (invalidated by the bind route) is what delivers it.
+    expect(
+      mergeSessionSummary(
+        authoritative,
+        makeSummary('s1', { prs: [binding(12, 59)] }),
+        'status',
+      ).prs?.map((pr) => pr.number),
+    ).toEqual([1, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 
   it('keeps known bindings when a status response empties or omits prs, and clears the unreadable flag once a healthy list arrives', () => {

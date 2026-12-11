@@ -799,6 +799,9 @@ describe('restoreSessionStatusSummary', () => {
     expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
     expect(args.setCurrentSessionSummary).not.toHaveBeenCalled();
     expect(args.setSessionStatusDisplayName).not.toHaveBeenCalled();
+    // Only the apply is owner-gated: the shared catalog read still runs, so a
+    // regression that skips it must not hide behind the negatives above.
+    expect(args.client.listWorkspaceSessionsPage).toHaveBeenCalled();
     getSessionCatalogStore(args.client).dispose();
   });
 
@@ -846,6 +849,28 @@ describe('restoreSessionStatusSummary', () => {
       await Promise.resolve();
     });
     expect(args.setSessionWorktree).not.toHaveBeenCalled();
+    expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
+  });
+  it('keeps the last good standalone snapshot when the restore request rejects', async () => {
+    const args = makeArgs({ sessionContextKind: 'standalone' });
+    const client = args.client as unknown as {
+      getStandaloneSession: ReturnType<typeof vi.fn>;
+    };
+    const requestRef = args.sessionStatusRequestRef as { current: number };
+    const before = requestRef.current;
+    client.getStandaloneSession.mockRejectedValue(new Error('HTTP 503'));
+
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // A transient failure must not blank the header entry or the seeded title.
+    expect(requestRef.current).toBeGreaterThan(before);
+    expect(args.setCurrentSessionSummary).not.toHaveBeenCalled();
+    expect(args.setSessionWorktree).not.toHaveBeenCalled();
+    expect(args.setSessionBranch).not.toHaveBeenCalled();
     expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
   });
 });
@@ -970,5 +995,75 @@ describe('useSessionPrHeaderSync refresh gating', () => {
     expect(setWorktree).toHaveBeenLastCalledWith(undefined);
     expect(setBranch).toHaveBeenCalledTimes(1);
     expect(setBranch).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it('ignores an error envelope on the standalone refresh branch', async () => {
+    const getStandaloneSession = vi.fn().mockResolvedValue({ state: 'error' });
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(),
+      sessionStatus: vi.fn(),
+      getStandaloneSession,
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+    const setSessionWorktree = vi.fn();
+    const setSessionBranch = vi.fn();
+    const setSessionStatusDisplayName = vi.fn();
+    let latestSummary: DaemonSessionSummary | undefined;
+    let triggerRefresh: (() => void) | undefined;
+    let latestWorktreeResolved: string | undefined;
+    const requestRef = { current: 0 };
+    const keyRef: { current: string | undefined } = { current: 'standalone-A' };
+
+    function Harness() {
+      const [summary, setSummary] = useState<DaemonSessionSummary | undefined>(
+        makeSummary('standalone-1', {
+          prs: [
+            {
+              number: 77,
+              url: 'https://github.com/example/repo/pull/77',
+              state: 'open',
+            },
+          ],
+        }),
+      );
+      latestSummary = summary;
+      const sync = useSessionPrHeaderSync({
+        client,
+        sessionId: 'standalone-1',
+        workspaceCwd: undefined,
+        sessionContextKind: 'standalone',
+        logicalSessionKey: 'standalone-A',
+        canRefresh: true,
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        sessionStatusRequestRef: requestRef,
+        worktreeSessionKeyRef: keyRef,
+        setCurrentSessionSummary: setSummary,
+        setSessionWorktree,
+        setSessionBranch,
+        setSessionStatusDisplayName,
+      });
+      triggerRefresh = sync.refresh;
+      latestWorktreeResolved = sync.worktreeResolvedSessionId;
+      return null;
+    }
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => root.render(<Harness />));
+
+    await act(async () => {
+      triggerRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(getStandaloneSession).toHaveBeenCalledTimes(1);
+    expect(setSessionWorktree).not.toHaveBeenCalled();
+    expect(setSessionBranch).not.toHaveBeenCalled();
+    expect(setSessionStatusDisplayName).not.toHaveBeenCalled();
+    expect(latestWorktreeResolved).toBeUndefined();
+    expect(latestSummary?.prs?.map((pr) => pr.number)).toEqual([77]);
   });
 });

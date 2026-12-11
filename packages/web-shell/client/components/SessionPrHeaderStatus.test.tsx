@@ -12,10 +12,11 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { I18nProvider } from '../i18n';
+import { I18nProvider, useI18n } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import {
   acknowledgePrAttention,
+  derivePrAttention,
   resetPrAttentionAckForTests,
 } from '../utils/prAttention';
 import {
@@ -25,6 +26,10 @@ import {
   SessionPrHeaderStatus,
   useHeaderPrSession,
 } from './SessionPrHeaderStatus';
+import {
+  describePrAttention,
+  selectPrimaryPrAttentionItem,
+} from './SessionPrBadge';
 
 vi.mock('../hooks/useExternalLinkOpener', () => ({
   useExternalLinkOpener: () => () => false,
@@ -615,7 +620,9 @@ describe('SessionPrHeaderStatus', () => {
     });
 
     const trigger = summary(container);
-    expect(trigger.textContent).toContain('Review required');
+    // The shared chain ranks behind above review_required, so the visible
+    // primary is the branch state while both labels stay on the aria-label.
+    expect(trigger.textContent).toContain('Branch behind base');
     expect(trigger.getAttribute('aria-label')).toContain('Review required');
     expect(trigger.getAttribute('aria-label')).toContain('Branch behind base');
 
@@ -984,5 +991,69 @@ describe('header PR visibility predicates', () => {
         sessionPrHeaderItemVisible: false,
       }),
     ).toBe(false);
+  });
+
+  it('keeps an older open PR primary when the newest binding is already merged', () => {
+    const session = makeSession([
+      makePr(101, {
+        activity: {
+          observedAt: nowIso,
+          commentsObservedAt: nowIso,
+          mergeable: 'conflicting',
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+        },
+      }),
+      makePr(102, { state: 'merged' }),
+    ]);
+    const wide = renderStatus({ session });
+    const pill = summary(wide.container);
+    expect(pill.textContent).toContain('#101');
+    expect(pill.textContent).toContain('+1');
+    expect(pill.textContent).toContain('Merge conflict');
+    expect(pill.hasAttribute('data-pr-summary-terminal')).toBe(false);
+
+    const compact = renderStatus({ session, compact: true });
+    expect(
+      summary(compact.container)
+        .querySelector('[data-pr-attention-dot]')
+        ?.getAttribute('data-pr-attention-tone'),
+    ).toBe('danger');
+  });
+
+  it('names the same primary conclusion as the shared selector used by the details sheet', () => {
+    const pr = makePr(42, {
+      activity: {
+        observedAt: nowIso,
+        commentsObservedAt: nowIso,
+        reviewDecision: 'changes_requested',
+        unresolvedReviewThreads: 2,
+      },
+    });
+    const session = makeSession([pr]);
+    const { container } = renderStatus({ session });
+    let shared: ReturnType<typeof selectPrimaryPrAttentionItem>;
+    function Probe() {
+      const { t } = useI18n();
+      shared = selectPrimaryPrAttentionItem(
+        describePrAttention(derivePrAttention(session.sessionId, pr), t),
+      );
+      return null;
+    }
+    const probeHost = document.createElement('div');
+    document.body.append(probeHost);
+    const probeRoot = createRoot(probeHost);
+    mountedRoots.push(probeRoot);
+    act(() =>
+      probeRoot.render(
+        <I18nProvider language="en">
+          <Probe />
+        </I18nProvider>,
+      ),
+    );
+    expect(shared?.kind).toBe('changes_requested');
+    expect(
+      container.querySelector('[data-pr-summary-status]')?.textContent,
+    ).toBe(shared?.label);
   });
 });

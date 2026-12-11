@@ -315,3 +315,35 @@ test('keeps each conversation on its own bindings when switching sessions @smoke
   await expect(details).toContainText('#300');
   await expect(details).not.toContainText('#200');
 });
+
+test('mock status answers an allocated session with its own null display name', async ({
+  page,
+}, testInfo) => {
+  const workspaceCwd = '/tmp/session-pr-header-desktop';
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'session-pr-header-desktop',
+    displayName: 'Primary identity',
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto('/?lang=en');
+  const body = await page.evaluate(async (cwd) => {
+    const created = await fetch('/session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ workspaceCwd: cwd }),
+    });
+    const allocation = (await created.json()) as { sessionId: string };
+    const status = await fetch(`/session/${allocation.sessionId}/status`);
+    return (await status.json()) as {
+      sessionId: string;
+      displayName: string | null;
+    };
+  }, workspaceCwd);
+  // A null displayName is legitimate for a freshly allocated session; falling
+  // through to the scenario name would label it with another session's title.
+  expect(body.sessionId).toBe('sess-alloc-1');
+  expect(body.displayName).toBeNull();
+});

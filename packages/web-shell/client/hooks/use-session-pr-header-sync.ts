@@ -150,26 +150,21 @@ function mergeNonRegressingStatusPrs(
     seen.add(prev.number);
     merged.push(next ? mergeSingleStatusPr(prev, next) : prev);
   }
-  // Below the cap every unseen /status number is a new binding. At the cap the
-  // list is a sliding window: an unseen number is either a binding the server
-  // just appended (evicting the front) or one it already evicted, which a
-  // bind-time-frozen bridge still reports. Only an observation newer than the
-  // entry about to be evicted can tell those apart, so the front stays the
-  // eviction boundary and `slice` drops it once the newer entry is admitted.
-  const atCap = prevPrs.length >= SESSION_PR_LIST_LIMIT;
-  const evictionBoundaryMs = atCap
-    ? parseTimestampMs(prevPrs[0]!.activity?.observedAt)
-    : -Infinity;
-  for (const next of nextPrs) {
-    if (seen.has(next.number)) continue;
-    if (
-      atCap &&
-      parseTimestampMs(next.activity?.observedAt) <= evictionBoundaryMs
-    ) {
-      continue;
+  // Mirrors the daemon's own `mergeSummaryPrs`: the gate is the size of the
+  // authoritative list, not a timestamp comparison. Below the cap an unseen
+  // /status number is genuinely the newest binding; at the cap it is either
+  // that or a binding the server already evicted, and the two are
+  // indistinguishable from the response — the server evicts by provenance
+  // authority (`capSessionPrListByAuthority`), so no positional or observation
+  // rule can pick the same victim. Re-admitting there would resurrect an
+  // evicted PR and drop the session's own created binding; the authoritative
+  // catalog page, which the bind route invalidates, delivers the new number.
+  if (prevPrs.length < SESSION_PR_LIST_LIMIT) {
+    for (const next of nextPrs) {
+      if (seen.has(next.number)) continue;
+      seen.add(next.number);
+      merged.push(next);
     }
-    seen.add(next.number);
-    merged.push(next);
   }
   return merged.slice(-SESSION_PR_LIST_LIMIT);
 }

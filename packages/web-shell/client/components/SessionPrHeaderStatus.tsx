@@ -26,9 +26,9 @@ import {
 import {
   describePrAttention,
   openableSessionPrs,
+  orderSessionPrsForDisplay,
   PrAttentionSignals,
-  type PrAttentionDetailItem,
-  type PrAttentionSignalKind,
+  selectPrimaryPrAttentionItem,
   type PrAttentionTone,
 } from './SessionPrBadge';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
@@ -48,36 +48,6 @@ const ATTENTION_DOT_CLASS = {
   info: styles.attentionDotInfo,
   muted: styles.attentionDotMuted,
 } as const satisfies Record<PrAttentionTone, string>;
-
-const ATTENTION_PRIORITY = {
-  conflict: 0,
-  ci: 1,
-  unresolved_threads: 2,
-  changes_requested: 3,
-  ci_pending: 4,
-  ready_to_merge: 5,
-  review_required: 6,
-  behind: 7,
-  merge_blocked: 8,
-  approved: 9,
-  comment: 10,
-  remote: 11,
-} as const satisfies Record<PrAttentionSignalKind, number>;
-
-function selectPrimaryAttentionItem(
-  items: readonly PrAttentionDetailItem[],
-): PrAttentionDetailItem | undefined {
-  let chosen: PrAttentionDetailItem | undefined;
-  for (const item of items) {
-    if (
-      !chosen ||
-      ATTENTION_PRIORITY[item.kind] < ATTENTION_PRIORITY[chosen.kind]
-    ) {
-      chosen = item;
-    }
-  }
-  return chosen;
-}
 
 /**
  * The left session list already shows the PR badge, so the conversation header
@@ -247,18 +217,23 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
     () => openableSessionPrs(session.prs ?? []),
     [session.prs],
   );
-  const latest = openable.at(-1);
+  // Same primary rule as every other summary surface: active bindings outrank
+  // terminal ones, so a merged newest binding cannot hide an older open PR.
+  const primary = useMemo(
+    () => orderSessionPrsForDisplay(openable)[0],
+    [openable],
+  );
   const ackVersion = useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
   const attention = useMemo(
-    () => (latest ? derivePrAttention(session.sessionId, latest) : undefined),
+    () => (primary ? derivePrAttention(session.sessionId, primary) : undefined),
     // ackVersion is the acknowledgement store's change signal: derivePrAttention
     // reads it without taking it as an argument.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [session.sessionId, latest, ackVersion],
+    [session.sessionId, primary, ackVersion],
   );
   const described = useMemo(
     () => (attention ? describePrAttention(attention, t) : undefined),
@@ -274,21 +249,21 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       setOpenForCompact(null);
     }
   }, [compact, openForCompact]);
-  if (!latest || !attention || !described) return null;
+  if (!primary || !attention || !described) return null;
 
   const detailsOpen = openForCompact === compact;
   presentationOpenRef.current = detailsOpen;
-  const stateLabel = sessionPrStateLabel(t, latest.state, attention.isDraft);
-  const primaryItem = selectPrimaryAttentionItem(described.items);
+  const stateLabel = sessionPrStateLabel(t, primary.state, attention.isDraft);
+  const primaryItem = selectPrimaryPrAttentionItem(described);
   const primaryLabel = compact ? undefined : (primaryItem?.label ?? stateLabel);
   const isTerminal =
     described.items.length === 0 &&
-    (latest.state === 'merged' || latest.state === 'closed');
+    (primary.state === 'merged' || primary.state === 'closed');
   const prLabel = t(
     openable.length > 1 ? 'sidebar.sessionPrMultiple' : 'sidebar.sessionPr',
     openable.length > 1
-      ? { number: latest.number, count: openable.length }
-      : { number: latest.number },
+      ? { number: primary.number, count: openable.length }
+      : { number: primary.number },
   );
   const statusLabels: string[] = [];
   for (const labelText of [
@@ -333,7 +308,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       aria-expanded={detailsOpen}
       onClick={() => handleOpenChange(!detailsOpen)}
     >
-      <SessionPrStateIcon state={latest.state} isDraft={attention.isDraft} />
+      <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />
       {compactDot ? (
         <span
           className={[
@@ -375,9 +350,9 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
         aria-haspopup="dialog"
         aria-expanded={detailsOpen}
       >
-        <SessionPrStateIcon state={latest.state} isDraft={attention.isDraft} />
+        <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />
         <span className={styles.number}>
-          #{latest.number}
+          #{primary.number}
           {openable.length > 1 ? ` +${openable.length - 1}` : ''}
         </span>
         {primaryLabel ? (
