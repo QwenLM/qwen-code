@@ -273,7 +273,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                     Placement placement = holder.placement();
                     span.setAttribute("managed_agent.claimed", true);
                     span.setAttribute("managed_agent.placement_epoch", placement.epoch());
-                    span.setAttribute("managed_agent.harness_instance_id", placement.instanceId());
+                    span.setAttribute("managed_agent.harness.instance_id", placement.instanceId());
                     return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
                 }
             }
