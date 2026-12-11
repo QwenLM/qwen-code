@@ -306,6 +306,7 @@ const EXIT_CODE_COMMAND_NOT_FOUND_WINDOWS_CMD = 9009;
 const MAX_REPORTED_MISSING_COMMANDS = 256;
 const MAX_MISSING_COMMAND_DETAIL_LENGTH = 300;
 const MAX_MISSING_COMMAND_NAME_LENGTH = 100;
+const MAX_ASYNC_FAILURE_DETAIL_LENGTH = 500;
 
 const MISSING_COMMAND_SOURCE_LABELS: Record<HooksConfigSource, string> = {
   [HooksConfigSource.Project]: 'project settings',
@@ -326,18 +327,25 @@ function isCommandNotFoundExitCode(
   );
 }
 
-function sanitizeSingleLineDetail(text: string, maxLength: number): string {
-  const cleaned = text
+function cleanSingleLine(text: string): string {
+  return text
     .split(/\r\n|\r|\n/)
-    .map((line) => stripAnsiAndControl(line).trim())
+    .map((line) => stripAnsiAndControl(line.replace(/\t+/g, ' ')).trim())
     .filter(Boolean)
     .join(' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (cleaned.length <= maxLength) {
-    return cleaned;
+}
+
+function truncateDetail(text: string, maxLength: number): string {
+  if (text.length <= maxLength) {
+    return text;
   }
-  return `${cleaned.slice(0, maxLength - 3)}...`;
+  return `${text.slice(0, maxLength - 3)}...`;
+}
+
+function sanitizeSingleLineDetail(text: string, maxLength: number): string {
+  return truncateDetail(cleanSingleLine(text), maxLength);
 }
 
 /**
@@ -1018,6 +1026,7 @@ export class HookRunner {
       eventName,
       mode,
       hookConfig.source ?? '',
+      hookConfig.onFailure ?? '',
       shellType,
       input.cwd,
       hookConfig.name ?? '',
@@ -1225,12 +1234,30 @@ export class HookRunner {
       } else {
         const systemMessage =
           typeof result.output?.systemMessage === 'string'
-            ? result.output.systemMessage.replace(/^Warning:\s*/, '').trim()
+            ? truncateDetail(
+                cleanSingleLine(result.output.systemMessage).replace(
+                  /^Warning:\s*/,
+                  '',
+                ),
+                MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+              )
             : '';
+        const sanitizedStderr = result.stderr
+          ? sanitizeSingleLineDetail(
+              result.stderr,
+              MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+            )
+          : '';
+        const sanitizedStdout = result.stdout
+          ? sanitizeSingleLineDetail(
+              result.stdout,
+              MAX_ASYNC_FAILURE_DETAIL_LENGTH,
+            )
+          : '';
         const failureDetail =
           systemMessage ||
-          result.stderr?.trim() ||
-          result.stdout?.trim() ||
+          sanitizedStderr ||
+          sanitizedStdout ||
           (result.exitCode !== undefined && result.exitCode >= 0
             ? `Hook exited with code ${result.exitCode}`
             : 'Unknown error');
