@@ -2031,6 +2031,7 @@ export async function loadCliConfig(
       : resolveCliGenerationConfig({
           argv: {
             model: argv.model,
+            authType: argv.authType,
             openaiApiKey: argv.openaiApiKey,
             openaiBaseUrl: argv.openaiBaseUrl,
             openaiLogging: argv.openaiLogging,
@@ -2923,7 +2924,7 @@ export async function loadCliConfig(
     validateCliAdvisorModel(config, advisorModel, {
       fastModel: settings.fastModel,
       currentModel: resolvedModel,
-      currentAuthType: selectedAuthType,
+      currentAuthType: resolvedCliConfig.authType ?? selectedAuthType,
     });
   }
 
