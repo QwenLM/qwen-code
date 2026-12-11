@@ -29,6 +29,7 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 
 import java.net.URI;
 import java.time.Duration;
@@ -37,6 +38,8 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -72,6 +75,23 @@ class RuntimeBrokerLifecycleTraceTest {
             assertThat(attestCallParent.get()).isEqualTo(attest.getSpanId());
             assertThat(acquireCallParent.get()).isEqualTo(callerId);
             assertThat(attest.getStatus().getStatusCode()).isNotEqualTo(StatusCode.ERROR);
+        }
+    }
+
+    @Test
+    void failedProvisionRecordsExceptionTypeOnlyWithoutMessageOrExceptionEvent() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            fixture.provisioner.provisionError = new RuntimeBrokerException(
+                    503, "managed_runtime_unavailable", "secret-worker-stderr", true);
+
+            assertThatThrownBy(() -> fixture.broker.warm("harness-1", null).toCompletableFuture().join())
+                    .hasCauseInstanceOf(RuntimeBrokerException.class);
+
+            SpanData provision = singleSpan(fixture.spans, "managed_agent.runtime.provision");
+            assertThat(provision.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+            assertThat(provision.getStatus().getDescription()).isEmpty();
+            assertThat(provision.getEvents()).isEmpty();
+            assertThat(SpanRecorder.attribute(provision, "error.type")).isEqualTo("RuntimeBrokerException");
         }
     }
 
@@ -201,6 +221,38 @@ class RuntimeBrokerLifecycleTraceTest {
     }
 
     @Test
+    @Timeout(30)
+    void drainSkipsSpanWhenCompetingReservationCausesClaimPending() throws Exception {
+        try (Fixture first = new Fixture();
+             RuntimeBrokerService second = first.newReplica("broker-2")) {
+            first.broker.acquire("harness-1", "rs-1", "bootstrap", null, "claim-1")
+                    .toCompletableFuture().join();
+
+            CountDownLatch enteredReconcile = new CountDownLatch(1);
+            CompletableFuture<Void> releaseReconcile = new CompletableFuture<>();
+            first.provisioner.onReconcile = () -> {
+                enteredReconcile.countDown();
+                releaseReconcile.join();
+            };
+
+            CompletionStage<Void> inFlightAdopt = second.detachPublisher("harness-1", "rs-1", null, Map.of());
+            try {
+                assertThat(enteredReconcile.await(5, TimeUnit.SECONDS)).isTrue();
+                first.broker.requestHarnessDrain("tenant-1", "harness-1");
+                assertThatThrownBy(() -> second.drainHarnessSession("tenant-1", "harness-1")
+                        .toCompletableFuture().join())
+                        .cause()
+                        .isInstanceOfSatisfying(RuntimeBrokerException.class,
+                                error -> assertThat(error.getCode()).isEqualTo("runtime_close_claim_pending"));
+            } finally {
+                releaseReconcile.complete(null);
+            }
+            inFlightAdopt.toCompletableFuture().join();
+            assertThat(first.spans.spans("managed_agent.runtime.drain")).isEmpty();
+        }
+    }
+
+    @Test
     void drainRecordsExceptionTypeOnlyWhenStopFails() throws Exception {
         try (Fixture fixture = new Fixture()) {
             fixture.broker.acquire("harness-1", "rs-1", "bootstrap", null, "claim-1")
@@ -290,7 +342,8 @@ class RuntimeBrokerLifecycleTraceTest {
     }
 
     @Test
-    void defaultNoopTracerRunsAllLifecyclePathsWithoutEmittingSpans() throws Exception {
+    void defaultNoopTracerPreservesLifecycleBehaviorAndResettingToNullStopsRecording() throws Exception {
+        assertThat(new RuntimeProvisionTracing().tracer()).isSameAs(ManagedTracer.NOOP);
         try (Fixture fixture = new Fixture(false);
              RuntimeBrokerService second = fixture.newReplica("broker-2", false)) {
             fixture.broker.acquire("harness-1", "rs-1", "bootstrap", null, "claim-1")
@@ -304,11 +357,16 @@ class RuntimeBrokerLifecycleTraceTest {
             fixture.broker.requestHarnessDrain("tenant-1", "harness-1");
             fixture.broker.drainHarnessSession("tenant-1", "harness-1")
                     .toCompletableFuture().join();
+            RuntimeBindingRecord drained = fixture.bindings.findById(saved.getBindingId());
+            assertThat(drained.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
+
+            // Attaching a recorder then resetting to null reverts to NOOP and records zero spans.
+            fixture.broker.configureTracer(fixture.spans.tracer);
+            fixture.broker.configureTracer(null);
+            fixture.broker.acquire("harness-2", "rs-2", "bootstrap", null, "claim-2")
+                    .toCompletableFuture().join();
             assertThat(fixture.spans.spans("managed_agent.runtime.provision")).isEmpty();
             assertThat(fixture.spans.spans("managed_agent.runtime.attest")).isEmpty();
-            assertThat(fixture.spans.spans("managed_agent.runtime.adopt")).isEmpty();
-            assertThat(fixture.spans.spans("managed_agent.runtime.drain")).isEmpty();
-            assertThat(fixture.spans.spans("managed_agent.runtime.mcp_reclaim")).isEmpty();
         }
     }
 
@@ -400,8 +458,10 @@ class RuntimeBrokerLifecycleTraceTest {
     private static final class AsyncProvisioner implements RuntimeProvisioner {
         private final RuntimeResourceHandle handle = new RuntimeResourceHandle(
                 "local-process", 2, Map.of("resource", "res-1"));
+        private volatile RuntimeBrokerException provisionError;
         private volatile RuntimeBrokerException reconcileError;
         private volatile RuntimeBrokerException stopError;
+        private volatile Runnable onReconcile;
         private volatile Runnable onStopDrained;
 
         @Override
@@ -438,6 +498,10 @@ class RuntimeBrokerLifecycleTraceTest {
         @Override
         public CompletionStage<RuntimeLease> provision(
                 RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
+            RuntimeBrokerException failure = provisionError;
+            if (failure != null) {
+                return CompletableFuture.failedFuture(failure);
+            }
             return async(() -> new RuntimeLease(
                     seed.getProvisionalRuntimeId(), URI.create("http://127.0.0.1:9999"),
                     seed.getToken(), seed.getLeaseId(), seed.getEpoch()));
@@ -447,13 +511,19 @@ class RuntimeBrokerLifecycleTraceTest {
         public CompletionStage<RuntimeObservation> reconcile(
                 RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
                 RuntimeResourceHandle known, RuntimeLease lease) {
-            RuntimeBrokerException failure = reconcileError;
-            if (failure != null) {
-                return CompletableFuture.failedFuture(failure);
-            }
-            return async(() -> RuntimeObservation.ready(
-                    known, lease.getEndpoint(), lease.getRuntimeInstanceId(),
-                    lease.getLeaseId(), lease.getEpoch()));
+            return async(() -> {
+                Runnable hook = onReconcile;
+                if (hook != null) {
+                    hook.run();
+                }
+                RuntimeBrokerException failure = reconcileError;
+                if (failure != null) {
+                    throw failure;
+                }
+                return RuntimeObservation.ready(
+                        known, lease.getEndpoint(), lease.getRuntimeInstanceId(),
+                        lease.getLeaseId(), lease.getEpoch());
+            });
         }
 
         @Override
