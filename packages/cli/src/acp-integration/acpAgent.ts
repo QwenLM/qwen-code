@@ -462,10 +462,7 @@ import {
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
   parseSessionExternalRecordParams,
 } from './session-external-record-params.js';
-import {
-  parseSessionModelUsage,
-  recordSessionModelUsage,
-} from './session-model-usage.js';
+import { handleSessionModelUsage } from './session-model-usage.js';
 import { ACP_ERROR_CODES } from './errorCodes.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
@@ -13504,16 +13501,10 @@ class QwenAgent implements Agent {
         );
         return { sessionId, persisted: transcript.length };
       }
-      case SERVE_CONTROL_EXT_METHODS.sessionModelUsage: {
-        const sessionId = params['sessionId'];
-        const usage = parseSessionModelUsage(params);
-        if (typeof sessionId !== 'string' || !usage) {
-          throw RequestError.invalidParams(undefined, 'Invalid model usage');
-        }
-        const config = this.sessionOrThrow(sessionId).getConfig();
-        recordSessionModelUsage(config, usage);
-        return { sessionId };
-      }
+      case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
+        return handleSessionModelUsage(params, (sessionId) =>
+          this.sessionOrThrow(sessionId).getConfig(),
+        );
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];

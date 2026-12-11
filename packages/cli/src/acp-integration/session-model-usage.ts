@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
+import { RequestError } from '@agentclientprotocol/sdk';
 import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { logApiResponse } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
@@ -81,4 +82,17 @@ export function recordSessionModelUsage(
       },
     ),
   );
+}
+
+export function handleSessionModelUsage(
+  params: Record<string, unknown>,
+  getSessionConfig: (sessionId: string) => Config,
+): { sessionId: string } {
+  const sessionId = params['sessionId'];
+  const usage = parseSessionModelUsage(params);
+  if (typeof sessionId !== 'string' || !usage) {
+    throw RequestError.invalidParams(undefined, 'Invalid model usage');
+  }
+  recordSessionModelUsage(getSessionConfig(sessionId), usage);
+  return { sessionId };
 }
