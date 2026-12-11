@@ -1,0 +1,200 @@
+// @vitest-environment jsdom
+
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * PR row identity in the session details popover / mobile sheet.
+ *
+ * Split out of `SessionDetailsTooltip.test.tsx` so that file stays under the
+ * diff-scoped test-size ceiling. These cases pin that a row's React identity is
+ * its binding URL rather than its display group or position, which is what lets
+ * a background state flip keep the row (and the keyboard focus on it) mounted.
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot } from 'react-dom/client';
+import { I18nProvider } from '../../i18n';
+import { SessionDetailsContent } from './SessionDetailsTooltip';
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+describe('SessionDetailsContent PR row identity', () => {
+  it('keeps the merge-base DOM for an all-terminal session: inline rows, no toggle, no collapse list', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-all-terminal-shape',
+                workspaceCwd: '/work/qwen-code',
+                prs: [
+                  {
+                    number: 701,
+                    url: 'https://github.com/o/r/pull/701',
+                    state: 'merged',
+                  },
+                  {
+                    number: 702,
+                    url: 'https://github.com/o/r/pull/702',
+                    state: 'closed',
+                  },
+                ],
+              }}
+              label="All terminal"
+              time="1m ago"
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      // The collapse list wrapper only ever existed inside the expanded
+      // collapse branch, never in the non-collapse branch, so an all-terminal
+      // session renders its rows directly — same as before the identity change.
+      expect(
+        container.querySelectorAll('[data-web-shell-session-pr-group]'),
+      ).toHaveLength(2);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-list]'),
+      ).toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-section]'),
+      ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('renders one row per binding URL when a hand-edited sidecar repeats a binding', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const duplicate = {
+      number: 601,
+      url: 'https://github.com/o/r/pull/601',
+      state: 'open' as const,
+    };
+    const keyWarnings: unknown[][] = [];
+    const errorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => {
+        keyWarnings.push(args);
+      });
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-duplicate-url',
+                workspaceCwd: '/work/qwen-code',
+                prs: [
+                  duplicate,
+                  { ...duplicate, state: 'merged' } as typeof duplicate,
+                  {
+                    number: 602,
+                    url: 'https://github.com/o/r/pull/602',
+                    state: 'open',
+                  },
+                ],
+              }}
+              label="Duplicate binding"
+              time="1m ago"
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      const groups = container.querySelectorAll(
+        '[data-web-shell-session-pr-group]',
+      );
+      expect(groups).toHaveLength(2);
+      expect(
+        container.querySelectorAll('[data-web-shell-session-pr-group="601"]'),
+      ).toHaveLength(1);
+      expect(
+        keyWarnings.filter((args) =>
+          String(args[0] ?? '').includes('same key'),
+        ),
+      ).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('keeps the focused PR link mounted when a catalog update flips its state between groups', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const openPr = {
+      number: 501,
+      url: 'https://github.com/o/r/pull/501',
+      state: 'open' as const,
+    };
+    const otherOpenPr = {
+      number: 502,
+      url: 'https://github.com/o/r/pull/502',
+      state: 'open' as const,
+    };
+    const renderCatalog = (prs: Array<typeof openPr>) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-focus-flip',
+                workspaceCwd: '/work/qwen-code',
+                prs,
+              }}
+              label="Focus flip"
+              time="1m ago"
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderCatalog([openPr, otherOpenPr]);
+      const linkBefore = container.querySelector<HTMLAnchorElement>(
+        'a[href="https://github.com/o/r/pull/501"]',
+      )!;
+      act(() => {
+        linkBefore.focus();
+      });
+      expect(document.activeElement).toBe(linkBefore);
+
+      // A background catalog update (not the refresh button) merges #501 while
+      // #502 stays open. With a single terminal PR the row stays inline, so the
+      // focused node must survive the group change rather than remount.
+      renderCatalog([
+        { ...openPr, state: 'merged' } as typeof openPr,
+        otherOpenPr,
+      ]);
+      const linkAfter = container.querySelector<HTMLAnchorElement>(
+        'a[href="https://github.com/o/r/pull/501"]',
+      )!;
+      expect(linkAfter).toBe(linkBefore);
+      expect(document.activeElement).not.toBe(document.body);
+      expect(document.activeElement).toBe(linkBefore);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+});

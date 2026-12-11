@@ -1,0 +1,302 @@
+// @vitest-environment jsdom
+
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * The badge tooltip's "Other PRs" summary and the terminal-state predicate it
+ * partitions with.
+ *
+ * Split out of `SessionPrBadge.test.tsx` so that file stays under the
+ * diff-scoped test-size ceiling. Covers three contracts the summary rows must
+ * keep: derivation happens only while the portal is mounted, each row draws its
+ * own lifecycle glyph, and the partition predicate stays the exact complement
+ * of the autofix launch gate.
+ */
+
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../i18n';
+import { isPrOpenForAutofix } from '../utils/autofixPrWatches';
+import { resetPrAttentionAckForTests } from '../utils/prAttention';
+import {
+  SessionPrBadge,
+  isTerminalSessionPr,
+  orderSessionPrsForDisplay,
+} from './SessionPrBadge';
+import styles from './SessionPrStateIcon.module.css';
+
+vi.mock('../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => () => false,
+}));
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+
+const mountedRoots: Root[] = [];
+
+function mountRoot(): { container: HTMLElement; root: Root } {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mountedRoots.push(root);
+  return { container, root };
+}
+
+const pr = (
+  number: number,
+  state?: DaemonSessionPrInfo['state'],
+): DaemonSessionPrInfo => ({
+  number,
+  url: `https://github.com/o/r/pull/${number}`,
+  ...(state ? { state } : {}),
+});
+
+afterEach(() => {
+  act(() => {
+    while (mountedRoots.length > 0) {
+      mountedRoots.pop()?.unmount();
+    }
+  });
+  document.body.replaceChildren();
+  resetPrAttentionAckForTests();
+});
+
+describe('SessionPrBadge other-PR summary', () => {
+  it('keeps the partition predicate the exact complement of the autofix launch gate', () => {
+    // A state added to only one of the two would promote a PR as active while
+    // suppressing its watch dot, or the reverse.
+    for (const state of [undefined, 'open', 'draft', 'merged', 'closed']) {
+      expect(isTerminalSessionPr({ state })).toBe(!isPrOpenForAutofix(state));
+    }
+    expect(isTerminalSessionPr({ state: 'merged' })).toBe(true);
+    expect(isTerminalSessionPr({ state: 'closed' })).toBe(true);
+    expect(isTerminalSessionPr({ state: 'open' })).toBe(false);
+    expect(isTerminalSessionPr({})).toBe(false);
+  });
+
+  it('derives other-PR attention only while the tooltip portal is mounted', async () => {
+    const prAttention = await import('../utils/prAttention');
+    const deriveSpy = vi.spyOn(prAttention, 'derivePrAttention');
+    const { container, root } = mountRoot();
+    const entries = [pr(201, 'open'), pr(202, 'open'), pr(203, 'merged')];
+    const renderBadgeTwice = () => {
+      for (let i = 0; i < 2; i += 1) {
+        act(() => {
+          root.render(
+            <I18nProvider language="en">
+              <SessionPrBadge prs={entries} sessionId="s-lazy-other" />
+            </I18nProvider>,
+          );
+        });
+      }
+    };
+    try {
+      // Positive control: the spy must observe the primary PR's derivation,
+      // otherwise a zero count below would prove nothing.
+      deriveSpy.mockClear();
+      renderBadgeTwice();
+      expect(deriveSpy.mock.calls.length).toBeGreaterThan(0);
+      expect(
+        container.querySelector('[data-web-shell-pr-badge-other-prs]'),
+      ).toBeNull();
+      const primaryNumber = orderSessionPrsForDisplay(entries)[0]!.number;
+      expect(primaryNumber).toBe(202);
+      const closedOtherCalls = deriveSpy.mock.calls.filter(
+        ([, entry]) => entry.number !== primaryNumber,
+      ).length;
+      expect(closedOtherCalls).toBe(0);
+
+      const anchor = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+      act(() => {
+        anchor.focus();
+      });
+      const tip = document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      );
+      expect(tip).not.toBeNull();
+      expect(
+        tip!.querySelectorAll('[data-web-shell-pr-badge-other-pr]'),
+      ).toHaveLength(2);
+    } finally {
+      deriveSpy.mockRestore();
+    }
+  });
+
+  it('refreshes an open tooltip when a background catalog update changes a non-primary PR', () => {
+    const { container, root } = mountRoot();
+    const quiet: DaemonSessionPrInfo = {
+      ...pr(301, 'open'),
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        commentsObservedAt: '2026-12-11T10:00:00Z',
+        headSha: '1'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const primary: DaemonSessionPrInfo = {
+      ...pr(302, 'open'),
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        commentsObservedAt: '2026-12-11T10:00:00Z',
+        headSha: '2'.repeat(40),
+        checks: 'passing',
+      },
+    };
+    const renderCatalog = (nonPrimary: DaemonSessionPrInfo) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge
+              prs={[nonPrimary, primary]}
+              sessionId="s-open-tooltip-refresh"
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const openRow = () =>
+      document
+        .querySelector('[data-web-shell-pr-badge-tooltip]')
+        ?.querySelector('[data-web-shell-pr-badge-other-pr="301"]');
+
+    renderCatalog(quiet);
+    act(() => {
+      container
+        .querySelector<HTMLAnchorElement>('a[data-web-shell-pr-badge]')!
+        .focus();
+    });
+    expect(openRow()?.textContent).not.toContain('CI failing');
+
+    // The catalog, not an acknowledgement, produces the attention. Lazy body
+    // mounting must still pick it up while the tooltip stays open.
+    renderCatalog({
+      ...quiet,
+      activity: {
+        ...quiet.activity!,
+        observedAt: '2026-12-11T10:05:00Z',
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+      },
+    });
+    expect(openRow()?.textContent).toContain('CI failing (1)');
+  });
+
+  it('draws each other-PR row its own lifecycle glyph, including a draft row', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-11T10:10:00Z'));
+    const { container, root } = mountRoot();
+    const renderPrs = (list: DaemonSessionPrInfo[]) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={list} sessionId="s-other-glyph" />
+          </I18nProvider>,
+        );
+      });
+    };
+    const openTooltip = () => {
+      act(() => {
+        container
+          .querySelector<HTMLAnchorElement>('a[data-web-shell-pr-badge]')!
+          .focus();
+      });
+      return document.querySelector<HTMLElement>(
+        '[data-web-shell-pr-badge-tooltip]',
+      )!;
+    };
+    const closeTooltip = () => {
+      act(() => {
+        container
+          .querySelector<HTMLAnchorElement>('a[data-web-shell-pr-badge]')
+          ?.blur();
+      });
+    };
+    const rowIcon = (tip: HTMLElement, number: number) =>
+      tip
+        .querySelector(`[data-web-shell-pr-badge-other-pr="${number}"]`)
+        ?.querySelector('svg') ?? null;
+    try {
+      const failing: DaemonSessionPrInfo = {
+        ...pr(101, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:05:00Z',
+          commentsObservedAt: '2026-12-11T10:05:00Z',
+          headSha: '1'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / lint'],
+        },
+      };
+      const approved: DaemonSessionPrInfo = {
+        ...pr(103, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:06:00Z',
+          commentsObservedAt: '2026-12-11T10:06:00Z',
+          headSha: '3'.repeat(40),
+          checks: 'passing',
+          reviewDecision: 'approved',
+        },
+      };
+      // Primary is the newest active (#103); the rest land in the summary rows.
+      renderPrs([failing, pr(104, 'merged'), pr(105, 'closed'), approved]);
+      const tip = openTooltip();
+      // The row label comes from the signal/state text, so the glyph needs its
+      // own assertion: drawing the primary PR's state on every row would leave
+      // the text, attribute map and tone classes untouched.
+      expect(
+        rowIcon(tip, 101)?.classList.contains('lucide-git-pull-request'),
+      ).toBe(true);
+      expect(
+        rowIcon(tip, 101)?.classList.contains(styles.sessionPrStateOpen),
+      ).toBe(true);
+      expect(rowIcon(tip, 104)?.classList.contains('lucide-git-merge')).toBe(
+        true,
+      );
+      expect(
+        rowIcon(tip, 104)?.classList.contains(styles.sessionPrStateMerged),
+      ).toBe(true);
+      expect(
+        rowIcon(tip, 105)?.classList.contains('lucide-git-pull-request-closed'),
+      ).toBe(true);
+      expect(
+        rowIcon(tip, 105)?.classList.contains(styles.sessionPrStateClosed),
+      ).toBe(true);
+      closeTooltip();
+
+      const draft: DaemonSessionPrInfo = {
+        ...pr(108, 'open'),
+        activity: {
+          observedAt: '2026-12-11T10:06:00Z',
+          commentsObservedAt: '2026-12-11T10:06:00Z',
+          headSha: '8'.repeat(40),
+          isDraft: true,
+          mergeStateStatus: 'draft',
+        },
+      };
+      // Bound before #103 so the draft is a summary row, not the primary badge.
+      renderPrs([draft, approved]);
+      const draftTip = openTooltip();
+      expect(
+        draftTip.querySelector('[data-web-shell-pr-badge-other-pr="108"]')
+          ?.textContent,
+      ).toContain('Draft');
+      expect(
+        rowIcon(draftTip, 108)?.classList.contains(
+          'lucide-git-pull-request-draft',
+        ),
+      ).toBe(true);
+      expect(
+        rowIcon(draftTip, 108)?.classList.contains(styles.sessionPrStateDraft),
+      ).toBe(true);
+      closeTooltip();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
