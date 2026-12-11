@@ -391,7 +391,15 @@ async function walkWorktreeTree(options: {
     }
 
     if (relativeDir !== '' && !hasVisibleChild) {
-      if (hadExcludedChild && collapsedIgnoredDirs.has(relativeDir)) {
+      if (
+        hadExcludedChild &&
+        (collapsedIgnoredDirs.has(relativeDir) ||
+          isDisposableIgnoredEntry(`${relativeDir}/`, matcher.worktreeRoot) ||
+          disposableSubpathsUnderIgnoredDir(
+            `${relativeDir}/`,
+            matcher.worktreeRoot,
+          ).length > 0)
+      ) {
         return false;
       }
       emptyDirs.add(relativeDir);
@@ -745,12 +753,16 @@ export async function verifyDeltaCheckoutMatchesCapture(options: {
     }
   }
 
+  const knownTraversalDirs = new Set<string>(archivedDirs);
+  for (const rel of captured.keys()) {
+    addAncestorDirs(knownTraversalDirs, rel);
+  }
   const walked = await walkWorktreeTree({
     worktreePath,
     matcher,
     collectAllSubtrees,
     collapsedIgnoredDirs: status.ignoredNonDisposableDirs,
-    knownDirs: archivedDirs,
+    knownDirs: knownTraversalDirs,
     knownFiles: new Set(captured.keys()),
     throwOnProtected: false,
     validateSymlinkUtf8: true,
