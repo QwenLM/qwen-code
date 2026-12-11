@@ -512,7 +512,15 @@ function recordMetaUsage(
     : undefined;
   const next = cloneMetaMap(meta);
   next[trimmed] = {
-    count: (previous?.count ?? 0) + 1,
+    // Mirror the daemon's clamp: an entry that has never been submitted
+    // (pin-seeded, draft-preserved, or read from a v1 file) counts its first
+    // genuine send as 1. Without it the badge shows ×2 until the authoritative
+    // snapshot lands, and stays ×2 offline. An unstamped entry that already
+    // carries count > 1 still increments.
+    count:
+      previous && previous.lastUsedAt === 0 && previous.count <= 1
+        ? 1
+        : (previous?.count ?? 0) + 1,
     lastUsedAt: now,
     ...(previous?.pinned ? { pinned: true } : {}),
     ...(previous?.pinned && previous.pinnedAt !== undefined
@@ -765,7 +773,22 @@ export function useInputHistory(
           pinnedAt: now,
         };
         if (!h.some((entry) => entry.trim() === trimmed)) {
-          h.push(trimmed);
+          // A text pinned while absent has no recency of its own, so it goes to
+          // the oldest end rather than the newest tail — otherwise an
+          // unsubmitted prompt becomes the first ArrowUp recall, and demoting
+          // it later could not undo that without reordering everything else.
+          const seededLastUsedAt = existing?.lastUsedAt ?? 0;
+          const recencyOf = (entry: string): number => {
+            const key = entry.trim();
+            return Object.prototype.hasOwnProperty.call(nextMeta, key)
+              ? nextMeta[key]!.lastUsedAt
+              : 0;
+          };
+          let insertAt = h.findIndex(
+            (entry) => recencyOf(entry) >= seededLastUsedAt,
+          );
+          if (insertAt === -1) insertAt = h.length;
+          h = [...h.slice(0, insertAt), trimmed, ...h.slice(insertAt)];
         }
       } else {
         if (!existing?.pinned) return false;
@@ -773,28 +796,10 @@ export function useInputHistory(
           count: existing.count,
           lastUsedAt: existing.lastUsedAt,
         };
-        // Mirror the daemon's demotion: a prompt pinned while absent from the
-        // array was appended at the MRU tail, so leaving it there would make it
-        // the newest ArrowUp recall until a remote snapshot reorders it.
-        const without = h.filter((entry) => entry.trim() !== trimmed);
-        const recencyOf = (entry: string): number => {
-          const key = entry.trim();
-          return Object.prototype.hasOwnProperty.call(nextMeta, key)
-            ? nextMeta[key]!.lastUsedAt
-            : 0;
-        };
-        // `>=` keeps the demoted entry ahead of equally unstamped peers: entries
-        // with no metadata all report `lastUsedAt === 0`, and a strictly-greater
-        // test would push a never-stamped entry past them to the newest slot.
-        let insertAt = without.findIndex(
-          (entry) => recencyOf(entry) >= existing.lastUsedAt,
-        );
-        if (insertAt === -1) insertAt = without.length;
-        h = [
-          ...without.slice(0, insertAt),
-          trimmed,
-          ...without.slice(insertAt),
-        ];
+        // Demoting never reorders the array: the entry was already there, so its
+        // position is the one it had before it was pinned. Re-sorting would move
+        // a never-stamped entry off the newest tail to the oldest slot, where
+        // ArrowUp recalls it last and the cap prune drops it first.
       }
 
       mutationVersionRef.current++;

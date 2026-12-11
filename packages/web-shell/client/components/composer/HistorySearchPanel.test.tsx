@@ -6,6 +6,7 @@
  */
 
 import { readFileSync } from 'node:fs';
+import postcss from 'postcss';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -255,43 +256,57 @@ describe('HistorySearchPanel', () => {
       'HistorySearchPanel.module.css',
     );
     const css = readFileSync(cssPath, 'utf8');
-    const blockBody = (selector: string): string => {
-      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
-      expect(match, `missing CSS block for ${selector}`).not.toBeNull();
-      return match![1]!;
+    // Parsed, not regex-matched: an `opacity: 1 !important` reveal rule and a
+    // later equal-specificity override inside a trailing @media block are both
+    // invisible to a textual first-match scan, so every occurrence is checked.
+    const root = postcss.parse(css);
+    const declarations = (selector: string): Record<string, string>[] => {
+      const found: Record<string, string>[] = [];
+      root.walkRules((rule) => {
+        if (rule.selectors.some((s) => s.split(/\s+/).join(' ') === selector)) {
+          const props: Record<string, string> = {};
+          rule.walkDecls((decl) => {
+            props[decl.prop] = decl.value;
+          });
+          found.push(props);
+        }
+      });
+      expect(found.length, `no rule for ${selector}`).toBeGreaterThan(0);
+      return found;
     };
 
-    // R1-2: Mobile input keeps 44px height & 16px font-size to prevent iOS zoom.
-    // Declarations are checked independently so reordering them stays green.
-    const mobileInput = blockBody('.searchPanelMobile .searchInput');
-    expect(mobileInput).toMatch(/min-height:\s*44px\s*;/);
-    expect(mobileInput).toMatch(/font-size:\s*16px\s*;/);
+    // R1-2: every occurrence of the mobile selectors keeps the 44px/16px floor,
+    // including an override appended later in the file.
+    for (const props of declarations('.searchPanelMobile .searchInput')) {
+      expect(props['min-height']).toBe('44px');
+      expect(props['font-size']).toBe('16px');
+    }
     for (const selector of [
       '.searchPanelMobile .searchResultRow',
       '.searchPanelMobile .searchResult',
     ]) {
-      expect(blockBody(selector)).toMatch(/min-height:\s*44px\s*;/);
+      for (const props of declarations(selector)) {
+        expect(props['min-height']).toBe('44px');
+      }
     }
     // R1-10: Only the list's first section header collapses top padding.
     expect(css).not.toMatch(/\.sectionHeader:first-child\b/);
     expect(css).toContain('.searchResults > div:first-child .sectionHeader');
-    // R1-11: Every selector revealing .rowActionBtn with opacity: 1 guards
-    // :not(:disabled). The floor keeps an opacity syntax refactor (1.0, a custom
-    // property, no trailing semicolon) from iterating zero times and passing.
-    // The body must not span `{`, otherwise an `@media` prelude is captured as
-    // the selector and the rule nested inside it is never checked.
+    // R1-11: every selector revealing a row action guards :not(:disabled),
+    // including `!important` spellings and rules inside media queries.
     const guarded: string[] = [];
-    for (const match of css.matchAll(
-      /([^{}]+)\{[^{}]*opacity:\s*1(?:\.0+)?\s*(?:;|})/g,
-    )) {
-      for (const selector of match[1]!.split(',')) {
-        if (selector.includes('.rowActionBtn')) {
-          expect(selector.trim()).toContain(':not(:disabled)');
-          guarded.push(selector.trim());
-        }
+    root.walkRules((rule) => {
+      let reveals = false;
+      rule.walkDecls(/^opacity$/, (decl) => {
+        if (/^1(?:\.0+)?$/.test(decl.value.trim())) reveals = true;
+      });
+      if (!reveals) return;
+      for (const selector of rule.selectors) {
+        if (!selector.includes('.rowActionBtn')) continue;
+        expect(selector.trim()).toContain(':not(:disabled)');
+        guarded.push(selector.trim());
       }
-    }
+    });
     // 5 selectors in the shared reveal group + 1 inside @media (hover: none).
     expect(guarded.length).toBeGreaterThanOrEqual(6);
   });

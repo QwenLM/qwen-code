@@ -1221,13 +1221,16 @@ it('keeps locally deleted prompts suppressed by tombstone across subsequent remo
     expect(history.setPinned('delete me', true, 9000)).toBe(true);
   });
   expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
+  // The re-pinned entry already matches the remote list, so the merge reports
+  // no visible change; what matters is that the tombstone cleared and the
+  // remote text is accepted back into the pinned section.
   expect(
     history.applyRemoteEntries(
       ['delete me', 'keep me', 'from peer'],
       history.getMutationVersion(),
       'r5',
     ),
-  ).toBe(true);
+  ).toBe(false);
   expect(
     history
       .getRankedMatches('')
@@ -1274,7 +1277,7 @@ it('keeps an unpinned entry alive at the 100-entry cap by protecting it from the
   expect(history.getLastEntry()).toBe('e101');
 });
 
-it('demotes an offline-pinned entry back to its recency position instead of leaving it newest', () => {
+it('places a prompt pinned while absent at the oldest end and demotes it in place', () => {
   render('workspace-unpin-recency');
   act(() => {
     history.push('older');
@@ -1283,8 +1286,14 @@ it('demotes an offline-pinned entry back to its recency position instead of leav
   act(() => {
     expect(history.setPinned('offline-pin', true, 1000)).toBe(true);
   });
-  // A prompt pinned while absent from the array is appended at the MRU tail.
-  expect(history.getLastEntry()).toBe('offline-pin');
+  // A prompt with no recency of its own belongs at the oldest end, not the
+  // newest tail: pinning must not make it the first ArrowUp recall.
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'offline-pin',
+    'older',
+    'newer',
+  ]);
+  expect(history.getLastEntry()).toBe('newer');
 
   act(() => {
     expect(history.setPinned('offline-pin', false, 2000)).toBe(true);
@@ -1295,6 +1304,84 @@ it('demotes an offline-pinned entry back to its recency position instead of leav
     'older',
     'newer',
   ]);
+});
+
+it('keeps the newest entry at the tail when pinning and unpinning it in an all-unstamped history', () => {
+  // v1-style store: present entries carry no metadata at all.
+  localStorage.setItem(
+    'workspace-unpin-newest',
+    JSON.stringify(['alpha', 'beta', 'gamma']),
+  );
+  render('workspace-unpin-newest');
+  act(() => {
+    expect(history.setPinned('gamma', true, 1000)).toBe(true);
+  });
+  act(() => {
+    expect(history.setPinned('gamma', false, 2000)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'alpha',
+    'beta',
+    'gamma',
+  ]);
+  expect(history.getLastEntry()).toBe('gamma');
+});
+
+it('counts the first genuine send of a never-stamped entry as 1 on the client too', () => {
+  localStorage.setItem('workspace-count-clamp', JSON.stringify(['draft']));
+  localStorage.setItem(
+    'workspace-count-clamp:meta',
+    JSON.stringify({ draft: { count: 1, lastUsedAt: 0 } }),
+  );
+  render('workspace-count-clamp');
+  act(() => {
+    history.push('draft');
+  });
+  expect(history.getItems().find((i) => i.text === 'draft')?.count).toBe(1);
+  act(() => {
+    history.push('draft');
+  });
+  expect(history.getItems().find((i) => i.text === 'draft')?.count).toBe(2);
+});
+
+it('increments an unstamped entry that already carries count above 1 on the client', () => {
+  localStorage.setItem('workspace-count-high', JSON.stringify(['hot']));
+  localStorage.setItem(
+    'workspace-count-high:meta',
+    JSON.stringify({ hot: { count: 3, lastUsedAt: 0 } }),
+  );
+  render('workspace-count-high');
+  act(() => {
+    history.push('hot');
+  });
+  expect(history.getItems().find((i) => i.text === 'hot')?.count).toBe(4);
+});
+
+it('evicts by frecency, not by insertion order, when an unpinned entry is protected', () => {
+  const entries = Array.from({ length: 101 }, (_, i) => `e${i + 1}`);
+  const meta: Record<string, { count: number; lastUsedAt: number }> = {};
+  for (const [index, text] of entries.entries()) {
+    meta[text] = { count: 1, lastUsedAt: index + 1 };
+  }
+  // e2 is second-oldest but heavily used: FIFO would drop it, frecency keeps it.
+  meta['e2'] = { count: 40, lastUsedAt: 5000 };
+  localStorage.setItem('workspace-unpin-cap-frecency', JSON.stringify(entries));
+  localStorage.setItem(
+    'workspace-unpin-cap-frecency:meta',
+    JSON.stringify(meta),
+  );
+  render('workspace-unpin-cap-frecency');
+  act(() => {
+    expect(history.setPinned('e1', true, 5000)).toBe(true);
+  });
+  act(() => {
+    expect(history.setPinned('e1', false, 6000)).toBe(true);
+  });
+  const texts = history.getItems().map((item) => item.text);
+  expect(texts).toHaveLength(100);
+  expect(texts).toContain('e1');
+  expect(texts).toContain('e2');
+  expect(texts).not.toContain('e3');
 });
 
 it('keeps a demoted entry ahead of equally unstamped peers instead of at the newest tail', () => {

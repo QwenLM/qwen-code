@@ -6761,8 +6761,10 @@ export function useComposerCore(
       !e.ctrlKey &&
       !e.metaKey &&
       !shellModeRef.current &&
-      // `code` is layout-independent: macOS Option+P reports `key === 'π'`.
-      e.code === 'KeyP'
+      // The two identifiers are complementary: `code` catches macOS Option+P,
+      // which reports `key === 'π'`, and the character fallback keeps Alt+P
+      // working on layouts where `p` is not at QWERTY-P (Dvorak reports KeyR).
+      (e.code === 'KeyP' || e.key.toLowerCase() === 'p')
     ) {
       const active = searchItems[searchActiveIndex];
       if (active) {
@@ -6774,9 +6776,11 @@ export function useComposerCore(
       !e.ctrlKey &&
       !e.metaKey &&
       !shellModeRef.current &&
-      // Delete only: Alt+Backspace is the standard delete-word-backward gesture
-      // in the search input and must keep editing the query.
-      e.key === 'Delete'
+      // Apple keyboards report their "delete" key as Backspace, so honour it
+      // too — but only with an empty query. While the user is typing,
+      // Alt+Backspace stays the delete-word-backward editing gesture.
+      (e.key === 'Delete' ||
+        (e.key === 'Backspace' && searchQueryRef.current === ''))
     ) {
       const active = searchItems[searchActiveIndex];
       if (active) {

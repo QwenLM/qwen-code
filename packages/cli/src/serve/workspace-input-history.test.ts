@@ -687,6 +687,52 @@ describe('workspace-input-history', () => {
     expect(onDisk.items?.every((item) => item.lastUsedAt === 0)).toBe(true);
   });
 
+  it('keeps the newest entry at the tail when pinning and unpinning it in an all-unstamped history', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify(['alpha', 'beta', 'gamma']),
+      'utf8',
+    );
+    const t0 = 1_765_350_000_000;
+    await setWorkspaceInputHistoryPinned(workspaceA, 'gamma', true, t0);
+
+    const afterUnpin = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'gamma',
+      false,
+      t0 + 1000,
+    );
+    // `gamma` was the newest recall before it was pinned and must stay there.
+    expect(afterUnpin?.entries).toEqual(['alpha', 'beta', 'gamma']);
+    const onDisk = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(onDisk.entries).toEqual(['alpha', 'beta', 'gamma']);
+    expect(onDisk.items?.every((item) => item.lastUsedAt === 0)).toBe(true);
+  });
+
+  it('inserts a prompt pinned while absent at the oldest end instead of the newest tail', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(filePath, JSON.stringify(['alpha', 'beta']), 'utf8');
+
+    const pinned = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'never-sent',
+      true,
+      1_765_350_000_000,
+    );
+    expect(pinned?.entries).toEqual(['never-sent', 'alpha', 'beta']);
+
+    const unpinned = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'never-sent',
+      false,
+      1_765_350_001_000,
+    );
+    expect(unpinned?.entries).toEqual(['never-sent', 'alpha', 'beta']);
+  });
+
   it('records count 1 on the first genuine append after pinning an unstored prompt, and leaves count flat when recordUsage is false', async () => {
     const t0 = 1_765_350_000_000;
     await setWorkspaceInputHistoryPinned(

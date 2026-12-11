@@ -1685,20 +1685,55 @@ describe('useComposerCore history and drafts', () => {
         pinned: true,
       }),
     });
-    // Alt+Backspace stays the delete-word-backward editing gesture.
-    const backspaceEvent = makeAltKeyEvent('Backspace', 'Backspace');
-    act(() => latest!.searchState.handleSearchKeyDown(backspaceEvent));
-    expect(backspaceEvent.preventDefault).not.toHaveBeenCalled();
-    expect(latest!.searchState.searchMatches).toEqual([
+    // Dvorak reports the key that types `p` as KeyR; the character fallback
+    // keeps Alt+P working there, in both directions of the toggle.
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p', 'KeyR')),
+    );
+    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
+      false,
+    );
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p', 'KeyR')),
+    );
+    expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
+
+    // While a query is being typed, Alt+Backspace is the delete-word gesture
+    // (Apple keyboards report their "delete" key as Backspace).
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: 'ci' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+    const typingBackspace = makeAltKeyEvent('Backspace', 'Backspace');
+    act(() => latest!.searchState.handleSearchKeyDown(typingBackspace));
+    expect(typingBackspace.preventDefault).not.toHaveBeenCalled();
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+
+    // With an empty query the same key deletes the active row, keeping the
+    // documented shortcut reachable on Apple keyboards.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: '' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    expect(latest!.searchState.searchItems?.[0]?.item.text).toBe(
       'summarize changes',
-      '处理 CI 报错和评论',
-    ]);
+    );
+    const emptyBackspace = makeAltKeyEvent('Backspace', 'Backspace');
+    act(() => latest!.searchState.handleSearchKeyDown(emptyBackspace));
+    expect(emptyBackspace.preventDefault).toHaveBeenCalled();
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+
     act(() =>
       latest!.searchState.handleSearchKeyDown(
         makeAltKeyEvent('Delete', 'Delete'),
       ),
     );
-    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+    expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {
