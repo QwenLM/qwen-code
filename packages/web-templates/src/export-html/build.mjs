@@ -130,11 +130,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // renderer never reads them; no component code is added to the entry, the
 // forbidden-input guard passes and the third-party input mix is unchanged.
 // Merging main bf3a00d2331 (frecency prompt history and pinning, #19849,
-// which adds catalog keys of its own) moves the same local build to
-// 2,193,947 injected JS bytes, +526; component CSS is 1,942,161. Re-track
-// against that merged-tree figure, retaining the derived margins; the
-// install/Node spread this file already tracks may move the lane figure.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_947;
+// which adds catalog keys of its own) moved the same local build to
+// 2,193,947 injected JS bytes, +526. Merging main again to 7bc6b70b1c6
+// (daemon diagnostics and status hierarchy #19866, the shared streaming /
+// background-task row #19747, session-overview live-state coordination
+// #19877) measures 2,194,013 injected JS bytes, a further +66; component CSS
+// is 1,943,644. Re-track against that merged-tree figure, retaining the
+// derived margins; the install/Node spread this file already tracks may move
+// the lane figure.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_013;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
