@@ -91,6 +91,8 @@ describe('isDaemonSessionPrInfo', () => {
       reviewDecision: 'changes_requested' as const,
       failingChecks: ['CI / unit'],
       failingChecksTotal: 8,
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
       unresolvedReviewThreads: 3,
       unresolvedReviewThreadsTruncated: true,
       latestComment: {
@@ -251,6 +253,26 @@ describe('isDaemonSessionPrInfo', () => {
         isDaemonSessionPrInfo({
           ...valid,
           activity: { ...activity, failingChecksTotal: badTotal },
+        }),
+      ).toBe(false);
+    }
+    expect(
+      isDaemonSessionPrInfo({
+        ...valid,
+        activity: {
+          ...activity,
+          pendingChecks: Array.from(
+            { length: MAX_SESSION_PR_FAILING_CHECKS + 1 },
+            (_, i) => `pending-${i + 1}`,
+          ),
+        },
+      }),
+    ).toBe(false);
+    for (const badTotal of [0, -1, 1.5, 10_001]) {
+      expect(
+        isDaemonSessionPrInfo({
+          ...valid,
+          activity: { ...activity, pendingChecksTotal: badTotal },
         }),
       ).toBe(false);
     }
