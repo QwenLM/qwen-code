@@ -2250,6 +2250,10 @@ export async function runNonInteractive(
           client: llmClient,
           config,
           useEventBus: config.isEventBusAgentLoopEnabled?.('headless') === true,
+          // Finite headless tool budgets (including 0) cap actual executions,
+          // so a speculative start cannot be undone by dropping it later.
+          streamingToolDispatch:
+            config.getMaxToolCalls() < 0 && !modSession?.hasToolHooks,
           signal: abortController.signal,
           ...(activeGoalTurn && {
             toolSignal: AbortSignal.any([

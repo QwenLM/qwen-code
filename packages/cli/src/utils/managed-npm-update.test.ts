@@ -1745,14 +1745,36 @@ describe('scoped registry tarball routing with real npm', () => {
         expect(requests).toContain(`/${fixture.depName}`);
         expect(requests).not.toContain(fixture.nativeTarballPath);
         expect(egressConnects).toBe(0);
-        const entries = fs.readdirSync(fixture.updateRoot, {
-          recursive: true,
-        });
-        expect(
-          entries.filter((entry) =>
-            entry.toString().startsWith(`.${fixture.version}-`),
-          ),
-        ).toEqual([]);
+        const readStagingDirs = () =>
+          fs
+            .readdirSync(fixture.updateRoot, { recursive: true })
+            .filter((entry) =>
+              entry
+                .toString()
+                .split(path.sep)
+                .some((component) =>
+                  component.startsWith(`.${fixture.version}-`),
+                ),
+            );
+        expect(readStagingDirs()).toEqual([]);
+        const [launcherId] = fs.readdirSync(fixture.updateRoot);
+        if (!launcherId) {
+          throw new Error('Expected a staged launcher root');
+        }
+        // Independent proof that the cleanup assertion can see a remaining
+        // staging directory, not merely that the original prefix is empty.
+        const remnant = path.join(
+          fixture.updateRoot,
+          launcherId,
+          'versions',
+          `.${fixture.version}-sentinel`,
+        );
+        fs.mkdirSync(remnant, { recursive: true });
+        expect(readStagingDirs()).toContain(
+          path.join(launcherId, 'versions', `.${fixture.version}-sentinel`),
+        );
+        fs.rmSync(remnant, { recursive: true, force: true });
+        expect(readStagingDirs()).toEqual([]);
       } finally {
         await closeServers(mirror, proxy);
       }
