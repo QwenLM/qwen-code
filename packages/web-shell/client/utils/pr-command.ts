@@ -140,7 +140,7 @@ export function canonicalSessionPrUrl(url: string): string {
       .toLowerCase()
       .replace(/\/+$/, '');
   } catch {
-    return url.trim();
+    return url.toLowerCase().replace(/\/+$/, '');
   }
 }
 

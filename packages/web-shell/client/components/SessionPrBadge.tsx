@@ -557,22 +557,21 @@ export function PrAttentionSignals({
 }
 
 /**
- * The bound PRs the badge can open, in the order given. Bindings whose URL
- * the external opener refuses are filtered out as a defense-in-depth measure
- * on top of the daemon-side validators. Callers that lay out around the badge
- * use this to know whether it renders, and the session details tooltip lists
- * the same set.
+ * The bound PRs the badge can open, deduplicated, in binding order (oldest
+ * first). The input must already be in binding order: a binding that a later
+ * entry repeats is one entry, and the newest occurrence is the one kept.
+ * Bindings whose URL the external opener refuses are filtered out as a
+ * defense-in-depth measure on top of the daemon-side validators. Callers that
+ * lay out around the badge use this to know whether it renders, and the
+ * session details tooltip lists the same set.
  */
 export function openableSessionPrs(
   prs: readonly DaemonSessionPrInfo[],
 ): DaemonSessionPrInfo[] {
-  // Input must be in binding order (oldest first). A caller that traverses
-  // newest-first instead must select the last survivor, not the first.
-  // One binding URL is one entry. The reader validates shape, not uniqueness,
-  // so a hand-edited sidecar can repeat a URL; deduping here keeps the badge's
-  // overflow count, the details rows and the autofix menu on the same set
-  // instead of letting one surface collapse a row the others still count.
-  // Newest occurrence wins and binding order is preserved.
+  // The reader validates shape, not uniqueness, so a hand-edited sidecar can
+  // repeat a URL; deduping here keeps the badge's overflow count, the details
+  // rows and the autofix menu on the same set instead of letting one surface
+  // collapse a row the others still count.
   const seen = new Set<string>();
   const newestFirst: DaemonSessionPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {

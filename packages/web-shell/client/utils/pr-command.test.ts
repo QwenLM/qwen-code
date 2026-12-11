@@ -171,6 +171,11 @@ describe('parsePrCommandInput & canonicalPrUrl & canonicalSessionPrUrl', () => {
     expect(
       canonicalSessionPrUrl('https://github.com/qwenlm/qwen-code/pull/42'),
     ).toBe('https://github.com/qwenlm/qwen-code/pull/42');
+    // An out-of-range port makes `new URL()` throw, so the fallback answers;
+    // it lowercases and strips trailing slashes the same way core does.
+    expect(canonicalSessionPrUrl('HTTPS://GitHub.com:99999/o/r/pull/42/')).toBe(
+      'https://github.com:99999/o/r/pull/42',
+    );
   });
 
   it.each([

@@ -78,6 +78,24 @@ describe('SessionPrBadge other-PR summary', () => {
     expect(kept[0]?.url).toBe(newest.url);
   });
 
+  it('collapses a repeated binding the URL parser rejects, as core does', () => {
+    // An out-of-range port passes the scheme check but throws in `new URL()`,
+    // so both copies take the fallback branch of the canonical key. Core folds
+    // such a pair into one binding, and so must every surface that counts.
+    const rejected = {
+      ...pr(601, 'open'),
+      url: 'https://github.com:99999/o/r/pull/601',
+    };
+    const newest = {
+      ...rejected,
+      state: 'merged' as const,
+      url: rejected.url + '/',
+    };
+    expect(
+      openableSessionPrs([rejected, newest]).map((entry) => entry.url),
+    ).toEqual([newest.url]);
+  });
+
   it('pins terminal classification for every state in the SDK union', () => {
     const expected = {
       open: false,

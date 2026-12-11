@@ -196,6 +196,71 @@ describe('SessionDetailsContent PR row identity', () => {
     }
   });
 
+  it('keeps two same-numbered bindings from different repositories as two rows', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const prs = [
+      {
+        number: 601,
+        url: 'https://github.com/o/r/pull/601',
+        state: 'open' as const,
+      },
+      {
+        number: 601,
+        url: 'https://github.com/other/repo/pull/601',
+        state: 'open' as const,
+      },
+    ];
+    const keyWarnings: unknown[][] = [];
+    const errorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => {
+        keyWarnings.push(args);
+      });
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-same-number',
+                workspaceCwd: '/work/qwen-code',
+                prs,
+              }}
+              label="Same number"
+              time="1m ago"
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      const groups = [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ];
+      // Both groups carry the number 601; only the binding URL tells the two
+      // repositories apart, so a key by number would merge them. Rows list
+      // the newest binding first.
+      expect(
+        groups.map((group) => group.dataset.webShellSessionPrGroup),
+      ).toEqual(['601', '601']);
+      expect(
+        groups.map((group) => group.querySelector('a')?.getAttribute('href')),
+      ).toEqual([prs[1]!.url, prs[0]!.url]);
+      expect(
+        keyWarnings.filter((args) =>
+          String(args[0] ?? '').includes('same key'),
+        ),
+      ).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('keeps parent and child lineage ahead of active and terminal PR rows', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
