@@ -2486,6 +2486,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'turnOutputs.closeFileTree': '關閉檔案樹',
   'turnOutputs.artifactMissing': '工作區中未找到該檔案',
   'turnOutputs.artifactChanged': '登記後已被修改',
+  'turnOutputs.artifactReference': '參考',
+  'turnOutputs.artifactOversized': '檔案過大',
+  'turnOutputs.artifactContentUnavailable': '內容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作區中未找到該檔案 · ${v.path}` : '工作區中未找到該檔案',
   'sidebar.label': '工作區側邊欄',
