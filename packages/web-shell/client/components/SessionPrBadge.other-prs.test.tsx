@@ -22,11 +22,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../i18n';
-import { isPrOpenForAutofix } from '../utils/autofixPrWatches';
 import { resetPrAttentionAckForTests } from '../utils/prAttention';
 import {
   SessionPrBadge,
   isTerminalSessionPr,
+  openableSessionPrs,
   orderSessionPrsForDisplay,
 } from './SessionPrBadge';
 import styles from './SessionPrStateIcon.module.css';
@@ -67,16 +67,32 @@ afterEach(() => {
 });
 
 describe('SessionPrBadge other-PR summary', () => {
-  it('keeps the partition predicate the exact complement of the autofix launch gate', () => {
-    // A state added to only one of the two would promote a PR as active while
-    // suppressing its watch dot, or the reverse.
-    for (const state of [undefined, 'open', 'draft', 'merged', 'closed']) {
-      expect(isTerminalSessionPr({ state })).toBe(!isPrOpenForAutofix(state));
+  it('dedupes canonical variants of one binding and keeps the newest copy', () => {
+    const stale = pr(601, 'open');
+    const newest = { ...pr(601, 'merged'), url: stale.url + '/' };
+    const kept = openableSessionPrs([stale, newest]);
+    expect(kept).toHaveLength(1);
+    expect(kept[0]?.state).toBe('merged');
+    // Canonical identity is only for comparison: refresh overrides and row
+    // identity still use the entry's original catalog URL.
+    expect(kept[0]?.url).toBe(newest.url);
+  });
+
+  it('pins terminal classification for every state in the SDK union', () => {
+    const expected = {
+      open: false,
+      merged: true,
+      closed: true,
+    } satisfies Record<NonNullable<DaemonSessionPrInfo['state']>, boolean>;
+    for (const [state, terminal] of Object.entries(expected)) {
+      expect(
+        isTerminalSessionPr({ state: state as DaemonSessionPrInfo['state'] }),
+      ).toBe(terminal);
     }
-    expect(isTerminalSessionPr({ state: 'merged' })).toBe(true);
-    expect(isTerminalSessionPr({ state: 'closed' })).toBe(true);
-    expect(isTerminalSessionPr({ state: 'open' })).toBe(false);
     expect(isTerminalSessionPr({})).toBe(false);
+    expect(isTerminalSessionPr({ ...pr(601, 'open'), state: undefined })).toBe(
+      false,
+    );
   });
 
   it('derives other-PR attention only while the tooltip portal is mounted', async () => {
@@ -102,7 +118,7 @@ describe('SessionPrBadge other-PR summary', () => {
       renderBadgeTwice();
       expect(deriveSpy.mock.calls.length).toBeGreaterThan(0);
       expect(
-        container.querySelector('[data-web-shell-pr-badge-other-prs]'),
+        document.querySelector('[data-web-shell-pr-badge-other-prs]'),
       ).toBeNull();
       const primaryNumber = orderSessionPrsForDisplay(entries)[0]!.number;
       expect(primaryNumber).toBe(202);

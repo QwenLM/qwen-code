@@ -531,9 +531,9 @@ export function SessionDetailsContent({
       )}
       {shouldCollapseTerminalPrs
         ? activeEntries.map((entry) => renderPrGroup(entry))
-        : // One array slot: React only carries a keyed element across renders
-          // within the same slot, so splitting active and terminal rows into
-          // two slots would remount a row whose state flips between groups.
+        : // Only this non-collapse slot preserves a row and its keyboard focus
+          // across active/terminal flips. An expanded collapse list is a
+          // sibling slot, so a row entering it keeps the old remount behavior.
           [...activeEntries, ...terminalEntries].map((entry) =>
             renderPrGroup(entry),
           )}

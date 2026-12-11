@@ -139,6 +139,10 @@ describe('SessionDetailsContent PR row identity', () => {
       url: 'https://github.com/o/r/pull/601',
       state: 'open' as const,
     };
+    const prs = [
+      { ...duplicate, url: duplicate.url + '/' },
+      { ...duplicate, state: 'merged' } as typeof duplicate,
+    ];
     const keyWarnings: unknown[][] = [];
     const errorSpy = vi
       .spyOn(console, 'error')
@@ -149,19 +153,12 @@ describe('SessionDetailsContent PR row identity', () => {
       act(() => {
         root.render(
           <I18nProvider language="en">
+            <SessionPrBadge prs={prs} sessionId="s-duplicate-url" />
             <SessionDetailsContent
               session={{
                 sessionId: 's-duplicate-url',
                 workspaceCwd: '/work/qwen-code',
-                prs: [
-                  duplicate,
-                  { ...duplicate, state: 'merged' } as typeof duplicate,
-                  {
-                    number: 602,
-                    url: 'https://github.com/o/r/pull/602',
-                    state: 'open',
-                  },
-                ],
+                prs,
               }}
               label="Duplicate binding"
               time="1m ago"
@@ -173,10 +170,20 @@ describe('SessionDetailsContent PR row identity', () => {
       const groups = container.querySelectorAll(
         '[data-web-shell-session-pr-group]',
       );
-      expect(groups).toHaveLength(2);
+      expect(groups).toHaveLength(1);
       expect(
-        container.querySelectorAll('[data-web-shell-session-pr-group="601"]'),
-      ).toHaveLength(1);
+        container.querySelector('a[data-web-shell-pr-badge]')?.textContent,
+      ).toBe('#601');
+      expect(
+        container
+          .querySelector('a[data-web-shell-pr-badge]')
+          ?.getAttribute('aria-label'),
+      ).not.toContain('total');
+      expect(
+        container.querySelector(
+          '[data-web-shell-session-pr-group="601"] svg.lucide-git-merge',
+        ),
+      ).not.toBeNull();
       expect(
         keyWarnings.filter((args) =>
           String(args[0] ?? '').includes('same key'),

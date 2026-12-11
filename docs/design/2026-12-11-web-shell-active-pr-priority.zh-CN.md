@@ -34,7 +34,7 @@
 
 在 `packages/web-shell/client/components/SessionPrBadge.tsx` 中导出三个纯函数：
 
-- `isTerminalSessionPr(pr)`：仅当 `state === 'merged' || state === 'closed'` 时返回 `true`；`'open'`（含草稿）与 `undefined`（刚绑定尚未刷新状态）均视为活跃，与 `isPrOpenForAutofix`、`derivePrAttention`、`canRefreshPr` 口径完全一致。
+- `isTerminalSessionPr(pr)`：实现为 `!isPrOpenForAutofix(pr.state)`，使分区谓词与 autofix 启动门禁始终互补。`'open'`（含草稿，草稿位在 `activity.isDraft` 而非 `state`）与 `undefined`（刚绑定尚未刷新状态）均视为活跃。测试用 `satisfies Record<NonNullable<DaemonSessionPrInfo['state']>, boolean>` 表格钉住 `open: false`、`merged: true`、`closed: true`，另覆盖 `undefined` 为活跃，而不是比较函数与其自身取反。
 - `partitionSessionPrsForDisplay(prs)`：先经 `openableSessionPrs` 过滤非法 URL，再按绑定倒序单趟分区为 `{ active, terminal }`，两组内部均保持最新绑定在前。
 - `orderSessionPrsForDisplay(prs)`：返回 `[...active, ...terminal]`，首项始终为最新绑定的活跃 PR（存在活跃 PR 时）或最新绑定的终态 PR（全部终态时）。
 
@@ -50,7 +50,7 @@
 
 ### 3. 详情弹窗 / 移动端抽屉排序与终态折叠
 
-- `SessionDetailsContent` 先将 `openableSessionPrs([...(session.prs ?? [])].reverse())` 逐条配对为 `{ catalogPr, pr }`（`pr` 已应用单条刷新覆盖 `refreshedPrOverrides`），再用 `isTerminalSessionPr(entry.pr)` 分区为 `activeEntries` 和 `terminalEntries`。
+- `SessionDetailsContent` 调用 `openableSessionPrs(session.prs ?? []).reverse()`，再逐条配对为 `{ catalogPr, pr }`（`pr` 已应用单条刷新覆盖 `refreshedPrOverrides`），随后用 `isTerminalSessionPr(entry.pr)` 分区为 `activeEntries` 和 `terminalEntries`。必须先去重再反转，重复绑定才会保留最新出现的一次。
 - 将 `catalogPr` 与 `pr` 成对绑定，避免活跃 PR 提前到终态 PR 之前后触发单条刷新时索引错位。
 - 关联 Issue 去重仍按 `newestFirstEntries`（最新绑定 PR 优先）遍历，保证较新终态 PR 的 `completed` Issue 状态不会被较旧活跃 PR 的过期 `open` 快照覆盖，同时被折叠的终态 PR 所关闭的 Issue 仍完整展示。
 - 折叠条件为 `shouldCollapseTerminalPrs = activeEntries.length > 0 && terminalEntries.length > 1`：
@@ -58,7 +58,7 @@
   - 当存在 2 条及以上终态 PR 且与活跃 PR 共存时，默认收起在切换按钮后（带 `aria-expanded`，`variant="sheet"` 下 `min-height: 44px`），点击就地展开/收起且不关闭弹窗或抽屉。
   - 全部为终态 PR 的会话永不折叠。
   - 切换 `session.sessionId` 或 `resetSignal` 变化（重新打开）时自动重置为默认收起状态。
-- `WebShellSidebar` 的会话菜单 autofix PR 列表与行尾操作宽度预留复用 `orderSessionPrsForDisplay`。
+- `WebShellSidebar` 的会话菜单 autofix PR 列表复用 `orderSessionPrsForDisplay`；行尾操作宽度预留使用单趟 `openableSessionPrs` 过滤，因为排序是纯置换、不会改变绑定数量。
 
 ### 4. 多语言文案
 
@@ -81,7 +81,7 @@
 1. **行标识不得依赖展示分组。** 分组前缀的行 key（`active-0-402` → `terminal-0-402`）会让后台目录更新翻转 PR 状态时 React 卸载该行，丢失停留在其上的键盘焦点——相对改动前的单数组渲染属于回退。现在行按目录 URL 作 key（它本就是本组件唯一的绑定标识），且不折叠场景从**单个**数组槽渲染。两条机制各自独立承重：恢复状态相关 key，或保留 URL key 但把行拆回两个兄弟 JSX 槽，都会让焦点见证变红。由于 key 改为 URL 而非索引组合，条目列表同时按 URL 折叠重复绑定并保留最新那次——读取侧只校验形状不校验唯一性，因此手改 sidecar 重复同一绑定时必须只渲染一行，而不是产生重复 key。
 2. **其余 PR 的关注状态仅在 tooltip 挂载时计算。** 该小节抽为独立组件，Portal 关闭时不再在徽章渲染体内对每行执行推导。见证改为统计推导调用次数而非计时，并配正对照证明 spy 确实观察到主 PR 的推导。
 3. **逐行状态图标已被钉住。** 行文案来自信号/状态文本，因此「所有行都画主 PR 图标」的回退此前不会触及文本、属性与色调 class。tooltip 用例现在逐行断言图标 class，并补一条草稿态活跃行。
-4. **终态集合单一来源。** `isTerminalSessionPr` 改为 autofix 启动门禁的补集，不再重复声明同两个字面量；并新增用例在全状态域钉住补集关系，只给其中一个谓词加状态即失败。
+4. **终态集合单一来源。** `isTerminalSessionPr` 改为 autofix 启动门禁的补集，不再重复声明同两个字面量，让新增状态同时影响两个谓词。补集是**实现方式**，分类本身由 `satisfies Record<NonNullable<DaemonSessionPrInfo['state']>, boolean>` 表格逐个钉住；`undefined` 仍为活跃，不把该用例写成与自身实现相反数的空比较。
 5. **徽章宽度布尔判断不再构建排序数组。** 排序是纯置换、不可能改变长度，因此行尾操作宽度预留改回单趟可打开过滤；排序 helper 只保留在真正消费顺序的位置。
 
 本轮验证：9 个 Web Shell 单测文件 289/289，六条定向变异全部击杀（状态相关 key、两个 JSX 槽、常量行图标、终态字面量分叉并给门禁加新状态、徽章体内预先推导、移除重复 URL 折叠），typecheck、lint、format 检查与行数棘轮全部通过，且 `WebShellSidebar.tsx` 维持在既有上限未抬升。第 5 项是语义完全一致的分配开销清理，无行为变异可跑，由未改动的侧栏套件覆盖。
@@ -97,10 +97,10 @@ triage 评审向维护者升级了三点。其中两点与代码事实不符，�
 
 第三点是真实覆盖缺口，现已闭合：已打开的 tooltip 必须接住后台目录更新对非主 PR 的改动。新增用例先打开 tooltip，再通过目录（而非确认已读）改变该 PR 的 activity，断言已打开的行随之更新；把概览行冻结在首次挂载即变红。
 
-残余边界（本 PR 未改变）：当状态翻转把终态数从 1 推到 2 时折叠被激活，焦点所在行确实不再渲染，焦点回落到 document body。还原此前两槽渲染的对照臂给出完全相同结果，故这是折叠功能的固有边界，而非标识改动带来的回退。
+残余边界（本 PR 未改变）：行标识保证**只覆盖非折叠分支**。该分支中状态翻转仍走同一个 JSX children 槽，可保留 DOM 节点与键盘焦点。终态折叠激活后，终态行位于独立的折叠列表槽：激活折叠使焦点行离开视图时，焦点回落到 document body；若用户已展开该列表，行仍可见但会重新挂载。行在活跃列表与已展开的终态列表之间移动时同样如此。还原此前两槽渲染的对照臂给出完全相同结果，故这是折叠功能的固有边界，而非标识改动带来的回退。
 
 随后一轮无方向审计抓到本 PR 引入的跨表面漂移：只在详情列表折叠重复 URL，会让徽章仍在计数一个列表已不再渲染的绑定（`#902 +2` /「3 total」对应两行）。移除此前折叠的对照臂在同一徽章下恢复三行，确认漂移来自局部去重而非徽章。因此折叠上移到共享的可打开绑定 helper，使徽章计数、详情行、autofix 菜单与行宽预留读同一集合；详情侧不再保留第二次去重。新增跨表面用例把徽章溢出数与行数钉在一起，移除共享折叠即变红。
 
 第 2 轮验证：两个 topic 兄弟文件加还原后的原文件与相邻套件，在补见证前 223/223 通过；补上「打开态刷新」「全终态形态」「跨表面」三条后，9 个相关文件 277/277、总览与选择器套件 198/198。三条新见证均被变异击杀（冻结概览快照、把全终态行套进折叠列表、移除共享 URL 折叠）。全仓构建 exit 0。
 
-真实环境验证（零 mock daemon）：用打包后的 CLI 起一次性 runtime 与 workspace，会话经真实会话路由创建、绑定经真实 metadata 路由写入，再用真实浏览器驱动所服务的 Web Shell。12 条断言全过：徽章把未合入 PR 提到已合入尾部之前，溢出计数与详情顺序一致；真实 metadata 翻转把已合入状态送达**已打开**的弹窗，焦点所在行保持同一 DOM 节点与键盘焦点，单条终态 PR 保持内联；手改 sidecar 重复同一绑定 URL 时徽章与行数一致。daemon 自身读取侧也会折叠该重复，故客户端折叠是纵深防御而非唯一守卫。
+真实环境验证（零 mock daemon）：用打包后的 CLI 起一次性 runtime 与 workspace，会话经真实会话路由创建、绑定经真实 metadata 路由写入，再用真实浏览器驱动所服务的 Web Shell。12 条断言全过：徽章把未合入 PR 提到已合入尾部之前，溢出计数与详情顺序一致；真实 metadata 翻转把已合入状态送达**已打开的非折叠**弹窗，焦点所在行保持同一 DOM 节点与键盘焦点，单条终态 PR 保持内联；手改 sidecar 重复同一绑定 URL 时徽章与行数一致。daemon **仅在目录合并存在 live 匹配条目时**才折叠同号重复绑定；仅有持久化记录的读取路径会保留每个合法条目，因此这些会话中的客户端规范化 URL 去重是唯一守卫。独立 `/pr` 输出与 `ChangeOverviewPanel` 保留各自投影，可能仍显示重复绑定；改造这些表面或在 core 读取层去重不在本 PR 范围内。

@@ -30,6 +30,7 @@ import { useI18n } from '../i18n';
 import { useExternalLinkOpener } from '../hooks/useExternalLinkOpener';
 import { isExternalOpenUrl } from '../utils/externalOpen';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
+import { canonicalSessionPrUrl } from '../utils/pr-command';
 import {
   isPrOpenForAutofix,
   summarizeSessionPrWatchStatus,
@@ -549,8 +550,9 @@ export function openableSessionPrs(
   const newestFirst: DaemonSessionPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
-    if (!isExternalOpenUrl(pr.url) || seen.has(pr.url)) continue;
-    seen.add(pr.url);
+    const identity = canonicalSessionPrUrl(pr.url);
+    if (!isExternalOpenUrl(pr.url) || seen.has(identity)) continue;
+    seen.add(identity);
     newestFirst.push(pr);
   }
   return newestFirst.reverse();
