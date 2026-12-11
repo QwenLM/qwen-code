@@ -75,11 +75,14 @@ function markerPath(
   gitDir: string,
   workspaceCwd: string,
   sessionId: string,
+  nonce: string,
 ): string {
   const key = createHash('sha256')
     .update(workspaceCwd)
     .update('\0')
     .update(sessionId)
+    .update('\0')
+    .update(nonce)
     .digest('hex');
   return path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR, `${key}.json`);
 }
@@ -232,7 +235,12 @@ export async function persistRemovedWorkspaceRetentionClaims(
         ) {
           throw new Error(`retention claim directory escapes the gitdir`);
         }
-        const filePath = markerPath(gitDir, runtime.workspaceCwd, sessionId);
+        const filePath = markerPath(
+          gitDir,
+          runtime.workspaceCwd,
+          sessionId,
+          nonce,
+        );
         await atomicWriteJSON(
           filePath,
           {

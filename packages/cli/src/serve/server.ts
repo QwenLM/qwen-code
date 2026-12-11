@@ -4943,6 +4943,11 @@ export function createServeApp(
           .listManaged()
           .map((runtime) => runtime.bridge.shutdown()),
       );
+      try {
+        await workspaceManagementHandle.flushPersistedForgetClaims?.();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
       const errors = [
         ...cleanupErrors,
         ...[...drains, ...bridgeDrains]

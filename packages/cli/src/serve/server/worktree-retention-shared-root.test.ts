@@ -20,6 +20,7 @@ import {
   readWorktreeSessionStrict,
   writeWorktreeSession,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import * as worktreeSessions from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   createWorkspaceGenerationGuard,
@@ -1499,6 +1500,190 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
     if (after.state === 'valid') {
       expect(after.session.worktreeRemoved).toBeUndefined();
     }
+  });
+
+  it('keeps a bound attempt pair when the second scope discovery fails', async () => {
+    const base = makeRetentionRepo(root, 'unique-second-discovery-fails');
+    const customRoot = '.wt-shared';
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+    });
+    writeWorkspaceWorktreeSettings(appA, { root: customRoot, maxRetained: 1 });
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+    };
+    const old = await makeRetainedSession(targetA, {
+      slug: 'second-discovery-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(targetA, {
+      slug: 'second-discovery-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([appA.runtime]);
+    const writeSession = worktreeSessions.writeWorktreeSession;
+    let appended = false;
+    vi.spyOn(worktreeSessions, 'writeWorktreeSession').mockImplementation(
+      async (filePath, session) => {
+        await writeSession(filePath, session);
+        if (
+          !appended &&
+          path.basename(filePath, '.worktree.json') === old.id &&
+          session.worktreeRemoved
+        ) {
+          appended = true;
+          const appC = makeMonorepoSubdirWorkspace(base, root, 'app-c', {
+            primary: false,
+            limit: 1,
+          });
+          const claim = appC.service.getWorktreeSessionPathForArchiveState(
+            'second-discovery-claim',
+            'active',
+          );
+          await writeSession(claim, {
+            ...old.sidecar,
+            workspaceCwd: appC.repo,
+          });
+          registry.add(appC.runtime);
+          writeWorkspaceWorktreeSettings(appA, {
+            root: customRoot,
+            maxRetained: 0,
+          });
+        }
+      },
+    );
+
+    const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+      sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
+    );
+    expect(appended).toBe(true);
+    expect(report.issues).toEqual([]);
+    expect(report.removed).toEqual([]);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(2);
+    const after = await readWorktreeSessionStrict(old.sidecarPath);
+    expect(after.state).toBe('valid');
+    if (after.state === 'valid') {
+      expect(after.session.worktreeRemoved?.archiveKey).toBeDefined();
+    }
+  });
+
+  it('preserves a coordinated contested pair when fresh scope discovery is unavailable', async () => {
+    const base = makeRetentionRepo(root, 'coordinated-unknown-fresh-scope');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'coordinated-unknown-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(appA, {
+      slug: 'coordinated-unknown-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    let destabilized = false;
+    const capture = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async (...args) => {
+        const captured = await realCapture(...args);
+        if (!destabilized) {
+          destabilized = true;
+          const appC = makeMonorepoSubdirWorkspace(base, root, 'app-c', {
+            primary: false,
+            limit: 1,
+          });
+          const claim = appC.service.getWorktreeSessionPathForArchiveState(
+            'coordinated-unknown-claim',
+            'active',
+          );
+          await writeWorktreeSession(claim, {
+            ...oldA.sidecar,
+            workspaceCwd: appC.repo,
+          });
+          registry.add(appC.runtime);
+          writeWorkspaceWorktreeSettings(appA, { maxRetained: 0 });
+        }
+        return captured;
+      });
+
+    const report = await sweepCoordinatedRootOnce(
+      base,
+      appA,
+      registry,
+      coordinator,
+    );
+    expect(destabilized).toBe(true);
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(report.issues).toEqual([]);
+    expect(report.removed).toEqual([]);
+    expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+    expect(worktreeSnapshotFiles(oldA.sidecarPath)).toHaveLength(2);
+  });
+
+  it('fails and backs off an errored scope discovery while preserving its attempt pair', async () => {
+    const base = makeRetentionRepo(root, 'scope-discovery-throws');
+    const customRoot = '.wt-shared';
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+    });
+    writeWorkspaceWorktreeSettings(appA, { root: customRoot, maxRetained: 1 });
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+    };
+    const old = await makeRetainedSession(targetA, {
+      slug: 'scope-discovery-error-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(targetA, {
+      slug: 'scope-discovery-error-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([appA.runtime]);
+    const list = registry.list.bind(registry);
+    let failDiscovery = false;
+    vi.spyOn(registry, 'list').mockImplementation(() => {
+      if (failDiscovery) throw new Error('injected scope discovery error');
+      return list();
+    });
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
+      async (...args) => {
+        const captured = await realCapture(...args);
+        failDiscovery = true;
+        return captured;
+      },
+    );
+    const backoff: Parameters<typeof sweepWorktreeRetentionOnce>[4] = new Map();
+
+    const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+      sweepWorktreeRetentionOnce(
+        appA.runtime,
+        registry,
+        coordinator,
+        undefined,
+        backoff,
+      ),
+    );
+    expect(report.removed).toEqual([]);
+    // The sweep still lists the session under `skipped`; a real discovery
+    // throw is distinguished from a clean refusal by its failure-backoff.
+    expect(report.skipped).toContain(old.id);
+    expect(report.issues).toEqual([]);
+    expect(backoff?.get(old.id)?.failures).toBe(1);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(2);
   });
 
   it('preserves a unique-root checkout when trust is lost during capture without a sibling record naming it', async () => {

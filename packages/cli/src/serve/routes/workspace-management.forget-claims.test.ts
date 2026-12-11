@@ -109,4 +109,78 @@ describe('registration forget claim rollback', () => {
       expect(fs.existsSync(retained.worktreePath)).toBe(true);
     },
   );
+
+  it.each([false, true] as const)(
+    'preserves a committed nonce through a failed repeated forget (throw=%s)',
+    async (throws) => {
+      const primary = makeRetentionRepo(root, 'primary');
+      const owned = makeRetentionRepo(root, 'dynamic');
+      const runtime = {
+        ...owned.runtime,
+        primary: false,
+        removable: true,
+      } as WorkspaceRuntime;
+      const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+      const retained = await makeRetainedSession(owned, {
+        slug: 'repeat-forget',
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      const registrationId = workspaceRegistrationId(runtime.workspaceCwd);
+      let calls = 0;
+      const removeById = vi.fn().mockImplementation(async () => {
+        calls += 1;
+        if (calls === 1) return true;
+        if (throws) throw new Error('second forget store write refused');
+        return false;
+      });
+      const app = express();
+      app.use(express.json());
+      const handle = registerWorkspaceManagementRoutes(app, {
+        workspaceRegistry: registry,
+        workspaceRegistrationStore: {
+          removeById,
+        } as unknown as WorkspaceRegistrationStore,
+        mutate: () => (_req, _res, next) => next(),
+        safeBody: (req) => req.body as Record<string, unknown>,
+      });
+      const committedNonces = (): string[] => {
+        const directory = execFileSync(
+          'git',
+          ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+          { encoding: 'utf8' },
+        ).trim();
+        const markerDir = path.join(
+          directory,
+          claims.REMOVED_WORKSPACE_CLAIM_DIR,
+        );
+        const files = fs
+          .readdirSync(markerDir)
+          .filter((entry) => entry.endsWith('.json'));
+        return files.map((entry) => (
+            JSON.parse(
+              fs.readFileSync(path.join(markerDir, entry), 'utf8'),
+            ) as { nonce: string }
+          ).nonce);
+      };
+
+      const first = await request(app).delete(
+        `/workspace-registrations/${registrationId}`,
+      );
+      expect(first.status).toBe(200);
+      expect(first.body.restartRequired).toBe(true);
+      expect(committedNonces()).toHaveLength(1);
+      const nonce = committedNonces()[0]!;
+
+      const repeated = await request(app).delete(
+        `/workspace-registrations/${registrationId}`,
+      );
+      expect(repeated.status).toBe(throws ? 500 : 404);
+      expect(committedNonces()).toEqual([nonce]);
+      expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
+
+      await handle.flushPersistedForgetClaims?.();
+      expect(committedNonces()).toContain(nonce);
+      expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
+    },
+  );
 });

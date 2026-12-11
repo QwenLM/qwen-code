@@ -839,6 +839,7 @@ async function removeRetainedCheckout(
   const expectedWorktreeRoot = scope.worktreeRoot.normalized;
   const expectedLimit = scope.limit;
   let fresh: UniqueSiblingSidecars | undefined;
+  let scopeDiscovery: 'unread' | 'uncertain' | 'complete' = 'unread';
   const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
     ? coordinated.repoSiblings
     : [scope];
@@ -965,10 +966,13 @@ async function removeRetainedCheckout(
             ) {
               return false;
             }
+            scopeDiscovery = 'uncertain';
+            fresh = undefined;
             const scopes = await loadScopes(runtime, registry, {
               silent: true,
             });
             if (!scopes) return false;
+            scopeDiscovery = 'complete';
             fresh = freshUniqueSiblingSidecars(coordinated, scope, scopes);
             siblingSidecarDirs = fresh?.dirs ?? siblingSidecarDirs;
             const current = scopes.find(
@@ -1117,8 +1121,8 @@ async function removeRetainedCheckout(
       if (outcome.removed) {
         return outcome.snapshot !== undefined ? 'removed' : 'skipped';
       }
-      if (!coordinated && !fresh && outcome.snapshot?.checkoutMatchesCapture) {
-        return 'skipped';
+      if (scopeDiscovery === 'uncertain') {
+        return outcome.failed === true ? 'failed' : 'skipped';
       }
       if (
         attemptSnapshot &&

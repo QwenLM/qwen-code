@@ -151,6 +151,16 @@ function claimFiles(worktreePath: string): string[] {
   }
 }
 
+function claimNonces(worktreePath: string): string[] {
+  const directory = claimDirectory(worktreePath);
+  return claimFiles(worktreePath).map((entry) => {
+    const parsed = JSON.parse(
+      fs.readFileSync(path.join(directory, entry), 'utf8'),
+    ) as { nonce: string };
+    return parsed.nonce;
+  });
+}
+
 describe('removed workspace retention claims', () => {
   let root: string;
   let coordinator: SessionArchiveCoordinator;
@@ -329,9 +339,16 @@ describe('removed workspace retention claims', () => {
   it('removes only the rollback writer claims', async () => {
     const { appB, old } = await makeClaimScenario(root);
     const first = await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+    const firstNonce = claimNonces(old.worktreePath)[0]!;
     const second = await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+    expect(claimFiles(old.worktreePath)).toHaveLength(2);
+    const secondNonces = claimNonces(old.worktreePath);
+    expect(secondNonces).toHaveLength(2);
+    expect(secondNonces).toContain(firstNonce);
+    expect(new Set(secondNonces).size).toBe(2);
+    const secondNonce = secondNonces.find((nonce) => nonce !== firstNonce);
     await first.rollback();
-    expect(claimFiles(old.worktreePath)).toHaveLength(1);
+    expect(claimNonces(old.worktreePath)).toEqual([secondNonce]);
     await second.rollback();
     expect(claimFiles(old.worktreePath)).toEqual([]);
   }, 60_000);

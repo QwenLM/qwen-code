@@ -106,6 +106,10 @@ describe('managed quarantine retention-claim rollback', () => {
     expect(failure).toBeInstanceOf(AggregateError);
     if (failure instanceof AggregateError) {
       expect(failure.message).toContain('Failed to quarantine');
+      expect(failure.errors.map((error) => (error as Error).message)).toEqual(
+        expect.arrayContaining(['dispose refused', 'rollback refused']),
+      );
+      expect(failure.errors).toHaveLength(2);
     }
   }, 20_000);
 });
