@@ -364,6 +364,21 @@ describe('release workflow reconcile-failure', () => {
         { number: 16006, raw: 'not-valid-json' },
         // An unrecognized state must not be read as "not open".
         { number: 16007, payload: timelinePage([linkedPr(502, 'UNSTABLE')]) },
+        // A source whose discriminator is missing or unrecognized is invisible
+        // to the PR-state filters, so it must not be read as "no open PR".
+        { number: 16008, payload: timelinePage([{ number: 601 }]) },
+        {
+          number: 16009,
+          payload: timelinePage([{ __typename: 'Discussion', number: 602 }]),
+        },
+        // Partial data alongside errors[] is not trustworthy either.
+        {
+          number: 16010,
+          payload: {
+            errors: [{ message: 'Something went wrong' }],
+            ...timelinePage([linkedPr(603, 'MERGED')]),
+          },
+        },
       ];
       writeFileSync(
         issues,

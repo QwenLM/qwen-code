@@ -693,6 +693,8 @@ BODY
           -F number="${issue_number}"
       )"; then
         linked_pr_lookup_error="gh api graphql failed while checking linked pull requests"
+      # Every filter below keys off source.__typename, so a source whose
+      # discriminator is missing or unrecognized would read as "no open PR".
       elif ! jq -e '
         (.data.repository.issue.timelineItems) as $timeline
         | type == "object"
@@ -700,7 +702,7 @@ BODY
         and ($timeline | type == "object")
         and ($timeline.pageInfo.hasPreviousPage | type == "boolean")
         and ($timeline.nodes | type == "array")
-        and ($timeline.nodes | all(type == "object" and (.source | type == "object")))
+        and ($timeline.nodes | all(type == "object" and (.source | (type == "object") and (.__typename | IN("PullRequest", "Issue")))))
         and ([ $timeline.nodes[] | .source | select(.__typename == "PullRequest") ]
              | all((.state | IN("OPEN", "MERGED", "CLOSED")) and (.url | type == "string" and length > 0)))
       ' <<< "${linked_pr_response}" >/dev/null 2>&1; then
