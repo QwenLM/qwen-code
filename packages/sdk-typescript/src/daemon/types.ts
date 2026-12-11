@@ -27,6 +27,7 @@ import type {
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
+import type { DaemonSettingDescriptor } from './setting-descriptor.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 
 export type {
@@ -4864,30 +4865,7 @@ export interface DaemonSkillMutationResult {
   activationWarning?: string;
 }
 
-export interface DaemonSettingDescriptor {
-  key: string;
-  type: string;
-  label: string;
-  category: string;
-  description?: string;
-  requiresRestart: boolean;
-  scopePolicy?: 'user-only' | 'tighten-only';
-  minimum?: number;
-  maximum?: number;
-  default: unknown;
-  /**
-   * The value a host writes when it toggles a boolean that has no stored
-   * value and no schema default, mirroring `unsetToggleValue` in the CLI
-   * settings dialogs. Absent when the schema does not declare one.
-   */
-  unsetToggleValue?: boolean;
-  options?: ReadonlyArray<{ value: string | number; label: string }>;
-  values: {
-    effective: unknown;
-    user?: unknown;
-    workspace?: unknown;
-  };
-}
+export type { DaemonSettingDescriptor };
 
 export interface DaemonWorkspaceSettingsStatus {
   v: 1;
