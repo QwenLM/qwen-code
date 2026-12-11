@@ -1743,6 +1743,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.charts.tokensIn': '輸入',
   'daemon.charts.tokensOut': '輸出',
   'daemon.charts.peak': '峰值',
+  'daemon.charts.syncBarLabel': '聯動時間線',
+  'daemon.charts.syncLive': '即時',
+  'daemon.charts.syncComparing': '對比時刻',
+  'daemon.charts.syncPinned': '已鎖定',
+  'daemon.charts.syncHint': '懸停或輕點任意圖表以對齊全部時間線',
+  'daemon.charts.syncClear': '清除',
   'daemon.charts.concurrency.help':
     '每次取樣的實時負載:正在執行的 prompt、排隊中(已接受未派發)、活躍會話數。排隊數超過執行數即出現背壓。',
   'daemon.charts.requests.help':
@@ -2746,6 +2752,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.showAllSessions': '展開顯示',
   'sidebar.showMoreSessions': (v) => `再顯示 ${v?.['count'] ?? 0} 個`,
   'sidebar.subSessions': (v) => `${v?.['count'] ?? 0} 個子會話`,
+  'sidebar.parentSession': '父會話',
+  'sidebar.parentSessionNamed': (v) => `父會話：${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': '發生錯誤',
   'sidebar.collapseProject': '收起工作區',
   'sidebar.expandProject': '展開工作區',
   'sidebar.search': '搜尋會話',
@@ -4468,6 +4477,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.mode': '審批模式',
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切換環境資訊',
+  'chatHeader.backToParentSession': (v) => `返回父會話：${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': '切換右側擴充區',
   'chatHeader.openScheduledTasks': (v) => `定時任務（${v?.count ?? 0}）`,
   'chatHeader.scheduledTasksPaused': (v) =>
