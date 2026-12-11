@@ -1431,10 +1431,10 @@ describe('session-transcript-turn-projection', () => {
       proc.kill = () => true;
       queueMicrotask(() => {
         proc.stdout.write(
-          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true })}\n`,
+          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
         );
         proc.stdout.write(
-          `${baseSizeBeforeCrash}\t${Buffer.byteLength(crashLine1)}\t${crashLine1}\n`,
+          `0\t0\t${JSON.stringify([[baseSizeBeforeCrash, Buffer.byteLength(crashLine1), JSON.parse(crashLine1)]])}\n`,
         );
         proc.stdout.end();
         proc.stderr.end();

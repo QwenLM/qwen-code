@@ -29,7 +29,9 @@ const repoRoot = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '..',
 );
-const coreDistSrc = path.join(repoRoot, 'packages/core/dist/src');
+const coreDistSrc =
+  process.env['QWEN_BENCH_CORE_DIST_SRC'] ??
+  path.join(repoRoot, 'packages/core/dist/src');
 const coreDistServices = path.join(coreDistSrc, 'services');
 
 const readerUrl = pathToFileURL(
@@ -913,8 +915,12 @@ try {
       process.env.QWEN_TRANSCRIPT_INDEX_MIN_BYTES = '0';
     }
     const buildEvents = [];
+    const projectionEvents = [];
     readerMod.setSessionTranscriptIndexBuildModeHookForTest((e) => {
       buildEvents.push(e);
+    });
+    readerMod.setSessionTranscriptTurnProjectionModeHookForTest((e) => {
+      projectionEvents.push(e);
     });
     const counter = installHelperExitCounter();
     try {
@@ -941,6 +947,7 @@ try {
       incrEvents[arm] = {
         ...incrEvent,
         baseAdmissionReason: baseAdmission?.reason,
+        compactCold: projectionEvents[0]?.mode === 'compact_cold',
       };
       incrResults[arm] = extendedTurns;
 
@@ -990,14 +997,24 @@ try {
         }
         incrWallMs[arm] = median(samples);
       }
+      if (process.env['QWEN_BENCH_TRACE_READER'] === '1') {
+        console.error(
+          `[trace incremental ${arm}] builds=${JSON.stringify(buildEvents)} projections=${JSON.stringify(projectionEvents)}`,
+        );
+      }
     } finally {
       readerMod.setSessionTranscriptIndexBuildModeHookForTest(undefined);
+      readerMod.setSessionTranscriptTurnProjectionModeHookForTest(undefined);
       counter.uninstall();
     }
   }
-  assert.equal(
-    incrEvents.rust.baseAdmissionReason,
-    incrEvents.js.baseAdmissionReason,
+  const admissionMatches =
+    incrEvents.rust.baseAdmissionReason === incrEvents.js.baseAdmissionReason ||
+    (incrEvents.rust.compactCold &&
+      incrEvents.rust.baseAdmissionReason === undefined &&
+      incrEvents.js.baseAdmissionReason === 'admitted');
+  assert.ok(
+    admissionMatches,
     `incremental cache admission mismatch: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}`,
   );
   assert.equal(

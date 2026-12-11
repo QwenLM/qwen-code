@@ -938,8 +938,9 @@ export class RustTranscriptLineTooLargeError extends Error {
 }
 
 export interface RustPrunedTranscriptHashMeta {
-  sha256: string;
-  linearMidstate: string;
+  sha256?: string;
+  linearMidstate?: string;
+  linearOmitted?: boolean;
   chunkSize: number;
   deltaFullChunkHashes: string;
   tailMidstate: string;
@@ -961,6 +962,8 @@ export interface RustPruneTranscriptOptions {
   idleTimeoutMs?: number;
   maxTimeoutMs?: number;
   emitHash?: boolean;
+  chunkOnly?: boolean;
+  compactTurnProjection?: boolean;
   chunkSize?: number;
   initialLinearMidstate?: string;
   initialTailMidstate?: string;
@@ -1002,12 +1005,9 @@ function parsePruneHashTrailer(
     const tailMidstate = parsed['tailMidstate'];
     const chunkRoot = parsed['chunkRoot'];
     const snapshotStable = parsed['snapshotStable'];
+    const linearOmitted = parsed['linearOmitted'];
     if (
       parsed['version'] !== 1 ||
-      typeof sha256 !== 'string' ||
-      !HEX_64_RE.test(sha256) ||
-      typeof linearMidstate !== 'string' ||
-      !MIDSTATE_SPEC_RE.test(linearMidstate) ||
       typeof chunkSize !== 'number' ||
       !Number.isSafeInteger(chunkSize) ||
       chunkSize < 64 ||
@@ -1022,9 +1022,23 @@ function parsePruneHashTrailer(
     ) {
       return undefined;
     }
+    if (linearOmitted === true) {
+      if (sha256 !== undefined || linearMidstate !== undefined) {
+        return undefined;
+      }
+    } else if (
+      linearOmitted !== undefined ||
+      typeof sha256 !== 'string' ||
+      !HEX_64_RE.test(sha256) ||
+      typeof linearMidstate !== 'string' ||
+      !MIDSTATE_SPEC_RE.test(linearMidstate)
+    ) {
+      return undefined;
+    }
     return {
-      sha256,
-      linearMidstate,
+      ...(linearOmitted === true
+        ? { linearOmitted: true }
+        : { sha256, linearMidstate }),
       chunkSize,
       deltaFullChunkHashes,
       tailMidstate,
@@ -1220,15 +1234,22 @@ function parseLineTooLargeStderr(stderr: string): number | undefined {
   return undefined;
 }
 
-function parsePruneHeader(line: string): RustPrunedTranscriptMeta | undefined {
+function parsePruneHeader(
+  line: string,
+  compactTurnProjection: boolean,
+): RustPrunedTranscriptMeta | undefined {
   try {
     const parsed = JSON.parse(line) as Record<string, unknown>;
+    const projection = parsed['projection'];
     if (
       parsed['version'] !== 1 ||
       typeof parsed['bytesRead'] !== 'number' ||
       !Number.isSafeInteger(parsed['bytesRead']) ||
       parsed['bytesRead'] < 0 ||
-      typeof parsed['endsWithNewline'] !== 'boolean'
+      typeof parsed['endsWithNewline'] !== 'boolean' ||
+      (compactTurnProjection
+        ? projection !== 'compact-turn-v1'
+        : projection !== undefined)
     ) {
       return undefined;
     }
@@ -1270,8 +1291,14 @@ export async function forEachPrunedTranscriptLine(
   if (options.threads !== undefined) {
     args.push('--threads', String(options.threads));
   }
+  if (options.compactTurnProjection) {
+    args.push('--compact-turn-projection');
+  }
   if (options.emitHash) {
     args.push('--emit-hash');
+    if (options.chunkOnly) {
+      args.push('--chunk-only');
+    }
     if (options.chunkSize !== undefined) {
       args.push('--chunk-size', String(options.chunkSize));
     }
@@ -1415,7 +1442,7 @@ export async function forEachPrunedTranscriptLine(
 
   const handleRecordLine = async (rawLine: string): Promise<void> => {
     if (meta === undefined) {
-      meta = parsePruneHeader(rawLine);
+      meta = parsePruneHeader(rawLine, options.compactTurnProjection === true);
       if (!meta) {
         protocolError = true;
         abandonChild();
