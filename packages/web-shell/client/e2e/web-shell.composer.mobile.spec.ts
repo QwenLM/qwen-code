@@ -4215,6 +4215,64 @@ test('collapsed Live trigger and mobile AddMenu construct browser AudioContext s
     .toEqual({ created: [16_000, 24_000], resumed: [16_000, 24_000] });
 });
 
+test('workspace sheet leaves focus in the dialog its own row opened @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const scenario = createGitWorkspaceScenario({
+    gitStatus: {
+      v: 2,
+      workspaceCwd: '/tmp/qwen-web-shell-e2e',
+      branch: 'main',
+    },
+  });
+  scenario.capabilities.features = [
+    ...(scenario.capabilities.features ?? []),
+    'dynamic_workspace_registration',
+    'scratch_workspace_registration',
+  ];
+  await installScenario(page, scenario, testInfo);
+  await page.goto('/');
+  const headerContext = page.locator(
+    '[data-web-shell-mobile-empty-header-context]',
+  );
+  await expect(headerContext).toBeVisible({ timeout: 10_000 });
+  await headerContext.locator('button[aria-label="Workspace"]').tap();
+  const wsSheet = page.locator('[data-web-shell-workspace-sheet]');
+  await expect(wsSheet).toBeVisible();
+  let previousY: number | null = null;
+  await expect
+    .poll(
+      async () => {
+        const box = await wsSheet.boundingBox();
+        if (!box) return false;
+        const settled = previousY !== null && Math.abs(box.y - previousY) < 0.5;
+        previousY = box.y;
+        return settled;
+      },
+      { intervals: [80, 100, 120] },
+    )
+    .toBe(true);
+  await wsSheet.getByTestId('workspace-sheet-new-existing').tap();
+  const pathField = page.locator('#add-workspace-path');
+  await expect(pathField).toBeVisible({ timeout: 10_000 });
+  // vaul unmounts the sheet only after its exit animation, so the close-focus
+  // handler runs LATER than the dialog's autofocus. It must not win.
+  await expect(wsSheet).toHaveCount(0);
+  await expect
+    .poll(() =>
+      pathField.evaluate((field) => {
+        const dialog = field.closest('[role="dialog"]');
+        return Boolean(
+          dialog &&
+            document.activeElement &&
+            dialog.contains(document.activeElement),
+        );
+      }),
+    )
+    .toBe(true);
+});
+
 test('narrow mobile new-session header context, bottom sheets, draft handoff, and session header New chat @smoke', async ({
   page,
 }, testInfo) => {

@@ -351,6 +351,7 @@ export function WorkspaceSelector({
         <Drawer
           open={menuOpen}
           onOpenChange={(open) => {
+            if (open) pointerDismissedRef.current = false;
             menuOpenRef.current = open;
             setMenuOpen(open);
             if (!open) setNewWorkspaceOpen(false);
@@ -414,6 +415,9 @@ export function WorkspaceSelector({
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
+              const launchedSurface = pointerDismissedRef.current;
+              pointerDismissedRef.current = false;
+              if (launchedSurface) return;
               if (
                 triggerRef.current?.isConnected &&
                 !triggerRef.current.disabled
@@ -694,6 +698,9 @@ export function WorkspaceSelector({
                         data-testid="workspace-sheet-new-scratch"
                         className={styles.sheetItem}
                         onClick={() => {
+                          // This row opens another surface; the deferred sheet
+                          // unmount must not yank focus back to the trigger.
+                          pointerDismissedRef.current = true;
                           setMenuOpen(false);
                           onCreateScratch();
                         }}
@@ -715,6 +722,7 @@ export function WorkspaceSelector({
                         data-testid="workspace-sheet-new-existing"
                         className={styles.sheetItem}
                         onClick={() => {
+                          pointerDismissedRef.current = true;
                           setMenuOpen(false);
                           onOpenExistingFolder();
                         }}
