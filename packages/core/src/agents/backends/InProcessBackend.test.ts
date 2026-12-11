@@ -14,6 +14,8 @@ import { createContentGenerator } from '../../core/contentGenerator.js';
 import { ApprovalMode, Config } from '../../config/config.js';
 import { PermissionManager } from '../../permissions/permission-manager.js';
 import { hasRebuiltToolRegistry } from '../../tools/agent/agent.js';
+import { realpathSync } from 'node:fs';
+import os from 'node:os';
 import { join } from 'node:path';
 import { modelText, userText } from '../../test-utils/model-fixtures.js';
 
@@ -954,6 +956,254 @@ describe('InProcessBackend', () => {
       expect(view1.contentGenerator).toBe(gen1);
       expect(view2.contentGenerator).toBe(gen2);
       expect(view1.contentGenerator).not.toBe(view2.contentGenerator);
+    });
+  });
+
+  describe('per-agent mcpServers override', () => {
+    it('merges session and per-agent mcpServers, isolates pool/prompt/resource registries, and discovers each agent server', async () => {
+      const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
+      const agentRegistry = {
+        ...createMockToolRegistry(),
+        discoverToolsForServer,
+      };
+      const parent = mockConfig();
+      const sessionServers = {
+        'session-only': { command: 'node-session' },
+        shared: { command: 'session-version' },
+      };
+      const parentPool = { id: 'shared-pool' };
+      const parentPrompts = { id: 'parent-prompts' };
+      const parentResources = { id: 'parent-resources' };
+      (parent as Record<string, unknown>)['getMcpServers'] = vi
+        .fn()
+        .mockReturnValue(sessionServers);
+      (parent as Record<string, unknown>)['getMcpTransportPool'] = vi
+        .fn()
+        .mockReturnValue(parentPool);
+      (parent as Record<string, unknown>)['getPromptRegistry'] = vi
+        .fn()
+        .mockReturnValue(parentPrompts);
+      (parent as Record<string, unknown>)['getResourceRegistry'] = vi
+        .fn()
+        .mockReturnValue(parentResources);
+
+      let serversSeenAtCreate: Record<string, unknown> | undefined;
+      let poolSeenAtCreate: unknown = 'sentinel';
+      let promptsSeenAtCreate: unknown;
+      let resourcesSeenAtCreate: unknown;
+      parent.createToolRegistry.mockImplementation(async function (this: {
+        getMcpServers?: () => Record<string, unknown>;
+        getMcpTransportPool?: () => unknown;
+        getPromptRegistry?: () => unknown;
+        getResourceRegistry?: () => unknown;
+      }) {
+        serversSeenAtCreate = this.getMcpServers?.();
+        poolSeenAtCreate = this.getMcpTransportPool?.();
+        promptsSeenAtCreate = this.getPromptRegistry?.();
+        resourcesSeenAtCreate = this.getResourceRegistry?.();
+        return agentRegistry;
+      });
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-mcp', {
+          mcpServers: {
+            'agent-only': { command: 'node-agent' },
+            shared: { command: 'agent-version' },
+          },
+        }),
+      );
+
+      // The override must be installed BEFORE createToolRegistry runs so the
+      // new registry's McpClientManager sees the merged set and isolated
+      // pool / prompt / resource registries.
+      expect(Object.keys(serversSeenAtCreate ?? {}).sort()).toEqual([
+        'agent-only',
+        'session-only',
+        'shared',
+      ]);
+      expect(serversSeenAtCreate?.['shared']).toEqual({
+        command: 'agent-version',
+      });
+      expect(serversSeenAtCreate?.['session-only']).toEqual({
+        command: 'node-session',
+      });
+      expect(poolSeenAtCreate).toBeUndefined();
+      expect(promptsSeenAtCreate).not.toBe(parentPrompts);
+      expect(resourcesSeenAtCreate).not.toBe(parentResources);
+
+      // Parent session servers remain untouched.
+      expect(
+        (
+          (parent as Record<string, unknown>)['getMcpServers'] as () => Record<
+            string,
+            unknown
+          >
+        )(),
+      ).toEqual(sessionServers);
+
+      // Discovery runs for per-agent servers only, not session-only servers.
+      expect(discoverToolsForServer).toHaveBeenCalledTimes(2);
+      expect(discoverToolsForServer).toHaveBeenCalledWith('agent-only');
+      expect(discoverToolsForServer).toHaveBeenCalledWith('shared');
+      expect(discoverToolsForServer).not.toHaveBeenCalledWith('session-only');
+
+      await b.cleanup();
+    });
+
+    it.each([
+      ['absent', undefined],
+      ['empty', {}],
+    ])(
+      'leaves getMcpServers untouched and skips discovery when mcpServers is %s',
+      async (_label, mcpServers) => {
+        const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
+        const agentRegistry = {
+          ...createMockToolRegistry(),
+          discoverToolsForServer,
+        };
+        const parent = mockConfig();
+        const sessionServers = { 'session-only': { command: 'node-session' } };
+        (parent as Record<string, unknown>)['getMcpServers'] = vi
+          .fn()
+          .mockReturnValue(sessionServers);
+        parent.createToolRegistry.mockResolvedValue(agentRegistry);
+
+        const b = await backendOn(
+          parent,
+          createSpawnConfig(
+            'agent-empty',
+            mcpServers !== undefined ? { mcpServers } : {},
+          ),
+        );
+
+        const agentContext = lastCoreCall().runtimeContext as unknown as Config;
+        expect(
+          Object.prototype.hasOwnProperty.call(agentContext, 'getMcpServers'),
+        ).toBe(false);
+        expect(agentContext.getMcpServers()).toEqual(sessionServers);
+        expect(discoverToolsForServer).not.toHaveBeenCalled();
+
+        await b.cleanup();
+      },
+    );
+
+    it('skips per-agent mcpServers when shellExecutionSandbox or managed engine is active', async () => {
+      const tmpRoot = realpathSync(os.tmpdir());
+      for (const [label, patch] of [
+        [
+          'sandbox',
+          (p: Record<string, unknown>) => {
+            p['getShellExecutionSandbox'] = vi
+              .fn()
+              .mockReturnValue({ workspace: tmpRoot });
+            p['getCwd'] = vi.fn().mockReturnValue(tmpRoot);
+            p['getWorkingDir'] = vi.fn().mockReturnValue(tmpRoot);
+            p['getTargetDir'] = vi.fn().mockReturnValue(tmpRoot);
+            p['getProjectRoot'] = vi.fn().mockReturnValue(tmpRoot);
+          },
+        ],
+        [
+          'managed',
+          (p: Record<string, unknown>) => {
+            p['getSessionExecutionEngine'] = vi.fn().mockReturnValue('managed');
+          },
+        ],
+      ] as const) {
+        const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
+        const agentRegistry = {
+          ...createMockToolRegistry(),
+          discoverToolsForServer,
+        };
+        const parent = mockConfig();
+        patch(parent as Record<string, unknown>);
+        parent.createToolRegistry.mockResolvedValue(agentRegistry);
+
+        const spawnCfg = createSpawnConfig(`agent-${label}`, {
+          mcpServers: { probe: { command: 'node' } },
+        });
+        spawnCfg.cwd = tmpRoot;
+        const b = await backendOn(parent, spawnCfg);
+
+        expect(discoverToolsForServer).not.toHaveBeenCalled();
+        await b.cleanup();
+      }
+    });
+
+    it('isolates per-server discovery failures so sibling per-agent servers still register', async () => {
+      const discoverToolsForServer = vi
+        .fn()
+        .mockImplementation(async (name: string) => {
+          if (name === 'broken') {
+            throw new Error('connect refused');
+          }
+        });
+      const agentRegistry = {
+        ...createMockToolRegistry(),
+        discoverToolsForServer,
+      };
+      const parent = mockConfig();
+      parent.createToolRegistry.mockResolvedValue(agentRegistry);
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-partial', {
+          mcpServers: {
+            broken: { command: 'missing-bin' },
+            healthy: { command: 'good-bin' },
+          },
+        }),
+      );
+
+      expect(discoverToolsForServer).toHaveBeenCalledWith('broken');
+      expect(discoverToolsForServer).toHaveBeenCalledWith('healthy');
+      expect(b.getAgent('agent-partial')).toBeDefined();
+
+      await b.cleanup();
+    });
+
+    it('awaits in-flight async registry.stop() from stopAgent before cleanup() resolves', async () => {
+      let resolveStop!: () => void;
+      let stopFinished = false;
+      const stop = vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveStop = () => {
+              stopFinished = true;
+              resolve();
+            };
+          }),
+      );
+      const agentRegistry = {
+        ...createMockToolRegistry(),
+        discoverToolsForServer: vi.fn().mockResolvedValue(undefined),
+        stop,
+      };
+      const parent = mockConfig();
+      parent.createToolRegistry.mockResolvedValue(agentRegistry);
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-async-stop', {
+          mcpServers: { probe: { command: 'node' } },
+        }),
+      );
+
+      b.stopAgent('agent-async-stop');
+      expect(stop).toHaveBeenCalledOnce();
+
+      let cleanupResolved = false;
+      const cleanupPromise = b.cleanup().then(() => {
+        cleanupResolved = true;
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(cleanupResolved).toBe(false);
+      expect(stopFinished).toBe(false);
+
+      resolveStop();
+      await cleanupPromise;
+      expect(stopFinished).toBe(true);
+      expect(cleanupResolved).toBe(true);
     });
   });
 });

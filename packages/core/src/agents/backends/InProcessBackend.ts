@@ -20,10 +20,13 @@ import {
   installSessionWorkflowRevisionWriteThrough,
   type Config,
   type DerivedApprovalModeConfigHooks,
+  type MCPServerConfig,
 } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
 import { type ContentGenerator } from '../../core/contentGenerator.js';
 import type { RuntimeContentGeneratorView } from '../runtime/agent-context.js';
+import { PromptRegistry } from '../../prompts/prompt-registry.js';
+import { ResourceRegistry } from '../../resources/resource-registry.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import { createRuntimeContentGeneratorView } from '../../models/content-generator-config.js';
 import { AgentStatus, isTerminalStatus } from '../runtime/agent-types.js';
@@ -72,6 +75,7 @@ export class InProcessBackend implements Backend {
   // still pays a per-listener round trip even when the underlying
   // subagent no longer exists.
   private readonly agentRegistries: Map<string, ToolRegistry> = new Map();
+  private readonly pendingRegistryStops = new Set<Promise<void>>();
   private readonly agentApprovalCleanups = new Map<string, () => void>();
   // Ids whose agent was stopped via stopAgent. The handle stays in
   // `agents` so post-stop readers keep working (ArenaManager resolves
@@ -150,6 +154,7 @@ export class InProcessBackend implements Backend {
           acquireAutoApprovalOverride: () => this.acquireAutoApprovalOverride(),
           releaseAutoApprovalOverride: () => this.releaseAutoApprovalOverride(),
         },
+        inProcessConfig.mcpServers,
       ),
     );
     const agentContext = perAgent.config;
@@ -232,6 +237,9 @@ export class InProcessBackend implements Backend {
       // truly terminal statuses. IDLE means the agent is still alive
       // and can accept follow-up messages.
       void interactive.waitForCompletion().then(() => {
+        if (this.agents.get(config.agentId) !== interactive) {
+          return;
+        }
         const status = interactive.getStatus();
         if (!isTerminalStatus(status)) {
           return;
@@ -327,6 +335,9 @@ export class InProcessBackend implements Backend {
       await registry.stop().catch(() => {});
     }
     this.agentRegistries.clear();
+    if (this.pendingRegistryStops.size > 0) {
+      await Promise.allSettled([...this.pendingRegistryStops]);
+    }
     for (const cleanup of this.agentApprovalCleanups.values()) {
       cleanup();
     }
@@ -516,12 +527,18 @@ export class InProcessBackend implements Backend {
 
     if (registry) {
       this.agentRegistries.delete(agentId);
-      void registry.stop().catch((error) => {
-        debugLogger.error(
-          `Failed to stop tool registry for agent "${agentId}":`,
-          error,
-        );
-      });
+      const stopPromise = registry
+        .stop()
+        .catch((error) => {
+          debugLogger.error(
+            `Failed to stop tool registry for agent "${agentId}":`,
+            error,
+          );
+        })
+        .finally(() => {
+          this.pendingRegistryStops.delete(stopPromise);
+        });
+      this.pendingRegistryStops.add(stopPromise);
     }
   }
 
@@ -569,6 +586,7 @@ async function createPerAgentConfig(
   authOverrides?: InProcessSpawnConfig['authOverrides'],
   approvalMode?: ApprovalMode,
   approvalModeHooks?: DerivedApprovalModeConfigHooks,
+  mcpServers?: InProcessSpawnConfig['mcpServers'],
 ): Promise<{
   config: Config;
   contentGenerator?: ContentGenerator;
@@ -609,7 +627,35 @@ async function createPerAgentConfig(
   let runtimeView: RuntimeContentGeneratorView | undefined;
   let agentRegistry: ToolRegistry | undefined;
 
+  const hasAgentMcpServers =
+    mcpServers !== undefined &&
+    Object.keys(mcpServers).length > 0 &&
+    !override.getExecutionEnvironment?.() &&
+    !base.getShellExecutionSandbox?.() &&
+    base.getSessionExecutionEngine?.() !== 'managed';
+
   try {
+    // Per-agent MCP server overrides must be installed before rebuilding the
+    // ToolRegistry so the new registry's McpClientManager reads the merged
+    // set (agent entries shadow session entries on key collision, matching
+    // SubagentManager.buildSubagentContextOverride). Isolate the transport
+    // pool, prompt registry, and resource registry so per-agent discovery
+    // neither collides with the parent session's pool lease (same sessionId)
+    // nor overwrites/leaks entries in the parent's prompt/resource registries.
+    if (hasAgentMcpServers) {
+      const sessionServers = base.getMcpServers?.() ?? {};
+      const merged: Record<string, MCPServerConfig> = {
+        ...sessionServers,
+        ...(mcpServers as Record<string, MCPServerConfig>),
+      };
+      const promptRegistry = new PromptRegistry();
+      const resourceRegistry = new ResourceRegistry();
+      override.getMcpServers = () => merged;
+      override.getMcpTransportPool = () => undefined;
+      override.getPromptRegistry = () => promptRegistry;
+      override.getResourceRegistry = () => resourceRegistry;
+    }
+
     // Delegated rather than re-enacted. The three steps below used to be
     // inlined here, identical to the shared helper — and a second copy is a
     // second place for an invariant to be broken: a change sharing the
@@ -629,6 +675,21 @@ async function createPerAgentConfig(
       markRebuilt: false,
     });
     agentRegistry = override.getToolRegistry();
+
+    if (hasAgentMcpServers) {
+      const serverNames = Object.keys(mcpServers);
+      const results = await Promise.allSettled(
+        serverNames.map((name) => agentRegistry!.discoverToolsForServer(name)),
+      );
+      for (let i = 0; i < results.length; i++) {
+        const result = results[i];
+        if (result.status === 'rejected') {
+          debugLogger.warn(
+            `Failed to discover per-agent MCP server "${serverNames[i]}" for agent "${agentId}": ${result.reason instanceof Error ? result.reason.message : String(result.reason)}`,
+          );
+        }
+      }
+    }
 
     if (authOverrides?.authType) {
       try {
@@ -671,7 +732,7 @@ async function createPerAgentConfig(
   } catch (error) {
     cleanup();
     if (agentRegistry) {
-      void agentRegistry.stop().catch((stopError) => {
+      await agentRegistry.stop().catch((stopError) => {
         debugLogger.error(
           'Failed to stop partially created agent tool registry:',
           stopError,
