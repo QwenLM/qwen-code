@@ -2113,6 +2113,7 @@ export default {
 
   // === Same-as-English optimization ===
   '(workspace)': '(espaço de trabalho)',
+  '(workspace default)': '(padrão do espaço de trabalho)',
   'Ref:': 'Referência:',
   Runtime: 'Tempo de execução',
   Status: 'Estado',

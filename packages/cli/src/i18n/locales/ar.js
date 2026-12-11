@@ -1122,6 +1122,7 @@ export default {
     'لا تحتوي الإضافة "{{name}}" على إعدادات لتهيئتها.',
   'Settings for "{{name}}":': 'إعدادات "{{name}}":',
   '(workspace)': '(مساحة العمل)',
+  '(workspace default)': '(الافتراضي لمساحة العمل)',
   '(user)': '(المستخدم)',
   '[not set]': '[غير مضبوط]',
   '[value stored in keychain]': '[قيمة مخزّنة في سلسلة المفاتيح]',

@@ -195,11 +195,17 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     expect(cleanSnap.checkoutMatchesCapture).toBe(true);
     expect(await listArchiveMembers(cleanSnap.snapshotPath)).toEqual(['./']);
 
-    // Case B: sibling non-disposable config inside `.qwen/` counts as work and is archived
-    // while `.qwen/worktrees` and `.qwen/tmp` remain excluded.
+    // Case B: sibling non-disposable config and agent artifacts inside collapsed
+    // `.qwen/` fail closed (count as work) and are archived while `.qwen/worktrees`
+    // and `.qwen/tmp` remain excluded.
     await fs.writeFile(
       path.join(repo, '.qwen', 'settings.local.json'),
       '{"keep":true}\n',
+    );
+    await fs.mkdir(path.join(repo, '.qwen', 'pr-drafts'), { recursive: true });
+    await fs.writeFile(
+      path.join(repo, '.qwen', 'pr-drafts', 'draft.md'),
+      '# draft\n',
     );
     expect(await worktreeHasWork(repo)).toBe(true);
     const dirtyMeta = await buildWorktreeSnapshotMeta(repo, {
@@ -215,6 +221,7 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     expect(dirtySnap.checkoutMatchesCapture).toBe(true);
     const members = await listArchiveMembers(dirtySnap.snapshotPath);
     expect(members).toContain('.qwen/settings.local.json');
+    expect(members).toContain('.qwen/pr-drafts/draft.md');
     expect(members.some((m) => m.includes('worktrees'))).toBe(false);
     expect(members.some((m) => m.includes('.qwen/tmp'))).toBe(false);
     expect(members.some((m) => m.includes('target/debug'))).toBe(false);
@@ -229,9 +236,73 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
         'utf8',
       ),
     ).toBe('{"keep":true}\n');
+    expect(
+      await fs.readFile(
+        path.join(restored, '.qwen', 'pr-drafts', 'draft.md'),
+        'utf8',
+      ),
+    ).toBe('# draft\n');
     await expect(
       fs.access(path.join(restored, '.qwen', 'worktrees')),
     ).rejects.toThrow();
+
+    // Case C: an empty collapsed `.qwen/` directory fails closed as work.
+    await fs.rm(path.join(repo, '.qwen'), { recursive: true, force: true });
+    await fs.rm(path.join(repo, 'target'), { recursive: true, force: true });
+    await fs.mkdir(path.join(repo, '.qwen'));
+    expect(await worktreeHasWork(repo)).toBe(true);
+  });
+
+  it('produces a strict root-only archive without spurious empty ancestor dirs when disposable subpaths use per-file /** globs', async () => {
+    await fs.writeFile(
+      path.join(repo, '.gitignore'),
+      '.qwen/tmp/**\ntarget/debug/**\n',
+    );
+    git(repo, 'add', '.gitignore');
+    git(repo, 'commit', '-qm', 'per-file disposable globs', '--no-verify');
+
+    await fs.mkdir(path.join(repo, '.qwen', 'tmp', 'deep'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(repo, '.qwen', 'tmp', 'deep', 'scratch.bin'),
+      'scratch-bytes\n',
+    );
+    await fs.mkdir(path.join(repo, 'target', 'debug', 'deps'), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      path.join(repo, 'target', 'debug', 'deps', 'lib.rlib'),
+      'rlib-bytes\n',
+    );
+
+    expect(await worktreeHasWork(repo)).toBe(false);
+    const head = git(repo, 'rev-parse', 'HEAD');
+    const meta = await buildWorktreeSnapshotMeta(repo, {
+      sessionId: 'sess-glob-clean',
+      slug: 'glob-clean',
+      baseCommit: head,
+    });
+    const snap = await captureWorktreeSnapshot({
+      worktreePath: repo,
+      snapshotDir,
+      meta,
+    });
+    expect(snap.checkoutMatchesCapture).toBe(true);
+    expect(await listArchiveMembers(snap.snapshotPath)).toEqual(['./']);
+    expect((await fs.stat(snap.snapshotPath)).size).toBeLessThan(512);
+
+    const readMeta = await readWorktreeSnapshotMeta(snap.metaPath);
+    const restored = path.join(root, 'restored-glob-clean');
+    git(repo, 'worktree', 'add', '--detach', restored, head);
+    await restoreWorktreeSnapshot(snap.snapshotPath, restored, readMeta);
+    expect(
+      await verifyRestoredWorktreeSnapshot({
+        worktreePath: restored,
+        snapshotPath: snap.snapshotPath,
+        meta: { ...readMeta, branch: '' },
+      }),
+    ).toBe(true);
   });
 
   it('waives and excludes an ignored custom worktreeRoot passed via options', async () => {

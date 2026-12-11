@@ -26223,6 +26223,95 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings/getCore resolves non-sensitive declared defaults between user and workspace overrides while ignoring sensitive defaults', async () => {
+    const baseUrlSetting = {
+      name: 'Base URL',
+      description: 'API base',
+      envVar: 'API_BASE_URL',
+      sensitive: false,
+    };
+    const modeSetting = {
+      name: 'Mode',
+      description: 'Mode',
+      envVar: 'MODE',
+      sensitive: false,
+    };
+    const secretSetting = {
+      name: 'Secret',
+      description: 'Secret',
+      envVar: 'API_TOKEN',
+      sensitive: true,
+    };
+    mockExtensionManagerState.extensions = [
+      {
+        id: 'declared-slot',
+        name: 'declared-ext',
+        config: {
+          name: 'declared-ext',
+          version: '1.0.0',
+          settings: [baseUrlSetting, modeSetting, secretSetting],
+        },
+        settings: [baseUrlSetting, modeSetting, secretSetting],
+      },
+    ];
+    mockExtensionManagerState.getExtensionSettingsPathOptions.mockReturnValueOnce(
+      {
+        workspaceDir: process.cwd(),
+        extensionDir: '/extensions/declared-ext',
+        projectDefaults: {
+          API_BASE_URL: 'https://declared.example.com',
+          MODE: 'declared-mode',
+          API_TOKEN: 'leaked-in-repo',
+        },
+      },
+    );
+    vi.mocked(getScopedEnvContents)
+      .mockResolvedValueOnce({ API_BASE_URL: 'https://user.example.com' })
+      .mockResolvedValueOnce({ MODE: 'host-workspace' });
+
+    const { agent, agentPromise } =
+      await bootCoreSettingsAgent(makeCoreSettings());
+    try {
+      await expect(
+        agent.extMethod('qwen/settings/getCore', {}),
+      ).resolves.toMatchObject({
+        extensions: [
+          {
+            id: 'declared-slot',
+            settings: [
+              {
+                envVar: 'API_BASE_URL',
+                userValue: 'https://user.example.com',
+                workspaceValue: undefined,
+                effectiveValue: 'https://declared.example.com',
+                effectiveScope: 'workspace',
+                hasUserValue: true,
+                hasWorkspaceValue: false,
+              },
+              {
+                envVar: 'MODE',
+                workspaceValue: 'host-workspace',
+                effectiveValue: 'host-workspace',
+                effectiveScope: 'workspace',
+                hasWorkspaceValue: true,
+              },
+              {
+                envVar: 'API_TOKEN',
+                effectiveValue: undefined,
+                effectiveScope: undefined,
+                hasUserValue: false,
+                hasWorkspaceValue: false,
+              },
+            ],
+          },
+        ],
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setExtensionSetting uses request-workspace trust and rejects untrusted workspace writes', async () => {
     const untrustedSettings = makeCoreSettings();
     (untrustedSettings as unknown as { isTrusted: boolean }).isTrusted = false;

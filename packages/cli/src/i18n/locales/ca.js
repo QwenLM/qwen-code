@@ -774,6 +774,7 @@ export default {
     'L\'extensió "{{name}}" no té cap configuració.',
   'Settings for "{{name}}":': 'Configuració per a "{{name}}":',
   '(workspace)': '(espai de treball)',
+  '(workspace default)': '(per defecte de l’espai de treball)',
   '(user)': '(usuari)',
   '[not set]': '[no establert]',
   '[value stored in keychain]': '[valor emmagatzemat al clauer]',

@@ -1096,6 +1096,7 @@ export default {
     '扩展 "{{name}}" 没有可配置的设置。',
   'Settings for "{{name}}":': '"{{name}}" 的设置：',
   '(workspace)': '（工作区）',
+  '(workspace default)': '（工作区默认）',
   '(user)': '（用户）',
   '[not set]': '［未设置］',
   '[value stored in keychain]': '［值存储在钥匙串中］',
