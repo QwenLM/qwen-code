@@ -271,18 +271,19 @@ test.describe('enhanced table fullscreen', () => {
         ),
       )
       .toBe(true);
-    await scroller.evaluate((element) => {
-      element.scrollLeft = 280;
+    const after = await scroller.evaluate((element) => {
+      element.scrollLeft = Math.min(
+        280,
+        element.scrollWidth - element.clientWidth,
+      );
       element.scrollTop = 350;
+      return {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      };
     });
-    await expect
-      .poll(() =>
-        scroller.evaluate((element) => ({
-          left: element.scrollLeft,
-          top: element.scrollTop,
-        })),
-      )
-      .toEqual({ left: 280, top: 350 });
+    expect(after.left).toBeGreaterThan(before.left);
+    expect(after.top).toBe(350);
     await page.screenshot({
       path: testInfo.outputPath('table-fullscreen-light.png'),
     });
@@ -296,7 +297,7 @@ test.describe('enhanced table fullscreen', () => {
           top: element.scrollTop,
         })),
       )
-      .toEqual({ left: 280, top: 350 });
+      .toEqual(after);
     await expect
       .poll(() => chat.evaluate((element) => element.scrollTop))
       .toBe(chatTop);

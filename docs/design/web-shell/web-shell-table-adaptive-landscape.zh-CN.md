@@ -1,0 +1,125 @@
+# Web Shell 表格自适应列宽与移动端横屏全屏展示
+
+[English](web-shell-table-adaptive-landscape.md) | [简体中文](web-shell-table-adaptive-landscape.zh-CN.md)
+
+**状态：** 已实现（2026-12-11）
+
+## 问题陈述
+
+Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（如切片编号、短会话 ID、状态标签）与较宽的说明列（如 Git 分支名、文件路径、多句范围说明）。当前实现存在三处影响阅读体验的问题，在 iPhone 上尤为明显：
+
+1. **落定态表格按等宽分配，浪费大量横向空间。** `EnhancedMarkdownTable` 使用 `table-layout: fixed`，并将未手动调宽的列按可用宽度均分（`max(minWidth, calc((100cqw - 40px - fixedWidth) / flexibleColumnCount))`），在标准/舒适密度下每列强制保底 `160px`。仅 4–8 个字符的短列占满与 150 字说明列相同的宽度，导致长文本被过早截断且频繁横向滚动。
+2. **iPhone 竖屏点击表格左上角全屏按钮后仍停留在竖屏。** 在 `390×844` 的 iPhone 竖屏下，点击左上角全屏图标弹出的依然是 `390px` 宽的竖屏对话框，无法提供额外的横向空间。同时，全屏 `DialogContent` 通过 portal 挂载在 `.app` 之外且写了 `p-0`（缺少避让灵动岛/刘海与 Home 条的 `env(safe-area-inset-*)` 内边距），且受基础对话框 `max-h` 影响底部少了 `16px`。
+3. **单指触屏滚动与即时拖选单元格冲突。** `EnhancedMarkdownTable` 在单元格 `touchstart` 时立即进入框选拖拽态并在 `touchmove` 上调用 `event.preventDefault()`，在手机上浏览宽表或上下滑动对话记录时会拦截原生滚动。
+
+## 现状
+
+- `packages/web-shell/client/main.tsx` 为独立 Web Shell 开启了 `markdownTableMode: 'advanced'`。
+- `packages/web-shell/client/components/messages/Markdown.tsx` 通过 `effectiveTableMode = isStreaming ? 'basic' : (tableMode ?? markdownTableMode ?? 'basic')` 区分流式与落定态渲染：
+  - 流式输出期间（`isStreaming === true`）渲染的是 `PlainMarkdownTable` 而非 `EnhancedMarkdownTable`，且 `Markdown.module.css` 中 `.table` 为 `table-layout: auto`，逐 token 追加时列宽会左右抖动；
+  - 输出结束后（`isStreaming === false`）才一次性挂载 `EnhancedMarkdownTable`，此时表格数据已完全静止，却在 `table-layout: fixed` 下使用等宽公式。
+- `packages/web-shell/client/components/messages/EnhancedMarkdownTable.tsx` 已具备左上角全屏切换（`Maximize2Icon` / `Minimize2Icon`）、鼠标与键盘列宽调整、行详情展开、密度切换以及经 `WebShellPortalRootContext` 挂载的浮层与详情弹窗。
+- `packages/web-shell/client/hooks/useIsTouchComposer.ts` 定义了移动端触屏设备判定查询 `TOUCH_COMPOSER_QUERY = '(hover: none) and (pointer: coarse)'`。
+
+## 目标
+
+1. **流式阶段零闪烁：** 仅在 `isStreaming === true` 时为 `PlainMarkdownTable` 应用 `table-layout: fixed` 锁死列宽，静态 `basic` / HTML 导出表格保持原状。
+2. **落定态表格按内容自适应列宽：** 在 `EnhancedMarkdownTable` 中基于完整文本单次确定性计算自适应初始列宽（保留 `table-layout: fixed`、手动拖拽/键盘调宽覆盖、尾列填充与重置行为）。
+3. **竖屏手机点全屏自动横屏展示：** 当竖屏触屏手机用户（包含开启系统「竖排方向锁定」的 iPhone）点击表格左上角全屏按钮时，全屏表格以横屏形态铺满视口并正确避让安全区。
+4. **触屏流畅滚动：** 触屏单指滑动优先走原生滚动，同时保留轻点选中单元格和长按拖动多选能力。
+
+## 范围边界
+
+- **范围内：** `PlainMarkdownTable` 流式防抖样式；自适应列宽计算模块（`table-column-widths.ts`）；移动端横屏全屏 Hook（`use-table-landscape-fullscreen.ts`）；`EnhancedMarkdownTable` 列宽接线、全屏安全区与旋转容器、旋转态 portal 收口、旋转坐标系几何修正（冻结阴影、行展开锚定、边缘自动滚动、列宽调整）以及触屏滚动与长按选区分流。
+- **范围外：** 调整主聊天壳层（`App.tsx`）在物理横屏时的布局；在表格工具栏新增“等宽/自适应”或手动旋转切换按钮；改动 HTML 导出或非流式 `basic` 表格的 `table-layout: auto`。
+
+## 提案方案
+
+### 1. `PlainMarkdownTable` 流式防抖
+
+- 在 `packages/web-shell/client/components/messages/Markdown.tsx` 的 `PlainMarkdownTable` 中读取 `IsStreamingContext`。
+- 当 `isStreaming === true` 时附加 `.tableStreaming`（`table-layout: fixed;`，单元格加 `overflow-wrap: anywhere;`）以及 `data-streaming-table="true"`。
+- 当 `isStreaming === false`（静态 `basic` 模式或 HTML 导出）时保持既有 `table-layout: auto` 不变。
+
+### 2. 确定性内容自适应列宽（`table-column-widths.ts`）
+
+`EnhancedMarkdownTable` 仅在 `!isStreaming` 时挂载，表头与单元格内容均已完整静止。基于纯文本同步估算列宽可做到零重排闪烁、无额外渲染轮次：
+
+- **文本视觉宽度估算（`estimateTextWidthPx`）：** 取每个单元格最长单行，在 `14px` 表格字号下按字符类别（CJK/全角/Emoji、大写/宽符号、窄标点、常规 ASCII）估算宽度。
+- **单列基础宽（`baseWidth`）：**
+  - 表头下界：表头文本估算宽 + 当前密度的表头控件开销（左右内边距 + 筛选/排序图标）；
+  - 正文目标宽：该列非空单元格宽度的 **P90 分位** + 当前密度的单元格左右内边距（P90 可避免单条极端长值把其余列压扁；对于 2–5 行的小表，P90 等价于最宽单元格）；
+  - 超过 `200px` 采用亚线性增长（`200 + round(sqrt((bodyTarget - 200) * factor))`）并夹在密度上下界内（`compact`: `[72px, 240px]`，`standard`: `[84px, 340px]`，`comfortable`: `[92px, 380px]`），保证短列单行紧凑展示、长列获得明显更宽空间且不挤爆整表。
+- **基于 `100cqw` 的剩余空间分配：**
+  - 各弹性列的额外增长权重取自未满足的内容需求 `sqrt(max(0, rawBodyTarget - baseWidth))`；若所有弹性列单行均已容纳，则退化为按 `baseWidth` 比例分配，保证铺满 `100cqw` 无空白尾隙。
+  - 在当前可见且未手动调宽的弹性列集合内归一化份额 `share`，并确保份额总和严格 `<= 1`（杜绝浮点进位产生 `1px` 虚假滚动条）。
+  - 为 `<col>` 输出纯 CSS 宽度表达式：
+    - `share === 0` 时：`${baseWidth}px`（宽屏下当兄弟长列仍需空间时，短列保持紧凑不浪费空白）；
+    - `share > 0` 时：`max(${baseWidth}px, calc(${baseWidth}px + (100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px - ${sumFlexibleBaseWidths}px) * ${share}))`。
+- **手动调宽与重置衔接：**
+  - 手动拖拽/键盘调宽仍写入 `columnWidths[col]` 覆盖该列自适应宽度；
+  - 双击列分隔线手柄可在该列自适应宽与 `computeAdaptiveColumnMetrics` 算出的 `autoFitWidth` 之间切换；
+  - 点击工具栏「重置」（`resetColumns`）一并清空 `columnWidths`，恢复自适应列宽；
+  - 将 `.headerCell` / `.cell` 的 `--table-column-min-width` 默认回退值从 `120px` 降至 `80px`（与 `MIN_COLUMN_WIDTH` 对齐）并移除冲突的 `360px` 单元格 `max-width` 限制，使 `<col>` 成为列宽的唯一权威来源；
+  - 指针点击全屏切换按钮后，记录该静止点击坐标并忽略新挂载单元格在同一坐标上合成的 `mouseover` 溢出提示，直到用户移动指针或再次切换全屏。
+
+### 3. 移动端竖屏自动横屏全屏（`use-table-landscape-fullscreen.ts`）
+
+- **激活谓词（`shouldRotateTableFullscreen`）：** 仅在同时满足以下条件时返回 `true`：
+  1. `isFullscreen === true`；
+  2. `isCoarsePointer === true`（`window.matchMedia('(hover: none) and (pointer: coarse)')`）——确保桌面浏览器与桌面窄侧栏（如 `390×844` 的 VS Code 侧边栏）绝不旋转；
+  3. `viewportWidth > 0 && viewportHeight > 0 && viewportWidth < viewportHeight`（竖屏方向）；
+  4. `viewportWidth <= 640`（手机竖屏宽度范围，排除竖屏宽度 `768px+` 的 iPad 平板）。
+- **原生方向锁 + CSS 旋转横屏双轨方案：**
+  - 从竖屏手机进入全屏时，优先尝试调用 `screen.orientation?.lock?.('landscape')`（对 iOS Safari / PWA 等不支持或拒绝的场景静默捕获），仅在锁定成功时于退出全屏或卸载时调用 `screen.orientation?.unlock?.()`（并防晚到的旧锁 resolve 误解新进入的全屏锁）；
+  - 当视口仍保持竖屏（iPhone Safari / 主屏 PWA 或开启系统竖屏锁定均走此路径）时，对全屏容器应用 `.fullscreenDialogLandscape[data-slot='dialog-content']`：
+    - `top: 50%; left: 50%; width: 100dvh; height: 100dvw; max-width: none; max-height: none; translate: none; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; transition: none;`（清掉 Tailwind v4 的独立 `translate`、覆盖 `Markdown.module.css` 的 `max-width: 100%`，并禁用基础对话框 `duration-100` 过渡以防物理转屏叠加动画或在 WebKit 下冻结）；
+    - 按顺时针 90° 旋转（对应将 iPhone 逆时针横握的自然姿态：灵动岛/刘海位于视觉左侧、Home 条位于视觉右侧）映射安全区：`padding-left: env(safe-area-inset-top, 0px)`、`padding-right: env(safe-area-inset-bottom, 0px)`、`padding-top: env(safe-area-inset-right, 0px)`、`padding-bottom: env(safe-area-inset-left, 0px)`；
+    - 在对话框上标记 `data-table-fullscreen-landscape="true"`。
+  - 持续监听 `resize`、`orientationchange` 与 `visualViewport.resize`：一旦用户物理横置手机使 `viewportWidth > viewportHeight`，`shouldRotateTableFullscreen` 自动变为 `false` 并解除 CSS 旋转（避免“双重旋转”），无缝切到 `.fullscreenDialog[data-slot='dialog-content']`（带 `transition: none`、水平 `env(safe-area-inset-*)` 与完整的 `calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px))` 高度，同步修掉基础 `DialogContent` 的 `16px` `max-h` 缺口）。
+- **旋转态子浮层收口与坐标系修正：**
+  - 在 `.fullscreenDialogLandscape` 内部提供带 `dir={isRtl ? 'rtl' : 'ltr'}` 的 `.landscapePortalRoot`，当 `isLandscapeRotated` 为 `true` 时通过 `WebShellPortalRootContext.Provider` 注入。由于带 `transform` 的旋转容器天然构成 `position: fixed` 的包含块，单元格详情弹窗自动在横屏舞台中居中且方向正确；工具栏与列筛选的 Radix 浮层（密度、复制、自定义列、筛选）则在舞台内锚定在工具栏正下方，避免 Floating UI 在旋转祖先下的坐标轴错位；
+  - 在 `isLandscapeRotated` 激活时，同步修正 `EnhancedMarkdownTable` 内依赖视口轴向的几何计算（首列冻结阴影 `frozenColumnShadowLeft`、行详情展开锚定、拖拽边缘自动滚动与列宽读取）。
+
+### 4. 触屏滚动与长按选区分流
+
+- 数据单元格 `touchstart` 不再立即设置 `draggingRef.current = true`，而是记录触点坐标并启动 `300ms` 长按计时器。
+- 若 `300ms` 内手指位移超过 `8px`，立即取消计时器且不调用 `event.preventDefault()`，把滑动完整交给浏览器原生滚动（内联消息流与横屏全屏均顺滑滚动）。
+- 若 `300ms` 内抬手且位移 `<= 8px`，选中该单个单元格（保留单击选格复制与双击看详情）。
+- 若在 `8px` 范围内按住满 `300ms`，进入框选拖拽态（`startSelectionAtCell`），后续 `touchmove` 沿单元格扩选。
+
+## 设计决策与依据
+
+| 决策项                                 | 选型                                                                           | 理由                                                                                                                    |
+| -------------------------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| 自适应列宽仍保留 `table-layout: fixed` | 纯文本同步估算 + 纯 CSS `100cqw` 分配公式                                      | 保留手动调宽、冻结列阴影与溢出提示，无二阶段回流闪烁，同时消除短列 `160px` 硬下限浪费                                   |
+| 防流式输出闪烁                         | 仅在 `isStreaming === true` 时给 `PlainMarkdownTable` 加 `table-layout: fixed` | 直接在真正承接流式渲染的组件上兑现维护者“流式不闪烁”约束，让已落定的 `EnhancedMarkdownTable` 可以安心一次算好自适应列宽 |
+| 竖屏手机横屏全屏                       | 尝试 `screen.orientation.lock('landscape')` + 响应式 CSS `rotate(90deg)` 兜底  | iOS Safari / PWA 不支持 `screen.orientation.lock`；响应式监听视口方向变化可在物理横屏时自动撤销 CSS 旋转，避免双重旋转  |
+| 触屏滑动优先                           | `300ms` 长按 / `8px` 容差后才进入拖选                                          | 彻底消除 iPhone 单指滚表/滚会话时被误劫持为框选单元格的痛点，同时保留轻点选格与长按多选                                 |
+
+## 约束与风险
+
+- **iOS Safari 方向锁限制：** iOS Safari / 主屏 PWA 不支持 `screen.orientation.lock('landscape')`，iPhone 上主路径为 CSS `rotate(90deg)` 横屏舞台。
+- **Linux WebKit 与真实 iOS Safari 差异：** 本机 WebKit 验证在 Debian 12 容器（`devices['iPhone 13']`）内执行。Linux Playwright WebKit 中 `CSS.supports('-webkit-touch-callout', 'none')` 为 `false` 且 `navigator.maxTouchPoints` 为 `0`；本方案只依赖 `matchMedia('(hover: none) and (pointer: coarse)')`（在 Linux WebKit 与真机 iOS Safari 均成立），不依赖 `-webkit-touch-callout` 或 `maxTouchPoints`。真机 iOS Safari 的橡皮筋惯性滚动与实体灵动岛安全区仍建议合入后做真机抽检。
+- **体积与文件行数门禁：** 新增算法与 Hook 拆入独立同级模块（`table-column-widths.ts`、`use-table-landscape-fullscreen.ts`），新增测试放入独立测试文件，保证不触碰 `EnhancedMarkdownTable.tsx` 与 `EnhancedMarkdownTable.test.tsx` 的行数棘轮。
+
+## 验证计划
+
+1. **单元测试（Vitest）：**
+   - `table-column-widths.test.ts`：覆盖中英文/多行宽度估算、P90 抗离群值、短列/长列差异化分配（包含 `a70dd6a1` 的 4 列汇总表形态）、`share` 总和 `<= 1`、密度上下界与单列 AutoFit。
+   - `use-table-landscape-fullscreen.test.tsx`：覆盖粗指针/细指针门控、竖屏/物理横屏动态切换（防双重旋转）、平板宽度排除（`> 640px`）、`screen.orientation.lock` / `unlock` 生命周期与异常兜底。
+   - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`：覆盖流式 `PlainMarkdownTable` 固定布局 vs 静态 `basic` 自动布局、自适应 `<col>` 宽度、`resetColumns` 清空手动列宽、双击列手柄 AutoFit、竖屏手机点全屏启用 `data-table-fullscreen-landscape="true"` 与内部 portal root、物理转屏自动解除旋转、触屏滑动不触发框选、长按拖动多选。
+   - 全量复跑既有 `EnhancedMarkdownTable.test.tsx`、`EnhancedMarkdownTable.css.test.ts`、`Markdown.css.test.ts` 与 `build-artifact.test.ts`。
+2. **浏览器 E2E 与双引擎视觉验证（Playwright）：**
+   - 既有桌面套件 `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts`（含 `390×844` 桌面窄侧栏用例，确认桌面细指针绝不旋转）。
+   - 新增移动端套件 `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts`，在 `mobile-chromium`（Pixel 7）与 `mobile-webkit`（Debian 12 容器 iPhone 13）双引擎实跑并产图，验证 4 列真实汇总表的自适应列宽比例、竖屏点左上角全屏进入横屏展示、工具栏与弹层可用、退出全屏恢复、物理横屏解除旋转以及触屏滑动滚动。
+3. **静态与构建门禁：** `npm run build`、`npm run typecheck`、ESLint、Prettier、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
+
+## 验收标准
+
+- 流式输出中的表格（`isStreaming === true`）使用 `table-layout: fixed` 保持列宽稳定不闪烁；静态 `basic` 表格保持 `table-layout: auto`。
+- 落定态 `EnhancedMarkdownTable` 根据表头与单元格内容自适应分配列宽，不再按 `160px` 下限等宽平分；短列紧凑、长列获得明显更宽展示空间。
+- 手动拖拽/键盘调宽、尾列填充以及「重置」（同步清空手动列宽）均与自适应列宽协调一致。
+- 在移动端竖屏触屏设备上（`(hover: none) and (pointer: coarse)`、`width < height` 且 `width <= 640`），点击表格左上角全屏按钮自动以横屏展示（视口仍为竖屏时带 `data-table-fullscreen-landscape="true"` 与旋转安全区内边距），工具栏、菜单与单元格详情在旋转态内可用，物理横置手机时自动解除 CSS 旋转，退出全屏无残留。
+- 桌面视口（含 `390×844` 桌面窄窗格）进入全屏时绝不旋转。
+- 触屏单指滑动原生滚动不误触框选；轻点选中单格；长按 `300ms` 后拖动可框选多格。

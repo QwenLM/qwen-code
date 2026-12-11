@@ -1,0 +1,125 @@
+# Web Shell Adaptive Table Column Widths and Mobile Landscape Fullscreen
+
+[English](web-shell-table-adaptive-landscape.md) | [简体中文](web-shell-table-adaptive-landscape.zh-CN.md)
+
+**Status:** Implemented (2026-12-11)
+
+## Problem Statement
+
+Session messages in Web Shell frequently include summary tables combining narrow identifier columns (such as slice numbers, short session IDs, or status badges) with wide descriptive columns (such as git branch names, file paths, or multi-sentence summaries). Two layout issues make these tables difficult to read, especially on iPhone:
+
+1. **Equal-width columns waste horizontal space on settled tables.** `EnhancedMarkdownTable` renders with `table-layout: fixed` and divides available width equally among all unresized columns (`max(minWidth, calc((100cqw - 40px - fixedWidth) / flexibleColumnCount))`), enforcing a `160px` floor per column in standard and comfortable densities. Narrow 4–8 character columns occupy as much width as 150-character descriptions, forcing unnecessary truncation and horizontal scrolling.
+2. **Tapping the fullscreen button on an iPhone in portrait keeps the table in portrait.** On a `390×844` iPhone screen, tapping the top-left fullscreen icon opens a `390px`-wide portrait dialog that provides zero additional horizontal room for multi-column tables. Furthermore, the fullscreen `DialogContent` renders in a portal outside `.app` with `p-0` (missing `env(safe-area-inset-*)` clearance for the Dynamic Island / notch and Home indicator) and inherits a `16px` height reduction from the base dialog primitive's `max-h`.
+3. **Single-finger touch scrolling conflicts with immediate touch drag selection.** `EnhancedMarkdownTable` starts range selection on `touchstart` and calls `event.preventDefault()` on `touchmove`, which intercepts native scrolling when reading wide tables or scrolling the transcript on a phone.
+
+## Current State
+
+- `packages/web-shell/client/main.tsx` enables `markdownTableMode: 'advanced'` for standalone Web Shell.
+- `packages/web-shell/client/components/messages/Markdown.tsx` separates streaming and settled rendering via `effectiveTableMode = isStreaming ? 'basic' : (tableMode ?? markdownTableMode ?? 'basic')`.
+  - While streaming (`isStreaming === true`), `PlainMarkdownTable` renders instead of `EnhancedMarkdownTable`, and `Markdown.module.css` sets `table-layout: auto` on `.table`, which allows column widths to jitter while tokens arrive.
+  - Once settled (`isStreaming === false`), `EnhancedMarkdownTable` mounts once with frozen cell text, using equal-width flexible columns under `table-layout: fixed`.
+- `packages/web-shell/client/components/messages/EnhancedMarkdownTable.tsx` provides a top-left fullscreen toggle (`Maximize2Icon` / `Minimize2Icon`), manual column resize via mouse/keyboard, row details expansion, density selection, and nested popovers/dialogs through `WebShellPortalRootContext`.
+- `packages/web-shell/client/hooks/useIsTouchComposer.ts` defines the canonical mobile touch device query `TOUCH_COMPOSER_QUERY = '(hover: none) and (pointer: coarse)'`.
+
+## Goals
+
+1. **Zero streaming flicker:** Keep streaming tables width-stable by applying `table-layout: fixed` to `PlainMarkdownTable` only while `isStreaming === true`, without changing static `basic` / exported tables.
+2. **Content-adaptive column widths on settled tables:** Compute deterministic, single-pass adaptive initial column widths in `EnhancedMarkdownTable` (preserving `table-layout: fixed`, manual drag/keyboard resize overrides, filler column behavior, and reset semantics).
+3. **Portrait phone fullscreen opens in landscape:** When a user on a portrait touch phone (including iPhone with Portrait Orientation Lock enabled) clicks the table's top-left fullscreen button, display the fullscreen table in landscape orientation with safe-area padding and full viewport coverage.
+4. **Smooth touch scrolling:** Let single-finger drags scroll the table and transcript natively on touch devices while preserving tap-to-select and long-press drag selection.
+
+## Scope Boundaries
+
+- **In scope:** `PlainMarkdownTable` streaming layout rule; adaptive column sizing helper (`table-column-widths.ts`); mobile landscape fullscreen hook (`use-table-landscape-fullscreen.ts`); `EnhancedMarkdownTable` layout, fullscreen overlay, rotated portal containment, rotated coordinate alignment (frozen shadow, row anchor, auto-scroll, resize), and touch selection gesture disambiguation.
+- **Out of scope:** Changing the main chat layout (`App.tsx`) during physical landscape rotation; adding a manual "equal vs adaptive" or "rotate" toggle to the table toolbar; changing HTML export or non-streaming `basic` table layout (`table-layout: auto`).
+
+## Proposed Solution
+
+### 1. Streaming Anti-Flicker in `PlainMarkdownTable`
+
+- Read `IsStreamingContext` inside `PlainMarkdownTable` in `packages/web-shell/client/components/messages/Markdown.tsx`.
+- When `isStreaming === true`, attach `.tableStreaming` (`table-layout: fixed;` with `overflow-wrap: anywhere;` on cells) and `data-streaming-table="true"`.
+- When `isStreaming === false` (static `basic` mode or HTML export), behavior remains unchanged (`table-layout: auto`).
+
+### 2. Deterministic Content-Adaptive Column Widths (`table-column-widths.ts`)
+
+Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and row texts are complete and static. Computing adaptive widths synchronously from text produces zero layout thrashing and zero streaming flicker:
+
+- **Text width estimation (`estimateTextWidthPx`):** Estimate visual width from the longest single line in each cell using character-class em weights (CJK / fullwidth / emoji vs uppercase / wide symbols vs narrow punctuation vs standard ASCII) at the `14px` table font size.
+- **Per-column base width (`baseWidth`):**
+  - Header floor: estimated header text width + density-specific header chrome (inline padding + filter and sort controls).
+  - Body target: P90 of non-empty cell widths + density-specific cell inline padding (using P90 prevents one extreme outlier cell from collapsing sibling columns; for small tables such as 2–5 rows, P90 captures the widest cell).
+  - Sublinear scaling above `200px` (`200 + round(sqrt((bodyTarget - 200) * factor))`) clamped to density bounds (`[72px, 240px]` for `compact`, `[84px, 340px]` for `standard`, `[92px, 380px]` for `comfortable`), so short columns fit cleanly on one line while long description columns receive substantially more width without monopolizing the table.
+- **Leftover container width distribution (`100cqw`):**
+  - Compute each flexible column's leftover growth weight from `sqrt(max(0, rawBodyTarget - baseWidth))` (unfulfilled content demand). If every flexible column already fits on one line, fall back to proportional `baseWidth` weights so the table fills `100cqw` without leaving an empty trailing gap.
+  - Normalize shares across currently flexible (unresized) visible columns so the sum of shares never exceeds `1` (avoiding 1px rounding scrollbars).
+  - Emit pure CSS widths on `<col>`:
+    - When `share === 0`: `${baseWidth}px` (keeps narrow columns crisp even on wide viewports when sibling columns still need space).
+    - When `share > 0`: `max(${baseWidth}px, calc(${baseWidth}px + (100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px - ${sumFlexibleBaseWidths}px) * ${share}))`.
+- **Manual resize and reset integration:**
+  - Resizing a column still stores an explicit pixel width in `columnWidths[col]`, overriding its adaptive width.
+  - Double-clicking a column resize handle toggles between that column's `autoFitWidth` (from `computeAdaptiveColumnMetrics`) and its adaptive width.
+  - Clicking **Reset** (`resetColumns`) clears `columnWidths` along with sort, filters, order, visibility, and freeze state.
+  - Lower `.headerCell` / `.cell` fallback `--table-column-min-width` from `120px` to `80px` (matching `MIN_COLUMN_WIDTH`) and remove the conflicting `360px` cell `max-width` cap so `<col>` is the single source of truth.
+  - Suppress synthetic `mouseover` overflow tooltips on a stationary cursor coordinate immediately after pointer-triggered fullscreen toggles until the user moves the pointer or toggles fullscreen again.
+
+### 3. Mobile Portrait-to-Landscape Fullscreen (`use-table-landscape-fullscreen.ts`)
+
+- **Activation predicate (`shouldRotateTableFullscreen`):** Returns `true` only when all conditions hold:
+  1. `isFullscreen === true`
+  2. `isCoarsePointer === true` (`window.matchMedia('(hover: none) and (pointer: coarse)')`) — guarantees desktop browsers and narrow embedded desktop side panes (such as `390×844` VS Code sidebars) never rotate.
+  3. `viewportWidth > 0 && viewportHeight > 0 && viewportWidth < viewportHeight` (portrait orientation).
+  4. `viewportWidth <= 640` (phone portrait width; excludes portrait tablets such as iPad where `768px+` is already wide).
+- **Hybrid native + CSS landscape strategy:**
+  - On entering fullscreen from a portrait phone, opportunistically attempt `screen.orientation?.lock?.('landscape')` (silently catching unsupported / rejected promises, as on iOS Safari and iOS PWA) and call `screen.orientation?.unlock?.()` on exit or unmount only if the lock succeeded (guarding against late resolutions clobbering a re-entered fullscreen lock).
+  - While the viewport remains portrait (always the case on iPhone Safari / PWA or when Portrait Orientation Lock is enabled), apply `.fullscreenDialogLandscape[data-slot='dialog-content']`:
+    - `top: 50%; left: 50%; width: 100dvh; height: 100dvw; max-width: none; max-height: none; translate: none; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; transition: none;` (clearing Tailwind v4's `translate`, overriding `Markdown.module.css`'s `max-width: 100%`, and disabling the base dialog's `duration-100` transition so physical rotation never double-spins or freezes in WebKit).
+    - Map physical safe-area insets to the rotated visual edges (clockwise 90° matches rotating the phone counter-clockwise so the Dynamic Island / notch is on visual left and the Home bar is on visual right): `padding-left: env(safe-area-inset-top, 0px)`, `padding-right: env(safe-area-inset-bottom, 0px)`, `padding-top: env(safe-area-inset-right, 0px)`, `padding-bottom: env(safe-area-inset-left, 0px)`.
+    - Mark the dialog with `data-table-fullscreen-landscape="true"`.
+  - Listen to `resize`, `orientationchange`, and `visualViewport.resize`. If the user physically rotates the phone into landscape (`viewportWidth > viewportHeight`), `shouldRotateTableFullscreen` becomes `false`, CSS rotation disengages automatically (preventing double-rotation), and `.fullscreenDialog[data-slot='dialog-content']` renders with `transition: none`, standard horizontal `env(safe-area-inset-*)` padding, and full `calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px))` height (fixing the base dialog's `16px` `max-h` gap).
+- **Rotated nested portals and coordinate alignment:**
+  - Render an internal `.landscapePortalRoot` (preserving `dir={isRtl ? 'rtl' : 'ltr'}`) inside `.fullscreenDialogLandscape` and provide it via `WebShellPortalRootContext.Provider` whenever `isLandscapeRotated` is active. Because the rotated dialog establishes a containing block for `position: fixed`, the cell detail dialog centers naturally in landscape orientation, and Radix popper menus (`Density`, `Copy`, `Custom columns`, `Column filter`) anchor inside the rotated stage below the toolbar instead of rendering sideways or offset by Floating UI's unrotated viewport math.
+  - Adjust rotated-axis geometry reads in `EnhancedMarkdownTable` (`frozenColumnShadowLeft`, row-detail scroll anchoring, edge auto-scroll during drag selection, and column resize dimensions) when `isLandscapeRotated` is `true`.
+
+### 4. Touch Scroll vs. Touch Range Selection Disambiguation
+
+- On `touchstart` on a data cell, record the starting touch point and start a `300ms` long-press timer instead of immediately claiming `draggingRef.current = true`.
+- If the finger moves more than `8px` before `300ms`, cancel the timer and do not call `event.preventDefault()`, allowing native browser scrolling in both inline chat and landscape fullscreen.
+- If `touchend` occurs before `300ms` within `8px`, select that single cell (preserving single-cell selection and double-tap cell details).
+- If the finger holds within `8px` for `300ms`, enter drag range selection (`startSelectionAtCell`) and extend the selection across cells on subsequent `touchmove` events.
+
+## Design Decisions and Rationale
+
+| Decision                                       | Choice                                                                                       | Rationale                                                                                                                                                                                     |
+| ---------------------------------------------- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Keep `table-layout: fixed` for adaptive widths | Pure CSS `100cqw` expression driven by synchronous text-width estimation                     | Preserves manual resize, frozen column shadow, and truncation tooltips with zero reflow flash, while freeing narrow columns from the `160px` floor                                            |
+| Prevent streaming flicker                      | Lock `PlainMarkdownTable` to `table-layout: fixed` only when `isStreaming === true`          | Directly addresses the maintainer's streaming-jitter constraint at the component that actually renders during streaming, leaving settled `EnhancedMarkdownTable` free to size adaptively once |
+| Portrait phone fullscreen landscape            | Opportunistic `screen.orientation.lock('landscape')` + reactive CSS `rotate(90deg)` fallback | iOS Safari and iOS PWA do not support `screen.orientation.lock`; reactive viewport checks avoid double-rotation when the user physically turns the phone                                      |
+| Touch scroll priority                          | `300ms` long-press / `8px` slop before drag selection                                        | Prevents one-finger scrolling on iPhone from being hijacked into range selection while keeping tap-to-select and long-press range selection                                                   |
+
+## Constraints and Risks
+
+- **iOS Safari orientation lock:** `screen.orientation.lock('landscape')` is unsupported on iOS Safari / PWA; the CSS `rotate(90deg)` fallback is the primary path on iPhone.
+- **Linux WebKit vs. real iOS Safari:** Local WebKit verification runs in a Debian 12 container (`devices['iPhone 13']`). As documented for Linux Playwright WebKit, `CSS.supports('-webkit-touch-callout', 'none')` is `false` and `navigator.maxTouchPoints` is `0`; our design deliberately gates on `matchMedia('(hover: none) and (pointer: coarse)')` (which matches in both Linux WebKit and real iOS Safari) and does not depend on `-webkit-touch-callout` or `maxTouchPoints`. Real-device iOS Safari touch momentum and notch insets still warrant manual spot-check after merge.
+- **Bundle and file-size gates:** New logic is extracted into sibling modules (`table-column-widths.ts`, `use-table-landscape-fullscreen.ts`) and new tests into dedicated sibling test files so `EnhancedMarkdownTable.tsx` and `EnhancedMarkdownTable.test.tsx` respect repository size ratchets.
+
+## Validation Plan
+
+1. **Unit tests (Vitest):**
+   - `table-column-widths.test.ts`: character width estimation (ASCII, CJK, multi-line), P90 outlier resistance, short vs long column allocation (including the 4-column `a70dd6a1` table shape), `share` sum `<= 1`, density bounds, and auto-fit helper.
+   - `use-table-landscape-fullscreen.test.tsx`: coarse vs fine pointer gating, portrait vs landscape transitions (no double-rotation), tablet width exclusion (`> 640px`), `screen.orientation.lock` / `unlock` lifecycle and rejection handling.
+   - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`: streaming `PlainMarkdownTable` `table-layout: fixed` vs static `basic` auto, adaptive `<col>` widths, `resetColumns` clearing manual widths, double-click resize handle auto-fit, portrait phone fullscreen applying `data-table-fullscreen-landscape="true"` and internal portal root, physical rotation clearing rotated state, touch swipe not triggering drag selection, and long-press touch drag selection.
+   - Existing `EnhancedMarkdownTable.test.tsx`, `EnhancedMarkdownTable.css.test.ts`, `Markdown.css.test.ts`, and `build-artifact.test.ts`.
+2. **Browser E2E & visual verification (Playwright):**
+   - Existing desktop suite `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts` (including `390×844` desktop shadow DOM test verifying desktop fine-pointer does NOT rotate).
+   - New mobile E2E suite `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts` run on both `mobile-chromium` (Pixel 7) and `mobile-webkit` (iPhone 13 via Debian 12 container), verifying adaptive column width ratios on the 4-column summary table, portrait tap Fullscreen → rotated landscape bounding box & toolbar/cell usability & Exit fullscreen, physical rotation clearing CSS rotation, and nested menu/detail dialog usability.
+3. **Static & build gates:** `npm run build`, `npm run typecheck`, ESLint, Prettier, `node scripts/ts-file-size-ratchet.mjs`, and `node .github/scripts/check-test-file-size.mjs`.
+
+## Acceptance Criteria
+
+- Streaming tables (`isStreaming === true`) render with `table-layout: fixed` and do not shift column widths as tokens stream in; static `basic` tables remain `table-layout: auto`.
+- Settled `EnhancedMarkdownTable` columns size adaptively by header and cell content rather than equal-splitting with a `160px` floor; narrow columns shrink cleanly while long text columns receive proportionally more width.
+- Manual column resize, keyboard resize, filler column, and `resetColumns` (which also clears manual widths) work with adaptive widths.
+- On mobile portrait touch devices (`(hover: none) and (pointer: coarse)`, `width < height`, `width <= 640`), tapping the top-left Fullscreen button opens the table in landscape (`data-table-fullscreen-landscape="true"` when viewport remains portrait), keeps controls and cells usable inside the rotated frame with safe-area padding, clears rotation if the device rotates physically to landscape, and exits cleanly back to the inline table.
+- Desktop viewports (including narrow `390×844` desktop panes) never rotate on fullscreen.
+- Single-finger touch swipe scrolls without triggering range selection; tap selects a single cell; `300ms` long-press drag selects a cell range.

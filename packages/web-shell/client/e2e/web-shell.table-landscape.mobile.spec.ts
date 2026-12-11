@@ -1,0 +1,272 @@
+import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import {
+  assistantTextEvent,
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  replayCompleteEvent,
+  turnCompleteEvent,
+  userTextEvent,
+} from './utils/mockDaemon';
+
+const SUMMARY_TABLE_MARKDOWN = [
+  '## PR Summary Table',
+  '',
+  '| 切片 | 子会话 | 目标分支 | 核心范围 |',
+  '| :--- | :--- | :--- | :--- |',
+  '| **PR 1** | [b9b2d107](qwen-session://b9b2d107-9f37-4f4f-be7c-df5915183b59) | `fix/web-shell-mobile-sidebar-readability` | 移动端两行会话布局与标题省略号（解决 0px 挤压与硬切半字）、合并运行态双指示器、触屏点击侧栏 PR 徽章改开 `SessionActionSheet`、修复 `Home` tooltip 遮挡、多选圆圈重叠、`⋮` 10px 错位、窄屏 `SessionDetailsTooltip` 抑制 |',
+  '| **PR 2** | [82a4c02b](qwen-session://82a4c02b-c8d2-490d-bdcb-45321482dfa4) | `perf/web-shell-sidebar-multi-workspace-mobile-ux` | 消除多 Workspace 首屏 4 路重复 `/sessions` 请求风暴（附 24-workspace 实测 A/B 数据）、`WorkspaceSection` 加载骨架、移动端 `Display options` / `WorkspaceMenu` 改 Bottom Sheet 与路径防孤字断行 |',
+].join('\n');
+
+async function openTableSession(
+  page: Page,
+  testInfo: TestInfo,
+  options: { streaming?: boolean } = {},
+) {
+  const events = options.streaming
+    ? [userTextEvent('Summarize the split PRs.', { id: 1 })]
+    : [
+        userTextEvent('Summarize the split PRs.', { id: 1 }),
+        assistantTextEvent(SUMMARY_TABLE_MARKDOWN, { id: 2 }),
+        turnCompleteEvent('prompt-table-mobile', { id: 3 }),
+      ];
+
+  const scenario = createWebShellDaemonScenario({ events });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.goto(
+    `/session/${encodeURIComponent(scenario.sessionId)}?theme=light&lang=en`,
+  );
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+  if (options.streaming) {
+    await daemon.sendEvent(
+      assistantTextEvent(SUMMARY_TABLE_MARKDOWN, {
+        id: 2,
+        sessionId: scenario.sessionId,
+      }),
+    );
+  }
+  await expect(
+    page.getByRole('heading', { name: 'PR Summary Table' }),
+  ).toBeVisible();
+  return { daemon, scenario };
+}
+
+test.describe('mobile adaptive table and landscape fullscreen', () => {
+  test('allocates adaptive widths to mixed short and wide columns in portrait @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openTableSession(page, testInfo);
+    const fullscreenButton = page.getByRole('button', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await expect(fullscreenButton).toBeVisible();
+
+    const headerMetrics = await page
+      .locator('thead th:not(:first-child)')
+      .evaluateAll((headers) =>
+        headers.map((header) => {
+          const label = header.querySelector<HTMLElement>(
+            '[data-overflow-tooltip="header"]',
+          );
+          return {
+            width: Math.round(header.getBoundingClientRect().width),
+            truncated: label
+              ? label.scrollWidth > label.clientWidth + 1
+              : false,
+          };
+        }),
+      );
+
+    expect(headerMetrics).toHaveLength(4);
+    const [sliceCol, sessionCol, branchCol, scopeCol] = headerMetrics;
+    // Narrow identifier columns stay compact (< 145px) and do not truncate their headers
+    expect(sliceCol!.width).toBeLessThan(135);
+    expect(sessionCol!.width).toBeLessThan(150);
+    expect(sliceCol!.truncated).toBe(false);
+    expect(sessionCol!.truncated).toBe(false);
+    // Widths grow with content from slice -> branch -> scope
+    expect(sliceCol!.width).toBeLessThan(branchCol!.width);
+    expect(branchCol!.width).toBeLessThan(scopeCol!.width);
+    expect(scopeCol!.width).toBeGreaterThan(sliceCol!.width * 2);
+  });
+
+  test('opens top-left fullscreen in rotated landscape on portrait phones and disengages rotation on physical landscape @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openTableSession(page, testInfo);
+    const viewport = page.viewportSize()!;
+    expect(viewport.width).toBeLessThan(viewport.height);
+
+    const fullscreenButton = page.getByRole('button', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await expect(fullscreenButton).toBeVisible();
+    await page.screenshot({
+      path: testInfo.outputPath('table-inline-portrait.png'),
+    });
+    await fullscreenButton.click();
+
+    const dialog = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute(
+      'data-table-fullscreen-landscape',
+      'true',
+    );
+
+    const rotatedGeometry = await dialog.evaluate((element) => {
+      const style = getComputedStyle(element);
+      const rect = element.getBoundingClientRect();
+      const scroller = element.querySelector<HTMLElement>('[tabindex="0"]');
+      const headers = Array.from(
+        element.querySelectorAll<HTMLElement>('thead th:not(:first-child)'),
+      ).map((header) => ({
+        offsetWidth: header.offsetWidth,
+        visualWidth: Math.round(header.getBoundingClientRect().height),
+      }));
+      return {
+        transform: style.transform,
+        rect: {
+          x: Math.round(rect.x),
+          y: Math.round(rect.y),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        },
+        scrollerClientWidth: scroller?.clientWidth ?? 0,
+        headers,
+      };
+    });
+
+    // Rotated 90deg clockwise covers the full portrait viewport while giving the
+    // table scroller the long dimension as its inline width.
+    expect(rotatedGeometry.transform).toMatch(/matrix\(0,\s*1,\s*-1,\s*0/);
+    expect(rotatedGeometry.rect.x).toBeCloseTo(0, -1);
+    expect(rotatedGeometry.rect.y).toBeCloseTo(0, -1);
+    expect(rotatedGeometry.rect.width).toBeCloseTo(viewport.width, -1);
+    expect(rotatedGeometry.rect.height).toBeCloseTo(viewport.height, -1);
+    expect(rotatedGeometry.scrollerClientWidth).toBeGreaterThanOrEqual(
+      viewport.height - 8,
+    );
+    expect(rotatedGeometry.headers).toHaveLength(4);
+    expect(rotatedGeometry.headers[0]!.visualWidth).toBeLessThan(135);
+    expect(rotatedGeometry.headers[3]!.visualWidth).toBeGreaterThan(
+      rotatedGeometry.headers[0]!.visualWidth * 2,
+    );
+    await page.screenshot({
+      path: testInfo.outputPath('table-fullscreen-landscape.png'),
+    });
+
+    // Toolbar dropdown opens inside the rotated portal root and stays on screen
+    await dialog.getByRole('button', { name: 'Table density' }).click();
+    const densityMenu = page.getByRole('menu', { name: 'Table density' });
+    await expect(densityMenu).toBeVisible();
+    const menuBox = await densityMenu.boundingBox();
+    expect(menuBox).not.toBeNull();
+    expect(menuBox!.x).toBeGreaterThanOrEqual(-1);
+    expect(menuBox!.y).toBeGreaterThanOrEqual(-1);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewport.width + 2);
+    expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(
+      viewport.height + 2,
+    );
+    await densityMenu
+      .getByRole('menuitemradio', { name: 'Compact', exact: true })
+      .click();
+    await expect(
+      dialog.getByRole('button', { name: 'Table density' }),
+    ).toContainText('Compact density');
+
+    // Row details expand cleanly inside the rotated stage
+    await dialog
+      .getByRole('button', { name: 'View details for row 1', exact: true })
+      .click();
+    await expect(
+      dialog.getByRole('button', {
+        name: 'Hide details for row 1',
+        exact: true,
+      }),
+    ).toBeVisible();
+
+    // Physically rotating the phone to landscape clears CSS rotation so the
+    // table never double-rotates.
+    await page.setViewportSize({
+      width: viewport.height,
+      height: viewport.width,
+    });
+    await expect(dialog).not.toHaveAttribute(
+      'data-table-fullscreen-landscape',
+      'true',
+    );
+    const physicalLandscapeGeometry = await dialog.evaluate((element) => ({
+      transform: getComputedStyle(element).transform,
+      rect: element.getBoundingClientRect(),
+    }));
+    expect(physicalLandscapeGeometry.transform).toBe('none');
+    expect(physicalLandscapeGeometry.rect.width).toBeCloseTo(
+      viewport.height,
+      -1,
+    );
+    expect(physicalLandscapeGeometry.rect.height).toBeCloseTo(
+      viewport.width,
+      -1,
+    );
+
+    // Rotating back to portrait restores the rotated landscape fullscreen stage
+    await page.setViewportSize(viewport);
+    await expect(dialog).toHaveAttribute(
+      'data-table-fullscreen-landscape',
+      'true',
+    );
+
+    // Exit fullscreen cleanly returns to inline portrait table
+    await dialog
+      .getByRole('button', { name: 'Exit fullscreen', exact: true })
+      .click();
+    await expect(dialog).toHaveCount(0);
+    await expect(fullscreenButton).toBeVisible();
+  });
+
+  test('locks column widths during streaming and upgrades to adaptive widths once settled @smoke', async ({
+    page,
+  }, testInfo) => {
+    const { daemon, scenario } = await openTableSession(page, testInfo, {
+      streaming: true,
+    });
+
+    const streamingTable = page.locator('table[data-streaming-table="true"]');
+    await expect(streamingTable).toBeVisible();
+    expect(
+      await streamingTable.evaluate((el) => getComputedStyle(el).tableLayout),
+    ).toBe('fixed');
+
+    await daemon.sendEvent(
+      turnCompleteEvent('prompt-table-mobile', {
+        id: 3,
+        sessionId: scenario.sessionId,
+      }),
+    );
+
+    await expect(
+      page.getByRole('button', { name: 'Fullscreen', exact: true }),
+    ).toBeVisible();
+    const headerWidths = await page
+      .locator('thead th:not(:first-child)')
+      .evaluateAll((headers) =>
+        headers.map((header) =>
+          Math.round(header.getBoundingClientRect().width),
+        ),
+      );
+    expect(headerWidths[0]!).toBeLessThan(135);
+    expect(headerWidths[3]!).toBeGreaterThan(headerWidths[0]! * 2);
+  });
+});

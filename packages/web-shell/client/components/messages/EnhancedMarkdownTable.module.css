@@ -29,10 +29,90 @@
   margin: 16px 0;
 }
 
+.fullscreenDialog[data-slot='dialog-content'] {
+  top: 0;
+  left: 0;
+  width: 100%;
+  max-width: none;
+  height: calc(100vh - var(--web-shell-visual-viewport-inset-bottom, 0px));
+  height: calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px));
+  max-height: calc(100vh - var(--web-shell-visual-viewport-inset-bottom, 0px));
+  max-height: calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px));
+  translate: none;
+  rotate: none;
+  scale: none;
+  transform: none;
+  transition: none;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  overflow: hidden;
+}
+
+.fullscreenDialogLandscape[data-slot='dialog-content'] {
+  top: 50%;
+  left: 50%;
+  width: 100vh;
+  width: 100dvh;
+  max-width: none;
+  height: 100vw;
+  height: 100dvw;
+  max-height: none;
+  translate: none;
+  rotate: none;
+  scale: none;
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
+  transition: none;
+  padding-top: env(safe-area-inset-right, 0px);
+  padding-right: env(safe-area-inset-bottom, 0px);
+  padding-bottom: env(safe-area-inset-left, 0px);
+  padding-left: env(safe-area-inset-top, 0px);
+  overflow: hidden;
+}
+
+.landscapePortalRoot {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.landscapePortalRoot > * {
+  pointer-events: auto;
+}
+
+.landscapePortalRoot :global([data-radix-popper-content-wrapper]) {
+  position: fixed !important;
+  top: calc(
+    var(--toolbar-height, 38px) + env(safe-area-inset-right, 0px) + 4px
+  ) !important;
+  right: calc(env(safe-area-inset-bottom, 0px) + 12px) !important;
+  left: auto !important;
+  bottom: auto !important;
+  transform: none !important;
+}
+
+.landscapePortalRoot :global([data-slot='popover-content']),
+.landscapePortalRoot :global([data-slot='dropdown-menu-content']) {
+  max-height: calc(
+    100dvw - var(--toolbar-height, 38px) - env(safe-area-inset-right, 0px) -
+      env(safe-area-inset-left, 0px) - 20px
+  );
+  overflow-y: auto;
+}
+
+.landscapePortalRoot :global([data-slot='dialog-content']) {
+  max-height: calc(100% - 16px);
+  max-width: min(32rem, calc(100% - 24px));
+}
+
 .tableShell.fullscreenTable {
   display: flex;
   flex: 1;
   flex-direction: column;
+  width: 100%;
   min-height: 0;
   margin: 0;
   border: 0;
@@ -315,8 +395,7 @@
   z-index: 3;
   height: 40px;
   padding: 0;
-  min-width: var(--table-column-min-width, 120px);
-  max-width: var(--table-column-max-width, 360px);
+  min-width: var(--table-column-min-width, 80px);
   overflow: visible;
   background: var(--card);
   color: var(--foreground);
@@ -450,8 +529,7 @@
 }
 
 .cell {
-  min-width: var(--table-column-min-width, 120px);
-  max-width: var(--table-column-max-width, 360px);
+  min-width: var(--table-column-min-width, 80px);
   padding: var(--table-cell-padding, 8px 12px);
   background: var(--card);
   color: var(--foreground);

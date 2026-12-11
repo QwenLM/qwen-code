@@ -25,7 +25,10 @@ import {
 import { flushSync } from 'react-dom';
 import { useI18n } from '../../i18n';
 import { useInteractionBlocker } from '../../interactionBlockContext';
-import { useWebShellPortalRoot } from '../../portalRoot';
+import {
+  useWebShellPortalRoot,
+  WebShellPortalRootContext,
+} from '../../portalRoot';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import {
   warnClipboardWriteFailure,
@@ -83,6 +86,13 @@ import {
 } from '../ui/tooltip';
 import styles from './EnhancedMarkdownTable.module.css';
 import markdownStyles from './Markdown.module.css';
+import {
+  buildAdaptiveFlexibleWidths,
+  computeAdaptiveColumnMetrics,
+  MAX_RESIZED_COLUMN_WIDTH,
+  MIN_RESIZED_COLUMN_WIDTH,
+} from './table-column-widths';
+import { useTableLandscapeFullscreen } from './use-table-landscape-fullscreen';
 
 type TableElement = ReactElement<{
   children?: ReactNode;
@@ -201,10 +211,11 @@ export const MAX_ENHANCED_TABLE_COLUMNS = 50;
 // Must stay in sync with --action-column-width in EnhancedMarkdownTable.module.css
 const ACTION_COLUMN_WIDTH = 40;
 const DEFAULT_COLUMN_WIDTH = 160;
-const COMPACT_COLUMN_WIDTH = 72;
-const MIN_COLUMN_WIDTH = 80;
-const MAX_COLUMN_WIDTH = 640;
+const MIN_COLUMN_WIDTH = MIN_RESIZED_COLUMN_WIDTH;
+const MAX_COLUMN_WIDTH = MAX_RESIZED_COLUMN_WIDTH;
 const KEYBOARD_COLUMN_RESIZE_STEP = 16;
+const TOUCH_SELECTION_HOLD_MS = 300;
+const TOUCH_SCROLL_SLOP_PX = 8;
 const COLUMN_DRAG_MIME = 'application/x-qwen-web-shell-table-column';
 const LONG_CELL_TEXT_LENGTH = 60;
 const LONG_CELL_LINE_COUNT = 3;
@@ -622,10 +633,11 @@ function applyColumnWidth(
   current: Record<number, number>,
   columnIndex: number,
   nextWidth: number,
+  defaultWidth = DEFAULT_COLUMN_WIDTH,
 ): Record<number, number> {
-  const currentWidth = current[columnIndex] ?? DEFAULT_COLUMN_WIDTH;
+  const currentWidth = current[columnIndex] ?? defaultWidth;
   if (currentWidth === nextWidth) return current;
-  if (nextWidth === DEFAULT_COLUMN_WIDTH) {
+  if (nextWidth === defaultWidth) {
     const next = { ...current };
     delete next[columnIndex];
     return next;
@@ -1540,6 +1552,7 @@ interface TableOverflowTooltipProps {
   disabled: boolean;
   resetKey: string;
   onCoveredCellClick: (rowIndex: number, columnIndex: number) => void;
+  suppressedPointerRef?: RefObject<{ x: number; y: number } | null>;
 }
 
 function resolveOverflowTooltipData(
@@ -1588,6 +1601,7 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
         disabled,
         resetKey,
         onCoveredCellClick,
+        suppressedPointerRef,
       },
       ref,
     ) {
@@ -1717,6 +1731,16 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
         () => ({
           handleMouseOver(event: ReactMouseEvent<HTMLDivElement>) {
             if (disabledRef.current) return;
+            const suppressed = suppressedPointerRef?.current;
+            if (suppressed) {
+              if (
+                Math.abs(event.clientX - suppressed.x) <= 1 &&
+                Math.abs(event.clientY - suppressed.y) <= 1
+              ) {
+                return;
+              }
+              suppressedPointerRef.current = null;
+            }
             const targetElement =
               event.target instanceof Element
                 ? event.target.closest<HTMLElement>('[data-overflow-tooltip]')
@@ -1784,7 +1808,13 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
             }
           },
         }),
-        [clearCloseTimer, clearOpenTimer, openForTarget, scheduleClose],
+        [
+          clearCloseTimer,
+          clearOpenTimer,
+          openForTarget,
+          scheduleClose,
+          suppressedPointerRef,
+        ],
       );
 
       useEffect(() => {
@@ -1795,7 +1825,20 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
 
       useEffect(() => {
         closeImmediately();
-      }, [closeImmediately, resetKey]);
+        const suppressed = suppressedPointerRef?.current;
+        if (!suppressed) return;
+        const clearOnMove = (event: PointerEvent) => {
+          if (
+            Math.abs(event.clientX - suppressed.x) > 1 ||
+            Math.abs(event.clientY - suppressed.y) > 1
+          ) {
+            suppressedPointerRef.current = null;
+            window.removeEventListener('pointermove', clearOnMove);
+          }
+        };
+        window.addEventListener('pointermove', clearOnMove, { passive: true });
+        return () => window.removeEventListener('pointermove', clearOnMove);
+      }, [closeImmediately, resetKey, suppressedPointerRef]);
 
       useEffect(() => {
         return () => {
@@ -2163,6 +2206,11 @@ export function EnhancedTable({
   const portalRoot = useWebShellPortalRoot();
   const tableId = useId();
   const [fullscreen, setFullscreen] = useState(false);
+  const { isLandscapeRotated } = useTableLandscapeFullscreen(fullscreen);
+  const isLandscapeRotatedRef = useRef(isLandscapeRotated);
+  isLandscapeRotatedRef.current = isLandscapeRotated;
+  const [landscapePortalRoot, setLandscapePortalRoot] =
+    useState<HTMLDivElement | null>(null);
   const [sort, setSort] = useState<SortState | null>(null);
   const [filters, setFilters] = useState<Record<number, ColumnFilter>>({});
   const [selection, setSelection] = useState<SelectionRange | null>(null);
@@ -2197,6 +2245,19 @@ export function EnhancedTable({
   const [copiedSelection, setCopiedSelection] = useState(false);
   const [copiedCellDialog, setCopiedCellDialog] = useState(false);
   const draggingRef = useRef(false);
+  const pendingTouchSelectionRef = useRef<{
+    rowIndex: number;
+    columnIndex: number;
+    startX: number;
+    startY: number;
+    timer: ReturnType<typeof setTimeout>;
+  } | null>(null);
+  const cancelPendingTouchSelection = useCallback(() => {
+    const pending = pendingTouchSelectionRef.current;
+    if (!pending) return;
+    clearTimeout(pending.timer);
+    pendingTouchSelectionRef.current = null;
+  }, []);
   const copiedVisibleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
@@ -2219,6 +2280,9 @@ export function EnhancedTable({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const overflowTooltipRef = useRef<TableOverflowTooltipHandle | null>(null);
   const fullscreenButtonRef = useRef<HTMLButtonElement | null>(null);
+  const fullscreenClickPointerRef = useRef<{ x: number; y: number } | null>(
+    null,
+  );
   const copyButtonRef = useRef<HTMLButtonElement | null>(null);
   const densityButtonRef = useRef<HTMLButtonElement | null>(null);
   const inlineHeightRef = useRef(0);
@@ -2420,15 +2484,28 @@ export function EnhancedTable({
       const rect = scroller.getBoundingClientRect();
       let dx = 0;
       let dy = 0;
-      if (pointer.y < rect.top + AUTO_SCROLL_EDGE) {
-        dy = -autoScrollStep(pointer.y - rect.top);
-      } else if (pointer.y > rect.bottom - AUTO_SCROLL_EDGE) {
-        dy = autoScrollStep(rect.bottom - pointer.y);
-      }
-      if (pointer.x < rect.left + AUTO_SCROLL_EDGE) {
-        dx = -autoScrollStep(pointer.x - rect.left);
-      } else if (pointer.x > rect.right - AUTO_SCROLL_EDGE) {
-        dx = autoScrollStep(rect.right - pointer.x);
+      if (isLandscapeRotatedRef.current) {
+        if (pointer.y < rect.top + AUTO_SCROLL_EDGE) {
+          dx = -autoScrollStep(pointer.y - rect.top);
+        } else if (pointer.y > rect.bottom - AUTO_SCROLL_EDGE) {
+          dx = autoScrollStep(rect.bottom - pointer.y);
+        }
+        if (pointer.x < rect.left + AUTO_SCROLL_EDGE) {
+          dy = autoScrollStep(pointer.x - rect.left);
+        } else if (pointer.x > rect.right - AUTO_SCROLL_EDGE) {
+          dy = -autoScrollStep(rect.right - pointer.x);
+        }
+      } else {
+        if (pointer.y < rect.top + AUTO_SCROLL_EDGE) {
+          dy = -autoScrollStep(pointer.y - rect.top);
+        } else if (pointer.y > rect.bottom - AUTO_SCROLL_EDGE) {
+          dy = autoScrollStep(rect.bottom - pointer.y);
+        }
+        if (pointer.x < rect.left + AUTO_SCROLL_EDGE) {
+          dx = -autoScrollStep(pointer.x - rect.left);
+        } else if (pointer.x > rect.right - AUTO_SCROLL_EDGE) {
+          dx = autoScrollStep(rect.right - pointer.x);
+        }
       }
       if (dx !== 0 || dy !== 0) {
         const previousTop = scroller.scrollTop;
@@ -2479,11 +2556,12 @@ export function EnhancedTable({
   }, []);
 
   const stopDragging = useCallback(() => {
+    cancelPendingTouchSelection();
     flushPendingSelection();
     stopAutoScroll();
     draggingRef.current = false;
     setIsDragging(false);
-  }, [flushPendingSelection, stopAutoScroll]);
+  }, [cancelPendingTouchSelection, flushPendingSelection, stopAutoScroll]);
 
   useEffect(() => {
     const stopDraggingWhenHidden = () => {
@@ -2512,12 +2590,15 @@ export function EnhancedTable({
     const trackTouch = (event: TouchEvent) => {
       const touch = event.touches[0];
       if (touch) {
+        if (draggingRef.current && event.cancelable) {
+          event.preventDefault();
+        }
         pointerRef.current = { x: touch.clientX, y: touch.clientY };
         startAutoScroll();
       }
     };
     window.addEventListener('mousemove', trackMouse);
-    window.addEventListener('touchmove', trackTouch, { passive: true });
+    window.addEventListener('touchmove', trackTouch, { passive: false });
     return () => {
       window.removeEventListener('mousemove', trackMouse);
       window.removeEventListener('touchmove', trackTouch);
@@ -2546,11 +2627,13 @@ export function EnhancedTable({
     resetCopiedVisible();
     resetCopiedSelection();
     resetCopiedCellDialog();
+    cancelPendingTouchSelection();
     stopAutoScroll();
     draggingRef.current = false;
     draggingColumnRef.current = null;
     setIsDragging(false);
   }, [
+    cancelPendingTouchSelection,
     resetCopiedSelection,
     resetCopiedCellDialog,
     resetCopiedVisible,
@@ -2569,6 +2652,7 @@ export function EnhancedTable({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      cancelPendingTouchSelection();
       if (copiedVisibleTimerRef.current) {
         clearTimeout(copiedVisibleTimerRef.current);
         copiedVisibleTimerRef.current = null;
@@ -2582,7 +2666,7 @@ export function EnhancedTable({
         copiedCellDialogTimerRef.current = null;
       }
     };
-  }, []);
+  }, [cancelPendingTouchSelection]);
 
   useEffect(() => {
     if (!openFilterMenu) return;
@@ -2738,9 +2822,28 @@ export function EnhancedTable({
   const frozenColumnIndex = freezeFirstColumn
     ? orderedVisibleColumnIndexes[0]
     : undefined;
-  const fixedVisibleColumnWidth = orderedVisibleColumnIndexes.reduce(
-    (total, index) => total + (columnWidths[index] ?? 0),
-    0,
+  const adaptiveColumnMetrics = useMemo(
+    () =>
+      computeAdaptiveColumnMetrics(
+        table.headers.map((header, columnIndex) => ({
+          headerText: header.text,
+          cellTexts: table.rows.map(
+            (row) => row.cells[columnIndex]?.text ?? '',
+          ),
+        })),
+        density,
+      ),
+    [density, table.headers, table.rows],
+  );
+  const adaptiveFlexibleWidths = useMemo(
+    () =>
+      buildAdaptiveFlexibleWidths({
+        metrics: adaptiveColumnMetrics,
+        visibleColumnIndexes: orderedVisibleColumnIndexes,
+        manualWidths: columnWidths,
+        actionColumnWidth: ACTION_COLUMN_WIDTH,
+      }),
+    [adaptiveColumnMetrics, columnWidths, orderedVisibleColumnIndexes],
   );
   const flexibleColumnCount = orderedVisibleColumnIndexes.filter(
     (index) => columnWidths[index] === undefined,
@@ -2766,14 +2869,25 @@ export function EnhancedTable({
         resizeFrameRef.current = 0;
       }
       if (nextWidth === null) return;
+      const defaultWidth =
+        adaptiveColumnMetrics[resizingColumn.columnIndex]?.baseWidth ??
+        DEFAULT_COLUMN_WIDTH;
       setColumnWidths((current) =>
-        applyColumnWidth(current, resizingColumn.columnIndex, nextWidth),
+        applyColumnWidth(
+          current,
+          resizingColumn.columnIndex,
+          nextWidth,
+          defaultWidth,
+        ),
       );
     };
     const resizeColumn = (event: MouseEvent) => {
+      const axisPos = isLandscapeRotatedRef.current
+        ? event.clientY
+        : event.clientX;
       const deltaX = isRtl
-        ? resizingColumn.startX - event.clientX
-        : event.clientX - resizingColumn.startX;
+        ? resizingColumn.startX - axisPos
+        : axisPos - resizingColumn.startX;
       pendingResizeWidthRef.current = clampColumnWidth(
         resizingColumn.startWidth + deltaX,
       );
@@ -2802,7 +2916,7 @@ export function EnhancedTable({
       }
       pendingResizeWidthRef.current = null;
     };
-  }, [isRtl, resizingColumn]);
+  }, [adaptiveColumnMetrics, isRtl, resizingColumn]);
 
   useEffect(() => {
     if (detailRowKey && !visibleRows.some((row) => row.key === detailRowKey)) {
@@ -2823,7 +2937,10 @@ export function EnhancedTable({
     const anchor = detailToggleAnchorRef.current;
     detailToggleAnchorRef.current = null;
     if (!anchor?.element.isConnected) return;
-    const offset = anchor.element.getBoundingClientRect().top - anchor.top;
+    const rect = anchor.element.getBoundingClientRect();
+    const offset = isLandscapeRotatedRef.current
+      ? anchor.top - rect.right
+      : rect.top - anchor.top;
     if (offset === 0) return;
     if (anchor.scrollContainer) {
       anchor.scrollContainer.scrollTop += offset;
@@ -2963,6 +3080,7 @@ export function EnhancedTable({
     setColumnOrder(initialColumnOrder(table.columnCount));
     setHiddenColumns(new Set());
     setDetailColumns(new Set(initialColumnOrder(table.columnCount)));
+    setColumnWidths({});
   };
 
   const toggleFreezeFirstColumnFromMenu = () => {
@@ -2997,12 +3115,13 @@ export function EnhancedTable({
 
   const toggleRowDetail = (rowKey: string, rowElement: HTMLElement | null) => {
     if (detailRowKey !== rowKey && rowElement) {
+      const rect = rowElement.getBoundingClientRect();
       detailToggleAnchorRef.current = {
         element: rowElement,
         scrollContainer: findVerticalScrollContainer(
           shell?.parentElement ?? null,
         ),
-        top: rowElement.getBoundingClientRect().top,
+        top: isLandscapeRotatedRef.current ? rect.right : rect.top,
       };
     }
     setSelection(null);
@@ -3069,24 +3188,13 @@ export function EnhancedTable({
     );
   };
 
-  const flexibleColumnWidth = (
-    minWidth: number,
-    fixedWidth: number,
-    flexibleColumnCount: number,
-  ): string =>
-    `max(${minWidth}px, calc((100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px) / ${flexibleColumnCount}))`;
-
   const columnGroupStyle = (columnIndex: number): CSSProperties => {
     const width = columnWidths[columnIndex];
     if (width !== undefined) return { width };
-    const minWidth =
-      density === 'compact' ? COMPACT_COLUMN_WIDTH : DEFAULT_COLUMN_WIDTH;
+    const adaptiveWidth = adaptiveFlexibleWidths[columnIndex];
+    if (adaptiveWidth !== undefined) return { width: adaptiveWidth };
     return {
-      width: flexibleColumnWidth(
-        minWidth,
-        fixedVisibleColumnWidth,
-        flexibleColumnCount,
-      ),
+      width: `${adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH}px`,
     };
   };
 
@@ -3103,9 +3211,13 @@ export function EnhancedTable({
       setFrozenColumnShadowLeft(
         Math.max(
           0,
-          (isRtl ? headerRect.left - 14 : headerRect.right) -
-            shellRect.left -
-            shell.clientLeft,
+          isLandscapeRotated
+            ? (isRtl ? headerRect.top - 14 : headerRect.bottom) -
+                shellRect.top -
+                shell.clientLeft
+            : (isRtl ? headerRect.left - 14 : headerRect.right) -
+                shellRect.left -
+                shell.clientLeft,
         ),
       );
     };
@@ -3123,6 +3235,7 @@ export function EnhancedTable({
     density,
     freezeFirstColumn,
     frozenColumnIndex,
+    isLandscapeRotated,
     isRtl,
     orderedVisibleColumnIndexes,
     shell,
@@ -3135,13 +3248,41 @@ export function EnhancedTable({
     event.preventDefault();
     event.stopPropagation();
     const headerCell = event.currentTarget.closest('th');
-    const renderedWidth = headerCell?.getBoundingClientRect().width;
+    const headerRect = headerCell?.getBoundingClientRect();
+    const renderedWidth = headerRect
+      ? isLandscapeRotatedRef.current
+        ? headerRect.height
+        : headerRect.width
+      : undefined;
+    const defaultWidth =
+      adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH;
     setResizingColumn({
       columnIndex,
-      startX: event.clientX,
+      startX: isLandscapeRotatedRef.current ? event.clientY : event.clientX,
       startWidth:
         columnWidths[columnIndex] ??
-        (renderedWidth ? Math.round(renderedWidth) : DEFAULT_COLUMN_WIDTH),
+        (renderedWidth ? Math.round(renderedWidth) : defaultWidth),
+    });
+  };
+
+  const autoFitColumn = (columnIndex: number) => {
+    const metric = adaptiveColumnMetrics[columnIndex];
+    if (!metric) return;
+    setColumnWidths((current) => {
+      if (current[columnIndex] !== undefined) {
+        return applyColumnWidth(
+          current,
+          columnIndex,
+          metric.baseWidth,
+          metric.baseWidth,
+        );
+      }
+      return applyColumnWidth(
+        current,
+        columnIndex,
+        metric.autoFitWidth,
+        metric.baseWidth,
+      );
     });
   };
 
@@ -3168,13 +3309,20 @@ export function EnhancedTable({
     event.preventDefault();
     event.stopPropagation();
     const headerCell = event.currentTarget.closest('th');
-    const renderedWidth = headerCell?.getBoundingClientRect().width;
+    const headerRect = headerCell?.getBoundingClientRect();
+    const renderedWidth = headerRect
+      ? isLandscapeRotatedRef.current
+        ? headerRect.height
+        : headerRect.width
+      : undefined;
+    const defaultWidth =
+      adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH;
     setColumnWidths((current) => {
       const width =
         current[columnIndex] ??
-        (renderedWidth ? Math.round(renderedWidth) : DEFAULT_COLUMN_WIDTH);
+        (renderedWidth ? Math.round(renderedWidth) : defaultWidth);
       const nextWidth = clampColumnWidth(width + delta);
-      return applyColumnWidth(current, columnIndex, nextWidth);
+      return applyColumnWidth(current, columnIndex, nextWidth, defaultWidth);
     });
   };
 
@@ -3306,25 +3454,65 @@ export function EnhancedTable({
       event.touches.length !== 1 ||
       isInteractiveSelectionTarget(event.target)
     ) {
+      cancelPendingTouchSelection();
       return;
     }
     const touch = event.touches[0]!;
-    startSelectionAtCell(rowIndex, columnIndex, {
-      x: touch.clientX,
-      y: touch.clientY,
-    });
+    const startX = touch.clientX;
+    const startY = touch.clientY;
+    cancelPendingTouchSelection();
+    const timer = setTimeout(() => {
+      pendingTouchSelectionRef.current = null;
+      if (!mountedRef.current) return;
+      startSelectionAtCell(rowIndex, columnIndex, {
+        x: startX,
+        y: startY,
+      });
+    }, TOUCH_SELECTION_HOLD_MS);
+    pendingTouchSelectionRef.current = {
+      rowIndex,
+      columnIndex,
+      startX,
+      startY,
+      timer,
+    };
   };
 
   const extendTouchSelection = (
     event: ReactTouchEvent<HTMLTableCellElement>,
   ) => {
-    if (!draggingRef.current || event.touches.length !== 1) return;
+    if (event.touches.length !== 1) {
+      cancelPendingTouchSelection();
+      return;
+    }
     const touch = event.touches[0];
     if (!touch) return;
+    const pending = pendingTouchSelectionRef.current;
+    if (pending) {
+      if (
+        Math.hypot(
+          touch.clientX - pending.startX,
+          touch.clientY - pending.startY,
+        ) > TOUCH_SCROLL_SLOP_PX
+      ) {
+        cancelPendingTouchSelection();
+      }
+      return;
+    }
+    if (!draggingRef.current) return;
     const cell = getTouchCell(touch);
     if (!cell) return;
-    event.preventDefault();
     extendSelection(cell.rowIndex, cell.columnIndex);
+  };
+
+  const endTouchSelection = () => {
+    const pending = pendingTouchSelectionRef.current;
+    if (pending) {
+      cancelPendingTouchSelection();
+      setSingleCellSelection(pending.rowIndex, pending.columnIndex);
+      return;
+    }
+    stopDragging();
   };
 
   const copySelection = () => {
@@ -3507,7 +3695,11 @@ export function EnhancedTable({
     );
   };
 
-  const changeFullscreen = (open: boolean) => {
+  const changeFullscreen = (
+    open: boolean,
+    triggerPointer: { x: number; y: number } | null = null,
+  ) => {
+    fullscreenClickPointerRef.current = triggerPointer;
     if (open)
       inlineHeightRef.current = shell?.getBoundingClientRect().height ?? 0;
     const scroller = containerRef.current;
@@ -3541,7 +3733,14 @@ export function EnhancedTable({
                 ref={fullscreenButtonRef}
                 className={styles.iconButton}
                 type="button"
-                onClick={() => changeFullscreen(!fullscreen)}
+                onClick={(event) => {
+                  changeFullscreen(
+                    !fullscreen,
+                    event.detail > 0
+                      ? { x: event.clientX, y: event.clientY }
+                      : null,
+                  );
+                }}
                 aria-label={fullscreenLabel}
               >
                 {fullscreen ? <Minimize2Icon /> : <Maximize2Icon />}
@@ -3937,6 +4136,11 @@ export function EnhancedTable({
                       onMouseDown={(event) =>
                         startColumnResize(event, columnIndex)
                       }
+                      onDoubleClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        autoFitColumn(columnIndex);
+                      }}
                       onKeyDown={(event) =>
                         resizeColumnWithKeyboard(event, columnIndex)
                       }
@@ -3948,7 +4152,9 @@ export function EnhancedTable({
                       aria-valuemin={MIN_COLUMN_WIDTH}
                       aria-valuemax={MAX_COLUMN_WIDTH}
                       aria-valuenow={
-                        columnWidths[columnIndex] ?? DEFAULT_COLUMN_WIDTH
+                        columnWidths[columnIndex] ??
+                        adaptiveColumnMetrics[columnIndex]?.baseWidth ??
+                        DEFAULT_COLUMN_WIDTH
                       }
                     />
                   </th>
@@ -4025,7 +4231,7 @@ export function EnhancedTable({
                             startTouchSelection(event, rowIndex, columnIndex)
                           }
                           onTouchMove={extendTouchSelection}
-                          onTouchEnd={stopDragging}
+                          onTouchEnd={endTouchSelection}
                           onTouchCancel={stopDragging}
                           onDoubleClick={(event) => {
                             if (isInteractiveSelectionTarget(event.target)) {
@@ -4119,6 +4325,7 @@ export function EnhancedTable({
           columnContextMenu !== null ||
           cellDialog !== null
         }
+        suppressedPointerRef={fullscreenClickPointerRef}
         resetKey={`${longTextExpanded ? 1 : 0}:${fullscreen ? 1 : 0}:${detailRowKey ?? ''}:${visibleRows.length}:${sort?.columnIndex ?? ''}:${sort?.direction ?? ''}`}
       />
       {freezeFirstColumn && frozenColumnShadowLeft !== null && (
@@ -4218,7 +4425,14 @@ export function EnhancedTable({
         tableContent
       )}
       <DialogContent
-        className={`${markdownStyles.content} top-0 left-0 flex h-dvh w-full max-w-none translate-x-0 translate-y-0 flex-col gap-0 rounded-none p-0 ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none`}
+        data-table-fullscreen-landscape={
+          isLandscapeRotated ? 'true' : undefined
+        }
+        className={`${markdownStyles.content} ${
+          isLandscapeRotated
+            ? styles.fullscreenDialogLandscape
+            : styles.fullscreenDialog
+        } flex translate-x-0 translate-y-0 flex-col gap-0 rounded-none ring-0 sm:max-w-none data-open:animate-none data-closed:animate-none`}
         showCloseButton={false}
         aria-describedby={undefined}
         onOpenAutoFocus={(event) => {
@@ -4238,7 +4452,26 @@ export function EnhancedTable({
         }}
       >
         <DialogTitle className="sr-only">{t('common.fullscreen')}</DialogTitle>
-        {fullscreen && tableContent}
+        {fullscreen && (
+          <WebShellPortalRootContext.Provider
+            value={
+              isLandscapeRotated && landscapePortalRoot
+                ? landscapePortalRoot
+                : portalRoot
+            }
+          >
+            {tableContent}
+          </WebShellPortalRootContext.Provider>
+        )}
+        {fullscreen && isLandscapeRotated && (
+          <div
+            ref={setLandscapePortalRoot}
+            dir={isRtl ? 'rtl' : 'ltr'}
+            className={styles.landscapePortalRoot}
+            data-web-shell-portal-root=""
+            data-web-shell-shadcn=""
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

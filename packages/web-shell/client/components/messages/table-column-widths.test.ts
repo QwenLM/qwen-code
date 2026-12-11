@@ -1,0 +1,212 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  buildAdaptiveFlexibleWidths,
+  computeAdaptiveColumnMetrics,
+  estimateTextWidthPx,
+  MAX_RESIZED_COLUMN_WIDTH,
+  MIN_RESIZED_COLUMN_WIDTH,
+} from './table-column-widths';
+
+function extractShare(cssWidth: string): number {
+  const match = cssWidth.match(/\*\s*([0-9.]+)\)\)$/);
+  if (match) return Number(match[1]);
+  if (cssWidth.includes('100cqw')) return 1;
+  return 0;
+}
+
+describe('estimateTextWidthPx', () => {
+  it('returns 0 for empty and whitespace-only strings', () => {
+    expect(estimateTextWidthPx('')).toBe(0);
+    expect(estimateTextWidthPx('   \n\t  ')).toBe(0);
+  });
+
+  it('estimates CJK wider than ASCII and picks the widest individual line', () => {
+    const ascii = estimateTextWidthPx('abcd');
+    const cjk = estimateTextWidthPx('核心范围');
+    expect(cjk).toBeGreaterThan(ascii);
+
+    const multiline = estimateTextWidthPx(
+      'short\na much wider second line\nend',
+    );
+    expect(multiline).toBe(estimateTextWidthPx('a much wider second line'));
+  });
+});
+
+describe('computeAdaptiveColumnMetrics', () => {
+  it('allocates distinct adaptive widths for mixed short/medium/long columns', () => {
+    const metrics = computeAdaptiveColumnMetrics(
+      [
+        { headerText: '切片', cellTexts: ['PR 1', 'PR 2'] },
+        { headerText: '子会话', cellTexts: ['b9b2d107', '82a4c02b'] },
+        {
+          headerText: '目标分支',
+          cellTexts: [
+            'fix/web-shell-mobile-sidebar-readability',
+            'perf/web-shell-sidebar-multi-workspace-mobile-ux',
+          ],
+        },
+        {
+          headerText: '核心范围',
+          cellTexts: [
+            '移动端两行会话布局与标题省略号（解决 0px 挤压与硬切半字）、合并运行态双指示器、触屏点击侧栏 PR 徽章改开 SessionActionSheet、修复 Home tooltip 遮挡、多选圆圈重叠',
+            '消除多 Workspace 首屏 4 路重复 /sessions 请求风暴（附 24-workspace 实测 A/B 数据）、WorkspaceSection 加载骨架、移动端 Display options / WorkspaceMenu 改 Bottom Sheet',
+          ],
+        },
+      ],
+      'standard',
+    );
+
+    expect(metrics).toHaveLength(4);
+    expect(metrics[0]!.baseWidth).toBeLessThan(130);
+    expect(metrics[1]!.baseWidth).toBeLessThan(145);
+    expect(metrics[0]!.baseWidth).toBeLessThan(metrics[1]!.baseWidth);
+    expect(metrics[1]!.baseWidth).toBeLessThan(metrics[2]!.baseWidth);
+    expect(metrics[2]!.baseWidth).toBeLessThan(metrics[3]!.baseWidth);
+    expect(metrics[0]!.unfulfilledDemand).toBe(0);
+    expect(metrics[1]!.unfulfilledDemand).toBe(0);
+    expect(metrics[2]!.unfulfilledDemand).toBeGreaterThan(0);
+    expect(metrics[3]!.unfulfilledDemand).toBeGreaterThan(
+      metrics[2]!.unfulfilledDemand,
+    );
+    expect(metrics[3]!.autoFitWidth).toBe(MAX_RESIZED_COLUMN_WIDTH);
+  });
+
+  it('uses nearest-rank P90 so 2-row tables keep the wider cell while 10-row tables resist a single outlier', () => {
+    const twoRows = computeAdaptiveColumnMetrics(
+      [
+        {
+          headerText: 'Branch',
+          cellTexts: ['a', 'perf/web-shell-sidebar-multi-workspace-mobile-ux'],
+        },
+      ],
+      'standard',
+    );
+    expect(twoRows[0]!.baseWidth).toBeGreaterThan(200);
+
+    const tenRowsWithOneOutlier = computeAdaptiveColumnMetrics(
+      [
+        {
+          headerText: 'Code',
+          cellTexts: [
+            'OK',
+            'OK',
+            'OK',
+            'OK',
+            'OK',
+            'OK',
+            'OK',
+            'OK',
+            'OK',
+            'X'.repeat(200),
+          ],
+        },
+      ],
+      'standard',
+    );
+    expect(tenRowsWithOneOutlier[0]!.baseWidth).toBeLessThan(130);
+  });
+
+  it('respects density bounds from compact to comfortable', () => {
+    const columns = [
+      { headerText: '#', cellTexts: ['1', '2'] },
+      { headerText: 'Notes', cellTexts: ['A'.repeat(300)] },
+    ];
+    const compact = computeAdaptiveColumnMetrics(columns, 'compact');
+    const standard = computeAdaptiveColumnMetrics(columns, 'standard');
+    const comfortable = computeAdaptiveColumnMetrics(columns, 'comfortable');
+
+    expect(compact[0]!.baseWidth).toBeLessThan(standard[0]!.baseWidth);
+    expect(standard[0]!.baseWidth).toBeLessThan(comfortable[0]!.baseWidth);
+    expect(compact[1]!.baseWidth).toBe(240);
+    expect(standard[1]!.baseWidth).toBe(340);
+    expect(comfortable[1]!.baseWidth).toBe(380);
+    expect(compact[0]!.autoFitWidth).toBeGreaterThanOrEqual(
+      MIN_RESIZED_COLUMN_WIDTH,
+    );
+  });
+});
+
+describe('buildAdaptiveFlexibleWidths', () => {
+  it('keeps zero-demand short columns fixed and gives leftover width to overflowing columns without exceeding share sum 1', () => {
+    const metrics = computeAdaptiveColumnMetrics(
+      [
+        { headerText: '切片', cellTexts: ['PR 1', 'PR 2'] },
+        { headerText: '子会话', cellTexts: ['b9b2d107', '82a4c02b'] },
+        {
+          headerText: '目标分支',
+          cellTexts: ['perf/web-shell-sidebar-multi-workspace-mobile-ux'],
+        },
+        {
+          headerText: '核心范围',
+          cellTexts: ['长说明'.repeat(40)],
+        },
+      ],
+      'standard',
+    );
+
+    const widths = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1, 2, 3],
+      manualWidths: {},
+      actionColumnWidth: 40,
+    });
+
+    expect(widths[0]).toBe(`${metrics[0]!.baseWidth}px`);
+    expect(widths[1]).toBe(`${metrics[1]!.baseWidth}px`);
+    expect(widths[2]).toContain('100cqw - 40px - 0px');
+    expect(widths[3]).toContain('100cqw - 40px - 0px');
+
+    const share2 = extractShare(widths[2]!);
+    const share3 = extractShare(widths[3]!);
+    expect(share3).toBeGreaterThan(share2);
+    expect(share2 + share3).toBeLessThanOrEqual(1);
+    expect(share2 + share3).toBeCloseTo(1, 4);
+  });
+
+  it('distributes space proportionally across all-short columns and simplifies when one flexible column remains', () => {
+    const metrics = computeAdaptiveColumnMetrics(
+      [
+        { headerText: 'ID', cellTexts: ['1', '2'] },
+        { headerText: 'Status', cellTexts: ['Active', 'Done'] },
+      ],
+      'standard',
+    );
+
+    const bothFlex = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1],
+      manualWidths: {},
+      actionColumnWidth: 40,
+    });
+    const share0 = extractShare(bothFlex[0]!);
+    const share1 = extractShare(bothFlex[1]!);
+    expect(share0).toBeGreaterThan(0);
+    expect(share1).toBeGreaterThan(share0);
+    expect(share0 + share1).toBeCloseTo(1, 4);
+
+    const oneFlex = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1],
+      manualWidths: { 0: 120 },
+      actionColumnWidth: 40,
+    });
+    expect(oneFlex[0]).toBeUndefined();
+    expect(oneFlex[1]).toBe(
+      `max(${metrics[1]!.baseWidth}px, calc(100cqw - 40px - 120px))`,
+    );
+
+    const noneFlex = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1],
+      manualWidths: { 0: 120, 1: 180 },
+      actionColumnWidth: 40,
+    });
+    expect(noneFlex).toEqual({});
+  });
+});
