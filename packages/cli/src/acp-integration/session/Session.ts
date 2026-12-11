@@ -460,7 +460,6 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from '../extension-skills.js';
-
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
   AcpModSession,
@@ -5123,11 +5122,9 @@ export class Session implements SessionContext {
     ) {
       holds.push({ category: 'session', id: 'loop-wakeup' });
     }
-    // Only conditional close needs this retention; idle/reload and active-work
-    // snapshots must keep their existing meaning. Registered durable tasks are
-    // paused/restored by session archive/unarchive and must not block archiving
-    // an idle session; only active/queued scheduled work holds the close.
     if (includeScheduledTasks && cronEnabled) {
+      // Conditional close also retains active/queued scheduled work. Durable
+      // registrations are paused/restored by archive/unarchive, not blockers.
       const hasScheduledWork =
         this.cronQueue.length > 0 ||
         this.pendingCronChildren > 0 ||
@@ -5142,7 +5139,9 @@ export class Session implements SessionContext {
 
   hasStandaloneRelocationBlockers(): boolean {
     return (
-      this.collectActiveWorkHolds().length > 0 ||
+      this.collectActiveWorkHolds().some(
+        (hold) => hold.category !== 'session' || hold.id !== 'loop-wakeup',
+      ) ||
       this.config
         .getMonitorRegistry()
         .getAll()
