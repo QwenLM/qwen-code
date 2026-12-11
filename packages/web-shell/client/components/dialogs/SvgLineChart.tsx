@@ -1,6 +1,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -65,9 +66,6 @@ const INNER_H = VIEW_H - PAD * 2;
 // Max pointer travel between touch pointerdown and pointerup that still counts
 // as a tap rather than a scroll or drag gesture.
 const TAP_MOVE_SLOP_PX = 10;
-// If a browser drops pointerup/pointercancel (e.g. window blur mid-gesture),
-// expire any stale pending start so the next single-finger tap still works.
-const STALE_POINTER_MS = 1500;
 // WebKit dispatches synthetic `mouse` pointermove events at the stale touch
 // coordinates when a pinned chart grid scrolls underneath. Ignore mouse moves
 // within this radius of the last touch point while touch-pinned so scrolling
@@ -87,6 +85,85 @@ function isNearLastTouch(x: number, y: number): boolean {
   );
 }
 
+// Document-scoped touch tracker shared by mounted charts and outside-tap
+// dismissal hooks: tracks active touch pointers across elements so a pinch
+// spanning two charts (or a chart and background) bumps `multiTouchEpoch` and
+// never pins a bucket, and so `suppressNextClick` waits for all fingers to
+// lift before scheduling its next-task reset.
+const activeTouchIds = new Set<number>();
+let multiTouchEpoch = 0;
+let touchTrackerSubscribers = 0;
+
+function onTrackedTouchPointerDown(e: globalThis.PointerEvent): void {
+  if (e.pointerType !== 'touch') return;
+  recordTouchCoords(e.clientX, e.clientY);
+  if (e.isPrimary === false) {
+    activeTouchIds.add(e.pointerId);
+    multiTouchEpoch += 1;
+    return;
+  }
+  // A new primary touch always starts a fresh gesture; clearing any stale IDs
+  // recovers cleanly if a prior browser gesture dropped pointerup/cancel.
+  activeTouchIds.clear();
+  activeTouchIds.add(e.pointerId);
+}
+
+function onTrackedTouchPointerMove(e: globalThis.PointerEvent): void {
+  if (e.pointerType !== 'touch') return;
+  recordTouchCoords(e.clientX, e.clientY);
+}
+
+function onTrackedTouchPointerEnd(e: globalThis.PointerEvent): void {
+  if (e.pointerType !== 'touch') return;
+  if (e.type === 'pointerup') {
+    recordTouchCoords(e.clientX, e.clientY);
+  }
+  activeTouchIds.delete(e.pointerId);
+}
+
+function onTrackedWindowBlur(): void {
+  activeTouchIds.clear();
+}
+
+function acquireTouchTracker(): () => void {
+  if (touchTrackerSubscribers === 0) {
+    document.addEventListener('pointerdown', onTrackedTouchPointerDown, true);
+    document.addEventListener('pointermove', onTrackedTouchPointerMove, true);
+    document.addEventListener('pointerup', onTrackedTouchPointerEnd, true);
+    document.addEventListener('pointercancel', onTrackedTouchPointerEnd, true);
+    window.addEventListener('blur', onTrackedWindowBlur);
+  }
+  touchTrackerSubscribers += 1;
+  return () => {
+    touchTrackerSubscribers -= 1;
+    if (touchTrackerSubscribers === 0) {
+      document.removeEventListener(
+        'pointerdown',
+        onTrackedTouchPointerDown,
+        true,
+      );
+      document.removeEventListener(
+        'pointermove',
+        onTrackedTouchPointerMove,
+        true,
+      );
+      document.removeEventListener('pointerup', onTrackedTouchPointerEnd, true);
+      document.removeEventListener(
+        'pointercancel',
+        onTrackedTouchPointerEnd,
+        true,
+      );
+      window.removeEventListener('blur', onTrackedWindowBlur);
+      activeTouchIds.clear();
+    }
+  };
+}
+
+function hasOtherActiveTouches(releasedPointerId: number): boolean {
+  if (activeTouchIds.size === 0) return false;
+  return !(activeTouchIds.size === 1 && activeTouchIds.has(releasedPointerId));
+}
+
 /**
  * Dismisses a touch-pinned readout on Escape or on a genuine tap/click outside
  * `isInside`, while ignoring vertical scroll drags and multi-touch gestures so
@@ -104,24 +181,34 @@ export function useOutsideTapDismiss(
 
   useEffect(() => {
     if (!enabled) return;
+    const releaseTouchTracker = acquireTouchTracker();
     let outsideStart: {
       pointerId: number;
       x: number;
       y: number;
-      ts: number;
     } | null = null;
     let suppressNextClick = false;
-    const onDocPointerDown = (e: globalThis.PointerEvent) => {
-      if (e.pointerType === 'touch') {
-        recordTouchCoords(e.clientX, e.clientY);
+    let suppressResetTimer: ReturnType<typeof setTimeout> | undefined;
+    const clearSuppressResetTimer = () => {
+      if (suppressResetTimer !== undefined) {
+        clearTimeout(suppressResetTimer);
+        suppressResetTimer = undefined;
       }
-      const now = Date.now();
-      const activeConcurrent =
-        e.isPrimary !== true &&
-        outsideStart !== null &&
-        outsideStart.pointerId !== e.pointerId &&
-        now - outsideStart.ts < STALE_POINTER_MS;
-      if (e.isPrimary === false || activeConcurrent) {
+    };
+    const scheduleSuppressReset = () => {
+      clearSuppressResetTimer();
+      // Clear suppression on the next task once a gesture ends without a
+      // click (e.g. a horizontal drag under `pan-y` or a multi-touch pinch),
+      // so a later keyboard-driven outside click is never swallowed while a
+      // synchronous stray click from the same pointerup still is.
+      suppressResetTimer = setTimeout(() => {
+        suppressResetTimer = undefined;
+        suppressNextClick = false;
+      }, 0);
+    };
+    const onDocPointerDown = (e: globalThis.PointerEvent) => {
+      clearSuppressResetTimer();
+      if (e.isPrimary === false) {
         // Pinch-zoom or multi-touch gesture must never dismiss a pinned point.
         outsideStart = null;
         suppressNextClick = true;
@@ -133,17 +220,15 @@ export function useOutsideTapDismiss(
         return;
       }
       suppressNextClick = false;
+      // Unconditionally overwrite any prior start so a dropped pointerup
+      // recovers immediately on the next primary press.
       outsideStart = {
         pointerId: e.pointerId,
         x: e.clientX,
         y: e.clientY,
-        ts: now,
       };
     };
     const onDocPointerMove = (e: globalThis.PointerEvent) => {
-      if (e.pointerType === 'touch') {
-        recordTouchCoords(e.clientX, e.clientY);
-      }
       if (!outsideStart || outsideStart.pointerId !== e.pointerId) return;
       if (
         Math.hypot(e.clientX - outsideStart.x, e.clientY - outsideStart.y) >
@@ -157,27 +242,34 @@ export function useOutsideTapDismiss(
       if (outsideStart?.pointerId === e.pointerId) {
         outsideStart = null;
       }
-      // A cancelled sequence never produces a click — wherever it started — so
-      // no suppression may survive it, or the next keyboard-driven outside
-      // click would be swallowed and the pin would stay locked.
-      suppressNextClick = false;
+      if (!hasOtherActiveTouches(e.pointerId)) {
+        clearSuppressResetTimer();
+        // A cancelled sequence never produces a click — wherever it started —
+        // so no suppression may survive once all touches end, or the next
+        // keyboard-driven outside click would be swallowed.
+        suppressNextClick = false;
+      }
     };
     const onDocPointerUp = (e: globalThis.PointerEvent) => {
-      if (e.pointerType === 'touch') {
-        recordTouchCoords(e.clientX, e.clientY);
+      if (outsideStart && outsideStart.pointerId === e.pointerId) {
+        const moved = Math.hypot(
+          e.clientX - outsideStart.x,
+          e.clientY - outsideStart.y,
+        );
+        outsideStart = null;
+        if (moved <= TAP_MOVE_SLOP_PX && !isInsideRef.current(e.target)) {
+          suppressNextClick = true;
+          scheduleSuppressReset();
+          onDismissRef.current();
+          return;
+        }
       }
-      if (!outsideStart || outsideStart.pointerId !== e.pointerId) return;
-      const moved = Math.hypot(
-        e.clientX - outsideStart.x,
-        e.clientY - outsideStart.y,
-      );
-      outsideStart = null;
-      if (moved <= TAP_MOVE_SLOP_PX && !isInsideRef.current(e.target)) {
-        suppressNextClick = true;
-        onDismissRef.current();
+      if (suppressNextClick && !hasOtherActiveTouches(e.pointerId)) {
+        scheduleSuppressReset();
       }
     };
     const onDocClick = (e: MouseEvent) => {
+      clearSuppressResetTimer();
       if (suppressNextClick) {
         suppressNextClick = false;
         return;
@@ -208,6 +300,8 @@ export function useOutsideTapDismiss(
     document.addEventListener('click', onDocClick, true);
     document.addEventListener('keydown', onDocKeyDown);
     return () => {
+      clearSuppressResetTimer();
+      releaseTouchTracker();
       document.removeEventListener('pointerdown', onDocPointerDown, true);
       document.removeEventListener('pointermove', onDocPointerMove, true);
       document.removeEventListener('pointercancel', onDocPointerCancel, true);
@@ -304,8 +398,10 @@ export function SvgLineChart({
     pointerId: number;
     x: number;
     y: number;
-    ts: number;
+    multiTouchEpoch: number;
   } | null>(null);
+
+  useEffect(() => acquireTouchTracker(), []);
 
   const isControlled = syncedIndex !== undefined;
 
@@ -362,7 +458,22 @@ export function SvgLineChart({
   const maxLenRef = useRef(maxLen);
   maxLenRef.current = maxLen;
   // Last hover bucket this chart reported, so a same-bucket sweep stays quiet.
+  // Clear while idle or touch-pinned so a real mouse moving onto the same
+  // bucket after a pin always takes over as hover.
   const lastHoverIdxRef = useRef<number | null>(null);
+  if (active == null || isPinned) {
+    lastHoverIdxRef.current = null;
+  }
+
+  // Match the controlled eviction rule: if a standalone series shrinks past a
+  // pinned/hovered bucket, clear `localSelection` so later regrowing data
+  // cannot silently resurrect a stale pin.
+  useEffect(() => {
+    if (!isControlled && localSelection && localSelection.index >= maxLen) {
+      lastHoverIdxRef.current = null;
+      setLocalSelection(null);
+    }
+  }, [isControlled, localSelection, maxLen]);
 
   // Standalone (uncontrolled) touch pin dismissal: an outside tap/click or
   // Escape clears the locked point, while scrolling the page keeps it locked.
@@ -417,12 +528,18 @@ export function SvgLineChart({
     setTooltipShiftPx(Math.round(centre - cursorPx));
   }, []);
 
+  // Measure flip and horizontal edge clamp synchronously before paint so
+  // jumping between edge buckets never flashes an un-clamped frame.
+  useLayoutEffect(() => {
+    if (active == null || !showTooltip) return;
+    syncTooltipPlacement();
+  }, [active, maxLen, showTooltip, syncTooltipPlacement]);
+
   // Re-evaluate upward/downward flip while a tooltip is visible so scrolling a
   // touch-pinned chart toward the sticky bar flips cleanly regardless of which
   // ancestor container scrolls.
   useEffect(() => {
     if (active == null || !showTooltip) return;
-    syncTooltipPlacement();
     const onScroll = (e: Event) => {
       const svg = svgRef.current;
       if (!svg) return;
@@ -459,31 +576,27 @@ export function SvgLineChart({
   const handlePointerDown = (e: PointerEvent<SVGSVGElement>): void => {
     if (e.pointerType !== 'touch') return;
     recordTouchCoords(e.clientX, e.clientY);
-    const now = Date.now();
-    const prev = touchStartRef.current;
-    const activeConcurrent =
-      e.isPrimary !== true &&
-      prev !== null &&
-      prev.pointerId !== e.pointerId &&
-      now - prev.ts < STALE_POINTER_MS;
-    if (e.isPrimary === false || activeConcurrent) {
+    if (e.isPrimary === false) {
       // Multi-touch (e.g. pinch-zoom) must not pin a bucket on finger release.
       touchStartRef.current = null;
       return;
     }
+    // Unconditionally overwrite any prior start so a dropped pointerup
+    // recovers immediately on the next primary press; stamp `multiTouchEpoch`
+    // so a second finger landing on any other chart or background cancels it.
     touchStartRef.current = {
       pointerId: e.pointerId,
       x: e.clientX,
       y: e.clientY,
-      ts: now,
+      multiTouchEpoch,
     };
   };
 
   const handlePointerMove = (e: PointerEvent<SVGSVGElement>): void => {
     if (e.pointerType === 'touch') {
       recordTouchCoords(e.clientX, e.clientY);
-      // Let touch-action: pan-y drive native vertical scrolling cleanly without
-      // flashing hover readouts or pinning a point on scroll release.
+      // Let touch-action: pan-y pinch-zoom drive native vertical scrolling and
+      // zoom cleanly without flashing hover readouts or pinning on release.
       const start = touchStartRef.current;
       if (
         start &&
@@ -500,9 +613,9 @@ export function SvgLineChart({
     lastTouchCoords = null;
     const idx = resolveBucketIndex(e.clientX);
     if (idx === null) return;
-    syncTooltipPlacement();
-    // A sweep inside one bucket must not notify the parent: in a synced grid
-    // that would re-render and re-path all peer charts on every mouse event.
+    // A sweep inside one bucket must not notify the parent or measure tooltip
+    // placement on every pixel: in a synced grid that would re-render and
+    // re-path all peer charts on every mouse event.
     if (lastHoverIdxRef.current === idx) return;
     lastHoverIdxRef.current = idx;
     if (!isControlled) {
@@ -528,6 +641,7 @@ export function SvgLineChart({
       touchStartRef.current = null;
     }
     if (!start || start.pointerId !== e.pointerId) return;
+    if (start.multiTouchEpoch !== multiTouchEpoch) return;
     if (
       Math.hypot(e.clientX - start.x, e.clientY - start.y) > TAP_MOVE_SLOP_PX
     ) {
@@ -535,7 +649,6 @@ export function SvgLineChart({
     }
     const idx = resolveBucketIndex(e.clientX);
     if (idx === null) return;
-    syncTooltipPlacement();
     lastHoverIdxRef.current = null;
     if (isPinned && showTooltip && active === idx) {
       if (!isControlled) setLocalSelection(null);
@@ -551,8 +664,9 @@ export function SvgLineChart({
   const handlePointerLeave = (e: PointerEvent<SVGSVGElement>): void => {
     // Touch lift dispatches pointerleave right after pointerup; never dismiss
     // a touch-pinned readout on leave.
-    if (e.pointerType === 'touch' || isPinned) return;
+    if (e.pointerType === 'touch') return;
     lastHoverIdxRef.current = null;
+    if (isPinned) return;
     if (isControlled) {
       // Leaving one chart of a synced grid is not leaving the grid: the browser
       // dispatches this before the next chart's pointermove, so clearing here
@@ -741,14 +855,18 @@ export function SvgLineChart({
       )}
       <div className={styles.legend}>
         {series.map((s) => {
-          const displayed =
-            active != null
-              ? active < s.values.length
-                ? s.values[active]
-                : undefined
-              : s.values.length
-                ? s.values[s.values.length - 1]
-                : undefined;
+          // Only swap legend values to the active bucket in controlled synced
+          // mode (where peer charts hide their floating tooltip). Standalone
+          // consumers like UsageDashboardTab keep the stable latest readout in
+          // the legend while their floating tooltip shows the hovered point.
+          const showActiveLegend = active != null && isControlled;
+          const displayed = showActiveLegend
+            ? active < s.values.length
+              ? s.values[active]
+              : undefined
+            : s.values.length
+              ? s.values[s.values.length - 1]
+              : undefined;
           return (
             <span key={s.label} className={styles.legendItem}>
               <svg
@@ -762,9 +880,9 @@ export function SvgLineChart({
               {displayed !== undefined && Number.isFinite(displayed) && (
                 <span
                   className={`${styles.legendValue} ${
-                    active != null ? styles.legendValueActive : ''
+                    showActiveLegend ? styles.legendValueActive : ''
                   }`}
-                  data-chart-value-mode={active != null ? 'active' : 'latest'}
+                  data-chart-value-mode={showActiveLegend ? 'active' : 'latest'}
                 >
                   {format(displayed)}
                 </span>

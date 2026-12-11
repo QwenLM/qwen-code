@@ -141,14 +141,6 @@ function InfoHint({ text }: { text: string }) {
             e.preventDefault();
           }
         }}
-        onPointerEnter={(e) => {
-          if (e.pointerType === 'touch') return;
-          cancelHoverClose();
-        }}
-        onPointerLeave={(e) => {
-          if (e.pointerType === 'touch') return;
-          scheduleHoverClose();
-        }}
       >
         {text}
       </PopoverContent>

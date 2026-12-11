@@ -23,9 +23,10 @@
   height: var(--chart-height, 140px);
   overflow: visible;
   cursor: crosshair;
-  /* Allow native vertical page scrolling on touch screens while still
-     receiving tap gestures to pin/unpin a bucket across synced charts. */
-  touch-action: pan-y;
+  /* Allow native vertical page scrolling and pinch-zoom on touch screens while
+     still receiving single-finger tap gestures to pin/unpin a bucket across
+     synced charts. */
+  touch-action: pan-y pinch-zoom;
   -webkit-tap-highlight-color: transparent;
 }
 
@@ -38,9 +39,9 @@
   pointer-events: none;
 }
 
-/* Hover readout: floats above the plot, shifted proportionally via inline
-   transform so it stays inside the plot bounds at both left and right edges,
-   and never intercepts the pointer so moving along the line stays smooth. */
+/* Hover readout: floats above the plot, centred on the cursor and clamped by
+   measured half-width via inline transform so it stays inside the plot bounds
+   at both left and right edges, and never intercepts the pointer. */
 .tooltip {
   position: absolute;
   bottom: calc(100% + 4px);

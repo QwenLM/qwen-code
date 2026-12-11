@@ -590,6 +590,42 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
       ).map((n) => n.textContent),
     ).toContain('456ms');
 
+    // Tapping the bucket that now occupies the stale pin index (index 1 on the
+    // same source chart svgs[0]) must NOT be deduped away — its timestamp is
+    // new, so all 12 charts move to index 1.
+    tapSvg(svgs[0]!, 100, 10);
+    expect(
+      container.querySelectorAll('[data-chart-active-index="1"]'),
+    ).toHaveLength(12);
+    expect(
+      Array.from(
+        container.querySelectorAll('[data-chart-value-mode="active"]'),
+      ).map((n) => n.textContent),
+    ).not.toContain('456ms');
+
+    // Return to bucket 0 on svgs[0], then verify tapping a chart's ⓘ info
+    // trigger preserves the pinned crosshair instead of dropping it.
+    tapSvg(svgs[0]!, 0, 100);
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    const infoTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-info-hint-trigger]',
+    )!;
+    act(() => {
+      infoTrigger.dispatchEvent(mkTouch('pointerdown', 101, 20, 20));
+      infoTrigger.dispatchEvent(mkTouch('pointerup', 101, 20, 20));
+      infoTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(infoTrigger.getAttribute('aria-expanded')).toBe('true');
+    // Close the help popover via re-click; pin still stays active.
+    act(() => {
+      infoTrigger.dispatchEvent(mkTouch('pointerdown', 102, 20, 20));
+      infoTrigger.dispatchEvent(mkTouch('pointerup', 102, 20, 20));
+      infoTrigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(infoTrigger.getAttribute('aria-expanded')).toBe('false');
+
     // Tapping a different chart at the same bucket moves the tooltip there
     // instead of unpinning.
     tapSvg(svgs[2]!, 0, 11);
@@ -888,18 +924,127 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
         .contains(document.activeElement),
     ).toBe(true);
     expect(document.activeElement).not.toBe(document.body);
+
+    // Re-pin, focus Clear again, and dismiss via Escape: focus must still be
+    // handed to the surviving sync bar instead of dropping to <body>.
+    for (const type of ['pointerdown', 'pointerup']) {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 100,
+        clientY: 160,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: 52 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      act(() => {
+        svg.dispatchEvent(ev);
+      });
+    }
+    const clear2 = container!.querySelector<HTMLButtonElement>(
+      '[data-metrics-sync-clear]',
+    )!;
+    clear2.focus();
+    expect(document.activeElement).toBe(clear2);
+    act(() => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    await act(async () => {
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
+    });
+    expect(
+      container!
+        .querySelector('[data-metrics-sync-bar]')!
+        .contains(document.activeElement),
+    ).toBe(true);
+    expect(document.activeElement).not.toBe(document.body);
+
+    // Re-pin while an outside control holds focus, then tap outside: dismissal
+    // must NOT steal focus into the sync bar.
+    const metricsTab = container!.querySelector<HTMLButtonElement>(
+      '#daemon-tab-metrics',
+    )!;
+    metricsTab.focus();
+    for (const type of ['pointerdown', 'pointerup']) {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 100,
+        clientY: 160,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: 53 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      act(() => {
+        svg.dispatchEvent(ev);
+      });
+    }
+    expect(
+      container!.querySelector('[data-metrics-sync-clear]'),
+    ).not.toBeNull();
+    const heading = container!.querySelector('h3')!;
+    for (const type of ['pointerdown', 'pointerup']) {
+      const ev = new MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 20,
+        clientY: 20,
+      });
+      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
+      Object.defineProperty(ev, 'pointerId', { value: 54 });
+      Object.defineProperty(ev, 'isPrimary', { value: true });
+      act(() => {
+        heading.dispatchEvent(ev);
+      });
+    }
+    await act(async () => {
+      await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
+    });
+    expect(container!.querySelector('[data-metrics-sync-clear]')).toBeNull();
+    expect(
+      container!
+        .querySelector('[data-metrics-sync-bar]')!
+        .contains(document.activeElement),
+    ).toBe(false);
   });
 
-  it('scrolls the selected tab into view without stealing focus', () => {
+  it('scrolls the selected tab into view without stealing focus on programmatic open after loading and on strip resize', () => {
     const calls: Element[] = [];
     const original = Element.prototype.scrollIntoView;
+    const originalRO = globalThis.ResizeObserver;
+    const resizeCallbacks: ResizeObserverCallback[] = [];
+    class FakeResizeObserver {
+      private cb: ResizeObserverCallback;
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb;
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
     Element.prototype.scrollIntoView = function scrollIntoViewStub() {
       calls.push(this);
     };
+    globalThis.ResizeObserver =
+      FakeResizeObserver as unknown as typeof ResizeObserver;
     try {
+      // Programmatic open starts with both summary and full reports undefined
+      // (loading screen): no tablist is mounted yet.
       summaryState = {
-        report: summaryReport,
-        loading: false,
+        report: undefined,
+        loading: true,
+        error: undefined,
+      };
+      fullState = {
+        report: undefined,
+        loading: true,
         error: undefined,
       };
       container = document.createElement('div');
@@ -912,45 +1057,106 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
           </I18nProvider>,
         );
       });
+      expect(container.querySelector('#daemon-tab-diagnostics')).toBeNull();
+      expect(calls).toHaveLength(0);
+
+      // Once the report lands and the tablist mounts, the already-selected tab
+      // scrolls into view without stealing focus.
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: undefined,
+      };
+      fullState = {
+        report: fullReport,
+        loading: false,
+        error: undefined,
+      };
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="diagnostics" tabRequestKey={1} />
+          </I18nProvider>,
+        );
+      });
       const selected = container.querySelector('#daemon-tab-diagnostics')!;
-      expect(calls).toContain(selected);
+      expect(selected).not.toBeNull();
+      expect(calls).toEqual([selected]);
       expect(document.activeElement).not.toBe(selected);
+
+      // Subsequent strip resize also keeps the active tab scrolled into view.
+      expect(resizeCallbacks.length).toBeGreaterThan(0);
+      act(() => {
+        resizeCallbacks[0]!([], {} as unknown as ResizeObserver);
+      });
+      expect(calls).toEqual([selected, selected]);
     } finally {
       Element.prototype.scrollIntoView = original;
+      globalThis.ResizeObserver = originalRO;
     }
   });
 
-  it('marks the help popover hover-only so it cannot block the chart, and keeps click-open interactive', () => {
-    summaryState = {
-      report: summaryWithSeries(2),
-      loading: false,
-      error: undefined,
-    };
-    mount();
-    act(() => {
-      container!
-        .querySelector('#daemon-tab-metrics')!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const trigger = container!.querySelector<HTMLButtonElement>(
-      '[data-info-hint-trigger]',
-    )!;
-    // React synthesizes onPointerEnter from a bubbling pointerover.
-    const enter = new MouseEvent('pointerover', { bubbles: true });
-    Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
-    act(() => {
-      trigger.dispatchEvent(enter);
-    });
-    const hoverPop = document.querySelector('[data-info-hint-popover]')!;
-    expect(hoverPop).not.toBeNull();
-    expect(hoverPop.hasAttribute('data-info-hint-hover-only')).toBe(true);
+  it('marks the help popover hover-only so it cannot block the chart, delays hover close by 120ms, cancels on re-enter, and keeps click-open interactive', () => {
+    vi.useFakeTimers();
+    try {
+      summaryState = {
+        report: summaryWithSeries(2),
+        loading: false,
+        error: undefined,
+      };
+      mount();
+      act(() => {
+        container!
+          .querySelector('#daemon-tab-metrics')!
+          .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const trigger = container!.querySelector<HTMLButtonElement>(
+        '[data-info-hint-trigger]',
+      )!;
+      const dispatchMouse = (type: string) => {
+        const ev = new MouseEvent(type, { bubbles: true });
+        Object.defineProperty(ev, 'pointerType', { value: 'mouse' });
+        act(() => {
+          trigger.dispatchEvent(ev);
+        });
+      };
+      // React synthesizes onPointerEnter / onPointerLeave from bubbling
+      // pointerover / pointerout.
+      dispatchMouse('pointerover');
+      const hoverPop = document.querySelector('[data-info-hint-popover]')!;
+      expect(hoverPop).not.toBeNull();
+      expect(hoverPop.hasAttribute('data-info-hint-hover-only')).toBe(true);
 
-    // Clicking promotes it to a pinned-open popover, which stays interactive.
-    act(() => {
-      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const clickPop = document.querySelector('[data-info-hint-popover]')!;
-    expect(clickPop.hasAttribute('data-info-hint-hover-only')).toBe(false);
+      // Leaving schedules a 120ms close; re-entering before 120ms cancels it.
+      dispatchMouse('pointerout');
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      expect(document.querySelector('[data-info-hint-popover]')).not.toBeNull();
+      dispatchMouse('pointerover');
+      act(() => {
+        vi.advanceTimersByTime(200);
+      });
+      expect(document.querySelector('[data-info-hint-popover]')).not.toBeNull();
+
+      // Leaving and letting the full 120ms elapse closes the hover preview.
+      dispatchMouse('pointerout');
+      act(() => {
+        vi.advanceTimersByTime(120);
+      });
+      expect(document.querySelector('[data-info-hint-popover]')).toBeNull();
+
+      // Hover again, then click to promote it to a pinned-open interactive
+      // popover (no hover-only attribute, survives past 120ms after leave).
+      dispatchMouse('pointerover');
+      act(() => {
+        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+      const clickPop = document.querySelector('[data-info-hint-popover]')!;
+      expect(clickPop.hasAttribute('data-info-hint-hover-only')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps a touch pin when the pointer leaves the chart grid', () => {

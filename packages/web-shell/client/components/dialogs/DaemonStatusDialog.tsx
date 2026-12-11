@@ -160,6 +160,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     null,
   );
   const syncBarRef = useRef<HTMLDivElement>(null);
+  const focusTimerRef = useRef<number | null>(null);
   const resolvedIndex = (() => {
     if (!selection || series.length === 0) return null;
     if (selection.mode === 'pin' && selection.timestamp !== undefined) {
@@ -177,10 +178,41 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   const isPinned = selection?.mode === 'pin' && resolvedIndex !== null;
 
   useEffect(() => {
-    if (selection?.mode === 'pin' && resolvedIndex === null) {
-      setSelection(null);
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    const activeEl = document.activeElement;
+    const restoreToBar = Boolean(
+      activeEl instanceof Node && syncBarRef.current?.contains(activeEl),
+    );
+    setSelection(null);
+    if (restoreToBar) {
+      // The Clear button unmounts with the pin, and Chromium resets focus to
+      // <body> only after the activating task finishes, so hand focus to the
+      // surviving bar on the next task whenever focus lived inside the bar
+      // (Clear click, Escape, or eviction) without stealing focus on an
+      // outside tap.
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        syncBarRef.current?.focus();
+      }, 0);
     }
-  }, [selection, resolvedIndex]);
+  }, []);
+
+  useEffect(() => {
+    if (selection?.mode === 'pin' && resolvedIndex === null) {
+      clearSelection();
+    }
+  }, [selection, resolvedIndex, clearSelection]);
 
   // Dismiss a touch-pinned crosshair on an outside tap/click or Escape, while
   // letting the user scroll vertically through all 12 charts without losing the
@@ -189,13 +221,15 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     isPinned,
     (target) =>
       target instanceof Element &&
-      // The timeline bar is part of the comparison UI: treating its Clear
-      // button as "outside" would dismiss (and unmount it) in the document
-      // capture phase, before its own click handler can hand focus over.
+      // Keep the comparison bar and chart help triggers/popovers inside the
+      // interactive surface so tapping Clear or checking a chart's ⓘ info
+      // popover does not drop the pinned crosshair before its click runs.
       Boolean(
-        target.closest('[data-chart-interactive],[data-metrics-sync-bar]'),
+        target.closest(
+          '[data-chart-interactive],[data-metrics-sync-bar],[data-info-hint-trigger],[data-info-hint-popover]',
+        ),
       ),
-    () => setSelection(null),
+    clearSelection,
   );
 
   if (series.length === 0) {
@@ -224,30 +258,35 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     mode: ChartInteractionMode = 'hover',
   ) => {
     if (index === null) {
+      if (mode === 'pin') {
+        clearSelection();
+        return;
+      }
       setSelection((prev) => {
         if (!prev) return null;
-        if (
-          mode === 'hover' &&
-          (prev.mode === 'pin' || prev.sourceId !== chartId)
-        ) {
+        if (prev.mode === 'pin' || prev.sourceId !== chartId) {
           return prev;
         }
         return null;
       });
       return;
     }
+    const nextTimestamp = series[index]?.t;
     setSelection((prev) => {
       // Keep the previous object when nothing observable changed so a hover
-      // sweep does not re-render (and re-path) all 12 charts.
+      // sweep does not re-render (and re-path) all 12 charts, while comparing
+      // bucket timestamps so a rolling poll shifting the pinned bucket never
+      // swallows a tap on the new bucket now occupying `prev.index`.
       if (
         prev &&
         prev.index === index &&
         prev.mode === mode &&
-        prev.sourceId === chartId
+        prev.sourceId === chartId &&
+        prev.timestamp === nextTimestamp
       ) {
         return prev;
       }
-      return { index, sourceId: chartId, mode, timestamp: series[index]?.t };
+      return { index, sourceId: chartId, mode, timestamp: nextTimestamp };
     });
   };
 
@@ -314,13 +353,7 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
                 type="button"
                 className={styles.metricsSyncClear}
                 data-metrics-sync-clear=""
-                onClick={() => {
-                  setSelection(null);
-                  // This button unmounts with the pin, and Chromium resets focus
-                  // to <body> only after the activating task finishes, so hand
-                  // focus to the surviving bar on the next task.
-                  window.setTimeout(() => syncBarRef.current?.focus(), 0);
-                }}
+                onClick={clearSelection}
               >
                 {t('daemon.charts.syncClear')}
               </button>
@@ -870,22 +903,12 @@ function DaemonStatusDialogInner({
       setActiveTab(initialTab);
     }
   }, [initialTab, tabRequestKey]);
-  // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
-  // outside the viewport is unreachable by mouse and invisible on a
-  // programmatic open. Scroll it in without touching focus: the tablist uses a
-  // roving tabindex and `selectTabAndFocus` owns focus.
-  useEffect(() => {
-    const index = DAEMON_TABS.findIndex((tab) => tab.id === activeTab);
-    tabRefs.current[index]?.scrollIntoView?.({
-      block: 'nearest',
-      inline: 'nearest',
-    });
-  }, [activeTab]);
   const overloadCopy = getDaemonOverloadCopy(language);
   // WAI-ARIA tabs keyboard support: roving tabindex (only the active tab is in
   // the tab order) + Arrow/Home/End moving focus and selection across the
   // tablist, so keyboard-only users can switch tabs without tabbing through all
   // the panel content in between.
+  const tabListRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const handleTabKeyDown = (
     e: KeyboardEvent<HTMLButtonElement>,
@@ -960,6 +983,30 @@ function DaemonStatusDialogInner({
   const loading = summary.loading || full.loading;
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
+
+  // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
+  // outside the viewport is unreachable by mouse and invisible on a
+  // programmatic open (whose first commit renders the loading state before the
+  // tablist mounts) or after a narrow resize. Scroll it in without touching
+  // focus: the tablist uses a roving tabindex and `selectTabAndFocus` owns
+  // focus.
+  const hasTablist = !connectionsOnly && Boolean(report);
+  const scrollActiveTabIntoView = useCallback((tab: DaemonTab) => {
+    const index = DAEMON_TABS.findIndex((item) => item.id === tab);
+    tabRefs.current[index]?.scrollIntoView?.({
+      block: 'nearest',
+      inline: 'nearest',
+    });
+  }, []);
+  useEffect(() => {
+    if (!hasTablist) return;
+    scrollActiveTabIntoView(activeTab);
+    const strip = tabListRef.current;
+    if (!strip || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => scrollActiveTabIntoView(activeTab));
+    ro.observe(strip);
+    return () => ro.disconnect();
+  }, [activeTab, hasTablist, scrollActiveTabIntoView]);
 
   // Warm the usage aggregate in the background as soon as the dialog opens so
   // the first click on the Usage tab doesn't pay the cold transcript-replay
@@ -1515,6 +1562,7 @@ function DaemonStatusDialogInner({
       )}
 
       <div
+        ref={tabListRef}
         className={styles.tabs}
         role="tablist"
         aria-label={t('daemon.title')}
