@@ -79,6 +79,7 @@ public class ManagedAgentProperties
     private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
+    private final Deliverables deliverables = new Deliverables();
     private final Extensions extensions = new Extensions();
     private final ManagedExtensions managedExtensions = new ManagedExtensions();
     private final Dispatch dispatch = new Dispatch();
@@ -1019,6 +1020,19 @@ public class ManagedAgentProperties
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readTimeout = Duration.ofMinutes(2);
         /** How often a download re-verifies content access; PT0S checks on every chunk. */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration readRevalidationInterval = Duration.ofSeconds(5);
+    }
+
+    @Getter
+    @Setter
+    public static class Deliverables
+            implements ManagedAgentSettings.Deliverables {
+        private long maxContentBytes = 32L * 1024 * 1024;
+        private String ossKeyPrefix = "managed-deliverables/";
+        private int maxConcurrentReads = 4;
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration readTimeout = Duration.ofMinutes(2);
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration readRevalidationInterval = Duration.ofSeconds(5);
     }

@@ -123,6 +123,12 @@ qwen:
       claim-deadline: '${QWEN_MANAGED_AGENT_HARNESS_CLAIM_DEADLINE:120s}'
     artifacts:
       read-revalidation-interval: '5s'
+    deliverables:
+      max-content-bytes: '${QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONTENT_BYTES:33554432}'
+      oss-key-prefix: '${QWEN_MANAGED_AGENT_DELIVERABLES_OSS_KEY_PREFIX:managed-deliverables/}'
+      max-concurrent-reads: '${QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONCURRENT_READS:4}'
+      read-timeout: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT:2m}'
+      read-revalidation-interval: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL:5s}'
     automation:
       enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_ENABLED:true}'
       scan-delay: '${QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY:10s}'

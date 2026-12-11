@@ -124,6 +124,18 @@ Registering a Managed Web Shell user's client directory into a Session through t
 | `relay-url` | — | string | *(empty)* | The base URL of this control plane's internal listener as reachable from the Hosted Harness, used to build the relay MCP endpoint the Harness connects back to (`<relay-url>/internal/managed-client-files/v1/sessions/<id>/mcp`). When left blank while `qwen.managed-agent.client-files.enabled` is true, it is derived from the internal listener; if no URL can be derived, startup fails. A configured value must be an http(s) URL without credentials, query or fragment. |
 | `request-ttl` | — | duration | `25s` | How long one queued JSON-RPC request waits for the browser before it expires and the Runtime receives a structured offline error. Accepts a duration such as `25s`; a plain number is seconds. |
 
+## `qwen.managed-agent.deliverables`
+
+Session-scoped deliverable artifacts independent from stdout/stderr tool-output captures: maximum binary upload size, object-storage key prefix, and streaming content download limits.
+
+| Property | Variable | Type | Default | Description |
+| --- | --- | --- | --- | --- |
+| `max-concurrent-reads` | `QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONCURRENT_READS` | integer | `4` | How many deliverable content downloads this server process serves at once; a download beyond that gets HTTP 429 `deliverable_read_limit` with `Retry-After: 1`. |
+| `max-content-bytes` | `QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONTENT_BYTES` | integer | `33554432` | Maximum byte size accepted by the server-proxied deliverable content upload endpoint; larger uploads are rejected with HTTP 413 `deliverable_content_too_large`. |
+| `oss-key-prefix` | `QWEN_MANAGED_AGENT_DELIVERABLES_OSS_KEY_PREFIX` | string | `managed-deliverables/` | Object-storage key prefix used to isolate deliverable artifact binary objects from tool-output capture keys inside `ToolPublicationObjectStore`. |
+| `read-revalidation-interval` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL` | duration | `5s` | How often an in-flight deliverable content download re-checks the caller's Session read grant; `PT0S` checks before every chunk. A bare number is seconds. |
+| `read-timeout` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT` | duration | `2m` | Maximum total duration for one deliverable content download; a download exceeding it returns `503 deliverable_content_unavailable` before headers commit or stops mid-stream. A bare number is seconds. |
+
 ## `qwen.managed-agent.dispatch`
 
 Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.

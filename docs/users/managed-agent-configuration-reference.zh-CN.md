@@ -124,6 +124,18 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `relay-url` | — | 字符串 | *（空）* | 从 Hosted Harness 可达的本控制面内部监听器基地址，用于构造 Harness 回连的 relay MCP 端点（`<relay-url>/internal/managed-client-files/v1/sessions/<id>/mcp`）。`qwen.managed-agent.client-files.enabled` 为 true 且留空时，从 internal listener 推导；推导不出则启动失败。显式配置的值必须是不带凭据、查询串或片段的 http(s) URL。 |
 | `request-ttl` | — | 时长 | `25s` | 单条排队 JSON-RPC 请求等待浏览器应答的时长，到期后过期并向 Runtime 返回结构化离线错误。接受 `25s` 这类时长；不带单位的数字按秒计。 |
 
+## `qwen.managed-agent.deliverables`
+
+独立于 stdout/stderr 工具输出捕获的会话级交付产物配置：二进制上传单文件上限、对象存储键前缀以及流式内容下载限制。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `max-concurrent-reads` | `QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONCURRENT_READS` | 整数 | `4` | 本服务进程可同时提供的交付产物内容下载数；超出的下载返回 HTTP 429 `deliverable_read_limit` 并带 `Retry-After: 1`。 |
+| `max-content-bytes` | `QWEN_MANAGED_AGENT_DELIVERABLES_MAX_CONTENT_BYTES` | 整数 | `33554432` | 服务端代理交付产物二进制上传接口允许的单文件最大字节数；超出上限时返回 HTTP 413 `deliverable_content_too_large`。 |
+| `oss-key-prefix` | `QWEN_MANAGED_AGENT_DELIVERABLES_OSS_KEY_PREFIX` | 字符串 | `managed-deliverables/` | 在 `ToolPublicationObjectStore` 中用于将交付产物二进制对象与工具输出捕获键隔离的对象存储键前缀。 |
+| `read-revalidation-interval` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL` | 时长 | `5s` | 进行中的交付产物内容下载重新校验调用方 Session 读取权限的间隔；`PT0S` 表示每个数据块前都校验。不带单位的数字按秒解析。 |
+| `read-timeout` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT` | 时长 | `2m` | 单次交付产物内容下载允许的总时长；响应头提交前超出返回 `503 deliverable_content_unavailable`，流式传输中超出则中止。不带单位的数字按秒解析。 |
+
 ## `qwen.managed-agent.dispatch`
 
 控制面交给 Hosted Harness 执行的工作（如 Turn、Session 生命周期操作和 Action 应答）所用的租约、重试退避与重试预算。

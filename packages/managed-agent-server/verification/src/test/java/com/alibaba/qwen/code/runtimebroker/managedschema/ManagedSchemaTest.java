@@ -45,6 +45,8 @@ class ManagedSchemaTest {
             Map.entry("ma_resource_ref", List.of("tenant_id", "session_id", "owner_kind", "owner_ref", "owner_revision", "resource_id")),
             Map.entry("ma_output_capture", List.of("scope_ref", "publication_id")),
             Map.entry("ma_artifact", List.of("artifact_id")),
+            Map.entry("ma_session_deliverable", List.of("tenant_id", "session_id", "deliverable_id")),
+            Map.entry("ma_session_deliverable_turn", List.of("tenant_id", "session_id", "deliverable_id", "turn_id")),
             Map.entry("ma_request_receipt", List.of("receipt_key")),
             Map.entry("ma_memory_store", List.of("tenant_id", "memory_store_id")),
             Map.entry("ma_memory_entry", List.of("tenant_id", "memory_store_id", "memory_id")),
