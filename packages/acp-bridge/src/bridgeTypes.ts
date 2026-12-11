@@ -56,6 +56,7 @@ import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
   DaemonSessionArtifact,
   SessionArtifactInput,
+  SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
 } from './sessionArtifacts.js';
@@ -2740,6 +2741,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
   getSessionArtifacts(
     sessionId: string,
     context?: BridgeClientRequestContext,
+    filter?: SessionArtifactListFilter,
   ): Promise<SessionArtifactsEnvelope>;
 
   /**
