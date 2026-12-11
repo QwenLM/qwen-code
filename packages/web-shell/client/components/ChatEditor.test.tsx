@@ -5954,7 +5954,45 @@ describe('ChatEditor model picker host content', () => {
     expect(mouseDown.defaultPrevented).toBe(false);
   });
 
-  it('omits below and inline context rows when contextChipPlacement is external', () => {
+  it('renders the below context row on the mobile composer (external control)', () => {
+    const restoreMedia = mockCoarsePointerMedia();
+    try {
+      // Positive control for the external case below: without the mobile
+      // composer neither placement can render a row, so both assertions
+      // there would hold for the wrong reason.
+      const container = renderChatEditor({
+        contextChipPlacement: 'below',
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/repo/a',
+            label: 'repo-a',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/repo/b',
+            label: 'repo-b',
+            primary: false,
+            trusted: true,
+          },
+        ],
+        onSelectWorkspace: vi.fn(),
+        gitBranch: 'main',
+        gitModeIntent: { mode: 'current' },
+        onGitModeIntentChange: vi.fn(),
+        visibleToolbarActions: ['workspace', 'gitBranch'],
+      });
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).not.toBeNull();
+    } finally {
+      restoreMedia();
+    }
+  });
+
+  it('keeps the workspace and git chips out of the toolbar when contextChipPlacement is external', () => {
     const restoreMedia = mockCoarsePointerMedia();
     try {
       const container = renderChatEditor({
@@ -5979,10 +6017,11 @@ describe('ChatEditor model picker host content', () => {
         gitBranch: 'main',
         gitModeIntent: { mode: 'current' },
         onGitModeIntentChange: vi.fn(),
+        visibleToolbarActions: ['workspace', 'gitBranch'],
       });
-      expect(
-        container.querySelector('[data-web-shell-composer-context-row]'),
-      ).toBeNull();
+      // No context-row assertion here: contextRowVisible already requires
+      // placement === 'below', so it would hold whatever the external clauses
+      // do. The two chip assertions are the ones the new clauses control.
       expect(
         container.querySelector('button[aria-label="Workspace"]'),
       ).toBeNull();

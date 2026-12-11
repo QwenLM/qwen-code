@@ -26543,6 +26543,7 @@ export function App({
     }));
   const composerWorkspaceSelector = composerWorkspaceSelectorProps({
     enabled: composerWorkspaceSelectEnabled,
+    workspaceActionVisible: visibleComposerToolbarActions.includes('workspace'),
     workspaces: composerWorkspaces,
     menuItems: composerWorkspaceMenuItems,
     hasManagedProvider: Boolean(managedAgentProvider),

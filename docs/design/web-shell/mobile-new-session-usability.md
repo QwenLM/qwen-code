@@ -36,7 +36,11 @@ On narrow touch viewports (especially iPhone Safari in portrait, 320–440 px wi
 
 ### 1. Narrow mobile new-session header context bar
 
-- Scope: empty-state chat (`isChatEmptyState && !managedMode && mainView === 'chat' && !activePanel && !renderChatHeader`), touch composer (`isTouchComposer`), narrow mobile viewport (`(max-width: 459px)`, matching the `< 420px` composer width threshold once the 20 px side padding is subtracted, covering all portrait iPhones 320–440 px while leaving 480 px+ split/tablet layouts untouched), whenever at least one of the workspace selector or Git mode selector is active.
+- Scope — the full shipped predicate, so this section can verify behaviour rather than only describe intent. All of the following must hold:
+  - `isChatEmptyState && chatHeaderEnabled && !managedMode && !renderChatHeader && mainView === 'chat' && !activePanel && composerVariant !== 'simple'`. A host that disables the chat header, supplies its own header content, or selects the simple composer gets no bar.
+  - `isTouchComposer` and the narrow mobile viewport `(max-width: 459px)` — matching the `< 420px` composer width threshold once the 20 px side padding is subtracted, covering all portrait iPhones 320–440 px while leaving 480 px+ split/tablet layouts untouched.
+  - `!(headerGitBranchEligible && !gitModeEligible)`. This exclusion outranks the workspace leg on purpose: with a branch present but Git mode unavailable the bar would show a workspace switcher beside a missing Git slot and read as a broken half-row, so the whole bar stands down and the composer keeps its own context row.
+  - At least one of `composerNamesWorkspace`, `headerGitBranchEligible && gitModeEligible`, or a managed workspace menu. The workspace leg also requires the host to keep `'workspace'` in `composerToolbarActions`, so a host that removed that action does not get a switcher through the header instead.
 - When active:
   - Render the built-in header row (`emptyStateChatHeader` becomes true so the header replaces the floating hamburger button).
   - Mount a compact `MobileNewSessionHeaderContext` component inside `ChatContextHeader`'s `content` slot containing `WorkspaceSelector` and `GitModePopover`, both wired with the same touch-down blur guard so tapping them while the textarea is focused does not lose the click to keyboard dismissal.

@@ -13,6 +13,10 @@ import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
 import postcss from 'postcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
+import {
+  MODEL_SHEET_QUERY,
+  TOUCH_COMPOSER_QUERY,
+} from '../hooks/useIsTouchComposer';
 import chatStyles from './ChatEditor.module.css';
 import {
   GitModePopover,
@@ -347,10 +351,9 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
     container.remove();
   });
 
-  function mockMobileSheetMedia() {
+  function stubMedia(match: (query: string) => boolean) {
     window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-      matches:
-        query.includes('pointer: coarse') || query.includes('max-width: 639px'),
+      matches: match(query),
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -359,6 +362,20 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
       removeListener: vi.fn(),
       dispatchEvent: vi.fn(),
     }));
+  }
+
+  // Exact strings, not substrings: a substring stub answers true for both the
+  // sheet query and the touch query, so swapping one for the other in the
+  // component would go unnoticed.
+  function mockMobileSheetMedia() {
+    stubMedia(
+      (query) => query === MODEL_SHEET_QUERY || query === TOUCH_COMPOSER_QUERY,
+    );
+  }
+
+  /** Narrow window, fine pointer: the sheet surface without a touch device. */
+  function mockWidthOnlyMedia() {
+    stubMedia((query) => query === MODEL_SHEET_QUERY);
   }
 
   it('opens as a bottom sheet on mobile, disables iOS autocapitalize/autocorrect on branch input, and confirms', async () => {
@@ -384,6 +401,9 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
     const sheet = document.querySelector('[data-web-shell-git-mode-sheet]');
     expect(sheet).not.toBeNull();
     expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+    // Opening the sheet must move focus into it, onto a non-editable body.
+    expect(sheet!.contains(document.activeElement)).toBe(true);
+    expect((document.activeElement as HTMLElement).tagName).not.toBe('INPUT');
 
     const newBranchOption = Array.from(
       sheet!.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
@@ -423,20 +443,147 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
     ).toBeNull();
   });
 
+  it('focuses the branch input in a narrow fine-pointer window', async () => {
+    mockWidthOnlyMedia();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover branch="main" intent={{ mode: 'current' }} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="git-mode-chip"]')!
+        .click();
+    });
+    const sheet = document.querySelector('[data-web-shell-git-mode-sheet]')!;
+    expect(sheet).not.toBeNull();
+    await act(async () => {
+      Array.from(sheet.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+        .find((button) => button.textContent?.includes('New branch'))!
+        .click();
+    });
+    const input = sheet.querySelector<HTMLInputElement>(
+      '[data-testid="git-mode-branch-input"]',
+    )!;
+    // The surface is chosen by width; suppressing the keyboard is a pointer
+    // concern, so a narrow mouse-driven window still gets the field focused.
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('keeps the sheet and the typed branch name through an IME-cancelling Escape', async () => {
+    mockMobileSheetMedia();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover branch="main" intent={{ mode: 'current' }} />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="git-mode-chip"]')!
+        .click();
+    });
+    const sheet = document.querySelector('[data-web-shell-git-mode-sheet]')!;
+    await act(async () => {
+      Array.from(sheet.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+        .find((button) => button.textContent?.includes('New branch'))!
+        .click();
+    });
+    const input = sheet.querySelector<HTMLInputElement>(
+      '[data-testid="git-mode-branch-input"]',
+    )!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(input, 'feat/ime-draft');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(escape, 'isComposing', { value: true });
+      input.dispatchEvent(escape);
+    });
+    const stillOpen = document.querySelector('[data-web-shell-git-mode-sheet]');
+    expect(stillOpen).not.toBeNull();
+    expect(
+      stillOpen!.querySelector<HTMLInputElement>(
+        '[data-testid="git-mode-branch-input"]',
+      )!.value,
+    ).toBe('feat/ime-draft');
+  });
+
+  it('guards the git chip touch-down mousedown and leaves mouse presses alone', () => {
+    mockMobileSheetMedia();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover branch="main" intent={{ mode: 'current' }} />
+        </I18nProvider>,
+      );
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-chip"]',
+    )!;
+    act(() => {
+      chip.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    });
+    const touchMouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      chip.dispatchEvent(touchMouseDown);
+    });
+    expect(touchMouseDown.defaultPrevented).toBe(true);
+
+    act(() => {
+      const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
+      Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+      chip.dispatchEvent(mousePointer);
+    });
+    const realMouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      chip.dispatchEvent(realMouseDown);
+    });
+    expect(realMouseDown.defaultPrevented).toBe(false);
+  });
+
   it('gates mobile sheet 44px touch sizing behind the coarse-pointer media query and bounds desktop popover scrolling', () => {
     const cssRoot = postcss.parse(
       readFileSync(resolve(__dirname, './GitModePopover.module.css'), 'utf8'),
     );
-    let popoverHasMaxHeight = false;
+    let popoverMaxHeight = '';
     let popoverHasOverflowY = false;
+    let sheetOptionFloor = false;
     const sheetSizingAts: string[] = [];
     cssRoot.walkRules((rule) => {
       if (rule.selector === '.popover') {
         rule.walkDecls((decl) => {
-          if (decl.prop === 'max-height') popoverHasMaxHeight = true;
+          if (decl.prop === 'max-height') popoverMaxHeight = decl.value;
           if (decl.prop === 'overflow-y' && decl.value === 'auto') {
             popoverHasOverflowY = true;
           }
+        });
+      }
+      if (
+        rule.selector.includes('[data-web-shell-git-mode-sheet]') &&
+        rule.selectors.some((selector) => selector.trim().endsWith('.option'))
+      ) {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'min-height' && decl.value === '44px')
+            sheetOptionFloor = true;
         });
       }
       if (rule.selector.includes('[data-web-shell-git-mode-sheet]')) {
@@ -446,8 +593,11 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
         sheetSizingAts.push(at);
       }
     });
-    expect(popoverHasMaxHeight).toBe(true);
+    // Value, not mere presence: `max-height: none` would satisfy an
+    // existence check while leaving the popover unbounded.
+    expect(['none', 'initial', 'auto', '']).not.toContain(popoverMaxHeight);
     expect(popoverHasOverflowY).toBe(true);
+    expect(sheetOptionFloor).toBe(true);
     expect(sheetSizingAts.length).toBeGreaterThanOrEqual(3);
     expect(sheetSizingAts).toEqual(
       sheetSizingAts.map(() => '@media (hover: none) and (pointer: coarse)'),

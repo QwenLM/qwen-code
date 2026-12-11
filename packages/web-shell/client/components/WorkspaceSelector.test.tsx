@@ -581,6 +581,96 @@ describe('WorkspaceSelector', () => {
       ).toBeNull();
     });
 
+    it('tells the host the new-workspace submenu closed when the sheet closes', async () => {
+      mockMobileSheetMedia();
+      const onNewWorkspaceOpenChange = vi.fn();
+      const element = renderSelector({
+        newWorkspaceOpen: true,
+        onNewWorkspaceOpenChange,
+      });
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+      onNewWorkspaceOpenChange.mockClear();
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+      // Radix tears its own submenu down, but only this reset informs a host
+      // that controls newWorkspaceOpen, so a later resize back to the desktop
+      // menu does not reopen a stale submenu.
+      expect(onNewWorkspaceOpenChange).toHaveBeenCalledWith(false);
+    });
+
+    it('does not let the drawer pin the document body on iOS', async () => {
+      mockMobileSheetMedia();
+      // Vaul only writes body { position: fixed; height: auto } on iOS, which
+      // is what jumps the full-viewport composer behind the sheet.
+      const ua = vi
+        .spyOn(window.navigator, 'userAgent', 'get')
+        .mockReturnValue(
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        );
+      try {
+        const element = renderSelector();
+        await act(async () =>
+          element.querySelector<HTMLButtonElement>('button')!.click(),
+        );
+        expect(
+          document.querySelector('[data-web-shell-workspace-sheet]'),
+        ).not.toBeNull();
+        expect(document.body.style.position).not.toBe('fixed');
+        expect(document.body.style.height).not.toBe('auto');
+      } finally {
+        ua.mockRestore();
+        document.body.style.position = '';
+        document.body.style.height = '';
+      }
+    });
+
+    it('closes the sheet from the Done button', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      const done = document.querySelector<HTMLButtonElement>(
+        '[data-web-shell-workspace-sheet-done]',
+      );
+      expect(done).not.toBeNull();
+      await act(async () => done!.click());
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    });
+
+    it('runs the scratch action from the sheet and closes it', async () => {
+      mockMobileSheetMedia();
+      const onCreateScratch = vi.fn();
+      const onOpenExistingFolder = vi.fn();
+      const element = renderSelector({
+        onCreateScratch,
+        onOpenExistingFolder,
+      });
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+      const scratch = document.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-sheet-new-scratch"]',
+      );
+      expect(scratch).not.toBeNull();
+      await act(async () => scratch!.click());
+      expect(onCreateScratch).toHaveBeenCalledOnce();
+      expect(onOpenExistingFolder).not.toHaveBeenCalled();
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    });
+
     it('refuses the trigger tooltip while a host-controlled sheet is open', async () => {
       mockMobileSheetMedia();
       // A controlled open never runs the Drawer's onOpenChange, so the
@@ -721,6 +811,95 @@ describe('WorkspaceSelector', () => {
       expect(touchMouseDown.defaultPrevented).toBe(true);
 
       // Mouse pointerdown resets the guard so desktop mouse presses are untouched.
+      act(() => {
+        const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
+        Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+        trigger.dispatchEvent(mousePointer);
+      });
+      const realMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(realMouseDown);
+      });
+      expect(realMouseDown.defaultPrevented).toBe(false);
+    });
+
+    it('moves focus with ArrowDown/ArrowUp/Home/End inside the sheet menu', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector({
+        workspaces: [
+          { id: 'a', cwd: '/a', label: 'a', primary: true, trusted: true },
+          { id: 'b', cwd: '/b', label: 'b', primary: false, trusted: true },
+          { id: 'c', cwd: '/c', label: 'c', primary: false, trusted: true },
+        ],
+      });
+      await act(async () =>
+        element.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+      const rows = () =>
+        Array.from(
+          menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+        );
+      const press = async (key: string) => {
+        await act(async () => {
+          menu.dispatchEvent(
+            new KeyboardEvent('keydown', { key, bubbles: true }),
+          );
+        });
+      };
+      await act(async () => rows()[0]!.focus());
+      await press('ArrowDown');
+      expect(document.activeElement).toBe(rows()[1]);
+      await press('End');
+      expect(document.activeElement).toBe(rows()[2]);
+      await press('ArrowDown');
+      expect(document.activeElement).toBe(rows()[0]);
+      await press('ArrowUp');
+      expect(document.activeElement).toBe(rows()[2]);
+      await press('Home');
+      expect(document.activeElement).toBe(rows()[0]);
+    });
+
+    it('keeps opaque host menuItems on the desktop dropdown under mobile media', async () => {
+      mockMobileSheetMedia();
+      const element = renderSelector({
+        menuItems: <div data-testid="host-opaque-row">Host row</div>,
+      });
+      await act(async () => {
+        element
+          .querySelector<HTMLButtonElement>('button')!
+          .dispatchEvent(
+            new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+          );
+      });
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+      expect(
+        document.querySelector('[data-testid="host-opaque-row"]'),
+      ).not.toBeNull();
+    });
+
+    it('guards the desktop dropdown trigger against touch-down blur too', () => {
+      // No mobile media: this is the DropdownMenu branch, whose trigger carries
+      // its own copy of the guard.
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      act(() => {
+        trigger.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      });
+      const touchMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(touchMouseDown);
+      });
+      expect(touchMouseDown.defaultPrevented).toBe(true);
+
       act(() => {
         const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
         Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });

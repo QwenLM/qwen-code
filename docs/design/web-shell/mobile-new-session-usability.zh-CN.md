@@ -36,7 +36,11 @@
 
 ### 1. 窄屏新建会话顶栏上下文条
 
-- 适用范围：空态对话页（`isChatEmptyState && !managedMode && mainView === 'chat' && !activePanel && !renderChatHeader`）、触控输入框（`isTouchComposer`）、窄屏移动视口（`(max-width: 459px)`，扣除左右各 20 px 边距后精确对应 composer `< 420px` 窄屏档，覆盖 320–440 px 全部 iPhone 竖屏，同时不影响 480 px+ 分屏/平板布局），且工作区选择器或 Git 模式至少有一项可用。
+- 适用范围——按实际落地的完整判定书写，使本节可用于验收行为而不只是描述意图。以下条件须全部成立：
+  - `isChatEmptyState && chatHeaderEnabled && !managedMode && !renderChatHeader && mainView === 'chat' && !activePanel && composerVariant !== 'simple'`。宿主关闭对话顶栏、自带顶栏内容或选用 simple composer 时不渲染顶栏条。
+  - `isTouchComposer` 且窄屏移动视口 `(max-width: 459px)`——扣除左右各 20 px 边距后精确对应 composer `< 420px` 窄屏档，覆盖 320–440 px 全部 iPhone 竖屏，同时不影响 480 px+ 分屏/平板布局。
+  - `!(headerGitBranchEligible && !gitModeEligible)`。该排除项刻意优先于工作区条件：仓库有分支但 Git 模式不可用时，顶栏会在工作区切换器旁留一个缺失的 Git 槽位、看起来像半行坏掉，因此整条顶栏让位，由 composer 保留自己的上下文行。
+  - `composerNamesWorkspace`、`headerGitBranchEligible && gitModeEligible`、托管工作区菜单三者至少一项成立。其中工作区条件还要求宿主在 `composerToolbarActions` 中保留 `'workspace'`，因此移除该动作的宿主不会反而从顶栏拿到切换器。
 - 激活时行为：
   - 渲染内置顶栏行（`emptyStateChatHeader` 为 `true`，由规整顶栏取代浮动汉堡按钮）。
   - 在 `ChatContextHeader` 的 `content` 槽位挂载轻量的 `MobileNewSessionHeaderContext`，横向并排放置 `WorkspaceSelector` 与 `GitModePopover`，并为两者挂载相同的触摸按下防失焦守卫（`touchDownGuard`），确保聚焦打字时点击不会被键盘收起位移吞掉。

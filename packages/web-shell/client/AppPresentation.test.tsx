@@ -6328,6 +6328,20 @@ describe('App mobile composer collapse', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalled();
   });
 
+  it('hides the New chat header action while a tool approval is pending', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    // Starting a new session would clear the session the approval belongs to,
+    // leaving the request unanswerable.
+    testState.blocks = [makePendingPermissionBlock()];
+    const { container } = renderApp();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="chat-header-new-session"]'),
+    ).toBeNull();
+  });
+
   it('keeps the New chat header action off wide non-touch session headers', async () => {
     seedPopulatedMessages();
     const { container } = renderApp();

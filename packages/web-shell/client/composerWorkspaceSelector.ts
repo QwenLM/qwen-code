@@ -5,6 +5,9 @@ import type {
 
 export interface ComposerWorkspaceSelectorInput {
   enabled: boolean;
+  /** Whether the host kept 'workspace' in composerToolbarActions. The header
+   *  bar has no toolbar of its own, so it must honour the same removal. */
+  workspaceActionVisible: boolean;
   workspaces: WorkspaceSelectorOption[] | undefined;
   menuItems: WorkspaceSelectorMenuItems;
   hasManagedProvider: boolean;
@@ -37,8 +40,9 @@ export function composerWorkspaceSelectorProps(
   input: ComposerWorkspaceSelectorInput,
 ) {
   const { enabled } = input;
+  const showWorkspace = enabled && input.workspaceActionVisible;
   return {
-    workspaces: enabled ? input.workspaces : undefined,
+    workspaces: showWorkspace ? input.workspaces : undefined,
     workspaceSelectorAlwaysVisible: input.hasManagedProvider && enabled,
     workspaceMenuItems: input.menuItems,
     selectedWorkspaceCwd: input.workspaceContextActive
@@ -50,7 +54,7 @@ export function composerWorkspaceSelectorProps(
         : input.selectedWorkspaceCwd
       : undefined,
     workspaceSelectionDisabled: !enabled,
-    onSelectWorkspace: enabled ? input.onSelectWorkspace : undefined,
+    onSelectWorkspace: showWorkspace ? input.onSelectWorkspace : undefined,
     onSelectHostedWorkspace: enabled
       ? input.onSelectHostedWorkspace
       : undefined,

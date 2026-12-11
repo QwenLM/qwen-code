@@ -2366,8 +2366,10 @@ test('mobile attachments stay reachable above a soft keyboard @smoke', async ({
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.tap();
   await expect(belowRow).toHaveCount(0);
-  await expect(workspace).toBeVisible();
-  await expect(branch).toBeVisible();
+  // toBeVisible would also pass for a control scrolled above the viewport or
+  // painted under the composer; the hit test is what "reachable" means here.
+  await expect.poll(() => isUncovered(workspace)).toBe(true);
+  await expect.poll(() => isUncovered(branch)).toBe(true);
   await pasteFiles(textarea, ['first.png', 'notes-one.txt', 'notes-two.txt']);
   const remove = page.getByRole('button', { name: 'Remove notes-two.txt' });
   await expect(remove).toBeAttached();
@@ -4375,12 +4377,27 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
   const newBtnBox = (await headerNewBtn.boundingBox())!;
   expect(newBtnBox.width).toBeGreaterThanOrEqual(44);
   expect(newBtnBox.height).toBeGreaterThanOrEqual(44);
-  const titleWidth = await page
+  // Measure the title TEXT, not its flex slot: the slot keeps its width even
+  // when the title is null or fully ellipsized.
+  const title = await page
     .getByTestId('chat-context-header')
     .locator('[class*="content"]')
     .first()
-    .evaluate((element) => element.getBoundingClientRect().width);
-  expect(titleWidth).toBeGreaterThanOrEqual(60);
+    .evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rect = range.getBoundingClientRect();
+      return {
+        text: (element.textContent ?? '').trim(),
+        textWidth: rect.width,
+        right: rect.right,
+        clipped: element.scrollWidth > element.clientWidth + 1,
+      };
+    });
+  expect(title.text.length).toBeGreaterThan(0);
+  expect(title.textWidth).toBeGreaterThanOrEqual(60);
+  expect(title.clipped).toBe(false);
+  expect(title.right).toBeLessThanOrEqual(newBtnBox.x + 1);
   await page.screenshot({
     path: testInfo.outputPath('mobile-session-header-new-chat-390.png'),
   });

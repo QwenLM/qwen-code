@@ -2864,6 +2864,11 @@ describe('mobile pending draft handoff across workspace switches', () => {
     await act(async () => {
       await latest!.handle.carryDraftToWorkspace?.('/work/b');
     });
+    // Arming for the draft's OWN scope must be refused, or it would replace
+    // the pending target and the later switch would carry nothing.
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/a');
+    });
     // Same storage scope rerender must not consume the armed transfer target.
     mounted.switchSession(undefined, '/work/a');
     mounted.switchSession(undefined, '/work/b');
@@ -2872,6 +2877,43 @@ describe('mobile pending draft handoff across workspace switches', () => {
     expect(localStorage.getItem(pendingKey('/work/b'))).toBe(
       'survive same-scope rerender',
     );
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+  });
+
+  it('carries an attachment-only draft to the target workspace', async () => {
+    mockTouchDevice();
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    // An oversized paste folds into a file, leaving the editor text empty —
+    // the carry then has to move the attachment, not just text.
+    const text = 'line\n'.repeat(250);
+    const event = new Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', {
+      value: {
+        files: [],
+        items: [{ kind: 'string', type: 'text/plain', getAsFile: () => null }],
+        types: ['text/plain'],
+        getData: () => text,
+      },
+    });
+    act(() => {
+      container!.querySelector('textarea')!.dispatchEvent(event);
+    });
+    expect(latest!.getText()).toBe('');
+    expect(latest!.pastedFiles).toHaveLength(1);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(latest!.pastedFiles).toHaveLength(1);
+    expect(latest!.pastedFiles[0].text).toBe(text);
     expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
   });
 });

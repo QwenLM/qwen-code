@@ -305,7 +305,18 @@ export function WorkspaceSelector({
   };
 
   if (mobileSheet) {
-    const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
+    const selectableTotal =
+      workspaces.length +
+      (standaloneSelectable ? 1 : 0) +
+      (structuredMenuItems?.filter((entry) => entry.kind !== 'separator')
+        .length ?? 0);
+    const showSearch = selectableTotal >= WORKSPACE_SHEET_SEARCH_THRESHOLD;
+    // The field unmounts below the threshold, so a query left over from a
+    // larger catalog must stop filtering — otherwise the sheet shows a subset
+    // with no control to clear it.
+    const normalizedQuery = showSearch
+      ? searchQuery.trim().toLocaleLowerCase()
+      : '';
     const matchesQuery = (text: string) =>
       !normalizedQuery || text.toLocaleLowerCase().includes(normalizedQuery);
     const filteredGroups = groups
@@ -328,12 +339,6 @@ export function WorkspaceSelector({
       if (entry.kind === 'separator') return !normalizedQuery;
       return matchesQuery(getExtraItemSearchText(entry));
     });
-    const selectableTotal =
-      workspaces.length +
-      (standaloneSelectable ? 1 : 0) +
-      (structuredMenuItems?.filter((entry) => entry.kind !== 'separator')
-        .length ?? 0);
-    const showSearch = selectableTotal >= WORKSPACE_SHEET_SEARCH_THRESHOLD;
     const touchSearchField = isCoarsePointerDevice();
     const hasVisibleOptions =
       filteredGroups.length > 0 ||
@@ -404,7 +409,7 @@ export function WorkspaceSelector({
           <DrawerContent
             aria-describedby={undefined}
             data-web-shell-workspace-sheet
-            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
             onClick={(event) => event.stopPropagation()}
             onOpenAutoFocus={(event) => event.preventDefault()}
             onCloseAutoFocus={(event) => {
@@ -454,13 +459,49 @@ export function WorkspaceSelector({
                 role="menu"
                 aria-label={t('sidebar.workspaceSelectLabel')}
                 className={styles.sheetList}
+                // Announcing a menu obliges the arrow/Home/End model; without
+                // it ArrowDown only scrolls and assistive tech gets a contract
+                // the control does not deliver.
+                onKeyDown={(event) => {
+                  if (
+                    !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
+                  )
+                    return;
+                  const items = Array.from(
+                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                      '[role="menuitemradio"]:not([disabled])',
+                    ),
+                  );
+                  if (items.length === 0) return;
+                  const current = items.indexOf(
+                    document.activeElement as HTMLButtonElement,
+                  );
+                  const last = items.length - 1;
+                  const next =
+                    event.key === 'Home'
+                      ? 0
+                      : event.key === 'End'
+                        ? last
+                        : current < 0
+                          ? event.key === 'ArrowDown'
+                            ? 0
+                            : last
+                          : event.key === 'ArrowDown'
+                            ? (current + 1) % items.length
+                            : (current - 1 + items.length) % items.length;
+                  event.preventDefault();
+                  items[next]?.focus();
+                }}
               >
                 {filteredGroups.map((group, groupIndex) => (
                   <Fragment key={group.hostOrigin}>
                     {groupedByHost && (
                       <>
                         {groupIndex > 0 && (
-                          <div className={styles.sheetSeparator} />
+                          <div
+                            role="separator"
+                            className={styles.sheetSeparator}
+                          />
                         )}
                         <div
                           className={cn(

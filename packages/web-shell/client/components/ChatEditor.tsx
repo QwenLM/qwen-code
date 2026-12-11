@@ -1247,7 +1247,7 @@ function ToolbarPopover({
           aria-describedby={undefined}
           data-web-shell-model-sheet={modePopover ? undefined : ''}
           data-web-shell-mode-sheet={modePopover ? '' : undefined}
-          className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+          className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
           onClick={(event) => event.stopPropagation()}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {

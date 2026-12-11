@@ -16,8 +16,12 @@ import {
 import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
 import { CircleDotIcon, GitBranchIcon, GitForkIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
-import { MODEL_SHEET_QUERY } from '../hooks/useIsTouchComposer';
+import {
+  isCoarsePointerDevice,
+  MODEL_SHEET_QUERY,
+} from '../hooks/useIsTouchComposer';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import {
   deriveStatus,
   GitBranchChipContent,
@@ -170,6 +174,10 @@ export function GitModePopover({
       sheetBodyRef.current?.focus();
     });
   }, [mobileSheet, open]);
+
+  // Cancelling a CJK candidate with Escape must not dismiss the sheet: reopening
+  // resets the branch name, so the typed draft would be lost.
+  usePreserveImeEscape(open);
 
   const branchValid = useMemo(
     () => validateBranchName(branchName),
@@ -341,7 +349,10 @@ export function GitModePopover({
                     handleConfirmBranch();
                 }}
                 placeholder={t('gitMode.branchPlaceholder')}
-                autoFocus={!mobileSheet}
+                // The sheet surface is chosen by width, but suppressing the
+                // keyboard is a pointer concern: a narrow fine-pointer window
+                // still needs this field focused.
+                autoFocus={!isCoarsePointerDevice()}
                 autoCapitalize="none"
                 autoCorrect="off"
                 spellCheck={false}
@@ -453,7 +464,7 @@ export function GitModePopover({
           <DrawerContent
             aria-describedby={undefined}
             data-web-shell-git-mode-sheet
-            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
             onClick={(e) => e.stopPropagation()}
             onOpenAutoFocus={(e) => e.preventDefault()}
             onCloseAutoFocus={(e) => {

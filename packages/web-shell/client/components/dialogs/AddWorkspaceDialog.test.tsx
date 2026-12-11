@@ -2578,4 +2578,41 @@ describe('AddWorkspaceDialog', () => {
       matchMediaSpy.mockRestore();
     }
   });
+
+  it('leaves desktop inputs at their compact size on a fine pointer', async () => {
+    // Paired negative control: without it, making the touch class
+    // unconditional would keep the coarse-pointer case green.
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: false,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    try {
+      mount(
+        <AddWorkspaceDialog
+          onClose={vi.fn()}
+          onAdd={vi.fn()}
+          displayNameEnabled
+          gitClone={{ start: vi.fn(), poll: vi.fn(), cancel: vi.fn() }}
+        />,
+      );
+      for (const id of ['#add-workspace-path', '#add-workspace-display-name']) {
+        const tokens = document
+          .querySelector<HTMLInputElement>(id)!
+          .className.split(/\s+/);
+        expect(tokens).not.toContain('h-11');
+        expect(tokens).not.toContain('md:text-base');
+      }
+    } finally {
+      matchMediaSpy.mockRestore();
+    }
+  });
 });

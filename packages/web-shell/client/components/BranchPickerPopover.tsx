@@ -34,6 +34,7 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../i18n';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import {
   isCoarsePointerDevice,
   MODEL_SHEET_QUERY,
@@ -554,8 +555,19 @@ export function BranchPickerPopover({
   const [removingName, setRemovingName] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const sheetBodyRef = useRef<HTMLDivElement>(null);
   const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
   const touchDevice = isCoarsePointerDevice();
+
+  // The sheet cancels Radix's mount autofocus and a coarse pointer skips the
+  // search-input focus, so without this the modal would open with focus still
+  // on the composer behind it. Focus a non-editable container instead.
+  useEffect(() => {
+    if (!mobileSheet || !open) return;
+    queueMicrotask(() => {
+      sheetBodyRef.current?.focus();
+    });
+  }, [mobileSheet, open]);
   // Focus target when leaving the remotes view, so the view switch does not
   // drop keyboard focus to document.body.
   const manageRemotesRef = useRef<HTMLButtonElement>(null);
@@ -770,41 +782,7 @@ export function BranchPickerPopover({
     void fetchBranches();
   }, [open, data, effectiveStatus, listingFetchedAt, fetchBranches]);
 
-  // Radix's dismiss layer listens for Escape on the owner document in the
-  // capture phase and checks only `event.key === 'Escape'` (no IME guard),
-  // so a composition-cancelling Escape in the search/add inputs would both
-  // tear down the view (or the popover) and — via the layer's
-  // preventDefault — swallow the native composition cancel. Mask the key
-  // from the capture-phase listener and restore it before the event
-  // reaches the focused input, mirroring DialogShell.preserveImeEscape.
-  useEffect(() => {
-    if (!open) return;
-    const preserveImeEscape = (event: KeyboardEvent) => {
-      if (
-        event.key !== 'Escape' ||
-        (!event.isComposing && event.keyCode !== 229)
-      ) {
-        return;
-      }
-      Object.defineProperty(event, 'key', {
-        configurable: true,
-        value: 'Process',
-      });
-      document.addEventListener(
-        'keydown',
-        (currentEvent) => {
-          if (currentEvent === event) Reflect.deleteProperty(event, 'key');
-        },
-        { capture: true, once: true },
-      );
-    };
-    window.addEventListener('keydown', preserveImeEscape, { capture: true });
-    return () => {
-      window.removeEventListener('keydown', preserveImeEscape, {
-        capture: true,
-      });
-    };
-  }, [open]);
+  usePreserveImeEscape(open);
 
   const showStatus = useCallback(
     (msg: string, type: 'info' | 'error' | 'success' | 'warning' = 'info') => {
@@ -2306,7 +2284,7 @@ export function BranchPickerPopover({
           ref={contentRef}
           aria-describedby={undefined}
           data-web-shell-branch-picker-sheet
-          className={`${styles.sheet} max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]`}
+          className={`${styles.sheet} max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]`}
           onClick={(e) => e.stopPropagation()}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onEscapeKeyDown={handleEscapeKeyDown}
@@ -2316,7 +2294,14 @@ export function BranchPickerPopover({
               ? t('branchPicker.remotes.title')
               : t('branchPicker.search')}
           </DrawerTitle>
-          {pickerBody}
+          <div
+            ref={sheetBodyRef}
+            tabIndex={-1}
+            className={styles.sheetBody}
+            data-vaul-no-drag
+          >
+            {pickerBody}
+          </div>
         </DrawerContent>
       </Drawer>
     );
@@ -2504,6 +2489,7 @@ function RemotesView({
 }) {
   const { t } = useI18n();
   const backRef = useRef<HTMLButtonElement>(null);
+  const urlInputRef = useRef<HTMLInputElement>(null);
   // The view replaces the branch list, so focus must land inside it rather
   // than on the unmounted rows' former position (document.body).
   useEffect(() => {
@@ -2788,7 +2774,14 @@ function RemotesView({
                 // still false — the house guard shape).
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
                   return;
-                if (e.key === 'Enter' && name.trim() && url.trim()) onAdd();
+                if (e.key !== 'Enter') return;
+                if (name.trim() && url.trim()) {
+                  onAdd();
+                  return;
+                }
+                // The key is labelled Next, so it must advance to the URL
+                // field rather than do nothing while that field is blank.
+                if (name.trim()) urlInputRef.current?.focus();
               }}
               spellCheck={false}
               autoCapitalize="none"
@@ -2798,6 +2791,7 @@ function RemotesView({
               data-testid="remote-add-name"
             />
             <input
+              ref={urlInputRef}
               className={styles.inlineInputField}
               placeholder={t('branchPicker.remotes.urlPlaceholder')}
               value={url}
