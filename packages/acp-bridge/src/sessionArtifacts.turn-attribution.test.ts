@@ -631,20 +631,22 @@ describe('SessionArtifactStore turn attribution', () => {
     await fs.mkdir(path.join(workspace, 'reports'));
     await fs.writeFile(path.join(workspace, 'reports', 'report.md'), 'report');
     await store.upsertMany([{ ...link, source: 'client', clientId: 'owner' }]);
-    const rejected = expect(
-      store.upsertMany(
-        [
-          {
-            title: 'Reports',
-            workspacePath: 'reports',
-            source: 'client',
-            clientId: 'other',
-          },
-          { ...link, source: 'client', clientId: 'other' },
-        ],
-        { validationStrict: true },
-      ),
-    ).rejects.toThrow();
+    const rejected = (async () => {
+      await expect(
+        store.upsertMany(
+          [
+            {
+              title: 'Reports',
+              workspacePath: 'reports',
+              source: 'client',
+              clientId: 'other',
+            },
+            { ...link, source: 'client', clientId: 'other' },
+          ],
+          { validationStrict: true },
+        ),
+      ).rejects.toThrow();
+    })();
     await entered;
     const earlier = store.resolveTurnOrder('earlier');
     resume(workspace);
