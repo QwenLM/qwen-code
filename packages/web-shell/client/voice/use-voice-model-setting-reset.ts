@@ -10,25 +10,35 @@ import type {
   DaemonSettingUpdateResult,
 } from '@qwen-code/sdk/daemon';
 import {
+  qualifiedWorkspaceClient,
   unsetTargetedModelSetting,
   type VoiceWorkspaceTarget,
 } from './voice-workspace-target';
 
 type Scope = 'workspace' | 'user';
+type RoutedModelWriteKey =
+  | 'visionModel'
+  | 'visionBridgeTimeoutMs'
+  | 'imageModel';
 type RevisionSetter = (update: (revision: number) => number) => void;
 type WorkspaceRevisionSetter = (
   update: (revisions: Record<string, number>) => Record<string, number>,
 ) => void;
 
 /**
- * Owns the voice revision bump and the routed override reset so the settings
- * panel can clear model overrides on the workspace that owns them.
+ * Owns the voice revision bump and routed model setting writes/resets so the
+ * settings panel mutates overrides on the workspace that owns them.
  */
 export function useVoiceModelSettingReset(params: {
   client: DaemonClient;
   target: VoiceWorkspaceTarget | null | undefined;
   features: readonly string[];
   sessionIsStandalone: boolean;
+  setWorkspaceSetting: (
+    scope: Scope,
+    key: string,
+    value: unknown,
+  ) => Promise<DaemonSettingUpdateResult>;
   unsetWorkspaceSetting: (
     scope: Scope,
     key: string,
@@ -42,6 +52,16 @@ export function useVoiceModelSettingReset(params: {
     target: VoiceWorkspaceTarget | null | undefined,
     scope: Scope,
   ) => void;
+  writeModelSetting: (
+    scope: Scope,
+    key: RoutedModelWriteKey,
+    value: unknown,
+  ) => Promise<DaemonSettingUpdateResult>;
+  setValue: (
+    scope: Scope,
+    key: string,
+    value: unknown,
+  ) => Promise<DaemonSettingUpdateResult>;
   unsetValue: (scope: Scope, key: string) => Promise<DaemonSettingUpdateResult>;
 } {
   const {
@@ -49,12 +69,44 @@ export function useVoiceModelSettingReset(params: {
     target,
     features,
     sessionIsStandalone,
+    setWorkspaceSetting,
     unsetWorkspaceSetting,
     setVoiceUserRevision,
     setVoiceWorkspaceRevisions,
     isVisionBridgeSetting,
     unavailableMessage,
   } = params;
+
+  const writeModelSetting = useCallback(
+    async (scope: Scope, key: RoutedModelWriteKey, value: unknown) => {
+      if (
+        scope === 'user' ||
+        target?.route === 'legacy-primary' ||
+        // Standalone Settings exposes the primary's workspace model picker.
+        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+      ) {
+        return setWorkspaceSetting(scope, key, value);
+      }
+      const scopedClient = target && qualifiedWorkspaceClient(client, target);
+      if (!scopedClient) throw new Error(unavailableMessage);
+      return scopedClient.setWorkspaceSetting('workspace', key, value);
+    },
+    [
+      client,
+      sessionIsStandalone,
+      setWorkspaceSetting,
+      target,
+      unavailableMessage,
+    ],
+  );
+
+  const setValue = useCallback(
+    (scope: Scope, key: string, value: unknown) =>
+      isVisionBridgeSetting(key) || key === 'imageModel'
+        ? writeModelSetting(scope, key as RoutedModelWriteKey, value)
+        : setWorkspaceSetting(scope, key, value),
+    [isVisionBridgeSetting, setWorkspaceSetting, writeModelSetting],
+  );
 
   const bumpVoiceRevision = useCallback(
     (next: VoiceWorkspaceTarget | null | undefined, scope: Scope) => {
@@ -80,11 +132,7 @@ export function useVoiceModelSettingReset(params: {
             features,
             sessionIsStandalone,
             scope,
-            key: key as
-              | 'visionModel'
-              | 'visionBridgeTimeoutMs'
-              | 'imageModel'
-              | 'voiceModel',
+            key: key as RoutedModelWriteKey | 'voiceModel',
             unsetWorkspaceSetting,
             bumpVoiceRevision,
             unavailableMessage,
@@ -102,5 +150,5 @@ export function useVoiceModelSettingReset(params: {
     ],
   );
 
-  return { bumpVoiceRevision, unsetValue };
+  return { bumpVoiceRevision, writeModelSetting, setValue, unsetValue };
 }

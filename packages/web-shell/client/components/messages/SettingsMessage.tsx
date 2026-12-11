@@ -1913,9 +1913,8 @@ export function SettingsMessage({
                 </span>
                 {category.id !== 'Archived' && (
                   <span className="text-xs tabular-nums text-muted-foreground">
-                    {Math.max(
-                      1,
-                      category.items.filter(
+                    {(() => {
+                      const visibleCount = category.items.filter(
                         (item) =>
                           item.type !== 'model-management' &&
                           (item.type !== 'setting' ||
@@ -1924,8 +1923,14 @@ export function SettingsMessage({
                               scope,
                               workspaceSettingsWritable,
                             )),
-                      ).length,
-                    )}
+                      ).length;
+                      return visibleCount === 0 &&
+                        category.items.some(
+                          (item) => item.type === 'model-management',
+                        )
+                        ? 1
+                        : visibleCount;
+                    })()}
                   </span>
                 )}
               </Button>

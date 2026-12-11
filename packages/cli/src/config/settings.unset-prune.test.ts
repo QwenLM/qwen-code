@@ -340,10 +340,12 @@ describe('Settings unset and empty-parent pruning', () => {
     );
 
     const settings = loadSettings(MOCK_WORKSPACE_DIR);
+    (fs.writeFileSync as Mock).mockClear();
     settings.setValues([
       { scope: SettingScope.User, key: 'ui.theme', value: undefined },
     ]);
     expect(settings.user.settings.ui).toEqual({});
     expect(settings.user.originalSettings.ui).toEqual({});
+    expect(fs.writeFileSync).not.toHaveBeenCalled();
   });
 });

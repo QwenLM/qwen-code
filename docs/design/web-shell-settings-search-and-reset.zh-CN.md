@@ -71,7 +71,7 @@
 - **搜索匹配**（`settings-search.ts`）：不区分大小写，跨所有可见分类匹配本地化与原始 label、本地化与原始 description、原始 schema key、枚举选项的值与本地化/原始文本、语言/主题选项文本、可见的浏览器本地项（`ui.chatWidth`、`ui.arrowKeyHistory`、`ui.browserNotifications`），以及可见的分区卡片（`本地控制`、`Qwen Live`）。
 - **清空与快捷键**：提供一键清空按钮；在搜索框内且有查询词时按 `Escape` 清空搜索，同时阻止 React 与原生事件冒泡，避免误关设置面板。
 - **仅看已修改筛选**：可切换芯片按钮（`aria-pressed`），实时显示当前作用域下生效且存在显式覆盖的可见设置数量（含 `false`、`0` 等假值覆盖；当 `writableScopes` 不包含 `'workspace'` 时，工作区标签页不计入也不展示被忽略的工作区受限项）。切换 `工作区` / `用户` Tab 时保留筛选态并立即切换计数与命中列表。
-- **可见性不变量**：搜索与已修改计数/列表严格基于已过滤的 `categories`（已执行 `HIDDEN_SETTING_KEYS`、`LIVE_SETTING_KEYS` 与宿主 `presentation` 的 `includeItems` / `excludeItems`）和 `isSettingVisibleInScope` 过滤，绝不绕过规则暴露被排除或不在当前作用域可见的项。左侧分类导航的计数徽章复用同一 `isSettingVisibleInScope` 谓词，被作用域隐藏的项不再抬高分类计数；仅含卡片的分类保留既有「至少显示 1」的徽章下限。
+- **可见性不变量**：搜索与已修改计数/列表严格基于已过滤的 `categories`（已执行 `HIDDEN_SETTING_KEYS`、`LIVE_SETTING_KEYS` 与宿主 `presentation` 的 `includeItems` / `excludeItems`）和 `isSettingVisibleInScope` 过滤，绝不绕过规则暴露被排除或不在当前作用域可见的项。左侧分类导航的计数徽章复用同一 `isSettingVisibleInScope` 谓词，当分类内所有设置项在当前作用域均隐藏时准确显示 `0`，仅对只含 `model-management` 卡片的分类保留 `1` 下限。
 - **结果展示与导航**：有搜索词或开启筛选时，顶部以 `role="status"` live region 播报命中总数并提供「清除筛选」按钮，命中项按分类分组并保留分类标题与组内计数；零命中时展示空态与「清除筛选」按钮。点击左侧导航任意分类时自动清空筛选并直接切换至该分类。
 
 ### 行内重置覆盖与值来源元信息

@@ -938,7 +938,7 @@ export class LoadedSettings {
     onScopeCommitted?: (scope: SettingScope) => void,
     assertCanCommit?: () => void,
   ): void {
-    const scopes = new Set<SettingScope>();
+    const dirtyScopes = new Set<SettingScope>();
     const prunedWrites = new Set<string>();
     for (const write of writes) {
       const value =
@@ -963,15 +963,20 @@ export class LoadedSettings {
             undefined,
           );
           prunedWrites.add(`${write.scope}\0${write.key}`);
+          dirtyScopes.add(write.scope);
         }
       } else {
         setNestedPropertySafe(settingsFile.settings, write.key, value);
         setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
+        dirtyScopes.add(write.scope);
       }
-      scopes.add(write.scope);
     }
     this._merged = this.computeMergedSettings();
-    const scopeList = Array.from(scopes);
+    const scopeList = Array.from(dirtyScopes);
+    if (scopeList.length === 0) {
+      assertCanCommit?.();
+      return;
+    }
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {

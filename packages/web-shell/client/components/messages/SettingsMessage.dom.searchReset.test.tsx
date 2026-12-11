@@ -900,4 +900,26 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(generalNav()?.textContent).toContain('2');
     expect(generalRowCount()).toBe(2);
   });
+
+  it('shows 0 in the nav badge when every setting in a category is hidden in the active scope', () => {
+    const container = renderPanel(
+      makeState([outputLanguageSetting('English')], vi.fn()),
+    );
+    const generalNav = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((button) => button.textContent?.includes('General'));
+
+    expect(generalNav()?.textContent).toContain('0');
+    expect(generalNav()?.textContent).not.toContain('1');
+    expect(
+      container.querySelectorAll('section [data-slot="field"]').length,
+    ).toBe(0);
+
+    clickUserTab(container);
+    expect(generalNav()?.textContent).toContain('1');
+    expect(
+      container.querySelectorAll('section [data-slot="field"]').length,
+    ).toBe(1);
+  });
 });
