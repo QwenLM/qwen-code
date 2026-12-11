@@ -11,8 +11,6 @@
 //! single raw byte. TypeScript still re-reads and confirms every reported line
 //! against the real transcript, so the projection is a coarse filter only.
 
-#[cfg(unix)]
-use std::collections::BinaryHeap;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
@@ -34,7 +32,7 @@ use crate::search::{
 };
 #[cfg(unix)]
 use crate::search::{
-    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, TailChunkTask,
+    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, ProbeQueue, TailChunkTask,
     SEARCH_PARALLEL_FILE_MIN_BYTES,
 };
 use crate::sha256::Sha256;
@@ -1063,9 +1061,7 @@ fn run_search_sessions_text(
         raw_slots_used: usize,
         raw_ready: BTreeSet<usize>,
         #[cfg(unix)]
-        active_probes: usize,
-        #[cfg(unix)]
-        continuations: BinaryHeap<TailChunkTask>,
+        probes: ProbeQueue,
     }
 
     impl TextSearchQueue {
@@ -1095,7 +1091,8 @@ fn run_search_sessions_text(
 
         fn is_drained(&self, total: usize) -> bool {
             #[cfg(unix)]
-            let probes_idle = self.active_probes == 0 && self.continuations.is_empty();
+            let probes_idle =
+                !self.probes.has_active_probes() && self.probes.continuations_is_empty();
             #[cfg(not(unix))]
             let probes_idle = true;
             self.next_classify >= total
@@ -1122,9 +1119,7 @@ fn run_search_sessions_text(
         raw_slots_used: 0,
         raw_ready: BTreeSet::new(),
         #[cfg(unix)]
-        active_probes: 0,
-        #[cfg(unix)]
-        continuations: BinaryHeap::new(),
+        probes: ProbeQueue::default(),
     });
     let queue_cv = Condvar::new();
 
@@ -1148,16 +1143,13 @@ fn run_search_sessions_text(
                                 break None;
                             }
                             #[cfg(unix)]
-                            if let Some(tc) = q.continuations.pop() {
+                            if let Some(tc) = q.probes.pop_continuation() {
                                 break Some(Task::TailChunk(tc));
                             }
                             if let Some(&file_idx) = q.raw_ready.iter().next() {
                                 q.raw_ready.remove(&file_idx);
                                 #[cfg(unix)]
-                                if threads > 1
-                                    && candidates_ref[file_idx].2 >= SEARCH_PARALLEL_FILE_MIN_BYTES
-                                {
-                                    q.active_probes += 1;
+                                if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
                                     break Some(Task::LargeProbe(file_idx));
                                 }
                                 break Some(Task::WholeRaw(file_idx));
@@ -1228,7 +1220,7 @@ fn run_search_sessions_text(
                             let immediate_res = match outcome {
                                 LargeProbeOutcome::Immediate(res) => {
                                     let mut q = queue_mu_ref.lock().unwrap();
-                                    q.active_probes -= 1;
+                                    q.probes.finish_probe();
                                     if q.is_drained(total) {
                                         queue_cv_ref.notify_all();
                                     }
@@ -1236,10 +1228,8 @@ fn run_search_sessions_text(
                                 }
                                 LargeProbeOutcome::Tail(tasks) => {
                                     let mut q = queue_mu_ref.lock().unwrap();
-                                    q.active_probes -= 1;
-                                    for tc in tasks {
-                                        q.continuations.push(tc);
-                                    }
+                                    q.probes.finish_probe();
+                                    q.probes.push_continuations(tasks);
                                     queue_cv_ref.notify_all();
                                     None
                                 }

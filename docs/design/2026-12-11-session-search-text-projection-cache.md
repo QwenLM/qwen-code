@@ -114,7 +114,9 @@ For each candidate, in the same mtime-desc / name-asc order as `search-sessions`
    `max_raw_files` misses are scanned by the unchanged legacy matcher (reusing
    one `SearchWorkerScratch` per worker, and fanning out uncached transcripts at
    or above 8 MiB via the shared `probe_large_search_file` /
-   `run_tail_chunk_task` pool on Unix); misses beyond `max_raw_files` emit
+   `run_tail_chunk_task` pool on Unix, whose probe-slot and continuation
+   bookkeeping lives in one shared `ProbeQueue` used by both search loops);
+   misses beyond `max_raw_files` emit
    `NoMatch`, matching today's truncation behavior. Cache hits consume zero raw
    slots.
 
@@ -281,8 +283,12 @@ and ignores exit codes so it never gates or retires the helper binary.
   deliberate: it trades instant full coverage for a bounded worst case and no
   search-path regression.
 - **Background disk work.** The builder reads up to 1 GiB per invocation, at most
-  once per minute per cache directory, with a 5-minute deadline. It is unref'd so
-  it never holds the process open.
+  once per minute per cache directory. The 5-minute deadline is enforced by the
+  spawning parent, not by the builder: the child is detached and unref'd so it
+  never holds the process open, which also means a one-shot CLI can exit before
+  the timer fires and leave a byte-bounded — not wall-clock-bounded — build
+  running. Such an orphan stays safe: its `.tmp` may be reclaimed by another
+  process's prune, and its rename then simply fails.
 - **Disk growth.** Bounded by the per-sidecar cap, the entry count cap, the total
   byte cap and orphan pruning. At the measured 0.51% text ratio the whole store
   projects to roughly 0.5% of its raw size.
@@ -303,14 +309,18 @@ and ignores exit codes so it never gates or retires the helper binary.
   > writing 80-byte `QSS1` skip markers that `parse_header` refuses while
   > `build-search-text` skips with 0 bytes; build budget skipping current entries
   > and resuming across runs; single-file `oversize` reporting; deterministic
-  > mtime-desc raw-slot assignment under parallel workers.
+  > mtime-desc raw-slot assignment under parallel workers; the shared
+  > `ProbeQueue` claim boundary (size threshold and thread count) and its idle
+  > predicate.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
   subtype, multi-part, and cross-part queries) every match the raw fold reports
   survives in the projection fold, with anti-vacuity guards on the number of
   checks, hits, distinct hitting queries, and explicit cross-part hits.
 - TypeScript tests: cold search answers from the legacy matcher and schedules a
-  throttled, in-flight-deduplicated detached build; warm search reuses the
+  throttled, in-flight-deduplicated detached build; the build deadline timer is
+  unref'd, kills a stalled child and frees the in-flight slot so a later search
+  can warm again; warm search reuses the
   projection without rewriting it (sidecar inode stability); stale-candidate
   rejection; append extension parsing only the appended region; truncation,
   same-size/same-mtime inode swap, sub-second nanosecond mtime change, and

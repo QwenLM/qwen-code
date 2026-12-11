@@ -36,6 +36,7 @@ import {
 import {
   resetSessionSearchTextCacheForTesting,
   sessionSearchTextCacheDir,
+  SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
 import { SessionService } from './sessionService.js';
 
@@ -323,6 +324,89 @@ describe.skipIf(!hasLocalScanner)(
 
       setSessionSearchTextBuildForTesting(false);
       expect(await jsReference('needle')).toEqual(cold);
+    });
+
+    it('unrefs the build deadline, kills a stalled build at it, and frees the in-flight slot', async () => {
+      seedThreeSessions();
+      setSessionSearchTextBuildForTesting(true);
+
+      const builderChildren: Array<
+        EventEmitter & {
+          kill: ReturnType<typeof vi.fn>;
+          unref: ReturnType<typeof vi.fn>;
+        }
+      > = [];
+      const realSpawn: SessionSearchSpawn = spawn;
+      setSessionSearchSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: Parameters<SessionSearchSpawn>[2],
+      ) => {
+        spawnArgs.push([...args]);
+        if (args[0] === 'build-search-text') {
+          const fake = Object.assign(new EventEmitter(), {
+            kill: vi.fn(),
+            unref: vi.fn(),
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+          });
+          builderChildren.push(fake);
+          return fake as unknown as ReturnType<SessionSearchSpawn>;
+        }
+        return realSpawn(cmd, args, opts);
+      }) as SessionSearchSpawn);
+
+      // Capture the deadline timer instead of waiting on wall clock: the abort
+      // must be triggered by the code under test, and the timer's own unref is
+      // what keeps a one-shot CLI from being held open by a background build.
+      const realSetTimeout = globalThis.setTimeout;
+      let fireDeadline: (() => void) | undefined;
+      const deadlineUnref = vi.fn();
+      const setTimeoutSpy = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(((
+          handler: TimerHandler,
+          timeout?: number,
+          ...rest: unknown[]
+        ) => {
+          const timer = (
+            realSetTimeout as unknown as (...a: unknown[]) => NodeJS.Timeout
+          )(handler, timeout, ...rest);
+          if (timeout === SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS) {
+            fireDeadline = handler as () => void;
+            const originalUnref = timer.unref.bind(timer);
+            deadlineUnref.mockImplementation(() => originalUnref());
+            (timer as unknown as { unref: () => void }).unref = deadlineUnref;
+          }
+          return timer;
+        }) as unknown as typeof globalThis.setTimeout);
+
+      try {
+        await search('needle');
+        expect(builderChildren).toHaveLength(1);
+        expect(deadlineUnref).toHaveBeenCalledTimes(1);
+        expect(fireDeadline).toBeTypeOf('function');
+
+        // This child never closes on its own, so only the deadline can free the
+        // slot. Without release() in the abort listener the cache would never
+        // warm again for the lifetime of the process. Do not emit 'close' here:
+        // the close listener also releases, which would mask the mutation.
+        fireDeadline?.();
+        expect(builderChildren[0].kill).toHaveBeenCalledWith('SIGTERM');
+
+        const nowSpy = vi
+          .spyOn(Date, 'now')
+          .mockReturnValue(Date.now() + 120_000);
+        await search('needle');
+        expect(builderChildren).toHaveLength(2);
+        nowSpy.mockRestore();
+        builderChildren[0].emit('close', null, 'SIGTERM');
+        builderChildren[1].emit('close', 0, null);
+      } finally {
+        setTimeoutSpy.mockRestore();
+        setSessionSearchTextBuildForTesting(false);
+      }
     });
 
     it('searches a current projection without rewriting it', async () => {

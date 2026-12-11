@@ -2179,6 +2179,54 @@ pub(crate) enum LargeProbeOutcome {
     Tail(Vec<TailChunkTask>),
 }
 
+/// Large-file fan-out bookkeeping shared by both search worker loops. Each loop
+/// keeps its own task ordering and drain predicate, but the probe slot count and
+/// the continuation heap live here so a fix to this protocol cannot land in only
+/// one of the two copies.
+#[cfg(unix)]
+#[derive(Default)]
+pub(crate) struct ProbeQueue {
+    active_probes: usize,
+    continuations: BinaryHeap<TailChunkTask>,
+}
+
+#[cfg(unix)]
+impl ProbeQueue {
+    pub(crate) fn pop_continuation(&mut self) -> Option<TailChunkTask> {
+        self.continuations.pop()
+    }
+
+    /// Claims a probe slot when the file is large enough to fan out.
+    pub(crate) fn claim_probe(&mut self, threads: usize, size: u64) -> bool {
+        if threads > 1 && size >= SEARCH_PARALLEL_FILE_MIN_BYTES {
+            self.active_probes += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Releases a probe slot; returns true when no probe is still running.
+    pub(crate) fn finish_probe(&mut self) -> bool {
+        self.active_probes -= 1;
+        self.active_probes == 0
+    }
+
+    pub(crate) fn push_continuations(&mut self, tasks: Vec<TailChunkTask>) {
+        for tc in tasks {
+            self.continuations.push(tc);
+        }
+    }
+
+    pub(crate) fn has_active_probes(&self) -> bool {
+        self.active_probes > 0
+    }
+
+    pub(crate) fn continuations_is_empty(&self) -> bool {
+        self.continuations.is_empty()
+    }
+}
+
 /// Probes the first `SEARCH_PROBE_BYTES` of a large transcript and either
 /// returns its final result immediately or hands back the `TailChunkTask`s to
 /// fan out across the worker pool. Shared by `search-sessions` and the uncached
@@ -2666,8 +2714,7 @@ pub(crate) fn cmd_search_sessions(
     {
         struct SearchQueueState {
             next_file: usize,
-            active_probes: usize,
-            continuations: BinaryHeap<TailChunkTask>,
+            probes: ProbeQueue,
         }
 
         enum DequeuedTask {
@@ -2688,8 +2735,7 @@ pub(crate) fn cmd_search_sessions(
 
         let queue_mu = Mutex::new(SearchQueueState {
             next_file: 0,
-            active_probes: 0,
-            continuations: BinaryHeap::new(),
+            probes: ProbeQueue::default(),
         });
         let queue_cv = Condvar::new();
 
@@ -2713,22 +2759,20 @@ pub(crate) fn cmd_search_sessions(
                                 if stop_ref.load(Ordering::Relaxed) {
                                     break None;
                                 }
-                                if let Some(tc) = q.continuations.pop() {
+                                if let Some(tc) = q.probes.pop_continuation() {
                                     break Some(DequeuedTask::TailChunk(tc));
                                 }
                                 if q.next_file < total {
                                     let file_idx = q.next_file;
                                     q.next_file += 1;
-                                    if threads > 1
-                                        && candidates_ref[file_idx].2
-                                            >= SEARCH_PARALLEL_FILE_MIN_BYTES
+                                    if q.probes
+                                        .claim_probe(threads, candidates_ref[file_idx].2)
                                     {
-                                        q.active_probes += 1;
                                         break Some(DequeuedTask::LargeProbe(file_idx));
                                     }
                                     break Some(DequeuedTask::WholeFile(file_idx));
                                 }
-                                if q.active_probes == 0 {
+                                if !q.probes.has_active_probes() {
                                     break None;
                                 }
                                 q = queue_cv_ref.wait(q).unwrap();
@@ -2766,10 +2810,10 @@ pub(crate) fn cmd_search_sessions(
                                 let immediate_res = match outcome {
                                     LargeProbeOutcome::Immediate(res) => {
                                         let mut q = queue_mu_ref.lock().unwrap();
-                                        q.active_probes -= 1;
-                                        if q.active_probes == 0
+                                        let probes_idle = q.probes.finish_probe();
+                                        if probes_idle
                                             && q.next_file >= total
-                                            && q.continuations.is_empty()
+                                            && q.probes.continuations_is_empty()
                                         {
                                             queue_cv_ref.notify_all();
                                         }
@@ -2777,10 +2821,8 @@ pub(crate) fn cmd_search_sessions(
                                     }
                                     LargeProbeOutcome::Tail(tasks) => {
                                         let mut q = queue_mu_ref.lock().unwrap();
-                                        q.active_probes -= 1;
-                                        for tc in tasks {
-                                            q.continuations.push(tc);
-                                        }
+                                        q.probes.finish_probe();
+                                        q.probes.push_continuations(tasks);
                                         queue_cv_ref.notify_all();
                                         None
                                     }
@@ -2881,6 +2923,29 @@ pub(crate) fn cmd_search_sessions(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn probe_queue_claims_only_large_files_with_multiple_threads() {
+        let mut q = ProbeQueue::default();
+        assert!(!q.has_active_probes());
+        assert!(q.continuations_is_empty());
+
+        // Exactly at the threshold with more than one thread claims a slot;
+        // one byte below it, or a single thread, must not.
+        assert!(!q.claim_probe(2, SEARCH_PARALLEL_FILE_MIN_BYTES - 1));
+        assert!(!q.claim_probe(1, SEARCH_PARALLEL_FILE_MIN_BYTES));
+        assert!(!q.has_active_probes());
+        assert!(q.claim_probe(2, SEARCH_PARALLEL_FILE_MIN_BYTES));
+        assert!(q.has_active_probes());
+        assert!(q.claim_probe(2, SEARCH_PARALLEL_FILE_MIN_BYTES * 2));
+
+        // finish_probe reports idle only once the last slot is released.
+        assert!(!q.finish_probe());
+        assert!(q.has_active_probes());
+        assert!(q.finish_probe());
+        assert!(!q.has_active_probes());
+    }
+
     #[test]
     fn depth1_rejects_bracket_open_at_root_close_tail() {
         assert!(!verify_disqualified_tail(br#""x":[1}"#, 4));

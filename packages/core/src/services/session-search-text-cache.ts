@@ -19,7 +19,14 @@ const CACHE_ENTRY_SUFFIX = '.qst';
 const TMP_ENTRY_SUFFIX = '.tmp';
 const SESSION_FILE_SUFFIX = '.jsonl';
 const PRUNE_INTERVAL_MS = 5 * 60_000;
-/** Shared deadline for detached projection builds and stranded `.tmp` reclamation. */
+/**
+ * Parent-enforced bound for a detached projection build, reused as the age
+ * threshold for stranded `.tmp` reclamation. The builder itself is byte-bounded
+ * only: it is detached and unref'd, so a one-shot CLI can exit before this timer
+ * fires and leave a build running past it. Such an orphan is still safe — its
+ * `.tmp` may be reclaimed and its rename then fails — but it is not wall-clock
+ * bounded.
+ */
 export const SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS = 5 * 60_000;
 export const SESSION_SEARCH_TEXT_CACHE_MAX_FILES = 4096;
 export const SESSION_SEARCH_TEXT_CACHE_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
