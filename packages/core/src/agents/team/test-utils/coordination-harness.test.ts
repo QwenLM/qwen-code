@@ -1847,16 +1847,15 @@ describe('TeamCoordinationHarness', () => {
         // A distinct batch arrives while the first is read but not yet queued.
         await h.teamManager.sendMessage('leader', 'second report', 'worker');
         read.mockResolvedValueOnce(await readInbox(h.teamName, 'leader'));
-        consume.mockImplementationOnce(async (...args) => {
-          await first;
-          return consumeUnread(...args);
-        });
         const second = h.teamManager.drainLeaderInbox();
-        // An unguarded drain can pass the capacity check after the snapshot.
+        // Let a drain that bypasses the mutex reach consumeUnread before
+        // releasing the first delivery and changing the available capacity.
         await Promise.resolve();
+        const consumesBeforeFirstDelivery = consume.mock.calls.length;
         releaseFirst();
         await Promise.all([first, second]);
 
+        expect(consumesBeforeFirstDelivery).toBe(1);
         expect(callback).toHaveBeenCalledOnce();
         expect(
           (await readInbox(h.teamName, 'leader')).map((m) => m.read),

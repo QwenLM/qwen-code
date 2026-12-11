@@ -120,7 +120,7 @@ import {
 } from '@qwen-code/qwen-code-core/core/environmentContext.js';
 import type { TeamManager } from '@qwen-code/qwen-code-core/agents/team/TeamManager.js';
 import { TeamEventType } from '@qwen-code/qwen-code-core/agents/team/team-events.js';
-import { mkdirSync, realpathSync, statSync } from 'node:fs';
+import { mkdirSync, realpathSync, statSync, write } from 'node:fs';
 import lockfile from 'proper-lockfile';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import * as os from 'node:os';
@@ -567,7 +567,10 @@ import {
   REASONING_EFFORT_NONE,
   type ReasoningSelection,
 } from '../model-configuration.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  sanitizeDaemonLogLine,
+  writeStderrLine,
+} from '../../utils/stdioHelpers.js';
 import {
   buildExtensionMentionContext,
   EXTENSION_CONTEXT_BUDGET,
@@ -14106,6 +14109,18 @@ export class Session implements SessionContext {
     const isCurrent = () => this.#ownsTeamMessage(team);
     team.manager.setLeaderMessageCallback(
       (modelText, displayText, onExpired, acceptedFromInbox) => {
+        // Core coordination notices have no sender to notify on expiry. Keep
+        // them queued through Stop, but honor the binding and queue capacity.
+        const expire =
+          onExpired ??
+          (() => {
+            // A closed stderr pipe must not escape as a stream error.
+            write(
+              process.stderr.fd,
+              `Team coordination notice expired before delivery: ${sanitizeDaemonLogLine(displayText)}\n`,
+              () => {},
+            );
+          });
         // Acknowledged mail survives a transient pause. Only a lost binding
         // can invalidate it; direct deliveries still need their own slot.
         if (
@@ -14114,9 +14129,10 @@ export class Session implements SessionContext {
             !this.#canAcceptMessage(
               'teammate',
               Number(team.manager.hasReservedLeaderInboxSlot()),
+              onExpired === undefined,
             ))
         ) {
-          onExpired?.();
+          expire();
           return;
         }
         // Teammate messages, like session peers, start their own turn and
@@ -14130,7 +14146,7 @@ export class Session implements SessionContext {
           label: truncateNotificationLabel(displayText),
           continuesTodoStopGuardWorkChain: false,
           team,
-          onExpired,
+          onExpired: expire,
         });
         this.#activeWorkChanged();
         void this.#drainNotificationQueue();
@@ -14150,13 +14166,17 @@ export class Session implements SessionContext {
     );
   }
 
-  #canAcceptMessage(kind: 'peer' | 'teammate', reservedSlots = 0): boolean {
+  #canAcceptMessage(
+    kind: 'peer' | 'teammate',
+    reservedSlots = 0,
+    queueWhilePaused = false,
+  ): boolean {
     // Until remote admission settles, an attempted delivery can reenter the queue.
     const returningTurn = kind === 'teammate' && this.#teammateAdmissionPending;
     return (
       !this.disposed &&
       !this.closing &&
-      !this.notificationsPaused &&
+      (!this.notificationsPaused || queueWhilePaused) &&
       this.notificationQueue.filter((item) => item.kind === kind).length +
         reservedSlots +
         Number(returningTurn) <

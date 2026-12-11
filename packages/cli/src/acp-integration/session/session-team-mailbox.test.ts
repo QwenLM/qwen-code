@@ -48,6 +48,10 @@ import {
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 
+vi.mock('node:fs', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs')>();
+  return { ...fs, write: vi.fn(fs.write) };
+});
 vi.mock('node:fs/promises', { spy: true });
 
 describe('Session', () => {
@@ -307,6 +311,87 @@ describe('Session', () => {
     },
   );
 
+  it('delivers a team coordination error once after resuming from Stop', async () => {
+    const team = await TeamCoordinationHarness.create();
+    vi.stubEnv('QWEN_HOME', team.tmpDir);
+    try {
+      const manager = team.teamManager;
+      vi.mocked(mockConfig.getTeamManager).mockReturnValue(manager);
+      const registration = vi.spyOn(manager, 'setLeaderMessageCallback');
+      vi.mocked(mockConfig.onTeamManagerChange).mock.calls[0]?.[0]?.(manager);
+      const researcher = await team.spawnTeammate('researcher');
+      researcher.setStatus(AgentStatus.RUNNING);
+      await manager.sendMessage('researcher', 'Queued while working.');
+      const fault = 'Injected teammate queue failure.';
+      const enqueue = vi
+        .spyOn(researcher, 'enqueueMessage')
+        .mockImplementationOnce(() => {
+          throw new Error(fault);
+        });
+
+      let markStreaming!: () => void;
+      const streaming = new Promise<void>((resolve) => {
+        markStreaming = resolve;
+      });
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockImplementationOnce(
+          async (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) =>
+            createOpenStream(
+              [],
+              request.config.abortSignal,
+              new Promise<void>(() => {}),
+              markStreaming,
+            ),
+        )
+        .mockImplementation(async () => createEmptyStream());
+      const coordinationNotices = () =>
+        vi
+          .mocked(mockChat.sendMessageStream)
+          .mock.calls.filter(([, request]) => {
+            const message = JSON.stringify(request.message);
+            return message.includes('<team_error>') && message.includes(fault);
+          });
+
+      const foreground = session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'Start an investigation.' }],
+      });
+      await streaming;
+      await session.cancelPendingPrompt(undefined, true);
+      await foreground;
+
+      const expireDirect = vi.fn();
+      registration.mock.lastCall?.[0]?.(
+        'Direct plan approval request.',
+        'Plan approval request.',
+        expireDirect,
+      );
+      expect(expireDirect).toHaveBeenCalledOnce();
+      researcher.setStatus(AgentStatus.IDLE);
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      expect(
+        session.enqueuePeerMessage('peer', 'peer', { msgId: 'paused-peer' }),
+      ).toBe(false);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'Resume the investigation.' }],
+      });
+      await vi.waitFor(() => expect(coordinationNotices()).toHaveLength(1));
+      await manager.drainLeaderInbox();
+      await vi.waitFor(() => expect(session.isTurnIdle()).toBe(true));
+      expect(coordinationNotices()).toHaveLength(1);
+    } finally {
+      session.dispose();
+      await team.cleanup();
+    }
+  });
+
   describe('team leader mailbox admission', () => {
     let manager: TeamManager;
     let qwenHome: string;
@@ -345,13 +430,17 @@ describe('Session', () => {
     it.each(['dispose', 'rebind'] as const)(
       'keeps reports unread during a foreground turn before %s',
       async (action) => {
+        let finishForeground!: () => void;
+        const foregroundCanFinish = new Promise<void>((resolve) => {
+          finishForeground = resolve;
+        });
         let markStreaming!: () => void;
         const streaming = new Promise<void>((resolve) => {
           markStreaming = resolve;
         });
         mockChat.sendMessageStream = vi
           .fn()
-          .mockImplementation(
+          .mockImplementationOnce(
             async (
               _model: string,
               request: { config: { abortSignal: AbortSignal } },
@@ -359,16 +448,18 @@ describe('Session', () => {
               createOpenStream(
                 [],
                 request.config.abortSignal,
-                new Promise<void>(() => {}),
+                foregroundCanFinish,
                 markStreaming,
               ),
-          );
+          )
+          .mockImplementation(async () => createEmptyStream());
         const prompt = session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'Investigate first.' }],
         });
         await streaming;
-        await report('This report must stay in the mailbox.');
+        const message = 'This report must stay in the mailbox.';
+        await report(message);
         expect((await readInbox('admission-team', 'leader'))[0]?.read).toBe(
           false,
         );
@@ -383,8 +474,28 @@ describe('Session', () => {
           false,
         );
         expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
-        if (action === 'rebind') await session.cancelPendingPrompt();
+        finishForeground();
         await prompt;
+        if (action === 'rebind') {
+          await manager.drainLeaderInbox();
+          await vi.waitFor(() =>
+            expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2),
+          );
+          expect(
+            vi.mocked(mockChat.sendMessageStream).mock.lastCall?.[1],
+          ).toMatchObject({
+            message: expect.arrayContaining([
+              expect.objectContaining({
+                text: expect.stringContaining(message),
+              }),
+            ]),
+          });
+          expect((await readInbox('admission-team', 'leader'))[0]?.read).toBe(
+            true,
+          );
+          await manager.drainLeaderInbox();
+          expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
+        }
       },
     );
 
@@ -512,7 +623,7 @@ describe('Session', () => {
       changeTeam(manager);
       const deliver = registration.mock.calls.at(-1)![0]!;
       for (let i = 1; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
-        deliver('earlier report', 'earlier report');
+        deliver('earlier report', 'earlier report', () => {});
       }
 
       const expired = vi.fn();
@@ -528,12 +639,20 @@ describe('Session', () => {
         .mockImplementation(async (...args) => {
           if (args[1] === inbox) {
             deliver('direct notice', 'direct notice', expired);
+            deliver('<team_error>Flush failed.</team_error>', 'Flush failed.');
           }
           await fsSync.promises.rename(...args);
         });
+      const write = vi.mocked(fsSync.write).mockImplementation(() => {});
       try {
         await manager.drainLeaderInbox();
+        expect(write).toHaveBeenCalledWith(
+          process.stderr.fd,
+          'Team coordination notice expired before delivery: Flush failed.\n',
+          expect.any(Function),
+        );
       } finally {
+        write.mockReset();
         rename.mockRestore();
       }
 
@@ -631,7 +750,7 @@ describe('Session', () => {
           ),
         );
         for (let i = 2; i < MAX_BACKGROUND_NOTIFICATION_QUEUE; i++) {
-          deliver('queued report', 'queued report');
+          deliver('queued report', 'queued report', () => {});
         }
         const active = (
           session as unknown as {
