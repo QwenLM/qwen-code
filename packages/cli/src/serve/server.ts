@@ -85,6 +85,7 @@ import {
   type ExtraWsRoute,
 } from './acp-http/index.js';
 import { createVoiceWsConnectionHandler } from './voice/voice-ws.js';
+import { createLiveWorkspaceDelegate } from './live-workspace-delegate.js';
 import { createTerminalWsHandler } from './routes/terminal.js';
 import { registerSshWorkspaceBoundary } from './routes/ssh-workspace.js';
 import {
@@ -829,6 +830,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * wiring is assertable on headless hosts too.
    */
   localTerminalOpenAvailable?: boolean;
+  gitWorkspaceCloneAvailable?: boolean;
   /**
    * Reverse tool channel (issue #5626, Phase 2). Shared sender registry that
    * bridges the daemon WS (per-connection `ClientMcpRegistrar`) and the ACP
@@ -938,35 +940,6 @@ export function computeKeepaliveIntervalMs(idleTimeoutMs: number): number {
     KEEPALIVE_MAX_INTERVAL_MS,
   );
   return Math.max(1, Math.min(target, Math.floor(idleTimeoutMs / 2)));
-}
-
-function createLiveWorkspaceDelegate<T extends object>(getTarget: () => T): T {
-  return new Proxy({} as T, {
-    get(_target, property) {
-      const target = getTarget();
-      const value = Reflect.get(target, property, target) as unknown;
-      return typeof value === 'function' ? value.bind(target) : value;
-    },
-    set(_target, property, value) {
-      return Reflect.set(getTarget(), property, value);
-    },
-    has(_target, property) {
-      return Reflect.has(getTarget(), property);
-    },
-    ownKeys() {
-      return Reflect.ownKeys(getTarget());
-    },
-    getOwnPropertyDescriptor(_target, property) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(
-        getTarget(),
-        property,
-      );
-      return descriptor ? { ...descriptor, configurable: true } : undefined;
-    },
-    getPrototypeOf() {
-      return Reflect.getPrototypeOf(getTarget());
-    },
-  });
 }
 
 export function createServeApp(
@@ -1292,6 +1265,9 @@ export function createServeApp(
   // registered, so enabling it for the first time still needs a
   // daemon restart — the setting keeps `requiresRestart: true` for that case.
   let standaloneSessionsAvailable = false;
+  const gitWorkspaceCloneAvailable =
+    deps.createWorkspaceRuntime !== undefined &&
+    (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
   const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
     createServeFeatures({
       opts,
@@ -1419,17 +1395,12 @@ export function createServeApp(
               deps.managedScratchRoot!.canonicalRoot,
             ),
           ),
-      gitWorkspaceCloneAvailable:
-        deps.createWorkspaceRuntime !== undefined && isGitAvailable(),
+      gitWorkspaceCloneAvailable,
       // `realtime_voice` keeps meaning "a native Host can attach": shipped
-      // clients answer it with a macOS install prompt.
-      realtimeVoiceEnabled: () =>
-        liveNativeHostAvailable &&
-        (app.locals as { liveVoiceEnabled?: boolean }).liveVoiceEnabled ===
-          true,
-      realtimeVoiceWebEnabled: () =>
-        (app.locals as { liveVoiceEnabled?: boolean }).liveVoiceEnabled ===
-        true,
+      // clients answer it with a macOS install prompt. `appLocals` also feeds
+      // dynamic capabilities installed after boot (e.g. `session_pr_refresh`).
+      appLocals: app.locals,
+      liveNativeHostAvailable,
       standaloneSessionsAvailable: () => standaloneSessionsAvailable,
       acpHttpEnabled: acpHttpEnabledAtBoot,
       workspaceRuntimeRemovalAvailable:
@@ -3594,10 +3565,9 @@ export function createServeApp(
   });
 
   // Dynamic workspace registration.
-  const workspaceGitCloner =
-    deps.createWorkspaceRuntime !== undefined && isGitAvailable()
-      ? createWorkspaceGitCloner()
-      : undefined;
+  const workspaceGitCloner = gitWorkspaceCloneAvailable
+    ? createWorkspaceGitCloner()
+    : undefined;
   const workspaceManagementHandle = registerWorkspaceManagementRoutes(app, {
     maxRegisteredWorkspaces,
     workspaceRegistry,
@@ -4722,6 +4692,7 @@ export function createServeApp(
           env: primaryRuntimeEffectiveEnv,
           isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
           acquireVoiceLease: acquirePrimaryVoiceLease,
+          recordUsage: (id, u) => primaryBridge.recordSessionModelUsage(id, u),
         }),
       },
       createTerminalWsHandler(webTerminalRegistry, (selector) => {
@@ -4755,6 +4726,7 @@ export function createServeApp(
         env: getRuntimeEffectiveEnv(runtime.env),
         isWorkspaceTrusted: () => runtime.trusted,
         acquireVoiceLease: () => voiceCoordinator.acquire(runtime),
+        recordUsage: (id, u) => runtime.bridge.recordSessionModelUsage(id, u),
       })(ws, req),
   });
   if (acpHandleRef.current) {

@@ -26223,6 +26223,95 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings/getCore resolves non-sensitive declared defaults between user and workspace overrides while ignoring sensitive defaults', async () => {
+    const baseUrlSetting = {
+      name: 'Base URL',
+      description: 'API base',
+      envVar: 'API_BASE_URL',
+      sensitive: false,
+    };
+    const modeSetting = {
+      name: 'Mode',
+      description: 'Mode',
+      envVar: 'MODE',
+      sensitive: false,
+    };
+    const secretSetting = {
+      name: 'Secret',
+      description: 'Secret',
+      envVar: 'API_TOKEN',
+      sensitive: true,
+    };
+    mockExtensionManagerState.extensions = [
+      {
+        id: 'declared-slot',
+        name: 'declared-ext',
+        config: {
+          name: 'declared-ext',
+          version: '1.0.0',
+          settings: [baseUrlSetting, modeSetting, secretSetting],
+        },
+        settings: [baseUrlSetting, modeSetting, secretSetting],
+      },
+    ];
+    mockExtensionManagerState.getExtensionSettingsPathOptions.mockReturnValueOnce(
+      {
+        workspaceDir: process.cwd(),
+        extensionDir: '/extensions/declared-ext',
+        projectDefaults: {
+          API_BASE_URL: 'https://declared.example.com',
+          MODE: 'declared-mode',
+          API_TOKEN: 'leaked-in-repo',
+        },
+      },
+    );
+    vi.mocked(getScopedEnvContents)
+      .mockResolvedValueOnce({ API_BASE_URL: 'https://user.example.com' })
+      .mockResolvedValueOnce({ MODE: 'host-workspace' });
+
+    const { agent, agentPromise } =
+      await bootCoreSettingsAgent(makeCoreSettings());
+    try {
+      await expect(
+        agent.extMethod('qwen/settings/getCore', {}),
+      ).resolves.toMatchObject({
+        extensions: [
+          {
+            id: 'declared-slot',
+            settings: [
+              {
+                envVar: 'API_BASE_URL',
+                userValue: 'https://user.example.com',
+                workspaceValue: undefined,
+                effectiveValue: 'https://declared.example.com',
+                effectiveScope: 'workspace',
+                hasUserValue: true,
+                hasWorkspaceValue: false,
+              },
+              {
+                envVar: 'MODE',
+                workspaceValue: 'host-workspace',
+                effectiveValue: 'host-workspace',
+                effectiveScope: 'workspace',
+                hasWorkspaceValue: true,
+              },
+              {
+                envVar: 'API_TOKEN',
+                effectiveValue: undefined,
+                effectiveScope: undefined,
+                hasUserValue: false,
+                hasWorkspaceValue: false,
+              },
+            ],
+          },
+        ],
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setExtensionSetting uses request-workspace trust and rejects untrusted workspace writes', async () => {
     const untrustedSettings = makeCoreSettings();
     (untrustedSettings as unknown as { isTrusted: boolean }).isTrusted = false;
@@ -36980,6 +37069,94 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
       'hidden-goal',
     );
     expect(lastSessionMock?.sendUpdate).not.toHaveBeenCalled();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('forwards a valid promptReconciliation target and echoes its verdict in loadSession _meta', async () => {
+    const target = {
+      v: 1 as const,
+      promptId: 'dangling-acp',
+      at: 100,
+      tailUuid: 'u1',
+      latestOtherTerminalAt: 50,
+      wedgedOtherTerminal: false,
+    };
+    const verdict = { ...target, outcome: 'completed' as const };
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages: [] },
+    });
+    const readProjection = innerConfig.getSessionService()
+      .readRestoreProjection as ReturnType<typeof vi.fn>;
+    readProjection.mockResolvedValue({
+      sessionId: 'persisted-1',
+      filePath: '/tmp/session.jsonl',
+      startTime: '2026-07-16T00:00:00.000Z',
+      lastUpdated: '2026-07-16T00:00:02.000Z',
+      runtime: {
+        apiHistory: [],
+        uiTelemetryEvents: [],
+        recording: { lastCompletedUuid: 'a1', turnParentUuids: [] },
+        goalRecords: [],
+        initialTurn: 0,
+        backgroundNotificationTaskIds: [],
+      },
+      replay: { records: [], gaps: [], hasMore: false },
+      promptReconciliation: verdict,
+    });
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+      _meta: {
+        'qwen.session.loadReplayMode': 'bulk',
+        'qwen.session.promptReconciliation': target,
+      },
+    })) as { _meta?: Record<string, unknown> };
+
+    expect(readProjection).toHaveBeenCalledWith(
+      'persisted-1',
+      expect.objectContaining({ promptReconciliation: target }),
+    );
+    expect(response._meta?.['qwen.session.loadReplay']).toBeDefined();
+    expect(response._meta?.['qwen.session.promptReconciliation']).toEqual(
+      verdict,
+    );
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('ignores a malformed promptReconciliation target in loadSession _meta', async () => {
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages: [] },
+    });
+    const readProjection = innerConfig.getSessionService()
+      .readRestoreProjection as ReturnType<typeof vi.fn>;
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+      _meta: {
+        'qwen.session.loadReplayMode': 'bulk',
+        'qwen.session.promptReconciliation': { v: 1, promptId: '' },
+      },
+    })) as { _meta?: Record<string, unknown> };
+
+    const passedOptions = readProjection.mock.calls[0]?.[1] as
+      | Record<string, unknown>
+      | undefined;
+    expect(passedOptions?.['promptReconciliation']).toBeUndefined();
+    expect(
+      response._meta?.['qwen.session.promptReconciliation'],
+    ).toBeUndefined();
 
     mockConnectionState.resolve();
     await agentPromise;

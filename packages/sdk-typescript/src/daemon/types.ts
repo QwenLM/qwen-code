@@ -1158,9 +1158,12 @@ export interface DaemonStatusReport {
     channelIdleTimeoutMs: number;
     sessionIdleTimeoutMs: number;
     /**
-     * Grace period after a prompt settles before an otherwise-idle session may
-     * be auto-closed, in ms. `0` means the feature is disabled and the session
-     * closes immediately. Additive — older daemons omit this field.
+     * Grace period after a prompt settles or the last registered client
+     * detaches before an otherwise-idle session may be auto-closed, in ms. `0`
+     * means immediate close. Detached retention may still be released early by
+     * hard/critical memory pressure, `maxSessions` admission eviction, worktree
+     * reset, condemned-channel drain, or explicit teardown. Additive — older
+     * daemons omit this field.
      */
     sessionPromptSettledCloseGraceMs?: number;
     acpConnectionCap: number | null;
@@ -1621,6 +1624,8 @@ export interface DaemonSessionPrActivity {
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: DaemonSessionPrReviewDecision;
   latestComment?: DaemonSessionPrCommentActivity;
   unresolvedReviewThreads?: number;
@@ -6663,7 +6668,13 @@ export interface ExtensionArchiveInstallRequest {
 
 export type ExtensionInitialActivation =
   | { scope: 'user' }
-  | { scope: 'workspace'; workspaceId: string };
+  | { scope: 'workspace'; workspaceId: string; versioned?: false }
+  | {
+      scope: 'workspace';
+      workspaceId: string;
+      versioned: true;
+      declarationOwned?: boolean;
+    };
 
 export interface ExtensionManagementInstallRequest
   extends ExtensionInstallRequest {
@@ -6714,6 +6725,8 @@ export interface WorkspaceExtensionProjection {
   trusted: boolean;
   desiredGeneration: number;
   appliedGeneration: number;
+  desiredManifestRevision: string | null;
+  appliedManifestRevision: string | null;
   extensions: WorkspaceExtensionProjectionEntry[];
 }
 
@@ -6767,6 +6780,9 @@ export interface ExtensionOperationResult {
   source?: string;
   name?: string;
   version?: string;
+  extensionId?: string;
+  versionKey?: string;
+  versionSlot?: string;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   refreshed?: number;

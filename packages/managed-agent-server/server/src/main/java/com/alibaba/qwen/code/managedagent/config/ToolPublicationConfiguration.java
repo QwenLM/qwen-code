@@ -65,7 +65,7 @@ public class ToolPublicationConfiguration {
                 required(settings.getExecutionBytes(), "execution byte capacity"), ToolPublicationContract.PRODUCER_BYTES));
         var store = new ToolPublicationDataStore(jdbc, manager, grants, sessions, objects,
                 settings.getOperationTimeout(), settings.getClaimTimeout(), budget);
-        store.configureTracer(tracer == null ? ManagedTracer.NOOP : tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        store.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         return store;
     }
 
