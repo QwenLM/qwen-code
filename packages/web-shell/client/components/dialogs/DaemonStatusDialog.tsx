@@ -4,11 +4,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type PointerEvent,
-  type ReactNode,
 } from 'react';
 import { StandaloneContext } from '../../config/standalone';
 import {
@@ -232,6 +232,268 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     clearSelection,
   );
 
+  // Memoize per-chart series arrays and bucket timestamps on `[series, t]` so
+  // bucket-crossing hover sweeps keep stable identities and hit SvgLineChart's
+  // path and timeRange memos across all 12 charts instead of rebuilding ~26
+  // SVG paths on every crossing.
+  const { times, firstTime, lastTime, windowSpan, charts } = useMemo(() => {
+    if (series.length === 0) {
+      return {
+        times: [] as number[],
+        firstTime: undefined as number | undefined,
+        lastTime: undefined as number | undefined,
+        windowSpan: '',
+        charts: [] as Array<{
+          titleKey: string;
+          helpKey: string;
+          format: (v: number) => string;
+          lines: ChartSeries[];
+        }>,
+      };
+    }
+    const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
+      series.map(pick);
+    // Bucket timestamps drive the hover tooltip, x-axis ticks, and sync bar.
+    const nextTimes = series.map((b) => b.t);
+    const nextFirst = nextTimes[0];
+    const nextLast = nextTimes[nextTimes.length - 1];
+    const nextSpan =
+      nextTimes.length > 1 && nextFirst !== undefined && nextLast !== undefined
+        ? formatTimeSpan(nextLast - nextFirst)
+        : '';
+    return {
+      times: nextTimes,
+      firstTime: nextFirst,
+      lastTime: nextLast,
+      windowSpan: nextSpan,
+      charts: [
+        {
+          titleKey: 'daemon.charts.concurrency',
+          helpKey: 'daemon.charts.concurrency.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.activePrompts'),
+              values: col((b) => b.activePrompts),
+              color: 'var(--primary)',
+            },
+            {
+              label: t('daemon.charts.queuedPrompts'),
+              values: col((b) => b.queuedPrompts),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.activeSessions'),
+              values: col((b) => b.activeSessions),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.requests',
+          helpKey: 'daemon.charts.requests.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.reqTotal'),
+              values: col((b) => b.requests),
+              color: 'var(--success-color)',
+            },
+            {
+              label: t('daemon.charts.reqErrors'),
+              values: col((b) => b.errors),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.reqRejected'),
+              values: col((b) => b.rateLimitRejected),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.apiLatency',
+          helpKey: 'daemon.charts.apiLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: 'p50',
+              values: col((b) => b.latencyP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.latencyP95Ms),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.llmLatency',
+          helpKey: 'daemon.charts.llmLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: 'p50',
+              values: col((b) => b.llmApiP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.llmApiP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        // Model API health: provider-side errors vs. the automatic retries that
+        // absorb them. `?? 0` guards a report from a daemon predating these
+        // fields (older daemon, newer web shell) so the chart reads clean zero
+        // rather than gapping.
+        {
+          titleKey: 'daemon.charts.apiHealth',
+          helpKey: 'daemon.charts.apiHealth.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.apiErrors'),
+              values: col((b) => b.llmApiErrors ?? 0),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.apiRetries'),
+              values: col((b) => b.llmApiRetries ?? 0),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.promptLatency',
+          helpKey: 'daemon.charts.promptLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: t('daemon.charts.queueWait'),
+              values: col((b) => b.promptQueueWaitP95Ms),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.promptDuration'),
+              values: col((b) => b.promptDurationP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.eventLoop',
+          helpKey: 'daemon.charts.eventLoop.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: t('daemon.charts.eventLoopLag'),
+              values: col((b) => b.eventLoopLagP99Ms),
+              color: 'var(--error-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.cpu',
+          helpKey: 'daemon.charts.cpu.help',
+          format: formatPercent,
+          lines: [
+            {
+              label: t('daemon.charts.cpuDaemon'),
+              values: col((b) => b.cpuPercent),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.cpuChild'),
+              values: col((b) => b.childCpuPercent),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.memory',
+          helpKey: 'daemon.charts.memory.help',
+          format: formatBytes,
+          lines: [
+            {
+              label: t('daemon.charts.rssDaemon'),
+              values: col((b) => b.rssBytes),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.heap'),
+              values: col((b) => b.heapUsedBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.rssChild'),
+              values: col((b) => b.childRssBytes),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.pipe',
+          helpKey: 'daemon.charts.pipe.help',
+          format: formatBytes,
+          lines: [
+            {
+              label: t('daemon.charts.pipeIn'),
+              values: col((b) => b.pipeInBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.pipeOut'),
+              values: col((b) => b.pipeOutBytes),
+              color: 'var(--success-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.connections',
+          helpKey: 'daemon.charts.connections.help',
+          format: formatCount,
+          lines: [
+            {
+              label: 'SSE',
+              values: col((b) => b.sseConnections),
+              color: 'var(--primary)',
+            },
+            {
+              label: 'WS',
+              values: col((b) => b.wsConnections),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'ACP',
+              values: col((b) => b.acpConnections),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.tokens',
+          helpKey: 'daemon.charts.tokens.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.tokensIn'),
+              values: col((b) => b.tokensIn),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.tokensOut'),
+              values: col((b) => b.tokensOut),
+              color: 'var(--success-color)',
+            },
+          ],
+        },
+      ],
+    };
+  }, [series, t]);
+
   if (series.length === 0) {
     return (
       <Card title={t('daemon.charts.title')}>
@@ -239,16 +501,6 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
       </Card>
     );
   }
-  const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
-    series.map(pick);
-  // Bucket timestamps drive the hover tooltip, x-axis ticks, and sync bar.
-  const times = series.map((b) => b.t);
-  const firstTime = times[0];
-  const lastTime = times[times.length - 1];
-  const windowSpan =
-    times.length > 1 && firstTime !== undefined && lastTime !== undefined
-      ? formatTimeSpan(lastTime - firstTime)
-      : '';
   const activeTimestamp =
     resolvedIndex !== null ? series[resolvedIndex]?.t : undefined;
 
@@ -300,28 +552,6 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
     setSelection((prev) => (prev && prev.mode !== 'pin' ? null : prev));
   };
 
-  const chart = (
-    titleKey: string,
-    format: (v: number) => string,
-    lines: ChartSeries[],
-    helpKey: string,
-  ): ReactNode => (
-    <Card title={t(titleKey)} help={t(helpKey)}>
-      <SvgLineChart
-        series={lines}
-        timestamps={times}
-        format={format}
-        ariaLabel={t(titleKey)}
-        peakLabel={t('daemon.charts.peak')}
-        syncedIndex={resolvedIndex}
-        syncedPinned={isPinned}
-        showTooltip={selection?.sourceId === titleKey}
-        onActiveIndexChange={(idx, mode) =>
-          handleChartActiveChange(titleKey, idx, mode)
-        }
-      />
-    </Card>
-  );
   return (
     <div className={styles.metricsChartsWrap}>
       <div
@@ -383,229 +613,23 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
         className={`${styles.grid} ${styles.chartsGrid}`}
         onPointerLeave={handleGridPointerLeave}
       >
-        {chart(
-          'daemon.charts.concurrency',
-          formatCount,
-          [
-            {
-              label: t('daemon.charts.activePrompts'),
-              values: col((b) => b.activePrompts),
-              color: 'var(--primary)',
-            },
-            {
-              label: t('daemon.charts.queuedPrompts'),
-              values: col((b) => b.queuedPrompts),
-              color: 'var(--warning-color)',
-            },
-            {
-              label: t('daemon.charts.activeSessions'),
-              values: col((b) => b.activeSessions),
-              color: 'var(--muted-foreground)',
-            },
-          ],
-          'daemon.charts.concurrency.help',
-        )}
-        {chart(
-          'daemon.charts.requests',
-          formatCount,
-          [
-            {
-              label: t('daemon.charts.reqTotal'),
-              values: col((b) => b.requests),
-              color: 'var(--success-color)',
-            },
-            {
-              label: t('daemon.charts.reqErrors'),
-              values: col((b) => b.errors),
-              color: 'var(--error-color)',
-            },
-            {
-              label: t('daemon.charts.reqRejected'),
-              values: col((b) => b.rateLimitRejected),
-              color: 'var(--warning-color)',
-            },
-          ],
-          'daemon.charts.requests.help',
-        )}
-        {chart(
-          'daemon.charts.apiLatency',
-          formatDurationMs,
-          [
-            {
-              label: 'p50',
-              values: col((b) => b.latencyP50Ms),
-              color: 'var(--agent-blue-400)',
-            },
-            {
-              label: 'p95',
-              values: col((b) => b.latencyP95Ms),
-              color: 'var(--warning-color)',
-            },
-          ],
-          'daemon.charts.apiLatency.help',
-        )}
-        {chart(
-          'daemon.charts.llmLatency',
-          formatDurationMs,
-          [
-            {
-              label: 'p50',
-              values: col((b) => b.llmApiP50Ms),
-              color: 'var(--agent-blue-400)',
-            },
-            {
-              label: 'p95',
-              values: col((b) => b.llmApiP95Ms),
-              color: 'var(--primary)',
-            },
-          ],
-          'daemon.charts.llmLatency.help',
-        )}
-        {/* Model API health: provider-side errors vs. the automatic retries that
-          absorb them. `?? 0` guards a report from a daemon predating these
-          fields (older daemon, newer web shell) so the chart reads clean zero
-          rather than gapping. */}
-        {chart(
-          'daemon.charts.apiHealth',
-          formatCount,
-          [
-            {
-              label: t('daemon.charts.apiErrors'),
-              values: col((b) => b.llmApiErrors ?? 0),
-              color: 'var(--error-color)',
-            },
-            {
-              label: t('daemon.charts.apiRetries'),
-              values: col((b) => b.llmApiRetries ?? 0),
-              color: 'var(--warning-color)',
-            },
-          ],
-          'daemon.charts.apiHealth.help',
-        )}
-        {chart(
-          'daemon.charts.promptLatency',
-          formatDurationMs,
-          [
-            {
-              label: t('daemon.charts.queueWait'),
-              values: col((b) => b.promptQueueWaitP95Ms),
-              color: 'var(--warning-color)',
-            },
-            {
-              label: t('daemon.charts.promptDuration'),
-              values: col((b) => b.promptDurationP95Ms),
-              color: 'var(--primary)',
-            },
-          ],
-          'daemon.charts.promptLatency.help',
-        )}
-        {chart(
-          'daemon.charts.eventLoop',
-          formatDurationMs,
-          [
-            {
-              label: t('daemon.charts.eventLoopLag'),
-              values: col((b) => b.eventLoopLagP99Ms),
-              color: 'var(--error-color)',
-            },
-          ],
-          'daemon.charts.eventLoop.help',
-        )}
-        {chart(
-          'daemon.charts.cpu',
-          formatPercent,
-          [
-            {
-              label: t('daemon.charts.cpuDaemon'),
-              values: col((b) => b.cpuPercent),
-              color: 'var(--muted-foreground)',
-            },
-            {
-              label: t('daemon.charts.cpuChild'),
-              values: col((b) => b.childCpuPercent),
-              color: 'var(--primary)',
-            },
-          ],
-          'daemon.charts.cpu.help',
-        )}
-        {chart(
-          'daemon.charts.memory',
-          formatBytes,
-          [
-            {
-              label: t('daemon.charts.rssDaemon'),
-              values: col((b) => b.rssBytes),
-              color: 'var(--muted-foreground)',
-            },
-            {
-              label: t('daemon.charts.heap'),
-              values: col((b) => b.heapUsedBytes),
-              color: 'var(--agent-blue-400)',
-            },
-            {
-              label: t('daemon.charts.rssChild'),
-              values: col((b) => b.childRssBytes),
-              color: 'var(--primary)',
-            },
-          ],
-          'daemon.charts.memory.help',
-        )}
-        {chart(
-          'daemon.charts.pipe',
-          formatBytes,
-          [
-            {
-              label: t('daemon.charts.pipeIn'),
-              values: col((b) => b.pipeInBytes),
-              color: 'var(--agent-blue-400)',
-            },
-            {
-              label: t('daemon.charts.pipeOut'),
-              values: col((b) => b.pipeOutBytes),
-              color: 'var(--success-color)',
-            },
-          ],
-          'daemon.charts.pipe.help',
-        )}
-        {chart(
-          'daemon.charts.connections',
-          formatCount,
-          [
-            {
-              label: 'SSE',
-              values: col((b) => b.sseConnections),
-              color: 'var(--primary)',
-            },
-            {
-              label: 'WS',
-              values: col((b) => b.wsConnections),
-              color: 'var(--agent-blue-400)',
-            },
-            {
-              label: 'ACP',
-              values: col((b) => b.acpConnections),
-              color: 'var(--muted-foreground)',
-            },
-          ],
-          'daemon.charts.connections.help',
-        )}
-        {chart(
-          'daemon.charts.tokens',
-          formatCount,
-          [
-            {
-              label: t('daemon.charts.tokensIn'),
-              values: col((b) => b.tokensIn),
-              color: 'var(--agent-blue-400)',
-            },
-            {
-              label: t('daemon.charts.tokensOut'),
-              values: col((b) => b.tokensOut),
-              color: 'var(--success-color)',
-            },
-          ],
-          'daemon.charts.tokens.help',
-        )}
+        {charts.map((c) => (
+          <Card key={c.titleKey} title={t(c.titleKey)} help={t(c.helpKey)}>
+            <SvgLineChart
+              series={c.lines}
+              timestamps={times}
+              format={c.format}
+              ariaLabel={t(c.titleKey)}
+              peakLabel={t('daemon.charts.peak')}
+              syncedIndex={resolvedIndex}
+              syncedPinned={isPinned}
+              showTooltip={selection?.sourceId === c.titleKey}
+              onActiveIndexChange={(idx, mode) =>
+                handleChartActiveChange(c.titleKey, idx, mode)
+              }
+            />
+          </Card>
+        ))}
       </div>
     </div>
   );

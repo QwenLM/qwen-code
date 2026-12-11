@@ -478,14 +478,18 @@ describe('SvgLineChart', () => {
     ).toBe('true');
 
     // Scrolling the plot 240px below the sticky bar (>= 112px clearance) flips
-    // it upward without requiring a new pointer event.
+    // it upward without requiring a new pointer event, and a bubbling document
+    // scroll measures placement once (no duplicate window scroll listener).
     mockSvgRect(svg, 300, 340);
+    const rectSpy = vi.spyOn(svg, 'getBoundingClientRect');
     act(() => {
-      window.dispatchEvent(new Event('scroll'));
+      document.dispatchEvent(new Event('scroll', { bubbles: true }));
     });
     expect(
       el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
     ).toBe('false');
+    expect(rectSpy).toHaveBeenCalledTimes(1);
+    rectSpy.mockRestore();
 
     // Resizing the viewport so the plot sits back within 112px of the sticky
     // bar re-evaluates placement and flips it below again.
@@ -496,6 +500,59 @@ describe('SvgLineChart', () => {
     expect(
       el.querySelector('[role="tooltip"]')?.getAttribute('data-tooltip-below'),
     ).toBe('true');
+  });
+
+  it('inverts the SVG PAD inset so tapping edge dots on a 180-bucket window lands on the exact bucket', () => {
+    const values = Array.from({ length: 180 }, (_, i) => i + 1);
+    const el = render(
+      <SvgLineChart series={[{ label: 'Lag', values, color: 'var(--a)' }]} />,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    mockSvgRect(svg, 300);
+
+    // Rendered oldest dot sits at x = 3 / 320 * 300; newest at 317 / 320 * 300.
+    const oldestX = (3 / 320) * 300;
+    const newestX = (317 / 320) * 300;
+
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 120,
+          clientX: oldestX,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 120,
+          clientX: oldestX,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-active-index="0"]')).not.toBeNull();
+
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 121,
+          clientX: newestX,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 121,
+          clientX: newestX,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-active-index="179"]')).not.toBeNull();
   });
 
   it('ignores multi-touch gestures so pinch-zoom never pins or dismisses a chart readout', () => {

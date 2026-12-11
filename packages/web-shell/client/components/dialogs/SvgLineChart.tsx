@@ -545,7 +545,6 @@ export function SvgLineChart({
       if (!svg) return;
       if (
         e.target === document ||
-        e.target === window ||
         (e.target instanceof Node && e.target.contains(svg))
       ) {
         syncTooltipPlacement();
@@ -555,11 +554,9 @@ export function SvgLineChart({
       capture: true,
       passive: true,
     });
-    window.addEventListener('scroll', syncTooltipPlacement, { passive: true });
     window.addEventListener('resize', syncTooltipPlacement, { passive: true });
     return () => {
       document.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('scroll', syncTooltipPlacement);
       window.removeEventListener('resize', syncTooltipPlacement);
     };
   }, [active, showTooltip, syncTooltipPlacement]);
@@ -569,7 +566,10 @@ export function SvgLineChart({
     if (!svg || maxLen === 0) return null;
     const rect = svg.getBoundingClientRect();
     if (rect.width === 0) return null;
-    const rel = (clientX - rect.left) / rect.width;
+    // Invert `xAt(i) = PAD + (i / (maxLen - 1)) * INNER_W` over `VIEW_W` so
+    // tapping or hovering edge dots on full 180-bucket windows lands on the
+    // exact bucket under the pointer instead of drifting inward.
+    const rel = (((clientX - rect.left) / rect.width) * VIEW_W - PAD) / INNER_W;
     return Math.max(0, Math.min(maxLen - 1, Math.round(rel * (maxLen - 1))));
   };
 

@@ -800,14 +800,15 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
       expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
 
-      // Click opens the popover inside the dedicated portal root.
+      // Click opens the popover inside the dedicated portal root with its
+      // explanation copy rendered in the portaled body.
       act(() => {
         trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
       });
       expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      expect(
-        portalRoot.querySelector('[data-info-hint-popover]'),
-      ).not.toBeNull();
+      const openedPop = portalRoot.querySelector('[data-info-hint-popover]')!;
+      expect(openedPop).not.toBeNull();
+      expect(openedPop.textContent).toBe(trigger.getAttribute('aria-label'));
 
       // Escape closes the popover and resets aria-expanded.
       act(() => {
@@ -817,6 +818,32 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
       });
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
       expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+
+      // Verify the two disambiguation help bubbles render their copy inside
+      // the portaled PopoverContent body (not only on the trigger aria-label).
+      for (const expectedCopy of [
+        'Each failed attempt = 1 error',
+        'NOT model calls',
+      ]) {
+        const disambigTrigger = container.querySelector<HTMLButtonElement>(
+          `[data-info-hint-trigger][aria-label*="${expectedCopy}"]`,
+        )!;
+        expect(disambigTrigger).not.toBeNull();
+        act(() => {
+          disambigTrigger.dispatchEvent(
+            new MouseEvent('click', { bubbles: true }),
+          );
+        });
+        expect(
+          portalRoot.querySelector('[data-info-hint-popover]')!.textContent,
+        ).toContain(expectedCopy);
+        act(() => {
+          disambigTrigger.dispatchEvent(
+            new MouseEvent('click', { bubbles: true }),
+          );
+        });
+        expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+      }
 
       // Re-open, then click trigger again to toggle off cleanly.
       act(() => {
@@ -1217,6 +1244,60 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
     });
     expect(bar.getAttribute('data-sync-mode')).toBe('pinned');
     expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
+  });
+
+  it('memoizes per-chart series and timestamps across bucket-crossing hover sweeps so SVG paths are not rebuilt', () => {
+    summaryState = {
+      report: summaryWithSeries(40),
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    act(() => {
+      container!
+        .querySelector('#daemon-tab-metrics')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const svgs = Array.from(
+      container!.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
+    );
+    expect(svgs).toHaveLength(12);
+    for (const svg of svgs) {
+      svg.getBoundingClientRect = () =>
+        ({
+          left: 0,
+          top: 220,
+          right: 300,
+          bottom: 360,
+          width: 300,
+          height: 140,
+          x: 0,
+          y: 220,
+          toJSON: () => ({}),
+        }) as DOMRect;
+    }
+
+    const toFixedSpy = vi.spyOn(Number.prototype, 'toFixed');
+    try {
+      for (const clientX of [10, 150, 290]) {
+        const move = new MouseEvent('pointermove', {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY: 260,
+        });
+        Object.defineProperty(move, 'pointerType', { value: 'mouse' });
+        act(() => {
+          svgs[0]!.dispatchEvent(move);
+        });
+      }
+      // Without memoizing `lines` and `times` in MetricsCharts, 3 crossings
+      // across 26 series x 40 buckets x 2 coords would invoke toFixed > 6,000
+      // times; with memo hits only active legend/tooltip formatters call it.
+      expect(toFixedSpy.mock.calls.length).toBeLessThan(200);
+    } finally {
+      toFixedSpy.mockRestore();
+    }
   });
 
   it('pins narrow-viewport horizontal scrolling, flush tab hairline, and sync-bar overflow guards in DaemonStatusDialog.module.css', () => {
