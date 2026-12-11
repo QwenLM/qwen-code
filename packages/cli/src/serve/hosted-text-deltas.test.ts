@@ -327,7 +327,7 @@ describe('HostedTextDeltaStream coalescing', () => {
     vi.useRealTimers();
   });
 
-  function fakeStream() {
+  function fakeStream(onFirstDelta?: () => void) {
     const commits: string[] = [];
     const append = vi.fn(async () => undefined as void);
     const session = {
@@ -352,7 +352,7 @@ describe('HostedTextDeltaStream coalescing', () => {
     return {
       commits,
       append,
-      stream: new HostedTextDeltaStream(session, 'turn-1'),
+      stream: new HostedTextDeltaStream(session, 'turn-1', onFirstDelta),
     };
   }
 
@@ -459,5 +459,33 @@ describe('HostedTextDeltaStream coalescing', () => {
     await expect(stream.retract()).rejects.toThrow('store failed');
     await expect(stream.takeMessageId()).rejects.toThrow('store failed');
     expect(commits).toEqual(['a']);
+  });
+
+  it('notifies onFirstDelta once per message and re-arms after takeMessageId or retract', async () => {
+    const onFirstDelta = vi.fn();
+    const { stream, append } = fakeStream(onFirstDelta);
+
+    await stream.delta('first');
+    expect(onFirstDelta).toHaveBeenCalledTimes(1);
+
+    await stream.delta(' second');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(onFirstDelta).toHaveBeenCalledTimes(1);
+
+    // Oversized first delta on the next message splits across two chunks but notifies once.
+    await stream.takeMessageId();
+    await stream.delta('x'.repeat(4000));
+    expect(onFirstDelta).toHaveBeenCalledTimes(2);
+
+    // Retraction re-arms the notification for the replayed attempt.
+    await stream.retract();
+    await stream.delta('replay');
+    expect(onFirstDelta).toHaveBeenCalledTimes(3);
+
+    // A failed first commit must not invoke onFirstDelta.
+    await stream.takeMessageId();
+    append.mockRejectedValueOnce(new Error('store failed'));
+    await expect(stream.delta('boom')).rejects.toThrow('store failed');
+    expect(onFirstDelta).toHaveBeenCalledTimes(3);
   });
 });
