@@ -1896,6 +1896,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'daemon.charts.tokensIn': 'Input',
   'daemon.charts.tokensOut': 'Output',
   'daemon.charts.peak': 'peak',
+  'daemon.charts.syncBarLabel': 'Synchronized timeline',
+  'daemon.charts.syncLive': 'Live',
+  'daemon.charts.syncComparing': 'Comparing',
+  'daemon.charts.syncPinned': 'Pinned',
+  'daemon.charts.syncHint': 'Hover or tap any chart to align timelines',
+  'daemon.charts.syncClear': 'Clear',
   'daemon.charts.concurrency.help':
     'Live load at each sample: prompts running now, prompts queued (accepted but not yet dispatched), and active sessions. Queued rising above active is backpressure.',
   'daemon.charts.requests.help':
