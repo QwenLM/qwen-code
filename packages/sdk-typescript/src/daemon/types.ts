@@ -1451,6 +1451,7 @@ export interface DaemonStatusReport {
       };
     };
     housekeeping?: DaemonHousekeepingSnapshot;
+    /** Optional daemon-process performance counters. */
     perf?: {
       eventLoop: {
         meanMs: number;

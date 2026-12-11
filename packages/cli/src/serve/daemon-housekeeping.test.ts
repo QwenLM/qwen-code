@@ -14,6 +14,7 @@ import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-tran
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDaemonHousekeepingController,
+  daemonHousekeepingMarkerPath,
   DaemonCleanupInProgressError,
   resolveDaemonCleanupSettings,
   type ResolvedDaemonCleanupSettings,
@@ -498,9 +499,7 @@ describe('createDaemonHousekeepingController', () => {
 
     // Full forced run with skipped categories must NOT stamp the throttle marker.
     await controller.runCleanup({ force: true });
-    expect(fs.existsSync(path.join(qwenHome, '.daemon-housekeeping'))).toBe(
-      false,
-    );
+    expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(false);
 
     await controller.stop();
   });
@@ -585,9 +584,7 @@ describe('createDaemonHousekeepingController', () => {
         (e) => e.skipReason === 'session_enumeration_unavailable',
       ),
     ).toBe(true);
-    expect(fs.existsSync(path.join(qwenHome, '.daemon-housekeeping'))).toBe(
-      false,
-    );
+    expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(false);
 
     await controller.stop();
   });
@@ -595,7 +592,12 @@ describe('createDaemonHousekeepingController', () => {
   it('reclaims fixed-stem pseudo session debug logs alongside UUID logs', async () => {
     const debugRoot = Storage.getGlobalDebugDir();
     fs.mkdirSync(debugRoot, { recursive: true });
-    const stems = [UUID_OLD, 'transcript-replay', 'workspace-mcp-discovery'];
+    const stems = [
+      UUID_OLD,
+      'transcript-replay',
+      'workspace-mcp-discovery',
+      'daemon-transcript-replay',
+    ];
     for (const stem of stems) {
       const file = path.join(debugRoot, `${stem}.txt`);
       fs.writeFileSync(file, 'd'.repeat(10));
@@ -618,7 +620,7 @@ describe('createDaemonHousekeepingController', () => {
     });
 
     const report = await controller.runCleanup({ categories: ['debug-logs'] });
-    expect(report.categories[0]!.removed).toBe(3);
+    expect(report.categories[0]!.removed).toBe(4);
     for (const stem of stems) {
       expect(fs.existsSync(path.join(debugRoot, `${stem}.txt`))).toBe(false);
     }
@@ -693,5 +695,83 @@ describe('createDaemonHousekeepingController', () => {
     expect(fs.existsSync(trFileB)).toBe(false);
 
     await controller.stop();
+  });
+
+  it('stamps the throttle marker on a completed scheduled pass and throttles the next tick', async () => {
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: makeFakeRegistry([
+        {
+          cwd: wsPrimary,
+          primary: true,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: qwenHome,
+        },
+      ]),
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+
+    const marker = daemonHousekeepingMarkerPath(wsPrimary);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    const first = await controller.runCleanup({
+      reason: 'scheduled',
+      force: false,
+    });
+    expect(first.categories.every((e) => e.skipped !== true)).toBe(true);
+    expect(fs.existsSync(marker)).toBe(true);
+
+    const second = await controller.runCleanup({
+      reason: 'scheduled',
+      force: false,
+    });
+    expect(
+      second.categories.every(
+        (e) => e.skipped === true && e.skipReason === 'throttled_fresh',
+      ),
+    ).toBe(true);
+
+    await controller.stop();
+  });
+
+  it('keys the throttle marker per daemon so a second daemon sharing ~/.qwen is not starved', async () => {
+    const wsOther = path.join(rootDir, 'ws-other');
+    fs.mkdirSync(wsOther, { recursive: true });
+    const makeController = (primaryWorkspace: string) =>
+      createDaemonHousekeepingController({
+        primaryWorkspace,
+        workspaceRegistry: makeFakeRegistry([
+          {
+            cwd: primaryWorkspace,
+            primary: true,
+            trusted: true,
+            activeSessionIds: [],
+            runtimeBaseDir: qwenHome,
+          },
+        ]),
+        isPrimaryWorkspaceTrusted: () => true,
+        readSettings: () => defaultSettings(),
+        now: () => nowMs,
+      });
+
+    const a = makeController(wsPrimary);
+    const b = makeController(wsOther);
+
+    const ra = await a.runCleanup({ reason: 'scheduled', force: false });
+    expect(ra.categories.every((e) => e.skipped !== true)).toBe(true);
+
+    // A machine-global marker would leave B permanently throttled_fresh right
+    // after A stamped; a per-daemon marker lets B run its own scheduled pass.
+    const rb = await b.runCleanup({ reason: 'scheduled', force: false });
+    expect(rb.categories.every((e) => e.skipped !== true)).toBe(true);
+    expect(daemonHousekeepingMarkerPath(wsPrimary)).not.toBe(
+      daemonHousekeepingMarkerPath(wsOther),
+    );
+
+    await a.stop();
+    await b.stop();
   });
 });

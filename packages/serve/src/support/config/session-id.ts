@@ -21,16 +21,20 @@ export function isValidSessionId(value: string): boolean {
   return INTERNAL_SESSION_ID_REGEX.test(value);
 }
 
-// ACP binds two fixed non-UUID session-id contexts whose debug logs land in
-// the same sweep directory: sessionIdContext.run('workspace-mcp-discovery')
-// and the 'transcript-replay' fallback (acpAgent.ts). Those stems fail
-// isValidSessionId, and each is one fixed-name file appended across every
-// run with no rotation — so they would grow unbounded in exactly the
-// directory the debug-log sweep keeps bounded. Sweep them by name; the mtime
-// cutoff already protects a file still being appended to.
+// Fixed non-UUID session-id contexts whose debug logs land in the same sweep
+// directory. Each is one fixed-name file appended across every run with no
+// rotation, so it would grow unbounded in exactly the directory the debug-log
+// sweep keeps bounded. Sweep them by name; the mtime cutoff already protects a
+// file still being appended to. This set is the single place these stems are
+// spelled — producers are:
+//   - 'transcript-replay'          acpAgent.ts replay fallback
+//   - 'workspace-mcp-discovery'    acpAgent.ts sessionIdContext.run(...)
+//   - 'daemon-transcript-replay'   history-replay-page.ts new Config({sessionId})
+// Any new fixed non-UUID session context must be added here or its log leaks.
 export const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
   'transcript-replay',
   'workspace-mcp-discovery',
+  'daemon-transcript-replay',
 ]);
 
 // The debug-log sweep predicate shared by the interactive housekeeping

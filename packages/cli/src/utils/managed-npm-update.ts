@@ -753,7 +753,18 @@ export async function acquireManagedNpmVersionLease(
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
         return null;
       }
-      await fsPromises.mkdir(leasesDir, { mode: 0o700 });
+      // recursive: a concurrent acquirer may have created leases/ between the
+      // lstat and this mkdir. A non-recursive mkdir would throw EEXIST for the
+      // loser, which the outer catch turns into a null lease that
+      // ensureProcessManagedNpmVersionLease memoizes for the process lifetime —
+      // leaving that process unprotected against prune.
+      await fs.promises.mkdir(leasesDir, { recursive: true, mode: 0o700 });
+    }
+    // Re-verify after the (possibly racing) mkdir: leases/ must be a real
+    // directory, never a symlink a racer planted to redirect lease writes.
+    const leasesStat = await fsPromises.lstat(leasesDir);
+    if (!leasesStat.isDirectory() || leasesStat.isSymbolicLink()) {
+      return null;
     }
     const realLeasesDir = await fsPromises.realpath(leasesDir);
     if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {

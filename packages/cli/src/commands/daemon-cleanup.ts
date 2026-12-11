@@ -9,6 +9,7 @@ import {
   readDaemonDiscoveries,
   readDaemonToken,
   removeDaemonDiscovery,
+  removeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
 } from '../serve/daemon-discovery.js';
@@ -54,6 +55,7 @@ export interface DaemonCleanupCommandDeps {
     record: DaemonDiscoveryRecord,
   ) => Promise<DaemonCleanupTargetHealth>;
   removeStaleDiscovery?: (record: DaemonDiscoveryRecord) => boolean;
+  removeToken?: (port: number, pid: number) => void;
   fetchImpl?: typeof fetch;
   env?: NodeJS.ProcessEnv;
   stdout?: (line: string) => void;
@@ -185,13 +187,30 @@ export async function runDaemonCleanupCommand(
   if (deps.probeHealth) {
     const health = await deps.probeHealth(record);
     if (health === 'stale') {
-      (
+      // A preview must not mutate: report the intent and leave the record and
+      // its token sidecar in place.
+      if (argv.dryRun === true) {
+        stderr(
+          `qwen daemon cleanup: would remove stale discovery record for port ${record.port} (pid ${record.pid} is gone); no live daemon to clean.`,
+        );
+        return 1;
+      }
+      const removed = (
         deps.removeStaleDiscovery ??
         ((r) => removeDaemonDiscovery(r.port, { expectedPid: r.pid }))
       )(record);
-      stderr(
-        `qwen daemon cleanup: removed stale discovery record for port ${record.port} (pid ${record.pid} is gone); no live daemon to clean.`,
-      );
+      if (removed) {
+        // Only reclaim the credential sidecar once the record is actually gone,
+        // matching `qwen daemon status --prune`.
+        (deps.removeToken ?? removeDaemonToken)(record.port, record.pid);
+        stderr(
+          `qwen daemon cleanup: removed stale discovery record for port ${record.port} (pid ${record.pid} is gone); no live daemon to clean.`,
+        );
+      } else {
+        stderr(
+          `qwen daemon cleanup: stale discovery record for port ${record.port} was republished by another process; re-run to target the live daemon.`,
+        );
+      }
       return 1;
     }
     if (health === 'unreachable') {
@@ -213,9 +232,20 @@ export async function runDaemonCleanupCommand(
       );
       return 1;
     }
-    token =
-      env['QWEN_SERVER_TOKEN']?.trim() ||
-      (deps.readToken ?? readDaemonToken)(record.port, record.pid);
+    try {
+      token =
+        env['QWEN_SERVER_TOKEN']?.trim() ||
+        (deps.readToken ?? readDaemonToken)(record.port, record.pid);
+    } catch (error) {
+      // readDaemonToken rethrows everything except ENOENT (e.g. EACCES/EISDIR);
+      // report the command's own diagnostic instead of a raw yargs failure.
+      stderr(
+        `qwen daemon cleanup: could not read the daemon token: ${sanitizeDaemonLogLine(
+          error instanceof Error ? error.message : String(error),
+        )}`,
+      );
+      return 1;
+    }
     if (!token) {
       stderr(
         `qwen daemon cleanup: daemon on port ${record.port} requires bearer auth. Set QWEN_SERVER_TOKEN or verify the daemon is running locally.`,

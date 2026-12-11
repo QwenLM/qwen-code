@@ -196,4 +196,33 @@ describe('registerDaemonCleanupRoutes', () => {
     });
     expect(okAuth.status).toBe(200);
   });
+
+  it('rejects a non-JSON body carrying parameters instead of reading it as no parameters (R2-4)', async () => {
+    const { url, runCleanup } = await startApp({});
+    // curl -d defaults to application/x-www-form-urlencoded; express.json()
+    // skips it, leaving req.body undefined. It must NOT become a forced,
+    // all-category destructive sweep that ignores the caller's dryRun:true.
+    const res = await fetch(`${url}/daemon/cleanup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: '{"dryRun":true}',
+    });
+    expect(res.status).toBe(415);
+    expect(((await res.json()) as { code: string }).code).toBe(
+      'unsupported_cleanup_media_type',
+    );
+    expect(runCleanup).not.toHaveBeenCalled();
+  });
+
+  it('still treats a genuinely empty body as a real run', async () => {
+    const { url, runCleanup } = await startApp({});
+    const res = await fetch(`${url}/daemon/cleanup`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    expect(runCleanup).toHaveBeenCalledWith({
+      dryRun: false,
+      categories: undefined,
+      reason: 'manual',
+      force: true,
+    });
+  });
 });

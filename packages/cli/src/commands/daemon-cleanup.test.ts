@@ -215,10 +215,11 @@ describe('daemon cleanup command', () => {
     ).toBeUndefined();
   });
 
-  it('reports a stale discovery record and removes it without contacting the endpoint', async () => {
+  it('reports a stale discovery record and removes it + its token without contacting the endpoint', async () => {
     const err: string[] = [];
     const fetchImpl = vi.fn() as unknown as typeof fetch;
     const removeStaleDiscovery = vi.fn(() => true);
+    const removeToken = vi.fn();
 
     const code = await runDaemonCleanupCommand(
       {},
@@ -226,6 +227,7 @@ describe('daemon cleanup command', () => {
         readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
         probeHealth: async () => 'stale',
         removeStaleDiscovery,
+        removeToken,
         fetchImpl,
         env: {},
         stdout: () => {},
@@ -236,7 +238,87 @@ describe('daemon cleanup command', () => {
     expect(code).toBe(1);
     expect(fetchImpl).not.toHaveBeenCalled();
     expect(removeStaleDiscovery).toHaveBeenCalledTimes(1);
-    expect(err.join('\n')).toContain('stale discovery record');
+    expect(removeToken).toHaveBeenCalledWith(4170, 12345);
+    expect(err.join('\n')).toContain('removed stale discovery record');
+  });
+
+  it('does not mutate a stale record under --dry-run (R2-5)', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const removeStaleDiscovery = vi.fn(() => true);
+    const removeToken = vi.fn();
+
+    const code = await runDaemonCleanupCommand(
+      { dryRun: true },
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        probeHealth: async () => 'stale',
+        removeStaleDiscovery,
+        removeToken,
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(removeStaleDiscovery).not.toHaveBeenCalled();
+    expect(removeToken).not.toHaveBeenCalled();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain('would remove stale discovery record');
+  });
+
+  it('does not remove the token or claim success when the stale removal is refused (R2-5)', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const removeStaleDiscovery = vi.fn(() => false);
+    const removeToken = vi.fn();
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        probeHealth: async () => 'stale',
+        removeStaleDiscovery,
+        removeToken,
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(removeToken).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain('republished by another process');
+    expect(err.join('\n')).not.toContain('removed stale discovery record');
+  });
+
+  it('reports a readable diagnostic when the token sidecar cannot be read (R2-8)', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'bearer')] }),
+        verifyListenerIdentity: () => true,
+        readToken: () => {
+          throw Object.assign(new Error('EISDIR: illegal operation'), {
+            code: 'EISDIR',
+          });
+        },
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain('could not read the daemon token');
   });
 
   it('reports an unreachable daemon without sending a request', async () => {

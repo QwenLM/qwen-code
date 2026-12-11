@@ -480,4 +480,57 @@ describe('pruneManagedNpmUpdateVersions', () => {
       rmSpy.mockRestore();
     }
   });
+
+  it('honors concurrent lease acquisition on a fresh launcher root (R2-1)', async () => {
+    const root = mkTempRoot();
+    const leasesDir = path.join(root, LAUNCHER_ID, 'leases');
+    // Barrier: hold both acquirers at the leases/ mkdir until both have passed
+    // the lstat(ENOENT) pre-check, reproducing the two-process creation race.
+    let arrived = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const realMkdir = fs.promises.mkdir.bind(fs.promises);
+    const mkdirSpy = vi
+      .spyOn(fs.promises, 'mkdir')
+      .mockImplementation(async (targetPath, opts) => {
+        if (String(targetPath) === leasesDir) {
+          arrived += 1;
+          if (arrived === 2) release();
+          await gate;
+        }
+        return realMkdir(targetPath, opts);
+      });
+
+    try {
+      const [a, b] = await Promise.all([
+        acquireManagedNpmVersionLease({
+          updateRoot: root,
+          launcherId: LAUNCHER_ID,
+          version: '0.29.1',
+          pid: 11111,
+          registerExitHandler: false,
+        }),
+        acquireManagedNpmVersionLease({
+          updateRoot: root,
+          launcherId: LAUNCHER_ID,
+          version: '0.29.1',
+          pid: 22222,
+          registerExitHandler: false,
+        }),
+      ]);
+      // A non-recursive mkdir throws EEXIST for the loser, which the outer
+      // catch turns into a null lease — leaving that process unprotected.
+      expect(mkdirSpy).toHaveBeenCalled();
+      expect(a).not.toBeNull();
+      expect(b).not.toBeNull();
+      expect(fs.existsSync(path.join(leasesDir, '11111.json'))).toBe(true);
+      expect(fs.existsSync(path.join(leasesDir, '22222.json'))).toBe(true);
+      await a?.release();
+      await b?.release();
+    } finally {
+      mkdirSpy.mockRestore();
+    }
+  });
 });

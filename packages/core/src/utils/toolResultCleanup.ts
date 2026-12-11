@@ -201,7 +201,9 @@ export async function cleanupOldToolResults(
 
   if (result.filesDeleted > 0 || result.dirsRemoved > 0) {
     debugLogger.debug(
-      `Cleaned up ${result.filesDeleted} tool result files (${result.bytesFreed} bytes freed) and ${result.dirsRemoved} empty temp directories`,
+      dryRun
+        ? `Would clean up ${result.filesDeleted} tool result files (${result.bytesFreed} bytes reclaimable) and ${result.dirsRemoved} empty temp directories`
+        : `Cleaned up ${result.filesDeleted} tool result files (${result.bytesFreed} bytes freed) and ${result.dirsRemoved} empty temp directories`,
     );
   }
   if (result.errors > 0) {

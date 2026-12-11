@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
@@ -56,6 +57,23 @@ const DEFAULT_STARTUP_DELAY_MS = 60 * 1000;
 const DEFAULT_PRESSURE_COOLDOWN_MS = 30 * 60 * 1000;
 const SETTINGS_CACHE_TTL_MS = 60 * 1000;
 const DAEMON_HOUSEKEEPING_MARKER = '.daemon-housekeeping';
+
+// The throttle marker is keyed per daemon (by its bound primary workspace) so
+// that two daemons sharing one $HOME/.qwen do not starve each other's scheduled
+// housekeeping: a machine-global marker plus completion-phase re-arming would
+// leave every later daemon permanently `throttled_fresh`. Processes of the SAME
+// daemon share the key, so cross-process single-flight and the freshness window
+// are preserved.
+export function daemonHousekeepingMarkerPath(primaryWorkspace: string): string {
+  const key = createHash('sha256')
+    .update(primaryWorkspace)
+    .digest('hex')
+    .slice(0, 16);
+  return path.join(
+    Storage.getGlobalQwenDir(),
+    `${DAEMON_HOUSEKEEPING_MARKER}-${key}`,
+  );
+}
 
 export const DAEMON_CLEANUP_CATEGORIES = [
   'empty-projects',
@@ -390,6 +408,7 @@ export function createDaemonHousekeepingController(
           case 'empty-projects': {
             let removed = 0;
             let errors = 0;
+            let completed = true;
             for (const projectsDir of ctx.projectsDirsByBase) {
               const res = await cleanupEmptyProjectDirs({
                 projectsDir,
@@ -402,13 +421,23 @@ export function createDaemonHousekeepingController(
               });
               removed += res.removed;
               errors += res.errors;
+              if (res.completed === false) completed = false;
             }
-            reports.push({
-              category,
-              removed,
-              reclaimedBytes: 0,
-              errors,
-            });
+            // A root-level enumeration failure (unreadable projectsDir) must
+            // mark the pass incomplete so the throttle marker is not stamped
+            // and the sweep is retried on the next tick.
+            reports.push(
+              completed
+                ? { category, removed, reclaimedBytes: 0, errors }
+                : {
+                    category,
+                    removed,
+                    reclaimedBytes: 0,
+                    errors,
+                    skipped: true,
+                    skipReason: 'enumeration_incomplete',
+                  },
+            );
             break;
           }
 
@@ -639,9 +668,8 @@ export function createDaemonHousekeepingController(
       let categoryReports: DaemonCleanupCategoryReport[] | undefined;
 
       if (!force) {
-        const markerPath = path.join(
-          Storage.getGlobalQwenDir(),
-          DAEMON_HOUSEKEEPING_MARKER,
+        const markerPath = daemonHousekeepingMarkerPath(
+          options.primaryWorkspace,
         );
         const throttled = await runThrottledOnce(
           {
@@ -686,9 +714,8 @@ export function createDaemonHousekeepingController(
           categories.length === DAEMON_CLEANUP_CATEGORIES.length &&
           categoryReports.every((entry) => entry.skipped !== true)
         ) {
-          const markerPath = path.join(
-            Storage.getGlobalQwenDir(),
-            DAEMON_HOUSEKEEPING_MARKER,
+          const markerPath = daemonHousekeepingMarkerPath(
+            options.primaryWorkspace,
           );
           await writeFile(markerPath, new Date(nowFn()).toISOString()).catch(
             () => {},
@@ -816,9 +843,11 @@ export function createDaemonHousekeepingController(
       if (!snapshot.enabled || snapshot.level === 'ok') return;
       const now = nowFn();
       if (now - createdAtMs < startupDelayMs) return;
+      // Cheap cooldown test before the forced settings read so a blocked
+      // trigger does not pay for a settings reload.
+      if (now - lastPressureTriggerAt < pressureCooldownMs) return;
       const settings = getCachedSettings(true);
       if (!settings.enabled) return;
-      if (now - lastPressureTriggerAt < pressureCooldownMs) return;
       lastPressureTriggerAt = now;
       triggerBackgroundPass('pressure');
     },

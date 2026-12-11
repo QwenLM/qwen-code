@@ -497,7 +497,9 @@ export async function cleanupEmptyProjectDirs(
 
   if (result.removed > 0) {
     debugLogger.debug(
-      `Reclaimed ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`,
+      options.dryRun === true
+        ? `Would reclaim ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`
+        : `Reclaimed ${result.removed} empty project directories (scanned=${result.scanned}, skipped=${result.skipped}, errors=${result.errors})`,
     );
   } else if (result.errors > 0) {
     debugLogger.warn(
