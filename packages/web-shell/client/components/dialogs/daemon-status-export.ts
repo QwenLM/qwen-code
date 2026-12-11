@@ -65,19 +65,37 @@ const COMPOUND_SECRET_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,40}(?:[_-][A-Za-z0-
 const AUTH_HEADER_NAMES =
   'authorization|proxy-authorization|x-api-key|x-auth-token|x-acs-dingtalk-access-token';
 
+// Quoted spans honour backslash escapes, so a JSON value containing `\"` is
+// consumed whole instead of stopping at the escaped quote and leaking its tail.
+const QUOTED = String.raw`(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`;
+
 // One value matcher: a structured scheme's first `param="value"`, a quoted span
 // (apostrophes included), or a bare token. The `param=` alternative comes first
 // so a Digest/OAuth first parameter is consumed whole instead of leaving its
 // quoted value behind.
-const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=(?:"[^"]*"|'[^']*')|"[^"]*"|'[^']*'|[^\s,;'"}\]]+)`;
+const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|[^\s,;'"}\]]+)`;
 
 const AUTH_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(\s*[:=]\s*)(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+)?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(\s*[:=]\s*)(?:([A-Za-z][A-Za-z0-9._+-]*)([ \t]+|[ \t]*\r?\n[ \t]*))?(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
 const SECRET_ASSIGNMENT_RE = new RegExp(
   String.raw`(["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(\s*[:=]\s*)(?!\[REDACTED\])(${SECRET_VALUE})`,
+  'gi',
+);
+
+// Cookie values are a whole `a=1; b=2` list, so an unquoted value consumes the
+// rest of the line instead of stopping at the first separator.
+const COOKIE_ASSIGNMENT_RE = new RegExp(
+  String.raw`(["']?)(\b(?:set-cookie|cookie)\b)\1(\s*[:=]\s*)(?!\[REDACTED\])(${QUOTED}|[^\r\n]+)`,
+  'gi',
+);
+
+// Multi-parameter schemes (Digest, AWS4, OAuth) keep further credentials in
+// trailing named params that the single-credential rule does not reach.
+const AUTH_TRAILING_PARAM_RE = new RegExp(
+  String.raw`\b(username|response|cnonce|opaque|password|passwd|signature)\s*=\s*(?!\[REDACTED\])(?:${QUOTED}|[^\s,;'"}\]]+)`,
   'gi',
 );
 
@@ -113,31 +131,39 @@ export function redactDiagnosticText(value: string): string {
         /https?:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/gi,
         `https://hooks.slack.com/services/${REDACTED}`,
       )
-      // Cookie values are a whole `a=1; b=2` list, so consume the rest of the
-      // line when unquoted instead of stopping at the first separator.
       .replace(
-        /(["']?)(\b(?:set-cookie|cookie)\b)\1(\s*[:=]\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\r\n]+)/gi,
+        COOKIE_ASSIGNMENT_RE,
         (_m, quote: string, key: string, sep: string, raw: string) =>
           `${quote}${key}${quote}${sep}${redactValue(raw)}`,
       )
       .replace(
         AUTH_ASSIGNMENT_RE,
         (
-          _m,
+          match,
           quote: string,
           key: string,
           sep: string,
           scheme: string | undefined,
+          schemeGap: string | undefined,
           raw: string,
-        ) =>
-          `${quote}${key}${quote}${sep}${scheme ? `${scheme} ` : ''}${redactAuthValue(raw)}`,
+        ) => {
+          // A scheme separated by a line break only carries a credential when
+          // the next token is quoted or looks like one; otherwise this is prose
+          // on the next log line and must stay byte-identical.
+          const quoted = raw.startsWith('"') || raw.startsWith("'");
+          if (
+            scheme &&
+            schemeGap?.includes('\n') &&
+            !quoted &&
+            !/\d/.test(raw) &&
+            raw.length < 20
+          ) {
+            return match;
+          }
+          return `${quote}${key}${quote}${sep}${scheme ? `${scheme} ` : ''}${redactAuthValue(raw)}`;
+        },
       )
-      // Multi-parameter schemes (Digest, AWS4, OAuth) keep further credentials
-      // in trailing named params that the single-credential rule does not reach.
-      .replace(
-        /\b(username|response|cnonce|opaque|password|passwd|signature)\s*=\s*(?!\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi,
-        `$1=${REDACTED}`,
-      )
+      .replace(AUTH_TRAILING_PARAM_RE, `$1=${REDACTED}`)
       // Bare prose tokens must look like credentials: an English word after
       // "Basic"/"Bearer" ("Basic authentication failed") is not a secret.
       .replace(

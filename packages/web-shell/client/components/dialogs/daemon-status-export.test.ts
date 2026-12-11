@@ -703,6 +703,13 @@ describe('daemon-status-export', () => {
         'dingtalk header with scheme',
         'x-acs-dingtalk-access-token: Bearer dtSchemeSecret99',
       ],
+      // A JSON value with an escaped quote must be consumed whole, not truncated
+      // at the escape and left with a leaking tail.
+      ['escaped inner quote', '{"token":"esc\\"QuoteSecret99"}'],
+      // A credential on the line after the scheme word is still a credential,
+      // including a short quoted one that carries no digit.
+      ['scheme then newline', 'Authorization: Bearer\nnewlineSecret99'],
+      ['quoted short after newline', 'Authorization: Bearer\n"shortSecret"'],
     ];
     const secrets = [
       'npm_abcdefghijklmnopqrstuvwx',
@@ -717,6 +724,9 @@ describe('daemon-status-export', () => {
       'xApiKeySecret99',
       'xAuthTokenSecret99',
       'dtSchemeSecret99',
+      'QuoteSecret99',
+      'newlineSecret99',
+      'shortSecret',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
@@ -729,6 +739,11 @@ describe('daemon-status-export', () => {
       'Basic authentication failed',
       'Bearer token expired, please re-authenticate',
       'Authorization header missing from request',
+      'tokenizer: foo',
+      'secretary=hello',
+      'keyword: value',
+      // A prose word on the line after a bare scheme is not a credential.
+      'Authorization: Bearer\nStatus: ok',
     ]) {
       expect(redactDiagnosticText(benign)).toBe(benign);
     }

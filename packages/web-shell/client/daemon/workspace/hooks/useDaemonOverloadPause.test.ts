@@ -481,4 +481,21 @@ describe('useDaemonOverloadPause', () => {
     expect(view.result.current.issueCount).toBe(0);
     expect(view.result.current.pollOverloaded).toBe(false);
   });
+
+  it('degrades to no reading when a status envelope arrives without a runtime block', async () => {
+    // Older daemons and partial fixtures answer with the envelope only; the
+    // nested read must not throw the App into its root ErrorBoundary.
+    loadDaemonStatus.mockResolvedValue({
+      status: 'ok',
+      issues: [],
+    } as unknown as DaemonStatusReport);
+    const { view } = renderPause();
+    await flush();
+    expect(view.result.current.healthStatus).toBe('ok');
+    expect(view.result.current.issueCount).toBe(0);
+    expect(view.result.current.loadAdmission).toBeUndefined();
+    expect(view.result.current.diskSpace).toBeUndefined();
+    expect(view.result.current.pollOverloaded).toBe(false);
+    expect(view.result.current.paused).toBe(false);
+  });
 });
