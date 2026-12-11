@@ -309,9 +309,12 @@ describe('workspace-input-history', () => {
       1_765_350_000_000,
     );
     expect(afterAppend?.entries).toEqual(['legacy-b', 'legacy-a']);
+    // A migrated entry carries `lastUsedAt === 0` (no timestamp was ever
+    // recorded), so its first stamped submission counts as 1 — the same count
+    // the browser client computes for a legacy entry's first push.
     expect(afterAppend?.items).toEqual([
       { text: 'legacy-b', count: 1, lastUsedAt: 0 },
-      { text: 'legacy-a', count: 2, lastUsedAt: 1_765_350_000_000 },
+      { text: 'legacy-a', count: 1, lastUsedAt: 1_765_350_000_000 },
     ]);
   });
 
@@ -707,5 +710,62 @@ describe('workspace-input-history', () => {
       count: 1,
       lastUsedAt: 0,
     });
+
+    // The unpinned draft-preserved entry must also count its first genuine
+    // submission as 1, then increment normally from there.
+    const draftFirstSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'draft-only',
+      t0 + 4000,
+      'client',
+    );
+    expect(draftFirstSend?.items?.find((i) => i.text === 'draft-only')).toEqual({
+      text: 'draft-only',
+      count: 1,
+      lastUsedAt: t0 + 4000,
+    });
+    const draftSecondSend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'draft-only',
+      t0 + 5000,
+      'client',
+    );
+    expect(draftSecondSend?.items?.find((i) => i.text === 'draft-only')).toEqual(
+      {
+        text: 'draft-only',
+        count: 2,
+        lastUsedAt: t0 + 5000,
+      },
+    );
+  });
+
+  it('increments an unstamped entry that already carries count above 1 instead of resetting it', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        version: 2,
+        items: [{ text: 'unstamped-frequent', count: 3, lastUsedAt: 0 }],
+      }),
+      'utf8',
+    );
+
+    const sent = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'unstamped-frequent',
+      1_765_350_000_000,
+      'client',
+    );
+    expect(sent?.items).toEqual([
+      {
+        text: 'unstamped-frequent',
+        count: 4,
+        lastUsedAt: 1_765_350_000_000,
+      },
+    ]);
   });
 });

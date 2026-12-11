@@ -742,7 +742,7 @@ export function useInputHistory(
         return false;
       }
       const { entries: rawEntries, meta: currentMeta } = readCurrentSnapshot();
-      const h = rawEntries.slice();
+      let h = rawEntries.slice();
       const existing = Object.prototype.hasOwnProperty.call(
         currentMeta,
         trimmed,
@@ -773,6 +773,28 @@ export function useInputHistory(
           count: existing.count,
           lastUsedAt: existing.lastUsedAt,
         };
+        // Mirror the daemon's demotion: a prompt pinned while absent from the
+        // array was appended at the MRU tail, so leaving it there would make it
+        // the newest ArrowUp recall until a remote snapshot reorders it.
+        const without = h.filter((entry) => entry.trim() !== trimmed);
+        const recencyOf = (entry: string): number => {
+          const key = entry.trim();
+          return Object.prototype.hasOwnProperty.call(nextMeta, key)
+            ? nextMeta[key]!.lastUsedAt
+            : 0;
+        };
+        // `>=` keeps the demoted entry ahead of equally unstamped peers: entries
+        // with no metadata all report `lastUsedAt === 0`, and a strictly-greater
+        // test would push a never-stamped entry past them to the newest slot.
+        let insertAt = without.findIndex(
+          (entry) => recencyOf(entry) >= existing.lastUsedAt,
+        );
+        if (insertAt === -1) insertAt = without.length;
+        h = [
+          ...without.slice(0, insertAt),
+          trimmed,
+          ...without.slice(insertAt),
+        ];
       }
 
       mutationVersionRef.current++;

@@ -255,25 +255,61 @@ describe('HistorySearchPanel', () => {
       'HistorySearchPanel.module.css',
     );
     const css = readFileSync(cssPath, 'utf8');
+    const blockBody = (selector: string): string => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+      expect(match, `missing CSS block for ${selector}`).not.toBeNull();
+      return match![1]!;
+    };
 
     // R1-2: Mobile input keeps 44px height & 16px font-size to prevent iOS zoom.
-    expect(css).toMatch(
-      /\.searchPanelMobile\s+\.searchInput\s*\{[^}]*min-height:\s*44px[^}]*font-size:\s*16px/s,
-    );
-    expect(css).toMatch(
-      /\.searchPanelMobile\s+\.searchResult\s*\{[^}]*min-height:\s*44px/s,
-    );
+    // Declarations are checked independently so reordering them stays green.
+    const mobileInput = blockBody('.searchPanelMobile .searchInput');
+    expect(mobileInput).toMatch(/min-height:\s*44px\s*;/);
+    expect(mobileInput).toMatch(/font-size:\s*16px\s*;/);
+    for (const selector of [
+      '.searchPanelMobile .searchResultRow',
+      '.searchPanelMobile .searchResult',
+    ]) {
+      expect(blockBody(selector)).toMatch(/min-height:\s*44px\s*;/);
+    }
     // R1-10: Only the list's first section header collapses top padding.
     expect(css).not.toMatch(/\.sectionHeader:first-child\b/);
     expect(css).toContain('.searchResults > div:first-child .sectionHeader');
-    // R1-11: Every selector revealing .rowActionBtn with opacity: 1 guards :not(:disabled).
-    for (const match of css.matchAll(/([^{}]+)\{[^}]*opacity:\s*1\s*;/g)) {
-      const selectorGroup = match[1]!;
-      for (const selector of selectorGroup.split(',')) {
+    // R1-11: Every selector revealing .rowActionBtn with opacity: 1 guards
+    // :not(:disabled). The floor keeps an opacity syntax refactor (1.0, a custom
+    // property, no trailing semicolon) from iterating zero times and passing.
+    // The body must not span `{`, otherwise an `@media` prelude is captured as
+    // the selector and the rule nested inside it is never checked.
+    const guarded: string[] = [];
+    for (const match of css.matchAll(
+      /([^{}]+)\{[^{}]*opacity:\s*1(?:\.0+)?\s*(?:;|})/g,
+    )) {
+      for (const selector of match[1]!.split(',')) {
         if (selector.includes('.rowActionBtn')) {
           expect(selector.trim()).toContain(':not(:disabled)');
+          guarded.push(selector.trim());
         }
       }
     }
+    // 5 selectors in the shared reveal group + 1 inside @media (hover: none).
+    expect(guarded.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('attaches the mobile panel class that carries the 44px/16px rules', () => {
+    const panelClass = (): string =>
+      container!.querySelector('[data-web-shell-composer-history-panel]')!
+        .className;
+
+    mount({ isMobile: false });
+    const desktopClasses = panelClass().split(/\s+/).filter(Boolean);
+    mount({ isMobile: true });
+    const mobileOnly = panelClass()
+      .split(/\s+/)
+      .filter((name) => name && !desktopClasses.includes(name));
+
+    // R1-2's failure mode was "rules exist but never attach": pin the attachment.
+    expect(mobileOnly).toHaveLength(1);
+    expect(mobileOnly[0]).toContain('searchPanelMobile');
   });
 });

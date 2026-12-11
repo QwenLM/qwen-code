@@ -398,10 +398,12 @@ export async function appendWorkspaceInputHistory(
       ? recordUsage
         ? {
             text: trimmed,
-            // An entry created solely by pinning an unstored prompt carries
-            // `lastUsedAt === 0`; its first genuine submission counts as 1.
+            // An entry that has never been submitted carries `lastUsedAt === 0`
+            // whether it was seeded by pinning an unstored prompt or by a
+            // `recordUsage: false` draft preservation; its first genuine
+            // submission counts as 1, not 2.
             count:
-              existing.pinned === true && existing.lastUsedAt === 0
+              existing.lastUsedAt === 0 && existing.count <= 1
                 ? 1
                 : existing.count + 1,
             lastUsedAt: now,

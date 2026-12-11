@@ -1651,9 +1651,10 @@ describe('useComposerCore history and drafts', () => {
     // Delete removes the entry immediately.
     act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
     // Keyboard Alt+P pins the active row and Alt+Delete removes it.
-    const makeAltKeyEvent = (key: string) =>
+    const makeAltKeyEvent = (key: string, code: string) =>
       ({
         key,
+        code,
         altKey: true,
         ctrlKey: false,
         metaKey: false,
@@ -1663,7 +1664,9 @@ describe('useComposerCore history and drafts', () => {
 
     // Unpinning the active pinned row demotes it below `summarize changes`, so
     // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
-    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p', 'KeyP')),
+    );
     expect(latest!.searchState.searchMatches).toEqual([
       'summarize changes',
       '处理 CI 报错和评论',
@@ -1671,7 +1674,10 @@ describe('useComposerCore history and drafts', () => {
     expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
       false,
     );
-    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    // macOS Option+P reports `key === 'π'`; the shortcut keys off `code`.
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('π', 'KeyP')),
+    );
     expect(latest!.searchState.searchItems?.[0]).toMatchObject({
       section: 'pinned',
       item: expect.objectContaining({
@@ -1679,8 +1685,18 @@ describe('useComposerCore history and drafts', () => {
         pinned: true,
       }),
     });
+    // Alt+Backspace stays the delete-word-backward editing gesture.
+    const backspaceEvent = makeAltKeyEvent('Backspace', 'Backspace');
+    act(() => latest!.searchState.handleSearchKeyDown(backspaceEvent));
+    expect(backspaceEvent.preventDefault).not.toHaveBeenCalled();
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      '处理 CI 报错和评论',
+    ]);
     act(() =>
-      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('Delete')),
+      latest!.searchState.handleSearchKeyDown(
+        makeAltKeyEvent('Delete', 'Delete'),
+      ),
     );
     expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
   });

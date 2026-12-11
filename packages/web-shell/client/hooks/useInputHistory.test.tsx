@@ -1186,10 +1186,113 @@ it('keeps locally deleted prompts suppressed by tombstone across subsequent remo
     'keep me',
     'from peer',
   ]);
+  expect(
+    JSON.parse(localStorage.getItem('workspace-tombstone:deleted')!),
+  ).toEqual(['delete me']);
+
+  // A snapshot that no longer carries the text confirms the deletion, so the
+  // tombstone must retire instead of suppressing a peer's later re-send. The
+  // visible entries are unchanged here, so the return value stays false.
+  expect(
+    history.applyRemoteEntries(
+      ['keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r3',
+    ),
+  ).toBe(false);
+  expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
+  expect(
+    history.applyRemoteEntries(
+      ['delete me', 'keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r4',
+    ),
+  ).toBe(true);
+  expect(history.getItems().map((i) => i.text)).toContain('delete me');
+
+  // Re-pinning a deleted prompt also clears its tombstone.
+  act(() => {
+    expect(history.remove('delete me')).toBe(true);
+  });
+  expect(
+    JSON.parse(localStorage.getItem('workspace-tombstone:deleted')!),
+  ).toEqual(['delete me']);
+  act(() => {
+    expect(history.setPinned('delete me', true, 9000)).toBe(true);
+  });
+  expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
+  expect(
+    history.applyRemoteEntries(
+      ['delete me', 'keep me', 'from peer'],
+      history.getMutationVersion(),
+      'r5',
+    ),
+  ).toBe(true);
+  expect(
+    history
+      .getRankedMatches('')
+      .filter((m) => m.section === 'pinned')
+      .map((m) => m.item.text),
+  ).toEqual(['delete me']);
 
   // A fresh local submission clears the tombstone.
   act(() => {
+    expect(history.remove('delete me')).toBe(true);
+  });
+  act(() => {
     history.push('delete me');
   });
+  expect(localStorage.getItem('workspace-tombstone:deleted')).toBeNull();
   expect(history.getItems().map((i) => i.text)).toContain('delete me');
+});
+
+it('keeps an unpinned entry alive at the 100-entry cap by protecting it from the prune pass', () => {
+  const entries = Array.from({ length: 101 }, (_, i) => `e${i + 1}`);
+  const meta: Record<string, { count: number; lastUsedAt: number }> = {};
+  for (const [index, text] of entries.entries()) {
+    meta[text] = { count: 1, lastUsedAt: index + 1 };
+  }
+  localStorage.setItem('workspace-unpin-cap', JSON.stringify(entries));
+  localStorage.setItem('workspace-unpin-cap:meta', JSON.stringify(meta));
+  render('workspace-unpin-cap');
+
+  // Pinning the oldest entry exempts it from the regular cap: 100 regular + 1 pinned.
+  act(() => {
+    expect(history.setPinned('e1', true, 5000)).toBe(true);
+  });
+  expect(history.getItems()).toHaveLength(101);
+
+  // Unpinning pushes regular usage back to 101, so one entry must be evicted —
+  // and it must be the oldest *other* entry, not the one just unpinned.
+  act(() => {
+    expect(history.setPinned('e1', false, 6000)).toBe(true);
+  });
+  const texts = history.getItems().map((item) => item.text);
+  expect(texts).toHaveLength(100);
+  expect(texts).toContain('e1');
+  expect(texts).not.toContain('e2');
+  expect(history.getLastEntry()).toBe('e101');
+});
+
+it('demotes an offline-pinned entry back to its recency position instead of leaving it newest', () => {
+  render('workspace-unpin-recency');
+  act(() => {
+    history.push('older');
+    history.push('newer');
+  });
+  act(() => {
+    expect(history.setPinned('offline-pin', true, 1000)).toBe(true);
+  });
+  // A prompt pinned while absent from the array is appended at the MRU tail.
+  expect(history.getLastEntry()).toBe('offline-pin');
+
+  act(() => {
+    expect(history.setPinned('offline-pin', false, 2000)).toBe(true);
+  });
+  expect(history.getLastEntry()).toBe('newer');
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'offline-pin',
+    'older',
+    'newer',
+  ]);
 });
