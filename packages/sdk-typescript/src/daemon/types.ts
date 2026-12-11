@@ -34,6 +34,7 @@ export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 
 export type {
@@ -43,6 +44,13 @@ export type {
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
 } from './pending-interaction-types.js';
+export type {
+  DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
+  KnownDaemonSessionArtifactTurnAction,
+} from './session-artifacts.js';
 export type {
   DaemonSessionIssueInfo,
   DaemonSessionPrActivity,
@@ -2529,21 +2537,6 @@ export type KnownDaemonSessionArtifactPersistenceWarning =
 export type DaemonSessionArtifactPersistenceWarning =
   OpenStringUnion<KnownDaemonSessionArtifactPersistenceWarning>;
 
-export interface DaemonSessionArtifactInput {
-  kind?: KnownDaemonSessionArtifactKind;
-  storage?: Exclude<KnownDaemonSessionArtifactStorage, 'published'>;
-  title: string;
-  description?: string;
-  workspacePath?: string;
-  managedId?: string;
-  url?: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  metadata?: Record<string, string | number | boolean | null>;
-  retention?: KnownDaemonSessionArtifactRetention;
-  clientRetained?: boolean;
-}
-
 export interface DaemonSessionArtifact {
   id: string;
   kind: DaemonSessionArtifactKind;
@@ -2565,6 +2558,9 @@ export interface DaemonSessionArtifact {
   clientRetained: boolean;
   createdAt: string;
   updatedAt: string;
+  turnId?: string;
+  revision?: number;
+  turnAttributions?: DaemonSessionArtifactTurnAttribution[];
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
@@ -4804,45 +4800,12 @@ export interface DaemonSkillMutationResult {
   activationWarning?: string;
 }
 
-export interface DaemonSettingDescriptor {
-  key: string;
-  type: string;
-  label: string;
-  category: string;
-  description?: string;
-  requiresRestart: boolean;
-  default: unknown;
-  /**
-   * The value a host writes when it toggles a boolean that has no stored
-   * value and no schema default, mirroring `unsetToggleValue` in the CLI
-   * settings dialogs. Absent when the schema does not declare one.
-   */
-  unsetToggleValue?: boolean;
-  options?: ReadonlyArray<{ value: string | number; label: string }>;
-  values: {
-    effective: unknown;
-    user?: unknown;
-    workspace?: unknown;
-  };
-}
-
-export interface DaemonWorkspaceSettingsStatus {
-  v: 1;
-  warnings?: Array<{
-    type: 'corrupted';
-    recovered: boolean;
-  }>;
-  settings: DaemonSettingDescriptor[];
-}
-
-export interface DaemonSettingUpdateResult {
-  key: string;
-  scope: 'workspace' | 'user';
-  value: unknown;
-  requiresRestart: boolean;
-  /** This Generated UI workspace write checked all local workspace runtimes. */
-  restartCheckCoversAllWorkspaces?: boolean;
-}
+export type {
+  DaemonSettingDescriptor,
+  DaemonWorkspaceSettingsStatus,
+  DaemonWorkspaceSettingWriteOptions,
+  DaemonSettingUpdateResult,
+} from './settings-types.js';
 
 export interface DaemonModelConfiguration {
   key: string;
