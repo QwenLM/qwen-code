@@ -14,7 +14,8 @@ conversation, where it stays after the user sends a new message.
   from the existing settings resources. Read and save the displayed workspace
   setting in the same workspace. Standalone sessions and sessions whose
   qualified settings are unavailable use the user setting or the schema default.
-  In these cases, the recap preference can be changed at user scope.
+  In these cases, the workspace switch is disabled and the user switch remains
+  editable.
   Only an explicit `true` enables the automatic request. Keep the existing
   daemon capability, idle, absence, and transcript-activity checks.
 - Display the automatic recap as a single, truncated status line above the

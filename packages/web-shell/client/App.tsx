@@ -384,11 +384,12 @@ import {
 } from './config/daemon-target';
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
+import { AutoRecapHint } from './components/composer/AutoRecapHint';
 import {
   CollapsedComposerBar,
   useCollapsedComposerVoice,
 } from './components/composer/CollapsedComposerBar';
-import { ChevronLeftIcon, GaugeIcon, LayersIcon, XIcon } from 'lucide-react';
+import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -492,6 +493,7 @@ import {
 import {
   isItemVisible,
   isSettingVisible,
+  SESSION_RECAP_SETTING_KEY,
   type WebShellSettingsOptions,
 } from './settings';
 import { SettingsMessage } from './components/messages/SettingsMessage';
@@ -1010,7 +1012,6 @@ function mergeSkillToggles(
 }
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
-const SESSION_RECAP_SETTING_KEY = 'general.showSessionRecap';
 
 /** Maps each ModelDialogMode to its i18n title key — single source of truth. */
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
@@ -16943,15 +16944,10 @@ export function App({
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
     if (recapSetting && replaceRecapSetting) {
+      const { user } = recapSetting.values;
       settings.push(
         recapUsesUserSetting
-          ? {
-              ...recapSetting,
-              values: {
-                user: recapSetting.values.user,
-                effective: recapPreference,
-              },
-            }
+          ? { ...recapSetting, values: { user, effective: recapPreference } }
           : recapSetting,
       );
     }
@@ -17032,6 +17028,7 @@ export function App({
   const targetedWorkspaceSettingsState = {
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
+    workspaceRecapWritable: !recapUsesUserSetting,
     reload: reloadTargetedWorkspaceSettings,
     setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
       isVisionBridgeSetting(key) ||
@@ -30288,29 +30285,10 @@ export function App({
                           </button>
                         </div>
                       )}
-                      {autoRecapEnabled && autoRecap && (
-                        <div
-                          className="flex min-w-0 items-center gap-1 px-2 text-sm text-muted-foreground"
-                          data-web-shell-automatic-recap
-                        >
-                          <span
-                            className="min-w-0 flex-1 truncate"
-                            role="status"
-                            title={autoRecap}
-                          >
-                            {t('recap.label')}: {autoRecap}
-                          </span>
-                          <Button
-                            aria-label={t('recap.dismiss')}
-                            onClick={dismissAutoRecap}
-                            size="icon-xs"
-                            type="button"
-                            variant="ghost"
-                          >
-                            <XIcon aria-hidden />
-                          </Button>
-                        </div>
-                      )}
+                      <AutoRecapHint
+                        recap={autoRecapEnabled ? autoRecap : null}
+                        onDismiss={dismissAutoRecap}
+                      />
                       {effectiveComposerCollapsed && (
                         <CollapsedComposerBar
                           expandLabel={collapsedComposerExpandLabel}

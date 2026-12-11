@@ -1,9 +1,10 @@
 /** Stable presentation aliases; schema paths are private implementation details. */
 export const OUTPUT_LANGUAGE_SETTING_KEY = 'general.outputLanguage';
+export const SESSION_RECAP_SETTING_KEY = 'general.showSessionRecap';
 
 const SETTING_KEYS = {
   'setting:auto-update': 'general.enableAutoUpdate',
-  'setting:session-recap': 'general.showSessionRecap',
+  'setting:session-recap': SESSION_RECAP_SETTING_KEY,
   'setting:session-recap-away-threshold':
     'general.sessionRecapAwayThresholdMinutes',
   'setting:cleanup-period': 'general.cleanupPeriodDays',
