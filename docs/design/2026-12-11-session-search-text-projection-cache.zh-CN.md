@@ -94,7 +94,8 @@
    的 legacy 匹配器（每个 worker 复用单个 `SearchWorkerScratch`，在 Unix 上对
    > = 8 MiB 的未缓存大文件经共享 `probe_large_search_file` / `run_tail_chunk_task`
    > 分块并行，其探测名额与续块簿记由两条搜索循环共用的同一个 `ProbeQueue` 承担，
-   > 列表期的分块判定 `fans_out` 亦由池大小决策与名额认领共用）；
+   > 列表期的分块判定 `fans_out` 与池宽决策 `search_worker_count` 亦由池大小决策与
+   > 名额认领共用）；
    > 超过 `max_raw_files` 的未命中输出 `NoMatch`，与今天截断行为一致。
    > 缓存命中消耗 0 个原始名额。
 
@@ -243,7 +244,8 @@
   `build-search-text` 零字节跳过）；构建预算跳过最新条目并在后续调用继续推进；单文件
   `oversize` 上报；多线程下确定性 mtime 降序原始槽位分配；共享 `ProbeQueue` 的
   认领边界（尺寸阈值与线程数）、其空闲谓词，以及名额认领与决定 worker 池大小的
-  列表期 `fans_out` 判定使用同一谓词。
+  列表期 `fans_out` 判定使用同一谓词；共享池宽决策在需要分块时扩到完整线程数，
+  否则以文件数为上限。
 - 一条 Rust parity 用例断言：在多样语料（CJK、希腊词尾 sigma、`İ`、Kelvin 符号、
   转义引号、孤立代理项、`displayText`、hook context、subtype、多 part 与跨 part
   查询）上，raw 折叠报告的每个命中都在投影折叠中存活，并对检查次数、命中次数、不同

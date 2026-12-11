@@ -116,8 +116,9 @@ For each candidate, in the same mtime-desc / name-asc order as `search-sessions`
    or above 8 MiB via the shared `probe_large_search_file` /
    `run_tail_chunk_task` pool on Unix, whose probe-slot and continuation
    bookkeeping lives in one shared `ProbeQueue` used by both search loops, and
-   whose listing-time fan-out predicate `fans_out` is shared by pool sizing and
-   slot claiming); misses beyond `max_raw_files` emit
+   whose listing-time fan-out predicate `fans_out` and pool-width decision
+   `search_worker_count` are shared by pool sizing and slot claiming); misses
+   beyond `max_raw_files` emit
    `NoMatch`, matching today's truncation behavior. Cache hits consume zero raw
    slots.
 
@@ -315,7 +316,9 @@ and ignores exit codes so it never gates or retires the helper binary.
   > mtime-desc raw-slot assignment under parallel workers; the shared
   > `ProbeQueue` claim boundary (size threshold and thread count), its idle
   > predicate, and that slot claiming consults the same listing-time `fans_out`
-  > predicate that sizes the worker pool.
+  > predicate that sizes the worker pool; the shared pool-width decision widens
+  > to the full thread count for a fan-out run and otherwise caps at the file
+  > count.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
   subtype, multi-part, and cross-part queries) every match the raw fold reports

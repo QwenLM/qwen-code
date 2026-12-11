@@ -29,7 +29,6 @@ use crate::platform::{
 const SEARCH_READ_BUF_SIZE: usize = 256 * 1024;
 pub(crate) const MAX_SEARCH_LINE_BYTES: usize = 64 * 1024 * 1024;
 const PREFILTER_MAX_NEEDLE_BYTES: usize = 64;
-#[cfg(unix)]
 pub(crate) const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
 #[cfg(unix)]
 const SEARCH_PROBE_BYTES: u64 = 2 * 1024 * 1024;
@@ -2183,9 +2182,24 @@ pub(crate) enum LargeProbeOutcome {
 /// the two can never disagree about which files fan out. Deliberately separate
 /// from `probe_large_search_file`'s post-open size re-check, which keeps a
 /// single-threaded fallback for a file that shrank between listing and open.
-#[cfg(unix)]
 pub(crate) fn fans_out(threads: usize, size: u64) -> bool {
     threads > 1 && size >= SEARCH_PARALLEL_FILE_MIN_BYTES
+}
+
+/// Worker-pool width for a search run. A run that will fan out needs the full
+/// pool even when it has few files, because one large transcript is drained by
+/// many workers; otherwise the pool never exceeds the file count. Both search
+/// loops call this so pool width and slot granting share one decision.
+pub(crate) fn search_worker_count<I: IntoIterator<Item = u64>>(
+    threads: usize,
+    total: usize,
+    sizes: I,
+) -> usize {
+    if sizes.into_iter().any(|size| fans_out(threads, size)) {
+        threads.max(1)
+    } else {
+        threads.max(1).min(total.max(1))
+    }
 }
 
 /// Large-file fan-out bookkeeping shared by both search worker loops. Each loop
@@ -2732,12 +2746,11 @@ pub(crate) fn cmd_search_sessions(
             TailChunk(TailChunkTask),
         }
 
-        let has_large_file = candidates.iter().any(|(_, _, sz)| fans_out(threads, *sz));
-        let worker_count = if has_large_file {
-            threads.max(1)
-        } else {
-            threads.max(1).min(total.max(1))
-        };
+        let worker_count = search_worker_count(
+            threads,
+            total,
+            candidates.iter().map(|(_, _, sz)| *sz),
+        );
 
         let queue_mu = Mutex::new(SearchQueueState {
             next_file: 0,
@@ -2962,6 +2975,21 @@ mod tests {
             let mut pq = ProbeQueue::default();
             assert_eq!(pq.claim_probe(threads, size), fans_out(threads, size));
         }
+    }
+
+    #[test]
+    fn worker_pool_widens_for_a_fan_out_run_and_otherwise_caps_at_file_count() {
+        let big = SEARCH_PARALLEL_FILE_MIN_BYTES;
+        // No fan-out: the pool never exceeds the number of files.
+        assert_eq!(search_worker_count(8, 3, [big - 1; 3]), 3);
+        assert_eq!(search_worker_count(8, 0, []), 1);
+        // A single file at the threshold widens the pool to the full thread
+        // count, because that one transcript is drained by many workers.
+        assert_eq!(search_worker_count(8, 1, [big]), 8);
+        assert_eq!(search_worker_count(8, 2, [0, big * 2]), 8);
+        // A single thread never fans out, so the file-count cap still applies.
+        assert_eq!(search_worker_count(1, 1, [big]), 1);
+        assert_eq!(search_worker_count(0, 4, [big]), 1);
     }
 
     #[test]

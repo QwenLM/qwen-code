@@ -27,13 +27,12 @@ use crate::platform::{
 use crate::search::{
     emit_search_file_result, enumerate_search_candidates, fold_search_record_text,
     line_has_complete_top_level_object, normalize_search_query, parse_search_record,
-    scan_one_search_file, try_fast_skip_non_searchable, FileSearchResult, ParseSearchErr,
-    QueryPrefilter, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
+    scan_one_search_file, search_worker_count, try_fast_skip_non_searchable, FileSearchResult,
+    ParseSearchErr, QueryPrefilter, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
 };
 #[cfg(unix)]
 use crate::search::{
-    fans_out, probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, ProbeQueue,
-    TailChunkTask,
+    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, ProbeQueue, TailChunkTask,
 };
 use crate::sha256::Sha256;
 
@@ -1040,15 +1039,10 @@ fn run_search_sessions_text(
     let max_raw_files = cache.max_raw_files.max(1);
 
     #[cfg(unix)]
-    let has_large_file = candidates.iter().any(|(_, _, sz)| fans_out(threads, *sz));
+    let worker_count =
+        search_worker_count(threads, total, candidates.iter().map(|(_, _, sz)| *sz));
     #[cfg(not(unix))]
-    let has_large_file = false;
-
-    let worker_count = if has_large_file {
-        threads.max(1)
-    } else {
-        threads.max(1).min(total.max(1))
-    };
+    let worker_count = search_worker_count(threads, total, std::iter::empty());
 
     struct TextSearchQueue {
         next_classify: usize,
