@@ -6,6 +6,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { MockInstance } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   commandHook,
   createHookSettingsFixture,
@@ -126,6 +128,39 @@ describe('qwen hooks remove', () => {
     expect(
       (fixture.readWorkspace()['hooks'] as Record<string, unknown>)['Stop'],
     ).toBeDefined();
+  });
+
+  it('refuses a system hook with the administrator-owned explanation', () => {
+    const key = keyOf('echo sys');
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [commandHook('echo sys')]),
+    });
+    const userBefore = fixture.readUser();
+    expect(() => handleRemove({ target: key })).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain('administrator-owned');
+    expect(state.err.join('\n')).not.toContain('no hook matches');
+    expect(fixture.readUser()).toEqual(userBefore);
+    expect(
+      JSON.parse(readFileSync(join(fixture.root, 'system.json'), 'utf8')).hooks
+        .Stop[0].hooks,
+    ).toEqual([commandHook('echo sys')]);
+  });
+
+  it('removes the writable copy even when a system key is identical', () => {
+    const key = keyOf('echo same');
+    fixture.writeSystem({
+      hooks: hookBlock('Stop', [commandHook('echo same')]),
+    });
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo same')]) });
+    handleRemove({ target: key });
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['Stop'],
+    ).toBeUndefined();
+    expect(
+      JSON.parse(readFileSync(join(fixture.root, 'system.json'), 'utf8')).hooks
+        .Stop[0].hooks,
+    ).toEqual([commandHook('echo same')]);
+    expect(state.out.join('\n')).toContain('user settings');
   });
 
   it('refuses an ambiguous or unknown target without writing', () => {

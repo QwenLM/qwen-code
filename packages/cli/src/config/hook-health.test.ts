@@ -49,8 +49,9 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it('accepts an existing absolute executable', () => {
-    const filePath = existingFile('runnable');
+  it('checks existence, not the executable bit, as the shared contract requires', () => {
+    const filePath = existingFile('present-without-exec-bit');
+    fs.chmodSync(filePath, 0o644);
     expect(inspectHookHealth(command(filePath))).toEqual({ status: 'ok' });
   });
 

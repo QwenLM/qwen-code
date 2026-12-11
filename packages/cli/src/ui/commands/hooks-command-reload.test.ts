@@ -519,6 +519,34 @@ describe('/hooks reload with real settings files', () => {
     );
   });
 
+  it('surfaces a system settings reload error on both slash paths', async () => {
+    const { settings, context } = await setup();
+    fs.writeFileSync(path.join(directory, 'system.json'), '{ not json');
+
+    const dialog = await hooksCommand.action!(context, '');
+    expect(dialog).toEqual({ type: 'dialog', dialog: 'hooks' });
+    expect(context.ui.addItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: MessageType.ERROR,
+        text: expect.stringContaining('System settings could not be read'),
+      }),
+      expect.any(Number),
+    );
+
+    const enabled = await hooksCommand.action!(context, 'enable --all');
+    expect(enabled).toMatchObject({
+      type: 'message',
+      content: expect.stringContaining(
+        'Hooks were saved, but reloading failed',
+      ),
+    });
+    expect(enabled).not.toMatchObject({
+      type: 'message',
+      content: expect.stringContaining('Hook definitions reloaded.'),
+    });
+    expect(settings.user.originalSettings.disableAllHooks).toBe(false);
+  });
+
   it('does not admit project hooks from an untrusted startup workspace', async () => {
     const { settings, context, entries } = await setup(false, false);
     fs.writeFileSync(
