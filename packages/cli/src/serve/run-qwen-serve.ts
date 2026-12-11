@@ -315,6 +315,7 @@ import {
   buildPendingChannelWorkerSnapshot,
   buildPendingChannelWorkerSnapshots,
   createBackgroundChannelStarter,
+  projectPendingChannelWorkerSnapshots,
   runChannelWorkerTlsTrustCheck,
   type BackgroundChannelStarter,
 } from './channel-startup.js';
@@ -4687,8 +4688,12 @@ async function runQwenServeImpl(
   };
   const getChannelWorkerSnapshots = (): ChannelWorkerGroupSnapshot[] => {
     const live = channelWorkerManager?.snapshots() ?? [];
-    if (live.length > 0) return live;
     const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (live.length > 0) {
+      return pendingSelection
+        ? projectPendingChannelWorkerSnapshots(live)
+        : live;
+    }
     if (pendingSelection) {
       const registry = (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
         'workspaceRegistry'
@@ -4706,11 +4711,7 @@ async function runQwenServeImpl(
     const pendingSelection = backgroundChannelStarter?.activeSelection();
     if (channelWorkerManager) {
       const state = channelWorkerManager.state();
-      if (
-        state.workers.length === 0 &&
-        state.transition === 'starting' &&
-        pendingSelection
-      ) {
+      if (state.transition === 'starting' && pendingSelection) {
         return { ...state, workers: getChannelWorkerSnapshots() };
       }
       return state;

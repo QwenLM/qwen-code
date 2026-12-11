@@ -132,6 +132,19 @@ export function buildPendingChannelWorkerSnapshots(
   });
 }
 
+export function projectPendingChannelWorkerSnapshots(
+  live: readonly ChannelWorkerGroupSnapshot[],
+): ChannelWorkerGroupSnapshot[] {
+  // Multi-workspace startup launches supervisors sequentially; queued entries
+  // keep their initial `disabled` snapshot until their turn, so project them as
+  // `starting` while the background boot restore is still in flight.
+  return live.map((worker) =>
+    worker.state === 'disabled'
+      ? { ...worker, enabled: true, state: 'starting' }
+      : worker,
+  );
+}
+
 export function buildPendingChannelWorkerControl(
   selection: ServeChannelSelection,
   workers: ChannelWorkerGroupSnapshot[],

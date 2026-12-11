@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as acpBridge from '@qwen-code/acp-bridge';
 import type {
   BridgeDaemonStatusSnapshot,
   HttpAcpBridge,
@@ -833,6 +834,144 @@ describe('runQwenServe deferred serve.channels restore', () => {
       expect(mockManagerConstruction.calls).toBe(0);
       await closing;
     } finally {
+      await handle.close();
+    }
+  });
+
+  it('projects queued secondary workspaces as starting while an earlier workspace connects', async () => {
+    const root = newTmpDir('qws-channel-decouple-multi-');
+    const primary = path.join(root, 'primary');
+    const secondary = path.join(root, 'secondary');
+    fs.mkdirSync(path.join(primary, '.qwen'), { recursive: true });
+    fs.mkdirSync(path.join(secondary, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(qwenHome!, 'trustedFolders.json'),
+      JSON.stringify({
+        [primary]: 'TRUST_FOLDER',
+        [secondary]: 'TRUST_FOLDER',
+      }),
+    );
+    fs.writeFileSync(
+      path.join(primary, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: { telegram: { type: 'telegram' } },
+        serve: { channels: ['telegram'] },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(secondary, '.qwen', 'settings.json'),
+      JSON.stringify({
+        channels: { feishu: { type: 'feishu' } },
+        serve: { channels: ['feishu'] },
+      }),
+    );
+    let releasePrimary!: () => void;
+    let primaryState: ChannelWorkerSnapshot['state'] = 'starting';
+    let secondaryState: ChannelWorkerSnapshot['state'] = 'disabled';
+    const primaryWorker = makeWorker({
+      enabled: true,
+      state: 'starting',
+      pid: 2001,
+      channels: ['telegram'],
+    });
+    primaryWorker.snapshot.mockImplementation(() => ({
+      enabled: true,
+      state: primaryState,
+      pid: 2001,
+      channels: ['telegram'],
+    }));
+    const secondaryWorker = makeWorker({
+      enabled: true,
+      state: 'disabled',
+      channels: ['feishu'],
+    });
+    secondaryWorker.snapshot.mockImplementation(() => ({
+      enabled: true,
+      state: secondaryState,
+      ...(secondaryState === 'running' ? { pid: 2002 } : {}),
+      channels: ['feishu'],
+    }));
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+      makeFakeBridge(),
+    );
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: [primary, secondary],
+        token: 'secret',
+        serveWebShell: false,
+      },
+      {
+        daemonLogBaseDir: path.join(root, 'debug'),
+        channelWorkerSupervisorFactory: vi.fn((opts) => {
+          if (opts.workspace === primary) {
+            primaryWorker.start.mockImplementation(
+              () =>
+                new Promise<void>((resolve) => {
+                  releasePrimary = () => {
+                    primaryState = 'running';
+                    opts.onReady?.(primaryWorker.snapshot());
+                    resolve();
+                  };
+                }),
+            );
+            return primaryWorker;
+          }
+          secondaryWorker.start.mockImplementation(async () => {
+            secondaryState = 'running';
+            opts.onReady?.(secondaryWorker.snapshot());
+          });
+          return secondaryWorker;
+        }),
+        channelServicePidfile: makePidfileDeps(),
+        resolveOnListen: true,
+      },
+    );
+    const headers = { Authorization: 'Bearer secret' };
+
+    try {
+      await handle.runtimeReady;
+      await vi.waitFor(() =>
+        expect(primaryWorker.start).toHaveBeenCalledOnce(),
+      );
+      expect(secondaryWorker.start).not.toHaveBeenCalled();
+
+      // Secondary is queued behind primary in ChannelWorkerGroup.start(); its
+      // raw supervisor snapshot is still `disabled`, so both status and control
+      // must project it as `starting` rather than flickering disabled.
+      const statusRes = (await (
+        await fetch(`${handle.url}/daemon/status`, { headers })
+      ).json()) as {
+        runtime: { channelWorkers: Array<{ state: string; primary: boolean }> };
+      };
+      expect(statusRes.runtime.channelWorkers.map((w) => w.state)).toEqual([
+        'starting',
+        'starting',
+      ]);
+      const controlRes = (await (
+        await fetch(`${handle.url}/workspace/channel`, { headers })
+      ).json()) as { workers: Array<{ state: string }> };
+      expect(controlRes.workers.map((w) => w.state)).toEqual([
+        'starting',
+        'starting',
+      ]);
+
+      releasePrimary();
+      await vi.waitFor(async () => {
+        const done = (await (
+          await fetch(`${handle.url}/daemon/status`, { headers })
+        ).json()) as {
+          runtime: { channelWorkers: Array<{ state: string }> };
+        };
+        expect(done.runtime.channelWorkers.map((w) => w.state)).toEqual([
+          'running',
+          'running',
+        ]);
+      });
+    } finally {
+      releasePrimary?.();
       await handle.close();
     }
   });

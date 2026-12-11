@@ -45,9 +45,9 @@
 
 ### 功能与边界验证
 
-- `packages/cli/src/serve/channel-startup.test.ts` 与 `packages/cli/src/serve/channel-worker-manager.test.ts` 覆盖待就绪快照投影、启动/迟注册失败归因、lane 内原子释放 lease（含早退 draining 路径上 `releaseLease` 抛错仍保留 `daemon_draining` 错误码），以及 `resolveGroups()` 与 `candidate.start()` 期间的立即关闭中断。
-- `packages/cli/src/serve/run-qwen-serve.test.ts` 覆盖慢通道 `serve.channels` 下 `runtimeReady` 即时就绪与 `starting` → `running` 状态流转、越过 `runtimeStartupTimeoutMs` 不误杀 HTTP 运行时、失败记录 `channelRestoreFailures` 并释放 lease、启动中立即 `close()`（含真实子进程 `ESRCH` 零孤儿验证）、启动中并发 `PUT`/`DELETE`/`POST reload` 串行安全，以及显式 `--channel` 严格失败与超时语义不变。
-- `packages/cli/src/commands/channel/daemon-worker.test.ts` 覆盖 3 通道并发连接耗时与确定性顺序、65+ 并发失败下单在途串行上报与严格截断协议、部分失败 `disconnect()` 清理、`startupSignal` 并发中止及致命上报失败回滚。
+- `packages/cli/src/serve/channel-startup.test.ts` 与 `packages/cli/src/serve/channel-worker-manager.boot-restore.test.ts` 覆盖待就绪快照投影（含 primary 与 registry 分支）、启动/迟注册失败归因（含 `all` 模式仅记日志）、lane 内原子释放 lease（含回滚释放 lease 抛错时仍丢弃已停止候选组以保证后续控制可恢复，以及 draining 早退/`resolveGroups` 路径上 `releaseLease` 抛错仍保留 `daemon_draining` 错误码），以及 `resolveGroups()` 与 `candidate.start()` 期间的立即关闭中断。
+- `packages/cli/src/serve/run-qwen-serve.channel-decouple.test.ts` 与 `packages/cli/src/serve/run-qwen-serve.test.ts` 覆盖慢通道 `serve.channels` 下 `runtimeReady` 即时就绪与 `starting` → `running` 状态流转（含 `/workspace/channel` starting 投影与越过 `runtimeStartupTimeoutMs` 不误杀 HTTP 运行时）、失败记录 `channelRestoreFailures` 并释放 lease、启动中立即 `close()`（同时校验 stderr 与恢复失败记录为空，并含真实子进程 `ESRCH` 零孤儿验证）、构造期停机返回 503 且不构造 manager、启动中确定性 `PUT`/`DELETE`/`POST reload` 串行安全，以及显式 `--channel` 严格失败与超时语义不变。
+- `packages/cli/src/commands/channel/daemon-worker.parallel-connect.test.ts` 与 `packages/cli/src/commands/channel/daemon-worker.test.ts` 覆盖 3 通道因果式并发重叠与配置序保序、65+ 并发失败下单在途串行上报与严格截断协议、部分失败 `disconnect()` 清理、`startupSignal` 在 catch 入口与 report lane 双边界的中止抑制，以及致命上报失败回滚。
 
 ### 交错 A/B 实测数据
 

@@ -13,6 +13,7 @@ import {
   buildPendingChannelWorkerSnapshots,
   createBackgroundChannelStarter,
   handleBackgroundChannelStartupFailure,
+  projectPendingChannelWorkerSnapshots,
 } from './channel-startup.js';
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
@@ -347,5 +348,46 @@ describe('channel-startup helpers', () => {
     expect(recordRestoreFailures).not.toHaveBeenCalled();
     expect(clearChannelSelection).toHaveBeenCalledTimes(1);
     expect(reportFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects queued multi-workspace disabled snapshots as starting without altering active entries', () => {
+    const projected = projectPendingChannelWorkerSnapshots([
+      {
+        enabled: true,
+        state: 'running',
+        pid: 1001,
+        channels: ['telegram'],
+        workspaceId: 'ws-1',
+        workspaceCwd: '/work/a',
+        primary: true,
+      },
+      {
+        enabled: true,
+        state: 'disabled',
+        channels: ['feishu'],
+        workspaceId: 'ws-2',
+        workspaceCwd: '/work/b',
+        primary: false,
+      },
+    ]);
+    expect(projected).toEqual([
+      {
+        enabled: true,
+        state: 'running',
+        pid: 1001,
+        channels: ['telegram'],
+        workspaceId: 'ws-1',
+        workspaceCwd: '/work/a',
+        primary: true,
+      },
+      {
+        enabled: true,
+        state: 'starting',
+        channels: ['feishu'],
+        workspaceId: 'ws-2',
+        workspaceCwd: '/work/b',
+        primary: false,
+      },
+    ]);
   });
 });
