@@ -45,7 +45,7 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 }));
 
 const keyOf = (command: string, event = 'Stop', matcher?: string) =>
-  computeHookKey(event, matcher, commandHook(command) as unknown as HookConfig);
+  computeHookKey(commandHook(command) as unknown as HookConfig, event, matcher);
 
 const hooksOf = (scope: Record<string, unknown>, event: string) =>
   (scope['hooks'] as Record<string, unknown>)[event] as Array<

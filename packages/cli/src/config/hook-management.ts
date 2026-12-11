@@ -78,11 +78,14 @@ function canonicalHookJson(config: HookConfig): string {
  * Stable identity of one hook: event, matcher and a digest of what it runs.
  * Display fields (name, description, statusMessage) never enter the digest, so
  * renaming a hook does not orphan its disabled entry.
+ *
+ * Signature and digest match the core hooks change so this becomes a
+ * re-export of its export once that lands.
  */
 export function computeHookKey(
-  eventName: string,
-  matcher: string | undefined,
   config: HookConfig,
+  eventName: HookEventName | string,
+  matcher?: string,
 ): string {
   const digest = createHash('sha256')
     .update(canonicalHookJson(config))
@@ -210,7 +213,7 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
         (definition['hooks'] as unknown[]).forEach((raw, hookIndex) => {
           const config = asSettingsHookConfig(raw);
           if (!config) return;
-          const key = computeHookKey(eventName, matcher, config);
+          const key = computeHookKey(config, eventName, matcher);
           hooks.push({
             key,
             eventName: event,

@@ -248,7 +248,7 @@ function isRowDisabledByList(
   row: HooksListingRow,
   disabled: ReadonlySet<string>,
 ): boolean {
-  const key = computeHookKey(row.eventName, row.matcher, row.config);
+  const key = computeHookKey(row.config, row.eventName, row.matcher);
   return (
     disabled.has(key) || (row.name !== undefined && disabled.has(row.name))
   );

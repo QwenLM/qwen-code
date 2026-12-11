@@ -29,11 +29,10 @@ describe('inspectHookHealth', () => {
     fs.rmSync(directory, { recursive: true, force: true });
   });
 
-  function existingFile(name: string, executable: boolean): string {
+  function existingFile(name: string): string {
     const filePath = path.join(directory, name);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
     fs.writeFileSync(filePath, '#!/bin/sh\n');
-    fs.chmodSync(filePath, executable ? 0o755 : 0o644);
     return filePath;
   }
 
@@ -46,19 +45,12 @@ describe('inspectHookHealth', () => {
     expect(inspectHookHealth(command(absent))).toEqual({
       status: 'broken',
       code: 'missing_executable',
-      message: expect.stringContaining(absent),
+      message: `Executable not found: ${absent}`,
     });
   });
 
-  it('reports an existing but non-executable file as broken', () => {
-    const filePath = existingFile('not-executable', false);
-    expect(inspectHookHealth(command(filePath)).code).toBe(
-      'missing_executable',
-    );
-  });
-
-  it('accepts an existing executable file', () => {
-    const filePath = existingFile('runnable', true);
+  it('accepts an existing absolute executable', () => {
+    const filePath = existingFile('runnable');
     expect(inspectHookHealth(command(filePath))).toEqual({ status: 'ok' });
   });
 
@@ -73,7 +65,7 @@ describe('inspectHookHealth', () => {
     expect(inspectHookHealth(command(`bash ${script}`))).toEqual({
       status: 'broken',
       code: 'missing_script',
-      message: expect.stringContaining(script),
+      message: `Script not found: ${script}`,
     });
   });
 
@@ -82,6 +74,13 @@ describe('inspectHookHealth', () => {
     expect(inspectHookHealth(command(`bash "${script}"`)).code).toBe(
       'missing_script',
     );
+  });
+
+  it('probes an interpreter pair later in the command line', () => {
+    const script = path.join(directory, 'absent.sh');
+    expect(
+      inspectHookHealth(command(`cd ${directory} && bash ${script}`)).code,
+    ).toBe('missing_script');
   });
 
   it('probes the script for an absolute interpreter path', () => {
@@ -98,69 +97,26 @@ describe('inspectHookHealth', () => {
     });
   });
 
-  it('reports an absent macOS path as broken on linux', () => {
-    expect(
-      inspectHookHealth(command('/Users/dev/.local/bin/notify'), 'linux'),
-    ).toEqual({
+  it('reports a macOS path as broken on this platform even when it exists', () => {
+    const filePath = existingFile('Thing.app/Contents/MacOS/thing');
+    expect(inspectHookHealth(command(filePath))).toEqual({
       status: 'broken',
       code: 'platform_path_mismatch',
-      message: expect.stringContaining('/Users/dev/.local/bin/notify'),
+      message: `Command references a macOS-style path on ${process.platform}: ${filePath}`,
     });
   });
 
-  it('reports an absent macOS app bundle path as broken on win32', () => {
+  it('reports an absent macOS user path as broken', () => {
     expect(
-      inspectHookHealth(
-        command('/Applications/Thing.app/Contents/MacOS/thing'),
-        'win32',
-      ).code,
+      inspectHookHealth(command('/Users/dev/.local/bin/notify')).code,
     ).toBe('platform_path_mismatch');
   });
 
-  it('reports an existing macOS-style path as a warning, not broken', () => {
-    const filePath = existingFile('Thing.app/Contents/MacOS/thing', true);
-    expect(inspectHookHealth(command(filePath), 'linux')).toEqual({
-      status: 'warning',
-      code: 'platform_path_mismatch',
-      message: expect.stringContaining(filePath),
-    });
-  });
-
-  it('does not flag a macOS path on darwin', () => {
+  it('reports a macOS path carried in exec-form arguments', () => {
     expect(
-      inspectHookHealth(command('/Users/dev/.local/bin/notify'), 'darwin').code,
-    ).toBe('missing_executable');
-  });
-
-  it('warns about a legacy millisecond timeout', () => {
-    expect(inspectHookHealth(command('echo hi', { timeout: 60000 }))).toEqual({
-      status: 'warning',
-      code: 'legacy_ms_timeout',
-      message: expect.stringContaining('60'),
-    });
-  });
-
-  it('accepts a timeout written in seconds', () => {
-    expect(inspectHookHealth(command('echo hi', { timeout: 60 }))).toEqual({
-      status: 'ok',
-    });
-  });
-
-  it('ranks a broken path above a timeout warning', () => {
-    expect(
-      inspectHookHealth(
-        command('/Users/dev/bin/notify', { timeout: 60000 }),
-        'linux',
-      ).code,
+      inspectHookHealth(command('node', { args: ['/Users/dev/script.js'] }))
+        .code,
     ).toBe('platform_path_mismatch');
-  });
-
-  it('ranks a missing executable above a missing script', () => {
-    const absentTool = path.join(directory, 'absent-tool');
-    const absentScript = path.join(directory, 'absent.sh');
-    expect(
-      inspectHookHealth(command(`${absentTool} ${absentScript}`)).code,
-    ).toBe('missing_executable');
   });
 
   it('probes the executable of an exec-form hook', () => {
@@ -170,11 +126,46 @@ describe('inspectHookHealth', () => {
     );
   });
 
-  it('does not read exec-form arguments as a script path', () => {
+  it('probes an absolute script argument of an exec-form interpreter', () => {
     const script = path.join(directory, 'absent.sh');
-    expect(inspectHookHealth(command('node', { args: [script] }))).toEqual({
+    expect(inspectHookHealth(command('node', { args: [script] })).code).toBe(
+      'missing_script',
+    );
+  });
+
+  it('does not probe a non-interpreter exec-form argument as a script', () => {
+    const script = path.join(directory, 'absent.sh');
+    expect(inspectHookHealth(command('echo', { args: [script] }))).toEqual({
       status: 'ok',
     });
+  });
+
+  it('warns about a legacy millisecond timeout', () => {
+    const health = inspectHookHealth(command('echo hi', { timeout: 60000 }));
+    expect(health.status).toBe('warning');
+    expect(health.code).toBe('legacy_ms_timeout');
+    expect(health.message).toContain('60000');
+  });
+
+  it('accepts a timeout written in seconds', () => {
+    expect(inspectHookHealth(command('echo hi', { timeout: 60 }))).toEqual({
+      status: 'ok',
+    });
+  });
+
+  it('ranks a macOS path above a timeout warning', () => {
+    expect(
+      inspectHookHealth(command('/Users/dev/bin/notify', { timeout: 60000 }))
+        .code,
+    ).toBe('platform_path_mismatch');
+  });
+
+  it('ranks a missing executable above a missing script', () => {
+    const absentTool = path.join(directory, 'absent-tool');
+    const absentScript = path.join(directory, 'absent.sh');
+    expect(
+      inspectHookHealth(command(`${absentTool} ${absentScript}`)).code,
+    ).toBe('missing_executable');
   });
 
   it('leaves http, prompt and function hooks ok', () => {

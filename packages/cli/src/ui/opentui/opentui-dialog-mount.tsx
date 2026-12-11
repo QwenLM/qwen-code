@@ -369,7 +369,7 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
   const [hooksVersion, setHooksVersion] = useState(0);
   const toggleHookInDialog = async (row: HooksListingRow) => {
     const notice = await toggleHookFromDialog(config, settings, {
-      key: computeHookKey(row.eventName, row.matcher, row.config),
+      key: computeHookKey(row.config, row.eventName, row.matcher),
       ...(row.name !== undefined ? { name: row.name } : {}),
       session: row.source === HooksConfigSource.Session,
     });

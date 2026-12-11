@@ -134,29 +134,33 @@ interface HookHealthStatus {
 
 #### 健康探测
 
-对 command hook，探测解析出一个可执行文件，并在解释器调用形式下解析出脚本路径：
+探测是 core 改动那份实现的逐字本地副本，使三个界面对同一条 hook 给出同一判定；
+该改动合入后，本模块换成其 core 导出的再导出即可。
 
-- exec 形式（`args` 是数组）：可执行文件就是 `command` 原文。
-- shell 形式：按空白切分后的第一个 token 是可执行文件。当其 basename 为
-  `bash`、`sh`、`zsh`、`node`、`python` 或 `python3` 时，其后第一个绝对路径
-  token 是脚本。
+对 command hook，它检查命令文本，并在 exec 形式下检查与命令拼接后的参数：
 
-发现项按严重度从高到低：
-
-1. 非 darwin 平台上不存在 macOS 专属路径（`/Users/…` 或 `*.app/Contents/…`）：
-   `broken` / `platform_path_mismatch`。这正是已报告的故障，判为 broken 而非
-   warning，因为该 hook 在本机永远跑不起来，`disable --broken` 必须能抓到它。
-2. 绝对路径的可执行文件缺失，或存在但不可执行：`broken` / `missing_executable`。
-3. 绝对路径的脚本缺失：`broken` / `missing_script`。
-4. 非 darwin 平台上确实存在的 macOS 专属路径：`warning` /
-   `platform_path_mismatch`。
-5. core 的 `isLegacyMillisecondHookTimeout` 认可的 command `timeout`：
+1. 非 darwin 平台上，该文本中任何位置出现 macOS 风格路径（`/Users/…` 或
+   `*.app/Contents/…`）：`broken` / `platform_path_mismatch`，无论该路径是否存在。
+   这正是已报告的故障，且优先检查，因为存在性探测只会看到它的症状。判为 broken
+   而非 warning，才使 `disable --broken` 能抓到它。
+2. exec 形式（`args` 是数组）：绝对路径的 `command` 不存在为
+   `broken` / `missing_executable`；当 `command` 是解释器时，其第一个不存在的
+   绝对路径参数为 `broken` / `missing_script`。
+3. shell 形式：第一个 token 若为绝对路径且缺失，为
+   `broken` / `missing_executable`。随后，每个解释器 token（`bash`、`sh`、
+   `zsh`、`node`、`python`、`python3`，按 basename 匹配）后跟一个不存在的绝对
+   路径 token，为 `broken` / `missing_script`——扫描整行，因此
+   `cd x && bash /abs/script.sh` 也被覆盖。
+4. core 的 `isLegacyMillisecondHookTimeout` 认可的 command `timeout`：
    `warning` / `legacy_ms_timeout`，复用 core 的阈值而不是重述它。
-6. 其余为 `ok`。
+5. 其余为 `ok`。
+
+切词尊重单引号与双引号，因此带空格的被引号绝对脚本路径按一个路径探测。只探测
+绝对路径：裸名字在运行时经 PATH 解析，静态读取无法判定。探测检查存在性，不检查
+可执行位。
 
 超时检查只作用于 command hook，与该 helper 自身声明的适用范围一致；对 `http`
-与 `prompt` 而言，大数值是秒，不是遗留毫秒读数。平台是一个默认取
-`process.platform` 的参数，使 darwin 那一臂在 Linux 上可测。
+与 `prompt` 而言，大数值是秒，不是遗留毫秒读数。
 
 #### 枚举
 
@@ -170,7 +174,7 @@ interface HookHealthStatus {
 | `Workspace` | workspace 作用域的 `hooks` 块 | 是     |
 
 每行携带 key、事件、matcher、来源、作用域、已解析配置、展示文本、健康状态、
-禁用状态，以及它的位置（`scope`、事件名、定义下标、hook 下标）。
+禁用状态，以及它在该作用域事件列表中的位置（定义下标、hook 下标）。
 
 位置正是让删除得以精确的东西。key 从已解析的值计算，而写入必须编辑原始文件，
 只要展开过 `${VAR}` 占位符两者就不同。在枚举时记录位置，让变更操作在同一位置
@@ -279,9 +283,9 @@ OpenTUI 详情视图本来就带有注册表自身的状态字段，因此持久
   是唯一在两种读数下都成立的身份。
 - **禁用列表取并集。** 它让用户能从自己的文件禁用系统或扩展 hook，而那是用户
   唯一能写的文件。
-- **路径缺失时 `platform_path_mismatch` 判 broken。** 已报告的痛点是 Linux 上的
-  macOS hooks。把它们判为 warning 会让它们对 `disable --broken` 不可见，而那
-  正是修复已报告案例的唯一命令。
+- **在异平台上 `platform_path_mismatch` 一律判 broken。** 已报告的痛点是 Linux
+  上的 macOS hooks。把它们判为 warning 会让它们对 `disable --broken` 不可见，而
+  那正是修复已报告案例的唯一命令；而路径在本机恰好存在，也不使该 hook 变得可移植。
 - **user 作用域作为 TUI 写入目标。** 一条没有信任边界情形的规则，且并集使它对
   别处定义的 hook 同样生效。
 - **`doctor` 有发现也退出 0。** 报告就是交付物；非零退出会让 JSON 形式在管道里
@@ -306,16 +310,16 @@ OpenTUI 详情视图本来就带有注册表自身的状态字段，因此持久
 - **基于位置的删除面对并发编辑的文件。** 枚举与写入发生在同一次命令调用中，
   针对同一个已加载的 settings 对象。并发外部写入者与 CLI 既有的每次 settings
   写入所面对的暴露面相同。
-- **朴素的 shell 切词。** 探测按空白切分，不解释 shell 语法。它只 stat 自己找到
-  的绝对路径，因此切词错误可能漏掉一条发现，但绝不可能对一个确实存在的路径给出
-  假的 broken 判定。
+- **尊重引号但不解释 shell 的切词。** 探测按空白切分并尊重引号，不解释变量展开
+  或子 shell 等 shell 语法。它只 stat 自己找到的绝对路径，因此未展开的路径可能
+  被漏掉；macOS 路径规则刻意按文本判定，即使该路径在本机存在也报 broken。
 
 ## 验证计划
 
 - key 算法的单测（四种类型、exec 形式、matcher 默认值）、健康探测的单测（每个
-  code、两个平台、严重度优先级）、枚举、目标解析（精确、前缀、name、两种歧义
-  形式），以及每个变更操作（去重与顺序、外部条目保留、同组 hook 与 secrets
-  不受影响、空定义清理、system 作用域拒绝）。
+  code、exec 与 shell 形式、命令行后段的解释器对、严重度优先级）、枚举、目标解析
+  （精确、前缀、name、两种歧义形式），以及每个变更操作（去重与顺序、外部条目
+  保留、同组 hook 与 secrets 不受影响、空定义清理、system 作用域拒绝）。
 - 每个 CLI 子命令的单测，含 `--broken`、`--all`、`--json`、歧义拒绝与退出码。
 - `/hooks` 新子命令的单测，含重载调用，以及写入成功但重载失败的路径。
 - 两个弹窗的交互测试：标记渲染、切换写入 user 作用域、会话 hook 被拒绝，以及

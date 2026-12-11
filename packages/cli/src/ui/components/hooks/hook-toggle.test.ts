@@ -39,9 +39,9 @@ describe('toggleHookFromDialog', () => {
       workspaceTrusted: true,
     });
     key = computeHookKey(
+      commandHook('echo user') as unknown as HookConfig,
       'Stop',
       undefined,
-      commandHook('echo user') as unknown as HookConfig,
     );
     reload = vi.fn().mockResolvedValue(undefined);
   });

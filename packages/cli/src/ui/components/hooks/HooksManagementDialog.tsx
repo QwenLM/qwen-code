@@ -332,7 +332,7 @@ export function HooksManagementDialog({
         HookConfigDisplayInfo,
         'hookKey' | 'health' | 'disabledByList'
       > => {
-        const hookKey = computeHookKey(eventName, matcher, hookConfig);
+        const hookKey = computeHookKey(hookConfig, eventName, matcher);
         return {
           hookKey,
           health: inspectHookHealth(hookConfig),

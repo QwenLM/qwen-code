@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as fs from 'node:fs';
-import * as path from 'node:path';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
   CommandHookConfig,
@@ -13,10 +13,14 @@ import type {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { isLegacyMillisecondHookTimeout } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
 
+// Mirrors the core hooks change's health probe verbatim so all three
+// surfaces report one hook identically; once that change lands this module
+// becomes a re-export of its core export.
+
 /**
- * Read-only static health of one hook. Shared contract with the core and
- * daemon/Web Shell hooks management changes: the same codes and the same
- * severity ladder, so all three surfaces report one hook identically.
+ * Read-only local health diagnosis of a configured hook. Never executes the
+ * hook and never writes: the probes are filesystem existence checks and text
+ * inspection only, so a listing can render them without side effects.
  */
 export interface HookHealthStatus {
   status: 'ok' | 'warning' | 'broken';
@@ -28,7 +32,8 @@ export interface HookHealthStatus {
   message?: string;
 }
 
-const INTERPRETERS: ReadonlySet<string> = new Set([
+/** Interpreters whose first absolute-path argument is treated as a script. */
+const SCRIPT_INTERPRETERS = new Set([
   'bash',
   'sh',
   'zsh',
@@ -37,112 +42,13 @@ const INTERPRETERS: ReadonlySet<string> = new Set([
   'python3',
 ]);
 
-/** Quoted runs stay one token, so a script path with spaces survives. */
-const TOKEN_PATTERN = /"([^"]*)"|'([^']*)'|(\S+)/g;
+const OK: HookHealthStatus = { status: 'ok' };
 
-function tokenizeCommand(command: string): string[] {
-  const tokens: string[] = [];
-  for (const match of command.matchAll(TOKEN_PATTERN)) {
-    tokens.push(match[1] ?? match[2] ?? match[3] ?? '');
-  }
-  return tokens.filter((token) => token !== '');
-}
+export function inspectHookHealth(config: HookConfig): HookHealthStatus {
+  if (config.type !== HookType.Command) return OK;
 
-function isMacOsOnlyPath(candidate: string): boolean {
-  return (
-    candidate.startsWith('/Users/') || candidate.includes('.app/Contents/')
-  );
-}
-
-function isRunnableFile(candidate: string): boolean {
-  try {
-    fs.accessSync(candidate, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * The executable a command hook spawns, and the script an interpreter
- * invocation runs. Only absolute paths are probed: a bare name is resolved
- * through PATH at run time, which a static read cannot decide.
- */
-function commandHookPaths(config: CommandHookConfig): {
-  executable?: string;
-  script?: string;
-} {
-  if (Array.isArray(config.args)) {
-    return { executable: config.command };
-  }
-  const tokens = tokenizeCommand(config.command);
-  const executable = tokens[0];
-  if (executable === undefined) return {};
-  if (!INTERPRETERS.has(path.basename(executable))) return { executable };
-  return {
-    executable,
-    script: tokens.slice(1).find((token) => token.startsWith('/')),
-  };
-}
-
-/**
- * Probes one hook without running anything: it stats paths and reads the
- * configured timeout, never spawns a process and never issues a request.
- *
- * The platform is a parameter so the darwin arm is reachable on a Linux test
- * runner.
- */
-export function inspectHookHealth(
-  config: HookConfig,
-  platform: NodeJS.Platform = process.platform,
-): HookHealthStatus {
-  if (config.type !== HookType.Command) {
-    return { status: 'ok' };
-  }
-
-  const { executable, script } = commandHookPaths(config);
-  const macOsPath = [executable, script].find(
-    (candidate): candidate is string =>
-      candidate !== undefined && isMacOsOnlyPath(candidate),
-  );
-
-  // A macOS path that is absent here can never run, so it is broken rather
-  // than a warning: `disable --broken` has to catch the reported case.
-  if (
-    macOsPath !== undefined &&
-    platform !== 'darwin' &&
-    !fs.existsSync(macOsPath)
-  ) {
-    return {
-      status: 'broken',
-      code: 'platform_path_mismatch',
-      message: `"${macOsPath}" is a macOS path that does not exist on ${platform}.`,
-    };
-  }
-
-  if (executable?.startsWith('/') && !isRunnableFile(executable)) {
-    return {
-      status: 'broken',
-      code: 'missing_executable',
-      message: `Executable "${executable}" is missing or not executable.`,
-    };
-  }
-
-  if (script !== undefined && !fs.existsSync(script)) {
-    return {
-      status: 'broken',
-      code: 'missing_script',
-      message: `Script "${script}" does not exist.`,
-    };
-  }
-
-  if (macOsPath !== undefined && platform !== 'darwin') {
-    return {
-      status: 'warning',
-      code: 'platform_path_mismatch',
-      message: `"${macOsPath}" is a macOS path; this session runs on ${platform}.`,
-    };
-  }
+  const pathProblem = inspectCommandPaths(config);
+  if (pathProblem) return pathProblem;
 
   if (
     typeof config.timeout === 'number' &&
@@ -151,9 +57,108 @@ export function inspectHookHealth(
     return {
       status: 'warning',
       code: 'legacy_ms_timeout',
-      message: `timeout ${config.timeout} is read as milliseconds, not seconds. Set it to ${config.timeout / 1000} to keep this delay.`,
+      message:
+        `Timeout ${config.timeout} is interpreted as legacy milliseconds; ` +
+        'use seconds (for example 10) for new configurations.',
+    };
+  }
+  return OK;
+}
+
+function inspectCommandPaths(
+  config: CommandHookConfig,
+): HookHealthStatus | undefined {
+  const command = typeof config.command === 'string' ? config.command : '';
+  const args = Array.isArray(config.args) ? config.args : undefined;
+  const text = args ? [command, ...args].join(' ') : command;
+
+  // macOS-style paths synced or injected onto another platform are the
+  // signature failure this diagnosis exists for; report them before the
+  // existence probes, which would only see the symptom (missing file).
+  if (
+    process.platform !== 'darwin' &&
+    (text.includes('/Users/') || text.includes('.app/Contents/'))
+  ) {
+    return {
+      status: 'broken',
+      code: 'platform_path_mismatch',
+      message: `Command references a macOS-style path on ${process.platform}: ${command}`,
     };
   }
 
-  return { status: 'ok' };
+  if (args) {
+    // Exec form: the command itself is the executable.
+    if (path.isAbsolute(command) && !existsSync(command)) {
+      return {
+        status: 'broken',
+        code: 'missing_executable',
+        message: `Executable not found: ${command}`,
+      };
+    }
+    const script = args.find((arg) => path.isAbsolute(arg));
+    if (script && isInterpreter(command) && !existsSync(script)) {
+      return {
+        status: 'broken',
+        code: 'missing_script',
+        message: `Script not found: ${script}`,
+      };
+    }
+    return undefined;
+  }
+
+  // Shell form: probe the leading executable and interpreter script
+  // references anywhere in the command line (`cd x && bash /abs/script.sh`).
+  const tokens = shellTokens(command);
+  const first = tokens[0];
+  if (first && path.isAbsolute(first) && !existsSync(first)) {
+    return {
+      status: 'broken',
+      code: 'missing_executable',
+      message: `Executable not found: ${first}`,
+    };
+  }
+  for (let i = 0; i < tokens.length - 1; i++) {
+    const token = tokens[i];
+    const next = tokens[i + 1];
+    if (isInterpreter(token) && path.isAbsolute(next) && !existsSync(next)) {
+      return {
+        status: 'broken',
+        code: 'missing_script',
+        message: `Script not found: ${next}`,
+      };
+    }
+  }
+  return undefined;
+}
+
+function isInterpreter(token: string): boolean {
+  return SCRIPT_INTERPRETERS.has(path.basename(token));
+}
+
+/**
+ * Whitespace split honoring single and double quotes, so a quoted absolute
+ * script path (`bash "/abs/path with spaces/script.sh"`) is probed as one
+ * path. Empty quoted arguments carry no path and are dropped.
+ */
+function shellTokens(command: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let quote: string | undefined;
+  for (const ch of command) {
+    if (quote) {
+      if (ch === quote) quote = undefined;
+      else current += ch;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/.test(ch)) {
+      if (current) {
+        tokens.push(current);
+        current = '';
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current) tokens.push(current);
+  return tokens;
 }

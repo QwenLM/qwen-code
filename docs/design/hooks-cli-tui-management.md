@@ -148,34 +148,39 @@ Both are new files, so no existing large file grows.
 
 #### Health probe
 
-For a command hook the probe resolves an executable and, for an interpreter
-invocation, a script path:
+The probe is a verbatim local copy of the core change's implementation, so all
+three surfaces give one hook the same verdict; once that change lands this
+module becomes a re-export of its export.
 
-- Exec form (`args` is an array): the executable is `command` verbatim.
-- Shell form: the first whitespace-separated token is the executable. When its
-  basename is `bash`, `sh`, `zsh`, `node`, `python` or `python3`, the first
-  following absolute-path token is the script.
+For a command hook it inspects the command text and, in exec form, the arguments
+joined to it:
 
-Findings, highest severity first:
-
-1. A macOS-only path (`/Users/…` or `*.app/Contents/…`) on a non-darwin platform
-   that does not exist: `broken` / `platform_path_mismatch`. This is the reported
-   failure, and it is broken rather than warning because the hook can never run
-   here, so `disable --broken` must catch it.
-2. An absolute executable that is missing, or present but not executable:
-   `broken` / `missing_executable`.
-3. An absolute script path that is missing: `broken` / `missing_script`.
-4. A macOS-only path on a non-darwin platform that does exist:
-   `warning` / `platform_path_mismatch`.
-5. A command `timeout` that `isLegacyMillisecondHookTimeout` accepts:
+1. A macOS-style path (`/Users/…` or `*.app/Contents/…`) anywhere in that text on
+   a non-darwin platform: `broken` / `platform_path_mismatch`, whether or not the
+   path exists. This is the reported failure and is checked first, because the
+   existence probes would only see its symptom. Being broken rather than warning
+   is what lets `disable --broken` catch it.
+2. Exec form (`args` is an array): an absolute `command` that does not exist is
+   `broken` / `missing_executable`; when `command` is an interpreter, its first
+   absolute argument that does not exist is `broken` / `missing_script`.
+3. Shell form: the first token, when absolute and missing, is
+   `broken` / `missing_executable`. Then every interpreter token (`bash`, `sh`,
+   `zsh`, `node`, `python`, `python3`, matched by basename) followed by an
+   absolute token that does not exist is `broken` / `missing_script` — scanning
+   the whole line, so `cd x && bash /abs/script.sh` is covered.
+4. A command `timeout` that `isLegacyMillisecondHookTimeout` accepts:
    `warning` / `legacy_ms_timeout`, reusing core's threshold rather than
    restating it.
-6. Otherwise `ok`.
+5. Otherwise `ok`.
+
+Tokenisation honors single and double quotes, so a quoted absolute script path
+with spaces is probed as one path. Only absolute paths are probed: a bare name is
+resolved through PATH at run time, which a static read cannot decide. The probe
+checks existence, not the executable bit.
 
 The timeout check applies to command hooks only, matching the helper's own
 documented scope; for `http` and `prompt` a large value is seconds, not a legacy
-millisecond reading. The platform is a parameter defaulting to `process.platform`
-so the darwin arm is testable on Linux.
+millisecond reading.
 
 #### Enumeration
 
@@ -189,8 +194,8 @@ per hook plus the merged `disableAllHooks` value:
 | `Workspace` | workspace scope's `hooks` block | yes       |
 
 Each row carries its key, event, matcher, source, scope, resolved config,
-display text, health, disabled state, and its location
-(`scope`, event name, definition index, hook index).
+display text, health, disabled state, and its position within that scope's event
+list (definition index, hook index).
 
 The location is what makes deletion precise. Keys are computed from resolved
 values, while a write must edit the raw file, and the two differ whenever a
@@ -323,9 +328,11 @@ switch is shown only for a row the registry still runs.
   survives both readings.
 - **Union semantics for the disabled lists.** It lets a user disable a system or
   extension hook from their own file, which is the only file they can write.
-- **`platform_path_mismatch` is broken when the path is absent.** The reported
-  pain is macOS hooks on Linux. Classifying them as a warning would hide them
-  from `disable --broken`, which is the one command that fixes the reported case.
+- **`platform_path_mismatch` is always broken on a foreign platform.** The
+  reported pain is macOS hooks on Linux. Classifying them as a warning would hide
+  them from `disable --broken`, which is the one command that fixes the reported
+  case, and a path that happens to exist here still does not make the hook
+  portable.
 - **User scope as the TUI write target.** A single rule with no trust edge case,
   and the union makes it effective for hooks defined elsewhere.
 - **`doctor` exits 0 with findings.** The report is the deliverable; a non-zero
@@ -353,18 +360,20 @@ switch is shown only for a row the registry still runs.
   and the write happen in one command invocation against one loaded settings
   object. A concurrent external writer is the same exposure every settings write
   in the CLI already has.
-- **Naive shell tokenisation.** The probe splits on whitespace and does not
-  interpret shell syntax. It only ever stats absolute paths it finds, so a
-  mis-tokenisation can miss a finding but cannot produce a false broken verdict
-  for a path that exists.
+- **Quote-aware but not shell-aware tokenisation.** The probe splits on
+  whitespace honoring quotes, and does not interpret shell syntax such as
+  variable expansion or subshells. It only ever stats absolute paths it finds, so
+  an unexpanded path can be missed; the macOS-path rule is deliberately textual
+  and reports broken even when such a path exists here.
 
 ## Validation plan
 
 - Unit tests for the key algorithm (all four types, exec form, matcher
-  defaulting), the health probe (each code, both platforms, severity precedence),
-  enumeration, target resolution (exact, prefix, name, both ambiguity forms),
-  and each mutation (dedup and order, external entries preserved, sibling hooks
-  and secrets untouched, empty-definition cleanup, system-scope refusal).
+  defaulting), the health probe (each code, exec and shell forms, an interpreter
+  pair later in the line, severity precedence), enumeration, target resolution
+  (exact, prefix, name, both ambiguity forms), and each mutation (dedup and
+  order, external entries preserved, sibling hooks and secrets untouched,
+  empty-definition cleanup, system-scope refusal).
 - Unit tests for every CLI subcommand including `--broken`, `--all`, `--json`,
   ambiguity rejection and exit codes.
 - Unit tests for the new `/hooks` subcommands, including the reload call and the

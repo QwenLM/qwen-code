@@ -36,79 +36,99 @@ const settingsOf = (fixture: HookSettingsFixture) =>
 describe('computeHookKey', () => {
   it('uses the v1 event matcher digest format', () => {
     const key = computeHookKey(
+      commandHook('echo hi') as unknown as HookConfig,
       'PreToolUse',
       'Bash',
-      commandHook('echo hi') as unknown as HookConfig,
     );
     expect(key).toMatch(/^v1:PreToolUse:Bash:[0-9a-f]{16}$/);
   });
 
   it('defaults a missing or empty matcher to a star', () => {
     const config = commandHook('echo hi') as unknown as HookConfig;
-    expect(computeHookKey('Stop', undefined, config)).toBe(
-      computeHookKey('Stop', '', config),
+    expect(computeHookKey(config, 'Stop', undefined)).toBe(
+      computeHookKey(config, 'Stop', ''),
     );
-    expect(computeHookKey('Stop', undefined, config)).toContain(':Stop:*:');
+    expect(computeHookKey(config, 'Stop', undefined)).toContain(':Stop:*:');
   });
 
   it('is stable across display-only fields', () => {
     const base = computeHookKey(
+      commandHook('echo hi') as unknown as HookConfig,
       'Stop',
       undefined,
-      commandHook('echo hi') as unknown as HookConfig,
     );
     const renamed = computeHookKey(
-      'Stop',
-      undefined,
       commandHook('echo hi', {
         name: 'other',
         description: 'other',
         statusMessage: 'other',
       }) as unknown as HookConfig,
+      'Stop',
+      undefined,
     );
     expect(renamed).toBe(base);
   });
 
   it('separates exec form from shell form and different args', () => {
     const shell = computeHookKey(
+      commandHook('echo hi') as unknown as HookConfig,
       'Stop',
       undefined,
-      commandHook('echo hi') as unknown as HookConfig,
     );
     const exec = computeHookKey(
+      commandHook('echo', { args: ['hi'] }) as unknown as HookConfig,
       'Stop',
       undefined,
-      commandHook('echo', { args: ['hi'] }) as unknown as HookConfig,
     );
     const otherArgs = computeHookKey(
+      commandHook('echo', { args: ['bye'] }) as unknown as HookConfig,
       'Stop',
       undefined,
-      commandHook('echo', { args: ['bye'] }) as unknown as HookConfig,
     );
     expect(new Set([shell, exec, otherArgs]).size).toBe(3);
   });
 
   it('keys http, prompt and function hooks by their literal', () => {
-    const http = computeHookKey('Stop', undefined, {
-      type: HookType.Http,
-      url: 'https://example.invalid/a',
-    } as HookConfig);
-    const otherHttp = computeHookKey('Stop', undefined, {
-      type: HookType.Http,
-      url: 'https://example.invalid/b',
-    } as HookConfig);
-    const prompt = computeHookKey('Stop', undefined, {
-      type: HookType.Prompt,
-      prompt: 'check',
-    } as HookConfig);
-    const fn = computeHookKey('Stop', undefined, {
-      type: HookType.Function,
-      id: 'fn-1',
-    } as HookConfig);
-    const fnByName = computeHookKey('Stop', undefined, {
-      type: HookType.Function,
-      name: 'fn-1',
-    } as HookConfig);
+    const http = computeHookKey(
+      {
+        type: HookType.Http,
+        url: 'https://example.invalid/a',
+      } as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const otherHttp = computeHookKey(
+      {
+        type: HookType.Http,
+        url: 'https://example.invalid/b',
+      } as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const prompt = computeHookKey(
+      {
+        type: HookType.Prompt,
+        prompt: 'check',
+      } as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const fn = computeHookKey(
+      {
+        type: HookType.Function,
+        id: 'fn-1',
+      } as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const fnByName = computeHookKey(
+      {
+        type: HookType.Function,
+        name: 'fn-1',
+      } as HookConfig,
+      'Stop',
+      undefined,
+    );
     expect(http).not.toBe(otherHttp);
     expect(prompt).toMatch(/^v1:Stop:\*:[0-9a-f]{16}$/);
     expect(fn).toBe(fnByName);
@@ -172,9 +192,9 @@ describe('hook management with real settings files', () => {
 
   it('unions disabled entries across scopes and matches by name', () => {
     const key = computeHookKey(
+      commandHook('echo user') as unknown as HookConfig,
       'Stop',
       undefined,
-      commandHook('echo user') as unknown as HookConfig,
     );
     fixture.writeUser({
       hooks: {

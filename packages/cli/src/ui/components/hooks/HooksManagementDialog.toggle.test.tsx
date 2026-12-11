@@ -124,9 +124,9 @@ describe('HooksManagementDialog toggling', () => {
     const { lastFrame } = await openFirstHandler();
     await pressKey('d');
     const key = computeHookKey(
+      commandHook(brokenCommand) as unknown as HookConfig,
       'PreToolUse',
       undefined,
-      commandHook(brokenCommand) as unknown as HookConfig,
     );
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toEqual([key]);
@@ -159,9 +159,9 @@ describe('HooksManagementDialog toggling', () => {
     await pressKey('down');
     await pressKey('space');
     const key = computeHookKey(
+      commandHook('echo healthy') as unknown as HookConfig,
       'PreToolUse',
       undefined,
-      commandHook('echo healthy') as unknown as HookConfig,
     );
     await vi.waitFor(() => {
       expect(disabledOf(fixture.readUser())).toEqual([key]);

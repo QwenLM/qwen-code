@@ -24,9 +24,9 @@ import { hooksCommand } from './hooksCommand.js';
 
 const keyOf = (command: string) =>
   computeHookKey(
+    commandHook(command) as unknown as HookConfig,
     'PreToolUse',
     undefined,
-    commandHook(command) as unknown as HookConfig,
   );
 
 const disabledOf = (settings: Record<string, unknown>): unknown =>

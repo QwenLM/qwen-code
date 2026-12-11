@@ -234,9 +234,9 @@ describe('OpenTuiHooksDialog health and toggle', () => {
 
   it('shows the persisted disabled marker and detail status', async () => {
     const key = computeHookKey(
+      commandHook(BROKEN_COMMAND) as never,
       'PreToolUse',
       undefined,
-      commandHook(BROKEN_COMMAND) as never,
     );
     fixture.writeUser({
       hooks: {
