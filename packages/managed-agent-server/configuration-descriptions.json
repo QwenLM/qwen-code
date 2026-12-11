@@ -385,6 +385,10 @@
       "en": "How many streamed text deltas one event batch may collect before it is written early; the queue between the Harness stream reader and the writer also holds twice this many, at least 128. Startup refuses a zero or negative value.",
       "zh": "单个事件批次在提前写入前可累积的流式文本增量条数；读取 Harness 流的队列容量也取该值的两倍，最少 128。零或负值启动时拒绝。"
     },
+    "qwen.managed-agent.events.delta-materialize-delay": {
+      "en": "How long the background message materializer waits before folding continuing text or reasoning deltas of an already-open assistant content part into the message view; `0s` disables pacing. First deltas of a new part, non-delta events, and terminal Turn events still materialize immediately on the next `qwen.managed-agent.events.materialize-interval` tick. Startup refuses a negative value. A plain number is seconds.",
+      "zh": "后台消息物化任务将已打开 assistant 内容片段的续写文本或推理增量归并进消息视图前的等待时长；设为 `0s` 可关闭降频。新内容片段的首条增量、非增量事件以及 Turn 终态事件仍会在下一个 `qwen.managed-agent.events.materialize-interval` 周期立即物化。负值启动时拒绝。不带单位的数字按秒计。"
+    },
     "qwen.managed-agent.events.heartbeat-interval": {
       "en": "How often an idle Session event stream (SSE) sends a `keepalive` comment. A plain number is seconds.",
       "zh": "空闲的 Session 事件流（SSE）发送 `keepalive` 注释的频率。不带单位的数字按秒计。"
