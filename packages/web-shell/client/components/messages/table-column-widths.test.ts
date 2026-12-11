@@ -172,6 +172,60 @@ describe('buildAdaptiveFlexibleWidths', () => {
     expect(share2 + share3).toBeCloseTo(1, 4);
   });
 
+  it('keeps manual widths authoritative in compressToFit mode and subtracts them from the compressed flexible budget', () => {
+    const metrics = computeAdaptiveColumnMetrics(
+      [
+        { headerText: '切片', cellTexts: ['PR 1', 'PR 2'] },
+        { headerText: '子会话', cellTexts: ['b9b2d107', '82a4c02b'] },
+        {
+          headerText: '目标分支',
+          cellTexts: ['perf/web-shell-sidebar-multi-workspace-mobile-ux'],
+        },
+        { headerText: '核心范围', cellTexts: ['长说明'.repeat(50)] },
+      ],
+      'standard',
+    );
+
+    // One manually resized column stays out of the map; the remaining three
+    // compress against a budget that already paid for the manual width.
+    const withManual = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1, 2, 3],
+      manualWidths: { 0: 200 },
+      actionColumnWidth: 40,
+      compressToFit: true,
+    });
+    expect(withManual[0]).toBeUndefined();
+    expect(withManual[1]).toBe(`${metrics[1]!.headerFloor}px`);
+    const flexibleFloors =
+      metrics[1]!.headerFloor +
+      metrics[2]!.headerFloor +
+      metrics[3]!.headerFloor;
+    expect(withManual[2]).toContain(
+      `100cqw - 40px - 200px - ${flexibleFloors}px`,
+    );
+    expect(withManual[3]).toContain(
+      `100cqw - 40px - 200px - ${flexibleFloors}px`,
+    );
+    const manualShare2 = extractShare(withManual[2]!);
+    const manualShare3 = extractShare(withManual[3]!);
+    expect(manualShare2 + manualShare3).toBeCloseTo(1, 4);
+
+    // With a single flexible column left, compression still floors at the
+    // untruncated headerFloor (not baseWidth) and pays for every manual width.
+    const singleFlex = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1, 2, 3],
+      manualWidths: { 0: 200, 1: 150, 2: 180 },
+      actionColumnWidth: 40,
+      compressToFit: true,
+    });
+    expect(singleFlex[3]).toBe(
+      `max(${metrics[3]!.headerFloor}px, calc(100cqw - 40px - 530px))`,
+    );
+    expect(metrics[3]!.headerFloor).toBeLessThan(metrics[3]!.baseWidth);
+  });
+
   it('keeps zero-demand short columns fixed and gives leftover width to overflowing columns without exceeding share sum 1', () => {
     const metrics = computeAdaptiveColumnMetrics(
       [
