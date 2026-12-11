@@ -26,6 +26,10 @@ import {
   updateWorkspaceSessionMetadata,
 } from './session-pr.js';
 import {
+  buildSessionArtifactsPath,
+  type DaemonSessionArtifactListFilter,
+} from './session-artifacts.js';
+import {
   channelEventsQuerySuffix,
   sessionListPageSuffix,
   sessionTasksSuffix,
@@ -8694,9 +8698,10 @@ export class DaemonClient {
   async listSessionArtifacts(
     sessionId: string,
     clientId?: string,
+    filter?: DaemonSessionArtifactListFilter,
   ): Promise<DaemonSessionArtifactsEnvelope> {
     return await this.jsonRequest<DaemonSessionArtifactsEnvelope>(
-      `/session/${urlEncode(sessionId)}/artifacts`,
+      buildSessionArtifactsPath(sessionId, filter),
       'GET /session/:id/artifacts',
       { clientId },
     );
@@ -8710,11 +8715,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts`,
       'POST /session/:id/artifacts',
-      {
-        method: 'POST',
-        body: artifact,
-        clientId,
-      },
+      { method: 'POST', body: artifact, clientId },
     );
   }
 
@@ -8726,10 +8727,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts/${urlEncode(artifactId)}`,
       'DELETE /session/:id/artifacts/:artifactId',
-      {
-        method: 'DELETE',
-        clientId,
-      },
+      { method: 'DELETE', clientId },
     );
   }
 

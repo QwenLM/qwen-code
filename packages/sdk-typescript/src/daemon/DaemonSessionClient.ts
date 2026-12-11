@@ -61,6 +61,7 @@ import type {
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactsEnvelope,
   SessionSourceInput,
@@ -1135,8 +1136,14 @@ export class DaemonSessionClient {
     );
   }
 
-  artifacts(): Promise<DaemonSessionArtifactsEnvelope> {
-    return this.client.listSessionArtifacts(this.sessionId, this.clientId);
+  artifacts(
+    filter?: DaemonSessionArtifactListFilter,
+  ): Promise<DaemonSessionArtifactsEnvelope> {
+    return this.client.listSessionArtifacts(
+      this.sessionId,
+      this.clientId,
+      filter,
+    );
   }
 
   addArtifact(

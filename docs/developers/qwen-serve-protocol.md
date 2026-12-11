@@ -1903,7 +1903,7 @@ Unsupported fields fail closed rather than being silently ignored. Errors includ
 
 Remove one removable secondary runtime. The selector follows the plural workspace routing rules and accepts either a workspace ID or a URL-encoded absolute cwd. The optional JSON body is `{ "force": boolean }`; omitting it requests non-force removal.
 
-Non-force removal returns `409 workspace_busy` with an `activity` snapshot when the frozen runtime has sessions, prompts, pending starts, ACP connections, memory tasks, or workspace channel workers. Sending `{ "force": true }` requests termination of those resources. Persistence removal is the commit point: subsequent cleanup is bounded and best-effort, cleanup failures are logged, and logical removal still converges instead of restoring the runtime. A successful response is:
+Non-force removal returns `409 workspace_busy` with an `activity` snapshot when the frozen runtime has sessions, prompts, pending starts, ACP connections, memory tasks, or workspace channel workers. Sending `{ "force": true }` requests termination of those resources. Persistence removal is the commit point: if runtime shutdown cannot be confirmed, the daemon returns `500 workspace_runtime_removal_failed` and the runtime stays unavailable. Retry the same DELETE to resume cleanup without running persistence removal again. A successful response is:
 
 ```json
 {
@@ -3758,6 +3758,34 @@ Return aggregate persisted session counts for the selected workspace without cha
 
 The TypeScript daemon SDK exposes the plural route through `workspaceById(...)` or `workspaceByCwd(...)`, followed by `getWorkspaceSessionInfo()`.
 
+### Session artifact turn attribution
+
+`POST /session/:id/artifacts` accepts an optional `turnId`. When omitted, a
+client registration uses the daemon turn active when the request arrives, if
+any. The existing session and client ownership requirements still apply.
+
+`GET /session/:id/artifacts` accepts `turnId` and up to 100 `turnIds` values.
+Repeat the parameter for multiple IDs, for example
+`?turnId=turn-a&turnIds=turn-b&turnIds=turn-c`. Values are opaque (commas
+are not separators). The corresponding ACP method
+`_qwen/session/artifacts` and the TypeScript SDK take `turnIds` as an
+array. The filters are ORed and match either the artifact's latest turn or
+a retained historical attribution. Omitting the filters lists all artifacts
+visible to that caller. Invalid filters return REST `400 VALIDATION_FAILED`
+or JSON-RPC invalid params.
+
+Artifact responses may include `turnId`, `revision`, and
+`turnAttributions`. A revision starts at 1 and changes when a write changes
+the recorded content or descriptor, or removes the artifact. Re-recording
+an unchanged artifact in a new turn adds a `referenced` attribution at the
+same revision. The history may also contain `created`, `updated`, and
+`removed` actions and retains up to 100 entries. These are attribution
+records, not stored copies of older file contents. An `artifact_changed`
+event's `promptId` identifies the mutation's daemon turn, which can differ
+from the artifact's latest `turnId`; an unscoped mutation has no prompt ID.
+See the [design note](../design/daemon-session-artifacts/artifact-turn-attribution.md)
+for restore, fork, and hook correlation behavior.
+
 ### Workspace session artifact library
 
 `workspace_artifact_library` additionally advertises workspace-wide queries and
@@ -4639,7 +4667,7 @@ curl -X DELETE http://127.0.0.1:4170/session/$SID
 # → 204 No Content
 ```
 
-Idempotent: returns `404` for unknown sessions. The error envelope uses `code: "session_not_found"`; a concurrent close may return `code: "session_closing"`, which clients may treat as the same successful terminal state for this route.
+Returns `404 session_not_found` for unknown sessions. A concurrent close can return `404 session_closing`: the request is already in progress, but the session's termination is not confirmed. The Java SDK accepts this as an idempotent acknowledgement, not proof of exit. If the route already resolved the runtime and the bridge has since started shutting down, the close can return `503 workspace_draining`.
 
 > **`session_closed` event.** SSE subscribers receive a terminal `session_closed` event with `{ sessionId, reason: 'client_close', closedBy?: '<clientId>' }` before the stream ends. SDK reducers treat this identically to `session_died` (sets `alive: false`, clears `pendingPermissions`).
 
