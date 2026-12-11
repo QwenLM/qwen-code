@@ -85,6 +85,7 @@ import {
 import {
   getPersistedSessionListCacheVersions,
   getSessionListCacheClearEpoch,
+  isBridgeSessionRetirementFenced,
   listWorkspaceSessionsForResponse,
   peekFreshPersistedSessionListVersions,
 } from '../server/session-list.js';
@@ -430,6 +431,7 @@ interface ConditionalListRecord {
 interface StandaloneListObservation {
   liveSessions?: readonly BridgeSessionSummary[];
   persistedVersions?: PersistedListVersions;
+  hasConflictedIds: boolean;
   validations: ReadonlyArray<DurableValidation | undefined>;
 }
 
@@ -437,6 +439,24 @@ interface StandaloneListCaches {
   durable: Map<string, DurableValidation>;
   conditional: Map<string, ConditionalListRecord>;
 }
+
+type ChatsDirectoryEntrySnapshot =
+  | {
+      kind: 'present';
+      path: string;
+      dev: bigint;
+      ino: bigint;
+      byLowerName: ReadonlyMap<string, readonly string[]>;
+    }
+  | {
+      kind: 'missing';
+      path: string;
+    };
+
+type ChatsDirectorySnapshots = Record<
+  SessionArchiveState,
+  ChatsDirectoryEntrySnapshot
+>;
 
 class TerminalQuarantineSignal extends Error {
   constructor(
@@ -883,7 +903,10 @@ export class StandaloneSessionService {
     result: ListStandaloneSessionsResult;
     observation: StandaloneListObservation;
   }> {
-    const observation: StandaloneListObservation = { validations: [] };
+    const observation: StandaloneListObservation = {
+      hasConflictedIds: false,
+      validations: [],
+    };
     const result = await listWorkspaceSessionsForResponse(
       runtime.bridge,
       runtime.workspaceCwd,
@@ -940,6 +963,7 @@ export class StandaloneSessionService {
         context: { kind: 'standalone' },
       });
     }
+    observation.hasConflictedIds = conflictedIds.size > 0;
     const candidates = [...byCanonicalId.values()];
     const validations: Array<DurableValidation | undefined> = Array.from({
       length: candidates.length,
@@ -947,6 +971,10 @@ export class StandaloneSessionService {
     const stable: Array<boolean | undefined> = Array.from({
       length: candidates.length,
     });
+    const dirSnapshots =
+      candidates.length > 0
+        ? ((await this.readChatsDirectorySnapshots(runtime)) ?? null)
+        : undefined;
     await runWithConcurrency(
       candidates,
       STANDALONE_VALIDATION_CONCURRENCY,
@@ -967,10 +995,15 @@ export class StandaloneSessionService {
               const durable = await this.inspectStoredStandaloneForList(
                 runtime,
                 summary.sessionId,
+                dirSnapshots,
               );
-              if (
+              const matchesArchiveState =
                 durable.kind === 'standalone' &&
                 durable.source.metadata.parentSessionId === undefined &&
+                (durable.location === 'archived') ===
+                  (summary.isArchived === true);
+              if (
+                matchesArchiveState &&
                 durable.validationFingerprint !== undefined
               ) {
                 validations[index] = {
@@ -980,12 +1013,7 @@ export class StandaloneSessionService {
                 };
               }
               options.signal?.throwIfAborted();
-              return (
-                durable.kind === 'standalone' &&
-                durable.source.metadata.parentSessionId === undefined &&
-                (durable.location === 'archived') ===
-                  (summary.isArchived === true)
-              );
+              return matchesArchiveState;
             },
           );
         } catch (error) {
@@ -1027,8 +1055,8 @@ export class StandaloneSessionService {
       return undefined;
     }
     try {
+      let currentLive: readonly BridgeSessionSummary[] | undefined;
       if (record.archiveState === 'active') {
-        let currentLive: readonly BridgeSessionSummary[];
         try {
           currentLive = runtime.bridge.listWorkspaceSessions(
             runtime.workspaceCwd,
@@ -1036,17 +1064,18 @@ export class StandaloneSessionService {
         } catch {
           return undefined;
         }
-        const liveFingerprint = createHash('sha256')
-          .update(
-            JSON.stringify(
-              [...currentLive].sort((a, b) =>
-                a.sessionId.localeCompare(b.sessionId),
-              ),
-            ),
-          )
-          .digest('hex')
-          .slice(0, 24);
-        if (liveFingerprint !== record.liveFingerprint) return undefined;
+      }
+      const liveFingerprint = this.computeConditionalLiveFingerprint(
+        runtime.bridge,
+        record.archiveState,
+        currentLive,
+        record.durableValidations.map((entry) => entry.sessionId),
+      );
+      if (
+        liveFingerprint === undefined ||
+        liveFingerprint !== record.liveFingerprint
+      ) {
+        return undefined;
       }
 
       const journalBefore = await this.readJournalFingerprint();
@@ -1099,23 +1128,28 @@ export class StandaloneSessionService {
       }
 
       let changed = false;
-      await runWithConcurrency(
-        record.durableValidations,
-        STANDALONE_VALIDATION_CONCURRENCY,
-        async ({ sessionId, validation }) => {
-          const stable = await this.options.lifecycle.runSharedMany(
-            [sessionId],
-            async () =>
-              (await this.readStoredStandaloneFingerprint(
-                runtime,
-                validation.durable.storageSessionId,
-                validation.durable.location,
-              )) === validation.fingerprint,
-          );
-          if (!stable) changed = true;
-        },
-        { signal, shouldStop: () => changed },
-      );
+      if (record.durableValidations.length > 0) {
+        const dirSnapshots = await this.readChatsDirectorySnapshots(runtime);
+        if (!dirSnapshots) return undefined;
+        await runWithConcurrency(
+          record.durableValidations,
+          STANDALONE_VALIDATION_CONCURRENCY,
+          async ({ sessionId, validation }) => {
+            const stable = await this.options.lifecycle.runSharedMany(
+              [sessionId],
+              async () =>
+                (await this.readStoredStandaloneFingerprint(
+                  runtime,
+                  validation.durable.storageSessionId,
+                  validation.durable.location,
+                  dirSnapshots,
+                )) === validation.fingerprint,
+            );
+            if (!stable) changed = true;
+          },
+          { signal, shouldStop: () => changed },
+        );
+      }
       signal?.throwIfAborted();
       if (
         changed ||
@@ -1147,6 +1181,7 @@ export class StandaloneSessionService {
       if (
         result.liveMergeFailed ||
         result.truncated ||
+        observation.hasConflictedIds ||
         (archiveState === 'active' && observation.liveSessions === undefined) ||
         observation.persistedVersions === undefined ||
         journalBefore === undefined ||
@@ -1176,19 +1211,22 @@ export class StandaloneSessionService {
         signal,
       );
       if (!other || (!other.missingArchive && !other.versions)) return;
-      const liveFingerprint =
-        archiveState === 'archived'
-          ? 'no-live'
-          : createHash('sha256')
-              .update(
-                JSON.stringify(
-                  [...observation.liveSessions!].sort((a, b) =>
-                    a.sessionId.localeCompare(b.sessionId),
-                  ),
-                ),
-              )
-              .digest('hex')
-              .slice(0, 24);
+      const durableValidations = observation.validations
+        .filter(
+          (validation): validation is DurableValidation =>
+            validation !== undefined,
+        )
+        .map((validation) => ({
+          sessionId: validation.sessionId,
+          validation,
+        }));
+      const liveFingerprint = this.computeConditionalLiveFingerprint(
+        runtime.bridge,
+        archiveState,
+        observation.liveSessions,
+        durableValidations.map((entry) => entry.sessionId),
+      );
+      if (liveFingerprint === undefined) return;
       const record: ConditionalListRecord = {
         etag,
         archiveState,
@@ -1207,15 +1245,7 @@ export class StandaloneSessionService {
           ? { missingArchiveState: reverseArchiveState }
           : {}),
         journalFingerprint: journalAfter,
-        durableValidations: observation.validations
-          .filter(
-            (validation): validation is DurableValidation =>
-              validation !== undefined,
-          )
-          .map((validation) => ({
-            sessionId: validation.sessionId,
-            validation,
-          })),
+        durableValidations,
         recordedAt: Date.now(),
       };
       if (
@@ -1230,6 +1260,33 @@ export class StandaloneSessionService {
       signal?.throwIfAborted();
       cache.conditional.delete(cacheKey);
     }
+  }
+
+  private computeConditionalLiveFingerprint(
+    bridge: AcpSessionBridge,
+    archiveState: SessionArchiveState,
+    liveSessions: readonly BridgeSessionSummary[] | undefined,
+    pageSessionIds: readonly string[],
+  ): string | undefined {
+    const fenced = pageSessionIds
+      .filter((id) => isBridgeSessionRetirementFenced(bridge, id))
+      .sort();
+    if (archiveState === 'archived') {
+      return fenced.length === 0 ? 'no-live' : `fenced:${fenced.join(',')}`;
+    }
+    if (liveSessions === undefined) return undefined;
+    const hash = createHash('sha256').update(
+      JSON.stringify(
+        [...liveSessions].sort((a, b) =>
+          a.sessionId.localeCompare(b.sessionId),
+        ),
+      ),
+    );
+    if (fenced.length > 0) {
+      hash.update('|f:');
+      hash.update(fenced.join(','));
+    }
+    return hash.digest('hex').slice(0, 24);
   }
 
   private async captureReversePersistedListVersions(
@@ -1969,6 +2026,7 @@ export class StandaloneSessionService {
     runtime: WorkspaceRuntime,
     sessionId: string,
     captureFingerprint = false,
+    dirSnapshots?: ChatsDirectorySnapshots | null,
   ): Promise<StoredStandaloneState> {
     try {
       return await runWithWorkspaceRuntimeStorage(runtime, async () => {
@@ -1986,6 +2044,7 @@ export class StandaloneSessionService {
               runtime,
               storageSessionId,
               location,
+              dirSnapshots,
             )
           : undefined;
         const source = await readLoadableConversationSession(
@@ -1999,6 +2058,7 @@ export class StandaloneSessionService {
                 runtime,
                 storageSessionId,
                 location,
+                dirSnapshots,
               )
             : undefined;
         return {
@@ -2023,6 +2083,7 @@ export class StandaloneSessionService {
   private async inspectStoredStandaloneForList(
     runtime: WorkspaceRuntime,
     sessionId: string,
+    dirSnapshots?: ChatsDirectorySnapshots | null,
   ): Promise<StoredStandaloneState> {
     const cache = this.listCacheFor(runtime).durable;
     const cached = cache.get(sessionId);
@@ -2031,6 +2092,7 @@ export class StandaloneSessionService {
         runtime,
         cached.durable.storageSessionId,
         cached.durable.location,
+        dirSnapshots,
       );
       if (current === cached.fingerprint) {
         cache.delete(sessionId);
@@ -2044,6 +2106,7 @@ export class StandaloneSessionService {
       runtime,
       sessionId,
       true,
+      dirSnapshots,
     );
     if (
       durable.kind === 'standalone' &&
@@ -2063,80 +2126,119 @@ export class StandaloneSessionService {
     return durable;
   }
 
+  private readChatsDirectorySnapshots(
+    runtime: WorkspaceRuntime,
+  ): Promise<ChatsDirectorySnapshots | undefined> {
+    return runWithWorkspaceRuntimeStorage(runtime, async () => {
+      const service = createWorkspaceRuntimeSessionService(runtime);
+      const entries = await Promise.all(
+        (['active', 'archived'] as const).map(async (state) => {
+          const directory = service.getChatsDirForArchiveState(state);
+          try {
+            const stats = await fsPromises.lstat(directory, { bigint: true });
+            if (stats.ino === 0n || !stats.isDirectory()) return undefined;
+            const names = await fsPromises.readdir(directory);
+            const byLowerName = new Map<string, string[]>();
+            for (const name of names) {
+              const lower = name.toLowerCase();
+              const bucket = byLowerName.get(lower);
+              if (bucket) bucket.push(name);
+              else byLowerName.set(lower, [name]);
+            }
+            for (const bucket of byLowerName.values()) {
+              if (bucket.length > 1) bucket.sort();
+            }
+            return [
+              state,
+              {
+                kind: 'present' as const,
+                path: directory,
+                dev: stats.dev,
+                ino: stats.ino,
+                byLowerName,
+              },
+            ] as const;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+              return [
+                state,
+                { kind: 'missing' as const, path: directory },
+              ] as const;
+            }
+            return undefined;
+          }
+        }),
+      );
+      const active = entries[0]?.[1];
+      const archived = entries[1]?.[1];
+      return active && archived ? { active, archived } : undefined;
+    });
+  }
+
   private readStoredStandaloneFingerprint(
     runtime: WorkspaceRuntime,
     storageSessionId: string,
     expectedLocation: SessionArchiveState,
+    dirSnapshots?: ChatsDirectorySnapshots | null,
   ): Promise<string | undefined> {
     return runWithWorkspaceRuntimeStorage(runtime, async () => {
-      const service = createWorkspaceRuntimeSessionService(runtime);
-      const targets = (['active', 'archived'] as const).flatMap((state) => {
-        const directory = service.getChatsDirForArchiveState(state);
-        return [
-          { kind: 'directory' as const, state, path: directory },
-          {
-            kind: 'file' as const,
-            state,
-            path: path.join(directory, `${storageSessionId}.jsonl`),
-          },
-        ];
-      });
+      if (dirSnapshots === null) return undefined;
+      const directories =
+        dirSnapshots ?? (await this.readChatsDirectorySnapshots(runtime));
+      if (!directories) return undefined;
+      const targetFilename = `${storageSessionId}.jsonl`;
+      const lowerFilename = targetFilename.toLowerCase();
       const snapshots = await Promise.all(
-        targets.map(async (target) => {
-          try {
-            const stats = await fsPromises.lstat(target.path, { bigint: true });
-            if (stats.ino === 0n) return undefined;
-            if (
-              target.kind === 'directory'
-                ? !stats.isDirectory()
-                : !stats.isFile() || stats.nlink !== 1n
-            ) {
-              return undefined;
-            }
-            const caseNames =
-              target.kind === 'directory'
-                ? (await fsPromises.readdir(target.path))
-                    .filter(
-                      (name) =>
-                        name.toLowerCase() ===
-                        `${storageSessionId}.jsonl`.toLowerCase(),
-                    )
-                    .sort()
-                : [];
+        (['active', 'archived'] as const).map(async (state) => {
+          const dir = directories[state];
+          let dirPart: string;
+          if (dir.kind === 'missing') {
+            if (state === expectedLocation) return undefined;
+            dirPart = [dir.path, 'directory', state, 'missing'].join(':');
+          } else {
+            const caseNames = dir.byLowerName.get(lowerFilename) ?? [];
             if (
               caseNames.length > 1 ||
-              (target.kind === 'directory' &&
-                target.state === expectedLocation &&
-                caseNames[0] !== `${storageSessionId}.jsonl`) ||
-              (target.kind === 'directory' &&
-                target.state !== expectedLocation &&
-                caseNames.length > 0)
+              (state === expectedLocation && caseNames[0] !== targetFilename) ||
+              (state !== expectedLocation && caseNames.length > 0)
             ) {
               return undefined;
             }
-            return [
-              target.path,
-              target.kind,
+            dirPart = [
+              dir.path,
+              'directory',
+              dir.dev,
+              dir.ino,
+              ...caseNames,
+            ].join(':');
+          }
+          const filePath = path.join(dir.path, targetFilename);
+          let filePart: string;
+          try {
+            const stats = await fsPromises.lstat(filePath, { bigint: true });
+            if (stats.ino === 0n || !stats.isFile() || stats.nlink !== 1n) {
+              return undefined;
+            }
+            if (state !== expectedLocation) return undefined;
+            filePart = [
+              filePath,
+              'file',
               stats.dev,
               stats.ino,
               stats.size,
               stats.mtimeNs,
               stats.ctimeNs,
-              ...caseNames,
             ].join(':');
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            if (
+              (error as NodeJS.ErrnoException).code !== 'ENOENT' ||
+              state === expectedLocation
+            ) {
               return undefined;
             }
-            if (target.kind === 'directory') {
-              return target.state === expectedLocation
-                ? undefined
-                : [target.path, target.kind, target.state, 'missing'].join(':');
-            }
-            return target.state === expectedLocation
-              ? undefined
-              : [target.path, target.kind, 'missing'].join(':');
+            filePart = [filePath, 'file', 'missing'].join(':');
           }
+          return `${dirPart}|${filePart}`;
         }),
       );
       return snapshots.every((snapshot) => snapshot !== undefined)
