@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,6 +17,7 @@ import javax.sql.DataSource;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -179,5 +182,39 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         trace.assertOneTransaction(TENANT, sessionId);
         assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.ROLLBACK);
         assertThat(store.findSession(TENANT, sessionId).orElseThrow().harnessBootId()).isNull();
+    }
+
+    @Test
+    void recordHarnessEventsSkipsStandaloneClockReadWhilePreservingLeaseRefusalOrder() {
+        long nextSource = (turn().harnessLastEventId() == null ? 0L : turn().harnessLastEventId()) + 1L;
+        var delta = new HarnessEvent(nextSource, "src-" + nextSource,
+                new ProjectedEvent("item.output_text.delta", Map.of("text", "hi"), false, null, null, null));
+        trace.clear();
+        proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(delta));
+        var executed = trace.events().stream()
+                .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(executed).anyMatch(sql -> sql.startsWith("update ma_turn "));
+        assertThat(executed).noneMatch(sql -> sql.startsWith("select unix_timestamp"));
+
+        // Live lease with wrong epoch reports epoch change.
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-wrong", List.of(delta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Hosted Harness event epoch changed");
+
+        // Expired lease takes precedence over wrong epoch and over duplicate-only batches.
+        jdbc.update("UPDATE ma_turn SET dispatch_lease_until = 1 WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                TENANT, sessionId, turnId);
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-wrong", List.of(delta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Turn dispatch lease was lost");
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(delta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Turn dispatch lease was lost");
+        var nextDelta = new HarnessEvent(nextSource + 1L, "src-" + (nextSource + 1L),
+                new ProjectedEvent("item.output_text.delta", Map.of("text", "next"), false, null, null, null));
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(nextDelta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Turn dispatch lease was lost");
     }
 }

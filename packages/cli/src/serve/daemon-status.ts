@@ -21,6 +21,7 @@ import type {
   DaemonLogIssue,
   DaemonLogMode,
 } from './daemon-logger.js';
+import type { BridgeChannelQuarantineSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import type {
   AcpSessionBridge,
   BridgeDaemonStatusSnapshot,
@@ -115,6 +116,7 @@ export interface DaemonStatusIssue {
     | 'connection_capacity_high'
     | 'pending_permissions'
     | 'acp_channel_down'
+    | 'acp_channel_quarantined'
     | 'preflight_error'
     | 'mcp_budget_warning'
     | 'mcp_budget_exhausted'
@@ -422,6 +424,16 @@ export function toDaemonStatusMemoryLimits(
   };
 }
 
+export type DaemonStatusQuarantinedChannel = Omit<
+  BridgeChannelQuarantineSnapshot,
+  'startedAt' | 'drainDeadlineAt'
+> & {
+  workspaceCwd?: string;
+  internal?: boolean;
+  startedAt: string | null;
+  drainDeadlineAt: string | null;
+};
+
 interface DaemonStatusRuntime {
   loading?: boolean;
   error?: string;
@@ -430,7 +442,11 @@ interface DaemonStatusRuntime {
     pending: number;
     policy: string;
   };
-  channel: { live: boolean };
+  channel: {
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  };
   channelWorker: ChannelWorkerSnapshot;
   /**
    * Per-workspace channel workers on a multi-workspace daemon. Additive to
@@ -774,6 +790,67 @@ export async function buildDaemonStatusResponse(
   const aggregatedChannelLive = workspaceSnapshots.some(
     (item) => item.snapshot.channelLive,
   );
+  // Aggregate quarantined channels across every managed runtime (matching
+  // `GET /health?deep=1` and `runtime.memory`), so a draining, transitioning,
+  // or blocked workspace holding a quarantined or exit-unverified channel stays
+  // visible in `/daemon/status` rather than disappearing while `/health?deep=1`
+  // returns 503. Reuse already-sampled bridge snapshots to keep one snapshot
+  // read per active runtime.
+  const sampledSnapshotsByBridge = new Map<
+    AcpSessionBridge,
+    BridgeDaemonStatusSnapshot
+  >([[input.bridge, bridgeSnapshot]]);
+  if (aggregateRuntimes) {
+    aggregateRuntimes.forEach((runtime, index) => {
+      sampledSnapshotsByBridge.set(
+        runtime.bridge,
+        workspaceSnapshots[index]!.snapshot,
+      );
+    });
+  }
+  const quarantineRuntimes =
+    input.workspaceRegistry?.listManaged?.() ?? aggregateRuntimes;
+  const quarantinedEntries: QuarantinedChannelEntry[] = quarantineRuntimes
+    ? quarantineRuntimes.flatMap((runtime, workspaceIndex) => {
+        const sampled = sampledSnapshotsByBridge.get(runtime.bridge);
+        const channels =
+          sampled !== undefined
+            ? (sampled.quarantinedChannels ?? [])
+            : (runtime.bridge.getQuarantinedChannels?.() ??
+              runtime.bridge.getDaemonStatusSnapshot().quarantinedChannels ??
+              []);
+        const internal = isInternalWorkspaceRuntime(runtime);
+        return channels.map((channel) => ({
+          workspaceIndex,
+          workspaceCwd: runtime.workspaceCwd,
+          internal,
+          channel,
+        }));
+      })
+    : (bridgeSnapshot.quarantinedChannels ?? []).map((channel) => ({
+        workspaceIndex: 0,
+        workspaceCwd: input.boundWorkspace,
+        internal: false,
+        channel,
+      }));
+  const aggregatedQuarantinedChannels: DaemonStatusQuarantinedChannel[] =
+    quarantinedEntries.map(({ workspaceCwd, internal, channel }) => ({
+      ...(internal ? { internal: true } : { workspaceCwd }),
+      channelId: channel.channelId,
+      reason: channel.reason,
+      startedAt:
+        channel.startedAt !== null
+          ? new Date(channel.startedAt).toISOString()
+          : null,
+      drainDeadlineAt:
+        channel.drainDeadlineAt !== null
+          ? new Date(channel.drainDeadlineAt).toISOString()
+          : null,
+      exitUnverified: channel.exitUnverified,
+      ...(channel.executionEngine
+        ? { executionEngine: channel.executionEngine }
+        : {}),
+    }));
   const memoryBudget = input.opts.daemonMemoryBudget;
   let runtimeMemory: DaemonStatusRuntimeMemory | undefined;
   if (memoryBudget) {
@@ -1015,6 +1092,7 @@ export async function buildDaemonStatusResponse(
     channelWorkers,
     totalAdmissionSnapshot,
     workspaceSnapshots,
+    quarantinedEntries,
   );
   // Only `observe` turns the level into an issue. `off` still reported the
   // figures above; what it withholds is the effect on `rollupStatus`, which
@@ -1227,7 +1305,15 @@ export async function buildDaemonStatusResponse(
         pending: aggregatedPendingPermissionCount,
         policy: bridgeSnapshot.permissionPolicy,
       },
-      channel: { live: aggregatedChannelLive },
+      channel: {
+        live: aggregatedChannelLive,
+        ...(aggregatedQuarantinedChannels.length > 0
+          ? {
+              quarantinedCount: aggregatedQuarantinedChannels.length,
+              quarantined: aggregatedQuarantinedChannels,
+            }
+          : {}),
+      },
       channelWorker,
       ...(channelWorkers && channelWorkers.length > 0
         ? { channelWorkers }
@@ -1431,6 +1517,13 @@ async function withTimeout<T>(
   }
 }
 
+interface QuarantinedChannelEntry {
+  workspaceIndex: number;
+  workspaceCwd: string;
+  internal: boolean;
+  channel: BridgeChannelQuarantineSnapshot;
+}
+
 function pushRuntimeIssues(
   issues: DaemonStatusIssue[],
   acpSnapshot: ReturnType<AcpHttpHandle['registry']['getSnapshot']> | undefined,
@@ -1441,6 +1534,7 @@ function pushRuntimeIssues(
   channelWorkers: readonly ChannelWorkerGroupSnapshot[] | undefined,
   totalAdmissionSnapshot: TotalSessionAdmissionSnapshot | undefined,
   workspaceSnapshots: readonly WorkspaceBridgeStatusSnapshot[],
+  quarantinedEntries: readonly QuarantinedChannelEntry[],
 ): void {
   for (const { workspaceCwd, internal, snapshot } of workspaceSnapshots) {
     if (
@@ -1526,6 +1620,31 @@ function pushRuntimeIssues(
             ? 'Active sessions exist but the ACP channel is not live for an internal runtime.'
             : `Active sessions exist but the ACP channel is not live for ${downWorkspaces[0]!.workspaceCwd}.`
           : `Active sessions exist but the ACP channel is not live for ${downWorkspaces.length} workspace(s).`,
+    });
+  }
+
+  if (quarantinedEntries.length > 0) {
+    const anyExitUnverified = quarantinedEntries.some(
+      (entry) => entry.channel.exitUnverified,
+    );
+    const reasons = [
+      ...new Set(quarantinedEntries.map((entry) => entry.channel.reason)),
+    ];
+    const single =
+      quarantinedEntries.length === 1 ? quarantinedEntries[0] : undefined;
+    const workspaceCount = new Set(
+      quarantinedEntries.map((entry) => entry.workspaceIndex),
+    ).size;
+    issues.push({
+      code: 'acp_channel_quarantined',
+      severity: anyExitUnverified ? 'error' : 'warning',
+      message: single
+        ? single.channel.exitUnverified
+          ? `ACP channel for ${single.internal ? 'an internal runtime' : single.workspaceCwd} failed exit verification after quarantine termination (${single.channel.reason}); operator action is required.`
+          : `ACP channel for ${single.internal ? 'an internal runtime' : single.workspaceCwd} is quarantined (${single.channel.reason}); new sessions are refused until it settles or drains.`
+        : anyExitUnverified
+          ? `${quarantinedEntries.length} ACP channel(s) across ${workspaceCount} workspace(s) are quarantined (${reasons.join(', ')}) with unverified process exit; operator action is required.`
+          : `${quarantinedEntries.length} ACP channel(s) across ${workspaceCount} workspace(s) are quarantined (${reasons.join(', ')}); new sessions are refused until they settle or drain.`,
     });
   }
 
