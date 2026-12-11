@@ -22,8 +22,10 @@ import {
   ChevronRightIcon,
   Clock3Icon,
   CopyIcon,
+  CornerUpLeftIcon,
   FolderClosedIcon,
   GitBranchIcon,
+  ListTreeIcon,
   RadioTowerIcon,
   RefreshCwIcon,
 } from 'lucide-react';
@@ -68,6 +70,13 @@ import {
   subscribeSessionDetailsHoverDismiss,
 } from './sidebar-hover-suppression';
 
+export interface SessionDetailsParentInfo {
+  label: string;
+  /** False when the label is the generic fallback rather than a resolved name. */
+  hasResolvedName?: boolean;
+  onOpen?: () => void;
+}
+
 export interface SessionDetailsContentProps {
   session: DaemonSessionSummary;
   label: string;
@@ -75,6 +84,8 @@ export interface SessionDetailsContentProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: (
@@ -166,6 +177,8 @@ export function SessionDetailsContent({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   details,
   readOnly = false,
   onRefreshPr,
@@ -534,6 +547,68 @@ export function SessionDetailsContent({
           </span>
         </div>
       )}
+      {parentSession &&
+        (() => {
+          const parentDisplayText =
+            parentSession.hasResolvedName === false
+              ? t('sidebar.parentSession')
+              : t('sidebar.parentSessionNamed', { name: parentSession.label });
+          return parentSession.onOpen ? (
+            <button
+              type="button"
+              tabIndex={actionTabIndex}
+              className={`${styles.sessionDetailsRow} ${styles.sessionDetailsRowButton}`}
+              data-web-shell-session-details-parent=""
+              title={parentDisplayText}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActionTriggered?.();
+                parentSession.onOpen?.();
+              }}
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span className="!whitespace-normal break-words">
+                {parentDisplayText}
+              </span>
+              {parentSession.hasResolvedName !== false ? (
+                <span className="sr-only">
+                  {' · '}
+                  {t('chatHeader.backToParentSession', {
+                    name: parentSession.label,
+                  })}
+                </span>
+              ) : null}
+            </button>
+          ) : (
+            <div
+              className={styles.sessionDetailsRow}
+              data-web-shell-session-details-parent=""
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span
+                className="!whitespace-normal break-words"
+                title={parentDisplayText}
+              >
+                {parentDisplayText}
+              </span>
+            </div>
+          );
+        })()}
+      {childSessionCount != null && childSessionCount > 0 && (
+        <div
+          className={styles.sessionDetailsRow}
+          data-web-shell-session-details-children=""
+        >
+          <ListTreeIcon aria-hidden="true" />
+          <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
+        </div>
+      )}
       {activeEntries.map((entry, index) =>
         renderPrGroup(entry, 'active', index),
       )}
@@ -705,6 +780,8 @@ interface SessionDetailsTooltipProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   details?: ReactNode;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
@@ -723,6 +800,8 @@ export function SessionDetailsTooltip({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   details,
   readOnly = false,
   onRefreshPr,
@@ -959,6 +1038,8 @@ export function SessionDetailsTooltip({
           completedUnread={completedUnread}
           statusLabel={statusLabel}
           workspaceLabel={workspaceLabel}
+          parentSession={parentSession}
+          childSessionCount={childSessionCount}
           details={details}
           readOnly={readOnly}
           onRefreshPr={onRefreshPr}

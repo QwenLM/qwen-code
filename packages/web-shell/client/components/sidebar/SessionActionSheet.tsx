@@ -36,6 +36,7 @@ import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import {
   SessionDetailsContent,
   type SessionDetailsContentProps,
+  type SessionDetailsParentInfo,
 } from './SessionDetailsTooltip';
 import styles from './WebShellSidebar.module.css';
 
@@ -94,6 +95,8 @@ export interface SessionActionSheetProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   readOnly?: boolean;
   onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   showDetails: boolean;
@@ -182,6 +185,8 @@ export function SessionActionSheet({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   readOnly = false,
   onRefreshPr,
   showDetails,
@@ -372,6 +377,8 @@ export function SessionActionSheet({
                   completedUnread={completedUnread}
                   statusLabel={statusLabel}
                   workspaceLabel={workspaceLabel}
+                  parentSession={parentSession}
+                  childSessionCount={childSessionCount}
                   readOnly={readOnly}
                   onRefreshPr={onRefreshPr}
                   variant="sheet"

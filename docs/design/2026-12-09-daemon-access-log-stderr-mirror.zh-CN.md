@@ -9,25 +9,25 @@
 
 ## 问题
 
-访问日志中间件为每个 HTTP 请求打一条 `request completed`：状态码低于 400 用 INFO，达到或超过 400 用 WARN。`DaemonLogger` 的 tee 在所有日志模式下都无条件把每条 `info` / `warn` / `error` 记录镜像到 stderr。
+访问日志中间件为每个未被排除或聚合的 HTTP 请求打一条 `request completed`：状态码低于 400 用 INFO，达到或超过 400 用 WARN。（`304` 重验证后来改为周期汇总——见[访问日志的 304 轮询聚合](2026-12-09-access-log-304-aggregation.md)。）`DaemonLogger` 的 tee 在所有日志模式下都无条件把每条 `info` / `warn` / `error` 记录镜像到 stderr。
 
 自带轮转的文件 sink 是有上限的（活动文件 10 MiB，四个归档）。外部守护进程的捕获文件没有：`launchd`、`systemd`，或 `qwen serve > ~/qwen-serve.log 2>&1` 这类 shell 重定向会一直追加。在一台运行中的 v0.29.7 daemon 上（8 个已注册工作区、一个打开的 Web Shell 客户端），该捕获文件达到 442.3 MB，绝大部分是常规 INFO 访问记录。
 
-空载轮询低于访问日志令牌桶的阈值（突发 60、每秒补充 2 条），所以令牌桶不会折叠它：每 10 秒约十条 `304` 响应，加上 5 秒周期的状态轮询，每条都产生独立记录，并且每条都被镜像。
+在后续聚合之前，空载轮询低于访问日志令牌桶的阈值（突发 60、每秒补充 2 条），所以令牌桶不会折叠它：每 10 秒约十条 `304` 响应，加上 5 秒周期的状态轮询，每条都产生独立记录，并且每条都被镜像。上文链接的聚合设计已经取代了这种逐请求 `304` 行为。
 
 ## 决策
 
 stderr 镜像策略由 daemon logger 自己拥有。当 stable 文件 sink 健康且仍在接收文件记录时，常规访问记录只写文件。发射方用 `info(message, ctx, { accessLog: true })` 显式选择加入；策略读的是这个 flag，而不是消息文本，因此打到同样文字的无关调用方仍保留 stderr 副本。文件记录本身不变。
 
-| 记录                                            | logger 状态                       | stderr | 文件 |
-| ----------------------------------------------- | --------------------------------- | ------ | ---- |
-| INFO `request completed`                        | `stable`、health `ok`、正在接收   | 否     | 是   |
-| INFO `request completed`                        | `stable`、health `degraded`       | 是     | 是   |
-| INFO `request completed`                        | `stable`、`close()` 之后          | 是     | 否   |
-| INFO `request completed`                        | `fallback`                        | 是     | 是   |
-| INFO `request completed`                        | `stderr-only`（退出或初始化失败） | 是     | 否   |
-| WARN / ERROR `request completed`（状态 >= 400） | 任意                              | 是     | 是   |
-| 其它任何 INFO / WARN / ERROR 记录               | 任意                              | 是     | 是   |
+| 记录                                                 | logger 状态                       | stderr | 文件 |
+| ---------------------------------------------------- | --------------------------------- | ------ | ---- |
+| INFO `request completed` / `access polls aggregated` | `stable`、health `ok`、正在接收   | 否     | 是   |
+| INFO `request completed` / `access polls aggregated` | `stable`、health `degraded`       | 是     | 是   |
+| INFO `request completed` / `access polls aggregated` | `stable`、`close()` 之后          | 是     | 否   |
+| INFO `request completed` / `access polls aggregated` | `fallback`                        | 是     | 是   |
+| INFO `request completed` / `access polls aggregated` | `stderr-only`（退出或初始化失败） | 是     | 否   |
+| WARN / ERROR `request completed`（状态 >= 400）      | 任意                              | 是     | 是   |
+| 其它任何 INFO / WARN / ERROR 记录                    | 任意                              | 是     | 是   |
 
 「health `ok`」就是公开的 `getStatus().health`，即完全没有任何 logger issue（`init_failed`、`rotation_failed`、`retention_failed`、`queue_overflow`、`write_failed`、`lease_compromised`）。因此一次无关的启动期清理失败会让镜像继续保留。这是刻意的：对文件副本的任何疑虑都恢复 stderr 副本，使该策略不会藏起 daemon 能观察到的丢失。
 
@@ -37,14 +37,14 @@ emit 时刻的健康并不构成全部保证。文件副本是在镜像判定之
 
 这个选择加入是 `info` 的可选第三参，因此 `warn`、`error`、`raw` 与所有既有调用点都保持原签名，不传它的调用方完全不受影响。由于只有 `info` 接受它，WARN 与 ERROR 记录根本不可能被抑制——这条保证是结构性的，而不是又一条策略条件。更早的一版曾按共享的消息字面量判定；那会让任何 `info('request completed', …)` 无论发射方是谁都只写文件，对下一个作者是隐形的。改成 flag 只花一个可选参数，就消除了这层耦合。它也让显式的 `level !== 'INFO'` 条件变成冗余——没有任何调用路径能在非 INFO 记录上带上该 flag——因此删掉了这一项，而不是留一条无法测试的守卫。
 
-这就把[最初 daemon logger 设计](2026-05-26-daemon-logger-design.md)中「daemon 日志是 additive、绝不替代」的规则，收窄到恰好一个记录类。其它所有 stderr 写入都保留。
+这就把[最初 daemon logger 设计](2026-05-26-daemon-logger-design.md)中「daemon 日志是 additive、绝不替代」的规则，收窄到恰好两个选择加入的访问 INFO 记录类：逐请求 `request completed` 与汇总 `access polls aggregated`。其它所有 stderr 写入都保留。
 
 ## 范围边界
 
 - 不改访问日志令牌桶、它的排除项（`GET /health`、`POST */heartbeat`、成功的 `GET */events`）、五个抑制计数器，以及 WARN `access logs suppressed` 汇总。
 - 不改文件格式、记录截断、轮转、保留、租约，以及 daemon status 载荷。
 - 不新增环境变量、配置项或 CLI flag。`QWEN_DAEMON_LOG_FILE=0|false|off|no` 仍选择 `stderr-only`，该模式下每条访问记录都保留 stderr 副本。
-- Issue 第 2 点（免打或聚合稳态 `304` 记录）**不**实现。issue 上的分诊意见把它排除在本次改动之外：令牌桶已经折叠突发，轮转文件有上限，而 `304` 正是客户端轮询是否正常的信号。更合适的后续杠杆是拉长轮询间隔，或显式按路由/状态静音。
+- Issue 第 2 点（免打或聚合稳态 `304` 记录）不在本次范围内，已另由[访问日志的 304 轮询聚合](2026-12-09-access-log-304-aggregation.md)实现。分诊否决了「直接丢掉 304」，因为它是客户端正常轮询的信号；后续改动改为聚合。
 
 ## 约束与风险
 

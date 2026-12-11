@@ -340,6 +340,13 @@ public class JdbcManagedSessionStore
         return resourceWrites.publishAgentInstructions(tenantId, workspaceId, sessionId, instructions);
     }
 
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text) {
+        return resourceWrites.publishSessionInstructions(tenantId, workspaceId, sessionId, kind, text);
+    }
+
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public ToolResultResourceRef publishAgentSkills(String tenantId,
             String workspaceId, String sessionId, List<Map<String, Object>> skills) {

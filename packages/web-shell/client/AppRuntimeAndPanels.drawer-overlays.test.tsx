@@ -2,7 +2,18 @@
 import { renderApp, flush } from './test/app-fixture';
 import { describe, expect, it } from 'vitest';
 import { act, createRef } from 'react';
+import { createRoot } from 'react-dom/client';
 import type { WebShellApi } from './App';
+import { mobileDrawerKeepsEscape } from './components/sidebar/sidebar-drawer-overlays';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from './components/ui/dropdown-menu';
 
 /**
  * Nested dropdown submenus portal outside the drawer subtree. The drawer's
@@ -77,6 +88,62 @@ describe('App drawer nested overlay guards', () => {
       ).toBeNull();
     } finally {
       subMenu.remove();
+    }
+  });
+
+  it('pins the markers on a real Radix submenu so the guard cannot silently stop matching', async () => {
+    // The hand-built node above proves the wiring; this renders the actual
+    // component so a Radix upgrade that drops data-slot or data-state fails
+    // here instead of letting Escape close the drawer under an open submenu.
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    try {
+      act(() => {
+        root.render(
+          <DropdownMenu open>
+            <DropdownMenuTrigger>More</DropdownMenuTrigger>
+            <DropdownMenuContent>
+              <DropdownMenuSub open>
+                <DropdownMenuSubTrigger>Group</DropdownMenuSubTrigger>
+                <DropdownMenuSubContent>
+                  <DropdownMenuItem>Workspace A</DropdownMenuItem>
+                </DropdownMenuSubContent>
+              </DropdownMenuSub>
+            </DropdownMenuContent>
+          </DropdownMenu>,
+        );
+      });
+      await flush();
+
+      const real = document.querySelector(
+        '[data-slot="dropdown-menu-sub-content"]',
+      );
+      expect(real).not.toBeNull();
+      expect(real!.getAttribute('data-state')).toBe('open');
+      expect(real!.matches('[data-slot="dropdown-menu-sub-content"]')).toBe(
+        true,
+      );
+
+      const item = real!.querySelector('[role="menuitem"]') ?? real!;
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      Object.defineProperty(escape, 'target', { value: item });
+      expect(
+        mobileDrawerKeepsEscape(escape, {
+          sidebarRoot: undefined,
+          pendingApproval: false,
+          artifactFullscreen: false,
+          isWebTerminalTarget: () => false,
+          isEditableTarget: () => false,
+        }),
+      ).toBe(true);
+    } finally {
+      act(() => root.unmount());
+      host.remove();
     }
   });
 });
