@@ -18,6 +18,7 @@ import {
   deriveAgentConfig,
   deriveApprovalModeConfig,
   installSessionWorkflowRevisionWriteThrough,
+  matchesAnyServerPattern,
   type Config,
   type DerivedApprovalModeConfigHooks,
   type MCPServerConfig,
@@ -636,12 +637,35 @@ async function createPerAgentConfig(
   let runtimeView: RuntimeContentGeneratorView | undefined;
   let agentRegistry: ToolRegistry | undefined;
 
+  // The operator's `--allowed-mcp-server-names` bound applies to the
+  // agent-declared half too: Config.getMcpServers() already filtered the
+  // session half, so spreading raw frontmatter over it would bypass it.
+  const declaredMcpServers = (mcpServers ?? {}) as Record<
+    string,
+    MCPServerConfig
+  >;
+  const allowedMcpServers = base.getAllowedMcpServers?.();
+  const agentMcpServers = allowedMcpServers
+    ? Object.fromEntries(
+        Object.entries(declaredMcpServers).filter(([name]) =>
+          matchesAnyServerPattern(name, allowedMcpServers),
+        ),
+      )
+    : declaredMcpServers;
+  const executionEnvBlocksMcp =
+    Boolean(override.getExecutionEnvironment?.()) ||
+    Boolean(base.getShellExecutionSandbox?.()) ||
+    base.getSessionExecutionEngine?.() === 'managed';
   const hasAgentMcpServers =
-    mcpServers !== undefined &&
-    Object.keys(mcpServers).length > 0 &&
-    !override.getExecutionEnvironment?.() &&
-    !base.getShellExecutionSandbox?.() &&
-    base.getSessionExecutionEngine?.() !== 'managed';
+    Object.keys(agentMcpServers).length > 0 && !executionEnvBlocksMcp;
+
+  // The subagent path raises INVALID_CONFIG for the same suppression; a
+  // teammate degrades to an ordinary one, so name it in --debug output.
+  if (executionEnvBlocksMcp && Object.keys(declaredMcpServers).length > 0) {
+    debugLogger.warn(
+      `Skipping per-agent MCP servers for agent "${agentId}": the current execution environment does not support them`,
+    );
+  }
 
   try {
     // Per-agent MCP server overrides must be installed before rebuilding the
@@ -655,7 +679,7 @@ async function createPerAgentConfig(
       const sessionServers = base.getMcpServers?.() ?? {};
       const merged: Record<string, MCPServerConfig> = {
         ...sessionServers,
-        ...(mcpServers as Record<string, MCPServerConfig>),
+        ...agentMcpServers,
       };
       const promptRegistry = new PromptRegistry();
       const resourceRegistry = new ResourceRegistry();
@@ -689,7 +713,7 @@ async function createPerAgentConfig(
       // The status map is the remaining process-global, name-keyed MCP
       // surface — see ToolRegistry.mcpStatusIsolated.
       agentRegistry!.mcpStatusIsolated = true;
-      const serverNames = Object.keys(mcpServers);
+      const serverNames = Object.keys(agentMcpServers);
       const results = await Promise.allSettled(
         serverNames.map((name) => agentRegistry!.discoverToolsForServer(name)),
       );

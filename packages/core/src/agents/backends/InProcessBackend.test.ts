@@ -1081,6 +1081,10 @@ describe('InProcessBackend', () => {
         'session-only': { command: 'node-session' },
         shared: { command: 'session-version' },
       };
+      // Snapshotted before the spawn: `sessionServers` is also the mock's
+      // return value, so comparing against it afterwards would be
+      // expect(x).toEqual(x) and could not detect an in-place merge.
+      const sessionServersBefore = structuredClone(sessionServers);
       const parentPool = { id: 'shared-pool' };
       const parentPrompts = { id: 'parent-prompts' };
       const parentResources = { id: 'parent-resources' };
@@ -1150,13 +1154,91 @@ describe('InProcessBackend', () => {
             unknown
           >
         )(),
-      ).toEqual(sessionServers);
+      ).toEqual(sessionServersBefore);
 
       // Discovery runs for per-agent servers only, not session-only servers.
       expect(discoverToolsForServer).toHaveBeenCalledTimes(2);
       expect(discoverToolsForServer).toHaveBeenCalledWith('agent-only');
       expect(discoverToolsForServer).toHaveBeenCalledWith('shared');
       expect(discoverToolsForServer).not.toHaveBeenCalledWith('session-only');
+
+      await b.cleanup();
+    });
+
+    it('drops agent-declared mcpServers the operator allow-list excludes', async () => {
+      const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
+      const agentRegistry = {
+        ...createMockToolRegistry(),
+        discoverToolsForServer,
+      };
+      const parent = mockConfig();
+      const sessionServers = { 'session-only': { command: 'node-session' } };
+      (parent as Record<string, unknown>)['getMcpServers'] = vi
+        .fn()
+        .mockReturnValue(sessionServers);
+      (parent as Record<string, unknown>)['getAllowedMcpServers'] = vi
+        .fn()
+        .mockReturnValue(['agent-allowed']);
+
+      let serversSeenAtCreate: Record<string, unknown> | undefined;
+      parent.createToolRegistry.mockImplementation(async function (this: {
+        getMcpServers?: () => Record<string, unknown>;
+      }) {
+        serversSeenAtCreate = this.getMcpServers?.();
+        return agentRegistry;
+      });
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-allowlist', {
+          mcpServers: {
+            'agent-allowed': { command: 'node-allowed' },
+            'agent-excluded': { command: 'node-excluded' },
+          },
+        }),
+      );
+
+      // Only the agent half is filtered: Config.getMcpServers() already
+      // applied the same bound to the session half this mock stands in for.
+      expect(Object.keys(serversSeenAtCreate ?? {}).sort()).toEqual([
+        'agent-allowed',
+        'session-only',
+      ]);
+      expect(discoverToolsForServer).toHaveBeenCalledTimes(1);
+      expect(discoverToolsForServer).toHaveBeenCalledWith('agent-allowed');
+
+      await b.cleanup();
+    });
+
+    it('installs no override and discovers nothing when the allow-list excludes every agent server', async () => {
+      const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
+      const agentRegistry = {
+        ...createMockToolRegistry(),
+        discoverToolsForServer,
+      };
+      const parent = mockConfig();
+      const sessionServers = { 'session-only': { command: 'node-session' } };
+      (parent as Record<string, unknown>)['getMcpServers'] = vi
+        .fn()
+        .mockReturnValue(sessionServers);
+      (parent as Record<string, unknown>)['getAllowedMcpServers'] = vi
+        .fn()
+        .mockReturnValue(['some-other-server']);
+      parent.createToolRegistry.mockResolvedValue(agentRegistry);
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-all-excluded', {
+          mcpServers: { probe: { command: 'node-probe' } },
+        }),
+      );
+
+      const agentContext = lastCoreCall().runtimeContext as unknown as Config;
+      expect(
+        Object.prototype.hasOwnProperty.call(agentContext, 'getMcpServers'),
+      ).toBe(false);
+      expect(agentContext.getMcpServers()).toEqual(sessionServers);
+      expect(discoverToolsForServer).not.toHaveBeenCalled();
 
       await b.cleanup();
     });
@@ -1198,7 +1280,7 @@ describe('InProcessBackend', () => {
       },
     );
 
-    it('skips per-agent mcpServers when shellExecutionSandbox or managed engine is active', async () => {
+    it('skips per-agent mcpServers when an execution environment, shellExecutionSandbox or managed engine is active', async () => {
       const tmpRoot = realpathSync(os.tmpdir());
       for (const [label, patch] of [
         [
@@ -1217,6 +1299,14 @@ describe('InProcessBackend', () => {
           'managed',
           (p: Record<string, unknown>) => {
             p['getSessionExecutionEngine'] = vi.fn().mockReturnValue('managed');
+          },
+        ],
+        [
+          'environment',
+          (p: Record<string, unknown>) => {
+            p['getExecutionEnvironment'] = vi
+              .fn()
+              .mockReturnValue({ outputDirectory: tmpRoot });
           },
         ],
       ] as const) {
