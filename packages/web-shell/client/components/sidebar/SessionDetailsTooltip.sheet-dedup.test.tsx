@@ -160,4 +160,70 @@ describe('SessionDetailsContent sheet primary dedup', () => {
       container.remove();
     }
   });
+
+  it('drops the promoted approval from the sr-only suffix even when its aria label carries approvers', () => {
+    // `approved` is the one kind whose two lists differ: the item label is the
+    // bare title while the aria label appends the approvers. Filtering by string
+    // equality alone would leave the promoted approval announced twice.
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (variant: 'sheet' | 'popover', sessionId: string) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId,
+                workspaceCwd: '/tmp/project',
+                prs: [
+                  {
+                    number: 19802,
+                    url: 'https://github.com/o/r/pull/19802',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-11T10:00:00Z',
+                      headSha: 'c'.repeat(40),
+                      mergeable: 'mergeable',
+                      checks: 'passing',
+                      reviewDecision: 'approved',
+                      approvedBy: ['alice', 'bob'],
+                    },
+                  },
+                ],
+              }}
+              label="Approved PR sheet"
+              time="08:00"
+              completedUnread={false}
+              variant={variant}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const suffix = () =>
+      container.querySelector(
+        'a[href="https://github.com/o/r/pull/19802"] .sr-only',
+      )?.textContent ?? '';
+    try {
+      render('sheet', 'sess-approved-sheet');
+      const banner = container.querySelector(
+        '[data-web-shell-session-pr-primary="approved"]',
+      );
+      expect(banner?.textContent).toContain('Approved');
+      expect(suffix()).not.toContain('@alice');
+      expect(suffix()).not.toContain('Approved');
+      // `approved` is last in the promotion priority, so it is only primary
+      // when it is the sole signal; survival of a non-promoted signal is
+      // covered by the multi-signal case above.
+
+      // Negative control: the desktop popover has no banner, so it keeps the
+      // approver line in its suffix.
+      render('popover', 'sess-approved-popover');
+      expect(suffix()).toContain('@alice');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

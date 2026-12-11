@@ -385,10 +385,18 @@ export function SessionDetailsContent({
             (item) => item.kind !== primaryItem.kind,
           ),
           // The promoted signal is already announced by the callout below, so
-          // the link's sr-only suffix must not repeat it. describePrAttention
-          // pushes the same label string into both lists.
+          // the link's sr-only suffix must not repeat it. Most kinds push the
+          // same string into both lists, but `approved` pushes the bare title
+          // as the item label and `title: approvers` as the aria label, so the
+          // pair is reconstructed from the item's own detail rather than
+          // relying on the two strings coinciding.
           ariaLabels: described.ariaLabels.filter(
-            (label) => label !== primaryItem.label,
+            (label) =>
+              label !== primaryItem.label &&
+              label !==
+                (primaryItem.detail
+                  ? `${primaryItem.label}: ${primaryItem.detail}`
+                  : primaryItem.label),
           ),
         }
       : described;
