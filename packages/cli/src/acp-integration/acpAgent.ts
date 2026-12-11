@@ -424,6 +424,8 @@ import {
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
+  applyHotReloadModelSwitch,
+  resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
@@ -466,6 +468,7 @@ import {
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
   parseSessionExternalRecordParams,
 } from './session-external-record-params.js';
+import { handleSessionModelUsage } from './session-model-usage.js';
 import { ACP_ERROR_CODES } from './errorCodes.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
@@ -13504,6 +13507,8 @@ class QwenAgent implements Agent {
         );
         return { sessionId, persisted: transcript.length };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
+        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -15005,6 +15010,9 @@ class QwenAgent implements Agent {
               job.cronExpr === '@wakeup'
                 ? scheduler!.cancelWakeup(taskId)
                 : scheduler!.cancelSessionCron(taskId);
+            if (deleted && job.cronExpr === '@wakeup') {
+              this.activeWorkReporter?.notifyChanged();
+            }
             debugLogger.info(
               `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
             );
@@ -16980,15 +16988,14 @@ class QwenAgent implements Agent {
               );
             }
 
-            const newModelName = newMerged.model?.name;
-            if (
-              changed.has('model') &&
-              newModelName &&
-              newModelName !== config.getModel() &&
-              authType
-            ) {
+            const reloadSwitch = resolveHotReloadModelSwitch(
+              changed,
+              newMerged,
+              config,
+            );
+            if (reloadSwitch) {
               try {
-                await config.switchModel(authType, newModelName);
+                await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
               } catch (err) {
                 debugLogger.warn(
