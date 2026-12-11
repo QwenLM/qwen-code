@@ -163,6 +163,24 @@ describe('POST /sessions/catalog', () => {
     expect(runWithoutDebugLogSession).toHaveBeenCalledOnce();
   });
 
+  it('marks the batch envelope no-store on success and on semantic rejection', async () => {
+    const h = setup();
+    const ok = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(ok.status).toBe(200);
+    expect(ok.headers['cache-control']).toBe('no-store');
+    expect(ok.body.workspaces).toHaveLength(3);
+    expect(list).toHaveBeenCalledTimes(3);
+
+    const semantic = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all', options: { group: 'pinned' } });
+    expect(semantic.status).toBe(400);
+    expect(semantic.headers['cache-control']).toBe('no-store');
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
   it('isolates each member scan span and reports batch count and truncation', async () => {
     const h = setup();
     const writes: Array<{ scope?: string; key: string; value: unknown }> = [];
@@ -550,13 +568,14 @@ describe('POST /sessions/catalog', () => {
     { workspaces: 'all', options: { archiveState: 'all' } },
     { workspaces: 'all', includeGroups: 'true' },
     { workspaces: [{ workspace: 'workspace-0', cursor: 'x'.repeat(16385) }] },
+    { workspaces: [{ workspace: 'workspace-0', etag: 'x'.repeat(257) }] },
   ])(
     'rejects malformed envelopes before any storage reads: %j',
     async (body) => {
       const h = setup();
-      expect(
-        (await request(h.app).post('/sessions/catalog').send(body)).status,
-      ).toBe(400);
+      const res = await request(h.app).post('/sessions/catalog').send(body);
+      expect(res.status).toBe(400);
+      expect(res.headers['cache-control']).toBe('no-store');
       expect(list).not.toHaveBeenCalled();
       expect(mocks.groups).not.toHaveBeenCalled();
     },

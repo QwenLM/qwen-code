@@ -54,7 +54,7 @@ OpenAPI 文件此前没有收录这条 capability-gated 路由。把它加入受
 
 这是成员表示，不是 HTTP 304。批次继续保持响应顺序、trust 检查、runtime generation 检查、成员错误隔离、并发上限、中止处理和完整成员 512 KiB 限制。
 
-工作区解析后，路由先以 `usePersisted: true`、`paginateMerged: true` 尝试现有快速记录。命中时直接返回，不读取页面或 groups。未命中时捕获读前状态、注册现有 live/catalog observer，构造完全一致的完整成员（含 groups 与规范化 `workspaceCwd`），对不含 `etag` 属性的成员计算哈希，并记录同一次读取的观察值。若最终校验器与请求匹配，则把成员替换成 `notModified`。
+工作区解析后，路由先以 `usePersisted: true`、`paginateMerged: true` 尝试现有快速记录。命中时直接返回，不读取页面或 groups。未命中时捕获读前状态、注册现有 live/catalog observer，构造完全一致的完整成员（含 groups 与规范化 `workspaceCwd`），对规范化成员计算哈希——即完整成员去掉回显的 `workspace` 选择器、再去掉 `etag` 属性本身——并记录同一次读取的观察值。若最终校验器与请求匹配，则把成员替换成 `notModified`。
 
 未传 `etag` 的调用方执行原有读取，只增加校验器生成。无效、过期或未知的校验器回退到完整成员；失败成员不获得成功校验器。
 
@@ -148,8 +148,28 @@ CI 也复现了继承的生产行数棘轮问题，因为它检查 PR head 而�
 - **F1（未声明 bridge 属性进入响应却不参与指纹）：** 导出 `projectListSummary` 并应用于每个 catalog 成员会话（`{ ...projectListSummary(session), workspaceCwd: runtime.workspaceCwd }`）。未声明的 own property 不再进入 catalog 线上字节，使线上字节与快速指纹覆盖完全一致的声明字段集。真实文件系统测试在 live bridge summary 上注入 `runtimeRevision` / `internalBookkeeping`，断言响应中不含这些字段、仅改 `runtimeRevision` 仍返回 304、改 `displayName` 触发重建。
 - **F2（空转的 GET 隔离与缺失的规范化哈希 / displayName 断言）：** `session-list-etag.catalog.test.ts` 的批量 runtime 补齐 `env: { effectiveEnv: process.env }` 使 `worktreeRoot` 与 `createServeApp` GET runtime 一致；新增 id 与 cwd 全量重建 ETag 相等断言、`displayName` 指纹失效测试，以及同一多工作区注册表上的纯 `includeGroups: false` 隔离断言。
 - **未发 `etag` 却收到 `notModified` 的协议违规：** Web Shell 现回退到单工作区 GET（`fallbackStates`），不再让该工作区失败或消失。
-- **live 指纹 getter 边界：** 指纹投影声明的公开字段。可变 bridge getter（`isBridgeSessionRetirementFenced` 及 `activeWorkState` / `pendingPromptCount` 的数据源）可能在公开字段不变时变化；这与现有单工作区快速路径的有界窗口相同（15 s watchdog / live-state 失效），不是新的无界过期类。
+- **live 指纹 getter 边界：** 指纹投影声明的公开字段。可变 bridge getter（`isBridgeSessionRetirementFenced` 及 `activeWorkState` / `pendingPromptCount` 的数据源）可能在公开字段不变时变化。watcher 健康时快速记录完全没有年龄过期：它由 live-state 变化加上 dirty-sidecar、organization-store 与 worktree 检查失效。本层唯一的年龄上限是 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms`，仅在 watcher 不健康时生效（`WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000 ms` 限定的是持久化 sidecar 投影复用，不是 getter 取值）。这与现有单工作区快速路径已有的窗口相同，不是新的无界过期类。
 - **多客户端 / 跨源快速记录槽：** `buildFastEtagCacheKey` 按工作区而非 Origin/Host 键控。两个客户端轮询同一工作区共享一个 LRU 槽；最坏情况是互相驱逐 → 完整读取（正确性不受影响）。常见的每工作区单客户端空闲刷新收益成立。
 - **`includeGroups` 使用面：** Web Shell `RecentSessions` 不带 groups 调用 catalog；`includeGroups` 缓存键维度由原生 REST 调用方使用，并由契约与真实文件系统套件钉住。
 - **OpenAPI 稳定性承诺：** `x-qwen-stability: stable` 明确覆盖增量的 `etag` / `notModified` 校验器契约。旧 daemon 不会收到抢先发送的校验器（客户端只发送已学习的 ETag；HTTP 400 清空缓存并无条件重试）。
-- **降级 watcher 读穿成本：** 在 Linux 上强制 `fs.watch` 失败（非 darwin 回退路径），5 工作区 × 50 行，`includeGroups: true`，无条件全量批量：healthy 中位 **39.02 ms**，degraded 中位 **70.95 ms**（+31.93 ms / +81.8%）。该成本仅影响无条件全量重建路径；条件 304 快速路径不重读 sidecar，因此空闲刷新收益（PR 的核心场景）在降级主机上仍然成立。取舍是正确性：watcher 无法保证失效时不提供过期 sidecar 数据。
+- **降级 watcher 读穿成本：** 在 Linux 上强制 `fs.watch` 失败（非 darwin 回退路径），5 工作区 × 50 行，`includeGroups: true`，无条件全量批量：healthy 中位 **39.02 ms**，degraded 中位 **70.95 ms**（+31.93 ms / +81.8%）。该成本仅影响无条件全量重建路径；条件 304 快速路径不重读 sidecar，因此空闲刷新收益（PR 的核心场景）在降级主机上于快速路径自身的 2 秒年龄界内仍然成立（见下方范围限定）。取舍是正确性：watcher 无法保证失效时不提供过期 sidecar 数据。范围限定：降级 watcher 上条件快速路径自身在 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms` 后过期，因此慢于 2 秒的轮询节奏会退回上表实测的全量重建，而不是停留在 304 路径。降级主机的空闲刷新收益因此只在该 2 秒界内的节奏下成立；该常量与控制流是既有实现，非本改动引入。
+
+## 第 4 轮评审闭环（2026-12-12，main `a9a529b4a5c`）
+
+第 4 轮评审发出 1 条 Critical 与 11 条 Suggestion；第 3/4 轮验证报告另留有 `F2-residual`（两个缓存键位未被作者套件钉住）与降级主机 2 秒范围限定。全部已在当前 head 闭环。
+
+- **R1-1（Critical，文档承诺的响应头从未发送）：** `POST /sessions/catalog` 现在在 handler 入口设置 `Cache-Control: no-store`，因此成功信封与两个 `400` 出口都携带它。协议段落改为声明「每个 catalog 响应都携带」。`gzip-response.ts` 不受影响：它只对 `GET` 且响应不含 `no-store` 时镜像 ETag。
+- **R1-7 + F2-residual R2/R3（快速命中判据空转）：** 统计 `listSessions` / `listGroups` **不是**决定性的快速命中判据——当持久化快照与 `page.groups` 已热时，重建同样跳过两者；而重建后重算标签恰好再匹配客户端校验器时，返回的 `notModified` 成员完全相同。套件改为通过对 `session-list.js` 的委托式 `vi.mock` 统计页面构造器调用次数，并用有界 warm-settle 循环：只有当某次请求返回 `notModified` **且**页面构造器未运行时才接受其 settle。新增两个用例钉住键位：organized 视图下的 `includeGroups` 切换（两种取值读取同一 org-store 戳，故只有键位能区分），以及两侧均 `includeGroups: false` 的「批量记录后单工作区 GET」用例（故只有 `paginateMerged` 能区分）。
+- **R1-8（不可达的重试上限）：** `conditionalRetries` 守卫永不触发——检查前缓存项已被删除，而只有完整成员会重建缓存项，重建前又会先清掉重试标记。已移除该集合与死分支；`!cached` 的 GET 兜底本就给循环设了界。行为不变。
+- **R1-10（OpenAPI 窄于实际载荷）：** 新增 `SessionCatalogListSummary`，声明全部 36 个实际发出的列表字段，并把 `SessionCatalogPage.sessions` 指向它；`SessionSummary` 保持不动，继续服务 `/session/{id}/status`。新增兄弟契约测试：用穷举的 `Record<keyof BridgeSessionSummary, true>` 经真实 `projectListSummary` 派生期望字段集，因此 schema 漂移与生产方漂移都会判红，并断言请求 `sortBy` 的每个枚举值都已声明。
+- **R1-2：** 被 mock 的 `notModified` 成员现在带 `sessions: []`，使守卫拒绝它的原因确实是 `notModified` 分支，而非同级的「缺 sessions」判断。
+- **R1-3：** 已删除的 `PERSISTED_SIDECAR_TTL_MS` 契约仍被记录在 rust-scanner 设计稿中英两版与两处测试注释里；四处均改为「仅 watcher 健康时保留 15 秒、降级时透读」。
+- **R1-4：** 两份 `daemon-rest-api-reference` 设计稿共 8 处操作计数由 25 改为 26。
+- **R1-5 / R1-12：** 协议文档与设计稿中英两版现在精确写出哈希输入——规范化成员，即完整成员去掉回显的 `workspace` 选择器、再去掉 `etag`。
+- **R1-6：** 示例中的 `notModified` 成员改为回显请求发送的校验器，这是 daemon 唯一可能呈现的形状。
+- **R1-9 / F3：** getter 盲区那条不再声称 15 秒界。watcher 健康时快速记录没有年龄过期；唯一的年龄上限是 watcher 不健康时的 `UNWATCHED_ETAG_MAX_AGE_MS = 2_000 ms`。降级主机那条现在把空闲刷新主张先限定在该 2 秒节奏界内。
+- **R1-11：** 畸形信封表新增 257 字符 `etag` 行，断言 `400` 且未调用 list/groups。
+
+本 head 的验证：全量 build 与全仓 typecheck 通过；CLI 专项 210/210、SDK 2710/2710、Web Shell 54/54；20 个改动 TypeScript 文件全部通过 ESLint（已确认非空跑）与全部改动文件通过 Prettier；测试体积 evaluator 报 0 个阻断项、1 个既有 advisory；生产行数棘轮通过 4,165 个文件。8 条变异各自被点名断言击杀并逐字节还原：live 投影、`includeGroups` 键位、`paginateMerged` 键位、`no-store` 头、`etag` 长度界、`notModified` 分支、OpenAPI 删 `recencyAt`、穷举 Record 的编译期围栏。正对照整体禁用快速路径后，5 个真实文件系统用例全红。打包 daemon 通过 9/9 真实对抗场景（20 工作区 × 50 会话，含真实 PR/artifact/goal/ledger sidecar），其中新增 `Cache-Control` 契约覆盖完整响应、`notModified`、schema `400`、语义 `400` 与超长 `etag` 响应，单工作区 GET 仍为 `private, no-cache`；热批量中位 32.64 ms，613,136 B → 5,176 B，单工作区 304 中位 2.63 ms。
+
+CI 归因：本 head 的两条红车道（`Linux unit tests (shard 2/2)` 及其聚合门 `Test (ubuntu-latest, Node 22.x)`）继承自 main。一次纯 main push run（`2252cd31147`）以完全相同的断言（`promise resolved "undefined" instead of rejecting`）失败于同样 4 个 `packages/acp-bridge` 用例；本 PR 未触碰任何 `acp-bridge` 文件。此前继承的 TS 行数棘轮红已由上游 `#20036` 解决，该修复随本次合并进入。

@@ -244,6 +244,9 @@ export function registerSessionCatalogRoutes(
   workspaceRegistry: WorkspaceRegistry,
 ): void {
   app.post('/sessions/catalog', async (req, res) => {
+    // Member-level 304 lives inside a 200 envelope, so no HTTP cache may store
+    // the batch: a stored envelope would replay stale per-workspace metadata.
+    res.setHeader('Cache-Control', 'no-store');
     const parsed = catalogRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({

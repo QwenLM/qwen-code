@@ -214,7 +214,6 @@ async function readBatchedWorkspacePages(
   };
   let batchUnsupported = false;
   let retriedBadRequest = false;
-  const conditionalRetries = new Set<string>();
   const cacheKeyFor = (state: BatchWorkspaceState): string =>
     JSON.stringify([state.cwd, state.cursor ?? '', workspaceOptions]);
 
@@ -322,13 +321,9 @@ async function readBatchedWorkspacePages(
               fallbackStates.push(state);
               continue;
             } else {
+              // Rotated validator: drop the entry so the next iteration sends
+              // no etag and the server answers with a full member.
               pageCache.delete(cacheKey);
-              if (conditionalRetries.has(cacheKey)) {
-                state.failed = true;
-                state.done = true;
-              } else {
-                conditionalRetries.add(cacheKey);
-              }
               continue;
             }
           }
@@ -348,7 +343,6 @@ async function readBatchedWorkspacePages(
             state.done = true;
             continue;
           }
-          conditionalRetries.delete(cacheKey);
           if (typeof member.etag === 'string') {
             cacheBatchCatalogPage(pageCache, cacheKey, {
               etag: member.etag,

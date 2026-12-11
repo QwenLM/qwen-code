@@ -2788,8 +2788,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(listSpy).toHaveBeenCalledTimes(1);
 
       if (process.platform === 'darwin') {
-        // darwin deliberately disables fs.watch, so row sidecars refresh once
-        // PERSISTED_SIDECAR_TTL_MS (2s) expires.
+        // darwin deliberately disables fs.watch, so the degraded watcher
+        // bypasses retained row sidecars and every read refreshes them.
         await vi.waitFor(
           async () => {
             const refreshed = await listWorkspaceSessionsForResponse(
@@ -3159,9 +3159,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(listSpy).toHaveBeenCalledTimes(1);
 
       // On watched platforms (Linux/Windows), update the sidecar well inside
-      // the 2s PERSISTED_SIDECAR_TTL_MS window and assert immediate
-      // invalidation with zero full rescans. On darwin (no fs.watch), allow
-      // the 2s TTL window to settle.
+      // the 15s WATCHED_PERSISTED_SIDECAR_TTL_MS window and assert immediate
+      // invalidation with zero full rescans. On darwin (no fs.watch), the
+      // degraded watcher reads through, so the refresh is immediate too.
       expect(
         writeSessionArtifactSummarySidecar(
           sessionArtifactSummarySidecarPath(chats, recordId),

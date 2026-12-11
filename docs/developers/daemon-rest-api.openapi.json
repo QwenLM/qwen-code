@@ -3146,6 +3146,259 @@
           }
         }
       },
+      "SessionCatalogListSummary": {
+        "type": "object",
+        "description": "List-surface session projection emitted by POST /sessions/catalog. Covers exactly the declared public list fields the daemon serializes into a member; the member ETag hashes this shape verbatim, so it must not be narrowed.",
+        "required": [
+          "sessionId",
+          "workspaceCwd",
+          "createdAt",
+          "clientCount",
+          "hasActivePrompt"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "workspaceCwd": {
+            "type": "string",
+            "description": "Normalized to the enclosing member's canonical cwd."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastUserPromptAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Recorded ISO time of the latest real user input on the active main branch. Absent when unavailable; never substituted by createdAt or updatedAt."
+          },
+          "recencyAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Latest logical turn start, independent of output and maintenance writes."
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"]
+          },
+          "parentSessionId": {
+            "type": "string"
+          },
+          "sourceType": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "clientCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasActivePrompt": {
+            "type": "boolean"
+          },
+          "pendingPromptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Prompts admitted but not yet finished (running + queued)."
+          },
+          "activeWorkState": {
+            "type": "string",
+            "enum": ["active", "idle", "unknown", "unsupported"]
+          },
+          "backgroundTurn": {
+            "type": "object",
+            "required": ["turnId", "taskId", "kind", "startedAt"],
+            "properties": {
+              "turnId": {
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["agent", "monitor", "shell", "workflow", "peer"]
+              },
+              "toolUseId": {
+                "type": "string"
+              },
+              "sourceTurnId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "hasRunningBackgroundTasks": {
+            "type": "boolean"
+          },
+          "isWaitingForPermission": {
+            "type": "boolean"
+          },
+          "isWaitingForUserQuestion": {
+            "type": "boolean"
+          },
+          "pendingInteractionCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasTurnError": {
+            "type": "boolean"
+          },
+          "needsContinuation": {
+            "type": "boolean",
+            "description": "Persisted prompt-ledger evidence that the latest prompt was cut off mid-flight. Absent without ledger evidence; never false."
+          },
+          "turnError": {
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "errorKind": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "pendingInteractions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInteraction"
+            }
+          },
+          "isArchived": {
+            "type": "boolean"
+          },
+          "isPinned": {
+            "type": "boolean"
+          },
+          "pinnedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "groupId": {
+            "type": ["string", "null"]
+          },
+          "color": {
+            "type": ["string", "null"],
+            "description": "Quick color grouping tag; mutually exclusive with groupId in the UI. Presets: red, orange, yellow, green, blue, purple."
+          },
+          "worktree": {
+            "type": "object",
+            "required": ["slug", "path", "branch"],
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "baseCommit": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "worktreeRemoved": {
+                "type": "object",
+                "required": ["archiveKey"],
+                "properties": {
+                  "archiveKey": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "canRestore": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "branch": {
+            "type": "object",
+            "required": ["name", "baseBranch"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "baseCommit": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "baseCommit": {
+            "type": "string",
+            "description": "HEAD captured at creation for a plain session; branch/worktree sessions carry it on their meta instead."
+          },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionPr"
+            }
+          },
+          "artifactCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Present when non-zero. For live entries absent means zero unless artifactCountPending is true; for persisted entries absent means unknown."
+          },
+          "artifactCountPending": {
+            "type": "boolean",
+            "description": "True while artifact restore is in flight: artifactCount is omitted and must not be read as zero."
+          },
+          "goal": {
+            "type": "object",
+            "required": ["status", "objective", "updatedAt"],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "paused",
+                  "blocked",
+                  "usage_limited",
+                  "complete"
+                ]
+              },
+              "objective": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionCatalogPage": {
         "type": "object",
         "required": ["workspace", "workspaceId", "cwd", "sessions"],
@@ -3162,7 +3415,7 @@
           "sessions": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/SessionSummary"
+              "$ref": "#/components/schemas/SessionCatalogListSummary"
             }
           },
           "nextCursor": {

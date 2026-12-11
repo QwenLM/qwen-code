@@ -26,6 +26,23 @@ import { registerSessionCatalogRoutes } from '../routes/session-catalog.js';
 import { clearPersistedSessionListCacheForTest } from './session-list.js';
 import { clearSessionListEtagCache } from './session-list-etag.js';
 
+// A genuine fast-record hit returns before the page builder runs. Counting
+// listSessions/listGroups is not decisive: a rebuild can also skip both when
+// the persisted snapshot and page.groups are already warm.
+const pageReads = vi.hoisted(() => ({ count: 0 }));
+vi.mock('./session-list.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('./session-list.js')>();
+  return {
+    ...actual,
+    listWorkspaceSessionsForResponse: (
+      ...args: Parameters<typeof actual.listWorkspaceSessionsForResponse>
+    ) => {
+      pageReads.count += 1;
+      return actual.listWorkspaceSessionsForResponse(...args);
+    },
+  };
+});
+
 describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
   let tmpRoot: string;
   let workspaceA: string;
@@ -92,6 +109,68 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     };
   }
 
+  function makePrimaryApp() {
+    const app = createServeApp(
+      {
+        port: 43210,
+        hostname: '127.0.0.1',
+        workspace: workspaceA,
+        token: 'etag-test-token',
+        mode: 'http-bridge',
+      },
+      undefined,
+      {
+        bridge,
+        boundWorkspace: workspaceA,
+        primaryWorkspaceTrusted: true,
+      },
+    );
+    const authorized = <T extends { set: (k: string, v: string) => T }>(r: T) =>
+      r
+        .set('Host', '127.0.0.1:43210')
+        .set('Authorization', 'Bearer etag-test-token');
+    return {
+      post: (body: object) =>
+        authorized(request(app).post('/sessions/catalog')).send(body),
+      get: (query: string, etag?: string) => {
+        const r = authorized(
+          request(app).get(
+            `/workspaces/${encodeURIComponent(workspaceA)}/sessions?${query}`,
+          ),
+        );
+        return etag ? r.set('If-None-Match', etag) : r;
+      },
+    };
+  }
+
+  // Poll until a genuine fast-record hit: `notModified` alone is not enough,
+  // because a full rebuild whose recomputed tag re-matches the client validator
+  // answers identically. Require that the page builder did not run.
+  async function settleFastRecord(
+    post: (body: object) => request.Test,
+    workspace: string,
+    options: object,
+    includeGroups: boolean,
+    initialEtag: string,
+  ): Promise<string> {
+    let etag = initialEtag;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      const readsBefore = pageReads.count;
+      const res = await post({
+        workspaces: [{ workspace, etag }],
+        options,
+        includeGroups,
+      }).expect(200);
+      const member = res.body.workspaces[0];
+      etag = member.etag as string;
+      if (member.notModified === true && pageReads.count === readsBefore) {
+        return etag;
+      }
+    }
+    throw new Error(`fast record never settled for ${workspace}`);
+  }
+
   beforeEach(async () => {
     clearPersistedSessionListCacheForTest();
     clearSessionListEtagCache();
@@ -137,27 +216,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
 
   it('short-circuits unchanged batch members, shares validators across id/cwd selectors, and isolates from single-workspace lists', async () => {
     await writeTranscript(chatsDirA, workspaceA, sessionA, 'batch member');
-    const app = createServeApp(
-      {
-        port: 43210,
-        hostname: '127.0.0.1',
-        workspace: workspaceA,
-        token: 'etag-test-token',
-        mode: 'http-bridge',
-      },
-      undefined,
-      {
-        bridge,
-        boundWorkspace: workspaceA,
-        primaryWorkspaceTrusted: true,
-      },
-    );
-    const post = (body: object) =>
-      request(app)
-        .post('/sessions/catalog')
-        .set('Host', '127.0.0.1:43210')
-        .set('Authorization', 'Bearer etag-test-token')
-        .send(body);
+    const { post, get } = makePrimaryApp();
     const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
     const groupsSpy = vi.spyOn(
       SessionOrganizationService.prototype,
@@ -185,6 +244,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     listSpy.mockClear();
     groupsSpy.mockClear();
+    const readsBefore = pageReads.count;
 
     const cachedByCwd = await post({
       workspaces: [{ workspace: workspaceA, etag: settledEtag }],
@@ -223,6 +283,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     ]);
     expect(listSpy).not.toHaveBeenCalled();
     expect(groupsSpy).not.toHaveBeenCalled();
+    expect(pageReads.count).toBe(readsBefore);
 
     // Representation isolation: includeGroups=false and single-workspace GET
     // must not reuse the includeGroups=true batch validator.
@@ -234,12 +295,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     expect(withoutGroups.body.workspaces[0].notModified).toBeUndefined();
     expect(withoutGroups.body.workspaces[0].groups).toBeUndefined();
 
-    const single = await request(app)
-      .get(`/workspaces/${encodeURIComponent(workspaceA)}/sessions?size=20`)
-      .set('Host', '127.0.0.1:43210')
-      .set('Authorization', 'Bearer etag-test-token')
-      .set('If-None-Match', settledEtag)
-      .expect(200);
+    const single = await get('size=20', settledEtag).expect(200);
     expect(single.body.sessions).toHaveLength(1);
 
     // Full rebuilds by id and by cwd must compute identical canonical ETags.
@@ -287,19 +343,34 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     expect(member.sessions[0]).not.toHaveProperty('runtimeRevision');
     expect(member.sessions[0]).not.toHaveProperty('internalBookkeeping');
 
+    // Settle a fast entry so the next conditional request can only answer 304
+    // from the fast record, not from a rebuild that re-matches the validator.
+    const settledEtag = await settleFastRecord(
+      post,
+      'workspace-a',
+      { size: 20 },
+      true,
+      member.etag,
+    );
+    expect(settledEtag).toBe(member.etag);
+
     liveSessions = [
       {
         ...liveSessions[0]!,
         runtimeRevision: 'v2',
       } as unknown as BridgeSessionSummary,
     ];
+    const readsBefore = pageReads.count;
     const second = await post({
-      workspaces: [{ workspace: 'workspace-a', etag: member.etag }],
+      workspaces: [{ workspace: 'workspace-a', etag: settledEtag }],
       options: { size: 20 },
       includeGroups: true,
     }).expect(200);
     expect(second.body.workspaces[0].notModified).toBe(true);
-    expect(second.body.workspaces[0].etag).toBe(member.etag);
+    expect(second.body.workspaces[0].etag).toBe(settledEtag);
+    // Without this the 304 could come from a rebuild that re-matches the
+    // client validator, which would leave the fingerprint half unpinned.
+    expect(pageReads.count).toBe(readsBefore);
 
     liveSessions = [
       {
@@ -308,7 +379,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
       } as unknown as BridgeSessionSummary,
     ];
     const third = await post({
-      workspaces: [{ workspace: 'workspace-a', etag: member.etag }],
+      workspaces: [{ workspace: 'workspace-a', etag: settledEtag }],
       options: { size: 20 },
       includeGroups: true,
     }).expect(200);
@@ -426,5 +497,59 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     expect(withoutGroups.body.workspaces[0].groups).toBeUndefined();
     expect(withoutGroups.body.workspaces[0].etag).toMatch(/^W\/"sl-/);
     expect(withoutGroups.body.workspaces[0].etag).not.toBe(etagB);
+  });
+
+  it('separates organized-view includeGroups representations by the fast-cache key bit', async () => {
+    await writeTranscript(chatsDirA, workspaceA, sessionA, 'organized member');
+    const { post } = makeMultiWorkspaceApp();
+    const options = { size: 20, view: 'organized' as const };
+    const warm = await post({
+      workspaces: [{ workspace: 'workspace-a' }],
+      options,
+      includeGroups: true,
+    }).expect(200);
+    const etag = await settleFastRecord(
+      post,
+      'workspace-a',
+      options,
+      true,
+      warm.body.workspaces[0].etag,
+    );
+
+    // Organized view reads the same org-store stamp for both includeGroups
+    // values, so only the includeGroups key bit can separate them here.
+    const withoutGroups = await post({
+      workspaces: [{ workspace: 'workspace-a', etag }],
+      options,
+      includeGroups: false,
+    }).expect(200);
+    expect(withoutGroups.body.workspaces[0].notModified).toBeUndefined();
+    expect(withoutGroups.body.workspaces[0].groups).toBeUndefined();
+    expect(withoutGroups.body.workspaces[0].sessions).toHaveLength(1);
+  });
+
+  it('does not let a single-workspace GET reuse the batch paginateMerged record', async () => {
+    await writeTranscript(chatsDirA, workspaceA, sessionA, 'batch then get');
+    const { post, get } = makePrimaryApp();
+    // includeGroups:false on both sides so that bit cannot be what separates
+    // the batch record from the single-workspace GET cache key.
+    const options = { size: 20 };
+    const warm = await post({
+      workspaces: [{ workspace: workspaceA }],
+      options,
+      includeGroups: false,
+    }).expect(200);
+    const etag = await settleFastRecord(
+      post,
+      workspaceA,
+      options,
+      false,
+      warm.body.workspaces[0].etag,
+    );
+
+    // The GET payload shape differs from the batch canonical member, so
+    // reusing the batch record would answer 304 for bytes the GET never sent.
+    const single = await get('size=20', etag).expect(200);
+    expect(single.body.sessions).toHaveLength(1);
   });
 });

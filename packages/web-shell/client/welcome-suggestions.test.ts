@@ -178,6 +178,10 @@ describe('welcome suggestion refresh', () => {
               status: 304,
               notModified: true,
               etag: 'W/"sl-1"',
+              // A protocol-violating daemon may tag notModified yet still send
+              // a sessions array; the notModified clause must reject it on its
+              // own rather than relying on the missing-sessions sibling.
+              sessions: [],
             },
           ],
         });
