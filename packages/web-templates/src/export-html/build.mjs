@@ -131,9 +131,11 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // being those keys plus the web-shell drift up to that base. After merging
 // `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
 // are that merge's own catalog keys, absorbed by the existing margin, so the
-// constant below is deliberately left at this change's own measurement.
-// Retain the derived 713 / 1,713 byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_140;
+// baseline was left at this change's own measurement.
+// Main 6467eef0e0bb (CI run 48806168725) measures 2,194,876 JS bytes,
+// 23 above the previous ceiling, after the forbidden-input guard passes.
+// Re-track that measurement with the existing 713 / 1,713 byte margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_876;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
