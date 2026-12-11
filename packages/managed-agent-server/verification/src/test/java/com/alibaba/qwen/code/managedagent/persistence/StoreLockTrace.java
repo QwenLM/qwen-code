@@ -63,13 +63,13 @@ public final class StoreLockTrace extends DelegatingDataSource {
 
         boolean mappedHead() {
             return head() && sql.startsWith("select tenant_id, workspace_id, session_id, has_activity_diagnostics,")
-                    && sql.contains("from ma_session_head where tenant_id = ? and harness_session_id = ?"
-                            + " and head_kind = 'managed_session'");
+                    && sql.contains("from ma_session_head where tenant_id = ? and harness_session_id = ?");
         }
 
         boolean head() {
             return table(sql, "ma_session_head") && sql.contains("for update")
-                    && sql.contains("head_kind = 'managed_session'");
+                    && (sql.contains("head_kind = 'managed_session'")
+                            || sql.endsWith("from ma_session_head where tenant_id = ? and harness_session_id = ? for update"));
         }
     }
 
