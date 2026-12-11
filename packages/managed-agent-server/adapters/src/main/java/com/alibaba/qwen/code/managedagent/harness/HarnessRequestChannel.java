@@ -314,6 +314,10 @@ final class HarnessRequestChannel extends HttpClient {
         }
     }
 
+    static List<String> routeTemplates() {
+        return ROUTE_TEMPLATES.stream().map(RouteTemplate::route).toList();
+    }
+
     static String canonicalHarnessRoute(String rawPath) {
         if (rawPath == null || rawPath.isEmpty()) {
             return "";
