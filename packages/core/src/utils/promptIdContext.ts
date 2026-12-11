@@ -7,4 +7,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
 export const promptIdContext = new AsyncLocalStorage<string>();
+export const toolCallIdContext = new AsyncLocalStorage<string>();
 export const todoWorkChainContext = new AsyncLocalStorage<string>();

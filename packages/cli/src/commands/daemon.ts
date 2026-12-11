@@ -725,6 +725,7 @@ const START_ENV_DROP = [
   'QWEN_CODE_NO_RELAUNCH',
   'QWEN_CODE_SESSION_ID',
   'QWEN_CODE_PROMPT_ID',
+  'QWEN_CODE_TOOL_CALL_ID',
   'QWEN_CODE_PROJECT_DIR',
   'QWEN_CODE_SERVE',
   // A daemon started from inside a Managed session is a new independent

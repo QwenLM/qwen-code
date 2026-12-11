@@ -14,6 +14,10 @@ import type { ChildProcess } from 'node:child_process';
 import { managedToolDigest } from '@qwen-code/qwen-code-core/tools/managed-tool-protocol.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import {
+  promptIdContext,
+  toolCallIdContext,
+} from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import {
   registerSessionProjectDir,
   sessionIdContext,
   unregisterSessionProjectDir,
@@ -644,18 +648,26 @@ describe('managed v3 background Shell', () => {
       ).env;
       expect(env['QWEN_CODE_SESSION_ID']).toBe('runtime-session-1');
       expect(env['QWEN_CODE_PROJECT_DIR']).toBe('/proj/runtime-session-1');
+      // Uses reference.promptId (`ma_turn.prompt_id`) uniformly across
+      // foreground tools, background shells, and monitor watches.
+      expect(env['QWEN_CODE_PROMPT_ID']).toBe('prompt-1');
+      expect(env['QWEN_CODE_TOOL_CALL_ID']).toBe('call-1');
     } finally {
       unregisterSessionProjectDir('runtime-session-1');
       unregisterSessionProjectDir('rs-1');
     }
   });
 
-  it('prefers the call’s own session over an ambient context for the environment', async () => {
+  it('prefers the call’s own session, turn, and tool call ID over ambient contexts', async () => {
     registerSessionProjectDir('runtime-session-1', '/proj/runtime-session-1');
     registerSessionProjectDir('rs-ambient', '/proj/rs-ambient');
     try {
       const ctx = rig();
-      await sessionIdContext.run('rs-ambient', () => execute(ctx));
+      await sessionIdContext.run('rs-ambient', () =>
+        promptIdContext.run('ambient-turn', () =>
+          toolCallIdContext.run('ambient-call', () => execute(ctx)),
+        ),
+      );
       const env = (
         ctx.supervisor.start.mock.calls[0]![0] as unknown as {
           env: NodeJS.ProcessEnv;
@@ -663,9 +675,36 @@ describe('managed v3 background Shell', () => {
       ).env;
       expect(env['QWEN_CODE_SESSION_ID']).toBe('runtime-session-1');
       expect(env['QWEN_CODE_PROJECT_DIR']).toBe('/proj/runtime-session-1');
+      expect(env['QWEN_CODE_PROMPT_ID']).toBe('prompt-1');
+      expect(env['QWEN_CODE_TOOL_CALL_ID']).toBe('call-1');
     } finally {
       unregisterSessionProjectDir('runtime-session-1');
       unregisterSessionProjectDir('rs-ambient');
+    }
+  });
+
+  it('spawns a Monitor watch with this call’s own session, turn, and tool call context', async () => {
+    registerSessionProjectDir('runtime-session-1', '/proj/runtime-session-1');
+    try {
+      const ctx = rig();
+      await sessionIdContext.run('rs-ambient', () =>
+        promptIdContext.run('ambient-turn', () =>
+          toolCallIdContext.run('ambient-call', () =>
+            execute(ctx, { command: 'tail -f build.log', is_monitor: true }),
+          ),
+        ),
+      );
+      const env = (
+        ctx.supervisor.start.mock.calls[0]![0] as unknown as {
+          env: NodeJS.ProcessEnv;
+        }
+      ).env;
+      expect(env['QWEN_CODE_SESSION_ID']).toBe('runtime-session-1');
+      expect(env['QWEN_CODE_PROJECT_DIR']).toBe('/proj/runtime-session-1');
+      expect(env['QWEN_CODE_PROMPT_ID']).toBe('prompt-1');
+      expect(env['QWEN_CODE_TOOL_CALL_ID']).toBe('call-1');
+    } finally {
+      unregisterSessionProjectDir('runtime-session-1');
     }
   });
 
