@@ -674,7 +674,7 @@ function walkAstForCommands(
 ): void {
   if (node.type === 'pipeline') {
     let sawRemoteFetcher = false;
-    let hasOpaqueInput = false;
+    let lastOpaqueInputStage = 0;
     const stages = node.namedChildren.filter(
       (stage) => stage.type !== 'comment',
     );
@@ -687,7 +687,7 @@ function walkAstForCommands(
         (stageNames.size === 0 ||
           [...stageNames].some((name) => !LITERAL_DATA_COMMANDS.has(name)))
       ) {
-        hasOpaqueInput = true;
+        lastOpaqueInputStage = index;
       }
       if (
         index > 0 &&
@@ -704,8 +704,10 @@ function walkAstForCommands(
         sawRemoteFetcher = true;
       }
     }
-    if (hasOpaqueInput) {
-      state.legacyGuardInputs.push(...stages.map((stage) => stage.text));
+    if (lastOpaqueInputStage > 0) {
+      state.legacyGuardInputs.push(
+        ...stages.slice(0, lastOpaqueInputStage + 1).map((stage) => stage.text),
+      );
     }
   }
 

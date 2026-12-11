@@ -424,6 +424,14 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
   });
 
+  it('keeps downstream data off the guard after an opaque consumer', async () => {
+    const shell = await collectShellCommandHeads(
+      'printf ready | fixture-reader | grep "git reset --hard"',
+    );
+    expect(shell.legacyGuardInputs).toContain('printf ready');
+    expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
+  });
+
   it('finds subcommands after recognized runtime selectors', () => {
     expect(
       normalizeHead({ name: 'terraform', args: ['-chdir=fixture', 'plan'] }),
