@@ -204,8 +204,12 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
 
   const refresh = sheet.getByRole('button', { name: 'Refresh PR #17417' });
   const refreshBox = await refresh.boundingBox();
+  const refreshMinHeight = await refresh.evaluate(
+    (element) => getComputedStyle(element).minHeight,
+  );
   expect(refreshBox).not.toBeNull();
-  expect(refreshBox!.height).toBeGreaterThanOrEqual(44);
+  // Read the CSS touch-target minimum rather than WebKit's subpixel-rounded box.
+  expect(Number.parseFloat(refreshMinHeight)).toBeGreaterThanOrEqual(44);
 
   await testInfo.attach(`pr-decision-${testInfo.project.name}-mixed`, {
     body: await sheet.screenshot(),
@@ -370,8 +374,11 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 
   const toggleBox = await toggle.boundingBox();
+  const toggleMinHeight = await toggle.evaluate(
+    (element) => getComputedStyle(element).minHeight,
+  );
   expect(toggleBox).not.toBeNull();
-  expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
+  expect(Number.parseFloat(toggleMinHeight)).toBeGreaterThanOrEqual(44);
 
   const collapsedGeometry = await sheet.evaluate((element) => ({
     viewportWidth: window.innerWidth,
