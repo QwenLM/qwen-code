@@ -727,10 +727,14 @@ interface ChannelInfo {
   /** A late-created session could not be closed deterministically. */
   newSessionCleanupFailed: boolean;
   /**
-   * No fresh session work may enter. Existing sessions stay usable on a
-   * single-factory Bridge; a paired Bridge drains and retires the channel.
+   * Abandoned restores whose cleanup could not be confirmed, so no fresh
+   * session work may enter. Existing sessions stay usable on a single-factory
+   * Bridge; a paired Bridge drains and retires the channel. Tracked per restore
+   * so lifting one restore's refusal never lifts another's.
    */
-  isQuarantined: boolean;
+  restoreCleanupFailedIds: Set<string>;
+  /** Unpaired Bridges only: bounded release of `restoreCleanupFailedIds`. */
+  restoreCleanupReleaseTimers: Map<string, NodeJS.Timeout>;
   /** Paired Bridges only: the quarantine episode this channel is in. */
   quarantine?: ChannelQuarantine;
   /** Revisions of workspace changes this channel did not acknowledge. */
@@ -2534,7 +2538,7 @@ export function createSessionControlPlane(
     ci: ChannelInfo,
   ): BridgeChannelUnavailableReason | undefined => {
     if (ci.quarantine?.exitUnverified) return 'channel_exit_unverified';
-    if (ci.isQuarantined) return 'restore_cleanup_failed';
+    if (ci.restoreCleanupFailedIds.size > 0) return 'restore_cleanup_failed';
     if (ci.overdueAbandonedRestores.size > 0) {
       return 'restore_settlement_overdue';
     }
@@ -3640,7 +3644,7 @@ export function createSessionControlPlane(
       ci.harness.retireWhenSessionsDrain ||
       ci.unsettledAbandonedRestores.size > 0 ||
       ci.unsettledAbandonedNewSessions.size > 0 ||
-      ci.isQuarantined ||
+      ci.restoreCleanupFailedIds.size > 0 ||
       ci.newSessionCleanupFailed ||
       // A paired quarantine retires the channel even after its cause clears.
       ci.quarantine !== undefined
@@ -3649,7 +3653,7 @@ export function createSessionControlPlane(
 
   function channelIsCondemned(ci: ChannelInfo): boolean {
     return (
-      ci.isQuarantined ||
+      ci.restoreCleanupFailedIds.size > 0 ||
       ci.overdueAbandonedRestores.size > 0 ||
       ci.newSessionCleanupFailed ||
       ci.overdueAbandonedNewSessions.size > 0 ||
@@ -3970,9 +3974,11 @@ export function createSessionControlPlane(
    * channel (see `syncChannelQuarantine`). An unpaired (http-bridge) channel
    * has no such deadline and a busy workspace may never drain, so after the
    * drain budget past the grace it force-settles the single overdue restore
-   * (releasing its daemon-side bookkeeping and fencing the late result) rather
-   * than blocking new sessions indefinitely (#19919); live siblings are
-   * untouched.
+   * rather than blocking new sessions indefinitely (#19919); live siblings are
+   * untouched. The budget is the trigger, not the whole wait: settlement then
+   * attempts a best-effort child close capped by `initializeTimeoutMs`, so the
+   * channel reopens at most grace + drain budget + `initializeTimeoutMs` after
+   * the deadline.
    */
   function armRestoreSettlementGrace(
     ci: ChannelInfo,
@@ -4012,6 +4018,7 @@ export function createSessionControlPlane(
         // late result) without killing the channel or its live siblings.
         const forceTimer = setTimeout(() => {
           ci.restoreSettlementTimers.delete(sessionId);
+          if (ci.harness.isDying || !harness.has(ci.harness)) return;
           forceSettle();
         }, quarantineDrainTimeoutMs);
         forceTimer.unref();
@@ -5151,7 +5158,8 @@ export function createSessionControlPlane(
       newSessionSettlementTimers: new Map(),
       newSessionCleanupFailed: false,
       approvalModeReload: { generation: 0, inFlight: 0 },
-      isQuarantined: false,
+      restoreCleanupFailedIds: new Set(),
+      restoreCleanupReleaseTimers: new Map(),
     };
     infoRef.current = info;
     sessionChannels.set(physical, info);
@@ -5176,6 +5184,10 @@ export function createSessionControlPlane(
       clearTimeout(timer);
     }
     info.restoreSettlementTimers.clear();
+    for (const timer of info.restoreCleanupReleaseTimers.values()) {
+      clearTimeout(timer);
+    }
+    info.restoreCleanupReleaseTimers.clear();
     for (const timer of info.newSessionSettlementTimers.values()) {
       clearTimeout(timer);
     }
@@ -8959,23 +8971,23 @@ export function createSessionControlPlane(
       // summary restore — stays fenced: that projection lacks the nested
       // detail the full client expects.
       if (
-        inFlight.lifecycle.phase === 'abandoned' ||
+        inFlight.lifecycle.phase !== 'active' ||
         action !== inFlight.action ||
         historyReplay !== inFlight.historyReplay ||
         historyPageSize !== inFlight.historyPageSize ||
         (inFlight.liveReplayMode === 'summary' && liveReplayMode === 'full') ||
         hideInheritedHistory !== inFlight.hideInheritedHistory
       ) {
-        // An abandoned restore is fenced until the real ACP request and its
-        // cleanup settle, which takes at least as long as the budget the
-        // request already blew through. Hinting the ordinary 5s here would
-        // just spin the caller against a fence it cannot clear.
-        const abandoned = inFlight.lifecycle.phase === 'abandoned';
+        // An abandoned or force-settled restore is fenced until the real ACP
+        // request and its cleanup settle, which takes at least as long as the
+        // budget the request already blew through. Hinting the ordinary 5s
+        // here would just spin the caller against a fence it cannot clear.
+        const fenced = inFlight.lifecycle.phase !== 'active';
         throw new RestoreInProgressError(
           req.sessionId,
           inFlight.action,
           action,
-          abandoned
+          fenced
             ? {
                 reason: 'awaiting_abandoned_cleanup',
                 retryAfterSeconds: abandonedRestoreRetryAfterSeconds,
@@ -9154,18 +9166,34 @@ export function createSessionControlPlane(
     const restoreLifecycle: InFlightRestore['lifecycle'] = {
       phase: 'active',
     };
+    let settleStarted = false;
     const settleAbandonedRestore = async (
       channel: ChannelInfo,
-      lateResult: 'success' | 'failure',
-      force = false,
+      lateResult: 'success' | 'failure' | 'force',
     ) => {
-      telemetry.event('session.restore.late_result', {
-        'qwen-code.daemon.session_restore.action': action,
-        'qwen-code.daemon.session_restore.result': lateResult,
-        'qwen-code.daemon.session_restore.timeout_ms': sessionRestoreTimeoutMs,
-        'qwen-code.daemon.acp_channel.id': channel.id,
-        'session.id': req.sessionId,
-      });
+      // Settlement is single-shot, and the timer is disarmed SYNCHRONOUSLY
+      // before any await: a late result that starts cleanup inside the drain
+      // budget must not leave the force timer armed to open a second
+      // concurrent close for the same id.
+      if (settleStarted) return;
+      settleStarted = true;
+      const pendingTimer = channel.restoreSettlementTimers.get(req.sessionId);
+      if (pendingTimer !== undefined) {
+        clearTimeout(pendingTimer);
+        channel.restoreSettlementTimers.delete(req.sessionId);
+      }
+      // A forced settlement has no late child answer to report; counting it as
+      // a late failure would inflate the child's real late-failure rate.
+      if (lateResult !== 'force') {
+        telemetry.event('session.restore.late_result', {
+          'qwen-code.daemon.session_restore.action': action,
+          'qwen-code.daemon.session_restore.result': lateResult,
+          'qwen-code.daemon.session_restore.timeout_ms':
+            sessionRestoreTimeoutMs,
+          'qwen-code.daemon.acp_channel.id': channel.id,
+          'session.id': req.sessionId,
+        });
+      }
       // Defense in depth behind the same-id spawn rejection above. An
       // abandoned restore never reaches `createSessionEntry` — the deadline
       // rejects before registration — so ANY live entry under this id belongs
@@ -9186,13 +9214,6 @@ export function createSessionControlPlane(
           'session.id': req.sessionId,
         });
         channel.unsettledAbandonedRestores.delete(req.sessionId);
-        const reclaimedTimer = channel.restoreSettlementTimers.get(
-          req.sessionId,
-        );
-        if (reclaimedTimer !== undefined) {
-          clearTimeout(reclaimedTimer);
-          channel.restoreSettlementTimers.delete(req.sessionId);
-        }
         channel.overdueAbandonedRestores.delete(req.sessionId);
         releaseAdmissionOnce();
         resolveSettlement();
@@ -9263,14 +9284,13 @@ export function createSessionControlPlane(
             });
             return;
           }
-          if (force) {
-            // Unpaired (http-bridge) force-settlement: the child would not
-            // close the abandoned session within the budget. Release this
-            // restore's daemon-side bookkeeping (the `finally` below) and keep
-            // the channel open for its live siblings instead of quarantining
-            // or killing it. The abandoned-restore fence stays raised so the
-            // hung child session's late frames remain suppressed, and the late
-            // ACP result is ignored because the lifecycle is 'force-settled'.
+          if (lateResult === 'force') {
+            // The daemon gave up on its own timer: the child would not close
+            // the abandoned session within the budget. Release this restore's
+            // bookkeeping (the `finally` below) and keep the channel open for
+            // its live siblings instead of quarantining or killing it. The
+            // abandoned-restore fence keeps suppressing the hung child's late
+            // frames until a new restore of the same id re-registers it.
             writeStderrLine(
               `qwen serve: force-settling abandoned session/${action} for ${JSON.stringify(req.sessionId)} after its settlement grace; child close failed (${extractErrorMessage(error)}), channel ${channel.id} stays open`,
             );
@@ -9285,9 +9305,9 @@ export function createSessionControlPlane(
             });
             return;
           }
-          // `isQuarantined` is itself both a reap-when-idle reason and a
-          // fresh-admission blocker, so there is no separate flag to set here.
-          channel.isQuarantined = true;
+          // Membership in this set is itself both a reap-when-idle reason and
+          // a fresh-admission blocker, so there is no separate flag to set.
+          channel.restoreCleanupFailedIds.add(req.sessionId);
           writeStderrLine(
             `qwen serve: quarantining ACP channel after timed-out session/${action} cleanup failed for ${JSON.stringify(req.sessionId)}: ${extractErrorMessage(error)}`,
           );
@@ -9310,6 +9330,27 @@ export function createSessionControlPlane(
               `abandoned session/${action} cleanup`,
             );
           }
+          if (!executionEngines) {
+            // An unpaired channel has no quarantine drain deadline to recycle
+            // it, and live siblings can keep `channel.exited` pending forever,
+            // so awaiting that exit here would refuse fresh work until the
+            // daemon restarts (#19919). Keep the fail-closed refusal — the
+            // child's state really is unknown — but bound it by the same drain
+            // budget, and lift only this restore's cause.
+            const releaseTimer = setTimeout(() => {
+              channel.restoreCleanupReleaseTimers.delete(req.sessionId);
+              channel.restoreCleanupFailedIds.delete(req.sessionId);
+              writeStderrLine(
+                `qwen serve: releasing restore-cleanup refusal for ${JSON.stringify(req.sessionId)} on channel ${channel.id} after ${quarantineDrainTimeoutMs}ms; the abandoned session was never confirmed closed`,
+              );
+            }, quarantineDrainTimeoutMs);
+            releaseTimer.unref();
+            channel.restoreCleanupReleaseTimers.set(
+              req.sessionId,
+              releaseTimer,
+            );
+            return;
+          }
           await channel.channel.exited;
         }
       } finally {
@@ -9319,11 +9360,6 @@ export function createSessionControlPlane(
         // or another abandoned restore is still outstanding, those reasons
         // keep standing on their own.
         channel.unsettledAbandonedRestores.delete(req.sessionId);
-        const graceTimer = channel.restoreSettlementTimers.get(req.sessionId);
-        if (graceTimer !== undefined) {
-          clearTimeout(graceTimer);
-          channel.restoreSettlementTimers.delete(req.sessionId);
-        }
         channel.overdueAbandonedRestores.delete(req.sessionId);
         releaseAdmissionOnce();
         resolveSettlement();
@@ -9336,11 +9372,11 @@ export function createSessionControlPlane(
     // the settlement grace we force-settle this restore's daemon-side
     // bookkeeping without killing the channel or its live siblings. Setting the
     // lifecycle to 'force-settled' fences the late ACP result so it cannot
-    // re-quarantine.
+    // start a second settlement.
     const forceSettleAbandonedRestore = () => {
       if (restoreLifecycle.phase !== 'abandoned') return;
       restoreLifecycle.phase = 'force-settled';
-      if (ci) void settleAbandonedRestore(ci, 'failure', true);
+      if (ci) void settleAbandonedRestore(ci, 'force');
     };
     const promise = (async (): Promise<BridgeRestoredSession> => {
       const engine = executionEngines
@@ -9605,7 +9641,7 @@ export function createSessionControlPlane(
         restoreAskUserQuestionHint = restoreHint.hint;
         state = restoreHint.state;
       } catch (err) {
-        if (restoreLifecycle.phase === 'abandoned') throw err;
+        if (restoreLifecycle.phase !== 'active') throw err;
         if (err instanceof SessionRestoreTimeoutError) throw err;
         restoreEvents.close();
         if (isAcpSessionResourceNotFound(err, req.sessionId)) {
@@ -9973,7 +10009,9 @@ export function createSessionControlPlane(
         promptTerminalReconciliation,
       );
     })().finally(async () => {
-      if (restoreLifecycle.phase === 'abandoned') return;
+      // A non-active phase means the deadline already owns this restore's
+      // outcome and `settleAbandonedRestore` owns its release.
+      if (restoreLifecycle.phase !== 'active') return;
       releaseAdmissionOnce();
       ci?.pendingRestoreIds.delete(req.sessionId);
       // A restore admitted before a quarantine began lands a settled session
@@ -11544,12 +11582,12 @@ export function createSessionControlPlane(
         }
         const restoreOwner = inFlightRestores.get(req.sessionId);
         if (restoreOwner) {
-          const abandoned = restoreOwner.lifecycle.phase === 'abandoned';
+          const fenced = restoreOwner.lifecycle.phase !== 'active';
           throw new RestoreInProgressError(
             req.sessionId,
             restoreOwner.action,
             'spawn',
-            abandoned
+            fenced
               ? {
                   reason: 'awaiting_abandoned_cleanup',
                   retryAfterSeconds: abandonedRestoreRetryAfterSeconds,

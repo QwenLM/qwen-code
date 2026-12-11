@@ -311,11 +311,21 @@ export interface BridgeOptions {
     ): BridgeExecutionEngine | Promise<BridgeExecutionEngine>;
   };
   /**
-   * How long a quarantined channel of a paired Bridge may drain before its
-   * running turns are cancelled and it is terminated. Measured once from the
-   * start of the quarantine and never extended by activity. Defaults to five
-   * minutes. Validated on every Bridge, but only a Bridge with
-   * `executionEngines` quarantines this way.
+   * How long a condemned channel may keep its live sessions before the daemon
+   * stops waiting on work it cannot cancel. Defaults to five minutes.
+   *
+   * On a paired Bridge (`executionEngines`) this is the quarantine drain
+   * deadline: measured once from the start of the quarantine, never extended by
+   * activity, and it terminates the channel when it expires.
+   *
+   * On an unpaired (http-bridge) channel there is no quarantine to drain, so
+   * the same budget instead delays force-settlement of an abandoned restore
+   * that blew its settlement grace. It is measured from the moment the grace
+   * expires, not from a quarantine start, and it never kills the channel or its
+   * live sessions. Settlement then attempts a best-effort child close capped by
+   * `initializeTimeoutMs`, so fresh sessions are refused for at most the
+   * settlement grace plus this budget plus `initializeTimeoutMs`. Lowering it
+   * shortens both behaviours.
    */
   quarantineDrainTimeoutMs?: number;
   /** Workspace-scoped epoch source shared across Bridge replacement. */
