@@ -87,13 +87,21 @@ final class HarnessEventRecorder {
         ProjectedEvent projection = projector.project(source, turn.turnId());
         HarnessEvent event = new HarnessEvent(source.id(),
                 bootId + ":" + eventEpoch + ":" + source.id(), projection);
-        if (projection != null && !isTextDelta(projection)) {
+        if (firstTextAtOnce && projection != null && !isTextDelta(projection)) {
             flush();
             record(List.of(event));
             return projection.terminal();
         }
+        int size = estimatedBytes(projection);
+        if (!firstTextAtOnce && !batch.isEmpty() && batchBytes + size > batchMaxBytes) {
+            flush();
+        }
         batch.add(event);
-        batchBytes += estimatedBytes(projection);
+        batchBytes += size;
+        if (projection != null && projection.terminal()) {
+            flush();
+            return true;
+        }
         if (projection != null && flushFirstVisibleText) {
             flush();
             flushFirstVisibleText = false;
@@ -102,6 +110,20 @@ final class HarnessEventRecorder {
             flush();
         }
         return false;
+    }
+
+    /** Advances the Turn cursor past filtered trailing envelopes in the same batch. */
+    void advanceThrough(long throughSequence) {
+        if (acceptedThrough >= throughSequence) {
+            return;
+        }
+        acceptedThrough = throughSequence;
+        batch.add(new HarnessEvent(throughSequence,
+                bootId + ":" + eventEpoch + ":" + throughSequence, null));
+        batchBytes += estimatedBytes(null);
+        if (batch.size() >= batchMaxEvents || batchBytes >= batchMaxBytes) {
+            flush();
+        }
     }
 
     void flush() {
@@ -114,11 +136,6 @@ final class HarnessEventRecorder {
 
     boolean isEmpty() {
         return batch.isEmpty();
-    }
-
-    /** The last source event accepted for the Turn; once flushed, the Turn's cursor has reached it. */
-    long acceptedThrough() {
-        return acceptedThrough;
     }
 
     private void record(List<HarnessEvent> events) {
