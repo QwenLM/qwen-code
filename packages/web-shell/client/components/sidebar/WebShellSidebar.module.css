@@ -3421,7 +3421,7 @@ button.livePendingSession:hover {
 .sessionDetailsSheet .sessionDetailsRow a {
   display: inline-flex;
   align-items: center;
-  min-height: 40px;
+  min-height: 44px;
   padding: 6px 4px;
   margin: -4px -4px;
   border-radius: 6px;
@@ -3435,8 +3435,8 @@ button.livePendingSession:hover {
   .sessionDetailsRow
   button:not(.sessionDetailsCopyButtonSheet),
 .sessionDetailsSheet .sessionDetailsRowActions button {
-  min-width: 40px;
-  min-height: 40px;
+  min-width: 44px;
+  min-height: 44px;
   padding: 6px 12px;
   border-radius: 8px;
   font-size: 13px;
