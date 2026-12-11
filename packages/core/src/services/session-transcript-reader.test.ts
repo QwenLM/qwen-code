@@ -21,6 +21,7 @@ import {
   appendPermissionContext,
   getPermissionContextSnapshot,
 } from '../core/permission-context.js';
+import { classifySessionPromptReconciliation } from './session-prompt-reconciliation.js';
 
 const {
   mockDebugLogger,
@@ -222,6 +223,7 @@ import {
   InvalidSessionTranscriptCursorError,
   InvalidSessionTranscriptTurnAnchorError,
   isReplayTurnStartType,
+  READ_CHUNK_SIZE,
   SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES,
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES,
@@ -761,6 +763,256 @@ describe('SessionTranscriptReader', () => {
     expect(uuids(page.records)).toEqual(ids);
     expect(page.hasMore).toBe(hasMore);
   }
+
+  it('reconciles a completed prompt from the existing restore projection', async () => {
+    const records = chain('question', 'answer');
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...recent(1),
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation).toEqual({
+      v: 1,
+      promptId: 'target',
+      at: Date.parse(records[0]!.timestamp),
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed',
+    });
+    expect(projection?.replay?.records.map((record) => record.uuid)).toEqual([
+      'u1',
+      'a1',
+    ]);
+    expect(projection?.replay?.hasMore).toBe(false);
+  });
+
+  it('never stamps a trailing local slash command completed when outputHistoryItems contains null', async () => {
+    const command = record('u1', null, '/help');
+    const malformedOutput = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [null],
+    });
+    await writeRecords([command, malformedOutput]);
+
+    const target = {
+      v: 1 as const,
+      promptId: 'malformed-slash',
+      at: Date.parse(command.timestamp) - 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const malformed = await coldProjection({
+      ...NONE,
+      promptReconciliation: target,
+    });
+    // Because the malformed slash result is not popped from apiHistory, the
+    // unanswered user message classifies as interrupted rather than completed
+    // (and must not throw on the null item).
+    expect(malformed?.promptReconciliation?.outcome).toBe('interrupted');
+    expect(
+      classifySessionPromptReconciliation({
+        target,
+        messages: [command, malformedOutput],
+        apiHistory: [],
+      }),
+    ).toBe('unknown');
+
+    const validOutput = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [{ type: 'assistant', text: 'Help' }],
+    });
+    await writeRecords([command, validOutput]);
+    const valid = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        ...target,
+        promptId: 'valid-slash',
+      },
+    });
+    expect(valid?.promptReconciliation?.outcome).toBe('completed');
+  });
+
+  it('enforces tailUuid dispatch-marker presence and post-marker writes in coldProjection', async () => {
+    const records = chain('older q', 'older a', 'new q', 'new a');
+    await writeRecords(records);
+
+    const afterMarker = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-after-marker',
+        at: Date.parse(records[1]!.timestamp),
+        tailUuid: records[1]!.uuid,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(afterMarker?.promptReconciliation?.outcome).toBe('completed');
+
+    const atTail = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-no-write-after-marker',
+        at: Date.parse(records[0]!.timestamp),
+        tailUuid: records.at(-1)!.uuid,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(atTail?.promptReconciliation?.outcome).toBe('unknown');
+
+    const missingMarker = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-missing-marker',
+        at: Date.parse(records[0]!.timestamp),
+        tailUuid: 'nonexistent-uuid',
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(missingMarker?.promptReconciliation?.outcome).toBe('unknown');
+  });
+
+  it('computes promptReconciliation on Managed-header restore projections', async () => {
+    const fixture = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed question' },
+      { uuid: 'a1', parent: 'u1', text: 'managed answer' },
+    ]);
+    try {
+      // `openManagedFixture` commits user-type records by default; verify both
+      // completed (assistant write) and unknown (post-tail admission) outcomes.
+      const answerRecord: ChatRecord = {
+        ...record('a2', 'a1', 'assistant reply'),
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'assistant reply' }] },
+      };
+      const projectionWriter = new ManagedSessionMessageProjection(
+        fixture.authority,
+        fixture.store,
+      );
+      await projectionWriter.commit(
+        {
+          operation: 'commitMessage',
+          commandId: 'a2',
+          sessionKey: fixture.sessionKey,
+          contentDigest: 'e'.repeat(64),
+        },
+        { record: answerRecord },
+        { class: 'trusted_entry' },
+      );
+
+      const completed = await coldProjection({
+        ...NONE,
+        promptReconciliation: {
+          v: 1,
+          promptId: 'managed-done',
+          at: Date.parse(answerRecord.timestamp) - 1_000,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(completed?.promptReconciliation?.outcome).toBe('completed');
+
+      const unknown = await coldProjection({
+        ...NONE,
+        promptReconciliation: {
+          v: 1,
+          promptId: 'managed-before-write',
+          at: Date.parse(answerRecord.timestamp) + 1_000,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(unknown?.promptReconciliation?.outcome).toBe('unknown');
+    } finally {
+      await fixture.authority.close();
+    }
+  });
+
+  it('reconciles an interrupted tool call from the same projection', async () => {
+    const records = chain('question', 'calling tool');
+    records[1]!.message = {
+      role: 'model',
+      parts: [{ functionCall: { name: 'shell', args: {} } }],
+    };
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation?.outcome).toBe('interrupted');
+  });
+
+  it('keeps a prompt with no post-admission write unknown', async () => {
+    const records = chain('question', 'answer');
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[1]!.timestamp) + 1_000,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation?.outcome).toBe('unknown');
+  });
+
+  it('reads runtime records outside model/metadata/replay sets when promptReconciliation is requested', async () => {
+    const prior = chain('older q1', 'older a1', 'older q2', 'older a2');
+    const compression = sys(
+      'c1',
+      prior.at(-1)!.uuid,
+      'chat_compression',
+      compressedTurn(),
+    );
+    const command = record('u3', compression.uuid, '/help');
+    const output = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [{ type: 'assistant', text: 'Help' }],
+    });
+    await writeRecords([...prior, compression, command, output]);
+
+    const target = {
+      v: 1 as const,
+      promptId: 'local-slash-after-compression',
+      at: Date.parse(compression.timestamp),
+      tailUuid: compression.uuid,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: target,
+    });
+
+    expect(projection?.promptReconciliation).toEqual({
+      ...target,
+      outcome: 'completed',
+    });
+  });
 
   /** Writes a chain of these texts and reads its first one-record page. */
   async function firstPage(...texts: string[]) {
@@ -2288,6 +2540,32 @@ describe('SessionTranscriptReader', () => {
     expectRestoreAttribute('index_cache_state', 'miss');
     expectRestoreAttribute('replay_mode', 'none');
     expectRestoreAttribute('compression_selected', expect.any(Boolean));
+  });
+
+  it('includes a pre-read Goal bootstrap in prompt reconciliation coverage', async () => {
+    const records = [
+      ...chain('question', 'answer'),
+      sys('goal', 'a1', 'goal_state', goalStatePayload('visible goal')),
+      ...chain('next question', 'next answer').map((record, index) => ({
+        ...record,
+        uuid: index === 0 ? 'u2' : 'a2',
+        parentUuid: index === 0 ? 'goal' : 'u2',
+      })),
+    ];
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...recent(),
+      promptReconciliation: {
+        v: 1,
+        promptId: 'goal-boundary',
+        at: Date.parse(records[2]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+
+    expect(projection?.promptReconciliation).toBeDefined();
+    expect(projection?.promptReconciliation?.outcome).toBe('completed');
   });
 
   it('skips lifecycle ui_telemetry records during selected-record reads', async () => {
@@ -13947,4 +14225,134 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       }
     },
   );
+});
+
+// READ_CHUNK_SIZE is the single TypeScript definition of the 64 KiB read grid.
+// Three Rust readers reproduce it — ARTIFACT_JS_STREAM_CHUNK_BYTES (artifacts.rs),
+// PRUNE_READ_BUF_SIZE (prune.rs) and PROMPT_TIME_READ_BUF_SIZE (prompt_time.rs) —
+// and the JS artifact reader must consume the exported value, not a literal.
+//
+// This guard lives here, next to the constant, so whoever tunes it runs the guard:
+// the parity fixtures cannot see a grid drift because their oversized lines are
+// multiples of both grids. The production file sits exactly at its file-size
+// ratchet ceiling, so the contract is recorded here and in the design doc rather
+// than as a comment above the constant.
+describe('session-scan read-grid contract', () => {
+  const GRID_CONSTANTS = [
+    ['ARTIFACT_JS_STREAM_CHUNK_BYTES', 'artifacts.rs'],
+    ['PRUNE_READ_BUF_SIZE', 'prune.rs'],
+    ['PROMPT_TIME_READ_BUF_SIZE', 'prompt_time.rs'],
+  ] as const;
+
+  // Anchored at line start so a `//`-commented declaration cannot answer for the
+  // real one, and global so a cfg-gated pair is graded in full rather than only
+  // its first arm. Integer literals may use `_` separators and `*` / `<<` chains.
+  // Boundary: this is a text guard, so a declaration sitting on its own line
+  // inside a `/* */` block would still match, and a spelling outside the grammar
+  // below fails loudly rather than being silently skipped.
+  const DECL =
+    /^[ \t]*const ([A-Z0-9_]+):[ \t]*u(?:64|size)[ \t]*=[ \t]*([0-9_]+(?:[ \t]*(?:\*|<<)[ \t]*[0-9_]+)*)[ \t]*;/gm;
+
+  function gridValues(src: string, name: string): number[] {
+    const values: number[] = [];
+    for (const m of src.matchAll(DECL)) {
+      if (m[1] !== name) continue;
+      // Rust binds `*` tighter than `<<`, so evaluate each product first and
+      // then apply the shifts left-associatively.
+      const shifts = m[2]!.replace(/_/g, '').split('<<');
+      const product = (s: string) =>
+        s.split('*').reduce((acc, part) => acc * Number(part.trim()), 1);
+      let acc = product(shifts[0]!);
+      for (const shift of shifts.slice(1)) acc *= 2 ** product(shift);
+      values.push(acc);
+    }
+    return values;
+  }
+
+  // The grading the real loop performs, factored out so a multi-arm fixture can
+  // be driven through it: no committed module has a cfg-gated pair, so without
+  // this a `values.slice(0, 1)` regression would survive every read-grid test.
+  function gradeModule(rsSrc: string, name: string, module: string): void {
+    const values = gridValues(rsSrc, name);
+    expect(
+      values.length,
+      `${name} declaration not found in ${module}; extend the guard if the spelling changed`,
+    ).toBeGreaterThan(0);
+    for (const value of values) {
+      expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
+        READ_CHUNK_SIZE,
+      );
+    }
+  }
+
+  it('pins every Rust read-grid constant to the exported READ_CHUNK_SIZE', async () => {
+    const coreRoot = path.resolve(import.meta.dirname, '../..');
+    // Floor: emptying the list would otherwise make the loop below vacuous.
+    expect(GRID_CONSTANTS).toHaveLength(3);
+    for (const [name, module] of GRID_CONSTANTS) {
+      const rsSrc = await fs.readFile(
+        path.join(coreRoot, 'vendor/session-scan/src', module),
+        'utf8',
+      );
+      gradeModule(rsSrc, name, module);
+    }
+  });
+
+  it('grades every arm of a cfg-gated pair, not just the first', () => {
+    const N = 'ARTIFACT_JS_STREAM_CHUNK_BYTES';
+    const decl = (v: string) => `const ${N}: u64 = ${v};\n`;
+    const good = decl('64 * 1024') + decl('64 * 1024');
+    expect(() => gradeModule(good, N, 'fixture.rs')).not.toThrow();
+    // Second arm differs: grading only the first value would pass this.
+    expect(() =>
+      gradeModule(decl('64 * 1024') + decl('32 * 1024'), N, 'fixture.rs'),
+    ).toThrow(/drifted from READ_CHUNK_SIZE/);
+    // First arm differs too, so the fixture is not order-dependent.
+    expect(() =>
+      gradeModule(decl('32 * 1024') + decl('64 * 1024'), N, 'fixture.rs'),
+    ).toThrow(/drifted from READ_CHUNK_SIZE/);
+  });
+
+  it('grades the real declaration, not a commented one, and accepts equivalent spellings', () => {
+    const decl = (v: string) =>
+      `const ARTIFACT_JS_STREAM_CHUNK_BYTES: u64 = ${v};\n`;
+    const N = 'ARTIFACT_JS_STREAM_CHUNK_BYTES';
+    // A stale commented declaration above a differing real one must not answer.
+    expect(
+      gridValues(`// ${decl('64 * 1024')}${decl('32 * 1024')}`, N),
+    ).toEqual([32 * 1024]);
+    expect(gridValues(decl('65_536'), N)).toEqual([65536]);
+    expect(gridValues(decl('1 << 16'), N)).toEqual([65536]);
+    // `*` binds tighter than `<<`: 1 << (8 * 2), not (1 << 8) * 2.
+    expect(gridValues(decl('1 << 8 * 2'), N)).toEqual([65536]);
+    // A cfg-gated pair is graded in full, so one differing arm cannot hide.
+    expect(gridValues(decl('64 * 1024') + decl('32 * 1024'), N)).toEqual([
+      65536, 32768,
+    ]);
+    // Floor: an unrelated constant must not be picked up by name.
+    expect(gridValues(decl('64 * 1024'), 'PRUNE_READ_BUF_SIZE')).toEqual([]);
+  });
+
+  it('pins the JS artifact reader to the same imported grid, not a literal', async () => {
+    const coreRoot = path.resolve(import.meta.dirname, '../..');
+    const tsSrc = await fs.readFile(
+      path.join(coreRoot, 'src/services/session-artifact-scanner.ts'),
+      'utf8',
+    );
+    expect(tsSrc).toContain(
+      'READ_CHUNK_SIZE as ARTIFACT_JS_STREAM_HIGH_WATER_MARK',
+    );
+    const fnStart = tsSrc.indexOf(
+      'export async function readArtifactLibraryRecordsWithJs(',
+    );
+    expect(
+      fnStart,
+      'readArtifactLibraryRecordsWithJs not found',
+    ).toBeGreaterThan(-1);
+    const fnEnd = tsSrc.indexOf('\nexport ', fnStart + 1);
+    const body = tsSrc.slice(fnStart, fnEnd === -1 ? undefined : fnEnd);
+    const uses = [...body.matchAll(/highWaterMark:\s*([^,\n]+)/g)];
+    expect(uses, 'no highWaterMark in the JS artifact reader').toHaveLength(1);
+    expect(uses[0]![1]!.trim()).toBe('ARTIFACT_JS_STREAM_HIGH_WATER_MARK');
+  });
 });
