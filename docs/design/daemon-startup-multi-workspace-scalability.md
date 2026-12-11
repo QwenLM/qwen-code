@@ -305,15 +305,16 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 
 ## Measured A/B Results
 
-Measured on Linux x86_64 against the current merge-base of `origin/main`
-(`7bdee4b1cbe`, including `#19834` shared retention microtask coalescing) using
-compiled single-file bundles (`npm run build && npm run bundle`) in an isolated
-temporary `HOME` / `QWEN_HOME` with default `qwen serve` CLI startup, comparing
-1 vs 23 persisted git workspaces (each with `.qwen/settings.json`,
-`.gitignore`, `worktree.maxRetained: 15`, and folder trust enabled). Timing
-rows report the median of 5 interleaved rounds (alternating base/after order
-after 1 discarded warmup per arm); deterministic syscall/log counters and
-post-boot 5s CPU deltas were collected over 5 seconds after readiness.
+Re-measured on Linux x86_64 against the current merge-base of `origin/main`
+(`ba2942d2881`, after merging `#19916`, `#19899`, `#19706`, and the `v0.29.9`
+release) using compiled single-file bundles (`npm run build && npm run bundle`)
+in an isolated temporary `HOME` / `QWEN_HOME` with default `qwen serve` CLI
+startup, comparing 1 vs 23 persisted git workspaces (each with
+`.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`, and folder trust
+enabled). Timing rows report the median of 5 interleaved rounds (alternating
+base/after order after 1 discarded warmup per arm); deterministic syscall/log
+counters and post-boot 5s CPU deltas were collected over 5 seconds after
+readiness.
 
 | Metric                                                | 1 Workspace (Base → After) | 23 Workspaces (Base → After) | 23-Workspace Delta                   |
 | ----------------------------------------------------- | -------------------------- | ---------------------------- | ------------------------------------ |
@@ -324,22 +325,24 @@ post-boot 5s CPU deltas were collected over 5 seconds after readiness.
 | Started session reapers / startup reaper log lines    | 1 → 0                      | 23 → 0                       | **-100%**                            |
 | Post-boot 5s worktree retention scope sweeps          | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%** (30s backoff)              |
 | Post-boot 5s `git` subprocess spawns                  | 2 → 1                      | 24 → 1                       | **-95.8%** (-23 spawns)              |
-| Post-boot 5s daemon CPU time delta (`/proc/pid/stat`) | 80 ms → 80 ms              | 290 ms → 60 ms               | **-79.3%** (-230 ms)                 |
-| `processToListenMs` (5-round median)                  | 2435 ms → 2281 ms          | 2536 ms → 2439 ms            | -97 ms (within host variance)        |
-| `runQwenServeToListenMs` (5-round median)             | 1464 ms → 1366 ms          | 1507 ms → 1607 ms            | +100 ms (within host variance)       |
-| `listenToReadyMs` (5-round median)                    | 1642 ms → 2084 ms          | 2299 ms → 2394 ms            | +95 ms (within host variance)        |
-| Total start → ready (5-round median)                  | 4311 ms → 4543 ms          | 4871 ms → 4855 ms            | -16 ms (within host variance)        |
-| Process CPU at ready (5-round median)                 | 2920 ms → 2910 ms          | 3270 ms → 3290 ms            | +20 ms (within host variance)        |
+| Post-boot 5s daemon CPU time delta (`/proc/pid/stat`) | 70 ms → 60 ms              | 210 ms → 70 ms               | **-66.7%** (-140 ms)                 |
+| `processToListenMs` (5-round median)                  | 1094 ms → 1440 ms          | 1003 ms → 1028 ms            | +25 ms (within host variance)        |
+| `runQwenServeToListenMs` (5-round median)             | 724 ms → 772 ms            | 629 ms → 680 ms              | +51 ms (within host variance)        |
+| `listenToReadyMs` (5-round median)                    | 978 ms → 962 ms            | 813 ms → 798 ms              | -15 ms (within host variance)        |
+| Total start → ready (5-round median)                  | 2142 ms → 2638 ms          | 1888 ms → 1852 ms            | -36 ms (within host variance)        |
+| Process CPU at ready (5-round median)                 | 2310 ms → 2470 ms          | 2090 ms → 2130 ms            | +40 ms (within host variance)        |
 
-**Measurement caveats:** On a busy shared host with warm OS page cache and
-small local JSON files, cold Node/V8 startup wall-clock variance (~100–300 ms)
-dominates `processToListenMs` / `listenToReadyMs` across runs. The
-deterministic reductions — global `settings.json` reads scaling as `O(1)`
-(`238 → 15`, -93.7%), total settings reads (`379 → 86`, -77.3%), zero idle
-session reapers (`23 → 0`), zero `.gitignore` reads before first FS request
-(`24 → 0`), zero worktree retention sweeps / `git` storms during the first 30s
-(`24 → 1` spawns), and `-79.3%` post-boot 5s CPU delta (`290 ms → 60 ms`) —
-hold across all deployments and grow linearly with `N`.
+**Measurement caveats:** On a shared host with warm OS page cache and small
+local JSON files, cold Node/V8 startup wall-clock variance (~100–400 ms)
+dominates `processToListenMs` / `listenToReadyMs` across runs, so the timing
+rows are not a speed claim. The deterministic reductions — global
+`settings.json` reads scaling as `O(1)` (`238 → 15`, -93.7%), total settings
+reads (`379 → 86`, -77.3%), zero idle session reapers (`23 → 0`), zero
+`.gitignore` reads before first FS request (`24 → 0`), zero worktree retention
+sweeps / `git` storms during the first 30s (`24 → 1` spawns), and the `-66.7%`
+post-boot 5s CPU delta (`210 ms → 70 ms`) — hold across deployments and grow
+linearly with `N`. The deterministic counters are unchanged from the previous
+merge-base run, confirming the upstream merges did not alter this PR's savings.
 
 ### Real-Environment Bundle E2E Verification
 
