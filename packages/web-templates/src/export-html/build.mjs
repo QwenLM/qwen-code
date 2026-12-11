@@ -145,10 +145,12 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // tree, and the two changes' keys together measure 2,194,945 injected JS bytes
 // (component CSS 1,943,644) — +932 over this change's previous merged figure,
 // which is Split View's own contribution. The constant therefore tracks the
-// merged measurement rather than either change's own figure.
+// merged measurement rather than either change's own figure. Merging main
+// d891a1c9165 (searchable-text projection cache #19908 and the rest of that
+// batch) measures 2,195,120 injected JS bytes, a further +175.
 // Retain the derived 713 / 1,713 byte warning and ceiling margins; the
 // install/Node spread this file already tracks may move the lane figure.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_194_945;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_120;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
