@@ -376,10 +376,22 @@ function render(props: Record<string, unknown> = {}): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
+  const { outerSuspensionProbe, ...splitProps } = props as {
+    outerSuspensionProbe?: (next: boolean) => void;
+  } & Record<string, unknown>;
+  const tree = <SplitView onExit={() => {}} {...splitProps} />;
   act(() =>
     root!.render(
       <I18nProvider language="en">
-        <SplitView onExit={() => {}} {...props} />
+        {outerSuspensionProbe ? (
+          <DaemonSessionEventStreamSuspensionProvider
+            value={outerSuspensionProbe}
+          >
+            {tree}
+          </DaemonSessionEventStreamSuspensionProvider>
+        ) : (
+          tree
+        )}
       </I18nProvider>,
     ),
   );
@@ -2523,44 +2535,31 @@ describe('SplitView', () => {
     });
   });
 
-  describe('outer SSE suspension gate', () => {
-    // Pausing an outer stream that has not settled strands it in that transient
-    // state and latches the sidebar's session-transition gate. Pane crash and
-    // resume coverage lives in the wire-level suspension suite.
-    it.each([
-      ['connecting', { status: 'connecting' }],
-      ['loading transcript', { loadingTranscript: true }],
-      ['catching up', { catchingUp: true }],
-      ['settled', {}],
-    ])('outer session %s -> suspended=%s', async (_label, patch) => {
-      connectionState = {
-        ...connectionState,
-        sessionId: 's1',
-        status: 'connected',
-        loadingTranscript: false,
-        catchingUp: false,
-        ...patch,
-      };
-      sessionsState = [{ sessionId: 's1', displayName: 'Outer' }];
-      let suspended = false;
-      container = document.createElement('div');
-      document.body.appendChild(container);
-      root = createRoot(container);
-      act(() =>
-        root!.render(
-          <I18nProvider language="en">
-            <DaemonSessionEventStreamSuspensionProvider
-              value={(next: boolean) => {
-                suspended = next;
-              }}
-            >
-              <SplitView onExit={() => {}} sessionIds={['s1']} />
-            </DaemonSessionEventStreamSuspensionProvider>
-          </I18nProvider>,
-        ),
-      );
-      await flushAsync();
-      expect(suspended).toBe(Object.keys(patch).length === 0);
+  // Pausing an unsettled outer stream strands it and latches the sidebar's
+  // session-transition gate; crash/resume coverage lives in the wire suite.
+  it.each([
+    ['connecting', { status: 'connecting' }],
+    ['loading transcript', { loadingTranscript: true }],
+    ['catching up', { catchingUp: true }],
+    ['settled', {}],
+  ])('outer SSE suspension gate: %s', async (_label, patch) => {
+    connectionState = {
+      ...connectionState,
+      sessionId: 's1',
+      status: 'connected',
+      loadingTranscript: false,
+      catchingUp: false,
+      ...patch,
+    };
+    sessionsState = [{ sessionId: 's1', displayName: 'Outer' }];
+    let suspended = false;
+    render({
+      sessionIds: ['s1'],
+      outerSuspensionProbe: (next: boolean) => {
+        suspended = next;
+      },
     });
+    await flushAsync();
+    expect(suspended).toBe(Object.keys(patch).length === 0);
   });
 });
