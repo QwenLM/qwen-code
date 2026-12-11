@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -120,10 +120,13 @@ describe('CLI bootstrap entry closure check', () => {
     );
   });
 
-  // One case per remaining forbidden label: dropping or renaming a suffix in
-  // the entry list must turn its own case red, otherwise a stale suffix
-  // matches nothing and the guard reports ok for a closure it no longer checks.
+  // Every suffix of the entry list needs a case here or in the two closure
+  // cases above: dropping or renaming one must turn a case red, else a stale
+  // suffix matches nothing and the guard passes a closure it no longer checks.
   it.each([
+    ['Core package barrel', 'packages/core/index.ts'],
+    ['Core package barrel', 'packages/core/dist/src/index.js'],
+    ['Core config runtime', 'packages/core/dist/src/config/config.js'],
     ['Gemini runtime', 'packages/cli/src/llm.tsx'],
     ['Gemini runtime', 'packages/cli/dist/src/llm.js'],
     ['ACP agent runtime', 'packages/cli/src/acp-integration/acpAgent.ts'],
@@ -184,15 +187,17 @@ describe('CLI bootstrap entry closure check', () => {
         ],
       });
 
-      expect(() =>
-        execFileSync(process.execPath, [checkScriptPath], {
-          cwd: tempDir,
-          encoding: 'utf8',
-          stdio: 'pipe',
-        }),
-      ).toThrow(
+      const result = spawnSync(process.execPath, [checkScriptPath], {
+        cwd: tempDir,
+        encoding: 'utf8',
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(
         /CLI bootstrap entry static closure includes forbidden runtime modules/,
       );
+      expect(result.stderr).toContain('- Core package barrel');
+      expect(result.stderr).toContain('input: packages/core/src/index.ts');
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }
