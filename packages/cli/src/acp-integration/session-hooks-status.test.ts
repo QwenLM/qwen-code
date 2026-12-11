@@ -32,7 +32,7 @@ describe('buildSessionHooksStatus', () => {
       getAllHooks: () => [],
       getSessionHooksManager: () => ({
         getAllSessionHooks,
-        isSessionHookDisabledBySettings: () => false,
+        isSessionHookDisabledBySettings: () => true,
       }),
     };
     const config = {
@@ -58,7 +58,7 @@ describe('buildSessionHooksStatus', () => {
         {
           hookId: 'current-hook',
           enabled: false,
-          disabledReason: 'registryDisabled',
+          disabledReason: 'settingsDisabled',
           hookKey: expect.stringMatching(/^v1:PreToolUse:Bash:[0-9a-f]{16}$/),
         },
       ],

@@ -79,9 +79,10 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `function`: `JSON.stringify({ type: 'function', id: id ?? name ?? 'unknown' })`.
 
 Cosmetic fields (description, statusMessage, timeout, name) do not change the
-key. Exec-form commands hash their configured literal executable and args
-(`commandForDisplay` / `argsForDisplay`, falling back to the older command and
-args), so moving to another home directory does not orphan a persisted key.
+key. Command hooks in both exec and shell form hash their configured literal
+executable and args (`commandForDisplay` / `argsForDisplay`, falling back to
+the older command and args), so moving to another home directory does not
+orphan a persisted key.
 `isHookDisabledByList` matches a `hooks.disabled` entry against either the
 stable key or the hook's non-empty `name`.
 
@@ -176,7 +177,10 @@ uses the same `isSessionHookDisabledBySettings` predicate. HookSystem forwards
 the lists on initialize and every reload. `HookSystem.setHookEnabled(nameOrKey,
 true)` clears their auto-mute by name or stable key too, and `Config.startNewSession`
 clears the breaker and dedup signatures on a real session transition (not for a
-same-id resume), and resets HTTP `once` tracking on that same boundary.
+same-id resume), and resets HTTP `once` tracking on that same boundary. The
+ACP Session also rebinds a trusted transport-scoped invocation context to the
+rotated Config id after `/clear`, so a later daemon prompt does not fail stale
+id validation; a context belonging to another session is still rejected.
 
 ### Execution resilience
 
@@ -238,7 +242,7 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   the primary workspace's switch across workspaces. A final apply of freshly
   re-read workspace settings immediately before publication covers a reload
   that raced session creation; approval decisions also join an initializing
-  HookSystem before reloading it. Then,
+  HookSystem before reloading it.
 - When startup skipped the hook system (`disableAllHooks: true`), enabling
   builds it through the same wiring as startup, preserving the startup
   `skipFileWatching` option and rolling back cleanly on initialization error or
@@ -267,11 +271,11 @@ lets management UIs opt in per expanded row instead of synchronously probing
 every path on every listing build (important on network-backed filesystems).
 It consumes the persistent list and per-hook `enabled` on the settings-only path, reads
 unfiltered `getAllSessionHooks(sessionId)` so `enabled: false` session rows
-remain visible as `registryDisabled`, and marks breaker-muted entries
+remain visible as `settingsDisabled`, and marks breaker-muted entries
 `enabled: false, disabledReason: 'autoMuted'` with the breaker's message.
 Reason priority stays outermost-first: bare > safe > disableAllHooks > trust >
 approval > entry switch > auto-mute. The openTUI dialog's exhaustive switch
-gains the `'autoMuted'` case (compile-forced); the i18n key was added for en,
+gains `'settingsDisabled'` and `'autoMuted'` cases (compile-forced); the i18n key was added for en,
 zh, zh-TW, ar, and ru (the latter two have key-parity tests), other locales
 fall back to English.
 

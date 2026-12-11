@@ -10009,7 +10009,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         expect.objectContaining({ initialWorkingDir: wtDir }),
         expect.anything(),
         expect.anything(),
-        expect.anything(),
       );
       expect(innerConfig.initialize).toHaveBeenCalledWith(
         expect.not.objectContaining({ skipMcpDiscovery: true }),

@@ -5952,6 +5952,14 @@ export class Session implements SessionContext {
     modelPrompt?: string,
     scheduledGoalTurn?: AcpGoalTurn,
   ): Promise<PromptResponse> {
+    if (invocationContext?.sessionId === this.sessionId) {
+      // `/clear` rotates Config's internal id while the daemon keeps this
+      // transport id. Rebind that trusted context before tools and hooks run.
+      invocationContext = {
+        ...invocationContext,
+        sessionId: this.config.getSessionId(),
+      };
+    }
     if (
       invocationContext !== undefined &&
       invocationContext.sessionId !== this.config.getSessionId()

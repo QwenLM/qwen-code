@@ -70,8 +70,8 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `prompt`：`JSON.stringify({ type: 'prompt', prompt })`。
 - `function`：`JSON.stringify({ type: 'function', id: id ?? name ?? 'unknown' })`。
 
-外观字段（description、statusMessage、timeout、name）不改变键。exec 形式的
-可执行文件与参数优先采用配置原文（`commandForDisplay` /
+外观字段（description、statusMessage、timeout、name）不改变键。exec 与 shell
+两种 command hook 都优先采用配置原文（`commandForDisplay` /
 `argsForDisplay`，旧配置回退到 `command` / `args`），因此换一台主目录不同的
 机器不会让持久禁用键失效。`isHookDisabledByList` 用 `hooks.disabled` 条目
 匹配稳定键或 hook 的非空 `name`。
@@ -139,8 +139,7 @@ hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁�
 `enabled` 会发出校验警告。reload 保持三条不变量：
 
 - 内存启用快照绝不能重新启用被持久禁用的条目（设置优先于快照）。持久禁用归属
-  按条目对象（`WeakSet`）追踪，无名条目在 `getHookStateKey` 中以其稳定
-  `hookKey` 为键，避免同名或无名兄弟条目在 reload 时互相串扰。
+  按条目对象（`WeakSet`）追踪，因此同名或无名兄弟条目在 reload 时不会互相串扰。
 - 来自设置的禁用不会被当作内存切换记入快照，因此移除列表条目后下次 reload
   会重新启用该 hook。后续 UI（PR 2 / PR 3）需写设置（`hooks.disabled` 或
   单条 `enabled`）再 reload 以跨重启生效。
@@ -155,7 +154,9 @@ project 作用域）。listing/session status 同样通过
 `isSessionHookDisabledBySettings` 判定，HookSystem 在初始化与每次 reload 时
 同步这些列表。`HookSystem.setHookEnabled(nameOrKey, true)` 也能按 name 或稳定
 key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话切换时清零
-熔断、去重签名与 HTTP `once` 记录（同 id resume 不会误清除）。
+熔断、去重签名与 HTTP `once` 记录（同 id resume 不会误清除）。ACP Session
+也会把 transport 作用域的可信调用上下文重新绑定到 `/clear` 后的 Config id，
+后续 daemon prompt 不会因旧 id 校验而失败；属于其他 session 的上下文仍被拒绝。
 
 ### 执行期容错
 
@@ -224,10 +225,11 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
 探测，而不是每次构建列表都探测所有路径（在网络文件系统上尤其重要）。在纯设置路径上消费持久
 列表与单条 `enabled`，对 session 行读取不过滤的
 `getAllSessionHooks(sessionId)` 使 `enabled: false` 条目保持以
-`registryDisabled` 可见，并把被熔断器静音的条目标记为
+`settingsDisabled` 可见，并把被熔断器静音的条目标记为
 `enabled: false, disabledReason: 'autoMuted'` 附带熔断器消息。原因优先级保持
 最外层优先：bare > safe > disableAllHooks > 信任 > 审批 > 条目开关 > 自动
-静音。openTUI 对话框的 exhaustive switch 新增 `'autoMuted'` 分支（编译强制）；
+静音。openTUI 对话框的 exhaustive switch 新增 `'settingsDisabled'` 与
+`'autoMuted'` 分支（编译强制）；
 i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其余语言回退英文。
 
 ## 设计决策与理由

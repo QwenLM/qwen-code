@@ -282,13 +282,73 @@ describe('Config.setDisableAllHooks hot toggle', () => {
     await Promise.resolve();
     expect(initializeSpy).toHaveBeenCalledTimes(1);
     const disable = config.setDisableAllHooks(true);
+    const atInitialization = initializing.then(() =>
+      config.getDisableAllHooks(),
+    );
+    const atJoin = joining.then(() => config.getDisableAllHooks());
     release();
-    await Promise.all([initializing, joining]);
+    expect(await atInitialization).toBe(true);
+    expect(await atJoin).toBe(true);
+    await Promise.all([initializing, joining, enable, disable]);
+  });
 
-    expect(initializeSpy).toHaveBeenCalledTimes(1);
+  it('keeps the initialization flight open until queued toggles finish', async () => {
+    const config = createConfig({ disableAllHooks: true });
+    const internals = config as unknown as {
+      initializeOnce: () => Promise<void>;
+      applyDisableAllHooks: (disabled: boolean) => Promise<void>;
+      disableAllHooks: boolean;
+    };
+    let coreReady!: () => void;
+    const coreGate = new Promise<void>((resolve) => {
+      coreReady = resolve;
+    });
+    internals.initializeOnce = () => coreGate;
+    let disableStarted!: () => void;
+    const disabling = new Promise<void>((resolve) => {
+      disableStarted = resolve;
+    });
+    let finishDisable!: () => void;
+    const disableGate = new Promise<void>((resolve) => {
+      finishDisable = resolve;
+    });
+    let calls = 0;
+    let firstApplied!: () => void;
+    const firstApply = new Promise<void>((resolve) => {
+      firstApplied = resolve;
+    });
+    internals.applyDisableAllHooks = async (disabled) => {
+      calls++;
+      if (calls === 1) {
+        firstApplied();
+      } else if (disabled) {
+        disableStarted();
+        await disableGate;
+      }
+      internals.disableAllHooks = disabled;
+    };
+
+    const initializing = config.initialize({
+      ...INIT_OPTIONS,
+      skipFileWatching: true,
+    });
+    await config.setDisableAllHooks(false);
+    coreReady();
+    await firstApply;
+    const enable = config.setDisableAllHooks(false);
+    const disable = config.setDisableAllHooks(true);
+    await disabling;
+    let initialized = false;
+    const joined = initializing.then(() => {
+      initialized = true;
+    });
+    await new Promise(setImmediate);
+    expect(initialized).toBe(false);
+    expect(calls).toBeGreaterThan(0);
+
+    finishDisable();
+    await Promise.all([initializing, joined, enable, disable]);
     expect(config.getDisableAllHooks()).toBe(true);
-    expect(config.hasHooksForEvent(HookEventName.PreToolUse)).toBe(false);
-    await Promise.all([enable, disable]);
   });
 
   it('serializes concurrent toggles without racing hook-system initialization', async () => {
