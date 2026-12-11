@@ -1,18 +1,31 @@
 import {
+  useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactElement,
+  type ReactNode,
+  type RefObject,
 } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  Clock3Icon,
   CopyIcon,
   FolderClosedIcon,
   GitBranchIcon,
   RadioTowerIcon,
+  RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -30,15 +43,663 @@ import {
   sessionIssueStateLabel,
   sessionPrStateLabel,
 } from '../SessionPrStateIcon';
+import {
+  acknowledgePrAttention,
+  derivePrAttention,
+  ensurePrAttentionBaseline,
+  getPrAttentionAckVersion,
+  subscribePrAttentionAck,
+} from '../../utils/prAttention';
+import {
+  PrAttentionDetailList,
+  PrAttentionSignalRow,
+  describePrAttention,
+  isTerminalSessionPr,
+  openableSessionPrs,
+  selectPrimaryPrAttentionItem,
+} from '../SessionPrBadge';
+import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { Button } from '../ui/button';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
+import {
+  SidebarHoverSuppressionContext,
+  dismissPrBadgeTooltips,
+  subscribeSessionDetailsHoverDismiss,
+} from './sidebar-hover-suppression';
+
+export interface SessionDetailsContentProps {
+  session: DaemonSessionSummary;
+  label: string;
+  time: string;
+  completedUnread: boolean;
+  statusLabel?: string;
+  workspaceLabel?: string;
+  details?: ReactNode;
+  readOnly?: boolean;
+  onRefreshPr?: (
+    pr: DaemonSessionPrInfo,
+  ) => Promise<DaemonSessionPrInfo | void>;
+  variant?: 'popover' | 'sheet';
+  actionTabIndex?: number;
+  copyButtonTabIndex?: number;
+  copyButtonRef?: RefObject<HTMLButtonElement | null>;
+  resetSignal?: boolean;
+  onActionTriggered?: () => void;
+}
+
+function extractRefreshErrorMessage(error: unknown): string {
+  const httpStatus =
+    typeof error === 'object' &&
+    error !== null &&
+    'status' in error &&
+    typeof (error as { status?: unknown }).status === 'number'
+      ? (error as { status: number }).status
+      : undefined;
+  const httpBody =
+    typeof error === 'object' && error !== null && 'body' in error
+      ? (error as { body?: unknown }).body
+      : undefined;
+  const bodyError =
+    typeof httpBody === 'object' &&
+    httpBody !== null &&
+    'error' in httpBody &&
+    typeof (httpBody as { error?: unknown }).error === 'string' &&
+    (httpBody as { error: string }).error.trim()
+      ? (httpBody as { error: string }).error
+      : undefined;
+  if (httpStatus !== undefined) {
+    return bodyError ?? `HTTP ${httpStatus}`;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+interface RefreshedPrOverride {
+  pr: DaemonSessionPrInfo;
+  baseState?: DaemonSessionPrInfo['state'];
+  baseObservedAt?: string;
+}
+
+function resolveDisplayedPr(
+  catalogPr: DaemonSessionPrInfo,
+  override: RefreshedPrOverride | undefined,
+): DaemonSessionPrInfo {
+  if (!override || override.pr.number !== catalogPr.number) {
+    return catalogPr;
+  }
+  const catalogAdvancedFromBase =
+    catalogPr.state !== override.baseState ||
+    catalogPr.activity?.observedAt !== override.baseObservedAt;
+  if (!catalogAdvancedFromBase) {
+    return override.pr;
+  }
+  const overrideObservedAt = override.pr.activity?.observedAt;
+  const catalogObservedAt = catalogPr.activity?.observedAt;
+  if (overrideObservedAt && catalogObservedAt) {
+    const overrideMs = Date.parse(overrideObservedAt);
+    const catalogMs = Date.parse(catalogObservedAt);
+    if (Number.isFinite(overrideMs) && Number.isFinite(catalogMs)) {
+      return catalogMs >= overrideMs ? catalogPr : override.pr;
+    }
+  }
+  return catalogPr;
+}
+
+function canRefreshPr(pr: DaemonSessionPrInfo): boolean {
+  if (pr.state === 'merged' || pr.state === 'closed') return false;
+  let url: URL;
+  try {
+    url = new URL(pr.url);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  return new RegExp(
+    `^/[^/]+/[^/]+/pull/${pr.number}(?:/|\\.diff$|\\.patch$|$)`,
+  ).test(url.pathname);
+}
+
+export function SessionDetailsContent({
+  session,
+  label,
+  time,
+  completedUnread,
+  statusLabel,
+  workspaceLabel,
+  details,
+  readOnly = false,
+  onRefreshPr,
+  variant = 'popover',
+  actionTabIndex,
+  copyButtonTabIndex,
+  copyButtonRef,
+  resetSignal = true,
+  onActionTriggered,
+}: SessionDetailsContentProps) {
+  const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
+    'idle',
+  );
+  const copyAttemptRef = useRef(0);
+  const copyResetTimerRef = useRef<number | undefined>(undefined);
+  const [refreshingPrUrls, setRefreshingPrUrls] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const [refreshError, setRefreshError] = useState<{
+    url: string;
+    message: string;
+  }>();
+  const [refreshedPrOverrides, setRefreshedPrOverrides] = useState<
+    Readonly<Record<string, RefreshedPrOverride>>
+  >({});
+  const [showTerminalPrs, setShowTerminalPrs] = useState(false);
+  const sessionGenerationRef = useRef(0);
+  useEffect(() => {
+    sessionGenerationRef.current += 1;
+    setRefreshingPrUrls(new Set());
+    setRefreshError(undefined);
+    setRefreshedPrOverrides({});
+  }, [session.sessionId]);
+  const refreshPr = async (
+    catalogPr: DaemonSessionPrInfo,
+    displayedPr: DaemonSessionPrInfo,
+  ): Promise<void> => {
+    if (!onRefreshPr || refreshingPrUrls.has(displayedPr.url)) return;
+    const generation = sessionGenerationRef.current;
+    const baseState = catalogPr.state;
+    const baseObservedAt = catalogPr.activity?.observedAt;
+    setRefreshingPrUrls((current) => new Set(current).add(displayedPr.url));
+    setRefreshError(undefined);
+    try {
+      const refreshed = await onRefreshPr(displayedPr);
+      if (sessionGenerationRef.current !== generation) return;
+      if (refreshed && typeof refreshed === 'object') {
+        const entry: RefreshedPrOverride = {
+          pr: refreshed,
+          baseState,
+          baseObservedAt,
+        };
+        setRefreshedPrOverrides((current) => ({
+          ...current,
+          [catalogPr.url]: entry,
+          ...(displayedPr.url !== catalogPr.url
+            ? { [displayedPr.url]: entry }
+            : {}),
+          ...(refreshed.url !== catalogPr.url
+            ? { [refreshed.url]: entry }
+            : {}),
+        }));
+      }
+    } catch (error) {
+      if (sessionGenerationRef.current !== generation) return;
+      setRefreshError({
+        url: displayedPr.url,
+        message: extractRefreshErrorMessage(error),
+      });
+    } finally {
+      if (sessionGenerationRef.current === generation) {
+        setRefreshingPrUrls((current) => {
+          const next = new Set(current);
+          next.delete(displayedPr.url);
+          return next;
+        });
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      window.clearTimeout(copyResetTimerRef.current);
+      copyAttemptRef.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    copyAttemptRef.current += 1;
+    window.clearTimeout(copyResetTimerRef.current);
+    setCopyStatus('idle');
+    setRefreshError(undefined);
+    setShowTerminalPrs(false);
+  }, [session.sessionId, resetSignal]);
+
+  const folderPath = session.workspaceCwd;
+  const branch =
+    session.worktree?.branch || session.worktree?.slug || session.branch?.name;
+  const newestFirstEntries = useMemo(
+    () =>
+      openableSessionPrs([...(session.prs ?? [])].reverse()).map(
+        (catalogPr) => ({
+          catalogPr,
+          pr: resolveDisplayedPr(
+            catalogPr,
+            refreshedPrOverrides[catalogPr.url],
+          ),
+        }),
+      ),
+    [session.prs, refreshedPrOverrides],
+  );
+  const { activeEntries, terminalEntries } = useMemo(() => {
+    const active: typeof newestFirstEntries = [];
+    const terminal: typeof newestFirstEntries = [];
+    for (const entry of newestFirstEntries) {
+      if (isTerminalSessionPr(entry.pr)) {
+        terminal.push(entry);
+      } else {
+        active.push(entry);
+      }
+    }
+    return { activeEntries: active, terminalEntries: terminal };
+  }, [newestFirstEntries]);
+  const shouldCollapseTerminalPrs =
+    activeEntries.length > 0 && terminalEntries.length > 1;
+  useSyncExternalStore(
+    subscribePrAttentionAck,
+    getPrAttentionAckVersion,
+    getPrAttentionAckVersion,
+  );
+  useEffect(() => {
+    for (const { pr } of newestFirstEntries) {
+      ensurePrAttentionBaseline(session.sessionId, pr);
+    }
+  }, [session.sessionId, newestFirstEntries]);
+  // Stacked PRs can close the same issue; list it once, under its newest PR
+  // regardless of active-first display grouping so a newer terminal PR's
+  // completed issue state is not shadowed by an older active PR's stale copy.
+  const seenIssueUrls = new Set<string>();
+  const issues = newestFirstEntries
+    .flatMap(({ pr }) => pr.issues ?? [])
+    .filter(
+      (issue) =>
+        isExternalOpenUrl(issue.url) &&
+        !seenIssueUrls.has(issue.url) &&
+        seenIssueUrls.add(issue.url),
+    );
+  // A turn in flight hides the row's background dot and the blocked states
+  // outrank it, so this status is where background work still gets named.
+  // Blocked-state precedence is pinned. The unread arm mirrors the row's dot
+  // precedence — the unread dot outranks the running/active-work dots, the
+  // background dot outranks unread — and carries the suffix for the same
+  // hidden-background reason. The background-only arm already names it and
+  // must not repeat it.
+  const backgroundSuffix = session.hasRunningBackgroundTasks
+    ? ` · ${t('background.running')}`
+    : '';
+  const status = session.isWaitingForPermission
+    ? `${t('sessionsOverview.status.needsApproval')}${backgroundSuffix}`
+    : session.isWaitingForUserQuestion
+      ? `${t('sessionsOverview.status.askUserQuestion')}${backgroundSuffix}`
+      : !session.hasActivePrompt && session.hasRunningBackgroundTasks
+        ? t('background.running')
+        : completedUnread
+          ? `${t('sidebar.completedUnread')}${backgroundSuffix}`
+          : session.hasActivePrompt
+            ? `${t('sidebar.running')}${backgroundSuffix}`
+            : session.activeWorkState === 'active'
+              ? t('sidebar.activeWork')
+              : session.activeWorkState === 'unknown'
+                ? t('sidebar.activityUnknown')
+                : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+  // The status dot mirrors the sidebar row's cues and must follow the same
+  // precedence as the status text above: blocked states and the unread dot
+  // outrank the running dot, and a turn in flight hides the background dot.
+  const waiting =
+    session.isWaitingForPermission || session.isWaitingForUserQuestion;
+  const backgroundOnly =
+    !session.hasActivePrompt && session.hasRunningBackgroundTasks;
+  const runningDot =
+    !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
+  const backgroundDot = !waiting && backgroundOnly;
+  const isSheet = variant === 'sheet';
+  const renderPrGroup = (
+    {
+      catalogPr,
+      pr,
+    }: { catalogPr: DaemonSessionPrInfo; pr: DaemonSessionPrInfo },
+    keyPrefix: 'active' | 'terminal',
+    index: number,
+  ) => {
+    const attention = derivePrAttention(session.sessionId, pr);
+    const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
+    const described = describePrAttention(attention, t);
+    const primaryItem = isSheet
+      ? selectPrimaryPrAttentionItem(described)
+      : undefined;
+    const refreshing = refreshingPrUrls.has(pr.url);
+    const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
+    const srSuffix = [stateLabel, ...described.ariaLabels]
+      .filter(Boolean)
+      .join(' · ');
+    return (
+      // Index composite: a hand-edited sidecar can carry duplicate
+      // numbers (the reader validates shape, not uniqueness), and a
+      // duplicate key would reconcile rows against each other. The
+      // list is a stable per-snapshot order, so index keys are safe.
+      <div
+        className={styles.sessionDetailsPrGroup}
+        key={`${keyPrefix}-${index}-${pr.number}`}
+        data-web-shell-session-pr-group={pr.number}
+      >
+        <div className={styles.sessionDetailsRow}>
+          <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
+          <a
+            className="inline-flex items-center gap-1"
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            title={pr.url}
+            onClick={(event) => {
+              event.stopPropagation();
+              // Same rule as the badge: acknowledge only once the PR really
+              // opened, so a failed desktop open keeps the signal.
+              const openedByShell = openExternalLink(event, pr.url, {
+                onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+              });
+              if (!openedByShell) acknowledgePrAttention(session.sessionId, pr);
+            }}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              event.stopPropagation();
+              acknowledgePrAttention(session.sessionId, pr);
+            }}
+          >
+            {t('sidebar.sessionPr', { number: pr.number })}
+            {srSuffix ? (
+              <span className="sr-only">{` · ${srSuffix}`}</span>
+            ) : null}
+          </a>
+          {refreshable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              tabIndex={actionTabIndex}
+              disabled={refreshing}
+              aria-busy={refreshing}
+              aria-label={t(
+                refreshing
+                  ? 'sidebar.sessionPrRefreshingFor'
+                  : 'sidebar.sessionPrRefreshFor',
+                { number: pr.number },
+              )}
+              title={t(
+                refreshing
+                  ? 'sidebar.sessionPrRefreshingFor'
+                  : 'sidebar.sessionPrRefreshFor',
+                { number: pr.number },
+              )}
+              className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-refresh={pr.url}
+              onClick={() => void refreshPr(catalogPr, pr)}
+            >
+              <RefreshCwIcon
+                className={refreshing ? 'animate-spin' : undefined}
+                aria-hidden="true"
+              />
+              {refreshing
+                ? t('sidebar.sessionPrRefreshing')
+                : t('sidebar.sessionPrRefresh')}
+            </Button>
+          )}
+          {!readOnly && (
+            <AutofixPrActionButton
+              prNumber={pr.number}
+              prUrl={pr.url}
+              prState={pr.state}
+              workspaceCwd={session.workspaceCwd}
+              targetSession={{
+                sessionId: session.sessionId,
+                isArchived: session.isArchived === true,
+                worktreeRemoved:
+                  session.worktree?.worktreeRemoved !== undefined,
+              }}
+              compact
+              tabIndex={actionTabIndex}
+              onTriggered={onActionTriggered}
+            />
+          )}
+        </div>
+        {primaryItem && (
+          <div
+            className="rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-sm text-foreground"
+            data-web-shell-session-pr-primary={primaryItem.kind}
+          >
+            <PrAttentionSignalRow item={primaryItem} />
+          </div>
+        )}
+        <PrAttentionDetailList
+          described={described}
+          className={styles.sessionDetailsPrAttention}
+        />
+        {refreshError?.url === pr.url && (
+          <div
+            role="status"
+            className="text-xs text-destructive [overflow-wrap:anywhere]"
+            data-web-shell-session-pr-refresh-error={pr.url}
+          >
+            {t('sidebar.sessionPrRefreshFailed')} {refreshError.message}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      data-web-shell-session-details-scroll={isSheet ? undefined : ''}
+      className={
+        isSheet
+          ? 'flex flex-col gap-2 rounded-lg border border-border/60 bg-muted/40 p-3 text-xs text-muted-foreground'
+          : 'flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain [&>*]:shrink-0'
+      }
+    >
+      {!isSheet && (
+        <div className={styles.sessionDetailsHeader}>
+          <span
+            className={`${styles.sessionDetailsTitle} !whitespace-normal break-words`}
+          >
+            {label}
+          </span>
+          {time && <span className={styles.sessionDetailsTime}>{time}</span>}
+        </div>
+      )}
+      {isSheet && time && (
+        <div className={styles.sessionDetailsRow}>
+          <Clock3Icon aria-hidden="true" />
+          <span>{time}</span>
+        </div>
+      )}
+      <div className={styles.sessionDetailsRow}>
+        <FolderClosedIcon aria-hidden="true" />
+        <span
+          className="!whitespace-normal break-all"
+          title={workspaceLabel ?? folderPath}
+        >
+          {workspaceLabel ?? folderPath}
+        </span>
+      </div>
+      {branch && (
+        <div className={styles.sessionDetailsRow}>
+          <GitBranchIcon aria-hidden="true" />
+          <span className="!whitespace-normal break-all" title={branch}>
+            {branch}
+          </span>
+        </div>
+      )}
+      {activeEntries.map((entry, index) =>
+        renderPrGroup(entry, 'active', index),
+      )}
+      {shouldCollapseTerminalPrs ? (
+        <div
+          className={styles.sessionDetailsTerminalPrSection}
+          data-web-shell-session-pr-terminal-section=""
+        >
+          <button
+            type="button"
+            tabIndex={actionTabIndex}
+            aria-expanded={showTerminalPrs}
+            data-web-shell-session-pr-terminal-toggle=""
+            className={
+              isSheet
+                ? `${styles.sessionDetailsTerminalPrToggle} ${styles.sessionDetailsTerminalPrToggleSheet}`
+                : styles.sessionDetailsTerminalPrToggle
+            }
+            onClick={(event) => {
+              event.stopPropagation();
+              setShowTerminalPrs((current) => !current);
+            }}
+          >
+            {showTerminalPrs ? (
+              <ChevronDownIcon aria-hidden="true" />
+            ) : (
+              <ChevronRightIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+            )}
+            <span>
+              {t('sidebar.sessionPrCompletedCount', {
+                count: terminalEntries.length,
+              })}
+            </span>
+          </button>
+          {showTerminalPrs && (
+            <div
+              className={styles.sessionDetailsTerminalPrList}
+              data-web-shell-session-pr-terminal-list=""
+            >
+              {terminalEntries.map((entry, index) =>
+                renderPrGroup(entry, 'terminal', index),
+              )}
+            </div>
+          )}
+        </div>
+      ) : (
+        terminalEntries.map((entry, index) =>
+          renderPrGroup(entry, 'terminal', index),
+        )
+      )}
+      {issues.map((issue, index) => {
+        const stateLabel = sessionIssueStateLabel(t, issue.state);
+        return (
+          <div
+            className={styles.sessionDetailsRow}
+            key={`issue-${index}-${issue.number}`}
+          >
+            <SessionIssueStateIcon state={issue.state} />
+            <a
+              href={issue.url}
+              target="_blank"
+              rel="noreferrer"
+              title={issue.url}
+              onClick={(event) => {
+                event.stopPropagation();
+                openExternalLink(event, issue.url);
+              }}
+            >
+              {t('sidebar.sessionIssue', { number: issue.number })}
+              {stateLabel ? (
+                <span className="sr-only">{` · ${stateLabel}`}</span>
+              ) : null}
+            </a>
+          </div>
+        );
+      })}
+      <div className={styles.sessionDetailsRow}>
+        {runningDot || backgroundDot ? (
+          <span className={styles.sessionDetailsStatusDot} aria-hidden="true">
+            <span
+              className={`${styles.sessionStatusDot} ${
+                runningDot
+                  ? styles.sessionStatusDotRunning
+                  : styles.sessionBackgroundRunning
+              }`}
+            />
+          </span>
+        ) : (
+          <RadioTowerIcon aria-hidden="true" />
+        )}
+        {/* An override replaces the line but must keep naming hidden
+            background work: the row hides that dot in these states. */}
+        <span>
+          {statusLabel ? `${statusLabel}${backgroundSuffix}` : status}
+        </span>
+      </div>
+      {details}
+      <div className={styles.sessionDetailsIdRow}>
+        <span
+          className="!whitespace-normal break-all"
+          data-web-shell-session-id
+          title={session.sessionId}
+        >
+          {session.sessionId}
+        </span>
+        <button
+          type="button"
+          ref={copyButtonRef}
+          tabIndex={copyButtonTabIndex}
+          className={
+            isSheet
+              ? `${styles.sessionDetailsCopyButton} ${styles.sessionDetailsCopyButtonSheet}`
+              : styles.sessionDetailsCopyButton
+          }
+          data-web-shell-session-id-copy
+          aria-label={t('sidebar.copySessionId')}
+          title={t('sidebar.copySessionId')}
+          onClick={() => {
+            const copyAttempt = ++copyAttemptRef.current;
+            void writeClipboardText(session.sessionId)
+              .then(() => {
+                if (copyAttemptRef.current === copyAttempt) {
+                  setCopyStatus('copied');
+                  window.clearTimeout(copyResetTimerRef.current);
+                  copyResetTimerRef.current = window.setTimeout(() => {
+                    if (copyAttemptRef.current === copyAttempt) {
+                      setCopyStatus('idle');
+                    }
+                  }, 2000);
+                }
+              })
+              .catch(() => {
+                if (copyAttemptRef.current === copyAttempt) {
+                  setCopyStatus('failed');
+                }
+              });
+          }}
+        >
+          {copyStatus === 'copied' ? (
+            <CheckIcon aria-hidden="true" />
+          ) : (
+            <CopyIcon aria-hidden="true" />
+          )}
+        </button>
+        <span
+          className={
+            copyStatus === 'copied' ? 'sr-only' : styles.sessionDetailsCopied
+          }
+          aria-live="polite"
+        >
+          {copyStatus === 'copied'
+            ? t('sidebar.sessionIdCopied')
+            : copyStatus === 'failed'
+              ? t('sidebar.copySessionIdFailed')
+              : ''}
+        </span>
+      </div>
+    </div>
+  );
+}
 
 interface SessionDetailsTooltipProps {
   session: DaemonSessionSummary;
   label: string;
   time: string;
   completedUnread: boolean;
+  statusLabel?: string;
   workspaceLabel?: string;
+  details?: ReactNode;
+  readOnly?: boolean;
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -52,7 +713,11 @@ export function SessionDetailsTooltip({
   label,
   time,
   completedUnread,
+  statusLabel,
   workspaceLabel,
+  details,
+  readOnly = false,
+  onRefreshPr,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -60,22 +725,18 @@ export function SessionDetailsTooltip({
   side = 'right',
   children,
 }: SessionDetailsTooltipProps) {
-  const { t } = useI18n();
-  const openExternalLink = useExternalLinkOpener();
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
   const open = controlledOpen ?? uncontrolledOpen;
   const setOpen = onOpenChange ?? setUncontrolledOpen;
-  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
-    'idle',
-  );
-  const copyAttemptRef = useRef(0);
-  const copyResetTimerRef = useRef<number | undefined>(undefined);
   const openTimerRef = useRef<number | undefined>(undefined);
   const closeTimerRef = useRef<number | undefined>(undefined);
   const anchorRef = useRef<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const copyButtonRef = useRef<HTMLButtonElement>(null);
   const restoreFocusRef = useRef(false);
+  const hoverSuppressionActive = useContext(SidebarHoverSuppressionContext);
+  const hoverSuppressedRef = useRef(hoverSuppressionActive);
+  hoverSuppressedRef.current = hoverSuppressionActive;
   // The overview shares one token so its own entry points replace each
   // other; every other instance keeps its own, so a hover elsewhere (e.g.
   // the sidebar) never moves focus out of this popover.
@@ -89,45 +750,23 @@ export function SessionDetailsTooltip({
         ].filter((element): element is HTMLElement => Boolean(element))
       : resolveSessionDetailsCollisionBoundary(anchorRef.current)
     : null;
-  const folderPath = session.workspaceCwd;
-  const branch = session.worktree?.branch ?? session.branch?.name;
-  const prs = [...(session.prs ?? [])]
-    .reverse()
-    .filter((pr) => isExternalOpenUrl(pr.url));
-  // Stacked PRs can close the same issue; list it once, under its newest PR.
-  const seenIssueUrls = new Set<string>();
-  const issues = prs
-    .flatMap((pr) => pr.issues ?? [])
-    .filter(
-      (issue) =>
-        isExternalOpenUrl(issue.url) &&
-        !seenIssueUrls.has(issue.url) &&
-        seenIssueUrls.add(issue.url),
-    );
-  const status = session.isWaitingForPermission
-    ? t('sessionsOverview.status.needsApproval')
-    : session.isWaitingForUserQuestion
-      ? t('sessionsOverview.status.askUserQuestion')
-      : session.hasActivePrompt
-        ? t('sidebar.running')
-        : session.hasRunningBackgroundTasks
-          ? t('background.running')
-          : session.activeWorkState === 'active'
-            ? t('sidebar.activeWork')
-            : session.activeWorkState === 'unknown'
-              ? t('sidebar.activityUnknown')
-              : completedUnread
-                ? t('sidebar.completedUnread')
-                : `${t('sessionsOverview.status.idle')} · ${t('sidebar.clients', { count: session.clientCount ?? 0 })}`;
+
+  const cancelOpenTimer = useCallback(() => {
+    window.clearTimeout(openTimerRef.current);
+    openTimerRef.current = undefined;
+  }, []);
+
+  const cancelClose = useCallback(() => {
+    window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = undefined;
+  }, []);
 
   useEffect(() => {
     return () => {
-      window.clearTimeout(openTimerRef.current);
-      window.clearTimeout(closeTimerRef.current);
-      window.clearTimeout(copyResetTimerRef.current);
-      copyAttemptRef.current += 1;
+      cancelOpenTimer();
+      cancelClose();
     };
-  }, []);
+  }, [cancelOpenTimer, cancelClose]);
 
   // A click-pinned popover unmounts together with its anchor row (e.g. live
   // state re-sorts the row off the page). Layout cleanups run before the
@@ -150,21 +789,19 @@ export function SessionDetailsTooltip({
   }, []);
 
   useEffect(() => {
-    copyAttemptRef.current += 1;
-    window.clearTimeout(copyResetTimerRef.current);
-    setCopyStatus('idle');
     if (!open) {
-      window.clearTimeout(openTimerRef.current);
-      window.clearTimeout(closeTimerRef.current);
+      cancelOpenTimer();
+      cancelClose();
     }
-  }, [session.sessionId, open]);
+  }, [session.sessionId, open, cancelOpenTimer, cancelClose]);
 
-  const cancelClose = () => window.clearTimeout(closeTimerRef.current);
   const openAfterDelay = () => {
     cancelClose();
-    if (open) return;
-    window.clearTimeout(openTimerRef.current);
+    if (hoverSuppressedRef.current || open) return;
+    cancelOpenTimer();
     openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = undefined;
+      if (hoverSuppressedRef.current) return;
       const anchor = anchorRef.current;
       let activeElement = anchor?.ownerDocument.activeElement;
       while (activeElement?.shadowRoot?.activeElement) {
@@ -178,26 +815,52 @@ export function SessionDetailsTooltip({
       ) {
         anchor?.focus({ preventScroll: true });
       }
+      dismissPrBadgeTooltips();
       setOpen(true);
     }, 300);
   };
-  const close = () => {
-    window.clearTimeout(openTimerRef.current);
+  const close = useCallback(() => {
+    cancelOpenTimer();
     cancelClose();
     restoreFocusRef.current = true;
     setOpen(false);
-    copyAttemptRef.current += 1;
-    window.clearTimeout(copyResetTimerRef.current);
-    setCopyStatus('idle');
-  };
+  }, [cancelOpenTimer, cancelClose, setOpen]);
+  const dismissForNavigation = useCallback(() => {
+    cancelOpenTimer();
+    cancelClose();
+    restoreFocusRef.current = false;
+    setOpen(false);
+  }, [cancelOpenTimer, cancelClose, setOpen]);
+
+  useEffect(() => {
+    if (openOnClick) return undefined;
+    return subscribeSessionDetailsHoverDismiss(dismissForNavigation);
+  }, [openOnClick, dismissForNavigation]);
+
+  useEffect(() => {
+    if (hoverSuppressionActive) {
+      cancelOpenTimer();
+    }
+    if (!hoverSuppressionActive || openOnClick || !open) return;
+    close();
+  }, [cancelOpenTimer, close, hoverSuppressionActive, open, openOnClick]);
+
   const closeAfterDelay = () => {
-    window.clearTimeout(openTimerRef.current);
+    cancelOpenTimer();
     cancelClose();
     closeTimerRef.current = window.setTimeout(close, 100);
   };
+  const isInsidePrBadgeOrTooltip = (target: EventTarget | null) =>
+    target instanceof Element &&
+    Boolean(
+      target.closest(
+        '[data-web-shell-pr-badge], [data-web-shell-pr-badge-tooltip-content]',
+      ),
+    );
   const handleOpenChange = (nextOpen: boolean) => {
     if (nextOpen) {
       restoreFocusRef.current = false;
+      dismissPrBadgeTooltips();
       setOpen(true);
     } else close();
   };
@@ -220,7 +883,29 @@ export function SessionDetailsTooltip({
           }}
           asChild
           onPointerEnter={(event) => {
+            if (event.pointerType === 'touch') return;
+            if (isInsidePrBadgeOrTooltip(event.target)) return;
             if (event.currentTarget.contains(event.target as Node)) {
+              openAfterDelay();
+            }
+          }}
+          // Invariant: cancel/close whenever the pointer enters the PR badge or
+          // its portaled tooltip, and only re-arm hover when sliding off either
+          // back onto the row (never between ordinary children after dismissal).
+          onPointerOver={(event) => {
+            if (event.pointerType === 'touch') return;
+            if (isInsidePrBadgeOrTooltip(event.target)) {
+              cancelOpenTimer();
+              if (open) dismissForNavigation();
+              return;
+            }
+            if (
+              isInsidePrBadgeOrTooltip(event.relatedTarget) &&
+              !open &&
+              openTimerRef.current === undefined &&
+              !hoverSuppressedRef.current &&
+              event.currentTarget.contains(event.target as Node)
+            ) {
               openAfterDelay();
             }
           }}
@@ -244,10 +929,9 @@ export function SessionDetailsTooltip({
         data-web-shell-session-details-content={detailsOwner}
         aria-label={label}
         onOpenAutoFocus={(event) => {
-          if (!openOnClick) {
-            event.preventDefault();
-            return;
-          }
+          event.preventDefault();
+          if (!openOnClick) return;
+          copyButtonRef.current?.focus({ preventScroll: true });
           requestAnimationFrame(() => {
             copyButtonRef.current?.scrollIntoView({ block: 'nearest' });
           });
@@ -260,151 +944,22 @@ export function SessionDetailsTooltip({
         onClick={(event) => event.stopPropagation()}
         className={`${styles.sessionDetailsTooltip} max-h-(--radix-popover-content-available-height)`}
       >
-        <div className="flex min-h-0 flex-col gap-2.5 overflow-y-auto overscroll-contain">
-          <div className={styles.sessionDetailsHeader}>
-            <span
-              className={`${styles.sessionDetailsTitle} !whitespace-normal break-words`}
-            >
-              {label}
-            </span>
-            {time && <span className={styles.sessionDetailsTime}>{time}</span>}
-          </div>
-          <div className={styles.sessionDetailsRow}>
-            <FolderClosedIcon aria-hidden="true" />
-            <span
-              className="!whitespace-normal break-all"
-              title={workspaceLabel ?? folderPath}
-            >
-              {workspaceLabel ?? folderPath}
-            </span>
-          </div>
-          {branch && (
-            <div className={styles.sessionDetailsRow}>
-              <GitBranchIcon aria-hidden="true" />
-              <span className="!whitespace-normal break-all" title={branch}>
-                {branch}
-              </span>
-            </div>
-          )}
-          {prs.map((pr, index) => {
-            const stateLabel = sessionPrStateLabel(t, pr.state);
-            return (
-              // Index composite: a hand-edited sidecar can carry duplicate
-              // numbers (the reader validates shape, not uniqueness), and a
-              // duplicate key would reconcile rows against each other. The
-              // list is a stable per-snapshot order, so index keys are safe.
-              <div
-                className={styles.sessionDetailsRow}
-                key={`${index}-${pr.number}`}
-              >
-                <SessionPrStateIcon state={pr.state} />
-                <a
-                  href={pr.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={pr.url}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openExternalLink(event, pr.url);
-                  }}
-                >
-                  {t('sidebar.sessionPr', { number: pr.number })}
-                  {stateLabel ? (
-                    <span className="sr-only">{` · ${stateLabel}`}</span>
-                  ) : null}
-                </a>
-              </div>
-            );
-          })}
-          {issues.map((issue, index) => {
-            const stateLabel = sessionIssueStateLabel(t, issue.state);
-            return (
-              <div
-                className={styles.sessionDetailsRow}
-                key={`issue-${index}-${issue.number}`}
-              >
-                <SessionIssueStateIcon state={issue.state} />
-                <a
-                  href={issue.url}
-                  target="_blank"
-                  rel="noreferrer"
-                  title={issue.url}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    openExternalLink(event, issue.url);
-                  }}
-                >
-                  {t('sidebar.sessionIssue', { number: issue.number })}
-                  {stateLabel ? (
-                    <span className="sr-only">{` · ${stateLabel}`}</span>
-                  ) : null}
-                </a>
-              </div>
-            );
-          })}
-          <div className={styles.sessionDetailsRow}>
-            <RadioTowerIcon aria-hidden="true" />
-            <span>{status}</span>
-          </div>
-          <div className={styles.sessionDetailsIdRow}>
-            <span
-              className="!whitespace-normal break-all"
-              data-web-shell-session-id
-              title={session.sessionId}
-            >
-              {session.sessionId}
-            </span>
-            <button
-              type="button"
-              ref={copyButtonRef}
-              tabIndex={openOnClick ? undefined : -1}
-              className={styles.sessionDetailsCopyButton}
-              data-web-shell-session-id-copy
-              aria-label={t('sidebar.copySessionId')}
-              title={t('sidebar.copySessionId')}
-              onClick={() => {
-                const copyAttempt = ++copyAttemptRef.current;
-                void writeClipboardText(session.sessionId)
-                  .then(() => {
-                    if (copyAttemptRef.current === copyAttempt) {
-                      setCopyStatus('copied');
-                      window.clearTimeout(copyResetTimerRef.current);
-                      copyResetTimerRef.current = window.setTimeout(() => {
-                        if (copyAttemptRef.current === copyAttempt) {
-                          setCopyStatus('idle');
-                        }
-                      }, 2000);
-                    }
-                  })
-                  .catch(() => {
-                    if (copyAttemptRef.current === copyAttempt) {
-                      setCopyStatus('failed');
-                    }
-                  });
-              }}
-            >
-              {copyStatus === 'copied' ? (
-                <CheckIcon aria-hidden="true" />
-              ) : (
-                <CopyIcon aria-hidden="true" />
-              )}
-            </button>
-            <span
-              className={
-                copyStatus === 'copied'
-                  ? 'sr-only'
-                  : styles.sessionDetailsCopied
-              }
-              aria-live="polite"
-            >
-              {copyStatus === 'copied'
-                ? t('sidebar.sessionIdCopied')
-                : copyStatus === 'failed'
-                  ? t('sidebar.copySessionIdFailed')
-                  : ''}
-            </span>
-          </div>
-        </div>
+        <SessionDetailsContent
+          session={session}
+          label={label}
+          time={time}
+          completedUnread={completedUnread}
+          statusLabel={statusLabel}
+          workspaceLabel={workspaceLabel}
+          details={details}
+          readOnly={readOnly}
+          onRefreshPr={onRefreshPr}
+          actionTabIndex={openOnClick ? undefined : -1}
+          copyButtonTabIndex={openOnClick ? undefined : -1}
+          copyButtonRef={copyButtonRef}
+          resetSignal={open}
+          onActionTriggered={dismissForNavigation}
+        />
       </PopoverContent>
     </Popover>
   );

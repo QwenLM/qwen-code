@@ -9,8 +9,12 @@ import { SUPPORTED_LANGUAGES } from '../../i18n/index.js';
 import { hasConfiguredBatchVoiceTranscriptionModel } from '../../services/voice-service.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
-import { getAdvertisedServeFeatures } from '../capabilities.js';
+import {
+  getAdvertisedServeFeatures,
+  isSessionPrRefreshEnabledByEnv,
+} from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
+import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
@@ -42,10 +46,14 @@ interface CreateServeFeaturesDeps {
   opts: ServeOptions;
   boundWorkspace: string;
   persistSettingAvailable: boolean;
+  modelPreferencesAvailable?: boolean;
+  userSkillActivationAvailable?: boolean;
   sessionArtifactsPersistenceAvailable: boolean;
   sessionGenerationAvailable: () => boolean;
+  sessionBtwStreamAvailable: () => boolean;
   currentSessionSchedulingAvailable: boolean;
   workspaceGenerationAvailable: () => boolean;
+  workspaceGenerationOptionsAvailable: () => boolean;
   reloadAvailable: boolean;
   channelReloadAvailable: () => boolean;
   channelControlAvailable: boolean;
@@ -56,11 +64,16 @@ interface CreateServeFeaturesDeps {
   dynamicWorkspaceRegistrationAvailable: boolean;
   persistentWorkspaceRegistrationAvailable: boolean;
   scratchWorkspaceRegistrationAvailable: () => boolean;
-  realtimeVoiceEnabled: () => boolean;
+  gitWorkspaceCloneAvailable?: boolean;
+  realtimeVoiceEnabled?: () => boolean;
   realtimeVoiceWebEnabled?: () => boolean;
+  appLocals?: Record<string, unknown>;
+  liveNativeHostAvailable?: boolean;
+  sessionPrRefreshAvailable?: () => boolean;
   standaloneSessionsAvailable?: () => boolean;
   acpHttpEnabled?: boolean;
   workspaceRuntimeRemovalAvailable?: boolean;
+  workspaceDirectoriesAvailable?: boolean;
   nativeDirectoryPickerAvailable?: boolean;
   workspaceRuntimeAvailable: () => boolean;
   workspaceRuntimeStopAvailable?: () => boolean;
@@ -68,6 +81,9 @@ interface CreateServeFeaturesDeps {
   localTerminalOpenAvailable?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   isPrimaryWorkspaceTrusted?: () => boolean;
+  turnSkillFileSnapshotAvailable?: () => boolean;
+  turnExtensionStoreLeaseAvailable?: () => boolean;
+  sessionRetireIfIdleAvailable?: () => boolean;
   env?: Readonly<Record<string, string | undefined>>;
   getEnv?: () => Readonly<Record<string, string | undefined>>;
 }
@@ -87,8 +103,10 @@ export function createServeFeatures(
     persistSettingAvailable,
     sessionArtifactsPersistenceAvailable,
     sessionGenerationAvailable,
+    sessionBtwStreamAvailable,
     currentSessionSchedulingAvailable,
     workspaceGenerationAvailable,
+    workspaceGenerationOptionsAvailable,
     reloadAvailable,
     channelReloadAvailable,
     channelControlAvailable,
@@ -99,11 +117,16 @@ export function createServeFeatures(
     dynamicWorkspaceRegistrationAvailable,
     persistentWorkspaceRegistrationAvailable,
     scratchWorkspaceRegistrationAvailable,
+    gitWorkspaceCloneAvailable,
     realtimeVoiceEnabled,
     realtimeVoiceWebEnabled,
+    appLocals,
+    liveNativeHostAvailable,
+    sessionPrRefreshAvailable,
     standaloneSessionsAvailable,
     acpHttpEnabled,
     workspaceRuntimeRemovalAvailable,
+    workspaceDirectoriesAvailable,
     nativeDirectoryPickerAvailable,
     workspaceRuntimeAvailable,
     workspaceRuntimeStopAvailable,
@@ -115,6 +138,7 @@ export function createServeFeatures(
   let cachedVoiceTranscriptionAvailable: boolean | undefined;
   const invalidateServeFeaturesCache = () => {
     cachedVoiceTranscriptionAvailable = undefined;
+    invalidateDaemonUpdateSettingsCache();
   };
   const getCachedVoiceTranscriptionAvailable = () => {
     cachedVoiceTranscriptionAvailable ??=
@@ -135,8 +159,12 @@ export function createServeFeatures(
       const currentAcpHttpEnabled =
         acpHttpEnabled ?? resolveAcpHttpEnabled(env as NodeJS.ProcessEnv);
       return getAdvertisedServeFeatures(undefined, {
+        sessionRetireIfIdleAvailable: deps.sessionRetireIfIdleAvailable?.(),
         hostedHarness: opts.profile === 'hosted-harness',
         requireAuth: opts.requireAuth === true,
+        turnSkillFileSnapshotAvailable: deps.turnSkillFileSnapshotAvailable?.(),
+        turnExtensionStoreLeaseAvailable:
+          deps.turnExtensionStoreLeaseAvailable?.(),
         mcpPoolActive: opts.mcpPoolActive !== false,
         allowOriginActive:
           opts.allowOrigins !== undefined && opts.allowOrigins.length > 0,
@@ -147,11 +175,16 @@ export function createServeFeatures(
           ? { writerIdleTimeoutMs: opts.writerIdleTimeoutMs }
           : {}),
         persistSettingAvailable,
+        modelPreferencesAvailable: deps.modelPreferencesAvailable,
+        userSkillActivationAvailable: deps.userSkillActivationAvailable,
         sessionShellCommandEnabled,
         sessionArtifactsPersistenceAvailable,
         sessionGenerationAvailable: sessionGenerationAvailable(),
+        sessionBtwStreamAvailable: sessionBtwStreamAvailable(),
         currentSessionSchedulingAvailable,
         workspaceGenerationAvailable: workspaceGenerationAvailable(),
+        workspaceGenerationOptionsAvailable:
+          workspaceGenerationOptionsAvailable(),
         rateLimit: opts.rateLimit === true,
         reloadAvailable,
         channelReloadAvailable: channelReloadAvailable(),
@@ -163,7 +196,9 @@ export function createServeFeatures(
         persistentWorkspaceRegistrationAvailable,
         scratchWorkspaceRegistrationAvailable:
           scratchWorkspaceRegistrationAvailable(),
+        gitWorkspaceCloneAvailable: gitWorkspaceCloneAvailable === true,
         workspaceRuntimeRemovalAvailable,
+        workspaceDirectoriesAvailable,
         nativeDirectoryPickerAvailable,
         workspaceRuntimeAvailable: workspaceRuntimeAvailable(),
         workspaceRuntimeStopAvailable:
@@ -172,8 +207,32 @@ export function createServeFeatures(
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,
-        realtimeVoiceEnabled: realtimeVoiceEnabled(),
-        realtimeVoiceWebEnabled: realtimeVoiceWebEnabled?.() === true,
+        realtimeVoiceEnabled:
+          realtimeVoiceEnabled !== undefined
+            ? realtimeVoiceEnabled()
+            : liveNativeHostAvailable === true &&
+              appLocals?.['liveVoiceEnabled'] === true,
+        realtimeVoiceWebEnabled:
+          realtimeVoiceWebEnabled !== undefined
+            ? realtimeVoiceWebEnabled() === true
+            : appLocals?.['liveVoiceEnabled'] === true,
+        sessionPrRefreshAvailable:
+          sessionPrRefreshAvailable !== undefined
+            ? sessionPrRefreshAvailable() === true
+            : (() => {
+                const bound = appLocals?.['sessionPrRefreshBound'] as
+                  | (((...args: unknown[]) => unknown) & {
+                      isAvailable?: () => boolean;
+                    })
+                  | undefined;
+                if (bound) {
+                  return bound.isAvailable ? bound.isAvailable() : true;
+                }
+                if (appLocals?.['sessionPrRefreshBoot'] !== undefined) {
+                  return isSessionPrRefreshEnabledByEnv(env);
+                }
+                return false;
+              })(),
         standaloneSessionsAvailable: standaloneSessionsAvailable?.() === true,
         clientMcpOverWsEnabled: opts.clientMcpOverWs === true,
         cdpTunnelOverWsEnabled: opts.cdpTunnelOverWs === true,

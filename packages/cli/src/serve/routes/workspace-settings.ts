@@ -7,15 +7,17 @@
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
-} from '../../config/mcp-server-secrets.js';
-import type {
-  SettingEnumOption,
-  SettingsType,
-  SettingsValue,
+} from '@qwen-code/serve/support/config/mcp-server-secrets.js';
+import {
+  getSettingsSchema,
+  type SettingEnumOption,
+  type SettingsType,
+  type SettingsValue,
 } from '../../config/settingsSchema.js';
 import {
   getDialogSettingKeys,
@@ -26,12 +28,16 @@ import {
   WORKSPACE_RESTRICTED_SETTING_KEYS,
 } from '../../config/settingsUtils.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
-import { SessionNotFoundError } from '../acp-session-bridge.js';
+import {
+  SessionNotFoundError,
+  type AcpSessionBridge,
+} from '../acp-session-bridge.js';
 import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
-} from '../../utils/aux-model-selector.js';
+} from '@qwen-code/serve/support/utils/aux-model-selector.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -39,10 +45,14 @@ import {
 } from '../workspace-route-runtime.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
+  WorkspaceSettingsPartialPersistError,
+  type WorkspaceSettingsWrite,
+} from '../workspace-service/types.js';
+import {
   ACP_ROUTE_ID_PREFIX,
   parseAcpModelOption,
   resolveAcpFastModelSelector,
-} from '../../utils/acpModelUtils.js';
+} from '@qwen-code/serve/support/utils/acpModelUtils.js';
 
 const TUI_ONLY_SETTINGS = new Set([
   'general.vimMode',
@@ -56,22 +66,52 @@ const TUI_ONLY_SETTINGS = new Set([
   'ui.renderMode',
   'ui.useTerminalBuffer',
   'ui.mouseTracking',
+  'ui.arrowKeysScrollTranscript',
   'ui.showScrollbar',
   'ui.hideBanner',
-  'ui.accessibility.enableLoadingPhrases',
   'ui.enableWelcomeBack',
 ]);
 
-// `voiceModel`, `imageModel`, and `advisorModel` are `showInDialog: false` (so
-// not in the dialog allowlist), but the Web Shell settings panel still renders
-// their rows and needs to read + persist them; for `voiceModel` the daemon
-// `/voice/stream` then reads it back via `loadSettings`.
+// Served to hosts so they can display the effective value, but never written
+// here: persisting this key alone would leave `output-language.md` and running
+// sessions stale. The language command (`/language output`) is the only
+// supported write path.
+const READ_ONLY_SETTINGS = new Set(['general.outputLanguage']);
+
+// Suggestions for the output-language row. Values are the full names
+// `normalizeOutputLanguage` persists; hosts still accept free-form input
+// because the setting supports any language name.
+const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
+  ({ fullName, nativeName }) => ({
+    value: fullName,
+    label:
+      nativeName && nativeName !== fullName
+        ? `${nativeName} (${fullName})`
+        : fullName,
+  }),
+);
+
+// `voiceModel`, `imageModel`, `advisorModel`, and `visionBridgeTimeoutMs` are
+// `showInDialog: false` (so not in the dialog allowlist), but the Web Shell
+// settings panel still renders their rows and needs to read + persist them
+// (`visionBridgeTimeoutMs` is also written by Web Shell's
+// `/model --vision --timeout`); for `voiceModel` the daemon `/voice/stream`
+// then reads it back via `loadSettings`.
 const WEB_SHELL_SETTINGS = new Set([
+  'ui.allowedApprovalModes',
   'ui.compactMode',
+  // Not `showInDialog`, but the Web Shell settings panel renders and persists
+  // its row; without this the follow-up chip opt-in is unreachable from the UI.
+  'ui.followupSuggestionCount',
+  'serve.maxSessions',
   'voiceModel',
   'imageModel',
   'advisorModel',
+  'visionBridgeTimeoutMs',
   'mcpServers',
+  'worktree.defaultForNewSessions',
+  'worktree.root',
+  'worktree.maxRetained',
 ]);
 
 const LIVE_WEB_SHELL_SETTINGS = [
@@ -101,6 +141,7 @@ interface SettingDescriptor {
   description?: string;
   requiresRestart: boolean;
   default: SettingsValue;
+  unsetToggleValue?: boolean;
   options?: readonly SettingEnumOption[];
   values: {
     effective: unknown;
@@ -175,6 +216,20 @@ export function getAllowedKeys(includeLiveVoice = false): Set<string> {
   return keys;
 }
 
+/**
+ * Keys served by GET: the writable set plus read-only keys, in the settings
+ * dialog's order so a read-only row sits next to its siblings instead of at
+ * the end of the category.
+ */
+function getReadableKeys(allowedKeys: ReadonlySet<string>): Set<string> {
+  const keys = new Set<string>();
+  for (const key of getDialogSettingKeys()) {
+    if (allowedKeys.has(key) || READ_ONLY_SETTINGS.has(key)) keys.add(key);
+  }
+  for (const key of allowedKeys) keys.add(key);
+  return keys;
+}
+
 function buildSettingsResponse(
   boundWorkspace: string,
   keys: ReadonlySet<string>,
@@ -222,6 +277,14 @@ function buildSettingsResponse(
       values.workspace = publicValue(wsVal);
     }
 
+    // `general.outputLanguage` declares no schema options, but hosts render a
+    // combobox, so it ships the supported language names as suggestions.
+    const options = def.options?.length
+      ? def.options
+      : key === 'general.outputLanguage'
+        ? OUTPUT_LANGUAGE_OPTIONS
+        : undefined;
+
     settings.push({
       key,
       type: def.type,
@@ -230,7 +293,10 @@ function buildSettingsResponse(
       ...(def.description ? { description: def.description } : {}),
       requiresRestart: def.requiresRestart,
       default: def.default,
-      ...(def.options?.length ? { options: def.options } : {}),
+      ...(def.unsetToggleValue !== undefined
+        ? { unsetToggleValue: def.unsetToggleValue }
+        : {}),
+      ...(options?.length ? { options } : {}),
       values,
     });
   }
@@ -396,6 +462,70 @@ export async function withSessionWorkflowWriteLock<T>(
   }
 }
 
+interface GeneratedUiRuntime {
+  bridge: Pick<
+    AcpSessionBridge,
+    | 'invokeWorkspaceCommand'
+    | 'sessionCount'
+    | 'getWorkspaceRuntimeLifecycleSnapshot'
+  >;
+  workspaceCwd: string;
+}
+
+/**
+ * Applies a written `experimental.generatedUi` to the live sessions of each
+ * runtime before observers hear of the change, so their re-read sees the new
+ * status. Returns whether a session must be recreated for the value to take
+ * effect: one that started without the feature, or one on a runtime that
+ * could not apply it (logged). A runtime with no live sessions has nothing
+ * to apply.
+ */
+async function reloadLiveGeneratedUi(
+  runtimes: readonly GeneratedUiRuntime[],
+  listAllRuntimes?: () => readonly GeneratedUiRuntime[],
+): Promise<{
+  requiresRestart: boolean;
+  restartCheckCoversAllWorkspaces?: boolean;
+}> {
+  const restart = await Promise.all(
+    runtimes.map(async ({ bridge, workspaceCwd }) => {
+      try {
+        const result = await bridge.invokeWorkspaceCommand<{
+          restartRequired?: unknown;
+        }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, {
+          cwd: workspaceCwd,
+          generatedUiOnly: true,
+        });
+        return result?.restartRequired === true;
+      } catch (err) {
+        if (err instanceof SessionNotFoundError) return false;
+        writeStderrLine(
+          `qwen serve: Generated UI setting push to ${workspaceCwd} failed: ${err instanceof Error ? err.message : String(err)}`,
+        );
+        return true;
+      }
+    }),
+  );
+  const requiresRestart = restart.includes(true);
+  const restartCheckCoversAllWorkspaces =
+    !requiresRestart &&
+    listAllRuntimes?.().every(
+      (runtime) =>
+        runtimes.some(
+          (target) =>
+            target.bridge === runtime.bridge &&
+            target.workspaceCwd === runtime.workspaceCwd,
+        ) ||
+        (runtime.bridge.sessionCount === 0 &&
+          runtime.bridge.getWorkspaceRuntimeLifecycleSnapshot?.().activeWork !==
+            true),
+    );
+  return {
+    requiresRestart,
+    ...(restartCheckCoversAllWorkspaces && { restartCheckCoversAllWorkspaces }),
+  };
+}
+
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
   isWorkspaceTrusted?: () => boolean;
@@ -422,6 +552,8 @@ export interface WorkspaceSettingsRouteDeps {
    * implementations must not throw for an unreachable sibling.
    */
   updateSiblingSessionWorkflows?: () => Promise<void>;
+  /** The runtimes a Generated UI setting write reaches; none over SSH. */
+  generatedUiRuntimes?: (userScope: boolean) => readonly GeneratedUiRuntime[];
   broadcastSettingsChanged: (
     key: string,
     value: unknown,
@@ -511,6 +643,7 @@ export function registerWorkspaceSettingsRoutes(
   } = deps;
 
   const allowedKeys = getAllowedKeys(deps.includeLiveVoice === true);
+  const readableKeys = getReadableKeys(allowedKeys);
 
   app.get('/workspace/settings', (_req: Request, res: Response) => {
     try {
@@ -519,7 +652,7 @@ export function registerWorkspaceSettingsRoutes(
       assertGenerationOpen();
       const response = buildSettingsResponse(
         boundWorkspace,
-        allowedKeys,
+        readableKeys,
         deps.isWorkspaceTrusted?.() ?? true,
       );
       res.status(200).json(response);
@@ -745,6 +878,17 @@ export function registerWorkspaceSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      // Once pushed to live sessions, their answer replaces the schema's
+      // restart flag, which still applies to writes from other clients.
+      const { generatedUiRuntimes } = deps;
+      const userScope = settingScope === SettingScope.User;
+      const generatedUiReload =
+        key === 'experimental.generatedUi' && generatedUiRuntimes
+          ? await reloadLiveGeneratedUi(
+              generatedUiRuntimes(userScope),
+              userScope ? undefined : () => generatedUiRuntimes(true),
+            )
+          : undefined;
       // Broadcast whenever the on-disk value changed — including the
       // push-failed case, where the requester already received a 500 but
       // every other observer would otherwise stay stale (file says one thing,
@@ -781,10 +925,24 @@ export function registerWorkspaceSettingsRoutes(
         key,
         scope,
         value: publicValue,
-        requiresRestart: def.requiresRestart || imageSyncFailed,
+        requiresRestart:
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
       });
     },
   );
+}
+
+function isVisionModelSelector(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  try {
+    const modelId = resolveModelId(value)?.modelId;
+    return modelId !== undefined && !/(?:^|\s)--/.test(modelId);
+  } catch {
+    return false;
+  }
 }
 
 export function registerWorkspaceQualifiedSettingsRoutes(
@@ -795,9 +953,15 @@ export function registerWorkspaceQualifiedSettingsRoutes(
   > & {
     workspaceRegistry: WorkspaceRegistry;
     invalidateServeFeaturesCache: () => void;
+    persistSettings?: (
+      workspace: string,
+      writes: WorkspaceSettingsWrite[],
+      assertGenerationOpen: () => void,
+    ) => Promise<void>;
   },
 ): void {
   const allowedKeys = getAllowedKeys(false);
+  const readableKeys = getReadableKeys(allowedKeys);
 
   app.get('/workspaces/:workspace/settings', (req: Request, res: Response) => {
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -810,7 +974,10 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     // the Phase 3 core-route trust gate.
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     try {
-      const response = buildSettingsResponse(runtime.workspaceCwd, allowedKeys);
+      const response = buildSettingsResponse(
+        runtime.workspaceCwd,
+        readableKeys,
+      );
       res.status(200).json(response);
     } catch (err) {
       writeStderrLine(
@@ -1019,6 +1186,19 @@ export function registerWorkspaceQualifiedSettingsRoutes(
             )
           : await persistAndPushSessionWorkflow();
       if (writeOutcome === 'unchanged_failure') return;
+      // SSH workspaces never run Generated UI.
+      const generatedUiReload =
+        key === 'experimental.generatedUi'
+          ? await reloadLiveGeneratedUi(
+              runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
+              () =>
+                deps.workspaceRegistry
+                  .listAll()
+                  .filter(
+                    (entry) => !entry.routeFileSystemFactory?.sshWorkspace,
+                  ),
+            )
+          : undefined;
       // Notify whenever the on-disk value changed — including the push-failed
       // case, where the requester already received a 500 but every other
       // observer would otherwise stay stale until the next write or restart.
@@ -1054,7 +1234,96 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         key,
         scope,
         value: publicValue,
-        requiresRestart: def.requiresRestart || imageSyncFailed,
+        requiresRestart:
+          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+          imageSyncFailed,
+        restartCheckCoversAllWorkspaces:
+          generatedUiReload?.restartCheckCoversAllWorkspaces,
+      });
+    },
+  );
+
+  const { persistSettings } = deps;
+  if (!persistSettings) return;
+
+  app.post(
+    '/workspaces/:workspace/settings/vision-bridge',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry,
+        req,
+        res,
+      );
+      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+      const { model, timeoutMs } = deps.safeBody(req);
+      const schema = getSettingsSchema();
+      const modelError = isVisionModelSelector(model)
+        ? validateSettingValue(schema.visionModel, model)
+        : 'Expected a vision model selector';
+      const validationError =
+        modelError ??
+        validateSettingValue(schema.visionBridgeTimeoutMs, timeoutMs);
+      if (validationError) {
+        res.status(400).json({ error: validationError, code: 'invalid_value' });
+        return;
+      }
+      const clientId = parseAndValidateWorkspaceClientId(
+        req,
+        res,
+        runtime.bridge,
+      );
+      if (clientId === null) return;
+
+      const scope = SettingScope.Workspace;
+      const assertGenerationOpen = () => runtime.generationGuard?.assertOpen();
+      const writes = [
+        { scope, key: 'visionModel', value: model },
+        { scope, key: 'visionBridgeTimeoutMs', value: timeoutMs },
+      ];
+      try {
+        await persistSettings(
+          runtime.workspaceCwd,
+          writes,
+          assertGenerationOpen,
+        );
+        assertGenerationOpen();
+      } catch (err) {
+        const cause =
+          err instanceof WorkspaceSettingsPartialPersistError ? err.cause : err;
+        if (sendGenerationClosedError(res, cause)) return;
+        writeStderrLine(
+          `qwen serve: POST /workspaces/:workspace/settings/vision-bridge persist error (workspace=${runtime.workspaceCwd}): ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+        res.status(500).json({
+          error: 'Failed to persist vision bridge settings',
+          code: 'persist_error',
+        });
+        return;
+      }
+
+      deps.invalidateServeFeaturesCache();
+      for (const { key, value } of writes) {
+        runtime.bridge.publishWorkspaceEvent({
+          type: 'settings_changed',
+          data: {
+            key,
+            value:
+              key === 'visionModel' && typeof value === 'string'
+                ? publicAuxModelSelectorValue(value)
+                : value,
+            scope: 'workspace',
+          },
+          ...(clientId ? { originatorClientId: clientId } : {}),
+        });
+      }
+      res.status(200).json({
+        key: 'visionBridgeTimeoutMs',
+        scope: 'workspace',
+        value: timeoutMs,
+        requiresRestart: schema.visionBridgeTimeoutMs.requiresRestart,
       });
     },
   );

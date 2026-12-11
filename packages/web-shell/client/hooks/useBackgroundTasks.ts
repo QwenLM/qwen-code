@@ -1,5 +1,13 @@
+import {
+  useDaemonAvailability,
+  useDaemonAvailabilityController,
+} from '../daemon/availability-context.js';
+import { isDaemonUnavailableError } from '../daemon/availability.js';
 import { useEffect, useRef, useState } from 'react';
-import type { DaemonSessionTaskWithWorkflowStatus } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionScheduledTaskStatus,
+  DaemonSessionTaskWithWorkflowStatus,
+} from '@qwen-code/sdk/daemon';
 import {
   useActions,
   useDaemonSessionOwnerGuard,
@@ -8,6 +16,7 @@ import { TASKS_STATUS_ACTIVE_EVENT } from '../components/messages/TasksStatusMes
 import { isSessionDisconnectedError } from '../utils/sessionErrors';
 
 const TASKS_POLL_INTERVAL_MS = 3000;
+const SCHEDULED_TASK_POLL_INTERVAL_MS = 30000;
 const MAX_EMPTY_TASK_POLLS = 2;
 
 function hasActiveTask(
@@ -33,17 +42,31 @@ export function useBackgroundTasks(
   connected: boolean,
   refreshTrigger = 0,
   workflowsEnabled = false,
+  onScheduledTasks?: (
+    tasks: readonly DaemonSessionScheduledTaskStatus[],
+  ) => void,
+  /**
+   * Session cron / loop activity. Shares the one request-driven snapshot
+   * channel instead of opening an independent session-status request path.
+   */
+  scheduledTaskActivityKey = '',
 ): DaemonSessionTaskWithWorkflowStatus[] {
+  const available = useDaemonAvailability() === 'available';
+  const availability = useDaemonAvailabilityController();
   const actions = useActions();
   const ownerGuard = useDaemonSessionOwnerGuard();
   const ownerRef = useRef(ownerGuard.capture());
   if (!ownerRef.current?.isCurrent()) ownerRef.current = ownerGuard.capture();
   const owner = ownerRef.current;
+  const onScheduledTasksRef = useRef(onScheduledTasks);
+  onScheduledTasksRef.current = onScheduledTasks;
   const [tasks, setTasks] = useState<DaemonSessionTaskWithWorkflowStatus[]>([]);
   const tasksOwnerRef = useRef(owner);
   const [pollingActive, setPollingActive] = useState(false);
   const [tasksPanelActive, setTasksPanelActive] = useState(false);
   const emptyPollsRef = useRef(0);
+  const hasPendingSchedulesRef = useRef(false);
+  const pollIntervalMsRef = useRef(TASKS_POLL_INTERVAL_MS);
   const tasksRefreshInFlightRef = useRef<typeof owner | null>(null);
 
   useEffect(() => {
@@ -51,7 +74,9 @@ export function useBackgroundTasks(
     setTasks([]);
     setPollingActive(false);
     emptyPollsRef.current = 0;
-  }, [connected, owner, sessionId]);
+    hasPendingSchedulesRef.current = false;
+    pollIntervalMsRef.current = TASKS_POLL_INTERVAL_MS;
+  }, [owner, sessionId]);
 
   useEffect(() => {
     // The pause latch belongs to the session, not the transport attachment.
@@ -61,14 +86,20 @@ export function useBackgroundTasks(
   }, [sessionId]);
 
   useEffect(() => {
-    if (!connected || !sessionId || (!taskActivityKey && refreshTrigger === 0))
+    if (
+      !connected ||
+      !sessionId ||
+      (!taskActivityKey && !scheduledTaskActivityKey && refreshTrigger === 0)
+    ) {
       return;
+    }
     emptyPollsRef.current = 0;
     setPollingActive(true);
   }, [
     connected,
     owner,
     refreshTrigger,
+    scheduledTaskActivityKey,
     sessionId,
     taskActivityActive,
     taskActivityKey,
@@ -76,17 +107,21 @@ export function useBackgroundTasks(
   ]);
 
   useEffect(() => {
-    if (tasksPanelActive) return;
+    if (!available || tasksPanelActive) return;
     if (!connected || !sessionId || !pollingActive) return;
 
     let disposed = false;
-    const refresh = () => {
-      if (tasksRefreshInFlightRef.current === owner) return;
+    const refresh = async () => {
+      if (
+        (availability && availability.getSnapshot() !== 'available') ||
+        tasksRefreshInFlightRef.current === owner
+      )
+        return;
       tasksRefreshInFlightRef.current = owner;
       const request = workflowsEnabled
         ? actions.getWorkflowTasks({ silent: true })
         : actions.getTasks({ silent: true });
-      request
+      await request
         .then((snapshot) => {
           if (
             disposed ||
@@ -95,8 +130,22 @@ export function useBackgroundTasks(
           )
             return;
           setTasks(snapshot.tasks);
+          if (snapshot.scheduledTasks !== undefined) {
+            onScheduledTasksRef.current?.(snapshot.scheduledTasks);
+            hasPendingSchedulesRef.current = snapshot.scheduledTasks.some(
+              (task) => task.enabled !== false,
+            );
+          } else {
+            hasPendingSchedulesRef.current = false;
+          }
+          const active = hasActiveTask(snapshot.tasks) || taskActivityActive;
+          pollIntervalMsRef.current = active
+            ? TASKS_POLL_INTERVAL_MS
+            : hasPendingSchedulesRef.current
+              ? SCHEDULED_TASK_POLL_INTERVAL_MS
+              : TASKS_POLL_INTERVAL_MS;
           if (snapshot.tasks.length === 0) {
-            if (taskActivityActive) return;
+            if (hasPendingSchedulesRef.current || active) return;
             emptyPollsRef.current += 1;
             if (emptyPollsRef.current >= MAX_EMPTY_TASK_POLLS) {
               setPollingActive(false);
@@ -104,12 +153,18 @@ export function useBackgroundTasks(
             return;
           }
           emptyPollsRef.current = 0;
-          if (!hasActiveTask(snapshot.tasks) && !taskActivityActive) {
+          if (!active && !hasPendingSchedulesRef.current) {
             setPollingActive(false);
           }
         })
         .catch((error: unknown) => {
-          if (disposed || !owner.isCurrent()) return;
+          if (
+            disposed ||
+            !owner.isCurrent() ||
+            isDaemonUnavailableError(error) ||
+            (availability && availability.getSnapshot() !== 'available')
+          )
+            return;
           if (isSessionDisconnectedError(error)) {
             setPollingActive(false);
             return;
@@ -123,17 +178,25 @@ export function useBackgroundTasks(
         });
     };
 
-    refresh();
-    const id = setInterval(refresh, TASKS_POLL_INTERVAL_MS);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const poll = async () => {
+      await refresh();
+      if (disposed) return;
+      timer = setTimeout(poll, pollIntervalMsRef.current);
+    };
+    void poll();
     return () => {
       disposed = true;
-      clearInterval(id);
+      if (timer) clearTimeout(timer);
     };
   }, [
     actions,
+    availability,
+    available,
     connected,
     owner,
     pollingActive,
+    scheduledTaskActivityKey,
     sessionId,
     taskActivityActive,
     taskActivityKey,

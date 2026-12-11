@@ -5,7 +5,8 @@
   flex: 1 1 auto;
   align-items: center;
   gap: 0;
-  padding: 8px 20px 8px 12px;
+  padding-block: 8px;
+  padding-inline: 12px 20px;
 }
 
 .content {
@@ -33,9 +34,21 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  margin-right: 2px;
+  margin-inline-end: 2px;
+  padding: 0;
+  border: 0;
   border-radius: 10px;
+  background: transparent;
   color: var(--foreground);
+}
+
+button.workspaceIcon {
+  cursor: pointer;
+}
+
+.workspaceIcon:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .workspaceIcon:hover {
@@ -70,6 +83,7 @@
 }
 
 .action {
+  position: relative;
   display: inline-flex;
   width: 30px;
   height: 30px;
@@ -95,4 +109,65 @@
   width: 15px;
   height: 15px;
   stroke-width: 1.7;
+}
+
+.artifactAction {
+  width: auto;
+  gap: 3px;
+  padding: 0 7px;
+}
+
+.scheduledAction {
+  width: auto;
+  gap: 4px;
+  padding: 0 7px;
+  color: var(--foreground);
+}
+
+.scheduledActionPaused {
+  color: var(--muted-foreground);
+  opacity: 0.78;
+}
+
+.artifactCount {
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Same dot and cadence as the sidebar's background-running indicator, so one
+   running task reads the same in both places. */
+.activityDot {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+  color: var(--warning-color, #d29922);
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 14%, transparent);
+  animation: activityPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes activityPulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 16%, transparent);
+    opacity: 0.72;
+    transform: scale(0.9);
+  }
+
+  50% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, currentColor 0%, transparent);
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activityDot {
+    animation: none;
+  }
 }

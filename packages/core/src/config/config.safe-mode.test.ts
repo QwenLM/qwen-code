@@ -165,7 +165,9 @@ vi.mock('../telemetry/loggers.js', () => ({
   logRipgrepFallback: vi.fn(),
 }));
 
-vi.mock('../telemetry/types.js', () => ({
+vi.mock('../telemetry/types.js', async (importOriginal) => ({
+  LoopType: (await importOriginal<typeof import('../telemetry/types.js')>())
+    .LoopType,
   RipgrepFallbackEvent: vi.fn(),
   StartSessionEvent: vi.fn(),
 }));
@@ -459,8 +461,6 @@ describe('Config safe mode', () => {
         'config_initialize_hooks_end',
         'config_initialize_skills_start',
         'config_initialize_skills_end',
-        'config_initialize_extensions_final_start',
-        'config_initialize_extensions_final_end',
         'config_initialize_hierarchical_memory_start',
         'config_initialize_hierarchical_memory_end',
         'config_initialize_tool_registry_start',

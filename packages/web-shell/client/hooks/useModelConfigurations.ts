@@ -12,3 +12,23 @@ export function useModelConfigurations(enabled: boolean) {
   useWorkspaceEventReload(signals?.settingsVersion, result.reload, enabled);
   return { ...result, models: result.data?.models ?? [] };
 }
+
+export function useImageModelConfigurations(enabled: boolean, cwd?: string) {
+  const { client } = useWorkspace();
+  const load = useCallback(
+    async () => ({
+      ...(await (
+        cwd ? client.workspaceByCwd(cwd) : client
+      ).imageModelConfigurations()),
+      cwd,
+      client,
+    }),
+    [client, cwd],
+  );
+  const result = useDaemonResource(load, { enabled, autoLoad: enabled });
+  const data =
+    result.data && result.data.cwd === cwd && result.data.client === client
+      ? result.data
+      : undefined;
+  return { ...result, data, models: data?.models ?? [] };
+}

@@ -6,29 +6,128 @@
 
 import { createHash, randomUUID } from 'node:crypto';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { managedCommandId } from '@qwen-code/qwen-code-core/managed-runtime/managed-command-id.js';
 
-// A published chunk must survive its writer immediately, so every model delta
-// commits; only the journal's payload text limit forces a split.
+// The 3 KiB cap leaves headroom below the journal's 4 KiB text limit.
 const DELTA_MAX_BYTES = 3072;
+const DELTA_WINDOW_MS = 200;
 
 /**
  * Commits streamed assistant text as activation-scoped `message.delta` journal
  * events so a published prefix survives its writer and a dead owner's prefix
  * stays attributable to its epoch. The final `message.committed` record
  * carries the same pre-assigned messageId and does not project again.
+ *
+ * A message's first text commits immediately. Later text commits at most once
+ * per window, so the number of journal transactions does not follow the
+ * provider's chunk count.
  */
 export class HostedTextDeltaStream {
   private messageId: string | undefined;
   private ordinal = 0;
   private firstSequence: number | undefined;
+  private pending = '';
+  private nextCommitAt = 0;
+  private timer: NodeJS.Timeout | undefined;
+  private committing: Promise<void> = Promise.resolve();
+  private failed = false;
 
   constructor(
     private readonly session: ManagedSession,
     private readonly turnId: string,
   ) {}
 
-  /** The messageId the in-flight assistant message must commit under. */
-  takeMessageId(): string | undefined {
+  bindMessageId(messageId: string): void {
+    if (this.firstSequence !== undefined)
+      throw new Error('Stream message still owns published deltas.');
+    this.messageId = messageId;
+    this.ordinal = 0;
+  }
+
+  async retractOriginal(
+    messageId: string,
+    source: {
+      sourceBootId: string;
+      sourceEventEpoch: string;
+      sourceActivation: ManagedSession['activation'];
+    },
+  ): Promise<void> {
+    const authority = this.session.authority;
+    const events = authority.eventsInSequenceRange(
+      1,
+      authority.committedSequence,
+    );
+    if (
+      events.some(
+        (event) =>
+          event.kind === 'message.retracted' &&
+          event.payload['messageId'] === messageId,
+      )
+    )
+      return;
+    const deltas = events.filter(
+      (event) =>
+        event.kind === 'message.delta' &&
+        event.payload['messageId'] === messageId &&
+        event.payload['turnId'] === this.turnId,
+    );
+    if (!deltas.length) return;
+    if (
+      deltas.some(
+        (event) =>
+          event.subject?.type !== 'activation' ||
+          event.subject.activationId !== source.sourceActivation.activationId ||
+          event.subject.epoch !== source.sourceActivation.epoch,
+      )
+    )
+      throw new Error('Original stream owner conflicts.');
+    const fromSequence = deltas[0].sequence;
+    const throughSequence = deltas.at(-1)!.sequence;
+    const activation = this.session.activation;
+    const commandId = managedCommandId(
+      `assistant-retract:${this.turnId}:${messageId}`,
+    );
+    await authority.appendExecutionEvent(
+      {
+        operation: 'assistantRetract',
+        commandId,
+        sessionKey: authority.sessionHeader.sessionKey,
+        contentDigest: createHash('sha256')
+          .update(`${messageId}:${fromSequence}:${throughSequence}`)
+          .digest('hex'),
+      },
+      (sequence) => ({
+        v: 1,
+        sequence,
+        eventId: commandId,
+        sessionKey: authority.sessionHeader.sessionKey,
+        kind: 'message.retracted',
+        occurredAt: Date.now(),
+        subject: {
+          type: 'activation',
+          scopeId: activation.activationId,
+          ...activation,
+        },
+        payload: {
+          messageId,
+          turnId: this.turnId,
+          fromSequence,
+          throughSequence,
+          sourceBootId: source.sourceBootId,
+          sourceEventEpoch: source.sourceEventEpoch,
+        },
+      }),
+      { class: 'harness', activation },
+    );
+  }
+
+  /**
+   * The messageId the in-flight assistant message must commit under. Its text
+   * commits first: the message record does not project it again, so text
+   * still buffered here would never reach a client.
+   */
+  async takeMessageId(): Promise<string | undefined> {
+    await this.flush();
     const id = this.messageId;
     this.messageId = undefined;
     this.firstSequence = undefined;
@@ -43,6 +142,10 @@ export class HostedTextDeltaStream {
    * replay publishes under a fresh message identity.
    */
   async retract(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = '';
+    await this.committing;
     const messageId = this.messageId;
     const fromSequence = this.firstSequence;
     this.messageId = undefined;
@@ -51,10 +154,13 @@ export class HostedTextDeltaStream {
     if (messageId === undefined || fromSequence === undefined) return;
     const authority = this.session.authority;
     const activation = this.session.activation;
+    const commandId = managedCommandId(
+      `assistant-retract:${this.turnId}:${messageId}`,
+    );
     await authority.appendExecutionEvent(
       {
         operation: 'assistantRetract',
-        commandId: `assistant-retract:${this.turnId}:${messageId}`,
+        commandId,
         sessionKey: authority.sessionHeader.sessionKey,
         contentDigest: createHash('sha256')
           .update(`${messageId}:${fromSequence}`)
@@ -63,7 +169,7 @@ export class HostedTextDeltaStream {
       (sequence) => ({
         v: 1,
         sequence,
-        eventId: `assistant-retract:${this.turnId}:${messageId}`,
+        eventId: commandId,
         sessionKey: authority.sessionHeader.sessionKey,
         kind: 'message.retracted',
         occurredAt: Date.now(),
@@ -85,6 +191,38 @@ export class HostedTextDeltaStream {
   async delta(text: string): Promise<void> {
     if (!text) return;
     this.messageId ??= randomUUID();
+    this.pending += text;
+    if (
+      this.failed ||
+      this.firstSequence === undefined ||
+      Buffer.byteLength(this.pending, 'utf8') >= DELTA_MAX_BYTES
+    )
+      return this.flush();
+    // Not awaited: text that arrives during a slow commit joins the next one.
+    this.timer ??= setTimeout(
+      () =>
+        void this.flush().catch(() => {
+          this.failed = true;
+        }),
+      Math.max(0, this.nextCommitAt - performance.now()),
+    );
+  }
+
+  /** Commits the buffered text. Rejects once any earlier commit has failed. */
+  flush(): Promise<void> {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.committing = this.committing.then(async () => {
+      const text = this.pending;
+      if (!text) return;
+      this.pending = '';
+      this.nextCommitAt = performance.now() + DELTA_WINDOW_MS;
+      await this.commitText(text);
+    });
+    return this.committing;
+  }
+
+  private async commitText(text: string): Promise<void> {
     let rest = text;
     while (rest.length > 0) {
       // Binary-search the longest prefix within the byte cap: walking one
@@ -122,17 +260,20 @@ export class HostedTextDeltaStream {
     const activation = this.session.activation;
     const ordinal = this.ordinal;
     this.ordinal += 1;
+    const commandId = managedCommandId(
+      `assistant-delta:${this.turnId}:${messageId}:${ordinal}`,
+    );
     const receipt = await authority.appendExecutionEvent(
       {
         operation: 'assistantDelta',
-        commandId: `assistant-delta:${this.turnId}:${messageId}:${ordinal}`,
+        commandId,
         sessionKey: authority.sessionHeader.sessionKey,
         contentDigest: createHash('sha256').update(text).digest('hex'),
       },
       (sequence) => ({
         v: 1,
         sequence,
-        eventId: `assistant-delta:${this.turnId}:${messageId}:${ordinal}`,
+        eventId: commandId,
         sessionKey: authority.sessionHeader.sessionKey,
         kind: 'message.delta',
         occurredAt: Date.now(),

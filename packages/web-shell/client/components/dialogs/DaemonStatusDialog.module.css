@@ -20,7 +20,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 
 .updatedAt {
@@ -197,7 +197,7 @@
 .infoHintTip {
   position: absolute;
   top: calc(100% + 6px);
-  left: 0;
+  inset-inline-start: 0;
   z-index: 30;
   width: max-content;
   max-width: 260px;
@@ -245,7 +245,7 @@
   /* Keep short values (counts, "0 / 0 / 0", "first-responder") on one line;
      the label wraps instead. Long path values opt back into wrapping via
      .pathValue, which restores a small min-content width for this flex item. */
-  text-align: right;
+  text-align: end;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -365,7 +365,7 @@
 }
 
 .workspaceDuration {
-  margin-left: auto;
+  margin-inline-start: auto;
   color: var(--muted-foreground);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
@@ -402,4 +402,484 @@
 .workspaceCellMessage {
   color: var(--muted-foreground);
   overflow-wrap: anywhere;
+}
+
+.metricsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.overloadCard {
+  border-color: color-mix(in srgb, var(--warning-color) 48%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 6%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.overloadHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.overloadHeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.overloadIcon {
+  color: var(--warning-color);
+  flex: 0 0 auto;
+}
+
+.overloadTitle {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.overloadActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.overloadReasonTitle {
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.overloadDescription,
+.overloadImpact,
+.overloadTip {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.overloadDescription {
+  color: var(--foreground);
+}
+
+.overloadImpact,
+.overloadTip {
+  color: var(--muted-foreground);
+}
+
+.overloadMetricsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+  gap: 8px;
+}
+
+.overloadMetric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--background) 75%, transparent);
+}
+
+.overloadMetricValue {
+  font-size: 15px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+.overloadThreshold {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  line-height: 1.35;
+}
+
+.overloadHintRow {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.overloadSlowSection {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.overloadSubTitle {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+
+.overloadEmpty {
+  font-size: 12px;
+  color: var(--muted-foreground);
+  line-height: 1.45;
+}
+
+.slowRoutesWrap {
+  overflow-x: auto;
+  border: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-radius: 8px;
+}
+
+.slowRoutesTable {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.slowRoutesTable th,
+.slowRoutesTable td {
+  padding: 5px 8px;
+  text-align: start;
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.slowRoutesTable th {
+  font-weight: 600;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--border) 22%, transparent);
+}
+
+.slowRoutesTable tbody tr:last-child td {
+  border-bottom: none;
+}
+
+.slowRoutesRouteHeader,
+.slowRoutesTable th.slowRoutesRouteHeader {
+  text-align: left;
+}
+
+.slowRoutesRoute,
+.slowRoutesTable td.slowRoutesRoute {
+  font-family: var(--font-mono, monospace);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  word-break: break-all;
+}
+
+.slowRoutesNum,
+.slowRoutesTable th.slowRoutesNum,
+.slowRoutesTable td.slowRoutesNum {
+  text-align: end;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.diskCardCritical {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 52%,
+    var(--border)
+  );
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 7%,
+    transparent
+  );
+}
+
+.diskIconCritical {
+  color: var(--error-color, var(--destructive));
+  flex: 0 0 auto;
+}
+
+.diskMountPath {
+  font-family: var(--font-mono, monospace);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  word-break: break-all;
+}
+
+.diskMountMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.diskMountTargets {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.overviewPanel,
+.diagnosticsPanel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.connectionToggleRow {
+  margin-top: 8px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* Promote the connection card to the front of the Overview grid while the
+   daemon is unreachable WITHOUT moving it in the DOM: rendering it in two
+   slots remounted every unkeyed sibling on a poll flip and dropped focus. */
+.connectionCardFirst {
+  order: -1;
+}
+
+.inlineValueGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px 6px;
+  white-space: normal;
+}
+
+.wrapRowValue {
+  text-align: end;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.mutedMeta {
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.warningValue {
+  color: var(--warning-color);
+  font-weight: 500;
+}
+
+.subWarning {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--warning-color);
+  overflow-wrap: anywhere;
+}
+
+.memoryWarning {
+  margin: 6px 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--warning-color) 45%, transparent);
+  background: color-mix(in srgb, var(--warning-color) 12%, transparent);
+  color: var(--warning-color);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.subSection {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.subToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.subToggle:hover,
+.subToggle:focus-visible {
+  background: var(--muted);
+  color: var(--foreground);
+}
+
+.breakdownBody {
+  margin-top: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.breakdownGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.breakdownLabel {
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.chipRow {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  margin-top: 4px;
+}
+
+.chipRowEnd {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px 6px;
+  white-space: normal;
+}
+
+.scannerDetail {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 2px;
+  margin-bottom: 4px;
+  padding-inline-start: 4px;
+}
+
+.monoInline {
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.itemList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.itemRow {
+  padding: 6px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 50%, transparent);
+}
+
+.itemRow:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.itemHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.itemName {
+  font-weight: 600;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.badgeGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.itemPath {
+  max-width: 100%;
+  margin-top: 2px;
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  direction: rtl;
+  text-align: left;
+}
+
+.itemMeta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+
+.collapsibleSection {
+  border: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.collapsibleHeader {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: none;
+  background: transparent;
+  color: var(--foreground);
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.collapsibleHeader:hover,
+.collapsibleHeader:focus-visible {
+  background: color-mix(in srgb, var(--muted) 65%, transparent);
+}
+
+.collapsibleTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted-foreground);
+}
+
+.collapsibleSummary {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.collapsibleBody {
+  padding: 0 12px 12px;
+}
+
+.sessionHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.sessionLastSeen {
+  font-size: 11px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }

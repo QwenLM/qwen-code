@@ -133,6 +133,17 @@ export function mapSessionContextModels(
         getString(model, 'value');
       if (!modelId) continue;
       const meta = getRecord(model?.['_meta']);
+      const rawModalities = getRecord(meta?.['modalities']);
+      const modalities: DaemonModelInfo['modalities'] = rawModalities
+        ? {}
+        : undefined;
+      if (rawModalities && modalities) {
+        for (const key of ['image', 'pdf', 'audio', 'video'] as const) {
+          if (typeof rawModalities[key] === 'boolean') {
+            modalities[key] = rawModalities[key];
+          }
+        }
+      }
       const modelContextWindow =
         getNumber(meta, 'contextLimit') ??
         getNumber(meta, 'contextWindow') ??
@@ -148,16 +159,32 @@ export function mapSessionContextModels(
       models.push({
         id: modelId,
         baseModelId:
-          getString(model, 'baseModelId') ?? stripAcpAuthSuffix(modelId),
+          getString(meta, 'baseModelId') ??
+          getString(model, 'baseModelId') ??
+          stripAcpAuthSuffix(modelId),
         label: getString(model, 'name') ?? getString(model, 'label') ?? modelId,
+        ...(getString(meta, 'authType') !== undefined
+          ? { authType: getString(meta, 'authType') }
+          : {}),
         ...(modelContextWindow !== undefined
           ? { contextWindow: modelContextWindow }
+          : {}),
+        ...(modalities !== undefined ? { modalities } : {}),
+        ...(getString(meta, 'baseUrl') !== undefined
+          ? { baseUrl: getString(meta, 'baseUrl') }
+          : {}),
+        ...(getString(meta, 'envKey') !== undefined
+          ? { envKey: getString(meta, 'envKey') }
+          : {}),
+        ...(typeof meta?.['isRuntime'] === 'boolean'
+          ? { isRuntime: meta['isRuntime'] }
           : {}),
       });
     }
   }
 
-  if (!currentModel && models.length === 0) return undefined;
+  if (!currentModel && models.length === 0 && !Array.isArray(availableModels))
+    return undefined;
   return { models, currentModel, contextWindow };
 }
 
@@ -217,6 +244,116 @@ export function mapReasoningControls(
   };
 }
 
+export function mapWorkflowMode(
+  configOptions: unknown,
+): Pick<DaemonConnectionState, 'workflowMode' | 'workflowModeStatus'> {
+  const unknown = {
+    workflowMode: undefined,
+    workflowModeStatus: 'unknown' as const,
+  };
+  if (!Array.isArray(configOptions)) return unknown;
+  const matches = configOptions
+    .map(getRecord)
+    .filter((item) => item?.['id'] === 'workflow_mode');
+  if (matches.length === 0) {
+    return { workflowMode: undefined, workflowModeStatus: 'unsupported' };
+  }
+  if (matches.length !== 1) return unknown;
+  const option = matches[0];
+  const value = option?.['currentValue'];
+  const choices = option?.['options'];
+  const meta = getRecord(getRecord(option?.['_meta'])?.['qwen.workflowMode']);
+  if (
+    option?.['type'] !== 'select' ||
+    (value !== 'on' && value !== 'off') ||
+    !Array.isArray(choices) ||
+    !['on', 'off'].every((choice) =>
+      choices.some((item) => getRecord(item)?.['value'] === choice),
+    ) ||
+    typeof meta?.['available'] !== 'boolean' ||
+    typeof meta['effective'] !== 'boolean' ||
+    meta['effective'] !== (value === 'on' && meta['available']) ||
+    (meta['reason'] !== undefined && typeof meta['reason'] !== 'string')
+  )
+    return unknown;
+  return {
+    workflowModeStatus: 'ready',
+    workflowMode: {
+      requested: value === 'on',
+      available: meta['available'],
+      effective: meta['effective'],
+      ...(typeof meta['reason'] === 'string' ? { reason: meta['reason'] } : {}),
+    },
+  };
+}
+
+export function getConfigOptionsUpdate(
+  event: DaemonEvent,
+): { configOptions: unknown; reasoningPersisted?: true } | undefined {
+  if (event.type !== 'session_update') return undefined;
+  const update = getSessionUpdatePayload(event.data);
+  if (update?.sessionUpdate !== 'config_option_update') return undefined;
+  return {
+    configOptions: update.configOptions,
+    ...(getRecord(update['_meta'])?.['qwenCode/reasoningSelectionPersisted'] ===
+    true
+      ? { reasoningPersisted: true }
+      : {}),
+  };
+}
+
+export function applyConfigOptions(
+  current: DaemonConnectionState,
+  configOptions: unknown,
+): DaemonConnectionState {
+  const mode = mapWorkflowMode(configOptions);
+  return {
+    ...current,
+    ...mode,
+    ...(mode.workflowModeStatus === 'unknown'
+      ? { workflowMode: current.workflowMode }
+      : {}),
+    reasoning: mapReasoningControls(configOptions),
+    context:
+      current.context && Array.isArray(configOptions)
+        ? {
+            ...current.context,
+            state: { ...current.context.state, configOptions },
+          }
+        : current.context,
+  };
+}
+
+export function applySessionConfigContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus,
+): DaemonConnectionState {
+  const models = mapSessionContextModels(context);
+  const mode = getCurrentMode(context);
+  return applyConfigOptions(
+    {
+      ...current,
+      ...(models &&
+      (models.models.length > 0 ||
+        Array.isArray(getRecord(context.state.models)?.['availableModels']))
+        ? { models: models.models }
+        : {}),
+      currentModel: models?.currentModel ?? current.currentModel,
+      currentMode: mode ?? current.currentMode,
+      planExecutionMode:
+        mode !== undefined
+          ? getPlanExecutionMode(context)
+          : current.planExecutionMode,
+      contextWindow: models?.contextWindow ?? current.contextWindow,
+      context: {
+        ...context,
+        recovery: current.context?.recovery ?? context.recovery,
+      },
+    },
+    context.state.configOptions ?? [],
+  );
+}
+
 export function mapSessionContextReasoning(
   status: DaemonSessionContextStatus | undefined,
 ): DaemonReasoningControls | undefined {
@@ -239,21 +376,36 @@ export function mapSupportedCommands(
     ...mapCommandMeta(command._meta),
     raw: command,
   }));
-  const skillCommands = status.availableSkills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, status.availableSkills),
     skills: status.availableSkills,
   };
+}
+
+function mergeAvailableSkills(
+  commands: DaemonCommandInfo[],
+  skills: readonly string[],
+): DaemonCommandInfo[] {
+  const byName = new Map(commands.map((command) => [command.name, command]));
+  const skillCommands: DaemonCommandInfo[] = [];
+  for (const name of skills) {
+    const command = byName.get(name);
+    // Older daemons report skill membership separately. An explicit non-skill
+    // command wins when a file command and a skill share the same name.
+    if (
+      command?.source === 'builtin-command' ||
+      command?.raw._meta?.['isSkill'] === false
+    ) {
+      continue;
+    }
+    skillCommands.push({
+      name,
+      description: '',
+      displayCategory: 'skill',
+      raw: { name, description: '', input: null, _meta: { source: 'skill' } },
+    });
+  }
+  return mergeCommands(commands, skillCommands);
 }
 
 /**
@@ -282,6 +434,7 @@ export function mapWorkspaceSkills(
   const commands = availableSkills.map((skill) => ({
     name: skill.name,
     description: skill.description || '',
+    displayCategory: 'skill' as const,
     ...(skill.argumentHint ? { argumentHint: skill.argumentHint } : {}),
     raw: {
       name: skill.name,
@@ -442,11 +595,12 @@ export function updateConnectionFromDaemonEvent(
       break;
     }
     case 'model_switched': {
-      const modelId = getString(getRecord(event.data), 'modelId');
-      if (modelId) {
+      const modelId = getRecord(event.data)?.['modelId'];
+      if (typeof modelId === 'string') {
         setConnection((current) => ({
           ...current,
-          currentModel: modelId,
+          currentModel: modelId || undefined,
+          ...(modelId ? {} : { contextWindow: undefined }),
           reasoning:
             current.currentModel === modelId ? current.reasoning : undefined,
         }));
@@ -467,14 +621,26 @@ export function updateConnectionFromDaemonEvent(
     }
     case 'approval_mode_changed': {
       const data = getRecord(event.data);
+      const eventSessionId = getString(data, 'sessionId');
       const mode = getString(data, 'next') ?? getString(data, 'mode');
       if (mode) {
-        setConnection((current) => ({
-          ...current,
-          currentMode: mode,
-          planExecutionMode:
-            mode === 'plan' ? getString(data, 'planExecutionMode') : undefined,
-        }));
+        setConnection((current) => {
+          if (
+            eventSessionId &&
+            current.sessionId &&
+            eventSessionId !== current.sessionId
+          ) {
+            return current;
+          }
+          return {
+            ...current,
+            currentMode: mode,
+            planExecutionMode:
+              mode === 'plan'
+                ? getString(data, 'planExecutionMode')
+                : undefined,
+          };
+        });
       }
       break;
     }
@@ -906,26 +1072,15 @@ function mapAvailableCommandsUpdate(
   const skills = rawSkills.filter(
     (skill): skill is string => typeof skill === 'string',
   );
-  const skillCommands = skills.map((skill) => ({
-    name: skill,
-    description: '',
-    raw: {
-      name: skill,
-      description: '',
-      input: null,
-      _meta: { source: 'skill' },
-    } satisfies DaemonAvailableCommand,
-  }));
-
   return {
-    commands: mergeCommands(commands, skillCommands),
+    commands: mergeAvailableSkills(commands, skills),
     skills,
   };
 }
 
 function mapCommandMeta(
   meta: Record<string, unknown> | null | undefined,
-): Pick<DaemonCommandInfo, 'source' | 'altNames'> {
+): Pick<DaemonCommandInfo, 'source' | 'displayCategory' | 'altNames'> {
   const record = meta ?? undefined;
   const source = getString(record, 'source');
   const altNames = Array.isArray(record?.['altNames'])
@@ -935,6 +1090,7 @@ function mapCommandMeta(
     : [];
   return {
     ...(source ? { source } : {}),
+    ...(record?.['isSkill'] === true ? { displayCategory: 'skill' } : {}),
     ...(altNames.length > 0 ? { altNames } : {}),
   };
 }

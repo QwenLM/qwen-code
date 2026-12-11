@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ToolCallConfirmationDetails } from './tools.js';
 import {
   managedToolDigest,
+  managedToolResponseParts,
   parseManagedToolContentModification,
   parseManagedToolMediaContext,
   ManagedToolProtocolError,
@@ -66,6 +67,26 @@ describe('managed media context', () => {
   });
 });
 
+describe('managed tool response parts', () => {
+  it('strips the worker text marker and passes other parts through', () => {
+    expect(
+      managedToolResponseParts([
+        { type: 'text', text: 'the answer' },
+        { functionCall: { name: 'read_file' } },
+        'a bare string part',
+      ]),
+    ).toEqual([
+      { text: 'the answer' },
+      { functionCall: { name: 'read_file' } },
+      'a bare string part',
+    ]);
+    // Only a part that is null or undefined throws; anything else is passed
+    // to the model as-is.
+    expect(() => managedToolResponseParts([null])).toThrow(TypeError);
+    expect(() => managedToolResponseParts([undefined])).toThrow(TypeError);
+  });
+});
+
 describe('managed tool identities', () => {
   it('normalizes session UUIDs and preserves the complete invocation binding', () => {
     expect(
@@ -79,7 +100,7 @@ describe('managed tool identities', () => {
       parseManagedToolInvocationReference({
         ...reference,
         promptId: 'p'.repeat(128),
-        callId: 'c'.repeat(512),
+        callId: 'c'.repeat(128),
         policyRevision: 'r'.repeat(256),
         invocationId: 'i'.repeat(128),
       }),
@@ -94,7 +115,7 @@ describe('managed tool identities', () => {
     { ...identity, sessionId: `${identity.sessionId}-agent-1` },
     { ...identity, promptId: '' },
     { ...identity, promptId: 'p'.repeat(129) },
-    { ...identity, callId: 'c'.repeat(513) },
+    { ...identity, callId: 'c'.repeat(129) },
     { ...identity, callId: 'call\0suffix' },
     { ...identity, capabilityDigest: 'A'.repeat(64) },
     { ...identity, capabilityDigest: 'a'.repeat(63) },

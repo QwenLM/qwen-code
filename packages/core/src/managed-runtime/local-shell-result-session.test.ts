@@ -21,6 +21,7 @@ import { openManagedSession } from './managed-session-assembly.js';
 import { LocalManagedSessionAuthority } from './managed-session-authority.js';
 import { LocalToolResultSegmentStore } from './local-managed-tool-result-store.js';
 import { LocalShellResultSession } from './local-shell-result-session.js';
+import { resetManagedRuntimeDispatchGatesForTest } from './managed-runtime-dispatch-gate.js';
 import type { ManagedSessionDurableRef } from './managed-session-records.js';
 import type {
   ToolResultExpectedIdentity,
@@ -37,6 +38,8 @@ const argsDigest = createHash('sha256')
   .digest('hex');
 const roots = new Set<string>();
 afterEach(async () => {
+  // Vitest retries reuse the Session ID and execution call ID in this worker.
+  resetManagedRuntimeDispatchGatesForTest();
   for (const root of roots) await fs.rm(root, { recursive: true, force: true });
   roots.clear();
 });
@@ -86,7 +89,23 @@ describe('local Shell result Session receipt', () => {
       await harness.ensureRunnable();
       const turnResult = await session.resources.publish(
         'managed-turn-result',
-        Buffer.from('{"state":"completed"}'),
+        Buffer.from(
+          JSON.stringify({
+            uuid: 'rec-turn-a',
+            parentUuid: null,
+            sessionId: sessionKey.sessionId,
+            timestamp: '2026-09-01T00:00:00.000Z',
+            type: 'system',
+            subtype: 'turn_result',
+            cwd: '/workspace',
+            version: 'test',
+            systemPayload: {
+              promptId: 'prompt-a',
+              state: 'completed',
+              stopReason: 'end_turn',
+            },
+          }),
+        ),
       );
       await session.authority.commitTurnComplete(
         command('settleTurn', 'settle-a'),

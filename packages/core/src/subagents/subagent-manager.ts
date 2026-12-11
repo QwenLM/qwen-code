@@ -1118,7 +1118,9 @@ export class SubagentManager {
           eventEmitter: options?.eventEmitter,
           taskName: options?.taskName,
           subagentId: options?.subagentId,
-          runtimeContext: deriveConfig(runtimeContext),
+          runtimeContext: deriveConfig(runtimeContext, {
+            getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+          }),
         });
         return {
           subagent,
@@ -1208,11 +1210,11 @@ export class SubagentManager {
         if (config.hooks && Object.keys(config.hooks).length > 0) {
           const isSourceTrusted =
             config.level === 'project'
-              ? () => this.config.isTrustedFolder()
+              ? () => this.config.isExplicitlyTrustedFolder()
               : undefined;
           if (isSourceTrusted && !isSourceTrusted()) {
             debugLogger.warn(
-              `Subagent "${config.name}" is a project agent in an untrusted folder; ignoring its hooks.`,
+              `Subagent "${config.name}" requires explicit folder trust; ignoring its hooks. Enable security.folderTrust.enabled in user settings and trust this folder, or grant IDE workspace trust.`,
             );
           } else if (hookRegistry) {
             unregisterAgentHooks = hookRegistry.addAgentHooks(
@@ -1304,7 +1306,9 @@ export class SubagentManager {
      */
     cleanup?: () => Promise<void>;
   }> {
-    const subagentContext = deriveConfig(runtimeContext);
+    const subagentContext = deriveConfig(runtimeContext, {
+      getPlanExecutionMode: () => runtimeContext.getPlanExecutionMode?.(),
+    });
 
     // Session Workflow plan-revision state is session-global on the base
     // Config. The prototype set/clear assign

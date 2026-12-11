@@ -13,6 +13,7 @@ import type { KeypressHandler, Key } from '../contexts/KeypressContext.js';
 import { useKeypress } from '../hooks/useKeypress.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { RewindSelector } from './RewindSelector.js';
+import { DialogSizeProvider } from '../contexts/DialogSizeContext.js';
 
 vi.mock('../hooks/useKeypress.js');
 vi.mock('../hooks/useTerminalSize.js');
@@ -54,11 +55,13 @@ const userTurn = (
   id: number,
   text: string,
   promptId?: string,
+  rewindId?: string,
 ): HistoryItem => ({
   id,
   type: 'user',
   text,
   promptId,
+  rewindId,
 });
 
 describe('RewindSelector', () => {
@@ -78,7 +81,10 @@ describe('RewindSelector', () => {
   it('navigates the pick list with Ctrl+P/N readline aliases', () => {
     const { lastFrame } = render(
       <RewindSelector
-        history={[userTurn(1, 'first prompt'), userTurn(2, 'second prompt')]}
+        history={[
+          userTurn(1, 'first prompt', 'prompt-1'),
+          userTurn(2, 'second prompt', 'prompt-2'),
+        ]}
         onRewind={vi.fn()}
         onCancel={vi.fn()}
         fileCheckpointingEnabled={false}
@@ -95,12 +101,33 @@ describe('RewindSelector', () => {
     expect(lastFrame()).toContain('› #2 second prompt');
   });
 
+  it('PR17541 R1-3 uses a sixteen-row dialog for exactly five short turns', () => {
+    const { lastFrame } = render(
+      <DialogSizeProvider value={{ columns: 60, rows: 16 }}>
+        <RewindSelector
+          history={Array.from({ length: 10 }, (_, i) =>
+            userTurn(i + 1, `sizing-prompt-${i + 1}`, `prompt-${i + 1}`),
+          )}
+          onRewind={vi.fn()}
+          onCancel={vi.fn()}
+          fileCheckpointingEnabled={false}
+          fileHistoryService={fileHistoryService}
+        />
+      </DialogSizeProvider>,
+    );
+    expect((lastFrame()?.match(/sizing-prompt-/g) ?? []).length).toBe(5);
+    expect(lastFrame()?.split('\n').length).toBeLessThanOrEqual(16);
+  });
+
   it('navigates the pick list with arrow keys and cancels with Escape', () => {
     const onCancel = vi.fn();
 
     const { lastFrame } = render(
       <RewindSelector
-        history={[userTurn(1, 'first prompt'), userTurn(2, 'second prompt')]}
+        history={[
+          userTurn(1, 'first prompt', 'prompt-1'),
+          userTurn(2, 'second prompt', 'prompt-2'),
+        ]}
         onRewind={vi.fn()}
         onCancel={onCancel}
         fileCheckpointingEnabled={false}
@@ -219,7 +246,10 @@ describe('RewindSelector', () => {
 
     const { lastFrame } = render(
       <RewindSelector
-        history={[userTurn(1, 'first prompt'), userTurn(2, 'second prompt')]}
+        history={[
+          userTurn(1, 'first prompt', undefined, 'legacy-record:first'),
+          userTurn(2, 'second prompt', undefined, 'legacy-record:second'),
+        ]}
         onRewind={vi.fn()}
         onCancel={vi.fn()}
         fileCheckpointingEnabled={true}
@@ -243,7 +273,10 @@ describe('RewindSelector', () => {
 
     const { lastFrame } = render(
       <RewindSelector
-        history={[userTurn(1, 'first prompt'), userTurn(2, 'second prompt')]}
+        history={[
+          userTurn(1, 'first prompt', 'prompt-1'),
+          userTurn(2, 'second prompt', 'prompt-2'),
+        ]}
         onRewind={onRewind}
         onCancel={vi.fn()}
         fileCheckpointingEnabled={false}
@@ -275,7 +308,10 @@ describe('RewindSelector', () => {
 
       const { lastFrame } = render(
         <RewindSelector
-          history={[userTurn(1, 'first prompt'), userTurn(2, 'second prompt')]}
+          history={[
+            userTurn(1, 'first prompt', 'prompt-1'),
+            userTurn(2, 'second prompt', 'prompt-2'),
+          ]}
           onRewind={onRewind}
           onCancel={vi.fn()}
           fileCheckpointingEnabled={false}
@@ -345,5 +381,23 @@ describe('RewindSelector', () => {
 
     resolveRewind!();
     await flush();
+  });
+
+  it('omits turns that carry no rewind identity', () => {
+    const { lastFrame } = render(
+      <RewindSelector
+        history={[
+          userTurn(1, 'unassociated turn'),
+          userTurn(2, 'identified turn', 'prompt-2'),
+        ]}
+        onRewind={vi.fn()}
+        onCancel={vi.fn()}
+        fileCheckpointingEnabled={false}
+        fileHistoryService={fileHistoryService}
+      />,
+    );
+
+    expect(lastFrame()).not.toContain('unassociated turn');
+    expect(lastFrame()).toContain('› #1 identified turn');
   });
 });

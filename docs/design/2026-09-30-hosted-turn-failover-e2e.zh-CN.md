@@ -27,7 +27,7 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
    `AuthenticatedTenantActor` 替身，让 E2E 能经公开路由创建 Workspace 绑定会话。在不可信
    客户端可达的部署上绝不能开启。
 4. **解禁与 CI。** 两个模式移除过期门禁、改用 `write_file`（公开准入的 profile）驱动物理
-   工具、接入 Hosted MySQL CI 任务，README 改为如实描述。
+   工具、接入 Hosted MySQL CI 任务（现为 `hosted-failover-e2e`），README 改为如实描述。
 
 不在范围内：公开 Shell profile 选择、G2 接管对账扫描、G3 取消 owner 粘性、多 Runtime
 接管。取消接管为契约完整性而实现，但没有对应 E2E 模式。
@@ -59,8 +59,11 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
   不会对已 attach 的会话重新 load），owner 变更后的接管则幂等重 acquire。
   在已接管、但会话尚未注册成功就被拒绝的 load 上，欠账的接管会被按身份记录并报告——
   因为不存在可供退役的已注册会话；该记录在下一次成功加载同一会话时清除，其余情形仍只有
-  会话退休才会清偿一次遗弃。Broker 无法交代的执行上报 `unknown`，协调器把该轮次阻塞为
-  `managed_runtime_recovery_blocked`，什么都不重放。
+  会话退休才会清偿一次遗弃。Broker 仍无法交代的执行上报 `unknown`，协调器把该轮次阻塞为
+  `managed_runtime_recovery_blocked`，什么都不重放。被 Broker 永久围栏的记录则上报
+  `known` 且 `status.state` 为 `"abandoned"`——这是客户端校验器接受的一个独立的线上状态——
+  协调器因此可以驱动对它的取消：stop 接受该围栏而无需观察到停止，settle
+  则把该执行的结局如实记为不可观测，而不是断言一次无人见证的取消。
 - **continue 从 `results_ready` 起跑模型；cancel 不做新工作直接结算。**
   `managed-runtime/continue` 校验 prompt、checkpoint 与 activation 身份，以 200 回执准入
   continuation，随后用 journaled 工具结果重发模型请求并跑正常的可带工具循环直至终态记录。
@@ -69,20 +72,32 @@ Workspace 绑定文件工具会话的公开准入，但在打包栈上实际运�
 - **assistant 文本以新的 `message.delta` journal 事件流式提交。** 该类型进入封闭的 v1 集合，
   actor 为 `harness`、带 activation subject，被围栏的前 owner 无法追加。delta 携带最终消息的
   预分配 `messageId`；已有 delta 投影的 `message.committed` 记录不再二次投影 chunk，从零开始
-  的投影保持精确。每个模型 chunk 立即提交 —— 已发布前缀必须在流仍打开时就持久 —— 只在
-  journal 文本上限处拆分。
+  的投影保持精确。每条消息的首段文本立即提交，后续文本最多约每 200 ms 提交一次
+  （[文本增量合并提交](2026-12-06-managed-harness-text-delta-coalescing.zh-CN.md)），
+  已发布的前缀在流仍打开时就已持久化。
+  Harness 按 3 KiB 拆分文本，在 journal 的 4 KiB 文本上限以内留出余量。
 - **Runtime 接管依赖 W0e 的回收能力，所以这两个模式今天只能在 Linux 上跑。** 替代 owner 必须
   先退掉死亡 worker 的 Runtime 绑定，才能重驱动挂起的执行。该回收只存在于 durable
   local-process provisioner，其可信宿主身份只在 Linux 上可用。runner 对这两个模式开启
   `durable-local-process`、把 state 目录建成属主私有，并在其他平台上以明确报错拒绝并指向
-  Hosted MySQL CI 任务。这正是 #12766 已记录的边界；G1 不改变它。
+  运行它们的 Linux CI 任务（现为 Hosted failover E2E 任务）。这正是 #12766 已记录的
+  边界；G1 不改变它。
+- **长回答模式（`--big-output`）没有自己的平台门禁。** 它不执行工具，因此不需要 W0e 的回收
+  能力。该支路只崩溃 Broker 进程，并持久登记它的 Runtime worker，使替换后的 Broker 能核对
+  已持久化的 Workspace 绑定，而不是反复读到空的进程登记直到 `runtime_preparation_timeout`。
+  durable local-process 在 Linux 与 macOS 上都能构建宿主身份，因此 runner 在这两个平台都开启
+  它，只有 Windows 保持关闭；崩溃方式仍被钉住，支路不能静默回退到整棵进程树的崩溃。原
+  Runtime home 会保留到 teardown，因为被接管的 worker 的 `HOME` 就在其中。接管本身由该 lane
+  的行为作证，而不是靠表里的一行：这条支路不执行工具，两轮 Turn 都不会写 `ma_runtime_session`。
 - **E2E 把 Workspace 准入当部署数据种子化**（registry 行、access 授权、Broker mount），并在
   两个 Spring owner 上都开启 `harness.workspace-files-enabled` 与可信 actor 头。物理副作用是
   固定的 `write_file`；恰好一次断言由持久执行记录、dispatch generation 与模型请求次数承载，
   而不是文件字节。`--session-failover` 仍创建非绑定 Session，但这套准入接线不再按模式
   门控：每个模式的 owner 都携带它(#13258)，其配置与其他模式一致。
 - **两个模式并入 `hosted-harness-mysql` 任务**，该任务安装 runner 私有 `mysqld` 所需的
-  MySQL 二进制。
+  MySQL 二进制。它们现在与后来的 failover 支路一起在 `hosted-failover-e2e` 任务中运行，
+  该任务自己安装这些二进制（见
+  [可替换 Harness 设计](2026-10-02-hosted-replaceable-harness.zh-CN.md) D11）。
 
 ## 改动与归属
 

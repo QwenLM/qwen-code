@@ -89,6 +89,8 @@ function createBridge(options: {
     },
     updateSessionMetadata: () => undefined,
     getSessionLastEventId: () => 0,
+    getSessionPendingPermissionIds: () => [],
+    publishWorkspaceEvent: () => undefined,
     sendPrompt: (
       sessionId: string,
       _request: unknown,

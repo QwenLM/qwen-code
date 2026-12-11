@@ -85,6 +85,9 @@ export { useDaemonAuth as useAuth } from './daemon/index.js';
 /** Channel catalog, configuration, lifecycle, and pairing management. */
 export { useDaemonChannels as useChannels } from './daemon/index.js';
 
+/** A workspace's Channel event journal, polled while enabled. */
+export { useDaemonChannelEvents as useChannelEvents } from './daemon/index.js';
+
 /** Language diagnostics (errors, warnings) from the workspace. */
 export { useDaemonDiagnostics as useDiagnostics } from './daemon/index.js';
 
@@ -239,6 +242,8 @@ export type {
   /** Prompt submission status: `'idle' | 'waiting' | 'streaming'`. */
   DaemonPromptStatus,
   DaemonReasoningControls,
+  DaemonWorkflowMode,
+  DaemonWorkflowModeStatus,
   /** Hook return value for daemon follow-up suggestions. */
   UseDaemonFollowupSuggestionReturn,
   /** Image attachment (base64 data + MIME type) for prompt submission. */
@@ -300,8 +305,11 @@ export type {
   DaemonWorkspaceActions,
   DaemonChannelPairingActions,
   DaemonChannelsResource,
+  DaemonChannelObservedContacts,
   /** Internal workspace context value (client + actions + status + error). */
   DaemonWorkspaceContextValue,
+  /** Synchronous, `baseUrl`-scoped bootstrap capabilities snapshot. */
+  DaemonInitialCapabilities,
   /** Props accepted by `<DaemonWorkspaceProvider>`. */
   DaemonWorkspaceProviderProps,
   /** Workspace connection lifecycle: `'idle' | 'connecting' | 'connected' | 'error'`. */
@@ -331,8 +339,16 @@ export type {
   DaemonGoal,
   /** The `GET /goals` payload: the goals plus a count of unreachable sessions. */
   DaemonGoalList,
+  /** One `/autofix-pr` watch of a workspace's clone, as `status` lists it. */
+  DaemonAutofixPrWatch,
+  /** Per-workspace outcome returned by `listAutofixPrWatchesBatch`. */
+  DaemonAutofixPrWatchBatchEntry,
+  /** The `GET /autofix-pr/watches` payload. */
+  DaemonAutofixPrWatchList,
   /** A durable scheduled task (cron) as returned by the daemon. */
   DaemonScheduledTask,
+  /** Summary of a gated task's recent gate runs. */
+  DaemonScheduledTaskGateStatus,
   /** One recorded fire in a scheduled task's run history. */
   DaemonScheduledTaskRun,
   /** Request body for creating a scheduled task. */
@@ -348,6 +364,8 @@ export type {
 export type {
   /** Session list entry: id, title, timestamps, client count, active prompt flag. */
   DaemonSessionSummary,
+  /** Capabilities envelope returned by `GET /capabilities`. */
+  DaemonCapabilities,
   /** Daemon status report envelope from `GET /daemon/status`. */
   DaemonStatusReport,
   /** Status report detail level: `'summary' | 'full'`. */
@@ -362,6 +380,14 @@ export type {
   DaemonStatusReportSession,
   /** One time-bucketed sample in the Daemon Status metrics series (charts). */
   DaemonMetricsSeriesBucket,
+  /** One recent slow normalized HTTP route summary for overload diagnostics. */
+  DaemonSlowRouteSummary,
+  /** Disk-space severity level reported by the daemon disk monitor. */
+  DaemonDiskSpaceLevel,
+  /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
+  DaemonDiskSpaceMountSnapshot,
+  /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
+  DaemonDiskSpaceSnapshot,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */

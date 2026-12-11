@@ -36,6 +36,8 @@ import {
   type Config,
   type ChatRecord,
 } from '@qwen-code/qwen-code-core';
+import { isInternalCodeModeToolResult } from '@qwen-code/qwen-code-core/transcriptRecords';
+import type { SlashCommandRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { dayKey, hourOfDay, parseDayKey, todayKey } from '../dates.js';
 
 const logger = createDebugLogger('DataProcessor');
@@ -1067,6 +1069,16 @@ None captured`;
       for (const fileInfo of batch) {
         try {
           const records = await readJsonlFile<ChatRecord>(fileInfo.path);
+          const userPromptIds = new Set<string>();
+          for (const record of records) {
+            if (
+              record.type === 'user' &&
+              record.subtype === undefined &&
+              record.promptId
+            ) {
+              userPromptIds.add(record.promptId);
+            }
+          }
 
           // Process each record
           for (const record of records) {
@@ -1081,7 +1093,15 @@ None captured`;
             const isUserMessage = record.type === 'user';
             const isSlashCommand =
               record.type === 'system' && record.subtype === 'slash_command';
-            if (isUserMessage || isSlashCommand) {
+            const slashResult = isSlashCommand
+              ? (record.systemPayload as SlashCommandRecordPayload | undefined)
+              : undefined;
+            const isLinkedLocalResult =
+              slashResult?.phase === 'result' &&
+              slashResult.sentToModel === false &&
+              record.promptId !== undefined &&
+              userPromptIds.has(record.promptId);
+            if (isUserMessage || (isSlashCommand && !isLinkedLocalResult)) {
               totalMessages++;
 
               // Update heatmap (count of user interactions per day)
@@ -1121,7 +1141,7 @@ None captured`;
             // report different totals for the same transcript.
             if (
               record.type === 'tool_result' &&
-              record.subtype !== 'code_mode_tool_result' &&
+              !isInternalCodeModeToolResult(record) &&
               record.toolCallResult?.resultDisplay
             ) {
               const display = record.toolCallResult.resultDisplay;

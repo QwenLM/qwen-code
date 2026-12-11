@@ -135,7 +135,7 @@ describe('ModelManagementSection', () => {
         ],
         onUpdateContextWindow,
       });
-      act(() => buttonByText(container, 'Edit context window').click());
+      act(() => buttonByText(container, 'Provider window limit').click());
       await act(async () => {
         container
           .querySelector('form')!
@@ -177,7 +177,9 @@ describe('ModelManagementSection', () => {
       'Multiple configurations share this route',
     );
     expect(
-      container.querySelector('[aria-label="Edit context window Saved alias"]'),
+      container.querySelector(
+        '[aria-label="Provider window limit Saved alias"]',
+      ),
     ).toBeNull();
     act(() =>
       (
@@ -213,7 +215,7 @@ describe('ModelManagementSection', () => {
       ],
     });
     expect(
-      container.querySelectorAll('[aria-label="Edit context window GPT-4o"]'),
+      container.querySelectorAll('[aria-label="Provider window limit GPT-4o"]'),
     ).toHaveLength(1);
     expect(
       container.querySelectorAll('[aria-label="Delete GPT-4o"]'),
@@ -279,7 +281,9 @@ describe('ModelManagementSection', () => {
         container.querySelectorAll('[aria-label="Delete image"]'),
       ).toHaveLength(1);
       expect(
-        container.querySelectorAll('[aria-label="Edit context window image"]'),
+        container.querySelectorAll(
+          '[aria-label="Provider window limit image"]',
+        ),
       ).toHaveLength(count === 1 ? 1 : 0);
     },
   );
@@ -300,6 +304,17 @@ describe('ModelManagementSection', () => {
     expect(container.textContent).toContain('Audio');
     expect(container.textContent).not.toContain('Video');
     expect(container.textContent).toContain('CUSTOM_MODEL_KEY');
+  });
+  it('isolates model IDs and URLs without pinning display names', () => {
+    const { container } = renderSection();
+    for (const marker of ['modelId', 'modelBaseUrl']) {
+      const value = container.querySelector(`[class*="${marker}"]`);
+      expect(value?.tagName).toBe('BDI');
+      expect(value?.getAttribute('dir')).toBe('ltr');
+    }
+    expect(
+      container.querySelector('[class*="modelName"]')?.hasAttribute('dir'),
+    ).toBe(false);
   });
   it('lists models grouped by provider', () => {
     const { container } = renderSection();
@@ -598,5 +613,112 @@ describe('host model management controls', () => {
     update(true);
     expect(container.querySelector('[aria-label="Confirm GPT-4o"]')).toBeNull();
     expect(props.onDeleteModel).not.toHaveBeenCalled();
+  });
+});
+
+describe('ModelManagementSection issue #13965 discontinued OAuth model', () => {
+  // The provider list the daemon serves enumerates every auth type, so the
+  // built-in `qwen-oauth` group reaches Settings even when the session runs on
+  // an OpenAI-compatible provider. The composer already hides it; Settings did
+  // not.
+  function oauthProvider(isCurrent = false): DaemonWorkspaceProviderStatus {
+    return {
+      kind: 'model_provider',
+      status: 'ok',
+      authType: 'qwen-oauth',
+      current: isCurrent,
+      models: [
+        {
+          modelId: 'coder-model(qwen-oauth)',
+          baseModelId: 'coder-model',
+          name: 'coder-model',
+          baseUrl: 'DYNAMIC_QWEN_OAUTH_BASE_URL',
+          isCurrent,
+          isRuntime: false,
+        },
+      ],
+    };
+  }
+
+  it('hides the built-in OAuth group and its registry row', () => {
+    const { container } = renderSection({
+      providers: [...providers(), oauthProvider()],
+    });
+    expect(container.textContent).not.toContain('qwen-oauth');
+    expect(
+      container.querySelector('[aria-label="Delete coder-model"]'),
+    ).toBeNull();
+    // The unrelated OpenAI-compatible rows are untouched.
+    expect(container.textContent).toContain('GPT-4o');
+  });
+
+  it('keeps the row when the session is running that model', () => {
+    // The daemon's provider list skips runtime rows and hardcodes
+    // `isRuntime: false`, so `isCurrent` is the only signal that the running
+    // model must stay listed; otherwise Settings would empty the group while
+    // that very model is serving the session.
+    const { container } = renderSection({
+      providers: [...providers(), oauthProvider(true)],
+    });
+    expect(container.textContent).toContain('qwen-oauth');
+    expect(
+      container.querySelector('[aria-label="Delete coder-model"]'),
+    ).not.toBeNull();
+  });
+
+  it('keeps the running OAuth model when it is the only provider group', () => {
+    // A qwen-oauth-only session: hiding the registry row must not empty the
+    // section and fall through to the empty state.
+    const { container } = renderSection({
+      providers: [oauthProvider(true)],
+      currentModelId: 'coder-model(qwen-oauth)',
+    });
+    expect(container.textContent).toContain('qwen-oauth');
+    expect(
+      container.querySelector('[aria-label="Delete coder-model"]'),
+    ).not.toBeNull();
+  });
+
+  it('does not resurrect the row through the saved-configuration merge', () => {
+    // The merge creates a provider group for an authType that is absent from
+    // the live list, so filtering the provider input alone is not enough.
+    const { container } = renderSection({
+      providers: providers(),
+      configurations: [
+        {
+          key: 'oauth-coder',
+          authType: 'qwen-oauth',
+          modelId: 'coder-model',
+          name: 'coder-model',
+          baseUrl: 'DYNAMIC_QWEN_OAUTH_BASE_URL',
+          purpose: 'chat',
+        },
+      ],
+    });
+    expect(container.textContent).not.toContain('qwen-oauth');
+    expect(container.textContent).not.toContain('DYNAMIC_QWEN_OAUTH_BASE_URL');
+    expect(
+      container.querySelector('[aria-label="Delete coder-model"]'),
+    ).toBeNull();
+  });
+
+  it('keeps another provider’s model that is also called coder-model', () => {
+    const openaiCoder = providers();
+    openaiCoder[0].models.push({
+      modelId: 'coder-model(openai)',
+      baseModelId: 'coder-model',
+      name: 'coder-model',
+      baseUrl: 'https://api.openai.com/v1',
+      isCurrent: false,
+      isRuntime: false,
+    });
+    const { container } = renderSection({
+      providers: [...openaiCoder, oauthProvider()],
+      currentModelId: 'gpt-4o(openai)',
+    });
+    // Dropping the hidden entry must not be a name-based filter.
+    expect(container.textContent).toContain('coder-model');
+    expect(container.textContent).toContain('https://api.openai.com/v1');
+    expect(container.textContent).not.toContain('qwen-oauth');
   });
 });

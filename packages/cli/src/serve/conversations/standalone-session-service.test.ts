@@ -14,6 +14,7 @@ import {
   AcpChildCapacityExceededError,
   RequestedSessionIdRejectedError,
   StandaloneSessionSpawnError,
+  SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
   AcpSessionBridge,
@@ -58,6 +59,23 @@ const { listWorkspaceSessionsForResponse } = vi.hoisted(() => ({
 
 vi.mock('../server/session-list.js', () => ({
   listWorkspaceSessionsForResponse,
+}));
+
+const { exportSessionTranscriptMock } = vi.hoisted(() => ({
+  exportSessionTranscriptMock: vi.fn(
+    async (_options: {
+      config?: { getChannel?: () => string | undefined };
+    }) => ({
+      format: 'json',
+      content: '{}',
+      metadata: {},
+    }),
+  ),
+}));
+
+vi.mock('../server/session-export.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../server/session-export.js')>()),
+  exportSessionTranscript: exportSessionTranscriptMock,
 }));
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
@@ -132,7 +150,7 @@ interface Harness {
   assertExactRoot: ReturnType<typeof vi.fn>;
 }
 
-function createHarness(): Harness {
+function createHarness(exportChannel?: string): Harness {
   let restoredSummary: BridgeSessionSummary | undefined;
   const bridge = {
     setSessionConfigOption: vi.fn(),
@@ -205,6 +223,11 @@ function createHarness(): Harness {
     provenance: 'live-conversation',
     trusted: true,
     removable: false,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
     bridge: bridge as unknown as AcpSessionBridge,
     workspaceService: { getWorkspaceProvidersStatus },
   } as unknown as WorkspaceRuntime;
@@ -252,6 +275,7 @@ function createHarness(): Harness {
   const warn = vi.fn();
   const options: StandaloneSessionServiceOptions = {
     daemonLog: { warn },
+    exportChannel,
     ensureRuntime,
     assertRuntimeCurrent: vi.fn(() => {
       if (runtimeQuarantined) {
@@ -470,6 +494,16 @@ afterEach(() => {
 });
 
 describe('StandaloneSessionService', () => {
+  it('labels standalone exports with the boot-resolved daemon channel', async () => {
+    const { service } = createHarness('desktop');
+    mockActiveStandalone();
+    await service.export(sessionId, 'json');
+    const call = exportSessionTranscriptMock.mock.calls.at(-1)![0] as {
+      config?: { getChannel?: () => string | undefined };
+    };
+    expect(call.config?.getChannel?.()).toBe('desktop');
+  });
+
   it('reads options from the exact runtime without exposing its cwd', async () => {
     const harness = createHarness();
 
@@ -2731,55 +2765,72 @@ describe('StandaloneSessionService', () => {
     });
   });
 
-  it('merges only volatile live state onto authoritative persisted identity', async () => {
-    vi.spyOn(
-      SessionService.prototype,
-      'findSessionIdIgnoringCase',
-    ).mockResolvedValue(sessionId);
-    vi.spyOn(SessionService.prototype, 'getSessionLocation').mockResolvedValue(
-      'active',
-    );
-    vi.spyOn(
-      SessionService.prototype,
-      'readCreationMetadataIfReadable',
-    ).mockResolvedValue({ sourceType: 'standalone' });
-    vi.spyOn(SessionService.prototype, 'getSessionListItem').mockResolvedValue({
-      sessionId,
-      cwd: root.canonicalRoot,
-      startTime: '2026-08-24T00:00:00.000Z',
-      mtime: Date.parse('2026-08-24T01:00:00.000Z'),
-      prompt: 'persisted title',
-      filePath: '/transcripts/session.jsonl',
-      sourceType: 'standalone',
-      isArchived: false,
-    });
-    const harness = createHarness();
-    harness.bridge.getSessionSummary.mockReturnValue({
-      sessionId,
-      workspaceCwd: '/must-not-replace-owner-root',
-      createdAt: '2099-01-01T00:00:00.000Z',
-      updatedAt: '2026-08-24T02:00:00.000Z',
-      displayName: 'live title',
-      sourceType: 'standalone',
-      clientCount: 2,
-      hasActivePrompt: true,
-      isWaitingForPermission: true,
-    });
+  it.each([
+    ['2026-08-24T01:00:00.000Z', '2026-08-24T02:00:00.000Z'],
+    ['invalid', '2026-08-24T02:00:00.000Z'],
+    ['2026-08-24T03:00:00.000Z', '2026-08-24T03:00:00.000Z'],
+  ])(
+    'merges live recency onto persisted identity with timestamp %s',
+    async (persistedRecency, expectedRecency) => {
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionRecencyAt',
+      ).mockResolvedValue(persistedRecency);
+      vi.spyOn(
+        SessionService.prototype,
+        'findSessionIdIgnoringCase',
+      ).mockResolvedValue(sessionId);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue({ sourceType: 'standalone' });
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionListItem',
+      ).mockResolvedValue({
+        sessionId,
+        cwd: root.canonicalRoot,
+        startTime: '2026-08-24T00:00:00.000Z',
+        mtime: Date.parse('2026-08-24T01:00:00.000Z'),
+        prompt: 'persisted title',
+        filePath: '/transcripts/session.jsonl',
+        sourceType: 'standalone',
+        isArchived: false,
+      });
+      const harness = createHarness();
+      harness.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: '/must-not-replace-owner-root',
+        createdAt: '2099-01-01T00:00:00.000Z',
+        updatedAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: '2026-08-24T02:00:00.000Z',
+        displayName: 'live title',
+        sourceType: 'standalone',
+        clientCount: 2,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+      });
 
-    await expect(harness.service.get(sessionId)).resolves.toMatchObject({
-      sessionId,
-      workspaceCwd: root.canonicalRoot,
-      createdAt: '2026-08-24T00:00:00.000Z',
-      updatedAt: '2026-08-24T02:00:00.000Z',
-      displayName: 'live title',
-      sourceType: 'standalone',
-      context: { kind: 'standalone' },
-      clientCount: 2,
-      hasActivePrompt: true,
-      isWaitingForPermission: true,
-      isArchived: false,
-    });
-  });
+      await expect(harness.service.get(sessionId)).resolves.toMatchObject({
+        sessionId,
+        workspaceCwd: root.canonicalRoot,
+        createdAt: '2026-08-24T00:00:00.000Z',
+        updatedAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: expectedRecency,
+        displayName: 'live title',
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+        clientCount: 2,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isArchived: false,
+      });
+    },
+  );
 
   it('rejects a live worktree collision during exact lookup', async () => {
     vi.spyOn(
@@ -2947,7 +2998,7 @@ describe('StandaloneSessionService', () => {
       harness.bridge,
       root.canonicalRoot,
       { conversationKind: 'standalone-top-level' },
-      { runtimeBaseDir: '/runtime' },
+      { runtimeBaseDir: '/runtime', worktreeRoot: '.qwen/worktrees' },
     );
   });
 
@@ -4108,6 +4159,31 @@ describe('StandaloneSessionService', () => {
     expect(harness.reservation.release).toHaveBeenCalledOnce();
   });
 
+  it('rethrows a load-admission refusal instead of a rolled-back 500', async () => {
+    vi.spyOn(
+      SessionService.prototype,
+      'findSessionIdIgnoringCase',
+    ).mockResolvedValue(undefined);
+    const harness = createHarness();
+    const refusal = new SystemOverloadedError('cpu_load', 2.5, 20);
+    harness.bridge.spawnStandaloneSession.mockRejectedValueOnce(
+      new StandaloneSessionSpawnError(false, refusal),
+    );
+
+    await expect(
+      harness.service.createWithInitialPrompt({ sessionId }, 'do the task'),
+    ).rejects.toBe(refusal);
+
+    expect(harness.bridge.killSession).not.toHaveBeenCalled();
+    expect(harness.quarantineRuntime).not.toHaveBeenCalled();
+    expect(harness.reservation.release).toHaveBeenCalledOnce();
+    // Expected backpressure must not emit creation-failure diagnostics.
+    expect(harness.warn).not.toHaveBeenCalledWith(
+      'Standalone session creation failed.',
+      expect.anything(),
+    );
+  });
+
   it.each([
     ['has not persisted anything', false],
     ['already wrote its transcript', true],
@@ -4246,6 +4322,59 @@ describe('StandaloneSessionService', () => {
     expect(harness.bridge.sendPrompt).not.toHaveBeenCalled();
     expect(harness.quarantineRuntime).toHaveBeenCalledWith(harness.runtime);
     expect(harness.reservation.release).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a liftable Managed engine quarantine refusal without freezing the runtime', async () => {
+    mockDurableStandalone();
+    const harness = createHarness();
+    const refusal = Object.assign(
+      new Error(
+        "The Managed engine is quarantined: a Runtime worker's stop could not be proven (3 groups remain).",
+      ),
+      { code: -32024, data: { errorKind: 'managed_engine_quarantined' } },
+    );
+    harness.bridge.commitManagedConversationBinding.mockRejectedValue(refusal);
+
+    await expect(
+      harness.service.createWithInitialPrompt({ sessionId }, 'do the task'),
+    ).rejects.toMatchObject({
+      code: 'managed_engine_quarantined',
+      retryable: true,
+      cause: refusal,
+    });
+
+    expect(
+      harness.bridge.commitManagedConversationBinding,
+    ).toHaveBeenCalledTimes(2);
+    expect(harness.quarantineRuntime).not.toHaveBeenCalled();
+    expect(harness.reservation.release).toHaveBeenCalled();
+  });
+
+  it('reports a liftable quarantine on the restore path as retryable, never directory-compromised', async () => {
+    // The commit-arm refusal arrives inside a session load/resume: the
+    // translation happens once at bindAndRelease, so restore's own catch
+    // must see the StandaloneSessionServiceError shape — classifiable as
+    // retryable, not the compromised-directory fallback.
+    mockActiveStandalone();
+    const harness = createHarness();
+    const refusal = Object.assign(
+      new Error(
+        "The Managed engine is quarantined: a Runtime worker's stop could not be proven (3 groups remain).",
+      ),
+      { code: -32024, data: { errorKind: 'managed_engine_quarantined' } },
+    );
+    harness.bridge.commitManagedConversationBinding.mockRejectedValue(refusal);
+
+    await expect(harness.service.load(sessionId)).rejects.toMatchObject({
+      code: 'managed_engine_quarantined',
+      retryable: true,
+      cause: refusal,
+    });
+
+    expect(
+      harness.bridge.commitManagedConversationBinding,
+    ).toHaveBeenCalledTimes(2);
+    expect(harness.quarantineRuntime).not.toHaveBeenCalled();
   });
 
   it('closes only a wrong fresh returned session before quarantining', async () => {
@@ -4389,6 +4518,86 @@ describe('creation failure diagnostics', () => {
     expect(h.bridge.commitManagedConversationBinding).not.toHaveBeenCalled();
     expect(h.bridge.sendPrompt).not.toHaveBeenCalled();
     expect(JSON.stringify(h.warn.mock.calls)).not.toContain('SECRET_DURABLE');
+  });
+
+  it('does not quarantine the runtime when durable metadata validation hits EUNVERIFIABLE on an inode-0 volume', async () => {
+    const tmpRuntimeDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'standalone-eunverifiable-'),
+    );
+    const h = createHarness();
+    (
+      h.runtime as unknown as { sessionRuntimeBaseDir: string }
+    ).sessionRuntimeBaseDir = tmpRuntimeDir;
+    const diskService = new SessionService(h.runtime.workspaceCwd, {
+      runtimeBaseDir: tmpRuntimeDir,
+    });
+    const transcriptPath = diskService.getSessionTranscriptPath(sessionId);
+    h.bridge.spawnStandaloneSession.mockImplementationOnce(async () => {
+      await fs.mkdir(path.dirname(transcriptPath), { recursive: true });
+      const nowIso = new Date().toISOString();
+      await fs.writeFile(
+        transcriptPath,
+        `${[
+          JSON.stringify({
+            uuid: 'src-1',
+            parentUuid: null,
+            sessionId,
+            timestamp: nowIso,
+            type: 'system',
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'standalone' },
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+          }),
+          JSON.stringify({
+            uuid: 'u-1',
+            parentUuid: 'src-1',
+            sessionId,
+            timestamp: nowIso,
+            type: 'user',
+            cwd: h.runtime.workspaceCwd,
+            version: '1.0.0',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }),
+        ].join('\n')}\n`,
+        'utf8',
+      );
+      return {
+        sessionId,
+        workspaceCwd: h.runtime.workspaceCwd,
+        attached: false,
+        sourceType: 'standalone',
+        sourcePersisted: true,
+      };
+    });
+
+    const realOpen = fs.open.bind(fs);
+    let injected = 0;
+    const openSpy = vi
+      .spyOn(fs, 'open')
+      .mockImplementation(async (targetPath, flags, mode) => {
+        if (
+          injected === 0 &&
+          String(targetPath) === transcriptPath &&
+          typeof flags === 'number'
+        ) {
+          injected++;
+          throw Object.assign(new Error('inode 0 volume'), {
+            code: 'EUNVERIFIABLE',
+          });
+        }
+        return realOpen(targetPath, flags, mode);
+      });
+    try {
+      await expect(h.service.create({ sessionId })).resolves.toMatchObject({
+        session: { sessionId },
+      });
+      expect(injected).toBeGreaterThan(0);
+      expect(h.quarantineRuntime).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(tmpRuntimeDir, { recursive: true, force: true });
+    }
   });
 
   it.each(['pre-dispatch', 'source-persistence'] as const)(

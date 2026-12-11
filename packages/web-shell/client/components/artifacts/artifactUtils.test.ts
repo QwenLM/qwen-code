@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import {
+  DaemonHttpError,
+  isSessionLevelNotFound,
+  type DaemonSessionArtifact,
+} from '@qwen-code/sdk/daemon';
+import {
+  artifactDisplayName,
   artifactKindLabel,
   artifactPreviewDocument,
   loadArtifactPreviewDocument,
@@ -11,13 +16,45 @@ import {
   getArtifactImageMimeType,
   getArtifactTypeLabel,
   getReviewDownloadMimeType,
+  isArtifactSnapshotUnavailableError,
   isDownloadOnlyWorkspaceArtifact,
   isOfficeDocumentPath,
+  isExcelFile,
+  isDocxFile,
+  isPdfArtifact,
+  isSessionNotFoundArtifactError,
   normalizePath,
+  readDaemonHttpErrorInfo,
   readWorkspaceFileAsBlob,
 } from './artifactUtils';
 
 describe('artifactUtils', () => {
+  it('shows a workspace file by filename and keeps a title without a file', () => {
+    expect(
+      artifactDisplayName({
+        title: 'Pretty name',
+        workspacePath: 'reports/summary.html',
+      }),
+    ).toBe('summary.html');
+    expect(
+      artifactDisplayName({
+        title: 'Pretty name',
+        workspacePath: 'reports\\summary.html',
+      }),
+    ).toBe('reports\\summary.html');
+    expect(
+      artifactDisplayName({
+        title: 'Table details',
+      }),
+    ).toBe('Table details');
+    expect(
+      artifactDisplayName({
+        title: 'Fallback',
+        workspacePath: '',
+      }),
+    ).toBe('Fallback');
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -49,13 +86,13 @@ describe('artifactUtils', () => {
         kind: 'file',
         workspacePath: 'a.xlsx',
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isDownloadOnlyWorkspaceArtifact({
         kind: 'pdf',
         workspacePath: 'paper.pdf',
       }),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       isDownloadOnlyWorkspaceArtifact({
         kind: 'image',
@@ -68,6 +105,140 @@ describe('artifactUtils', () => {
         workspacePath: 'notes.md',
       }),
     ).toBe(false);
+  });
+
+  it('recognizes xlsx paths and extensionless Excel attachments', () => {
+    const mime =
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    expect(isExcelFile('reports/Q3.XLSX', 'application/octet-stream')).toBe(
+      true,
+    );
+    expect(isExcelFile('attachment-id', mime)).toBe(true);
+    expect(isExcelFile(undefined, `${mime}; charset=utf-8`)).toBe(true);
+    expect(isExcelFile('legacy.xls', mime)).toBe(false);
+    expect(isExcelFile('notes.txt', mime)).toBe(false);
+    expect(isExcelFile('attachment-id', 'application/octet-stream')).toBe(
+      false,
+    );
+  });
+
+  it.each([
+    [{ workspacePath: 'reports/Q3.PDF', mimeType: 'text/markdown' }, true],
+    [{ workspacePath: 'report.pdf?download=1#page=2' }, false],
+    [
+      {
+        workspacePath: 'attachment-id',
+        mimeType: 'APPLICATION/PDF; charset=binary',
+      },
+      true,
+    ],
+    [{ workspacePath: 'report', kind: 'pdf' }, true],
+    [
+      { workspacePath: 'notes.txt', mimeType: 'application/pdf', kind: 'pdf' },
+      true,
+    ],
+    [{ workspacePath: 'report.docx', mimeType: 'application/pdf' }, true],
+    [{ workspacePath: 'graphic.svg', mimeType: 'application/pdf' }, true],
+    [{ workspacePath: 'report', mimeType: 'application/octet-stream' }, false],
+  ] as const)(
+    'recognizes PDF extensions, MIME types and artifact kinds: %j',
+    (artifact, expected) => {
+      expect(isPdfArtifact(artifact)).toBe(expected);
+    },
+  );
+
+  it.each([
+    'reports/Q3#final.pdf',
+    'reports/Q3?final.PDF',
+    'reports#approved/report.pdf',
+    'reports?approved/report.pdf',
+    'reports.xlsx#approved/report.pdf',
+    'reports.xlsx?approved/report.pdf',
+    'reports/report.svg#final.pdf',
+    'reports/report.docx?final.pdf',
+    'reports\\Q3#final.PDF',
+  ])('previews the literal PDF workspace path %s', (workspacePath) => {
+    expect(isPdfArtifact({ workspacePath })).toBe(true);
+    expect(isExcelFile(workspacePath)).toBe(false);
+    expect(
+      isDownloadOnlyWorkspaceArtifact({ kind: 'document', workspacePath }),
+    ).toBe(false);
+  });
+
+  it.each(['reports/report.pdf#final.svg', 'reports/report.pdf?final.docm'])(
+    'keeps the actual non-PDF suffix download-only: %s',
+    (workspacePath) => {
+      expect(isPdfArtifact({ workspacePath })).toBe(false);
+      expect(
+        isDownloadOnlyWorkspaceArtifact({
+          workspacePath,
+          mimeType: 'application/pdf',
+        }),
+      ).toBe(true);
+    },
+  );
+
+  it('keeps Excel classification on the actual filename', () => {
+    const workspacePath = 'reports.pdf#approved/report.xlsx';
+    expect(isPdfArtifact({ workspacePath })).toBe(false);
+    expect(isExcelFile(workspacePath)).toBe(true);
+    expect(isDownloadOnlyWorkspaceArtifact({ workspacePath })).toBe(false);
+  });
+
+  it.each([
+    ['reports/Report.DOCX', 'application/octet-stream'],
+    ['reports/Q3#final.docx', undefined],
+    ['reports/Q3?final.docx', undefined],
+    ['reports.xlsx#approved/report.docx', undefined],
+    ['reports/report.svg#final.docx', undefined],
+    [
+      'attachment-id',
+      'APPLICATION/VND.OPENXMLFORMATS-OFFICEDOCUMENT.WORDPROCESSINGML.DOCUMENT; charset=binary',
+    ],
+  ])('previews the literal DOCX file %s', (workspacePath, mimeType) => {
+    expect(isDocxFile(workspacePath, mimeType)).toBe(true);
+    expect(
+      isDownloadOnlyWorkspaceArtifact({
+        kind: 'document',
+        workspacePath,
+        mimeType,
+      }),
+    ).toBe(false);
+  });
+
+  it.each([
+    'report.doc',
+    'report.docm',
+    'report.dotx',
+    'report.pdf',
+    'report.docx#final.svg',
+    'report.docx?final.doc',
+  ])(
+    'does not override the actual suffix of %s with DOCX MIME',
+    (workspacePath) => {
+      expect(
+        isDocxFile(
+          workspacePath,
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        ),
+      ).toBe(false);
+    },
+  );
+
+  it('keeps SVG metadata and generic document kinds outside DOCX preview', () => {
+    expect(
+      isDownloadOnlyWorkspaceArtifact({
+        workspacePath: 'report.docx',
+        mimeType: 'image/svg+xml',
+      }),
+    ).toBe(true);
+    expect(isDocxFile('attachment-id', 'application/octet-stream')).toBe(false);
+    expect(
+      isDownloadOnlyWorkspaceArtifact({
+        kind: 'document',
+        workspacePath: 'attachment-id',
+      }),
+    ).toBe(true);
   });
 
   it('prefers recognized file types before the artifact kind', () => {
@@ -116,9 +287,10 @@ describe('artifactUtils', () => {
   });
 
   it.each([
-    ['report.docx', 'text/html'],
-    ['report.xlsx', 'image/png'],
-    ['report.pdf', 'text/markdown'],
+    ['report.doc', 'text/html'],
+    ['report.docm', 'application/pdf'],
+    ['graphic.svg', 'application/pdf'],
+    ['report.xls', 'image/png'],
     ['clip.mp4', 'image/png'],
   ])(
     'does not let previewable MIME types override download-only paths',
@@ -427,9 +599,61 @@ describe('artifactUtils', () => {
       );
       expect(parse).toHaveBeenCalledTimes(1);
       expect(fetchMock).not.toHaveBeenCalled();
+
+      // Changing only the localized title must reuse the cached preview body
+      // without re-parsing or re-fetching, while wrapping with the new title.
+      const rewrapped = await loadArtifactPreviewDocument(
+        '<p>Hello</p>',
+        '预览',
+        new AbortController().signal,
+      );
+      expect(parse).toHaveBeenCalledTimes(1);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(rewrapped).toContain('title="预览"');
     } finally {
       parse.mockRestore();
     }
+  });
+
+  it('loads content-addressed OSS export resources only when the URL hash matches SRI', async () => {
+    vi.stubGlobal('__WEB_SHELL_VERSION__', '0.23.4');
+    const integrity = `sha384-${'a'.repeat(64)}`;
+    const hashHex = Array.from(
+      atob(integrity.slice('sha384-'.length)),
+      (char) => char.charCodeAt(0).toString(16).padStart(2, '0'),
+    )
+      .join('')
+      .slice(0, 32);
+    const ossBase = `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/sha384-${hashHex}/`;
+    const html = `<script id="transcript-document" type="application/json">{}</script>
+      <script id="transcript-renderer" integrity="${integrity}" crossorigin="anonymous" src="${ossBase}export-transcript-document.js"></script>
+      <link id="transcript-stylesheet" rel="stylesheet" integrity="${integrity}" crossorigin="anonymous" href="${ossBase}export-transcript-document.css">`;
+    const fetchMock = vi
+      .fn()
+      .mockImplementation(async () => new Response('oss verified bytes'));
+    vi.stubGlobal('fetch', fetchMock);
+    const signal = new AbortController().signal;
+
+    const preview = await loadArtifactPreviewDocument(html, 'Export', signal);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${ossBase}export-transcript-document.js`,
+      {
+        integrity,
+        signal,
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        redirect: 'error',
+      },
+    );
+    expect(preview).toContain('data:text/javascript;base64,');
+
+    fetchMock.mockClear();
+    const tampered = html.replaceAll(hashHex, '0'.repeat(32));
+    await expect(
+      loadArtifactPreviewDocument(tampered, 'Export', signal),
+    ).rejects.toThrow('Unsupported export preview resource');
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('loads only exact export resources with SRI and embeds them in offline frames', async () => {
@@ -584,5 +808,119 @@ describe('artifactUtils', () => {
     expect(output).not.toMatch(/http-equiv=["']?refresh/i);
     expect(output).not.toMatch(/<noscript\b/i);
     expect(output).toContain('<p>Hello</p>');
+  });
+
+  it('matches DaemonHttpError and isSessionLevelNotFound semantics without importing daemon runtime classes', () => {
+    const plainWithStatus = Object.assign(new Error('not daemon'), {
+      status: 404,
+      body: { code: 'session_not_found' },
+    });
+    const cases: Array<{ label: string; error: unknown; expected: boolean }> = [
+      {
+        label: 'session-level 404',
+        error: new DaemonHttpError(404, { code: 'session_not_found' }, 'gone'),
+        expected: true,
+      },
+      {
+        label: 'session-level 404 with null toolCallId',
+        error: new DaemonHttpError(
+          404,
+          { code: 'session_not_found', toolCallId: null },
+          'gone',
+        ),
+        expected: true,
+      },
+      {
+        label: 'subagent 404 with string toolCallId',
+        error: new DaemonHttpError(
+          404,
+          { code: 'session_not_found', toolCallId: 'call-1' },
+          'subagent gone',
+        ),
+        expected: false,
+      },
+      {
+        label: 'non-404 status',
+        error: new DaemonHttpError(500, { code: 'session_not_found' }, 'boom'),
+        expected: false,
+      },
+      {
+        label: 'different 404 code',
+        error: new DaemonHttpError(
+          404,
+          { code: 'artifact_snapshot_unavailable' },
+          'missing',
+        ),
+        expected: false,
+      },
+      {
+        label: 'plain Error with status 404',
+        error: plainWithStatus,
+        expected: false,
+      },
+      {
+        label: 'non-Error string',
+        error: 'session_not_found',
+        expected: false,
+      },
+    ];
+
+    for (const entry of cases) {
+      expect({
+        label: entry.label,
+        result: isSessionNotFoundArtifactError(entry.error),
+      }).toEqual({ label: entry.label, result: entry.expected });
+      expect({
+        label: entry.label,
+        result: isSessionNotFoundArtifactError(entry.error),
+      }).toEqual({
+        label: entry.label,
+        result: isSessionLevelNotFound(entry.error),
+      });
+    }
+
+    expect(
+      readDaemonHttpErrorInfo(
+        new DaemonHttpError(
+          404,
+          {
+            code: 'artifact_snapshot_unavailable',
+            message: 'snapshot evicted',
+          },
+          'fallback',
+        ),
+      ),
+    ).toEqual({
+      status: 404,
+      code: 'artifact_snapshot_unavailable',
+      message: 'snapshot evicted',
+    });
+    expect(
+      isArtifactSnapshotUnavailableError(
+        new DaemonHttpError(
+          404,
+          { code: 'artifact_snapshot_unavailable' },
+          'missing',
+        ),
+      ),
+    ).toBe(true);
+    expect(readDaemonHttpErrorInfo(plainWithStatus)).toEqual({
+      message: 'not daemon',
+    });
+
+    // Recognizes an error whose prototype chain is broken while preserving
+    // `name === 'DaemonHttpError'` (intentionally diverges from
+    // `isSessionLevelNotFound`, which uses `instanceof DaemonHttpError`).
+    const foreignClassError = Object.assign(new Error('gone'), {
+      name: 'DaemonHttpError',
+      status: 404,
+      body: { code: 'session_not_found' },
+    });
+    expect(isSessionNotFoundArtifactError(foreignClassError)).toBe(true);
+    expect(readDaemonHttpErrorInfo(foreignClassError)).toEqual({
+      status: 404,
+      code: 'session_not_found',
+      message: 'gone',
+    });
   });
 });

@@ -10,16 +10,19 @@ import {
   toExtensionEntry,
   toExtensionSummary,
 } from './extension-status.js';
+import type {
+  ClaudeMarketplaceConfig,
+  ExtensionSetting,
+} from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { withExtensionTurnDrainWait } from '@qwen-code/qwen-code-core/extension/extension-store.js';
 import {
-  ExtensionManager,
   parseBooleanEnvFlag,
-  redactUrlCredentials,
   resolveExtensionTelemetryProxy,
   resolveUsageStatisticsEnabled,
-  stripAnsiAndControl,
-  type ClaudeMarketplaceConfig,
-  type ExtensionSetting,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/telemetry/config.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { stripAnsiAndControl } from '@qwen-code/qwen-code-core/utils/textUtils.js';
 import type { Request, Response } from 'express';
 import { loadSettings, type Settings } from '../../config/settings.js';
 import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
@@ -236,7 +239,7 @@ export interface ExtensionsController {
   buildLocalExtensionsStatus(): Promise<ServeWorkspaceExtensionsStatus>;
   buildLocalExtensionSummaries(): Promise<ServeWorkspaceExtensionSummaries>;
   buildLocalExtensionDetails(name: string): Promise<ServeExtensionEntry | null>;
-  refreshExtensionsForAllSessions(): Promise<{
+  refreshExtensionsForAllSessions(sessionIds?: readonly string[]): Promise<{
     refreshed: number;
     failed: number;
   }>;
@@ -277,11 +280,23 @@ export interface ExtensionsController {
       operationBasePath?: string;
       skipRefresh?: boolean;
       skillsOnly?: boolean;
+      sessionIds?: readonly string[];
       deadlineMs?: number;
+      waitForTurnDrainMs?: number;
       onRuntimeReconciled?: (
         runtime: WorkspaceRuntime,
-        generation: number,
+        desiredGeneration: number,
+        desiredManifestRevision: string | null,
+        storeGeneration: number,
       ) => void;
+      captureDesiredState?: (
+        runtime: WorkspaceRuntime,
+        generation: number,
+      ) => {
+        desiredGeneration: number;
+        desiredManifestRevision: string | null;
+        storeGeneration: number;
+      };
       assertGenerationOpen?: () => void;
     },
   ): void;
@@ -531,7 +546,9 @@ export function createExtensionsController(
     extensionsStatusInFlight = undefined;
   };
 
-  const refreshExtensionsForAllSessions = async (): Promise<{
+  const refreshExtensionsForAllSessions = async (
+    sessionIds?: readonly string[],
+  ): Promise<{
     refreshed: number;
     failed: number;
   }> => {
@@ -541,7 +558,7 @@ export function createExtensionsController(
       async (release) => {
         releaseCommitLane = release;
         invalidateExtensionsStatus();
-        return await workspace.refreshExtensionsForAllSessions();
+        return await workspace.refreshExtensionsForAllSessions(sessionIds);
       },
       { signal: queueAbort.signal },
     );
@@ -587,16 +604,37 @@ export function createExtensionsController(
       operationBasePath?: string;
       skipRefresh?: boolean;
       skillsOnly?: boolean;
+      sessionIds?: readonly string[];
       deadlineMs?: number;
+      waitForTurnDrainMs?: number;
       onRuntimeReconciled?: (
         runtime: WorkspaceRuntime,
-        generation: number,
+        desiredGeneration: number,
+        desiredManifestRevision: string | null,
+        storeGeneration: number,
       ) => void;
+      captureDesiredState?: (
+        runtime: WorkspaceRuntime,
+        generation: number,
+      ) => {
+        desiredGeneration: number;
+        desiredManifestRevision: string | null;
+        storeGeneration: number;
+      };
       assertGenerationOpen?: () => void;
     } = {},
   ): void => {
     const assertGenerationOpen =
       options.assertGenerationOpen ?? deps.captureGenerationAssertion?.();
+    const refreshOptions =
+      options.skillsOnly || options.sessionIds !== undefined
+        ? {
+            ...(options.skillsOnly ? { skillsOnly: true } : {}),
+            ...(options.sessionIds !== undefined
+              ? { sessionIds: options.sessionIds }
+              : {}),
+          }
+        : undefined;
     assertGenerationOpen?.();
     const releaseOperationSlot = acquireOperationSlot(res);
     if (!releaseOperationSlot) return;
@@ -773,12 +811,21 @@ export function createExtensionsController(
           },
         };
         await extensionManager.refreshCache();
-        const event = await run(
-          extensionManager,
-          deadlineController.signal,
-          context,
-          operationId,
-        );
+        const perform = () =>
+          run(
+            extensionManager,
+            deadlineController.signal,
+            context,
+            operationId,
+          );
+        const event = options.waitForTurnDrainMs
+          ? await withExtensionTurnDrainWait(
+              options.waitForTurnDrainMs,
+              deadlineController.signal,
+              assertGenerationOpen,
+              perform,
+            )
+          : await perform();
         mutationEvent = event;
         if (deadline) clearTimeout(deadline);
         invalidateExtensionsStatus();
@@ -812,6 +859,19 @@ export function createExtensionsController(
             ? options.refreshRuntimes()
             : options.refreshRuntimes;
         if (refreshTargets) {
+          const generation = committedGeneration;
+          // Capture the desired manifest revision before any refresh runs: a
+          // manifest edited mid-reconciliation must not be certified as the
+          // revision the runtime actually consumed.
+          const desiredStates = refreshTargets.map((runtime) =>
+            options.captureDesiredState
+              ? options.captureDesiredState(runtime, generation)
+              : {
+                  desiredGeneration: generation,
+                  desiredManifestRevision: null,
+                  storeGeneration: generation,
+                },
+          );
           const results = await runReconciliation(
             async () =>
               await Promise.all(
@@ -825,9 +885,7 @@ export function createExtensionsController(
                         result:
                           await runtime.bridge.refreshExtensionsForAllSessions(
                             bridgeMutationEvent(event),
-                            ...(options.skillsOnly
-                              ? [{ skillsOnly: true }]
-                              : []),
+                            ...(refreshOptions ? [refreshOptions] : []),
                           ),
                         elapsedMs: Date.now() - startedAt,
                       };
@@ -852,6 +910,7 @@ export function createExtensionsController(
           for (let index = 0; index < results.length; index += 1) {
             const settled = results[index]!;
             const runtime = refreshTargets[index]!;
+            const desired = desiredStates[index]!;
             if (settled.status === 'fulfilled') {
               refreshed += settled.result.refreshed;
               failed += settled.result.failed;
@@ -861,8 +920,13 @@ export function createExtensionsController(
                   workspaceCwd: runtime.workspaceCwd,
                   error: `${settled.result.failed} session refresh(es) failed`,
                 });
-              } else {
-                options.onRuntimeReconciled?.(runtime, committedGeneration);
+              } else if (options.sessionIds === undefined) {
+                options.onRuntimeReconciled?.(
+                  runtime,
+                  desired.desiredGeneration,
+                  desired.desiredManifestRevision,
+                  desired.storeGeneration,
+                );
               }
             } else {
               failed += 1;
@@ -917,7 +981,7 @@ export function createExtensionsController(
               try {
                 const result = await bridge.refreshExtensionsForAllSessions(
                   bridgeMutationEvent(event),
-                  ...(options.skillsOnly ? [{ skillsOnly: true }] : []),
+                  ...(refreshOptions ? [refreshOptions] : []),
                 );
                 return { result, elapsedMs: Date.now() - startedAt };
               } finally {

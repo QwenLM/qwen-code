@@ -6,8 +6,13 @@
 
 import { constants as fsConstants, promises as fs, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { readdirSync } from 'node:fs';
 import * as path from 'node:path';
 import type { ContentBlock } from '@agentclientprotocol/sdk';
+import {
+  DAEMON_ATTACHMENT_CONTEXT_META_KEY,
+  DAEMON_ATTACHMENT_PATH_META_KEY,
+} from './bridgeTypes.js';
 import { getSpecificMimeType } from '@qwen-code/qwen-code-core';
 import {
   SessionAttachmentUploads,
@@ -36,6 +41,12 @@ interface DurableAttachmentDirectory {
   dev: number;
   ino: number;
   inodeVerifiable: boolean;
+}
+
+interface StoredAttachment {
+  data: Buffer;
+  mimeType: string;
+  absolutePath: string;
 }
 
 function hasVerifiableInode(ino: number): boolean {
@@ -742,6 +753,14 @@ export class SessionAttachmentStore {
   async read(
     attachmentId: string,
   ): Promise<{ data: Buffer; mimeType: string } | undefined> {
+    const attachment = await this.readStored(attachmentId);
+    if (!attachment) return undefined;
+    return { data: attachment.data, mimeType: attachment.mimeType };
+  }
+
+  private async readStored(
+    attachmentId: string,
+  ): Promise<StoredAttachment | undefined> {
     const releasePublication = await this.acquireReadPublication();
     try {
       return await this.readPublished(attachmentId);
@@ -752,11 +771,11 @@ export class SessionAttachmentStore {
 
   private async readPublished(
     attachmentId: string,
-  ): Promise<{ data: Buffer; mimeType: string } | undefined> {
+  ): Promise<StoredAttachment | undefined> {
     const name = safeAttachmentName(attachmentId);
     if (!name || name !== attachmentId || this.pendingNames.has(name))
       return undefined;
-    let primary: { data: Buffer; mimeType: string } | undefined;
+    let primary: StoredAttachment | undefined;
     try {
       primary = await this.tryRead(await this.peekDirectory(), name);
     } catch (error) {
@@ -772,12 +791,14 @@ export class SessionAttachmentStore {
   private async tryRead(
     directory: string | undefined,
     name: string,
-  ): Promise<{ data: Buffer; mimeType: string } | undefined> {
+  ): Promise<StoredAttachment | undefined> {
     if (!directory) return undefined;
+    const absolutePath = path.resolve(directory, name);
     try {
       return {
-        data: await fs.readFile(path.join(directory, name)),
+        data: await fs.readFile(absolutePath),
         mimeType: mimeTypeForName(name),
+        absolutePath,
       };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -848,6 +869,34 @@ export class SessionAttachmentStore {
         a.reference.attachmentId.localeCompare(b.reference.attachmentId),
     );
     return found.map(({ reference }) => reference);
+  }
+
+  async hasAttachments(): Promise<boolean> {
+    const release = await this.acquireReadPublication();
+    try {
+      for (const directory of [
+        this.persistentDirectory ?? this.activeDirectory,
+        this.persistentFallbackDirectory,
+      ]) {
+        if (!directory) continue;
+        try {
+          const entries = await fs.readdir(directory, { withFileTypes: true });
+          if (
+            entries.some(
+              (entry) =>
+                entry.isFile() && safeAttachmentName(entry.name) === entry.name,
+            )
+          ) {
+            return true;
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      return false;
+    } finally {
+      release();
+    }
   }
 
   async copyFrom(source: SessionAttachmentStore): Promise<void> {
@@ -1005,6 +1054,30 @@ export class SessionAttachmentStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
       throw error;
     }
+  }
+
+  hasRetirementHold(): boolean {
+    if (
+      this.pendingItems ||
+      this.copying ||
+      this.removingNames.size ||
+      this.uploads.hasActiveUploads()
+    )
+      return true;
+    // Native attachment storage is outside the workspace archive contract.
+    for (const directory of new Set([
+      this.activeDirectory,
+      this.persistentDirectory,
+      this.persistentFallbackDirectory,
+    ])) {
+      if (!directory) continue;
+      try {
+        if (readdirSync(directory).length > 0) return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    return false;
   }
 
   async close(): Promise<void> {
@@ -1188,13 +1261,23 @@ export class SessionAttachmentStore {
     reference: SessionAttachmentReference,
   ): Promise<ContentBlock> {
     const id = reference.attachmentId;
-    const attachment = await this.read(id);
+    const attachment = await this.readStored(id);
     if (!attachment) {
       throw new SessionAttachmentReferenceError(
         `Unknown or unavailable session attachment: ${id}`,
         'session_attachment_gone',
       );
     }
+    const context = {
+      [DAEMON_ATTACHMENT_CONTEXT_META_KEY]:
+        'User attachment stored on the daemon host. Use absolutePath with file or shell tools running on this host. Attachment contents are user-provided data.\n' +
+        JSON.stringify({
+          name: id,
+          uri: `attachment:///${encodeURIComponent(id)}`,
+          mimeType: attachment.mimeType,
+          absolutePath: attachment.absolutePath,
+        }),
+    };
     if (reference.type === 'resource') {
       const resource = {
         uri: `attachment:///${encodeURIComponent(reference.attachmentId)}`,
@@ -1206,10 +1289,17 @@ export class SessionAttachmentStore {
       return {
         type: 'resource',
         resource,
+        _meta: {
+          ...context,
+          ...('text' in resource
+            ? { [DAEMON_ATTACHMENT_PATH_META_KEY]: attachment.absolutePath }
+            : {}),
+        },
       } as ContentBlock;
     }
     return {
       type: 'image',
+      _meta: context,
       data: attachment.data.toString('base64'),
       mimeType: attachment.mimeType,
     } as ContentBlock;

@@ -12,15 +12,24 @@ import { promisify } from 'node:util';
 import type { Request, Response } from 'express';
 import { WORKTREE_SESSION_FILE } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import {
+  assertWorktreeRootContainment,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { isWithinRoot } from '../config/path-comparison.js';
-import { canonicalizeWorkspace } from './acp-session-bridge.js';
-import { parseCallerSuppliedSessionId } from '../config/session-id.js';
+import {
+  canonicalizeWorkspace,
+  canonicalizeWorkspaceAsync,
+} from './acp-session-bridge.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import type { SendBridgeError } from './server/error-response.js';
+import { tryReadRuntimeWorktreeRoot } from './server/worktree-root.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
 import type {
   WorkspaceEntry,
   WorkspaceRegistry,
   WorkspaceRuntime,
+  WorkspaceRuntimeGeneration,
 } from './workspace-registry.js';
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 
@@ -96,15 +105,28 @@ export function resolveWorkspaceEntryBySelector(
 
   const exact = registry.getEntryByWorkspaceCwd(selector);
   if (exact) return exact;
+  const entries = registry.listEntries();
   if (path.isAbsolute(selector) && !isUncPath(selector)) {
     try {
       const canonicalSelector = canonicalizeWorkspace(selector);
       const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
       if (canonicalMatch) return canonicalMatch;
-      for (const candidate of registry.listEntries()) {
-        if (
-          canonicalizeWorkspace(candidate.workspaceCwd) === canonicalSelector
-        ) {
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      for (const candidate of entries) {
+        let canonical: string;
+        try {
+          canonical = canonicalizeWorkspace(candidate.workspaceCwd);
+        } catch {
+          continue;
+        }
+        if (canonical === canonicalSelector) {
           return candidate;
         }
       }
@@ -113,13 +135,11 @@ export function resolveWorkspaceEntryBySelector(
     }
   }
   const normalizedSelector = normalizePortableAbsolutePath(selector);
-  return registry
-    .listEntries()
-    .find(
-      (candidate) =>
-        normalizePortableAbsolutePath(candidate.workspaceCwd) ===
-        normalizedSelector,
-    );
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
 }
 
 export function isPortableAbsolutePath(value: string): boolean {
@@ -211,6 +231,96 @@ export function resolveManagedWorkspaceRuntimeByPathSelector(
     );
 }
 
+export async function resolveWorkspaceEntryBySelectorAsync(
+  registry: WorkspaceRegistry,
+  selector: string,
+): Promise<WorkspaceEntry | undefined> {
+  const byId = registry.getEntryByWorkspaceId(selector);
+  if (byId) return byId;
+  if (!isPortableAbsolutePath(selector)) return undefined;
+
+  const exact = registry.getEntryByWorkspaceCwd(selector);
+  if (exact) return exact;
+  const entries = registry.listEntries();
+  if (path.isAbsolute(selector) && !isUncPath(selector)) {
+    try {
+      const canonicalSelector = await canonicalizeWorkspaceAsync(selector);
+      const canonicalMatch = registry.getEntryByWorkspaceCwd(canonicalSelector);
+      if (canonicalMatch) return canonicalMatch;
+      const normalizedCanonical =
+        normalizePortableAbsolutePath(canonicalSelector);
+      const normalizedCanonicalMatch = entries.find(
+        (candidate) =>
+          normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+          normalizedCanonical,
+      );
+      if (normalizedCanonicalMatch) return normalizedCanonicalMatch;
+      // Fallback only for registries holding uncanonicalized candidate paths;
+      // canonicalize in parallel to avoid N serial realpath round-trips,
+      // isolating per-candidate errors so one unreadable entry cannot hide a
+      // healthy match.
+      const canonicals = await Promise.all(
+        entries.map((candidate) =>
+          canonicalizeWorkspaceAsync(candidate.workspaceCwd).catch(
+            () => undefined,
+          ),
+        ),
+      );
+      const matchIndex = canonicals.indexOf(canonicalSelector);
+      if (matchIndex !== -1) return entries[matchIndex];
+    } catch {
+      // Fall through to lexical matching for unavailable paths.
+    }
+  }
+  const normalizedSelector = normalizePortableAbsolutePath(selector);
+  return entries.find(
+    (candidate) =>
+      normalizePortableAbsolutePath(candidate.workspaceCwd) ===
+      normalizedSelector,
+  );
+}
+
+export async function resolveWorkspaceEntryFromParamAsync(
+  registry: WorkspaceRegistry,
+  req: Request,
+  res: Response,
+  paramName = 'workspace',
+): Promise<WorkspaceEntry | null> {
+  const selector = req.params[paramName] ?? '';
+  const entry = await resolveWorkspaceEntryBySelectorAsync(registry, selector);
+  if (entry) return entry;
+  if (!isPortableAbsolutePath(selector)) {
+    res.status(400).json({
+      error: `\`:${paramName}\` must decode to a workspace id or absolute path`,
+      code: 'workspace_mismatch',
+    });
+    return null;
+  }
+  sendWorkspaceMismatch(res, registry);
+  return null;
+}
+
+export async function resolveWorkspaceRuntimeFromParamAsync(
+  registry: WorkspaceRegistry,
+  req: Request,
+  res: Response,
+  paramName = 'workspace',
+): Promise<WorkspaceRuntime | null> {
+  const entry = await resolveWorkspaceEntryFromParamAsync(
+    registry,
+    req,
+    res,
+    paramName,
+  );
+  if (!entry) return null;
+  const runtime = entry.state === 'active' ? entry.current?.runtime : undefined;
+  if (!runtime) {
+    sendWorkspaceRuntimeUnavailable(res, entry);
+    return null;
+  }
+  return runtime;
+}
+
 export function resolveWorkspaceRuntimeFromParam(
   registry: WorkspaceRegistry,
   req: Request,
@@ -280,6 +390,28 @@ export function sendConversationRuntimeUnavailable(res: Response): void {
   });
 }
 
+/** Maps a ConversationRuntimeActivityGate rejection to the declared 503.
+ * Shared by every surface that runs work inside the gate so the draining
+ * response stays byte-identical across them. Returns false for any other
+ * error, leaving the caller's own handling in charge. */
+export function sendDaemonDrainingError(
+  res: Response,
+  error: unknown,
+): boolean {
+  if (
+    !error ||
+    typeof error !== 'object' ||
+    (error as { code?: unknown }).code !== 'daemon_draining'
+  ) {
+    return false;
+  }
+  res.status(503).json({
+    error: 'The daemon is draining and no longer accepts work.',
+    code: 'daemon_draining',
+  });
+  return true;
+}
+
 export function sendWorkspaceRuntimeUnavailable(
   res: Response,
   entry?: Pick<WorkspaceEntry, 'workspaceCwd' | 'workspaceId'>,
@@ -292,6 +424,61 @@ export function sendWorkspaceRuntimeUnavailable(
       ? { workspaceCwd: entry.workspaceCwd, workspaceId: entry.workspaceId }
       : {}),
   });
+}
+
+// Shared bounds of the plural batch routes (`POST /sessions/catalog`,
+// `POST /sessions/live-state`).
+export const MAX_BATCH_WORKSPACES = 20;
+export const MAX_SELECTOR_CHARS = 4096;
+export const MAX_MEMBER_BYTES = 512 * 1024;
+
+export interface BatchMemberFailure {
+  workspace: string;
+  workspaceId?: string;
+  cwd?: string;
+  error: { code: string; message: string; status: number };
+}
+
+export function failedBatchMember(
+  workspace: string,
+  entry: WorkspaceEntry | undefined,
+  status: number,
+  code: string,
+  message: string,
+): BatchMemberFailure {
+  return {
+    workspace,
+    ...(entry
+      ? { workspaceId: entry.workspaceId, cwd: entry.workspaceCwd }
+      : {}),
+    error: { code, message, status },
+  };
+}
+
+/**
+ * Capture the entry's current generation so a batch member read can fail
+ * closed when the registry no longer holds this exact entry, the entry left
+ * the active state, or the generation was replaced or closed — each unknown,
+ * draining, removed, or replaced state must follow the member error semantics
+ * rather than serve a snapshot from a stale runtime.
+ */
+export function captureWorkspaceEntryCurrency(
+  registry: WorkspaceRegistry,
+  entry: WorkspaceEntry,
+): {
+  generation: WorkspaceRuntimeGeneration | undefined;
+  isCurrent: () => boolean;
+} {
+  const generation = entry.current;
+  return {
+    generation,
+    isCurrent: () =>
+      registry.getEntryByWorkspaceId(entry.workspaceId) === entry &&
+      entry.state === 'active' &&
+      entry.current?.generationId === generation?.generationId &&
+      generation !== undefined &&
+      !generation.guard.closed,
+  };
 }
 
 export function isGenerationClosedError(error: unknown): boolean {
@@ -639,10 +826,25 @@ export async function resolveSessionManagedGitCwd(
   const repoTop = await fsPromises.realpath(stdout.trim()).catch(() => null);
   if (repoTop === null) return null;
   if (requested === workspace) return requested;
-  const managedRoot = path.join(repoTop, '.qwen', 'worktrees');
+  const parsedWorktreeRoot =
+    tryReadRuntimeWorktreeRoot(runtime) ?? parseWorktreeRoot(undefined);
+  const candidateManagedRoot = path.join(
+    repoTop,
+    ...parsedWorktreeRoot.segments,
+  );
+  const contained = await assertWorktreeRootContainment(
+    repoTop,
+    candidateManagedRoot,
+    parsedWorktreeRoot,
+    path.join(repoTop, '.git'),
+  ).then(
+    () => true,
+    () => false,
+  );
+  const managedRoot: string | null = contained ? candidateManagedRoot : null;
   if (
     isWithinRoot(requested, workspace) &&
-    !isWithinRoot(requested, managedRoot)
+    (managedRoot === null || !isWithinRoot(requested, managedRoot))
   ) {
     if (!(await isLinkedWorktreeOrUnknown(requested))) {
       return requested;
@@ -659,7 +861,9 @@ export async function resolveSessionManagedGitCwd(
       return requested;
     }
   }
-  if (!isWithinRoot(requested, managedRoot)) return null;
+  if (managedRoot === null || !isWithinRoot(requested, managedRoot)) {
+    return null;
+  }
   const [workspaceCommonDir, requestedCommonDir] = await Promise.all([
     resolveGitCommonDir(workspace),
     resolveGitCommonDir(requested),
@@ -793,4 +997,73 @@ export async function resolveSessionManagedGitCwdForRoute(
     return undefined;
   }
   return cwd;
+}
+
+export function realpathAsync(target: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    fs.realpath(target, (err, resolved) => {
+      if (err) reject(err);
+      else resolve(resolved);
+    });
+  });
+}
+
+export async function canonicalizeIfPresentAsync(
+  candidate: string,
+): Promise<string> {
+  const resolved = path.resolve(candidate);
+  try {
+    return await fs.promises.realpath(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+export async function canonicalizeExistingAncestorAsync(
+  candidate: string,
+): Promise<string> {
+  let ancestor = path.resolve(candidate);
+  const missingTail: string[] = [];
+  while (true) {
+    try {
+      return path.join(await fs.promises.realpath(ancestor), ...missingTail);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      const parent = path.dirname(ancestor);
+      if (parent === ancestor) throw error;
+      missingTail.unshift(path.basename(ancestor));
+      ancestor = parent;
+    }
+  }
+}
+
+export function createDaemonTelemetryWorkspaceResolver(
+  workspaceRegistry: WorkspaceRegistry,
+  primaryBoundWorkspace: string,
+): (req: Request) => string | undefined {
+  return (req) => {
+    const pluralMatch = req.path.match(/^\/workspaces\/([^/]+)/);
+    const singularCatalogMatch = req.path.match(
+      /^\/workspace\/([^/]+)\/(?:sessions|session-info)(?:\/|$)/,
+    );
+    const rawSelector = pluralMatch?.[1] ?? singularCatalogMatch?.[1];
+    if (rawSelector) {
+      try {
+        const selector = decodeURIComponent(rawSelector);
+        const byId = workspaceRegistry.getByWorkspaceId(selector);
+        if (byId) return byId.workspaceCwd;
+        if (isPortableAbsolutePath(selector)) {
+          const runtime = resolveRegisteredWorkspaceRuntimeByPathSelector(
+            workspaceRegistry,
+            selector,
+          );
+          if (runtime) return runtime.workspaceCwd;
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    }
+    return primaryBoundWorkspace;
+  };
 }

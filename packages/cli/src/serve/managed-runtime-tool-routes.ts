@@ -24,6 +24,7 @@ import {
   ManagedMcpToolUnknownError,
   type ManagedToolReference,
 } from './managed-runtime-tool-executor.js';
+import { CONFINEMENT_DENIED } from './managed-private-root.js';
 import { ManagedMcpError } from './managed-mcp-runtime.js';
 
 const REFERENCE_KEYS = Object.freeze([
@@ -133,7 +134,9 @@ export function registerManagedRuntimeToolRoutes(
       }
       if (!executor.hasTool(toolName)) {
         res.status(409).json({
-          code: 'managed_runtime_identity_conflict',
+          code: executor.isConfined
+            ? CONFINEMENT_DENIED
+            : 'managed_runtime_identity_conflict',
           error: 'Managed Runtime does not admit this tool.',
         });
         return;
@@ -242,6 +245,40 @@ export function registerManagedRuntimeToolRoutes(
           protocolVersion: 2,
           state: view.state,
           ...(view.state === 'settled' ? { result: view.result } : {}),
+        });
+      } catch (error) {
+        if (error instanceof ManagedToolConflictError) {
+          res.status(409).json({ code: error.code, error: error.message });
+          return;
+        }
+        throw error;
+      }
+    },
+    handleManagedRuntimeJsonError,
+  );
+
+  app.post(
+    routes.get('acknowledge')!.path,
+    managedRuntimeNoStore,
+    authorizeManagedRuntime(identity),
+    nameManagedRuntimeIncarnation(identity),
+    managedRuntimeJsonBody(routes.get('acknowledge')!.requestBodyLimitBytes),
+    (req: express.Request, res: express.Response) => {
+      const body = parseClosedBody(req.body, ['protocolVersion', 'reference']);
+      const reference = body && parseReference(body['reference']);
+      if (!body || !reference) {
+        invalid(res);
+        return;
+      }
+      try {
+        const view = executor.acknowledge(reference);
+        if (!view) {
+          res.status(200).json({ protocolVersion: 2, state: 'unknown' });
+          return;
+        }
+        res.status(200).json({
+          protocolVersion: 2,
+          state: view.state,
         });
       } catch (error) {
         if (error instanceof ManagedToolConflictError) {

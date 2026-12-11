@@ -33,6 +33,25 @@ import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
 export type PermissionFlowPermission = PermissionDecision;
 
+/** Plan constrains actions while Shell keeps the selected execution policy. */
+export function getToolApprovalMode(
+  config: Config,
+  toolName: string,
+): ApprovalMode {
+  const mode = config.getApprovalMode();
+  if (
+    mode === ApprovalMode.PLAN &&
+    (toolName === ToolNames.SHELL || toolName === ToolNames.MONITOR)
+  ) {
+    return (
+      config.getPlanExecutionMode?.() ??
+      config.getPrePlanMode?.() ??
+      ApprovalMode.DEFAULT
+    );
+  }
+  return mode;
+}
+
 export interface PermissionFlowResult {
   /** The tool's intrinsic L3 permission before PermissionManager rules. */
   defaultPermission: PermissionFlowPermission;
@@ -79,6 +98,7 @@ export async function evaluatePermissionFlow(
     invocation.getPermissionMatchParams?.() ?? toolParams,
     config.getTargetDir?.() ?? '',
     invocation.permissionAliases,
+    invocation.mcpIdentity,
   );
   const { finalPermission, pmForcedAsk } = await evaluatePermissionRules(
     pm,

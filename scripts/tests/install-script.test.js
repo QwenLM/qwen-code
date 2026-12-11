@@ -16,6 +16,7 @@ const {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -91,7 +92,6 @@ describe('installation scripts', () => {
     expect(script).toContain('COLORTERM');
     expect(script).toContain('installed successfully, to start:');
     expect(script).toContain('cd <project>');
-    expect(script).toContain('uninstall-qwen-standalone.sh');
     expect(script).not.toContain('rm -rf $(shell_quote "${install_dir}")');
   });
 
@@ -495,7 +495,10 @@ describe('installation scripts', () => {
     expect(prepared.command).toBe(
       'set "PROCESSOR_ARCHITECTURE=AMD64" && set "PROCESSOR_ARCHITEW6432=" && set "PSModulePath=C:\\PowerShell\\7\\Modules" && call "C:\\tools\\install-qwen-standalone.bat"',
     );
-    expect(prepared.env).toEqual({ Path: 'C:\\fake-bin' });
+    expect(prepared.env).toEqual({
+      Path: 'C:\\fake-bin',
+      QWEN_NO_MODIFY_PATH: '1',
+    });
   });
 
   it('creates PowerShell validation scripts with a ps1 extension', () => {
@@ -763,15 +766,16 @@ describe('standalone release packaging', () => {
     expect(allowedBlock).not.toBeNull();
     expect(npmOnlyBlock).not.toBeNull();
     for (const entry of entries) {
-      if (entry.includes('*')) {
+      const topLevelEntry = entry.split('/')[0];
+      if (topLevelEntry.includes('*')) {
         // Glob entries (today: '*.sb') are covered by
         // DIST_ALLOWED_ENTRY_PATTERNS rather than a literal name.
         expect(packageScript).toContain('DIST_ALLOWED_ENTRY_PATTERNS');
         continue;
       }
       const known =
-        allowedBlock[1].includes(`'${entry}'`) ||
-        npmOnlyBlock[1].includes(`'${entry}'`);
+        allowedBlock[1].includes(`'${topLevelEntry}'`) ||
+        npmOnlyBlock[1].includes(`'${topLevelEntry}'`);
       expect(known, `npm files entry '${entry}' unknown to packager`).toBe(
         true,
       );
@@ -793,6 +797,16 @@ describe('standalone release packaging', () => {
       expect(allowedBlock[1]).toContain(`'${asset}'`);
       expect(npmOnlyBlock[1]).not.toContain(`'${asset}'`);
       expect(requiredBlock[1]).toContain(`'${asset}'`);
+    }
+    expect(allowedBlock[1]).toContain("'generated-ui'");
+    expect(npmOnlyBlock[1]).not.toContain("'generated-ui'");
+    for (const asset of [
+      'main.js',
+      'app.html',
+      'skills/generated-ui/SKILL.md',
+      'THIRD_PARTY_NOTICES.txt',
+    ]) {
+      expect(requiredBlock[1]).toContain(`'generated-ui/${asset}'`);
     }
   });
 
@@ -936,6 +950,40 @@ describe('standalone release packaging', () => {
     }
   });
 
+  it('keeps retrying a transient download until a later attempt succeeds', async () => {
+    const { downloadWithRetry } = await import(standaloneReleaseScriptUrl);
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-download-retry-'));
+    const destination = path.join(tmpDir, 'node-v22.0.0-linux-x64.tar.xz');
+    const sleepImpl = vi.fn(async () => {});
+    const fetchImpl = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockRejectedValueOnce(new Error('fetch failed'))
+      .mockResolvedValueOnce(new Response('runtime-bytes'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    try {
+      await downloadWithRetry(
+        'https://nodejs.org/dist/v22.0.0/node-v22.0.0-linux-x64.tar.xz',
+        destination,
+        { fetchImpl, sleepImpl },
+      );
+
+      // A fourth transient failure must still leave one attempt, and a
+      // success on the final attempt must still write the destination.
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+      expect(sleepImpl.mock.calls.map(([ms]) => ms)).toEqual([
+        5_000, 10_000, 20_000, 40_000,
+      ]);
+      expect(readFileSync(destination, 'utf8')).toBe('runtime-bytes');
+    } finally {
+      warnSpy.mockRestore();
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   it('re-downloads a runtime archive that fails verification', async () => {
     const { downloadWithRetry } = await import(standaloneReleaseScriptUrl);
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-download-retry-'));
@@ -981,8 +1029,10 @@ describe('standalone release packaging', () => {
           { fetchImpl, sleepImpl },
         ),
       ).rejects.toThrow(/Failed to download/);
-      expect(fetchImpl).toHaveBeenCalledTimes(3);
-      expect(sleepImpl.mock.calls.map(([ms]) => ms)).toEqual([5_000, 10_000]);
+      expect(fetchImpl).toHaveBeenCalledTimes(5);
+      expect(sleepImpl.mock.calls.map(([ms]) => ms)).toEqual([
+        5_000, 10_000, 20_000, 40_000,
+      ]);
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
@@ -1067,7 +1117,7 @@ describe('standalone release packaging', () => {
         ).rejects.toThrow(
           `ERROR: ${label} SHASUMS256.txt does not list ${missingArchives.join(', ')}`,
         );
-        expect(fetchImpl).toHaveBeenCalledTimes(3);
+        expect(fetchImpl).toHaveBeenCalledTimes(5);
       } finally {
         rmSync(tmpDir, { recursive: true, force: true });
       }
@@ -1164,7 +1214,7 @@ describe('standalone release packaging', () => {
     expect(normalised).toMatch(
       /downloadRuntimeChecksums\(\{[^;]*expectedArchives: RELEASE_TARGETS\.map/,
     );
-    expect(normalised).toContain('const MAX_DOWNLOAD_ATTEMPTS = 3;');
+    expect(normalised).toContain('const MAX_DOWNLOAD_ATTEMPTS = 5;');
     expect(normalised).toContain('const INITIAL_DOWNLOAD_BACKOFF_MS = 5_000;');
     expect(normalised).toContain('const DOWNLOAD_TIMEOUT_MS = 120_000;');
     expect(normalised).toContain('AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS)');
@@ -1371,6 +1421,28 @@ describe('standalone release packaging', () => {
     expect(installBatchSource).toContain('QWEN_INSTALLER_PARENT_POWERSHELL');
     expect(installBatchSource).toContain(
       'Final PATH refresh is handled by the PowerShell entrypoint.',
+    );
+  });
+
+  it('persists the Windows install bin unless PATH updates are disabled', () => {
+    const script = readScript(
+      'scripts/installation/install-qwen-standalone.bat',
+    );
+    const maybeUpdatePath = readBatchRoutine(script, 'MaybeUpdatePath');
+
+    expect(script).toContain(
+      'if not "!EXTRA_BIN!"=="" if /i not "!NO_MODIFY_PATH!"=="1" (',
+    );
+    expect(script).toContain(
+      'call :PrintFinalInstructions "!INSTALL_BIN_DIR!" "!INSTALL_DIR!" "standalone"',
+    );
+    expect(script).toContain('call :MaybeUpdatePath "!EXTRA_BIN!"');
+    expect(maybeUpdatePath).toContain('set "QWEN_PATH_SCOPE=!PATH_SCOPE!"');
+    expect(maybeUpdatePath).toContain(
+      "$target = if ($scope -ieq 'machine') { 'Machine' } else { 'User' }",
+    );
+    expect(maybeUpdatePath).toContain(
+      "[Environment]::SetEnvironmentVariable('Path', $newPath, $target)",
     );
   });
 
@@ -2195,6 +2267,42 @@ describe('standalone release packaging', () => {
     }
   });
 
+  it.each([
+    'main.js',
+    'app.html',
+    'skills/generated-ui/SKILL.md',
+    'THIRD_PARTY_NOTICES.txt',
+  ])('requires the standalone Generated UI asset %s', (asset) => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+    try {
+      rmSync(path.resolve('dist/generated-ui', asset));
+      const archive = path.join(tmpDir, 'runtime.tar.gz');
+      writeFileSync(
+        archive,
+        'Not extracted before required assets are checked.',
+      );
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          [
+            'scripts/create-standalone-package.js',
+            '--target',
+            'linux-x64',
+            '--node-archive',
+            archive,
+            '--out-dir',
+            path.join(tmpDir, 'out'),
+          ],
+          { stdio: 'pipe' },
+        ),
+      ).toThrow(/Required dist asset missing: .*generated-ui/);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
+
   itWithZip('packages a win-x64 standalone archive', () => {
     const createdDist = ensureMinimalDist();
     const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
@@ -2230,6 +2338,9 @@ describe('standalone release packaging', () => {
         existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
       ).toBe(true);
       expect(
+        readScript(path.join(extractDir, 'qwen-code', 'lib', 'mod-worker.js')),
+      ).toBe('export {};\n');
+      expect(
         existsSync(
           path.join(extractDir, 'qwen-code', 'lib', 'execution-worker.js'),
         ),
@@ -2240,6 +2351,18 @@ describe('standalone release packaging', () => {
       const shim = readScript(
         path.join(extractDir, 'qwen-code', 'bin', 'qwen.cmd'),
       );
+      for (const asset of [
+        'main.js',
+        'app.html',
+        'skills/generated-ui/SKILL.md',
+        'THIRD_PARTY_NOTICES.txt',
+      ]) {
+        expect(
+          readScript(
+            path.join(extractDir, 'qwen-code/lib/generated-ui', asset),
+          ),
+        ).toBe('generated-ui asset\n');
+      }
       expect(shim).toContain(
         'set "QWEN_CODE_LAUNCHER_PATH=%ROOT%\\bin\\qwen.cmd"',
       );
@@ -2293,6 +2416,40 @@ describe('standalone release packaging', () => {
       expect(
         existsSync(path.join(extractDir, 'qwen-code', 'lib', 'patches')),
       ).toBe(false);
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+      restoreMinimalDist(createdDist);
+    }
+  });
+
+  itWithZip('skips a retired export renderer pair left in dist', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+
+    try {
+      writeFileSync('dist/export-transcript-document.js', 'stale\n');
+      writeFileSync('dist/export-transcript-document.css', 'stale\n');
+      const outDir = path.join(tmpDir, 'out');
+      execFileSync(
+        'node',
+        [
+          'scripts/create-standalone-package.js',
+          '--target',
+          'win-x64',
+          '--node-archive',
+          createFakeWindowsNodeArchive(tmpDir),
+          '--out-dir',
+          outDir,
+          '--version',
+          '0.0.0-test',
+        ],
+        { stdio: 'pipe' },
+      );
+
+      const extractDir = path.join(tmpDir, 'extract');
+      mkdirSync(extractDir, { recursive: true });
+      extractZipForTest(path.join(outDir, 'qwen-code-win-x64.zip'), extractDir);
+
       expect(
         existsSync(
           path.join(
@@ -2430,6 +2587,11 @@ describe('standalone release packaging', () => {
         expect(
           existsSync(path.join(extractDir, 'qwen-code', 'lib', 'cli-entry.js')),
         ).toBe(true);
+        expect(
+          readScript(
+            path.join(extractDir, 'qwen-code', 'lib', 'mod-worker.js'),
+          ),
+        ).toBe('export {};\n');
         const shim = readScript(
           path.join(extractDir, 'qwen-code', 'bin', 'qwen'),
         );
@@ -2500,6 +2662,67 @@ describe('standalone release packaging', () => {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  itOnUnix(
+    'packages only the matching target vendored binaries into lib/vendor',
+    () => {
+      const createdDist = ensureMinimalDist();
+      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+
+      try {
+        const archive = packageFakeStandalone(tmpDir);
+        const extractDir = path.join(tmpDir, 'extract');
+        mkdirSync(extractDir, { recursive: true });
+        execFileSync('tar', ['-xzf', archive, '-C', extractDir], {
+          stdio: 'ignore',
+        });
+
+        const libVendor = path.join(extractDir, 'qwen-code', 'lib', 'vendor');
+        expect(
+          existsSync(path.join(libVendor, 'ripgrep', 'x64-linux', 'rg')),
+        ).toBe(true);
+        expect(
+          existsSync(
+            path.join(
+              libVendor,
+              'session-scan',
+              'x64-linux',
+              'qwen-session-scan',
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          existsSync(
+            path.join(
+              libVendor,
+              'landlock-run',
+              'x64-linux',
+              'qwen-landlock-run',
+            ),
+          ),
+        ).toBe(true);
+        expect(
+          existsSync(path.join(libVendor, 'ripgrep', 'arm64-darwin', 'rg')),
+        ).toBe(false);
+        expect(
+          existsSync(path.join(libVendor, 'ripgrep', 'x64-win32', 'rg.exe')),
+        ).toBe(false);
+        expect(
+          existsSync(
+            path.join(
+              libVendor,
+              'session-scan',
+              'arm64-darwin',
+              'qwen-session-scan',
+            ),
+          ),
+        ).toBe(false);
+      } finally {
+        restoreMinimalDist(createdDist);
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   itOnUnix('packages only the matching clipboard native addon', () => {
     const createdDist = ensureMinimalDist();
@@ -2581,9 +2804,9 @@ describe('standalone release packaging', () => {
     }
   });
 
-  itOnUnix(
-    'fails the release build when a node-pty prebuild is missing',
-    () => {
+  itOnUnix.each(['node', 'bun'])(
+    'fails the release build when a node-pty prebuild is missing under %s',
+    (runtime) => {
       const createdDist = ensureMinimalDist();
       const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
@@ -2600,6 +2823,7 @@ describe('standalone release packaging', () => {
             {},
             {
               nativeModulesDir,
+              runtime,
               env: { QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1' },
             },
           ),
@@ -2707,6 +2931,46 @@ describe('standalone release packaging', () => {
     },
   );
 
+  itWithZip('omits node-pty only from the win-x64 bun archive', () => {
+    const createdDist = ensureMinimalDist();
+    const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
+    try {
+      const nativeModulesDir = createFakeNodePtyModules(tmpDir, {
+        prebuildDirName: 'win32-x64',
+        clipboard: '@teddyzhu/clipboard-win32-x64-msvc',
+      });
+      const archive = packageFakeStandalone(
+        tmpDir,
+        {},
+        {
+          nativeModulesDir,
+          runtime: 'bun',
+          target: 'win-x64',
+          nodeArchive: createFakeBunArchive(tmpDir, { target: 'win-x64' }),
+          env: { QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '1' },
+        },
+      );
+      const extractDir = path.join(tmpDir, 'extract');
+      mkdirSync(extractDir, { recursive: true });
+      extractZipForTest(archive, extractDir);
+      const scope = path.join(
+        extractDir,
+        'qwen-code',
+        'lib',
+        'node_modules',
+        '@lydell',
+      );
+      expect(existsSync(path.join(scope, 'node-pty'))).toBe(false);
+      expect(existsSync(path.join(scope, 'node-pty-win32-x64'))).toBe(false);
+      expect(
+        existsSync(path.join(extractDir, 'qwen-code', 'bun', 'bun.exe')),
+      ).toBe(true);
+    } finally {
+      restoreMinimalDist(createdDist);
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
   itOnUnix(
     'packages the bun flavor as an opentui-preview archive with a renderer-default shim',
     () => {
@@ -2714,6 +2978,7 @@ describe('standalone release packaging', () => {
       const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-package-test-'));
 
       try {
+        const nativeModulesDir = createFakeNodePtyModules(tmpDir);
         const bunOutDir = path.join(tmpDir, 'out-bun');
         mkdirSync(bunOutDir, { recursive: true });
         execFileSync(
@@ -2730,8 +2995,16 @@ describe('standalone release packaging', () => {
             '0.0.0-smoke',
             '--runtime',
             'bun',
+            '--native-modules-dir',
+            nativeModulesDir,
           ],
-          { stdio: 'pipe' },
+          {
+            stdio: 'pipe',
+            env: {
+              ...process.env,
+              QWEN_STANDALONE_REQUIRE_NODE_PTY_PREBUILD: '',
+            },
+          },
         );
 
         const archive = path.join(
@@ -2745,6 +3018,26 @@ describe('standalone release packaging', () => {
         });
 
         const packageRoot = path.join(extractDir, 'qwen-code');
+        const ptyScope = path.join(
+          packageRoot,
+          'lib',
+          'node_modules',
+          '@lydell',
+        );
+        expect(
+          existsSync(path.join(ptyScope, 'node-pty', 'lib', 'index.js')),
+        ).toBe(true);
+        expect(
+          readScript(
+            path.join(
+              ptyScope,
+              'node-pty-linux-x64',
+              'prebuilds',
+              'linux-x64',
+              'pty.node',
+            ),
+          ),
+        ).toBe('native\n');
         const shim = readScript(path.join(packageRoot, 'bin', 'qwen'));
         expect(shim).toContain(
           'export QWEN_TUI_RENDERER="${QWEN_TUI_RENDERER:-opentui}"',
@@ -2815,13 +3108,30 @@ describe('standalone release packaging', () => {
 
     try {
       const archiveRoot = path.join(tmpDir, 'pkg');
-      mkdirSync(path.join(archiveRoot, 'qwen-code', 'bin'), {
-        recursive: true,
-      });
+      const packageRoot = path.join(archiveRoot, 'qwen-code');
+      for (const directory of ['bin', 'bun/bin', 'node/bin', 'lib']) {
+        mkdirSync(path.join(packageRoot, directory), { recursive: true });
+      }
       writeFileSync(
-        path.join(archiveRoot, 'qwen-code', 'bin', 'qwen'),
-        '#!/usr/bin/env sh\n',
+        path.join(packageRoot, 'manifest.json'),
+        JSON.stringify({
+          name: '@qwen-code/qwen-code',
+          version: '0.0.1',
+          runtime: 'bun',
+          target: `${process.platform}-${process.arch}`,
+        }),
       );
+      writeFileSync(
+        path.join(packageRoot, 'lib/package.json'),
+        '{"type":"module"}',
+      );
+      for (const file of ['lib/cli.js', 'lib/cli-entry.js']) {
+        writeFileSync(path.join(packageRoot, file), 'export {};\n');
+      }
+      for (const file of ['bin/qwen', 'bun/bin/bun', 'node/bin/node']) {
+        writeFileSync(path.join(packageRoot, file), '#!/usr/bin/env sh\n');
+        chmodSync(path.join(packageRoot, file), 0o755);
+      }
       const archive = path.join(
         tmpDir,
         'qwen-code-linux-x64-opentui-preview.tar.gz',
@@ -3055,14 +3365,19 @@ describe('standalone release packaging', () => {
     );
     expect(releaseWorkflow).not.toContain('package:hosted-installation');
 
-    // sync-release-to-oss.yml handles OSS sync triggered by release publish
+    // sync-release-to-oss.yml handles OSS sync triggered by release publish;
+    // its job guard is pinned exactly in release-sdk-workflow.test.js.
     expect(ossWorkflow).toContain(
-      'npm run package:hosted-installation -- --out-dir dist/installation',
+      'node scripts/build-hosted-installation-assets.js --out-dir dist/installation',
     );
-    expect(ossWorkflow).toContain('--list-release-asset-paths');
+    // The prepare job verifies the downloaded directory; the sync job re-derives
+    // the upload set from the authoritative SHA256SUMS on the GitHub Release, so
+    // no prepare-produced manifest crosses the artifact boundary.
     expect(ossWorkflow).toContain(
-      'npm run verify:installation-release -- --dir dist/standalone',
+      'node scripts/verify-installation-release.js --dir dist/standalone ${PREVIEW_ARGS}',
     );
+    expect(ossWorkflow).not.toContain('--list-release-asset-paths');
+    expect(ossWorkflow).not.toContain('dist/release-assets.txt');
     expect(ossWorkflow).toContain('if [ -f pnpm-lock.yaml ]');
     expect(ossWorkflow).toContain('corepack pnpm install --frozen-lockfile');
     expect(ossWorkflow).toContain('npm ci --no-audit --progress=false');
@@ -3073,10 +3388,48 @@ describe('standalone release packaging', () => {
     // asking a pre-flavor tag for preview archives fails the sync.
     expect(ossWorkflow).not.toContain('vars.OPENTUI_PREVIEW_RELEASE_ENABLED');
     expect(ossWorkflow).toContain('dist/standalone/*-opentui-preview.*');
-    expect(ossWorkflow).toContain('steps.flavor.outputs.preview_args');
+    // The preview flavour is consumed inside prepare via the step output, not
+    // advertised as a job output that nothing reads.
+    expect(ossWorkflow).toContain(
+      "PREVIEW_ARGS: '${{ steps.flavor.outputs.preview_args }}'",
+    );
+    expect(ossWorkflow).not.toContain(
+      "preview_args: '${{ steps.flavor.outputs.preview_args }}'",
+    );
     expect(ossWorkflow).toContain('--include-opentui-preview');
-    expect(ossWorkflow).toContain('secrets.ALIYUN_OSS_ACCESS_KEY_ID');
-    expect(ossWorkflow).toContain('secrets.ALIYUN_OSS_ACCESS_KEY_SECRET');
+    expect(ossWorkflow).toContain("id-token: 'write'");
+    const syncJobSection = ossWorkflow.slice(ossWorkflow.indexOf('\n  sync:'));
+    expect(syncJobSection).toContain("name: 'production-release'");
+    expect(syncJobSection).toContain("id-token: 'write'");
+    expect(syncJobSection).not.toContain('pnpm install');
+    expect(syncJobSection).not.toContain('npm ci');
+    expect(syncJobSection).toContain(
+      "name: 'Package Hosted Installation Assets'",
+    );
+    // The STS session token must reach ossutil config, and the OIDC step must
+    // run before the config step consumes its outputs.
+    expect(syncJobSection).toContain('-t "${ALIBABA_CLOUD_SECURITY_TOKEN}"');
+    expect(
+      syncJobSection.indexOf("name: 'Authenticate to Aliyun via OIDC'"),
+    ).toBeLessThan(
+      syncJobSection.indexOf("name: 'Configure Aliyun OSS Credentials'"),
+    );
+    const prepareJobSection = ossWorkflow.slice(
+      0,
+      ossWorkflow.indexOf('\n  sync:'),
+    );
+    expect(prepareJobSection).not.toContain("id-token: 'write'");
+    expect(prepareJobSection).not.toContain("name: 'production-release'");
+    expect(prepareJobSection).not.toContain(
+      "name: 'Package Hosted Installation Assets'",
+    );
+    expect(ossWorkflow).toContain(
+      'aliyun/configure-aliyun-credentials-action@1e5248c8d5d93a8781ac344a68e19a43341e79e6',
+    );
+    expect(ossWorkflow).toContain('vars.ALIYUN_OIDC_PROVIDER_ARN');
+    expect(ossWorkflow).toContain('vars.ALIYUN_OSS_ROLE_ARN');
+    expect(ossWorkflow).not.toContain('secrets.ALIYUN_OSS_ACCESS_KEY_ID');
+    expect(ossWorkflow).not.toContain('secrets.ALIYUN_OSS_ACCESS_KEY_SECRET');
     expect(ossWorkflow).toContain('vars.ALIYUN_OSS_BUCKET');
     expect(ossWorkflow).toContain('vars.ALIYUN_OSS_ENDPOINT');
     expect(ossWorkflow).toContain('vars.OSSUTIL_URL');
@@ -3128,6 +3481,21 @@ describe('standalone release packaging', () => {
     const syncStep = ossWorkflow.slice(syncStepIndex, verifyStepIndex);
     expect(syncStep).not.toContain('dist/installation/');
     expect(syncStep).not.toContain('installation/install-qwen-standalone.sh');
+    // The prepared assets cross the untrusted prepare→sync artifact boundary, so
+    // the privileged job re-derives the upload set from the authoritative
+    // SHA256SUMS on the GitHub Release and requires the prepared copy to match
+    // it byte-for-byte, instead of trusting a prepare-produced manifest.
+    expect(syncStep).toContain(
+      'gh release download "${RELEASE_TAG}" --dir "${authoritative_dir}" --pattern \'SHA256SUMS\'',
+    );
+    expect(syncStep).toContain(
+      'cmp -s "dist/standalone/SHA256SUMS" "${authoritative_dir}/SHA256SUMS"',
+    );
+    expect(syncStep).toContain('standalone_root="$(realpath dist/standalone)"');
+    expect(syncStep).toContain(
+      'release_assets+=( "${standalone_root}/SHA256SUMS" )',
+    );
+    expect(syncStep).not.toContain('mapfile -t release_assets');
     const syncHostedStep = ossWorkflow.slice(
       syncHostedStepIndex,
       verifyHostedStepIndex,
@@ -3149,9 +3517,6 @@ describe('standalone release packaging', () => {
     );
     expect(syncHostedStep).toContain('--prefix "installation/${RELEASE_TAG}"');
     expect(syncHostedStep).toContain('--prefix "installation"');
-    expect(syncHostedStep).toContain(
-      'dist/installation/install-qwen-standalone.sh',
-    );
     const uploadScript = readScript('scripts/upload-aliyun-oss-assets.js');
     expect(uploadScript).toContain("'--acl'");
     expect(uploadScript).toContain("'public-read'");
@@ -3159,7 +3524,18 @@ describe('standalone release packaging', () => {
       'curl -fsSL --connect-timeout 15 --max-time 300 "${OSSUTIL_URL}"',
     );
     expect(ossWorkflow).toContain(
-      'npm run verify:installation-release -- --base-url "${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"',
+      'base_url="${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"',
+    );
+    // The published HTTPS base must be exercised without a redirect or a
+    // plain-http fallback, matching the installers that hardcode that URL.
+    expect(ossWorkflow).toContain(
+      'curl -fsSL --proto \'=https\' --max-redirs 0 --connect-timeout 15 --max-time 300 "${base_url}/SHA256SUMS"',
+    );
+    expect(ossWorkflow).toContain(
+      'cmp -s "dist/standalone/SHA256SUMS" "${release_tmp_dir}/SHA256SUMS"',
+    );
+    expect(ossWorkflow).toContain(
+      '(cd "${release_tmp_dir}" && sha256sum -c SHA256SUMS)',
     );
     expect(ossWorkflow).toContain(
       'latest_version="$(curl -fsSL --connect-timeout 15 --max-time 300 "${ALIYUN_OSS_PUBLIC_BASE_URL}/releases/qwen-code/latest/VERSION" | tr -d',
@@ -3197,6 +3573,117 @@ describe('standalone release packaging', () => {
     );
   });
 
+  itOnUnix(
+    'uploads only archives matching the GitHub Release checksums',
+    () => {
+      const workflow = parse(
+        readScript('.github/workflows/sync-release-to-oss.yml'),
+      );
+      const syncStep = workflow.jobs.sync.steps.find(
+        (step) => step.name === 'Sync Release Assets to Aliyun OSS',
+      ).run;
+
+      const tmpDir = mkdtempSync(path.join(tmpdir(), 'qwen-oss-sync-'));
+      const bin = path.join(tmpDir, 'bin');
+      mkdirSync(bin, { recursive: true });
+      const standaloneDir = path.join(tmpDir, 'dist', 'standalone');
+      mkdirSync(standaloneDir, { recursive: true });
+
+      const assetNames = [
+        'qwen-code-linux-x64.tar.gz',
+        'qwen-code-darwin-x64.tar.gz',
+      ];
+      const checksumContent = `${assetNames
+        .map((name) => {
+          writeFileSync(path.join(standaloneDir, name), `${name}\n`);
+          const hash = crypto
+            .createHash('sha256')
+            .update(`${name}\n`)
+            .digest('hex');
+          return `${hash}  ${name}`;
+        })
+        .join('\n')}\n`;
+      writeFileSync(path.join(standaloneDir, 'SHA256SUMS'), checksumContent);
+      // A stray file the untrusted prepare job wrote outside the checksum list.
+      writeFileSync(path.join(standaloneDir, 'extra-stray.bin'), 'stray\n');
+
+      const gh = path.join(bin, 'gh');
+      writeFileSync(
+        gh,
+        `#!/bin/sh
+dir=''
+prev=''
+for arg in "$@"; do
+  if [ "$prev" = "--dir" ]; then dir="$arg"; fi
+  prev="$arg"
+done
+printf '%s' "$RELEASE_CHECKSUMS" > "$dir/SHA256SUMS"
+`,
+        { mode: 0o755 },
+      );
+      const node = path.join(bin, 'node');
+      writeFileSync(node, `#!/bin/sh\nprintf '%s\\n' "$@" >> "$ASSET_ARGS"\n`, {
+        mode: 0o755,
+      });
+
+      const env = {
+        HOME: tmpDir,
+        BASH_ENV: '/dev/null',
+        PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+        RUNNER_TEMP: tmpDir,
+        RELEASE_TAG: 'v0.1.11',
+        ALIYUN_OSS_BUCKET: 'release-bucket',
+        GITHUB_TOKEN: 'fixture-token',
+        RELEASE_CHECKSUMS: checksumContent,
+        ASSET_ARGS: path.join(tmpDir, 'asset-args'),
+      };
+      const run = () =>
+        spawnSync('bash', ['--noprofile', '--norc', '-e', '-c', syncStep], {
+          cwd: tmpDir,
+          env: { ...process.env, ...env },
+          encoding: 'utf8',
+        });
+
+      try {
+        const result = run();
+        expect(result.status, result.stderr).toBe(0);
+        const uploaded = readFileSync(path.join(tmpDir, 'asset-args'), 'utf8')
+          .trim()
+          .split('\n')
+          .filter((arg) => arg.includes('dist/standalone/'));
+        expect(uploaded.sort()).toEqual(
+          [...assetNames, 'SHA256SUMS']
+            .map((name) => path.join(realpathSync(standaloneDir), name))
+            .sort(),
+        );
+        expect(uploaded.join('\n')).not.toContain('extra-stray.bin');
+
+        rmSync(path.join(tmpDir, 'asset-args'), { force: true });
+        const archive = path.join(standaloneDir, assetNames[0]);
+        writeFileSync(archive, 'modified archive\n');
+        const modified = run();
+        expect(modified.status).not.toBe(0);
+        expect(modified.stdout).toContain(`${assetNames[0]}: FAILED`);
+        expect(existsSync(path.join(tmpDir, 'asset-args'))).toBe(false);
+        writeFileSync(archive, `${assetNames[0]}\n`);
+
+        // A tampered prepared checksum list must also fail before upload.
+        writeFileSync(
+          path.join(standaloneDir, 'SHA256SUMS'),
+          `${checksumContent}${'e'.repeat(64)}  extra-stray.bin\n`,
+        );
+        const tampered = run();
+        expect(tampered.status).not.toBe(0);
+        expect(tampered.stderr).toContain(
+          'prepared SHA256SUMS does not match the GitHub Release SHA256SUMS',
+        );
+        expect(existsSync(path.join(tmpDir, 'asset-args'))).toBe(false);
+      } finally {
+        rmSync(tmpDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('automatically publishes the VSCode companion after stable CLI releases', () => {
     const workflow = readScript(
       '.github/workflows/release-vscode-companion.yml',
@@ -3233,6 +3720,12 @@ describe('standalone release packaging', () => {
     expect(guide).toContain('installation/install-qwen-standalone.ps1');
     expect(guide).toContain('installation/uninstall-qwen-standalone.sh');
     expect(guide).toContain('installation/uninstall-qwen-standalone.ps1');
+    expect(guide).toContain('ALIYUN_OIDC_PROVIDER_ARN');
+    expect(guide).toContain('ALIYUN_OSS_ROLE_ARN');
+    expect(guide).toContain('sts.aliyuncs.com');
+    expect(guide).toContain(
+      'repo:QwenLM/qwen-code:environment:production-release',
+    );
     expect(guide).toContain('ALIYUN_OSS_ACCESS_KEY_ID');
     expect(guide).toContain('ALIYUN_OSS_ACCESS_KEY_SECRET');
     expect(guide).toContain('ALIYUN_OSS_BUCKET');
@@ -4758,6 +5251,13 @@ describe('Windows installer end-to-end', () => {
         const home = path.join(tmpDir, 'home');
         runWindowsInstaller(archive, installRoot, home);
 
+        const persistentPaths = runWindowsCommand(
+          `powershell -NoProfile -Command "[Environment]::GetEnvironmentVariable('Path', 'User'); [Environment]::GetEnvironmentVariable('Path', 'Machine')"`,
+        ).toString();
+        expect(persistentPaths.toLowerCase()).not.toContain(
+          installRoot.toLowerCase(),
+        );
+
         expect(existsSync(path.join(installRoot, 'bin', 'qwen.cmd'))).toBe(
           true,
         );
@@ -5193,6 +5693,16 @@ function ensureMinimalDist({
 
   mkdirSync(path.join(distPath, 'chunks'), { recursive: true });
   mkdirSync(path.join(distPath, 'mem0'), { recursive: true });
+  for (const file of [
+    'main.js',
+    'app.html',
+    'skills/generated-ui/SKILL.md',
+    'THIRD_PARTY_NOTICES.txt',
+  ]) {
+    const asset = path.join(distPath, 'generated-ui', file);
+    mkdirSync(path.dirname(asset), { recursive: true });
+    writeFileSync(asset, 'generated-ui asset\n');
+  }
   writeFileSync(path.join(distPath, 'mem0/main.js'), 'export {};\n');
   writeFileSync(
     path.join(distPath, 'mem0/write-confirmation.js'),
@@ -5204,6 +5714,7 @@ function ensureMinimalDist({
   });
   writeFileSync(path.join(distPath, 'cli.js'), 'console.log("qwen");\n');
   writeFileSync(path.join(distPath, 'codeModeHost.js'), 'export {};\n');
+  writeFileSync(path.join(distPath, 'mod-worker.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxBwrapRelay.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxLandlockRelay.js'), 'export {};\n');
   writeFileSync(path.join(distPath, 'sandboxFileWorker.js'), 'export {};\n');
@@ -5212,14 +5723,6 @@ function ensureMinimalDist({
     writeFileSync(path.join(distPath, 'execution-worker.js'), '');
   }
   if (includeNpmPackageArtifacts) {
-    writeFileSync(
-      path.join(distPath, 'export-transcript-document.js'),
-      'window.QwenExportRenderer = true;\n',
-    );
-    writeFileSync(
-      path.join(distPath, 'export-transcript-document.css'),
-      'body{color:red}\n',
-    );
     writeFileSync(
       path.join(distPath, 'postinstall.js'),
       'console.log("postinstall");\n',
@@ -5285,14 +5788,23 @@ function createFakeNodeArchive(tmpDir, options = {}) {
   return archive;
 }
 
-function createFakeBunArchive(tmpDir) {
-  const fakeBunDir = path.join(tmpDir, 'bun-linux-x64');
-  mkdirSync(path.join(fakeBunDir, 'bin'), { recursive: true });
-  writeFileSync(
-    path.join(fakeBunDir, 'bin', 'bun'),
-    '#!/usr/bin/env sh\necho 1.3.14\n',
+function createFakeBunArchive(tmpDir, { target = 'linux-x64' } = {}) {
+  const fakeBunDir = path.join(
+    tmpDir,
+    target === 'win-x64' ? 'bun-windows-x64' : 'bun-linux-x64',
   );
-  chmodSync(path.join(fakeBunDir, 'bin', 'bun'), 0o755);
+  const binary =
+    target === 'win-x64'
+      ? path.join(fakeBunDir, 'bun.exe')
+      : path.join(fakeBunDir, 'bin', 'bun');
+  mkdirSync(path.dirname(binary), { recursive: true });
+  writeFileSync(binary, '#!/usr/bin/env sh\necho 1.3.14\n');
+  chmodSync(binary, 0o755);
+  if (target === 'win-x64') {
+    const archive = path.join(tmpDir, 'bun-windows-x64.zip');
+    createZipForTest(archive, tmpDir, path.basename(fakeBunDir));
+    return archive;
+  }
 
   const archive = path.join(tmpDir, 'bun-linux-x64.tar.gz');
   execFileSync(
@@ -5543,7 +6055,13 @@ function extractZipForTest(archive, destination) {
 function packageFakeStandalone(
   tmpDir,
   nodeArchiveOptions = {},
-  { nativeModulesDir, env, target = 'linux-x64', nodeArchive } = {},
+  {
+    nativeModulesDir,
+    env,
+    target = 'linux-x64',
+    nodeArchive,
+    runtime = 'node',
+  } = {},
 ) {
   const outDir = path.join(tmpDir, 'out');
   mkdirSync(outDir, { recursive: true });
@@ -5552,7 +6070,10 @@ function packageFakeStandalone(
     '--target',
     target,
     '--node-archive',
-    nodeArchive || createFakeNodeArchive(tmpDir, nodeArchiveOptions),
+    nodeArchive ||
+      (runtime === 'bun'
+        ? createFakeBunArchive(tmpDir)
+        : createFakeNodeArchive(tmpDir, nodeArchiveOptions)),
     '--out-dir',
     outDir,
     '--version',
@@ -5561,12 +6082,14 @@ function packageFakeStandalone(
   if (nativeModulesDir) {
     args.push('--native-modules-dir', nativeModulesDir);
   }
+  if (runtime === 'bun') args.push('--runtime', runtime);
   execFileSync('node', args, {
     stdio: 'pipe',
     env: { ...process.env, ...env },
   });
   const extension = target === 'win-x64' ? 'zip' : 'tar.gz';
-  return path.join(outDir, `qwen-code-${target}.${extension}`);
+  const flavor = runtime === 'bun' ? '-opentui-preview' : '';
+  return path.join(outDir, `qwen-code-${target}${flavor}.${extension}`);
 }
 
 function createFakeClipboardModules(tmpDir, nativePackages) {
@@ -5840,7 +6363,8 @@ const WINDOWS_COMMAND_ENV_OVERRIDES = [
 ];
 
 function prepareWindowsCommand(command, env = {}, baseEnv = process.env) {
-  const commandEnv = { ...baseEnv, ...env };
+  // USERPROFILE does not isolate the account's persistent registry PATH.
+  const commandEnv = { ...baseEnv, QWEN_NO_MODIFY_PATH: '1', ...env };
   const commandPrefix = [];
 
   for (const key of WINDOWS_COMMAND_ENV_OVERRIDES) {

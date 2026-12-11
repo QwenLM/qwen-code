@@ -15,6 +15,7 @@ import {
   type NonBlockingPromptAccepted,
   type PromptRequest,
   type RestoreSessionRequest,
+  type RestoreWorktreeSessionRequest,
   type ResumeSessionRequest,
   type SubscribeOptions,
   type WorktreeResetSessionRequest,
@@ -24,11 +25,15 @@ import type {
   DaemonBackgroundTurn,
   DaemonForkSessionResult,
   DaemonEvent,
+  DaemonMessageGroupsSnapshot,
+  DaemonDeleteMessageGroupsResult,
   DaemonRewindResult,
   DaemonRewindSnapshotInfo,
   DaemonSessionBtwResult,
+  DaemonSessionBtwStreamEvent,
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
+  DaemonSessionArtifact,
   DaemonSessionAttachmentData,
   DaemonSessionAttachmentReference,
   DaemonSessionTranscriptPage,
@@ -39,6 +44,7 @@ import type {
   DaemonMidTurnMessageResult,
   DaemonMidTurnMessagesResult,
   DaemonRemoveMidTurnMessageResult,
+  DaemonSendMidTurnMessagesNowResult,
   DaemonPendingPromptsResult,
   DaemonRemovePendingPromptResult,
   DaemonSessionContextStatus,
@@ -46,9 +52,12 @@ import type {
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
   ReasoningSelection,
+  ReasoningSelectionOptions,
   DaemonSessionLspStatus,
   DaemonSessionResourcesStatus,
   DaemonSessionRecapResult,
+  DaemonModRow,
+  DaemonModRowAnswer,
   DaemonSessionSummary,
   DaemonShellCommandResult,
   DaemonSessionArtifactInput,
@@ -60,9 +69,11 @@ import type {
   SessionSourceRemoveResult,
   DaemonSessionState,
   DaemonSession,
+  DaemonRestoredSession,
   DaemonSessionStatsStatus,
   DaemonSessionSupportedCommandsStatus,
-  DaemonSessionTaskWithWorkflowStatus,
+  DaemonSessionCancelableTaskKind,
+  DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
   DaemonSessionWorkflowTaskStatus,
   DaemonWorkflowActionInput,
@@ -74,6 +85,7 @@ import type {
   PermissionResponse,
   PromptContentBlock,
   PromptResult,
+  RateSessionTurnResult,
   SetModelResult,
   SessionMetadataResult,
   DaemonSessionPrInfo,
@@ -88,11 +100,20 @@ import type {
 export interface DaemonReplaySnapshot {
   compactedReplay: DaemonEvent[];
   liveJournal: DaemonEvent[];
+  lifecycleReplay?: DaemonEvent[];
+  lifecycleReplayIncomplete?: boolean;
 }
+
+/** Standalone session metadata supplied by a host without a local workspace. */
+export type StandaloneSessionMetadata = Omit<DaemonSession, 'workspaceCwd'> & {
+  sourceType: 'standalone';
+  context: { kind: 'standalone' };
+  workspaceCwd?: string;
+};
 
 export interface DaemonSessionClientOptions {
   client: DaemonClient;
-  session: DaemonSession;
+  session: DaemonSession | StandaloneSessionMetadata;
   /** True when load/resume attached to a session with an in-flight prompt. */
   hasActivePrompt?: boolean;
   /** ACP state returned by load/resume; empty for create/attach clients. */
@@ -133,12 +154,15 @@ export interface DaemonSessionClientOptions {
    * in the retained window.
    */
   historyAnchorRecordId?: string;
+  /** Optional source-projection boundary from the full load snapshot. */
+  replayProjectionWatermark?: number;
   /**
-   * True when the daemon reported the replay snapshot as degraded (the
-   * compaction engine failed at least once for this session). Consumers
-   * should prefer the full transcript over the snapshot when set.
+   * True when the daemon reported publication retention or compaction failure.
+   * Consumers should prefer the full transcript over the snapshot when set.
    */
   replayDegraded?: boolean;
+  /** Restored artifact snapshot embedded in the load/resume response. */
+  restoredArtifacts?: DaemonSessionArtifact[];
   /**
    * Local per-session prompt cap. The counter is shared with the parent
    * `DaemonClient`; other session clients using the same parent instance
@@ -197,13 +221,17 @@ function createStandaloneRestoredClient(
     hasActivePrompt,
     compactedReplay,
     liveJournal,
+    lifecycleReplay,
+    lifecycleReplayIncomplete,
     historyHasMore,
     historyAnchorRecordId,
+    replayProjectionWatermark,
     replayDegraded,
     partial,
     replayError,
     lastEventId,
     eventEpoch,
+    artifacts,
     ...session
   } = restored;
   return new DaemonSessionClient({
@@ -213,11 +241,16 @@ function createStandaloneRestoredClient(
     state,
     lastEventId: lastEventId ?? 0,
     eventEpoch,
+    restoredArtifacts: artifacts,
     ...(includeReplay
       ? {
           replaySnapshot: {
             compactedReplay: compactedReplay ?? [],
             liveJournal: liveJournal ?? [],
+            ...(lifecycleReplay !== undefined ? { lifecycleReplay } : {}),
+            ...(lifecycleReplayIncomplete !== undefined
+              ? { lifecycleReplayIncomplete }
+              : {}),
           },
           replaySnapshotComplete:
             Array.isArray(compactedReplay) && Array.isArray(liveJournal),
@@ -225,6 +258,7 @@ function createStandaloneRestoredClient(
           replayError,
           historyHasMore,
           historyAnchorRecordId,
+          replayProjectionWatermark,
           replayDegraded,
         }
       : {}),
@@ -268,13 +302,17 @@ export class DaemonSessionClient {
    * could not read one from the persisted transcript.
    */
   readonly historyAnchorRecordId: string | undefined;
+  /** Snapshot observation only; not advanced with the live SSE cursor. */
+  readonly replayProjectionWatermark: number | undefined;
   /**
    * True when the load response flagged the replay snapshot as degraded
-   * (`replayDegraded` — compaction failed at least once, so
+   * (`replayDegraded` — publication retention or compaction failed, so
    * `replaySnapshot` may lag behind live events). Prefer the full
    * transcript (see `fullTranscriptAvailable`) when set.
    */
   readonly replayDegraded: boolean;
+  /** Restored artifact snapshot from the load/resume response, if embedded. */
+  readonly restoredArtifacts?: DaemonSessionArtifact[];
   private lastSeenEventId: number | undefined;
   /**
    * Epoch token paired with {@link lastSeenEventId}. Seeded from the
@@ -285,15 +323,31 @@ export class DaemonSessionClient {
   private hasAcceptedRestStream = false;
   private lastAcceptedRestStreamId: string | undefined;
   private subscriptionActive = false;
+  private eventStreamReady = false;
+  private eventStreamReadiness?: EventTarget;
   /** In-flight `reattach()` so concurrent prompts re-register only once. */
   private reattaching?: Promise<void>;
+  private generatedUiReadGeneration = 0;
+  private generatedUiRevocationRevision = 0;
+  private readonly generatedUiRevocationListeners = new Set<
+    (revision: number) => void
+  >();
   private cancelling?: Promise<void>;
   private readonly promptLimit: number;
   private readonly attachmentCache = new Map<
     string,
-    { pending: Promise<DaemonSessionAttachmentData>; size: number }
+    {
+      pending: Promise<DaemonSessionAttachmentData>;
+      size: number;
+      attachmentId: string;
+    }
   >();
   private attachmentCacheBytes = 0;
+  private readonly attachmentCacheSignalIds = new WeakMap<
+    AbortSignal,
+    number
+  >();
+  private nextAttachmentCacheSignalId = 0;
   private readonly _pendingPrompts = new Map<
     string,
     {
@@ -304,12 +358,15 @@ export class DaemonSessionClient {
 
   constructor(opts: DaemonSessionClientOptions) {
     this.client = opts.client;
-    this.session = { ...opts.session };
-    const context = (opts.session as { context?: { kind?: unknown } }).context;
+    const workspaceCwd = opts.session.workspaceCwd ?? '';
     this.restoreStrategy =
-      opts.session.sourceType === 'standalone' && context?.kind === 'standalone'
+      opts.session.sourceType === 'standalone' &&
+      'context' in opts.session &&
+      opts.session.context?.kind === 'standalone'
         ? { kind: 'standalone' }
-        : { kind: 'workspace', workspaceCwd: opts.session.workspaceCwd };
+        : { kind: 'workspace', workspaceCwd };
+    this.session = { ...opts.session, workspaceCwd };
+    this.updateGeneratedUi(this.session.generatedUi);
     this.state = { ...(opts.state ?? {}) };
     this.hasActivePrompt = opts.hasActivePrompt ?? false;
     this.backgroundTurn = parseDaemonBackgroundTurn(
@@ -318,7 +375,9 @@ export class DaemonSessionClient {
     this.hasRunningBackgroundTasks = opts.session.hasRunningBackgroundTasks;
     this.historyHasMore = opts.historyHasMore ?? false;
     this.historyAnchorRecordId = opts.historyAnchorRecordId;
+    this.replayProjectionWatermark = opts.replayProjectionWatermark;
     this.replayDegraded = opts.replayDegraded ?? false;
+    this.restoredArtifacts = opts.restoredArtifacts;
     this.replaySnapshot = opts.replaySnapshot ?? {
       compactedReplay: [],
       liveJournal: [],
@@ -332,6 +391,24 @@ export class DaemonSessionClient {
       opts.maxPendingPromptsPerSession === undefined
         ? opts.client.maxPendingPromptsPerSession
         : normalizePendingPromptLimit(opts.maxPendingPromptsPerSession);
+  }
+
+  /** Replays the latest confirmed denial so late subscribers cannot miss it. */
+  subscribeGeneratedUiRevocation(listener: (revision: number) => void) {
+    this.generatedUiRevocationListeners.add(listener);
+    if (this.generatedUiRevocationRevision > 0)
+      listener(this.generatedUiRevocationRevision);
+    return () => {
+      this.generatedUiRevocationListeners.delete(listener);
+    };
+  }
+
+  private updateGeneratedUi(status: DaemonSession['generatedUi']) {
+    this.session.generatedUi = status;
+    if (status?.version !== 1 || status.enabled !== false) return;
+    const revision = ++this.generatedUiRevocationRevision;
+    for (const listener of this.generatedUiRevocationListeners)
+      listener(revision);
   }
 
   /**
@@ -398,43 +475,7 @@ export class DaemonSessionClient {
     clientId?: string,
   ): Promise<DaemonSessionClient> {
     const restored = await client.loadSession(sessionId, req, clientId);
-    const replaySnapshotComplete =
-      Array.isArray(restored.compactedReplay) &&
-      Array.isArray(restored.liveJournal);
-    const {
-      state,
-      hasActivePrompt,
-      compactedReplay,
-      liveJournal,
-      historyHasMore,
-      historyAnchorRecordId,
-      replayDegraded,
-      partial,
-      replayError,
-      lastEventId: serverLastEventId,
-      eventEpoch,
-      ...session
-    } = restored;
-    const result = new DaemonSessionClient({
-      client,
-      session,
-      hasActivePrompt,
-      state,
-      lastEventId: serverLastEventId ?? 0,
-      eventEpoch,
-      replaySnapshot: {
-        compactedReplay: compactedReplay ?? [],
-        liveJournal: liveJournal ?? [],
-      },
-      replaySnapshotComplete,
-      replayPartial: partial === true,
-      replayError,
-      historyHasMore,
-      historyAnchorRecordId,
-      replayDegraded,
-    });
-    await result.hydrateReplaySnapshot();
-    return result;
+    return this.fromRestoredSession(client, restored, req.signal);
   }
 
   /**
@@ -454,6 +495,7 @@ export class DaemonSessionClient {
       hasActivePrompt,
       lastEventId: serverLastEventId,
       eventEpoch,
+      artifacts,
       ...session
     } = await client.resumeSession(sessionId, req, clientId);
     return new DaemonSessionClient({
@@ -463,6 +505,7 @@ export class DaemonSessionClient {
       state,
       lastEventId: serverLastEventId ?? 0,
       eventEpoch,
+      restoredArtifacts: artifacts,
     });
   }
 
@@ -499,6 +542,79 @@ export class DaemonSessionClient {
       lastEventId: 0,
       eventEpoch: session.eventEpoch,
     });
+  }
+
+  /**
+   * Restore this session's retained worktree, preserving its workspace owner.
+   * The server performs snapshot selection and ordinary session loading before
+   * this returns a client whose replay starts at the server's last event id.
+   */
+  static async restoreWorktree(
+    client: DaemonClient,
+    sessionId: string,
+    req: RestoreWorktreeSessionRequest = {},
+    clientId?: string,
+  ): Promise<DaemonSessionClient> {
+    const restored = await client.restoreWorktreeSession(
+      sessionId,
+      req,
+      clientId,
+    );
+    return this.fromRestoredSession(client, restored, req.signal);
+  }
+
+  private static async fromRestoredSession(
+    client: DaemonClient,
+    restored: DaemonRestoredSession,
+    signal?: AbortSignal,
+  ): Promise<DaemonSessionClient> {
+    const replaySnapshotComplete =
+      Array.isArray(restored.compactedReplay) &&
+      Array.isArray(restored.liveJournal);
+    const {
+      state,
+      hasActivePrompt,
+      compactedReplay,
+      liveJournal,
+      lifecycleReplay,
+      lifecycleReplayIncomplete,
+      historyHasMore,
+      historyAnchorRecordId,
+      replayProjectionWatermark,
+      replayDegraded,
+      partial,
+      replayError,
+      lastEventId: serverLastEventId,
+      eventEpoch,
+      artifacts,
+      ...session
+    } = restored;
+    const result = new DaemonSessionClient({
+      client,
+      session,
+      hasActivePrompt,
+      state,
+      lastEventId: serverLastEventId ?? 0,
+      eventEpoch,
+      restoredArtifacts: artifacts,
+      replaySnapshot: {
+        compactedReplay: compactedReplay ?? [],
+        liveJournal: liveJournal ?? [],
+        ...(lifecycleReplay !== undefined ? { lifecycleReplay } : {}),
+        ...(lifecycleReplayIncomplete !== undefined
+          ? { lifecycleReplayIncomplete }
+          : {}),
+      },
+      replaySnapshotComplete,
+      replayPartial: partial === true,
+      replayError,
+      historyHasMore,
+      historyAnchorRecordId,
+      replayProjectionWatermark,
+      replayDegraded,
+    });
+    await result.hydrateReplaySnapshot(signal);
+    return result;
   }
 
   static async createStandalone(
@@ -614,6 +730,39 @@ export class DaemonSessionClient {
     this.lastSeenEventId = validateLastEventId(lastEventId);
   }
 
+  /** Wait for an accepted live stream before a submission that has no admission cursor. */
+  async waitForEventStream(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.eventStreamReady) return;
+    const readiness = (this.eventStreamReadiness ??= new EventTarget());
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        readiness.removeEventListener('ready', onReady);
+        signal?.removeEventListener('abort', onAbort);
+      };
+      const onReady = () => {
+        cleanup();
+        resolve();
+      };
+      const onAbort = () => {
+        cleanup();
+        reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+      };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(
+          new DOMException(
+            'Timed out waiting for event stream',
+            'TimeoutError',
+          ),
+        );
+      }, 30_000);
+      readiness.addEventListener('ready', onReady, { once: true });
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
   async prompt(
     req: PromptRequest,
     signal?: AbortSignal,
@@ -655,7 +804,11 @@ export class DaemonSessionClient {
       const onAbort = () => {
         const pending = this._pendingPrompts.get(accepted.promptId);
         if (pending && this._pendingPrompts.delete(accepted.promptId)) {
-          this.cancel().catch(() => {});
+          this.client
+            .cancel(this.sessionId, this.clientId, {
+              cancelReason: 'interrupted',
+            })
+            .catch(() => {});
           pending.reject(
             signal!.reason ?? new DOMException('Aborted', 'AbortError'),
           );
@@ -689,15 +842,40 @@ export class DaemonSessionClient {
    * register the prompt in `_pendingPrompts`, or wait for the matching
    * `turn_complete` / `turn_error` SSE event. Callers that need final turn
    * results should use `prompt()` or manage SSE terminal events themselves.
+   * `beforeDispatch` can reject a stale caller before each HTTP attempt,
+   * including the retry after client registration recovery. An asynchronous
+   * caller revalidation must settle before the request is sent. Abortion
+   * interrupts that asynchronous wait as well.
    */
   async submitPrompt(
     req: PromptRequest,
     signal?: AbortSignal,
+    beforeDispatch?: (clientId: string | undefined) => void | Promise<void>,
   ): Promise<NonBlockingPromptAccepted> {
-    signal?.throwIfAborted();
-    const accepted = await this.withClientIdSelfHeal(() =>
-      this.client.promptNonBlocking(this.sessionId, req, signal, this.clientId),
-    );
+    const accepted = await this.withClientIdSelfHeal(async () => {
+      let guardedClientId: string | undefined;
+      do {
+        if (signal?.aborted) throw signal.reason;
+        guardedClientId = this.clientId;
+        if (beforeDispatch && signal) {
+          // A signal must also settle an asynchronous caller guard before the
+          // transport has a request it could abort.
+          await this.waitForCallerAbort(
+            () => beforeDispatch(guardedClientId),
+            signal,
+          );
+        } else if (beforeDispatch) {
+          await beforeDispatch(guardedClientId);
+        }
+      } while (guardedClientId !== this.clientId);
+      if (signal?.aborted) throw signal.reason;
+      return this.client.promptNonBlocking(
+        this.sessionId,
+        req,
+        signal,
+        guardedClientId,
+      );
+    }, signal);
     if (!isNonBlockingAccepted(accepted)) {
       throw new Error('Expected non-blocking prompt acceptance');
     }
@@ -707,12 +885,14 @@ export class DaemonSessionClient {
   /** Return continuation admission; terminal results arrive on the event stream. */
   async continueSession(
     signal?: AbortSignal,
+    options: { confirmCancellation?: string } = {},
   ): Promise<DaemonContinueSessionResult> {
     signal?.throwIfAborted();
     return await this.withClientIdSelfHeal(() =>
       this.client.continueSession(this.sessionId, {
         clientId: this.clientId,
         signal,
+        confirmCancellation: options.confirmCancellation,
       }),
     );
   }
@@ -722,6 +902,7 @@ export class DaemonSessionClient {
     name: string,
     mimeType: string,
     signal?: AbortSignal,
+    onProgress?: (acknowledgedBytes: number) => void,
   ): Promise<DaemonSessionAttachmentReference> {
     return await this.withClientIdSelfHeal(() =>
       this.client.uploadSessionAttachment(
@@ -732,6 +913,7 @@ export class DaemonSessionClient {
         {
           ...(signal ? { signal } : {}),
           ...(this.clientId ? { clientId: this.clientId } : {}),
+          ...(onProgress ? { onProgress } : {}),
         },
       ),
     );
@@ -771,11 +953,38 @@ export class DaemonSessionClient {
       }),
     );
     if (removed) {
-      const cached = this.attachmentCache.get(attachmentId);
-      this.attachmentCache.delete(attachmentId);
-      this.attachmentCacheBytes -= cached?.size ?? 0;
+      for (const [key, cached] of this.attachmentCache) {
+        if (cached.attachmentId !== attachmentId) continue;
+        this.attachmentCache.delete(key);
+        this.attachmentCacheBytes -= cached.size;
+      }
     }
     return removed;
+  }
+
+  /**
+   * Cancel only this caller's wait, preserving the caller's exact reason.
+   * The operation has its own lifecycle: shared reattachment and an async
+   * caller-supplied guard may still settle after the wait is cancelled.
+   */
+  private async waitForCallerAbort<T>(
+    operation: () => Promise<T> | T,
+    signal: AbortSignal,
+  ): Promise<T> {
+    if (signal.aborted) {
+      throw signal.reason;
+    }
+    let onAbort: (() => void) | undefined;
+    const aborted = new Promise<never>((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    aborted.catch(() => {});
+    try {
+      return await Promise.race([operation(), aborted]);
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
   }
 
   /**
@@ -788,13 +997,24 @@ export class DaemonSessionClient {
    * cannot double-execute. We re-register to obtain a fresh `clientId` and
    * retry the admission exactly once. Any other error (and a second
    * `invalid_client_id`) propagates.
+   *
+   * With an abort signal, caller cancellation takes precedence over this
+   * classification and preserves its exact reason.
    */
-  private async withClientIdSelfHeal<T>(fn: () => Promise<T>): Promise<T> {
+  private async withClientIdSelfHeal<T>(
+    fn: () => Promise<T>,
+    signal?: AbortSignal,
+  ): Promise<T> {
     try {
       return await fn();
     } catch (err) {
+      if (signal?.aborted) throw signal.reason;
       if (!isInvalidClientId(err)) throw err;
-      await this.reattach();
+      if (signal) {
+        await this.waitForCallerAbort(() => this.reattach(), signal);
+      } else {
+        await this.reattach();
+      }
       return await fn();
     }
   }
@@ -806,6 +1026,7 @@ export class DaemonSessionClient {
    */
   private async reattach(): Promise<void> {
     if (this.reattaching) return this.reattaching;
+    const generatedUiGeneration = ++this.generatedUiReadGeneration;
     // Send no clientId so the bridge issues a fresh registration rather than
     // validating the stale one. Keep the original context explicit: workspace
     // restore resolves by cwd, while standalone restore must use its dedicated
@@ -850,7 +1071,10 @@ export class DaemonSessionClient {
           this.session.worktreeState = session.worktreeState;
         }
       }
-      // Refresh only the client identity; leave the SSE cursor and ACP state intact.
+      // Refresh attachment identity and capabilities without moving the SSE cursor.
+      if (generatedUiGeneration === this.generatedUiReadGeneration) {
+        this.updateGeneratedUi(session.generatedUi);
+      }
       this.session.clientId = session.clientId;
     });
     try {
@@ -858,6 +1082,13 @@ export class DaemonSessionClient {
     } finally {
       this.reattaching = undefined;
     }
+  }
+
+  /** Stop lifecycle work while preserving recovery; use cancel() for a user stop. */
+  async interrupt(): Promise<void> {
+    await this.client.cancel(this.sessionId, this.clientId, {
+      cancelReason: 'interrupted',
+    });
   }
 
   async cancel(): Promise<void> {
@@ -932,15 +1163,76 @@ export class DaemonSessionClient {
     return this.client.setSessionModel(this.sessionId, modelId, this.clientId);
   }
 
+  /**
+   * Report a per-turn satisfied/not-satisfied mark to telemetry.
+   * Fire-and-forget callers should swallow failures: the mark is local UI
+   * state and never depends on this call's outcome.
+   */
+  rateSessionTurn(
+    promptId: string,
+    rating: 'up' | 'down',
+  ): Promise<RateSessionTurnResult> {
+    return this.client.rateSessionTurn(
+      this.sessionId,
+      promptId,
+      rating,
+      this.clientId,
+    );
+  }
+
   setConfigOption(
     configId: 'reasoning_effort',
     value: ReasoningSelection,
-    opts?: { persist?: boolean },
+    opts?: ReasoningSelectionOptions,
+  ): Promise<DaemonSessionConfigOptionResult>;
+  setConfigOption(
+    configId: 'workflow_mode',
+    value: 'on' | 'off',
+  ): Promise<DaemonSessionConfigOptionResult>;
+  async setConfigOption(
+    configId: 'reasoning_effort' | 'workflow_mode',
+    value: ReasoningSelection | 'on' | 'off',
+    opts?: ReasoningSelectionOptions,
   ): Promise<DaemonSessionConfigOptionResult> {
-    return this.client.setSessionConfigOption(this.sessionId, configId, value, {
-      clientId: this.clientId,
-      persist: opts?.persist,
-    });
+    if (configId === 'workflow_mode') {
+      if ((value !== 'on' && value !== 'off') || opts !== undefined) {
+        throw new Error(
+          'Workflow mode requires on/off and does not accept persist',
+        );
+      }
+      return this.client.setSessionConfigOption(
+        this.sessionId,
+        configId,
+        value,
+        { clientId: this.clientId },
+      );
+    }
+    return this.client.setSessionConfigOption(
+      this.sessionId,
+      configId,
+      value as ReasoningSelection,
+      {
+        clientId: this.clientId,
+        persist: opts?.persist,
+        ...(opts?.persistIfUnset === true ? { persistIfUnset: true } : {}),
+      },
+    );
+  }
+
+  getMessageGroups(): Promise<DaemonMessageGroupsSnapshot> {
+    return this.client.getMessageGroups(this.sessionId);
+  }
+
+  deleteMessageGroups(
+    snapshot: string,
+    groupIds: string[],
+  ): Promise<DaemonDeleteMessageGroupsResult> {
+    return this.client.deleteMessageGroups(
+      this.sessionId,
+      snapshot,
+      groupIds,
+      this.clientId,
+    );
   }
 
   getRewindSnapshots(): Promise<{
@@ -984,12 +1276,33 @@ export class DaemonSessionClient {
     });
   }
 
+  /** Ask this session's Mods for a row; see `DaemonClient.askSessionModRow`. */
+  askModRow(
+    row: DaemonModRow,
+    opts?: { signal?: AbortSignal },
+  ): Promise<DaemonModRowAnswer> {
+    return this.client.askSessionModRow(this.sessionId, row, {
+      ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(this.clientId ? { clientId: this.clientId } : {}),
+    });
+  }
+
   generateContent(
     prompt: string,
     opts?: { signal?: AbortSignal },
   ): AsyncGenerator<DaemonSessionGenerationEvent> {
     return this.client.generateSessionContent(this.sessionId, prompt, {
       ...(opts?.signal ? { signal: opts.signal } : {}),
+      ...(this.clientId ? { clientId: this.clientId } : {}),
+    });
+  }
+
+  btwStream(
+    question: string,
+    opts?: { signal?: AbortSignal },
+  ): AsyncGenerator<DaemonSessionBtwStreamEvent> {
+    return this.client.streamSessionBtw(this.sessionId, question, {
+      ...opts,
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
   }
@@ -1028,6 +1341,16 @@ export class DaemonSessionClient {
       ...(opts?.content && opts.content.length > 0
         ? { content: opts.content }
         : {}),
+      ...(this.clientId ? { clientId: this.clientId } : {}),
+    });
+  }
+
+  /**
+   * Ask the daemon to deliver this session's queued mid-turn messages now.
+   * See `DaemonClient.sendMidTurnMessagesNow`.
+   */
+  sendMidTurnMessagesNow(): Promise<DaemonSendMidTurnMessagesNowResult> {
+    return this.client.sendMidTurnMessagesNow(this.sessionId, {
       ...(this.clientId ? { clientId: this.clientId } : {}),
     });
   }
@@ -1131,8 +1454,43 @@ export class DaemonSessionClient {
     });
   }
 
-  context(): Promise<DaemonSessionContextStatus> {
-    return this.client.sessionContext(this.sessionId, this.clientId);
+  async context(): Promise<DaemonSessionContextStatus> {
+    const generation = ++this.generatedUiReadGeneration;
+    try {
+      const status = await this.client.sessionContext(
+        this.sessionId,
+        this.clientId,
+      );
+      if (generation === this.generatedUiReadGeneration) {
+        const value = status.state._meta?.['generatedUi'];
+        let generatedUi: DaemonSession['generatedUi'];
+        if (
+          status.v === 1 &&
+          status.sessionId === this.sessionId &&
+          value &&
+          typeof value === 'object' &&
+          !Array.isArray(value) &&
+          'version' in value &&
+          value.version === 1 &&
+          'enabled' in value &&
+          typeof value.enabled === 'boolean'
+        ) {
+          generatedUi = {
+            version: 1,
+            enabled: value.enabled,
+            ...('reason' in value && typeof value.reason === 'string'
+              ? { reason: value.reason }
+              : {}),
+          };
+        }
+        this.updateGeneratedUi(generatedUi);
+      }
+      return status;
+    } catch (error) {
+      if (generation === this.generatedUiReadGeneration)
+        this.session.generatedUi = undefined;
+      throw error;
+    }
   }
 
   status(): Promise<DaemonSessionSummary> {
@@ -1149,8 +1507,21 @@ export class DaemonSessionClient {
     return this.client.sessionSupportedCommands(this.sessionId, this.clientId);
   }
 
-  tasks(): Promise<DaemonSessionTasksStatus> {
-    return this.client.sessionTasks(this.sessionId, this.clientId);
+  tasks(
+    opts: {
+      includeSubSessions?: boolean;
+      includeRemoteSubSessions?: boolean;
+    } = {},
+  ): Promise<DaemonSessionTasksStatus> {
+    return this.client.sessionTasks(this.sessionId, this.clientId, opts);
+  }
+
+  taskRuntime(taskId: string): Promise<DaemonSessionTaskRuntimeStatus> {
+    return this.client.sessionTaskRuntime(
+      this.sessionId,
+      taskId,
+      this.clientId,
+    );
   }
 
   agents(signal?: AbortSignal): Promise<DaemonSessionAgentsStatus> {
@@ -1188,13 +1559,15 @@ export class DaemonSessionClient {
 
   cancelTask(
     taskId: string,
-    kind: DaemonSessionTaskWithWorkflowStatus['kind'],
+    kind: DaemonSessionCancelableTaskKind,
+    source?: 'cron' | 'wakeup',
   ): Promise<{ cancelled: boolean }> {
     return this.client.sessionTaskCancel(
       this.sessionId,
       taskId,
       kind,
       this.clientId,
+      source,
     );
   }
 
@@ -1270,13 +1643,15 @@ export class DaemonSessionClient {
     return await this.client.closeSession(this.sessionId, this.clientId);
   }
 
-  async detach(): Promise<void> {
-    return await this.client.detachSession(this.sessionId, this.clientId);
+  async detach(opts?: { keepalive?: boolean }): Promise<void> {
+    return await this.client.detachSession(this.sessionId, this.clientId, opts);
   }
 
   async updateMetadata(metadata: {
     displayName?: string;
-    pr?: Omit<DaemonSessionPrInfo, 'issues'>;
+    /** Best-effort initial title for a session without a custom title. */
+    initialDisplayName?: string;
+    pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
   }): Promise<SessionMetadataResult> {
     return await this.client.updateSessionMetadata(
       this.sessionId,
@@ -1310,6 +1685,7 @@ export class DaemonSessionClient {
       if (released) return;
       released = true;
       this.subscriptionActive = false;
+      this.eventStreamReady = false;
     };
     const acquire = () => {
       if (started) return;
@@ -1375,6 +1751,12 @@ export class DaemonSessionClient {
       const epoch =
         subscribeOpts.epoch ?? (resume ? this.lastSeenEpoch : undefined);
       const callerOnEpoch = subscribeOpts.onEpoch;
+      const markReady = () => {
+        if (!this.eventStreamReady) {
+          this.eventStreamReady = true;
+          this.eventStreamReadiness?.dispatchEvent(new Event('ready'));
+        }
+      };
       const restSubscription = this.client.transport.type === 'rest';
       if (!restSubscription) {
         this.hasAcceptedRestStream = false;
@@ -1397,6 +1779,11 @@ export class DaemonSessionClient {
         onSseStreamAccepted: (streamId: string | undefined) => {
           this.hasAcceptedRestStream = true;
           this.lastAcceptedRestStreamId = streamId;
+          markReady();
+        },
+        onEventStreamReady: () => {
+          markReady();
+          subscribeOpts.onEventStreamReady?.();
         },
         ...(epoch !== undefined ? { epoch } : {}),
         onEpoch: (learned) => {
@@ -1404,7 +1791,8 @@ export class DaemonSessionClient {
           callerOnEpoch?.(learned);
         },
       })) {
-        const hydratedEvent = await this.hydrateEvent(event);
+        markReady();
+        const hydratedEvent = await this.hydrateEvent(event, opts.signal);
         this._dispatchTurnEvent(hydratedEvent);
         yield hydratedEvent;
         if (event.id !== undefined) {
@@ -1420,27 +1808,31 @@ export class DaemonSessionClient {
     }
   }
 
-  private async hydrateReplaySnapshot(): Promise<void> {
+  /** Resolve attachment references in the replay supplied to a restored client. */
+  async hydrateReplaySnapshot(signal?: AbortSignal): Promise<void> {
     this.replaySnapshot.compactedReplay = await Promise.all(
       this.replaySnapshot.compactedReplay.map(
-        async (event) => await this.hydrateEvent(event),
+        async (event) => await this.hydrateEvent(event, signal),
       ),
     );
     this.replaySnapshot.liveJournal = await Promise.all(
       this.replaySnapshot.liveJournal.map(
-        async (event) => await this.hydrateEvent(event),
+        async (event) => await this.hydrateEvent(event, signal),
       ),
     );
   }
 
-  private async hydrateEvent(event: DaemonEvent): Promise<DaemonEvent> {
+  private async hydrateEvent(
+    event: DaemonEvent,
+    signal?: AbortSignal,
+  ): Promise<DaemonEvent> {
     if (!event.data || typeof event.data !== 'object') return event;
     const data = event.data as Record<string, unknown>;
     if (event.type === 'session_update') {
       const update = data['update'];
       if (update && typeof update === 'object' && !Array.isArray(update)) {
         const content = (update as Record<string, unknown>)['content'];
-        const hydrated = await this.hydrateBlock(content);
+        const hydrated = await this.hydrateBlock(content, signal);
         if (hydrated === content) return event;
         return {
           ...event,
@@ -1448,7 +1840,7 @@ export class DaemonSessionClient {
         };
       }
       const content = data['content'];
-      const hydrated = await this.hydrateBlock(content);
+      const hydrated = await this.hydrateBlock(content, signal);
       if (hydrated === content) return event;
       return { ...event, data: { ...data, content: hydrated } };
     }
@@ -1468,7 +1860,7 @@ export class DaemonSessionClient {
             return Array.isArray(record['content'])
               ? {
                   ...record,
-                  content: await this.hydrateContent(record['content']),
+                  content: await this.hydrateContent(record['content'], signal),
                 }
               : item;
           }),
@@ -1479,44 +1871,63 @@ export class DaemonSessionClient {
 
   private async hydrateContent(
     content: readonly unknown[],
+    signal?: AbortSignal,
   ): Promise<PromptContentBlock[]> {
     return await Promise.all(
-      content.map(async (block) => await this.hydrateBlock(block)),
+      content.map(async (block) => await this.hydrateBlock(block, signal)),
     );
   }
 
-  private async hydrateBlock(block: unknown): Promise<PromptContentBlock> {
+  // Pending reads are shared only within the same cancellation scope.
+  private attachmentCacheKey(
+    attachmentId: string,
+    signal?: AbortSignal,
+  ): string {
+    if (!signal) return `ambient:${attachmentId}`;
+    let signalId = this.attachmentCacheSignalIds.get(signal);
+    if (signalId === undefined) {
+      signalId = this.nextAttachmentCacheSignalId++;
+      this.attachmentCacheSignalIds.set(signal, signalId);
+    }
+    return `signal:${signalId}:${attachmentId}`;
+  }
+
+  private async hydrateBlock(
+    block: unknown,
+    signal?: AbortSignal,
+  ): Promise<PromptContentBlock> {
     if (!isSessionAttachmentReference(block)) {
       return block as PromptContentBlock;
     }
     if (block.type === 'resource') return block;
-    let cached = this.attachmentCache.get(block.attachmentId);
+    const cacheKey = this.attachmentCacheKey(block.attachmentId, signal);
+    let cached = this.attachmentCache.get(cacheKey);
     if (cached) {
-      this.attachmentCache.delete(block.attachmentId);
-      this.attachmentCache.set(block.attachmentId, cached);
+      this.attachmentCache.delete(cacheKey);
+      this.attachmentCache.set(cacheKey, cached);
     } else {
       const pending = this.withClientIdSelfHeal(() =>
         this.client.readSessionAttachment(this.sessionId, block.attachmentId, {
           ...(this.clientId ? { clientId: this.clientId } : {}),
+          ...(signal ? { signal } : {}),
         }),
       );
-      cached = { pending, size: block.size };
-      this.attachmentCache.set(block.attachmentId, cached);
+      cached = { pending, size: block.size, attachmentId: block.attachmentId };
+      this.attachmentCache.set(cacheKey, cached);
       this.attachmentCacheBytes += block.size;
       while (
         this.attachmentCache.size > MAX_ATTACHMENT_CACHE_ENTRIES ||
         this.attachmentCacheBytes > MAX_ATTACHMENT_CACHE_BYTES
       ) {
-        const oldestId = this.attachmentCache.keys().next().value;
-        if (oldestId === undefined) break;
-        const evicted = this.attachmentCache.get(oldestId);
-        this.attachmentCache.delete(oldestId);
+        const oldestKey = this.attachmentCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        const evicted = this.attachmentCache.get(oldestKey);
+        this.attachmentCache.delete(oldestKey);
         this.attachmentCacheBytes -= evicted?.size ?? 0;
       }
       void pending.catch(() => {
-        if (this.attachmentCache.get(block.attachmentId)?.pending !== pending)
-          return;
-        this.attachmentCache.delete(block.attachmentId);
+        if (this.attachmentCache.get(cacheKey)?.pending !== pending) return;
+        this.attachmentCache.delete(cacheKey);
         this.attachmentCacheBytes -= block.size;
       });
     }

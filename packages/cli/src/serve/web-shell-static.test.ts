@@ -17,6 +17,7 @@ import {
   buildWebShellPermissionsPolicy,
   remoteDaemonConnectOrigins,
   requestedDaemonParam,
+  requestedFanoutParams,
 } from './web-shell-static.js';
 
 const stderr = vi.hoisted(() => ({ writeStderrLine: vi.fn() }));
@@ -34,7 +35,9 @@ describe('Web Shell sandbox framing', () => {
       "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' data:;",
     );
     expect(csp).toContain("style-src 'self' 'unsafe-inline' data:;");
-    expect(csp).toContain("connect-src 'self' https://unpkg.com/@qwen-code/");
+    expect(csp).toContain(
+      "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
+    );
     expect(csp).not.toContain('frame-src *');
   });
 
@@ -130,6 +133,43 @@ describe('Web Shell sandbox framing', () => {
     expect(csp).toContain(
       "connect-src 'self' https://daemon.example.com:4170 wss://daemon.example.com:4170",
     );
+  });
+
+  it('widens connect-src for every validated repeated fanout param', () => {
+    // Multi-daemon (#13727): the page connects to the `daemon` host plus
+    // every `fanout` host at once; each value passes the same validation as
+    // `daemon` and repeats dedupe.
+    const url =
+      '/?daemon=https%3A%2F%2Ffocus.example.com' +
+      '&fanout=https%3A%2F%2Falpha.example.com%3A4170' +
+      '&fanout=http%3A%2F%2F10.0.0.2%3A4170' +
+      '&fanout=https%3A%2F%2Falpha.example.com%3A4170' +
+      '&fanout=https%3A%2F%2Fdaemon.example.com%2Fpath' +
+      '&fanout=file%3A%2F%2F%2Ftmp';
+    expect(requestedFanoutParams(url)).toEqual([
+      'https://alpha.example.com:4170',
+      'http://10.0.0.2:4170',
+      'https://daemon.example.com/path',
+      'file:///tmp',
+    ]);
+    const origins = [
+      ...remoteDaemonConnectOrigins(requestedDaemonParam(url)),
+      ...requestedFanoutParams(url).flatMap(remoteDaemonConnectOrigins),
+    ];
+    expect(origins).toEqual([
+      'https://focus.example.com',
+      'wss://focus.example.com',
+      'https://alpha.example.com:4170',
+      'wss://alpha.example.com:4170',
+      'http://10.0.0.2:4170',
+      'ws://10.0.0.2:4170',
+    ]);
+    const csp = buildWebShellCsp([], origins);
+    expect(csp).toContain('https://focus.example.com');
+    expect(csp).toContain('https://alpha.example.com:4170');
+    expect(csp).toContain('ws://10.0.0.2:4170');
+    expect(csp).not.toContain('daemon.example.com');
+    expect(requestedFanoutParams('/')).toEqual([]);
   });
 
   it('never widens connect-src for a key the client parser does not report', () => {
@@ -250,6 +290,41 @@ describe('public PWA HTTP routes', () => {
     await rm(directory, { recursive: true, force: true });
   });
 
+  it('adds the Managed marker only to Managed HTML and excludes remote daemon origins', async () => {
+    await writeFile(
+      path.join(directory, 'index.html'),
+      '<html><head><title>Shell</title></head><body>app</body></html>',
+    );
+    const managed = express();
+    mountWebShellAssets(managed, directory, [], false, true);
+    mountWebShellSpaFallback(managed, directory, [], false, true);
+    const response = await request(managed)
+      .get('/?daemon=https://attacker.example&fanout=https://other.example')
+      .expect(200);
+    expect(response.text).toContain(
+      '<meta name="qwen-managed-app" content="true">',
+    );
+    expect(response.headers['cache-control']).toBe('no-cache');
+    expect(response.headers['content-security-policy']).not.toContain(
+      'attacker.example',
+    );
+    expect(response.headers['content-security-policy']).not.toContain(
+      'other.example',
+    );
+    const deepLink = await request(managed)
+      .get('/nested-view?daemon=https://attacker.example')
+      .set('Accept', 'text/html')
+      .expect(200);
+    expect(deepLink.text).toContain(
+      '<meta name="qwen-managed-app" content="true">',
+    );
+    expect(deepLink.headers['content-security-policy']).not.toContain(
+      'attacker.example',
+    );
+    const ordinary = await request(app).get('/').expect(200);
+    expect(ordinary.text).not.toContain('qwen-managed-app');
+  });
+
   it.each([false, true])(
     'limits desktop relay CSP to the opt-in endpoint (enabled=%s)',
     async (enabled) => {
@@ -269,8 +344,8 @@ describe('public PWA HTTP routes', () => {
           ),
         ).toBe(
           enabled
-            ? "connect-src 'self' http://127.0.0.1:47821 https://unpkg.com/@qwen-code/"
-            : "connect-src 'self' https://unpkg.com/@qwen-code/",
+            ? "connect-src 'self' http://127.0.0.1:47821 https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/"
+            : "connect-src 'self' https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/export-renderer/ https://unpkg.com/@qwen-code/",
         );
       }
     },
@@ -366,7 +441,9 @@ describe('public PWA HTTP routes', () => {
     '/channels',
     '/live',
     '/scheduled-tasks',
+    '/pr-watches',
     '/goals',
+    '/artifacts',
     '/settings',
   ])(
     'serves public document %s but leaves API requests protected',

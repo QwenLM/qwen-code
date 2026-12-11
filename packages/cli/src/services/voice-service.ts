@@ -4,17 +4,23 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
+import type { SubscriptionSceneCatalog } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import {
-  createDebugLogger,
-  ModelsConfig,
-  type ModelProvidersConfig,
-} from '@qwen-code/qwen-code-core';
+  getSubscriptionModelConfig,
+  buildSubscriptionModelProviders,
+} from '../config/subscription-model-persistence.js';
 import { getPersistScopeForModelSelection } from '../config/modelProvidersScope.js';
 import { publicProviderBaseUrl } from '../utils/acpModelUtils.js';
 import { SettingScope, type LoadedSettings } from '../config/settings.js';
 import {
   isSelectableVoiceModel,
-  resolveVoiceTransport,
+  assertVoiceModelSignedIn,
+  findVoiceModels,
+  getVoiceModelSelector,
+  resolveVoiceModelTransport,
   type VoiceTransport,
 } from './voice-model.js';
 import {
@@ -32,6 +38,10 @@ import {
   type RecordedVoiceAudio,
   type VoiceModelSource,
 } from './voice-transcriber.js';
+import {
+  formatAuxModelSelectorForDisplay,
+  publicAuxModelSelectorValue,
+} from '../utils/aux-model-selector.js';
 
 const debugLogger = createDebugLogger('VOICE_SERVICE');
 
@@ -43,6 +53,7 @@ export interface WorkspaceVoiceModelDescriptor {
   baseUrl?: string;
   contextWindow?: number;
   id: string;
+  authType?: string;
   transport: Exclude<VoiceTransport, 'unsupported'>;
 }
 
@@ -62,6 +73,7 @@ export interface WorkspaceVoiceTranscriptionInput extends RecordedVoiceAudio {
   workspaceCwd: string;
   env?: Readonly<Record<string, string | undefined>>;
   abortSignal?: AbortSignal;
+  modelSource?: VoiceModelSource;
 }
 
 export interface WorkspaceVoiceTranscriptionResult {
@@ -106,15 +118,35 @@ export function voiceSettingsScopeToWire(
 export function buildWorkspaceVoiceSettingsWrites(
   settings: LoadedSettings,
   update: WorkspaceVoiceStateUpdate,
-  opts: { workspaceTrusted?: boolean; scopeOverride?: SettingScope } = {},
+  opts: {
+    workspaceTrusted?: boolean;
+    scopeOverride?: SettingScope;
+    modelSource?: VoiceModelSource;
+  } = {},
 ): WorkspaceVoiceSettingsWrite[] {
   const voiceSettingsScope =
     opts.scopeOverride ??
     getVoiceSettingsScope(settings, opts.workspaceTrusted);
   const writes: WorkspaceVoiceSettingsWrite[] = [];
   if (update.voiceModel !== undefined) {
+    const scope =
+      opts.scopeOverride ?? getPersistScopeForModelSelection(settings);
+    const source = opts.modelSource ?? createVoiceModelSource(settings);
+    const matches = findVoiceModels(
+      source.getAllConfiguredModels(),
+      update.voiceModel,
+    );
+    const selected =
+      matches.length === 1 ? getSubscriptionModelConfig(matches[0]) : undefined;
+    if (selected) {
+      writes.push({
+        scope,
+        key: `modelProviders.${AuthType.QWEN_SUBSCRIPTION}`,
+        value: buildSubscriptionModelProviders(settings, selected, scope),
+      });
+    }
     writes.push({
-      scope: opts.scopeOverride ?? getPersistScopeForModelSelection(settings),
+      scope,
       key: 'voiceModel',
       value: update.voiceModel,
     });
@@ -145,50 +177,66 @@ export function buildWorkspaceVoiceSettingsWrites(
 
 export function createVoiceModelSource(
   settings: LoadedSettings,
+  scenes?: SubscriptionSceneCatalog,
+  onlyDiscovered = false,
 ): VoiceModelSource {
-  return new ModelsConfig({
-    modelProvidersConfig: settings.merged.modelProviders as
-      | ModelProvidersConfig
-      | undefined,
-    providerProtocolConfig: settings.merged.providerProtocol,
-  });
+  const registry = new ModelRegistry(
+    settings.merged.modelProviders,
+    settings.merged.providerProtocol,
+  );
+  if (scenes !== undefined) registry.setSubscriptionScenes(scenes);
+  const ids = new Set(scenes?.voice?.map(({ id }) => id));
+  return {
+    getAllConfiguredModels: () =>
+      Object.values(AuthType).flatMap((authType) =>
+        registry
+          .getModelsForAuthType(authType)
+          .filter(
+            (model) =>
+              !onlyDiscovered ||
+              authType !== AuthType.QWEN_SUBSCRIPTION ||
+              scenes === undefined ||
+              ids.has(model.id),
+          ),
+      ),
+  };
 }
 
 export function listAvailableVoiceModels(
   settings: LoadedSettings,
+  modelSource: VoiceModelSource = createVoiceModelSource(settings),
 ): WorkspaceVoiceModelDescriptor[] {
-  const models = createVoiceModelSource(settings).getAllConfiguredModels();
+  const models = modelSource.getAllConfiguredModels();
   const idCounts = new Map<string, number>();
   for (const model of models) {
     idCounts.set(model.id, (idCounts.get(model.id) ?? 0) + 1);
   }
-  const duplicateIds = [...idCounts.entries()]
-    .filter(([, count]) => count > 1)
-    .map(([id]) => id);
-  if (duplicateIds.length > 0) {
-    debugLogger.debug(
-      `Skipping duplicate voice model ids: ${duplicateIds.join(', ')}`,
-    );
-  }
-
   return models
-    .filter((model) => (idCounts.get(model.id) ?? 0) === 1)
     .filter(isSelectableVoiceModel)
-    .map((model) => ({
-      id: model.id,
-      ...(model.label ? { name: model.label } : {}),
-      ...(model.baseUrl
-        ? { baseUrl: publicProviderBaseUrl(model.baseUrl) }
-        : {}),
-      ...(model.contextWindowSize
-        ? { contextWindow: model.contextWindowSize }
-        : {}),
-      transport: resolveVoiceTransport(model.id),
-    }))
-    .filter(
-      (model): model is WorkspaceVoiceModelDescriptor =>
-        model.transport !== 'unsupported',
-    );
+    .flatMap((model): WorkspaceVoiceModelDescriptor[] => {
+      const transport = resolveVoiceModelTransport(model);
+      if (transport === 'unsupported') return [];
+      return [
+        {
+          id:
+            model.authType === AuthType.QWEN_SUBSCRIPTION ||
+            (idCounts.get(model.id) ?? 0) > 1
+              ? publicAuxModelSelectorValue(getVoiceModelSelector(model))
+              : model.id,
+          ...(model.authType !== AuthType.USE_OPENAI
+            ? { authType: model.authType }
+            : {}),
+          name: model.label || model.id,
+          ...(model.baseUrl
+            ? { baseUrl: publicProviderBaseUrl(model.baseUrl) }
+            : {}),
+          ...(model.contextWindowSize
+            ? { contextWindow: model.contextWindowSize }
+            : {}),
+          transport,
+        },
+      ];
+    });
 }
 
 export function hasConfiguredBatchVoiceTranscriptionModel(
@@ -216,36 +264,41 @@ export function hasConfiguredBatchVoiceTranscriptionModel(
 export function buildWorkspaceVoiceStatus(
   workspaceCwd: string,
   settings: LoadedSettings,
+  modelSource?: VoiceModelSource,
 ): WorkspaceVoiceStatus {
+  const voiceModel = readVoiceModel(settings);
   return {
     v: 1,
     workspaceCwd,
     enabled: isVoiceEnabled(settings),
     mode: readVoiceMode(settings),
     language: readVoiceLanguage(settings),
-    voiceModel: readVoiceModel(settings) ?? null,
-    availableVoiceModels: listAvailableVoiceModels(settings),
+    voiceModel: voiceModel ? publicAuxModelSelectorValue(voiceModel) : null,
+    availableVoiceModels: listAvailableVoiceModels(settings, modelSource),
   };
 }
 
 export function validateWorkspaceVoiceModel(
   settings: LoadedSettings,
   voiceModel: string,
+  modelSource: VoiceModelSource = createVoiceModelSource(settings),
 ): WorkspaceVoiceModelDescriptor {
-  const models = createVoiceModelSource(settings).getAllConfiguredModels();
-  const matches = models.filter((model) => model.id === voiceModel);
+  assertVoiceModelSignedIn(voiceModel);
+  const models = modelSource.getAllConfiguredModels();
+  const matches = findVoiceModels(models, voiceModel);
+  const displayModel = formatAuxModelSelectorForDisplay(voiceModel);
   if (matches.length === 0) {
     throw new WorkspaceVoiceError(
       400,
       'unknown_voice_model',
-      `Voice model '${voiceModel}' is not configured.`,
+      `Voice model '${displayModel}' is not configured.`,
     );
   }
   if (matches.length > 1) {
     throw new WorkspaceVoiceError(
       400,
       'ambiguous_voice_model',
-      `Voice model '${voiceModel}' is ambiguous.`,
+      `Voice model '${displayModel}' is ambiguous.`,
     );
   }
   const [model] = matches;
@@ -253,15 +306,15 @@ export function validateWorkspaceVoiceModel(
     throw new WorkspaceVoiceError(
       400,
       'unsupported_voice_model',
-      `Voice model '${voiceModel}' cannot be used for transcription.`,
+      `Voice model '${displayModel}' cannot be used for transcription.`,
     );
   }
-  const transport = resolveVoiceTransport(model.id);
+  const transport = resolveVoiceModelTransport(model);
   if (transport === 'unsupported') {
     throw new WorkspaceVoiceError(
       400,
       'unsupported_voice_model',
-      `Voice model '${voiceModel}' cannot be used for transcription.`,
+      `Voice model '${displayModel}' cannot be used for transcription.`,
     );
   }
   return { id: model.id, transport };
@@ -270,11 +323,18 @@ export function validateWorkspaceVoiceModel(
 export function validateWorkspaceVoiceConfig(
   settings: LoadedSettings,
   voiceModel: string,
-  opts: { env?: Readonly<Record<string, string | undefined>> } = {},
+  opts: {
+    env?: Readonly<Record<string, string | undefined>>;
+    modelSource?: VoiceModelSource;
+  } = {},
 ): WorkspaceVoiceModelDescriptor {
-  const descriptor = validateWorkspaceVoiceModel(settings, voiceModel);
+  const descriptor = validateWorkspaceVoiceModel(
+    settings,
+    voiceModel,
+    opts.modelSource,
+  );
   try {
-    const config = createVoiceModelSource(settings);
+    const config = opts.modelSource ?? createVoiceModelSource(settings);
     if (descriptor.transport === 'qwen-asr-chat') {
       resolveVoiceTranscriptionConfig({
         config,
@@ -296,7 +356,7 @@ export function validateWorkspaceVoiceConfig(
       'invalid_voice_model',
       err instanceof Error
         ? err.message
-        : `Voice model '${voiceModel}' is not configured for transcription.`,
+        : `Voice model '${formatAuxModelSelectorForDisplay(voiceModel)}' is not configured for transcription.`,
     );
   }
   return descriptor;
@@ -305,7 +365,10 @@ export function validateWorkspaceVoiceConfig(
 export function validateWorkspaceVoiceState(
   settings: LoadedSettings,
   update: WorkspaceVoiceStateUpdate,
-  opts: { env?: Readonly<Record<string, string | undefined>> } = {},
+  opts: {
+    env?: Readonly<Record<string, string | undefined>>;
+    modelSource?: VoiceModelSource;
+  } = {},
 ): void {
   if (
     update.enabled === undefined &&
@@ -322,7 +385,7 @@ export function validateWorkspaceVoiceState(
   const nextEnabled = update.enabled ?? isVoiceEnabled(settings);
   const nextVoiceModel = update.voiceModel ?? readVoiceModel(settings);
   if (update.voiceModel) {
-    validateWorkspaceVoiceModel(settings, update.voiceModel);
+    validateWorkspaceVoiceModel(settings, update.voiceModel, opts.modelSource);
   }
   if (!nextEnabled) {
     return;
@@ -343,18 +406,19 @@ export async function transcribeWorkspaceVoiceAudio(
   const descriptor = validateWorkspaceVoiceModel(
     input.settings,
     input.voiceModel,
+    input.modelSource,
   );
   if (descriptor.transport !== 'qwen-asr-chat') {
     throw new WorkspaceVoiceError(
       400,
       'unsupported_voice_model',
-      `Voice model '${input.voiceModel}' requires realtime transcription, which is not supported by this daemon endpoint.`,
+      `Voice model '${formatAuxModelSelectorForDisplay(input.voiceModel)}' requires realtime transcription, which is not supported by this daemon endpoint.`,
     );
   }
   const text = await transcribeVoiceAudio(
     { data: input.data, mimeType: input.mimeType },
     {
-      config: createVoiceModelSource(input.settings),
+      config: input.modelSource ?? createVoiceModelSource(input.settings),
       settings: input.settings,
       voiceModel: input.voiceModel,
       env: input.env,
@@ -363,7 +427,7 @@ export async function transcribeWorkspaceVoiceAudio(
   );
   return {
     text,
-    model: input.voiceModel,
+    model: publicAuxModelSelectorValue(input.voiceModel),
     transport: descriptor.transport,
   };
 }

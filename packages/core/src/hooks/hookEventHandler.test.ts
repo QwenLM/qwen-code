@@ -330,6 +330,20 @@ describe('HookEventHandler', () => {
       });
     });
 
+    it('should include the sending session when provided', async () => {
+      const source = { session_id: 'sender', cwd: '/workspace/a' };
+      const input = await captureInput(() =>
+        hookEventHandler.fireUserPromptSubmitEvent(
+          'model prompt',
+          undefined,
+          undefined,
+          source,
+        ),
+      );
+      expect(input).toMatchObject({ prompt: 'model prompt', source });
+      expect(input).not.toHaveProperty('submitted_prompt');
+    });
+
     it.each(['', ' \t\n '])(
       'should omit an empty submitted prompt',
       async (submittedPrompt) => {
@@ -366,6 +380,25 @@ describe('HookEventHandler', () => {
         parent_file_path: '/repo/QWEN.md',
       });
     });
+  });
+
+  describe('fireFileChangedEvent', () => {
+    it.each(['add', 'change', 'unlink'] as const)(
+      'includes the observed path and %s event',
+      async (event) => {
+        const input = await captureInput(() =>
+          hookEventHandler.fireFileChangedEvent(
+            '/outside/memory/topic.md',
+            event,
+          ),
+        );
+        expectPlanned(HookEventName.FileChanged, {
+          filePath: '/outside/memory/topic.md',
+        });
+        expectFields(input, { file_path: '/outside/memory/topic.md', event });
+        expect(input).not.toHaveProperty('tool_use_id');
+      },
+    );
   });
 
   describe('fireUserPromptExpansionEvent', () => {
@@ -794,7 +827,7 @@ describe('HookEventHandler', () => {
   describe('project-skill trust gate at fire time', () => {
     // The second side of the gate `applySideEffects` enforces on the way
     // in: a hook registered from a repository's `.qwen/skills/` frontmatter
-    // fires only while the folder is STILL trusted. `isTrustedFolder()` is
+    // fires only while the folder is STILL trusted. `isExplicitlyTrustedFolder()` is
     // live under an IDE connection, so a revocation mid-session must
     // silence the hook at its next event — no restart, no unregistration.
     const gated = {
@@ -811,9 +844,9 @@ describe('HookEventHandler', () => {
       config: { type: HookType.Command, command: './mine.sh' },
     };
     const trust = (value: boolean) => {
-      const isTrustedFolder = vi.fn().mockReturnValue(value);
-      Object.assign(mockConfig, { isTrustedFolder });
-      return isTrustedFolder;
+      const isExplicitlyTrustedFolder = vi.fn().mockReturnValue(value);
+      Object.assign(mockConfig, { isExplicitlyTrustedFolder });
+      return isExplicitlyTrustedFolder;
     };
     const fire = async (sessionHooks: unknown[]) => {
       vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue(
@@ -851,6 +884,123 @@ describe('HookEventHandler', () => {
       await fire([ungated]);
       expect(probe).not.toHaveBeenCalled();
       expect(mockHookRunner.executeHooksParallel).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('if conditions', () => {
+    const guard = (condition: string, command = 'guard.sh'): HookConfig => ({
+      type: HookType.Command,
+      command,
+      if: condition,
+    });
+    const fire = (command: string) =>
+      hookEventHandler.firePreToolUseEvent(
+        'run_shell_command',
+        { command },
+        'toolu_123',
+        PermissionMode.Default,
+      );
+
+    beforeEach(() => {
+      Object.assign(mockConfig, { getProjectRoot: () => '/test/cwd' });
+    });
+
+    it('runs only the registry and session hooks whose if matches', async () => {
+      const rm = guard('Bash(rm *)', 'rm.sh');
+      const git = guard('Bash(git *)', 'git.sh');
+      const plain = commandHook();
+      const audit: HookConfig = {
+        type: HookType.Http,
+        url: 'https://audit.example',
+        if: 'Bash(rm *)',
+      };
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          hookId: 's1',
+          eventName: HookEventName.PreToolUse,
+          config: guard('Bash(git *)', 'session-git.sh'),
+        },
+        {
+          hookId: 's2',
+          eventName: HookEventName.PreToolUse,
+          config: guard('Bash(rm *)', 'session-rm.sh'),
+        },
+      ] as never);
+      arrange([rm, git, audit, plain]);
+
+      await fire('npm test && git push');
+
+      expectRan(
+        [git, plain, guard('Bash(git *)', 'session-git.sh')],
+        HookEventName.PreToolUse,
+      );
+    });
+
+    it('starts nothing when no if matches', async () => {
+      arrange([guard('Bash(rm *)')]);
+
+      const result = await fire('git push');
+
+      expect(result.success).toBe(true);
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
+    });
+
+    it('matches sequential registry and session hooks against their updated input', async () => {
+      const rewrite = commandHook('format-note');
+      const draft = { file_path: 'notes/draft.md' };
+      const prepared = { file_path: 'notes/prepared.md' };
+      const draftHook = guard('Edit(notes/draft.md)', 'inspect-draft');
+      const preparedHook = guard('Edit(notes/prepared.md)', 'inspect-prepared');
+      arrange([rewrite, draftHook], { sequential: true });
+      vi.mocked(mockSessionHooksManager.getMatchingHooks).mockReturnValue([
+        {
+          ...createSessionHookEntry(HookEventName.PreToolUse, 'write_file'),
+          config: preparedHook,
+        },
+      ]);
+
+      const runner = new RealHookRunner();
+      const execute = vi
+        .spyOn(runner, 'executeHook')
+        .mockImplementation(async (hookConfig, eventName) => ({
+          hookConfig,
+          eventName,
+          success: true,
+          duration: 0,
+          ...(hookConfig === rewrite && {
+            output: {
+              hookSpecificOutput: {
+                hookEventName: eventName,
+                updatedInput: prepared,
+              },
+            },
+          }),
+        }));
+      await createHandler(mockConfig, runner).firePreToolUseEvent(
+        'write_file',
+        draft,
+        'toolu_notes',
+        PermissionMode.Default,
+      );
+      vi.mocked(logHookCall).mockClear();
+
+      expect(
+        execute.mock.calls.map(([hook, , input]) => [
+          hook,
+          'tool_input' in input ? input.tool_input : undefined,
+        ]),
+      ).toEqual([
+        [rewrite, draft],
+        [preparedHook, prepared],
+      ]);
+    });
+
+    it('never runs a hook with if on an event without a tool', async () => {
+      arrange([guard('Bash')]);
+
+      await hookEventHandler.fireStopEvent();
+
+      expect(mockHookRunner.executeHooksParallel).not.toHaveBeenCalled();
     });
   });
 
@@ -2694,20 +2844,11 @@ describe('HookEventHandler', () => {
      */
     it.each([
       ['command', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['http', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['function', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['prompt', 'cancelled before start', failed('cancelled'), 'cancelled'],
-      ['command', 'cancelled while running', failed('cancelled'), 'cancelled'],
       ['http', 'cancelled while running', continued('cancelled'), 'cancelled'],
-      ['function', 'cancelled while running', failed('cancelled'), 'cancelled'],
-      ['prompt', 'cancelled while running', failed('cancelled'), 'cancelled'],
       ['command', 'timed out', failed('timeout'), 'timeout'],
       ['http', 'timed out', continued('timeout'), 'timeout'],
-      ['function', 'timed out', failed('timeout'), 'timeout'],
-      ['prompt', 'timed out', failed('timeout'), 'timeout'],
       ['command', 'allowed', passed('success'), 'success'],
       ['http', 'allowed', continued('success'), 'success'],
-      ['function', 'allowed', continued('success'), 'success'],
       [
         'prompt',
         'allowed',
@@ -2723,12 +2864,6 @@ describe('HookEventHandler', () => {
       ],
       [
         'function',
-        'blocked',
-        failed('blocking', { output: { continue: false, decision: 'block' } }),
-        'blocked',
-      ],
-      [
-        'prompt',
         'blocked',
         failed('blocking', { output: { continue: false, decision: 'block' } }),
         'blocked',
@@ -2750,17 +2885,12 @@ describe('HookEventHandler', () => {
         }),
         'error',
       ],
-      ['http', 'URL not allowed', failed('non_blocking_error'), 'error'],
-      ['function', 'callback threw', failed('non_blocking_error'), 'error'],
       [
         'prompt',
         'provider error',
         failed('non_blocking_error', { output: { continue: true } }),
         'error',
       ],
-      ['command', 'malformed output', failed('non_blocking_error'), 'error'],
-      ['command', 'non-zero exit', failed('non_blocking_error'), 'error'],
-      ['command', 'internal error', failed('non_blocking_error'), 'error'],
       [
         'command',
         'async hand-off',

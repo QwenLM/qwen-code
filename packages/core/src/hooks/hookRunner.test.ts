@@ -5,11 +5,18 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { statSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
+import {
+  hasTurnResourceWork,
+  runWithTurnSkillSnapshot,
+  type TurnSkillSnapshot,
+} from '../skills/turn-skill-snapshot.js';
 import { HookRunner } from './hookRunner.js';
+import { HookCommandCgroup } from './hook-command-cgroup.js';
 import {
   HookEventName,
   HookType,
@@ -20,6 +27,7 @@ import type {
   CommandHookConfig,
   HookConfig,
   HookInput,
+  PreToolUseInput,
   UserPromptExpansionInput,
   UserPromptSubmitInput,
 } from './types.js';
@@ -41,6 +49,11 @@ vi.mock('node:child_process', async () => {
     spawn: mockSpawn,
     execFile: mockExecFile,
   };
+});
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, statSync: vi.fn(actual.statSync) };
 });
 
 vi.mock('../utils/debugLogger.js', async (importOriginal) => ({
@@ -223,6 +236,102 @@ describe('HookRunner', () => {
   };
 
   describe('executeHook', () => {
+    it('opts the waitForProcessTree launcher into parent-death reaping', async () => {
+      const launch = vi.fn().mockReturnValue({
+        executable: process.execPath,
+        args: ['--eval', 'process.exit(0)'],
+        env: {},
+      });
+      const unit = {
+        launch,
+        waitForEmpty: vi.fn().mockResolvedValue(true),
+        terminate: vi.fn().mockResolvedValue(undefined),
+        remove: vi.fn(),
+      } as unknown as HookCommandCgroup;
+      vi.spyOn(HookCommandCgroup, 'create').mockReturnValue(unit);
+      const mockProcess = scriptSpawn(0);
+      // The cgroup path reads the launcher's joined marker from fd 3.
+      (mockProcess as unknown as { stdio: unknown[] }).stdio = [
+        null,
+        null,
+        null,
+        { on: vi.fn() },
+      ];
+
+      const result = await hookRunner.executeHook(
+        cmd('echo hi'),
+        HookEventName.PreToolUse,
+        createMockInput(),
+        undefined,
+        { waitForProcessTree: true, cgroupRoot: '/fake-root' },
+      );
+
+      expect(result.success).toBe(true);
+      expect(launch).toHaveBeenCalledTimes(1);
+      expect(launch.mock.calls[0][3]).toEqual({ reapOnParentExit: true });
+    });
+
+    const cancelWithUnit = async (covered: boolean) => {
+      const events: string[] = [];
+      const removeReaper = vi.fn();
+      const unit = {
+        launch: vi.fn().mockReturnValue({
+          executable: process.execPath,
+          args: ['--eval', 'process.exit(0)'],
+          env: {},
+        }),
+        covers: vi.fn().mockReturnValue(covered),
+        terminate: vi.fn(async () => {
+          events.push('terminate');
+        }),
+        waitForEmpty: vi.fn().mockResolvedValue(true),
+        remove: vi.fn(),
+        removeReaper,
+      } as unknown as HookCommandCgroup;
+      vi.spyOn(HookCommandCgroup, 'create').mockReturnValue(unit);
+      const mockProcess = spawnControllable(4321);
+      mockProcess.kill.mockImplementation(() => {
+        events.push('kill');
+        return true;
+      });
+      (mockProcess as unknown as { stdio: unknown[] }).stdio = [
+        null,
+        null,
+        null,
+        { on: vi.fn() },
+      ];
+      const controller = new AbortController();
+      const resultPromise = hookRunner.executeHook(
+        cmd('echo hi'),
+        HookEventName.PreToolUse,
+        createMockInput(),
+        controller.signal,
+        { waitForProcessTree: true, cgroupRoot: '/fake-root' },
+      );
+      await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalled(), {
+        timeout: 5_000,
+      });
+      controller.abort();
+      mockProcess.emit('close', null);
+      await resultPromise;
+      return { events, removeReaper };
+    };
+
+    it('drains a covered launcher before the final kill on cancellation', async () => {
+      const { events, removeReaper } = await cancelWithUnit(true);
+
+      expect(events[0]).toBe('terminate');
+      expect(events.at(-1)).toBe('kill');
+      expect(removeReaper).toHaveBeenCalledWith(4321);
+    });
+
+    it('stops an uncovered launcher before terminating the unit', async () => {
+      const { events } = await cancelWithUnit(false);
+
+      expect(events[0]).toBe('kill');
+      expect(events.indexOf('terminate')).toBeGreaterThan(0);
+    });
+
     it('should return error when hook command is missing', async () => {
       const result = await execute('');
 
@@ -327,6 +436,64 @@ describe('HookRunner', () => {
       expect(result.output?.reason).toBe('plain blocking error');
       expect(result.output?.hookSpecificOutput).toBeUndefined();
     });
+
+    describe.each([
+      HookEventName.Stop,
+      HookEventName.SubagentStop,
+      HookEventName.PreCompact,
+    ])('%s command hook exits', (eventName) => {
+      it('preserves the exit code 2 block and structured stderr feedback', async () => {
+        const feedback = { continue: false, stopReason: 'Run checks again' };
+        const result = await runHook(
+          'exit 2',
+          2,
+          '',
+          JSON.stringify(feedback),
+          eventName,
+        );
+
+        expect(result.output).toEqual({ ...feedback, decision: 'deny' });
+      });
+
+      it('blocks on exit code 2 with empty stderr', async () => {
+        const result = await runHook('exit 2', 2, '', '', eventName);
+
+        expect(result.output).toEqual({ decision: 'deny' });
+      });
+
+      it('leaves a successful stop request non-blocking', async () => {
+        const feedback = { continue: false, stopReason: 'Done' };
+        const result = await runHook(
+          'echo json',
+          0,
+          JSON.stringify(feedback),
+          '',
+          eventName,
+        );
+
+        expect(result.output).toEqual(feedback);
+      });
+    });
+
+    it.each([
+      { level: 'error', msg: 'archive pending' },
+      { decision: 'block', reason: '  ', msg: 'archive pending' },
+    ])(
+      'uses JSON stderr when a PreCompact exit code 2 provides no reason',
+      async (feedback) => {
+        const stderr = JSON.stringify(feedback);
+        const result = await runHook(
+          'exit 2',
+          2,
+          '',
+          stderr,
+          HookEventName.PreCompact,
+        );
+
+        expect(result.output?.decision).toBe(feedback.decision ?? 'deny');
+        expect(result.output?.reason).toBe(stderr);
+      },
+    );
 
     it('should handle exit code 1 as non-blocking warning', async () => {
       const result = await runHook('exit 1', 1, '', 'warning');
@@ -583,6 +750,83 @@ describe('HookRunner', () => {
       scriptSpawn(0, 'result');
       await expectCallbacks('executeHooksSequential', cmd('echo test'), true);
     });
+
+    // The tool_input the second of two PreToolUse hooks reads from stdin.
+    const nextToolInput = async (firstOutput: Record<string, unknown>) => {
+      const secondProcess = createMockProcess(0, '{}');
+      mockSpawn
+        .mockImplementationOnce(() =>
+          createMockProcess(0, JSON.stringify(firstOutput)),
+        )
+        .mockImplementationOnce(() => secondProcess);
+      await hookRunner.executeHooksSequential(
+        [cmd('echo first'), cmd('echo second')],
+        HookEventName.PreToolUse,
+        createMockInput({
+          hook_event_name: HookEventName.PreToolUse,
+          tool_input: { path: 'a', keep: true },
+        } as Partial<HookInput>),
+      );
+      return JSON.parse(secondProcess.stdin.write.mock.calls[0]?.[0] as string)
+        .tool_input;
+    };
+
+    it('passes a PreToolUse updatedInput to the next hook as the whole input', async () => {
+      expect(
+        await nextToolInput({
+          hookSpecificOutput: {
+            updatedInput: { path: 'b' },
+            tool_input: { legacy: true },
+          },
+        }),
+      ).toEqual({ path: 'b' });
+    });
+
+    it('still merges the legacy tool_input into the next hook input', async () => {
+      expect(
+        await nextToolInput({
+          hookSpecificOutput: { tool_input: { path: 'b' } },
+        }),
+      ).toEqual({ path: 'b', keep: true });
+    });
+
+    it('leaves the next hook input unchanged for an invalid updatedInput', async () => {
+      expect(
+        await nextToolInput({
+          hookSpecificOutput: { updatedInput: ['b'], tool_input: { x: 1 } },
+        }),
+      ).toEqual({ path: 'a', keep: true });
+    });
+
+    it('gives each PreToolUse function hook its own input copy', async () => {
+      const seen: unknown[] = [];
+      const input = createMockInput({
+        hook_event_name: HookEventName.PreToolUse,
+        tool_input: { path: 'a' },
+      } as Partial<HookInput>);
+      const fn = (callback: (input: HookInput) => void): HookConfig => ({
+        type: HookType.Function,
+        errorMessage: 'failed',
+        callback: async (hookInput) => {
+          callback(hookInput);
+          return true;
+        },
+      });
+      await hookRunner.executeHooksSequential(
+        [
+          fn((hookInput) => {
+            (hookInput as PreToolUseInput).tool_input['path'] = 'mutated';
+          }),
+          fn((hookInput) =>
+            seen.push((hookInput as PreToolUseInput).tool_input),
+          ),
+        ],
+        HookEventName.PreToolUse,
+        input,
+      );
+      expect(seen).toEqual([{ path: 'a' }]);
+      expect(input).toMatchObject({ tool_input: { path: 'a' } });
+    });
   });
 
   describe('output truncation', () => {
@@ -738,6 +982,184 @@ describe('HookRunner', () => {
     });
   });
 
+  describe('exec form', () => {
+    const runExecForm = async (hookConfig: CommandHookConfig, cwd: string) => {
+      scriptSpawn(0, '');
+      const result = await hookRunner.executeHook(
+        hookConfig,
+        HookEventName.PreToolUse,
+        createMockInput({ cwd }),
+      );
+      return { result, call: mockSpawn.mock.calls[0] };
+    };
+
+    it('spawns the command directly with its args, ignoring shell', async () => {
+      const cwd = '/home/u/my proj';
+      const { result, call } = await runExecForm(
+        cmd('${CLAUDE_PROJECT_DIR}/bin/check', {
+          args: [
+            '${QWEN_PROJECT_DIR}/a b.js',
+            '--root=${GEMINI_PROJECT_DIR}',
+            '$QWEN_PROJECT_DIR',
+            "it's `x`",
+          ],
+          shell: 'powershell',
+        }),
+        cwd,
+      );
+
+      expect(result.success).toBe(true);
+      expect(call[0]).toBe(`${cwd}/bin/check`);
+      expect(call[1]).toEqual([
+        `${cwd}/a b.js`,
+        `--root=${cwd}`,
+        '$QWEN_PROJECT_DIR',
+        "it's `x`",
+      ]);
+      expect(call[2].shell).toBe(false);
+      expect(call[2].env['QWEN_PROJECT_DIR']).toBe(cwd);
+    });
+
+    it('runs the command alone when args is empty', async () => {
+      const { call } = await runExecForm(
+        cmd('${QWEN_PROJECT_DIR}/.qwen/hooks/check.sh', { args: [] }),
+        '/p',
+      );
+
+      expect(call[0]).toBe('/p/.qwen/hooks/check.sh');
+      expect(call[1]).toEqual([]);
+    });
+
+    it('does not fall back to the working directory for a bare command on Windows', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      const { result } = await runExecForm(
+        cmd('guard', { args: [], env: { PATH: '' } }),
+        'C:\\workspace',
+      );
+
+      expect(mockSpawn.mock.calls.length).toBe(0);
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toContain('not found on PATH');
+    });
+
+    it.each([
+      [
+        "C:\\Users\\O'Connor\\bin;C:\\Users\\O'Connor\\tools",
+        "C:\\Users\\O'Connor\\tools",
+      ],
+      [';"C:\\hook; programs";C:\\other', 'C:\\hook; programs'],
+    ])('resolves Windows PATH entries in %s', (path, directory) => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const executable = directory + '\\guard.exe';
+      const file = statSync(new URL(import.meta.url));
+      const stat = vi.mocked(statSync);
+      stat.mockImplementation((candidate) =>
+        candidate === executable ? file : undefined,
+      );
+      try {
+        const invocation = hookRunner.commandInvocation(
+          cmd('guard', { args: [] }),
+          createMockInput({ cwd: 'C:\\workspace' }),
+          { PATH: path },
+        );
+        expect(invocation.executable).toBe(executable);
+      } finally {
+        stat.mockReset();
+      }
+    });
+
+    it('fails a .cmd command on Windows without spawning it', async () => {
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+
+      const result = await hookRunner.executeHook(
+        cmd('eslint.CMD', { args: ['--fix'] }),
+        HookEventName.PreToolUse,
+        createMockInput(),
+      );
+
+      expect(mockSpawn).not.toHaveBeenCalled();
+      expect(result.success).toBe(false);
+      expect(String(result.error)).toContain(
+        '"eslint.CMD" is a .cmd or .bat file, which cannot run without a shell.',
+      );
+    });
+  });
+
+  describe('onFailure', () => {
+    const allowJson = JSON.stringify({
+      hookSpecificOutput: {
+        hookEventName: 'PreToolUse',
+        permissionDecision: 'allow',
+      },
+    });
+
+    it('denies a PreToolUse call when a block hook exits 1, even after printing allow', async () => {
+      scriptSpawn(1, allowJson, 'guard crashed');
+
+      const result = await execute(cmd('guard', { onFailure: 'block' }));
+
+      expect(result.outcome).toBe('blocking');
+      expect(result.exitCode).toBe(1);
+      expect(result.output).toEqual({
+        hookSpecificOutput: {
+          hookEventName: 'PreToolUse',
+          permissionDecision: 'deny',
+          permissionDecisionReason:
+            'Command hook failed; blocking because onFailure is "block"\nguard crashed',
+        },
+      });
+    });
+
+    it('keeps the failure non-blocking without onFailure set to block', async () => {
+      for (const onFailure of [undefined, 'continue'] as const) {
+        scriptSpawn(1, allowJson, 'guard crashed');
+
+        const result = await execute(cmd('guard', { onFailure }));
+
+        expect(result.outcome).toBe('non_blocking_error');
+      }
+    });
+
+    it('blocks when an HTTP hook gets a non-2xx response', async () => {
+      const hook: HookConfig = {
+        type: HookType.Http,
+        url: 'https://hooks.example.com/check',
+        onFailure: 'block',
+      };
+      vi.spyOn(hookRunner['httpRunner'], 'execute').mockResolvedValue({
+        hookConfig: hook,
+        eventName: HookEventName.UserPromptSubmit,
+        success: true,
+        outcome: 'non_blocking_error',
+        error: new Error('HTTP hook returned 503'),
+        output: { continue: true },
+        duration: 5,
+      });
+
+      const result = await execute(hook, HookEventName.UserPromptSubmit);
+
+      expect(result.outcome).toBe('blocking');
+      expect(result.success).toBe(false);
+      expect(result.output).toEqual({
+        decision: 'deny',
+        reason: 'HTTP hook failed; blocking because onFailure is "block"',
+      });
+    });
+
+    it('does not block from an async hook refused by the concurrency limit', async () => {
+      vi.spyOn(hookRunner['asyncRegistry'], 'canAcceptMore').mockReturnValue(
+        false,
+      );
+
+      const result = await execute(
+        cmd('background-job', { async: true, onFailure: 'block' }),
+      );
+
+      expect(result.outcome).toBe('non_blocking_error');
+    });
+  });
+
   describe('convertPlainTextToHookOutput', () => {
     it('should convert plain text to allow output on success', async () => {
       const result = await runHook('echo text', 0, 'plain text response');
@@ -751,6 +1173,7 @@ describe('HookRunner', () => {
       HookEventName.SessionStart,
       HookEventName.UserPromptSubmit,
       HookEventName.UserPromptExpansion,
+      HookEventName.PreCompact,
     ])(
       'should route plain-text stdout to additionalContext on %s',
       async (eventName) => {
@@ -1351,6 +1774,11 @@ describe('HookRunner', () => {
       expect(mockSpawn.mock.calls[0][2].detached).toBe(
         process.platform !== 'win32',
       );
+      // Hiding the console is a Windows-only flag: nothing changes for POSIX
+      // users, who keep the process group they rely on for cancellation.
+      expect(mockSpawn.mock.calls[0][2].windowsHide).toBe(
+        process.platform === 'win32',
+      );
       expect(killSpy).not.toHaveBeenCalled();
     });
 
@@ -1566,8 +1994,8 @@ describe('HookRunner', () => {
         );
 
         const args = mockSpawn.mock.calls[0]?.[1] as string[];
-        // --eval, supervisor source, input path, then the deadline.
-        expect(args[args.indexOf('--eval') + 3]).toBe(expectedArg);
+        // --eval, supervisor source, input and invocation paths, then the deadline.
+        expect(args[args.indexOf('--eval') + 4]).toBe(expectedArg);
       },
     );
 
@@ -1663,6 +2091,11 @@ describe('HookRunner', () => {
 
       expect(result.error?.message).toBe('Hook execution cancelled (aborted)');
       expect(mockSpawn.mock.calls[0][2].detached).toBe(false);
+      // The hook child is created without hiding its console, while the very
+      // same file hides the console of the taskkill child used to reap it. On
+      // Windows the hook child therefore inherits the parent's ConPTY console,
+      // so a `powershell -WindowStyle Hidden` hook minimizes Windows Terminal.
+      expect(mockSpawn.mock.calls[0][2].windowsHide).toBe(true);
       expect(mockExecFile).toHaveBeenCalledWith(
         expect.stringMatching(/\\System32\\taskkill\.exe$/i),
         ['/f', '/t', '/pid', mockProcess.pid.toString()],
@@ -1875,6 +2308,82 @@ describe('HookRunner', () => {
       expect(result.outcome).toBe('non_blocking_error');
       expect(result.isAsync).toBe(true);
     });
+
+    it('retains only the originating turn until the async hook child closes', async () => {
+      const child = createControllableMockProcess();
+      mockSpawn.mockReturnValue(child);
+      const source: TurnSkillSnapshot = {
+        version: 1,
+        id: 'old',
+        digest: 'old',
+        skills: [],
+      };
+      const next = { ...source, id: 'new' };
+      const result = await runWithTurnSkillSnapshot(source, runAsyncHook);
+      expect(result.isAsync).toBe(true);
+      expect(hasTurnResourceWork(source)).toBe(true);
+      expect(hasTurnResourceWork(next)).toBe(false);
+      await vi.waitFor(() =>
+        expect(child.on).toHaveBeenCalledWith('close', expect.any(Function)),
+      );
+      child.emit('close', 0);
+      await vi.waitFor(() => expect(hasTurnResourceWork(source)).toBe(false));
+    });
+
+    it('retains the pinned files while a real async hook reads them after handoff', async () => {
+      const childProcess =
+        await vi.importActual<typeof import('node:child_process')>(
+          'node:child_process',
+        );
+      mockSpawn.mockImplementation(childProcess.spawn);
+      const dir = await mkdtemp(join(tmpdir(), 'qwen-hook-turn-'));
+      const source: TurnSkillSnapshot = {
+        version: 1,
+        id: 'old',
+        digest: 'old',
+        skills: [],
+      };
+      const controller = new AbortController();
+      try {
+        await writeFile(join(dir, 'artifact'), 'version-one');
+        await writeFile(
+          join(dir, 'read-later.cjs'),
+          [
+            "const fs = require('node:fs');",
+            "const wait = require('node:timers/promises').setTimeout;",
+            '(async () => {',
+            '  for (let i = 0; i < 400; i++) {',
+            "    if (fs.existsSync('proceed')) {",
+            "      fs.writeFileSync('result', fs.readFileSync('artifact'));",
+            '      return;',
+            '    }',
+            '    await wait(10);',
+            '  }',
+            '  process.exitCode = 1;',
+            '})();',
+          ].join('\n'),
+        );
+        const result = await runWithTurnSkillSnapshot(source, () =>
+          hookRunner.executeHook(
+            cmd('node read-later.cjs', { async: true }),
+            HookEventName.PostToolUse,
+            createMockInput({ cwd: dir }),
+            { signal: controller.signal },
+          ),
+        );
+        expect(result.isAsync).toBe(true);
+        expect(hasTurnResourceWork(source)).toBe(true);
+        await writeFile(join(dir, 'proceed'), '');
+        await vi.waitFor(
+          () => expect(hasTurnResourceWork(source)).toBe(false),
+          { timeout: 10000 },
+        );
+        expect(await readFile(join(dir, 'result'), 'utf8')).toBe('version-one');
+      } finally {
+        controller.abort();
+        await rm(dir, { recursive: true, force: true });
+      }
+    }, 15000);
 
     it('reports an async hook handed to the background as success', async () => {
       mockSpawn.mockImplementation(() => createMockProcess());

@@ -11,6 +11,8 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
 import { HostedHarnessProcess, waitUntil } from './hosted-harness-process.js';
+import { relayUpstream } from './hosted-relay-headers.js';
+import { isLegitimateMountRelease } from './hosted-mount-release.js';
 
 const configPath = process.argv[2];
 const config = JSON.parse(await readFile(configPath, 'utf8')) as {
@@ -27,6 +29,8 @@ const config = JSON.parse(await readFile(configPath, 'utf8')) as {
 type Transaction = {
   transactionId: string;
   commandId: string;
+  expectedJournalRevision: number;
+  writerGeneration: number;
   recordBytesBase64: string;
   latestCheckpointResourceId?: string;
   resources: Array<{
@@ -35,8 +39,10 @@ type Transaction = {
     bytesBase64?: string;
   }>;
 };
+type StoredTransaction = Transaction & { journalRevision: number };
 type Event = { kind: string; payload: Record<string, unknown> };
 type Receipt = { journalRevision: number; replayed: boolean };
+const attemptsPerAppend = 3;
 const reports = config.sessions.map((session) => ({
   ...session,
   promptId: '',
@@ -45,11 +51,13 @@ const reports = config.sessions.map((session) => ({
   idempotencyKey: '',
   modelCalls: 0,
   faults: 0,
+  landedProofs: 0,
+  absentProofs: 0,
+  retryWriterGeneration: undefined as number | undefined,
   operations: [] as string[],
   target: undefined as Transaction | undefined,
-  targetDigest: '',
   receipt: undefined as Receipt | undefined,
-  restoreTransactions: [] as Transaction[],
+  restorePages: [] as StoredTransaction[][],
 }));
 let cli = new HostedHarnessProcess();
 let current = reports[0];
@@ -68,16 +76,24 @@ function events(transaction: Transaction): Event[] {
 
 function selected(transaction: Transaction, fault: string) {
   const committed = events(transaction);
-  if (fault === 'arguments' || fault === 'intent') {
+  if (fault === 'arguments') {
+    return transaction.resources.some(
+      (resource) =>
+        resource.kind === 'managed-tool-input' && resource.bytesBase64,
+    );
+  }
+  if (fault === 'intent') {
     const intent = committed.find((event) => event.kind === 'tool.intent');
     if (!intent) return false;
-    const argument = transaction.resources.find(
-      (resource) => resource.kind === 'managed-tool-input',
-    );
-    assert(argument?.bytesBase64);
-    assert.equal(
-      (intent.payload['argsRef'] as { resourceId: string }).resourceId,
-      argument.resourceId,
+    const argument = intent.payload['argsRef'] as {
+      kind: string;
+      resourceId: string;
+    };
+    assert.equal(argument.kind, 'managed-tool-input');
+    assert(
+      transaction.resources.some(
+        (resource) => resource.resourceId === argument.resourceId,
+      ),
     );
     return true;
   }
@@ -136,16 +152,25 @@ const proxy = createServer(async (req, res) => {
       ...(body.length ? { body } : {}),
       signal: AbortSignal.timeout(30_000),
     };
-    const commit = store && url.pathname.endsWith('/transactions:commit');
+    const commit =
+      store &&
+      (url.pathname.endsWith('/transactions:commit') ||
+        url.pathname.endsWith('/transactions:commit-v2'));
     const target = commit && !restoring && selected(fields, report.fault);
     if (target) {
-      assert(report.faults < 3, 'Harness exceeded the commit retry budget');
+      assert(
+        report.faults < attemptsPerAppend * (1 + report.absentProofs),
+        `${report.fault}: commit exceeds one append per absent-head proof`,
+      );
       report.faults++;
-      const digest = createHash('sha256').update(body).digest('hex');
-      if (report.target) assert.equal(digest, report.targetDigest);
-      else {
+      if (report.target) {
+        assert.deepEqual(fields, {
+          ...report.target,
+          writerGeneration:
+            report.retryWriterGeneration ?? report.target.writerGeneration,
+        });
+      } else {
         report.target = fields;
-        report.targetDigest = digest;
       }
     }
     const upstream = await fetch(url, init);
@@ -172,14 +197,65 @@ const proxy = createServer(async (req, res) => {
         return;
       }
       assert.equal(upstream.status, 500, bytes.toString());
+    } else if (url.pathname.endsWith(':release-mount')) {
+      assert(
+        isLegitimateMountRelease(upstream.status, json?.code),
+        `${upstream.status} ${url}: ${bytes}`,
+      );
     } else assert.equal(upstream.status, 200, `${url}: ${bytes}`);
+    if (
+      !restoring &&
+      store &&
+      req.method === 'GET' &&
+      url.pathname.endsWith('/restore') &&
+      report.target &&
+      !report.fault.endsWith('-reply') &&
+      json.journalRevision === report.target.expectedJournalRevision
+    ) {
+      // A logical append exhausts three HTTP attempts. Later callers can
+      // resume the pending append, but each needs its own fresh proof.
+      assert.equal(
+        report.faults,
+        attemptsPerAppend * (1 + report.absentProofs),
+        `${report.fault}: incomplete append before the next absent-head proof`,
+      );
+      report.absentProofs++;
+      // An expired writer can reacquire its lease before proving the rollback.
+      report.retryWriterGeneration = json.writerGeneration;
+    }
+    if (
+      !restoring &&
+      store &&
+      req.method === 'GET' &&
+      url.pathname.endsWith('/transactions') &&
+      report.receipt &&
+      url.searchParams.get('afterRevision') ===
+        String(report.target!.expectedJournalRevision) &&
+      url.searchParams.get('limit') === '1'
+    ) {
+      const [landed] = json.transactions;
+      assert.equal(landed.transactionId, report.target!.transactionId);
+      assert.equal(landed.recordBytesBase64, report.target!.recordBytesBase64);
+      report.landedProofs++;
+    }
     if (restoring && store && url.pathname.endsWith('/transactions'))
-      report.restoreTransactions.push(...json.transactions);
+      report.restorePages.push(json.transactions);
     if (!store) {
-      assert.equal(fields.runtimeSessionId, report.promptId);
       const operation =
         req.method === 'GET' ? 'status' : url.pathname.split(':').at(-1)!;
-      report.operations.push(operation);
+      const harnessScoped =
+        req.method === 'POST' &&
+        [
+          '/internal/runtime-broker/v1/runtimes:warm',
+          '/internal/runtime-broker/v1/runtimes:capabilities',
+          '/internal/runtime-broker/v1/tool-sessions:active-holds',
+        ].includes(url.pathname);
+      assert.equal(
+        fields.runtimeSessionId,
+        harnessScoped ? undefined : report.promptId,
+      );
+      if (!(harnessScoped && operation === 'active-holds'))
+        report.operations.push(operation);
       if (operation === 'prepare') {
         assert.equal(report.executionCallId, '');
         report.executionCallId = json.executionCallId;
@@ -191,11 +267,7 @@ const proxy = createServer(async (req, res) => {
         assert.equal(json.executionCallId, report.executionCallId);
       }
     }
-    for (const [name, value] of upstream.headers)
-      if (!['content-length', 'transfer-encoding', 'connection'].includes(name))
-        res.setHeader(name, value);
-    res.writeHead(upstream.status);
-    res.end(bytes);
+    relayUpstream(res, upstream, bytes);
   } catch (cause) {
     proxyFailure = cause;
     res.destroy();
@@ -287,6 +359,10 @@ async function transcript() {
   }
 }
 
+function terminalsOf<T extends { type: string }>(events: T[]) {
+  return events.filter((event) => event.type.startsWith('turn_'));
+}
+
 async function start() {
   await cli.start(model.baseUrl, {
     extraArgs: [
@@ -312,29 +388,54 @@ try {
     current.promptId = command.promptId;
     const route = `/session/${current.sessionId}`;
     await json(`${route}/prompt`, command, 202);
-    await waitUntil(
-      async () => !(await json(`${route}/status`)).hasActivePrompt,
-    );
-    assert.equal(current.faults, 3, `${current.fault}: retries not exhausted`);
-    assert.equal((await json(`${route}/status`)).recoveryBlocked, true);
-    assert.equal(current.modelCalls, current.fault === 'turn-reply' ? 2 : 1);
+    const settled = current.fault.endsWith('-reply');
+    await waitUntil(async () => {
+      const status = await json(`${route}/status`);
+      if (status.hasActivePrompt) return false;
+      // Recovery and release can continue after the initial prompt stops.
+      if (settled) {
+        return (
+          !status.recoveryBlocked && current.operations.includes('release')
+        );
+      }
+      return status.recoveryBlocked && current.faults >= 2 * attemptsPerAppend;
+    }, 30_000);
+    if (settled) {
+      assert.equal(
+        current.faults,
+        attemptsPerAppend,
+        `${current.fault}: replies not exhausted`,
+      );
+      assert.equal(current.landedProofs, 1, `${current.fault}: landed proof`);
+    } else {
+      assert(
+        current.faults >= 2 * attemptsPerAppend,
+        `${current.fault}: expected a full resubmission after proving rollback`,
+      );
+    }
+    // A readable landed result resumes the same turn with its one tool
+    // response. A landed terminal resumes cleanup. Both finish live.
+    const resultCommitted = settled || current.fault === 'result-checkpoint';
+    assert.equal((await json(`${route}/status`)).recoveryBlocked, !settled);
+    assert.equal(current.modelCalls, settled ? 2 : 1);
     const records = await transcript();
-    assert.equal(
-      records.filter((event) => event.type.startsWith('turn_')).length,
-      0,
-    );
+    const terminals = terminalsOf(records);
+    assert.equal(terminals.length, settled ? 1 : 0);
+    if (settled) {
+      assert.equal(terminals[0].type, 'turn_complete');
+      assert.equal(terminals[0].promptId, current.promptId);
+    }
     assert.equal(
       records.filter((event) => event.data.record?.type === 'tool_result')
         .length,
-      ['result-checkpoint', 'turn-reply'].includes(current.fault) ? 1 : 0,
+      resultCommitted ? 1 : 0,
     );
-    const started =
-      current.fault.startsWith('result-') || current.fault === 'turn-reply';
+    const started = current.fault.startsWith('result-') || settled;
     for (const [operation, count] of [
       ['acquire', 1],
-      ['prepare', 1],
+      ['prepare', current.fault === 'arguments' ? 0 : 1],
       ['start', started ? 1 : 0],
-      ['release', current.fault === 'turn-reply' ? 1 : 0],
+      ['release', settled ? 1 : 0],
     ] as const)
       assert.equal(
         current.operations.filter((item) => item === operation).length,
@@ -348,10 +449,12 @@ try {
       await readFile(path.join(cli.root, 'proof.txt'), 'utf8'),
       'decoy',
     );
-    assert.equal(
-      (await json(`${route}/prompt`, input('must remain blocked'), 409)).error,
-      'hosted_turn_recovery_required',
-    );
+    if (!settled)
+      assert.equal(
+        (await json(`${route}/prompt`, input('must remain blocked'), 409))
+          .error,
+        'hosted_turn_recovery_required',
+      );
   }
   await cli.close();
   const leaseDeadline = Date.now() + 5_100;
@@ -362,7 +465,7 @@ try {
   for (current of reports) {
     const operations = current.operations.length;
     const calls = current.modelCalls;
-    const completed = current.fault === 'turn-reply';
+    const completed = current.fault.endsWith('-reply');
     const loaded = await json(
       `/session/${current.sessionId}/load`,
       connection(),
@@ -384,21 +487,31 @@ try {
       );
       await json(`/session/${current.sessionId}/detach`, {}, 204);
     } else assert.equal(loaded.error, 'hosted_turn_recovery_required');
-    assert(current.restoreTransactions.length > 0);
-    const restored = current.restoreTransactions.filter(
-      (transaction) =>
-        transaction.transactionId === current.target!.transactionId,
-    );
-    assert.equal(restored.length, current.receipt ? 1 : 0);
-    if (current.receipt)
+    const restored = current.restorePages.flatMap((page) => {
+      const matches = page.filter(
+        (transaction) =>
+          transaction.transactionId === current.target!.transactionId,
+      );
+      assert(matches.length <= 1, 'Restore page contains a duplicate receipt');
+      return matches;
+    });
+    assert(current.restorePages.some((page) => page.length > 0));
+    // Load and transcript reads can independently fetch the same journal page.
+    assert.equal(restored.length > 0, Boolean(current.receipt));
+    for (const transaction of restored) {
       assert.equal(
-        restored[0].recordBytesBase64,
+        transaction.journalRevision,
+        current.receipt?.journalRevision,
+      );
+      assert.equal(
+        transaction.recordBytesBase64,
         current.target!.recordBytesBase64,
       );
-    assert.equal(
-      current.operations.length,
-      operations,
-      'Cold load must not contact Broker',
+    }
+    assert.deepEqual(
+      current.operations.slice(operations),
+      [],
+      'Cold load must not repeat live Runtime operations',
     );
     assert.equal(
       current.modelCalls,

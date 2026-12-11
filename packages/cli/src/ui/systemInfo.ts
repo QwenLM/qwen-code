@@ -7,7 +7,10 @@
 import { formatExecutionSandbox } from './utils/execution-sandbox-display.js';
 import process from 'node:process';
 import os from 'node:os';
-import { execFile } from 'node:child_process';
+import {
+  getGitVersion as getGitVersionFromServe,
+  getNpmVersion as getNpmVersionFromServe,
+} from '@qwen-code/serve/support/utils/version-probes.js';
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
@@ -18,7 +21,9 @@ import {
   formatMemoryUsage,
   type LspStatusSnapshot,
 } from '@qwen-code/qwen-code-core';
+import type { AgentLoopSurface } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
 import { GIT_COMMIT_INFO } from '../generated/git-commit.js';
+import { getTuiRendererOfRecord } from './tui-renderer-of-record.js';
 
 const debugLogger = createDebugLogger('STATUS');
 
@@ -31,6 +36,12 @@ const debugLogger = createDebugLogger('STATUS');
  */
 type SystemInfoContext = {
   services: Partial<Pick<CommandContext['services'], 'config' | 'settings'>>;
+  /**
+   * Present for command invocations; absent for the Settings dialog, which
+   * has no execution mode and therefore omits the agent-loop line rather
+   * than guessing a surface.
+   */
+  executionMode?: CommandContext['executionMode'];
 };
 
 /**
@@ -63,55 +74,20 @@ export interface ExtendedSystemInfo extends SystemInfo {
   proxy?: string;
   fastModel?: string;
   lspStatus?: string;
+  /** The current surface and the loop path it resolves to, e.g. `ink: legacy`. */
+  agentLoop?: string;
 }
 
-// `execFile` (not the shell-spawning `exec`) so a hostile binary on PATH
-// can't inject shell metacharacters. The timeout protects the daemon's
-// event loop from a hung `git` / `npm` (NFS stall, Gatekeeper prompt,
-// broken install) — `execSync` would have blocked indefinitely.
-const VERSION_PROBE_TIMEOUT_MS = 5_000;
-
-/**
- * Run a tiny `<binary> --version` probe with a hard timeout, return stdout
- * trimmed, or `'unknown'` on any failure (including timeout). Helper kept
- * inline (rather than `const probeVersion = promisify(execFile)`) so a
- * `vi.mock('node:child_process', { execFile: vi.fn() })` test can override
- * each call individually — the promisified value would otherwise capture
- * the original `execFile` reference at module load.
- */
-function probeVersion(binary: string): Promise<string> {
-  return new Promise<string>((resolve) => {
-    execFile(
-      binary,
-      ['--version'],
-      { timeout: VERSION_PROBE_TIMEOUT_MS, encoding: 'utf-8' },
-      (err, stdout) => {
-        if (err) {
-          resolve('unknown');
-          return;
-        }
-        resolve(typeof stdout === 'string' ? stdout.trim() : 'unknown');
-      },
-    );
-  });
-}
-
-/**
- * Gets the NPM version, handling cases where npm might not be available.
- * Returns 'unknown' if npm command fails, is not found, or exceeds the
- * version-probe timeout.
- */
-export async function getNpmVersion(): Promise<string> {
-  return probeVersion('npm');
-}
-
-/**
- * Gets the Git version, handling cases where git might not be available.
- * Returns 'unknown' if git command fails, is not found, or exceeds the
- * version-probe timeout.
- */
+// Local delegating wrappers (not `export { … } from …`) so that
+// `vi.mock('../systemInfo.js')` still auto-mocks these bindings: a re-export
+// is not a local definition, so the existing `doctorChecks` mock would stop
+// intercepting the version probes.
 export async function getGitVersion(): Promise<string> {
-  return probeVersion('git');
+  return getGitVersionFromServe();
+}
+
+export async function getNpmVersion(): Promise<string> {
+  return getNpmVersionFromServe();
 }
 
 /**
@@ -242,6 +218,7 @@ export async function getExtendedSystemInfo(
     ? formatAuxModelSelectorForDisplay(fastModelSetting)
     : undefined;
   const lspStatus = getLspStatus(context);
+  const agentLoop = getAgentLoopInfo(context);
 
   return {
     ...baseInfo,
@@ -252,7 +229,48 @@ export async function getExtendedSystemInfo(
     gitCommit,
     fastModel,
     lspStatus,
+    agentLoop,
   };
+}
+
+/**
+ * The current surface and the loop path it resolves to, for /about and /bug.
+ * The surface comes from the execution mode; the interactive surface is the
+ * renderer that actually mounted (recorded by the entry after a successful
+ * boot, so an OpenTUI-to-ink fallback is reported as ink). Returns undefined
+ * when there is no execution mode (Settings dialog) or no config, so the line
+ * is omitted rather than guessed. Read-only: never throws.
+ */
+function getAgentLoopInfo(context: SystemInfoContext): string | undefined {
+  const config = context.services.config;
+  if (!config) return undefined;
+
+  let surface: AgentLoopSurface;
+  switch (context.executionMode) {
+    case 'non_interactive':
+      surface = 'headless';
+      break;
+    case 'acp':
+      surface = 'acp';
+      break;
+    case 'interactive': {
+      // Report the renderer that actually mounted: a requested OpenTUI can
+      // fail to boot and fall back to ink without the environment changing,
+      // and re-deriving the gate would then name the wrong renderer and loop.
+      // When nothing has been recorded, omit the line rather than re-deriving
+      // the gate (the entry records the renderer on both the OpenTUI success
+      // path and the ink fallback, so a serving session always has a record).
+      const mounted = getTuiRendererOfRecord();
+      if (!mounted) return undefined;
+      surface = mounted;
+      break;
+    }
+    default:
+      return undefined;
+  }
+
+  const path = config.getAgentLoopPath?.(surface);
+  return path === undefined ? undefined : `${surface}: ${path}`;
 }
 
 function getLspStatus(context: SystemInfoContext): string | undefined {

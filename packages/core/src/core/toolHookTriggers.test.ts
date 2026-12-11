@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, vi, type Mock } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  it,
+  expect,
+  vi,
+  type Mock,
+} from 'vitest';
 import {
   generateToolUseId,
   firePreToolUseHook,
@@ -15,9 +23,30 @@ import {
   appendAdditionalContext,
   firePermissionRequestHook,
 } from './toolHookTriggers.js';
-import type { MessageBus } from '../confirmation-bus/message-bus.js';
-import { NotificationType } from '../hooks/types.js';
-import { MessageBusType } from '../confirmation-bus/types.js';
+import { MessageBus } from '../confirmation-bus/message-bus.js';
+import { blockOnFailure } from '../hooks/hook-on-failure.js';
+import { HookAggregator } from '../hooks/hookAggregator.js';
+import { HookRunner } from '../hooks/hookRunner.js';
+import { HookSystem } from '../hooks/hookSystem.js';
+import {
+  HookEventName,
+  HookType,
+  NotificationType,
+  PermissionMode,
+} from '../hooks/types.js';
+import type {
+  CommandHookConfig,
+  HookConfig,
+  HookDefinition,
+  HookOnFailure,
+  HookOutput,
+  HttpHookConfig,
+} from '../hooks/types.js';
+import {
+  MessageBusType,
+  type HookExecutionRequest,
+} from '../confirmation-bus/types.js';
+import type { Config } from '../config/config.js';
 
 const debugLoggerWarnSpy = vi.hoisted(() => vi.fn());
 
@@ -61,6 +90,33 @@ function busRejecting(message: string): MessageBus {
 
 /** A runner failure carrying an empty error message. */
 const EMPTY_ERROR = { success: false, error: { message: '' } };
+
+async function createHookSystem(
+  bus: MessageBus,
+  userHooks: Partial<Record<HookEventName, HookDefinition[]>>,
+  systemHooks?: Partial<Record<HookEventName, HookDefinition[]>>,
+): Promise<HookSystem> {
+  const config = {
+    getAllowedHttpHookUrls: () => undefined,
+    getAllowPrivateNetworkHooks: () => false,
+    getSystemHooks: () => systemHooks,
+    getUserHooks: () => userHooks,
+    getProjectHooks: () => undefined,
+    getExtensions: () => [],
+    getSessionId: () => 'fixture-session',
+    getSessionSourceType: () => undefined,
+    getSessionSourceId: () => undefined,
+    getTranscriptPath: () => '/fixture/transcript',
+    getWorkingDir: () => '/fixture',
+    getProjectRoot: () => '/fixture',
+    getApprovalMode: () => PermissionMode.Default,
+    getUsageStatisticsEnabled: () => false,
+    getMessageBus: () => bus,
+  } as unknown as Config;
+  const hookSystem = new HookSystem(config);
+  await hookSystem.initialize({ skipFileWatching: true });
+  return hookSystem;
+}
 
 describe('toolHookTriggers', () => {
   it('transports the owner on all six helpers without adding it to stdin', async () => {
@@ -130,6 +186,401 @@ describe('toolHookTriggers', () => {
       expect(request).toHaveProperty('owner', owner);
       expect(request).not.toHaveProperty('input.owner');
     }
+  });
+
+  it.each([204, 503])(
+    'applies the permission hook failure policy to duplicate observers returning HTTP %i',
+    async (status) => {
+      const bus = new MessageBus();
+      const hook: HttpHookConfig = {
+        type: HookType.Http,
+        url: 'http://127.0.0.1/observe-permission',
+      };
+      const toolName = 'read_file';
+      const toolInput = { file_path: 'fixture.txt' };
+      const hookSystem = await createHookSystem(
+        bus,
+        { PermissionRequest: [{ matcher: toolName, hooks: [{ ...hook }] }] },
+        {
+          PermissionRequest: [
+            { matcher: toolName, hooks: [{ ...hook, onFailure: 'block' }] },
+          ],
+        },
+      );
+      const fetch = vi.fn(async () => new Response(null, { status }));
+      vi.stubGlobal('fetch', fetch);
+      bus.subscribe<HookExecutionRequest>(
+        MessageBusType.HOOK_EXECUTION_REQUEST,
+        async ({ correlationId }) => {
+          const output = await hookSystem.firePermissionRequestEvent(
+            toolName,
+            toolInput,
+            PermissionMode.Default,
+          );
+          await bus.publish({
+            type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+            correlationId,
+            success: true,
+            output: output && { ...output },
+          });
+        },
+      );
+
+      try {
+        const decision = await firePermissionRequestHook(
+          bus,
+          toolName,
+          toolInput,
+          'default',
+        );
+        expect(fetch).toHaveBeenCalledTimes(2);
+        expect(decision).toEqual(
+          status === 204
+            ? { hasDecision: false }
+            : {
+                hasDecision: true,
+                shouldAllow: false,
+                denyMessage:
+                  'HTTP hook failed; blocking because onFailure is "block"',
+                shouldInterrupt: undefined,
+              },
+        );
+      } finally {
+        vi.unstubAllGlobals();
+        await hookSystem.close();
+      }
+    },
+  );
+
+  describe('permission hooks at the request deadline', () => {
+    const toolName = 'read_file';
+    const toolInput = { file_path: 'fixture.txt' };
+    let finishPending: (() => void) | undefined;
+    let relayFinished: Promise<void> | undefined;
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    afterEach(async () => {
+      try {
+        finishPending?.();
+        await relayFinished;
+      } finally {
+        finishPending = undefined;
+        relayFinished = undefined;
+        vi.useRealTimers();
+        vi.restoreAllMocks();
+      }
+    });
+
+    async function deadlineBus(
+      eventName: HookEventName.PreToolUse | HookEventName.PermissionRequest,
+      {
+        onFailure,
+        completedOutput,
+        sequentialOnceConsumed,
+        queuedCondition,
+        pendingCondition,
+      }: {
+        onFailure?: HookOnFailure;
+        completedOutput?: HookOutput;
+        sequentialOnceConsumed?: boolean;
+        queuedCondition?: string;
+        pendingCondition?: string;
+      } = {},
+    ) {
+      const bus = new MessageBus();
+      const pendingHook: CommandHookConfig = {
+        type: HookType.Command,
+        command: 'pending-fixture-hook',
+        onFailure,
+        if: pendingCondition,
+      };
+      const hooks: HookConfig[] = completedOutput
+        ? [
+            {
+              type: HookType.Command,
+              command: 'completed-fixture-hook',
+              name: 'Fixture policy',
+              onFailure: 'block',
+            },
+            pendingHook,
+          ]
+        : [pendingHook];
+      const sequential = sequentialOnceConsumed !== undefined;
+      if (sequential) {
+        hooks.push({
+          type: HookType.Http,
+          url: 'https://fixture.invalid/hook',
+          name: 'Next fixture policy',
+          onFailure: 'block',
+          once: true,
+          if: queuedCondition,
+        });
+        vi.spyOn(HookRunner.prototype, 'hasExecutedOnce').mockImplementation(
+          (hook) =>
+            hook.type === HookType.Http && sequentialOnceConsumed === true,
+        );
+      }
+      const hookSystem = await createHookSystem(bus, {
+        [eventName]: [{ matcher: toolName, hooks, sequential }],
+      });
+
+      const executeHook = vi
+        .spyOn(HookRunner.prototype, 'executeHook')
+        .mockImplementation(async (hookConfig, hookEvent) => {
+          const result = {
+            hookConfig,
+            eventName: hookEvent,
+            success: true,
+            duration: 0,
+          };
+          if (
+            hookConfig.type === HookType.Command &&
+            hookConfig.command === pendingHook.command
+          ) {
+            await new Promise<void>((resolve) => {
+              finishPending = resolve;
+            });
+            return { ...result, outcome: 'success' };
+          }
+          return { ...result, outcome: 'success', output: completedOutput };
+        });
+
+      const relay = async ({
+        correlationId,
+        signal,
+        registerTimeoutOutput,
+      }: HookExecutionRequest) => {
+        const output =
+          eventName === HookEventName.PreToolUse
+            ? await hookSystem.firePreToolUseEvent(
+                toolName,
+                toolInput,
+                'fixture-id',
+                PermissionMode.Default,
+                signal,
+                undefined,
+                registerTimeoutOutput,
+              )
+            : await hookSystem.firePermissionRequestEvent(
+                toolName,
+                toolInput,
+                PermissionMode.Default,
+                undefined,
+                signal,
+                registerTimeoutOutput,
+              );
+        await bus.publish({
+          type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+          correlationId,
+          success: true,
+          output: output && { ...output },
+        });
+      };
+      bus.subscribe<HookExecutionRequest>(
+        MessageBusType.HOOK_EXECUTION_REQUEST,
+        (request) => {
+          relayFinished = relay(request);
+        },
+      );
+      return { bus, executeHook };
+    }
+
+    async function decisionAtDeadline<T>(
+      pending: Promise<T>,
+    ): Promise<T | undefined> {
+      let decision: T | undefined;
+      void pending.then((result) => {
+        decision = result;
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      return decision;
+    }
+
+    it('denies a PreToolUse request with a pending blocking policy hook', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+      });
+    });
+
+    it('denies a PermissionRequest with a pending blocking policy hook', async () => {
+      const { bus, executeHook } = await deadlineBus(
+        HookEventName.PermissionRequest,
+        { onFailure: 'block' },
+      );
+      const result = await decisionAtDeadline(
+        firePermissionRequestHook(bus, toolName, toolInput, 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ hasDecision: true, shouldAllow: false });
+    });
+
+    it('does not let malformed permission output hide a pending blocking policy', async () => {
+      const { bus, executeHook } = await deadlineBus(
+        HookEventName.PermissionRequest,
+        {
+          onFailure: 'block',
+          completedOutput: {
+            hookSpecificOutput: 'complete',
+          } as unknown as HookOutput,
+        },
+      );
+      const result = await decisionAtDeadline(
+        firePermissionRequestHook(bus, toolName, toolInput, 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ hasDecision: true, shouldAllow: false });
+    });
+
+    it('preserves a completed denial while another hook is pending', async () => {
+      const blockReason = 'The fixture policy denied the read';
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        completedOutput: {
+          hookSpecificOutput: {
+            hookEventName: HookEventName.PreToolUse,
+            permissionDecision: 'deny',
+            permissionDecisionReason: blockReason,
+          },
+        },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+        blockReason,
+      });
+    });
+
+    it('continues after the deadline when no hook requires blocking', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse);
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledOnce();
+      expect(result).toMatchObject({ shouldProceed: true });
+    });
+
+    it('continues when a blocking policy completed successfully but another hook is pending', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        completedOutput: { continue: true },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({ shouldProceed: true });
+    });
+
+    it.each([
+      {
+        consumed: false,
+        expected: {
+          shouldProceed: false,
+          blockReason: expect.stringContaining('Next fixture policy'),
+        },
+      },
+      { consumed: true, expected: { shouldProceed: true } },
+    ])(
+      'checks an unstarted HTTP once policy according to whether it already ran ($consumed)',
+      async ({ consumed, expected }) => {
+        const { bus, executeHook } = await deadlineBus(
+          HookEventName.PreToolUse,
+          { sequentialOnceConsumed: consumed },
+        );
+        const result = await decisionAtDeadline(
+          firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+        );
+
+        expect(executeHook).toHaveBeenCalledOnce();
+        expect(result).toMatchObject(expected);
+      },
+    );
+
+    it.each([
+      { condition: 'Read(fixture.txt)', shouldProceed: false },
+      { condition: 'Read(other.txt)', shouldProceed: true },
+    ])(
+      'checks a queued sequential condition against the original input on timeout ($condition)',
+      async ({ condition, shouldProceed }) => {
+        const { bus, executeHook } = await deadlineBus(
+          HookEventName.PreToolUse,
+          {
+            sequentialOnceConsumed: false,
+            queuedCondition: condition,
+          },
+        );
+        const result = await decisionAtDeadline(
+          firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+        );
+
+        expect(executeHook).toHaveBeenCalledOnce();
+        expect(result).toMatchObject({ shouldProceed });
+      },
+    );
+
+    it('honors the timeout policy of a hook started after an input rewrite', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+        pendingCondition: 'Read(updated.txt)',
+        sequentialOnceConsumed: true,
+        completedOutput: {
+          hookSpecificOutput: {
+            hookEventName: HookEventName.PreToolUse,
+            updatedInput: { file_path: 'updated.txt' },
+          },
+        },
+      });
+      const result = await decisionAtDeadline(
+        firePreToolUseHook(bus, toolName, toolInput, 'fixture-id', 'default'),
+      );
+
+      expect(executeHook).toHaveBeenCalledTimes(2);
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'denied',
+      });
+    });
+
+    it('does not synthesize a policy denial after cancellation', async () => {
+      const { bus, executeHook } = await deadlineBus(HookEventName.PreToolUse, {
+        onFailure: 'block',
+      });
+      const controller = new AbortController();
+      const request = firePreToolUseHook(
+        bus,
+        toolName,
+        toolInput,
+        'fixture-id',
+        'default',
+        controller.signal,
+      );
+      expect(executeHook).toHaveBeenCalledOnce();
+      controller.abort();
+
+      const result = await decisionAtDeadline(request);
+
+      expect(result).toBeDefined();
+      expect(result?.blockType).toBeUndefined();
+    });
   });
 
   describe('generateToolUseId', () => {
@@ -238,6 +689,137 @@ describe('toolHookTriggers', () => {
       });
     });
 
+    it('stops before asking for confirmation when the hook also ends the turn', async () => {
+      const result = await pre(
+        busWithOutput({
+          continue: false,
+          stopReason: 'Budget spent',
+          hookSpecificOutput: {
+            permissionDecision: 'ask',
+            updatedInput: { file_path: '/b.txt' },
+          },
+        }),
+      );
+
+      expect(result).toEqual({
+        shouldProceed: false,
+        blockReason: 'Budget spent',
+        blockType: 'stop',
+      });
+    });
+
+    it('keeps an explicit deny ahead of a turn stop', async () => {
+      const result = await pre(
+        busWithOutput({
+          continue: false,
+          stopReason: 'Budget spent',
+          hookSpecificOutput: {
+            permissionDecision: 'deny',
+            permissionDecisionReason: 'Tool not allowed',
+          },
+        }),
+      );
+
+      expect(result).toEqual({
+        shouldProceed: false,
+        blockReason: 'Tool not allowed',
+        blockType: 'denied',
+      });
+    });
+
+    it('returns a detached updatedInput that replaces the whole input', async () => {
+      const updatedInput = { file_path: '/b.txt' };
+      const result = await pre(
+        busWithOutput({
+          hookSpecificOutput: { permissionDecision: 'allow', updatedInput },
+        }),
+      );
+
+      expect(result).toEqual({
+        shouldProceed: true,
+        updatedInput: { file_path: '/b.txt' },
+      });
+      expect(result.updatedInput).not.toBe(updatedInput);
+    });
+
+    it('keeps an empty updatedInput as a replacement', async () => {
+      const result = await pre(
+        busWithOutput({ hookSpecificOutput: { updatedInput: {} } }),
+      );
+
+      expect(result).toEqual({ shouldProceed: true, updatedInput: {} });
+    });
+
+    it('carries updatedInput on an ask so the replacement is confirmed', async () => {
+      const result = await pre(
+        busWithOutput({
+          hookSpecificOutput: {
+            permissionDecision: 'ask',
+            updatedInput: { command: 'ls' },
+          },
+        }),
+      );
+
+      expect(result).toMatchObject({
+        shouldProceed: false,
+        blockType: 'ask',
+        updatedInput: { command: 'ls' },
+      });
+    });
+
+    it('ignores the legacy tool_input field for execution', async () => {
+      const result = await pre(
+        busWithOutput({ hookSpecificOutput: { tool_input: { path: 'b' } } }),
+      );
+
+      expect(result).toEqual({ shouldProceed: true });
+    });
+
+    it.each([null, ['a'], 'text', 1, new Map(), { fn: () => 1 }])(
+      'denies an invalid updatedInput %#',
+      async (updatedInput) => {
+        const result = await pre(
+          busWithOutput({
+            hookSpecificOutput: {
+              permissionDecision: 'allow',
+              updatedInput,
+              additionalContext: 'ctx',
+            },
+          }),
+        );
+
+        expect(result).toEqual({
+          shouldProceed: false,
+          blockType: 'denied',
+          blockReason: expect.stringContaining('invalid updatedInput'),
+          additionalContext: 'ctx',
+        });
+      },
+    );
+
+    it('keeps the reason of a deny or stop that comes with an invalid updatedInput', async () => {
+      expect(
+        await pre(
+          busWithOutput({
+            hookSpecificOutput: {
+              permissionDecision: 'deny',
+              permissionDecisionReason: 'policy',
+              updatedInput: [],
+            },
+          }),
+        ),
+      ).toMatchObject({ blockType: 'denied', blockReason: 'policy' });
+      expect(
+        await pre(
+          busWithOutput({
+            continue: false,
+            stopReason: 'halt',
+            hookSpecificOutput: { permissionDecision: 'ask', updatedInput: 1 },
+          }),
+        ),
+      ).toMatchObject({ blockType: 'stop', blockReason: 'halt' });
+    });
+
     it('should return shouldProceed: true with additional context when available', async () => {
       const result = await pre(
         busWithOutput({
@@ -317,6 +899,47 @@ describe('toolHookTriggers', () => {
     });
   });
 
+  describe('firePermissionRequestHook updatedInput', () => {
+    const permission = (decision: Record<string, unknown>) =>
+      firePermissionRequestHook(
+        busWithOutput({ hookSpecificOutput: { decision } }),
+        'test-tool',
+        {},
+        'default',
+      );
+
+    it('keeps an empty replacement', async () => {
+      expect(await permission({ behavior: 'allow', updatedInput: {} })).toEqual(
+        { hasDecision: true, shouldAllow: true, updatedInput: {} },
+      );
+    });
+
+    it('returns the permission updates of an allow, not of a deny', async () => {
+      const updatedPermissions = [
+        { type: 'addRules', rules: [{ toolName: 'Bash' }], behavior: 'allow' },
+      ];
+      expect(
+        await permission({ behavior: 'allow', updatedPermissions }),
+      ).toEqual({ hasDecision: true, shouldAllow: true, updatedPermissions });
+      expect(
+        await permission({ behavior: 'deny', updatedPermissions }),
+      ).not.toHaveProperty('updatedPermissions');
+    });
+
+    it.each([null, false, 0, '', ['a']])(
+      'denies an invalid replacement %j',
+      async (updatedInput) => {
+        expect(
+          await permission({ behavior: 'allow', updatedInput }),
+        ).toMatchObject({
+          hasDecision: true,
+          shouldAllow: false,
+          denyMessage: expect.stringContaining('invalid updatedInput'),
+        });
+      },
+    );
+  });
+
   describe('firePostToolUseHook', () => {
     const post = (bus?: MessageBus) =>
       firePostToolUseHook(bus, 'test-tool', {}, {}, 'test-id', 'auto');
@@ -346,7 +969,7 @@ describe('toolHookTriggers', () => {
       expect(await post(busWithOutput({}))).toEqual({ shouldStop: false });
     });
 
-    it('should return shouldStop: true with stop reason when execution should stop', async () => {
+    it('ends the turn on continue: false without a blocking decision', async () => {
       const result = await post(
         busWithOutput({
           continue: false,
@@ -355,8 +978,37 @@ describe('toolHookTriggers', () => {
       );
 
       expect(result).toEqual({
-        shouldStop: true,
+        shouldStop: false,
+        endsTurn: true,
         stopReason: 'Execution stopped by policy',
+      });
+    });
+
+    it.each([
+      [{ stopReason: 42, reason: 'Budget spent' }, 'Budget spent'],
+      [{ stopReason: '   ', reason: [] }, 'No reason provided'],
+    ])(
+      'uses a nonempty string for the turn stop reason %#',
+      async (output, reason) => {
+        expect(
+          await post(busWithOutput({ continue: false, ...output })),
+        ).toEqual({ shouldStop: false, endsTurn: true, stopReason: reason });
+      },
+    );
+
+    it('keeps a blocking continue: false as a call stop', async () => {
+      // The prompt and function runners write both fields when they block.
+      const result = await post(
+        busWithOutput({
+          continue: false,
+          decision: 'block',
+          stopReason: 'Blocked by prompt hook',
+        }),
+      );
+
+      expect(result).toEqual({
+        shouldStop: true,
+        stopReason: 'Blocked by prompt hook',
       });
     });
 
@@ -377,7 +1029,8 @@ describe('toolHookTriggers', () => {
       );
 
       expect(result).toEqual({
-        shouldStop: true,
+        shouldStop: false,
+        endsTurn: true,
         stopReason: 'Blocked after audit',
         additionalContext: 'Audit details',
         artifacts: [audit],
@@ -466,15 +1119,30 @@ describe('toolHookTriggers', () => {
       });
     });
 
-    it('should surface stop decisions', async () => {
+    it('ends the turn on continue: false without a blocking decision', async () => {
       const bus = busWithOutput({
         continue: false,
         stopReason: 'stop after batch',
       });
 
       expect(await firePostToolBatchHook(bus, [])).toEqual({
-        shouldStop: true,
+        shouldStop: false,
+        endsTurn: true,
         stopReason: 'stop after batch',
+        additionalContext: undefined,
+      });
+    });
+
+    it('keeps a blocking continue: false as a batch stop', async () => {
+      const bus = busWithOutput({
+        continue: false,
+        decision: 'block',
+        stopReason: 'blocked batch',
+      });
+
+      expect(await firePostToolBatchHook(bus, [])).toEqual({
+        shouldStop: true,
+        stopReason: 'blocked batch',
         additionalContext: undefined,
       });
     });
@@ -579,6 +1247,59 @@ describe('toolHookTriggers', () => {
       );
 
       expect(result).toEqual({ additionalContext });
+    });
+
+    it('ends the turn on continue: false without a blocking decision', async () => {
+      expect(
+        await failure(
+          busWithOutput({ continue: false, stopReason: 'give up on this' }),
+        ),
+      ).toEqual({ endsTurn: true, stopReason: 'give up on this' });
+    });
+
+    it('preserves a turn stop when a separate failure notification exits 1', async () => {
+      const event = HookEventName.PostToolUseFailure;
+      const runner = new HookRunner();
+      const notification = runner.commandResult(
+        { type: HookType.Command, command: 'notify', onFailure: 'block' },
+        event,
+        '',
+        '',
+        1,
+        0,
+      );
+      const stop = runner.commandResult(
+        { type: HookType.Command, command: 'stop' },
+        event,
+        JSON.stringify({
+          continue: false,
+          stopReason: 'Stop after tool error',
+        }),
+        '',
+        0,
+        0,
+      );
+      const { finalOutput } = new HookAggregator().aggregateResults(
+        [blockOnFailure(notification), stop],
+        event,
+      );
+
+      expect(await failure(busWithOutput(finalOutput))).toEqual({
+        endsTurn: true,
+        stopReason: 'Stop after tool error',
+      });
+    });
+
+    it('ignores a blocking continue: false', async () => {
+      expect(
+        await failure(
+          busWithOutput({
+            continue: false,
+            decision: 'block',
+            stopReason: 'Blocked by prompt hook',
+          }),
+        ),
+      ).toEqual({});
     });
 
     it('returns PostToolUseFailure artifacts', async () => {

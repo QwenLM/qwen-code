@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ACPToolCall, TodoItem } from '../../adapters/types';
 import { useI18n } from '../../i18n';
+import { artifactDisplayName } from '../artifacts/artifactUtils';
 import { getSubagentDetailsUnavailableReason } from '../messages/toolFormatting';
 import { formatRuntime } from '../../utils/formatRuntime';
 import {
@@ -313,7 +314,7 @@ export function SessionWorkflowInspector({
         >
           <GitBranchIcon aria-hidden="true" />
           {t('workflow.inspector.expandGraph')}
-          <ChevronRightIcon aria-hidden="true" />
+          <ChevronRightIcon className="rtl:-scale-x-100" aria-hidden="true" />
         </button>
       </section>
 
@@ -335,7 +336,10 @@ export function SessionWorkflowInspector({
                 className={styles.attentionGlyph}
               />
               <span>{todo.content}</span>
-              <ChevronRightIcon aria-hidden="true" />
+              <ChevronRightIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
             </button>
           ))}
         </section>
@@ -464,7 +468,7 @@ export function SessionWorkflowInspector({
               type="button"
             >
               <span className={styles.itemText}>
-                <strong>{artifact.title}</strong>
+                <strong>{artifactDisplayName(artifact)}</strong>
                 <small className={styles.metrics}>
                   <span>{artifact.kind}</span>
                   <span>{artifact.status}</span>

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  enrichScheduledTasksByTurn,
   getArtifactsByTurn,
   getFileChangesByTurn,
   getScheduledTasksByTurn,
@@ -312,6 +313,70 @@ describe('turnOutputSelectors', () => {
     expect(getArtifactsByTurn(messages, artifacts).get('u1')).toEqual(
       artifacts,
     );
+  });
+
+  it('also shows a recorded workspace artifact in the turn that last wrote it', () => {
+    const messages = [
+      userMessage('u1', 'record notes'),
+      toolGroup('tg1', [
+        {
+          callId: 'record-1',
+          toolName: 'record_artifact',
+          status: 'completed',
+          args: { workspacePath: 'notes.md' },
+        },
+      ]),
+      userMessage('u2', 'tidy notes'),
+      toolGroup('tg2', [
+        {
+          callId: 'edit-2',
+          toolName: 'edit',
+          status: 'completed',
+          args: { file_path: 'notes.md' },
+        },
+      ]),
+    ];
+    const artifact = {
+      id: 'notes',
+      storage: 'workspace',
+      workspacePath: 'notes.md',
+      toolCallId: 'edit-2',
+    } as DaemonSessionArtifact;
+
+    const byTurn = getArtifactsByTurn(messages, [artifact]);
+    expect(byTurn.get('u1')).toEqual([artifact]);
+    expect(byTurn.get('u2')).toEqual([artifact]);
+    expect(getFileChangesByTurn(messages, byTurn).get('u2')).toEqual([
+      expect.objectContaining({ path: 'notes.md', isArtifact: true }),
+    ]);
+  });
+
+  it('keeps a recorded published artifact out of the turn that produced it', () => {
+    const messages = [
+      userMessage('u1', 'publish'),
+      toolGroup('tg1', [
+        { callId: 'publish-1', toolName: 'Artifact', status: 'completed' },
+      ]),
+      userMessage('u2', 'record link'),
+      toolGroup('tg2', [
+        {
+          callId: 'record-2',
+          toolName: 'record_artifact',
+          status: 'completed',
+          args: { url: 'https://example.com/page' },
+        },
+      ]),
+    ];
+    const artifact = {
+      id: 'page',
+      storage: 'published',
+      url: 'https://example.com/page',
+      toolCallId: 'publish-1',
+    } as DaemonSessionArtifact;
+
+    const byTurn = getArtifactsByTurn(messages, [artifact]);
+    expect(byTurn.has('u1')).toBe(false);
+    expect(byTurn.get('u2')).toEqual([artifact]);
   });
 
   it('merges multiple edits for the same file in one turn', () => {
@@ -1056,5 +1121,128 @@ describe('turnOutputSelectors', () => {
       id: 'cron-call',
       title: 'standup',
     });
+  });
+});
+
+describe('live scheduled-task labels', () => {
+  const syntheticOnly = {
+    id: 'tool-cron-1',
+    toolCallId: 'tool-cron-1',
+    title: 'poll',
+    cron: '*/5 * * * *',
+    prompt: 'poll build',
+    recurring: true,
+    durable: false,
+  } as const;
+  const knownId = {
+    id: 'cron-known',
+    toolCallId: 'tool-cron-2',
+    title: 'report',
+    cron: '0 9 * * *',
+    prompt: 'daily report',
+    recurring: true,
+    durable: false,
+  } as const;
+  const knownPaused = {
+    id: 'durable-paused',
+    toolCallId: 'tool-cron-3',
+    title: 'weekly report',
+    cron: '0 9 * * 1',
+    prompt: 'weekly report',
+    recurring: true,
+    durable: true,
+  } as const;
+  const byTurn = new Map([['turn-1', [syntheticOnly, knownId, knownPaused]]]);
+
+  it('keeps the historical snapshot for a consumed one-shot rather than calling it cancelled', () => {
+    const knownGone = { ...knownId, id: 'cron-gone', recurring: false };
+    const merged = enrichScheduledTasksByTurn(
+      new Map([
+        ['turn-1', [knownId, knownPaused]],
+        ['turn-2', [knownGone]],
+      ]),
+      {
+        taskStatusById: new Map([
+          ['["session","cron","cron-known"]', 'active'],
+          ['["session","wakeup","cron-known"]', 'paused'],
+          ['durable-paused', 'paused'],
+        ]),
+        hasLiveDurableSnapshot: true,
+        hasLiveSessionSnapshot: true,
+      },
+    );
+    expect(merged.get('turn-1')?.map((task) => task.liveStatus)).toEqual([
+      'active',
+      'paused',
+    ]);
+    expect(merged.get('turn-2')?.[0]?.liveStatus).toBeUndefined();
+  });
+
+  it('never infers cancellation from a synthetic tool-call id fallback', () => {
+    const merged = enrichScheduledTasksByTurn(byTurn, {
+      taskStatusById: new Map(),
+      hasLiveDurableSnapshot: true,
+      hasLiveSessionSnapshot: true,
+    });
+    // Known ids are labeled; an unidentifiable historical tool call is not.
+    expect(merged.get('turn-1')?.[0]).toEqual(syntheticOnly);
+    expect(merged.get('turn-1')?.[0]).not.toHaveProperty('liveStatus');
+  });
+
+  it('does not infer cancellation from absence in a session-filtered durable snapshot', () => {
+    const unboundOrConsumed = {
+      ...knownId,
+      durable: true as const,
+      recurring: false as const,
+    };
+    const merged = enrichScheduledTasksByTurn(
+      new Map([['turn-unbound', [unboundOrConsumed]]]),
+      {
+        taskStatusById: new Map(),
+        hasLiveDurableSnapshot: true,
+        hasLiveSessionSnapshot: false,
+      },
+    );
+    expect(merged.get('turn-unbound')?.[0]?.liveStatus).toBeUndefined();
+  });
+
+  it('marks default durable cron_create cards as unboundCreation and omits the flag for current-session or session-only tasks', () => {
+    const messages = [
+      userMessage('u-cron', 'schedule tasks'),
+      toolGroup('tg-cron', [
+        {
+          callId: 'call-default-durable',
+          toolName: 'cron_create',
+          status: 'completed',
+          args: { cron: '0 9 * * *', prompt: 'default durable', durable: true },
+          rawOutput: { returnDisplay: 'Created durable job abc12345' },
+        },
+        {
+          callId: 'call-current-durable',
+          toolName: 'cron_create',
+          status: 'completed',
+          args: {
+            cron: '0 10 * * *',
+            prompt: 'current durable',
+            durable: true,
+            sessionMode: 'current',
+          },
+          rawOutput: { returnDisplay: 'Created durable job def67890' },
+        },
+        {
+          callId: 'call-session-only',
+          toolName: 'cron_create',
+          status: 'completed',
+          args: { cron: '*/5 * * * *', prompt: 'session only', durable: false },
+          rawOutput: { returnDisplay: 'Created session job ghi11111' },
+        },
+      ]),
+    ];
+
+    const byTurn = getScheduledTasksByTurn(messages).get('u-cron') ?? [];
+    expect(byTurn).toHaveLength(3);
+    expect(byTurn[0]?.unboundCreation).toBe(true);
+    expect(byTurn[1]?.unboundCreation).toBeUndefined();
+    expect(byTurn[2]?.unboundCreation).toBeUndefined();
   });
 });

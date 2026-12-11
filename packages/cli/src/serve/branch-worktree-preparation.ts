@@ -24,6 +24,12 @@ import {
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import {
+  assertWorktreeRootContainment,
+  getWorktreeRootPrefixes,
+  parseWorktreeRoot,
+  validateWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import type { BridgeSessionExecutionSnapshot } from '@qwen-code/acp-bridge/bridgeTypes';
 import { isWithinRoot } from '../config/path-comparison.js';
 
@@ -57,6 +63,9 @@ export interface BranchWorktreePreparationJournal {
   targetSessionId: string;
   slug: string;
   worktreePath: string;
+  /** Repository-relative worktree root used at preparation time. Absent on
+   * journals from older builds, which fall back to the active root. */
+  worktreeRoot?: string;
   worktreeBranch: string;
   repoTop: string;
   baseCommit: string;
@@ -64,6 +73,9 @@ export interface BranchWorktreePreparationJournal {
   markerCreated: boolean;
   sidecarCreated: boolean;
   phase: BranchWorktreePreparationPhase;
+  /** Repo-relative paths the dirty carry applied; the rollback gate
+   * exempts exactly these. Absent on journals from older builds. */
+  carriedPaths?: string[];
 }
 
 const PREPARATION_PHASES = new Set<BranchWorktreePreparationPhase>([
@@ -208,11 +220,16 @@ export async function createBranchWorktreeJournal(args: {
   targetSessionId: string;
   slug: string;
   worktreePath: string;
+  worktreeRoot?: string;
   worktreeBranch: string;
   repoTop: string;
   baseCommit: string;
   sidecarPath: string;
 }): Promise<BranchWorktreePreparationJournal> {
+  const normalizedRoot =
+    args.worktreeRoot !== undefined
+      ? parseWorktreeRoot(args.worktreeRoot).normalized
+      : undefined;
   const journal: BranchWorktreePreparationJournal = {
     version: 1,
     ownerToken: crypto.randomUUID(),
@@ -222,6 +239,7 @@ export async function createBranchWorktreeJournal(args: {
     targetSessionId: args.targetSessionId,
     slug: args.slug,
     worktreePath: args.worktreePath,
+    ...(normalizedRoot !== undefined ? { worktreeRoot: normalizedRoot } : {}),
     worktreeBranch: args.worktreeBranch,
     repoTop: args.repoTop,
     baseCommit: args.baseCommit,
@@ -256,6 +274,7 @@ export async function updateBranchWorktreeJournal(
     onDisk.targetSessionId !== current.targetSessionId ||
     onDisk.slug !== current.slug ||
     onDisk.worktreePath !== current.worktreePath ||
+    onDisk.worktreeRoot !== current.worktreeRoot ||
     onDisk.worktreeBranch !== current.worktreeBranch ||
     onDisk.repoTop !== current.repoTop ||
     onDisk.baseCommit !== current.baseCommit ||
@@ -357,6 +376,9 @@ function isPreparationJournal(
     GitWorktreeService.validateUserWorktreeSlug(record['slug']) === null &&
     typeof record['worktreePath'] === 'string' &&
     path.isAbsolute(record['worktreePath']) &&
+    (record['worktreeRoot'] === undefined ||
+      (typeof record['worktreeRoot'] === 'string' &&
+        validateWorktreeRoot(record['worktreeRoot']) === undefined)) &&
     typeof record['worktreeBranch'] === 'string' &&
     typeof record['repoTop'] === 'string' &&
     path.isAbsolute(record['repoTop']) &&
@@ -367,13 +389,17 @@ function isPreparationJournal(
     typeof record['markerCreated'] === 'boolean' &&
     typeof record['sidecarCreated'] === 'boolean' &&
     typeof record['phase'] === 'string' &&
-    PREPARATION_PHASES.has(record['phase'] as BranchWorktreePreparationPhase)
+    PREPARATION_PHASES.has(record['phase'] as BranchWorktreePreparationPhase) &&
+    (record['carriedPaths'] === undefined ||
+      (Array.isArray(record['carriedPaths']) &&
+        record['carriedPaths'].every((x) => typeof x === 'string')))
   );
 }
 
 export function recoverBranchWorktreePreparations(args: {
   workspaceCwd: string;
   sessionService: SessionService;
+  worktreeRoot?: string;
   assertGenerationOpen?: () => void;
   isWorktreeOccupied?: (worktreePath: string) => boolean;
   warn?: (message: string, fields?: Record<string, unknown>) => void;
@@ -387,6 +413,13 @@ export function recoverBranchWorktreePreparations(args: {
   const recovery = (async () => {
     const entries = await fs.readdir(chatsDir).catch(() => []);
     if (!entries.some((name) => name.startsWith('.branch-worktree-'))) return;
+    let fallbackRootError: string | undefined;
+    try {
+      parseWorktreeRoot(args.worktreeRoot);
+    } catch (error) {
+      fallbackRootError =
+        error instanceof Error ? error.message : String(error);
+    }
     const workspaceCwd = await fs.realpath(args.workspaceCwd).catch(() => null);
     const discoveredRepoTop = workspaceCwd
       ? await new GitWorktreeService(workspaceCwd)
@@ -418,11 +451,25 @@ export function recoverBranchWorktreePreparations(args: {
         });
         continue;
       }
+      const effectiveRoot =
+        journal.worktreeRoot !== undefined
+          ? parseWorktreeRoot(journal.worktreeRoot)
+          : parseWorktreeRoot(undefined);
+      if (effectiveRoot === undefined) {
+        args.warn?.('branch worktree recovery skipped: invalid worktree.root', {
+          workspace: args.workspaceCwd,
+          targetSessionId: journal.targetSessionId,
+          error: fallbackRootError,
+        });
+        continue;
+      }
       const expectedJournalPath = getBranchWorktreeJournalPath(
         journal.sidecarPath,
         journal.targetSessionId,
       );
-      const worktreeService = new GitWorktreeService(runtimeRepoTop);
+      const worktreeService = new GitWorktreeService(runtimeRepoTop, {
+        worktreeRoot: effectiveRoot.normalized,
+      });
       const journalRepoTop = await fs
         .realpath(journal.repoTop)
         .catch(() => null);
@@ -431,9 +478,15 @@ export function recoverBranchWorktreePreparations(args: {
         journal.sidecarPath !==
           args.sessionService.getWorktreeSessionPath(journal.targetSessionId) ||
         journalRepoTop !== runtimeRepoTop ||
-        path.resolve(journal.repoTop, '.qwen', 'worktrees', journal.slug) !==
-          path.resolve(journal.worktreePath) ||
-        journal.worktreeBranch !== worktreeBranchForSlug(journal.slug)
+        path.resolve(
+          journal.repoTop,
+          ...effectiveRoot.segments,
+          journal.slug,
+        ) !== path.resolve(journal.worktreePath) ||
+        // Detached managed worktrees record '' (no branch ref); named
+        // ones must still match their canonical worktree-<slug> branch.
+        (journal.worktreeBranch !== '' &&
+          journal.worktreeBranch !== worktreeBranchForSlug(journal.slug))
       ) {
         args.warn?.('branch worktree recovery journal identity mismatch', {
           targetSessionId: journal.targetSessionId,
@@ -491,6 +544,7 @@ export function recoverBranchWorktreePreparations(args: {
           await worktreeService.finalizePreparedUserWorktreeBranch(
             journal.slug,
             journal.baseCommit,
+            journal.worktreeBranch !== '',
           );
         if (!finalized.success) {
           args.warn?.('branch worktree recovery could not finalize branch', {
@@ -564,6 +618,8 @@ export function recoverBranchWorktreePreparations(args: {
             );
             args.assertGenerationOpen?.();
           },
+          journal.worktreeBranch !== '',
+          journal.carriedPaths,
         );
         if (!removed.success) {
           args.warn?.('branch worktree recovery refused cleanup', {
@@ -597,6 +653,7 @@ export function recoverBranchWorktreePreparations(args: {
           await worktreeService.finalizePreparedUserWorktreeBranch(
             journal.slug,
             journal.baseCommit,
+            journal.worktreeBranch !== '',
           );
         if (!finalized.success) {
           args.warn?.('branch worktree recovery could not finalize branch', {
@@ -649,7 +706,14 @@ export async function resolveBranchWorktreeBaseCheckout(args: {
   sessionId: string;
   snapshot: BridgeSessionExecutionSnapshot;
   sidecarPath: string;
+  worktreeRoot?: string;
 }): Promise<BranchWorktreeBaseCheckout | null> {
+  let parsedWorktreeRoot;
+  try {
+    parsedWorktreeRoot = parseWorktreeRoot(args.worktreeRoot);
+  } catch {
+    return null;
+  }
   const workspaceCwd = await fs.realpath(args.workspaceCwd).catch(() => null);
   const snapshotWorkspace = await fs
     .realpath(args.snapshot.workspaceCwd)
@@ -665,14 +729,18 @@ export async function resolveBranchWorktreeBaseCheckout(args: {
     return null;
   }
 
-  const workspaceGit = new GitWorktreeService(workspaceCwd);
+  const workspaceGit = new GitWorktreeService(workspaceCwd, {
+    worktreeRoot: parsedWorktreeRoot.normalized,
+  });
   if (!(await workspaceGit.isGitRepository())) return null;
   const repoTop = await workspaceGit.getRepoTopLevel().catch(() => null);
   if (repoTop === null) return null;
   const canonicalRepoTop = await fs.realpath(repoTop).catch(() => null);
   if (canonicalRepoTop === null) return null;
 
-  const effectiveGit = new GitWorktreeService(effectiveCwd);
+  const effectiveGit = new GitWorktreeService(effectiveCwd, {
+    worktreeRoot: parsedWorktreeRoot.normalized,
+  });
   if (!(await effectiveGit.isGitRepository())) return null;
   const checkoutTop = await effectiveGit.getRepoTopLevel().catch(() => null);
   if (checkoutTop === null) return null;
@@ -693,7 +761,38 @@ export async function resolveBranchWorktreeBaseCheckout(args: {
     const snapshotPath = args.snapshot.worktree
       ? await fs.realpath(args.snapshot.worktree.path).catch(() => null)
       : null;
-    const managedRoot = path.join(canonicalRepoTop, '.qwen', 'worktrees');
+    const managedRoot = path.join(
+      canonicalRepoTop,
+      ...parsedWorktreeRoot.segments,
+    );
+    const workspaceManagedRoot = path.join(
+      workspaceCwd,
+      ...parsedWorktreeRoot.segments,
+    );
+    const managedRootOk = await assertWorktreeRootContainment(
+      canonicalRepoTop,
+      managedRoot,
+      parsedWorktreeRoot,
+      path.join(canonicalRepoTop, '.git'),
+    ).then(
+      () => true,
+      () => false,
+    );
+    const workspaceRootOk = await assertWorktreeRootContainment(
+      workspaceCwd,
+      workspaceManagedRoot,
+      parsedWorktreeRoot,
+      path.join(workspaceCwd, '.git'),
+    ).then(
+      () => true,
+      () => false,
+    );
+    const workspaceOwnsCheckout =
+      workspaceRootOk &&
+      isWithinRoot(canonicalCheckoutTop, workspaceManagedRoot) &&
+      sidecar?.workspaceCwd !== undefined &&
+      (await fs.realpath(sidecar.workspaceCwd).catch(() => null)) ===
+        workspaceCwd;
     const markerOwner = await readWorktreeSessionMarker(canonicalCheckoutTop);
     if (
       workspaceCommonDir === null ||
@@ -702,7 +801,8 @@ export async function resolveBranchWorktreeBaseCheckout(args: {
       sidecarPath !== canonicalCheckoutTop ||
       snapshotPath !== canonicalCheckoutTop ||
       markerOwner !== args.sessionId ||
-      !isWithinRoot(canonicalCheckoutTop, managedRoot)
+      (!workspaceOwnsCheckout &&
+        !(managedRootOk && isWithinRoot(canonicalCheckoutTop, managedRoot)))
     ) {
       return null;
     }
@@ -733,11 +833,15 @@ export async function resolveBranchWorktreeBaseCheckout(args: {
 
 export async function isBranchWorktreeCreationSupported(
   base: BranchWorktreeBaseCheckout,
+  worktreeRoot?: string,
 ): Promise<boolean> {
-  const qwenDir = path.join(base.repoTop, '.qwen');
   try {
+    const parsedWorktreeRoot = parseWorktreeRoot(worktreeRoot);
     let writableTarget = base.repoTop;
-    for (const candidate of [qwenDir, path.join(qwenDir, 'worktrees')]) {
+    for (const candidate of getWorktreeRootPrefixes(
+      base.repoTop,
+      parsedWorktreeRoot.normalized,
+    )) {
       const stat = await fs
         .lstat(candidate)
         .catch((error: NodeJS.ErrnoException) => {

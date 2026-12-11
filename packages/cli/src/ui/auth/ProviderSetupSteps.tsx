@@ -234,9 +234,7 @@ function mergeModelIds(
   customModelIdsText: string,
   selectedRecommendationKeys: string[],
 ): string[] {
-  // Checked recommendations lead: models[0] becomes the active model on
-  // first-time setup, and checked ids are catalog-served while free-form ids
-  // can include defaults the account's catalog does not serve.
+  // Checked recommendations lead: models[0] becomes the active model on first setup.
   return uniqueModelIds([
     ...selectedRecommendationKeys,
     ...normalizeModelIds(customModelIdsText),
@@ -318,10 +316,25 @@ function ModelIdsStep({
   );
   const [selectedRecommendationKeys, setSelectedRecommendationKeys] = useState(
     () =>
-      getRecommendedSelections(selectedModelIds, modelOptions, builtInModelIds),
+      getRecommendedSelections(
+        selectedModelIds,
+        modelOptions,
+        config.uiGroup === 'custom' && recommendationSource === 'provider'
+          ? modelOptions.map((model) => model.key)
+          : builtInModelIds,
+      ),
   );
   const [customModelIdsText, setCustomModelIdsText] = useState(() =>
-    getCustomModelIdsText(selectedModelIds, selectedRecommendationKeys),
+    getCustomModelIdsText(
+      recommendationSource === 'provider'
+        ? selectedModelIds.filter(
+            (id) =>
+              !builtInModelIds.includes(id) ||
+              flow.state.explicitModelIds.includes(id),
+          )
+        : selectedModelIds,
+      selectedRecommendationKeys,
+    ),
   );
   const [modelSearchQuery, setModelSearchQuery] = useState('');
   const filteredModelOptions = useMemo(() => {
@@ -569,6 +582,11 @@ function ModelIdsStep({
 
   return (
     <Box marginTop={1} flexDirection="column">
+      {recommendationSource === 'fallback' && config.uiGroup === 'custom' && (
+        <Text color={theme.text.secondary}>
+          {t('Could not list models. Enter model IDs manually.')}
+        </Text>
+      )}
       <Box marginTop={1}>
         <Text color={theme.text.secondary}>
           {defaultIds
@@ -610,6 +628,12 @@ function DiscoveringModelIdsStep({
   } | null>(null);
   const baseUrl = flow.state.baseUrl;
   const apiKey = flow.state.apiKey;
+  const protocol =
+    flow.state.protocol === AuthType.USE_ANTHROPIC
+      ? 'anthropic'
+      : flow.state.wireApi === 'responses'
+        ? 'openai-responses'
+        : 'openai';
 
   useEffect(() => {
     const controller = new AbortController();
@@ -621,6 +645,8 @@ function DiscoveringModelIdsStep({
       apiKey,
       staticModels: builtInModels,
       signal: controller.signal,
+      protocol,
+      ...(config.uiGroup === 'custom' ? { maxRedirects: 0 } : {}),
     }).then((models) => {
       if (active) {
         setSnapshot({
@@ -634,7 +660,7 @@ function DiscoveringModelIdsStep({
       active = false;
       controller.abort();
     };
-  }, [apiKey, baseUrl, config.models]);
+  }, [apiKey, baseUrl, config.models, config.uiGroup, protocol]);
 
   if (!snapshot) {
     return (
@@ -951,7 +977,13 @@ export function ProviderSetupSteps({
       return <ApiKeyStep config={provider} flow={flow} />;
 
     case 'models':
-      if (provider.supportsModelDiscovery) {
+      if (
+        provider.supportsModelDiscovery ||
+        (provider.uiGroup === 'custom' &&
+          [AuthType.USE_OPENAI, AuthType.USE_ANTHROPIC].includes(
+            flow.state.protocol,
+          ))
+      ) {
         return <DiscoveringModelIdsStep config={provider} flow={flow} />;
       }
       return <ModelIdsStep config={provider} flow={flow} />;

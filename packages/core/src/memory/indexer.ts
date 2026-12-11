@@ -11,37 +11,51 @@ import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { QWEN_DIR } from '../utils/paths.js';
 import {
   AUTO_MEMORY_INDEX_FILENAME,
-  getAutoMemoryIndexPath,
-  getAutoMemoryMetadataPath,
+  getAutoMemoryRoot,
   getMemoryRootTrustedAnchor,
   getTeamAutoMemoryIndexPath,
   getTeamAutoMemoryRoot,
   getUserAutoMemoryIndexPath,
   getUserAutoMemoryRoot,
   TEAM_AUTO_MEMORY_DIRNAME,
+  type ProjectMemoryOwner,
 } from './paths.js';
 import { resolveTrustedMemoryRoot } from './trusted-memory-filesystem.js';
 import {
-  scanAllAutoMemoryTopicDocumentsFromRoot,
-  scanAutoMemoryTopicDocuments,
-  scanTeamAutoMemoryTopicDocuments,
-  scanUserAutoMemoryTopicDocuments,
+  isImportedMemoryDocument,
+  scanAutoMemoryIndexDocumentsFromRoot,
   type ScannedAutoMemoryDocument,
 } from './scan.js';
 import type { AutoMemoryScope } from './types.js';
 import type { AutoMemoryMetadata } from './types.js';
+import {
+  formatIndexEntry,
+  INDEX_ALSO_OPEN,
+  INDEX_HOOK_SEPARATOR,
+  describeDroppedIndexEntries,
+  INDEX_SCAN_CAP_NOTICE_START,
+  INDEX_TRUNCATION_NOTICE_START,
+  MAX_DROPPED_INDEX_DESCRIPTION_CHARS,
+  MAX_NAMED_DROPPED_ENTRIES,
+  MAX_INDEX_CHARS,
+  MAX_INDEX_LINE_CHARS,
+  MAX_INDEX_LINES,
+  trimIndexToBudgetDetailed,
+} from './index-budget.js';
+import {
+  markProjectMemoryIndexPendingLocked,
+  readProjectMemoryCursor,
+  readProjectMemoryCursorLocked,
+  withProjectMemoryCommit,
+  writeProjectMemoryCursorLocked,
+} from './project-commit.js';
 
-const MAX_INDEX_LINE_CHARS = 150;
-const MAX_INDEX_LINES = 200;
-const MAX_INDEX_BYTES = 25_000;
 const MAX_INDEX_FIELD_CHARS = 120;
 // The description is the only optional part of an entry, so it absorbs all the
 // shortening. A hook that would have to be CUT below this length is not worth
 // the bytes it costs, so the entry is then emitted without one — but a hook
 // that fits whole in the leftover room is kept however small that room is.
 const MIN_INDEX_HOOK_CHARS = 24;
-const INDEX_HOOK_SEPARATOR = ' — ';
-const INDEX_ALSO_OPEN = ' (also: ';
 
 /**
  * Shorten an already-sanitized field to `limit`, preferring a word boundary.
@@ -111,7 +125,7 @@ function sanitizeIndexField(value: string): string {
 const PATH_TARGET_SAFE = /[A-Za-z0-9._~-]/;
 // Printable non-ASCII also stays RAW: a Markdown destination accepts it, and
 // encoding it would expand one CJK char to nine — a few ordinary non-ASCII
-// paths would then spend the whole `MAX_INDEX_BYTES` budget and evict every
+// paths would then spend the whole index budget and evict every
 // other entry. Still encoded: whitespace (a destination may not contain any,
 // and `\s` covers the non-ASCII spaces a filename may legally hold), C0/C1
 // controls, ASCII punctuation, EVERY invisible format character — the
@@ -150,7 +164,7 @@ const utf8Encoder = new TextEncoder();
  * stays a usable path.
  * The path is deliberately NOT shortened: a truncated target points at a file
  * that does not exist, and a dead link costs more than a long line. Overall
- * index size stays bounded by `MAX_INDEX_BYTES` in {@link assembleIndex}.
+ * index size stays bounded by the character budget in {@link assembleIndex}.
  */
 function encodeIndexPathTarget(value: string): string {
   let out = '';
@@ -210,50 +224,101 @@ function docIndexLine(
   // A hook that FITS whole costs nothing beyond its bytes — keep it. Drop the
   // hook only when it would have to be CUT below MIN_INDEX_HOOK_CHARS.
   if (description.length > room && room < MIN_INDEX_HOOK_CHARS) {
-    return `${link}${suffix}`;
+    return formatIndexEntry({ link, description: undefined, suffix });
   }
-  return `${link}${INDEX_HOOK_SEPARATOR}${truncateIndexField(description, room)}${suffix}`;
+  return formatIndexEntry({
+    link,
+    description: truncateIndexField(description, room),
+    suffix,
+  });
 }
 
 /**
  * Assemble pre-built index lines into the final MEMORY.md body, enforcing the
- * line-count and byte-size caps and appending a truncation warning when either
- * trips. Each entry is exactly one line (descriptions are single-line).
+ * line-count and character caps, and appending a notice when either cap trips
+ * or the caller reports topic files omitted by the scan cap. Each entry is
+ * exactly one line (descriptions are single-line).
  */
-function assembleIndex(lines: string[]): string {
-  const raw = lines.join('\n');
-  const wasLineTruncated = lines.length > MAX_INDEX_LINES;
-  let truncated = wasLineTruncated
-    ? lines.slice(0, MAX_INDEX_LINES).join('\n')
-    : raw;
-
-  if (truncated.length > MAX_INDEX_BYTES) {
-    // Reserve space for entries within the normal line budget before letting
-    // long links use the remainder. Keep the original output order.
-    const entries = truncated.split('\n');
-    const kept = new Set<number>();
-    let size = 0;
-    for (const limit of [MAX_INDEX_LINE_CHARS, MAX_INDEX_BYTES]) {
-      for (const [index, line] of entries.entries()) {
-        if (kept.has(index) || line.length > limit) {
-          continue;
-        }
-        const next = size + (kept.size > 0 ? 1 : 0) + line.length;
-        if (next > MAX_INDEX_BYTES) {
-          continue;
-        }
-        size = next;
-        kept.add(index);
-      }
-    }
-    truncated = entries.filter((_, index) => kept.has(index)).join('\n');
+function assembleIndex(
+  lines: string[],
+  scanNotice = '',
+  scanOmitted = 0,
+  priorityPrefixLength = 0,
+  includeNoticeInBudget = false,
+): string {
+  const { content, dropped } = trimIndexToBudgetDetailed(
+    lines,
+    priorityPrefixLength,
+  );
+  if (dropped.length === 0 && !scanNotice) {
+    return content;
   }
-
-  if (!wasLineTruncated && truncated.length === raw.length) {
-    return truncated;
+  const reasons: string[] = [];
+  if (lines.length > MAX_INDEX_LINES) {
+    reasons.push(`${lines.length} entries (limit: ${MAX_INDEX_LINES})`);
   }
+  const candidates = lines.slice(0, MAX_INDEX_LINES);
+  const charCount = candidates.join('\n').length;
+  const ordinaryCharCount = candidates
+    .map((line) => line.slice(0, MAX_INDEX_LINE_CHARS))
+    .join('\n').length;
+  const overlongEntriesCauseOverflow =
+    charCount > MAX_INDEX_CHARS && ordinaryCharCount <= MAX_INDEX_CHARS;
+  if (charCount > MAX_INDEX_CHARS) {
+    reasons.push(
+      `${charCount} UTF-16 code units (limit: ${MAX_INDEX_CHARS}) — ${
+        overlongEntriesCauseOverflow
+          ? 'index entries are too long'
+          : 'cumulative index entry length'
+      }`,
+    );
+  }
+  const reason = reasons.length > 0 ? ` ${reasons.join('; ')}.` : '';
+  const budgetLever =
+    reasons.length === 0
+      ? ''
+      : overlongEntriesCauseOverflow
+        ? ' Overlong entries already omit descriptions. Shorten their topic-file paths or frontmatter names, or merge topic files/remove obsolete ones. Editing only the generated index will not survive a rebuild.'
+        : charCount > MAX_INDEX_CHARS
+          ? ' Shorten topic-file paths or frontmatter names/descriptions, or merge/remove topic files. Editing only the generated index will not survive a rebuild.'
+          : ' Merge topic files or remove obsolete ones to reduce the index. Editing only the generated index will not survive a rebuild.';
+  const scanLever =
+    scanOmitted > 0
+      ? ' Merge topic files or remove obsolete ones to reduce the file count.'
+      : '';
+  const noticeStart =
+    reasons.length === 0 && scanOmitted > 0
+      ? INDEX_SCAN_CAP_NOTICE_START
+      : INDEX_TRUNCATION_NOTICE_START;
+  const suffix = `${scanNotice}${budgetLever}${scanLever}`;
+  const prefix = `${noticeStart}${reason}`;
+  const notice = (removed: readonly string[]) =>
+    `${prefix}${describeDroppedIndexEntries(removed, lines.length)}${suffix}`;
+  if (!includeNoticeInBudget) return content + notice(dropped);
 
-  return `${truncated}\n\n> WARNING: MEMORY.md is too large; only part of it was written. Keep index entries concise and move detail into topic files.`;
+  const bounded = trimIndexToBudgetDetailed(
+    lines,
+    priorityPrefixLength,
+    MAX_INDEX_LINES - 2,
+    MAX_INDEX_CHARS -
+      prefix.length -
+      suffix.length -
+      MAX_DROPPED_INDEX_DESCRIPTION_CHARS,
+  );
+  return bounded.content + notice(bounded.dropped);
+}
+
+function describeScanOmissions(
+  docs: readonly ScannedAutoMemoryDocument[],
+  omitted: readonly ScannedAutoMemoryDocument[],
+): string {
+  if (omitted.length === 0) return '';
+  return `${describeDroppedIndexEntries(
+    omitted.slice(0, MAX_NAMED_DROPPED_ENTRIES).map((doc) => docIndexLine(doc)),
+    docs.length + omitted.length,
+    'topic files',
+    omitted.length,
+  )} Scan limit: ${docs.length} files.`;
 }
 
 export function buildManagedAutoMemoryIndex(
@@ -262,8 +327,21 @@ export function buildManagedAutoMemoryIndex(
     AutoMemoryMetadata,
     'updatedAt' | 'lastDreamAt' | 'lastDreamSessionId'
   >,
+  omitted: readonly ScannedAutoMemoryDocument[] = [],
+  includeNoticeInBudget = false,
 ): string {
-  return assembleIndex(docs.map((doc) => docIndexLine(doc)));
+  const ordered = [...docs].sort(
+    (a, b) =>
+      Number(isImportedMemoryDocument(a)) - Number(isImportedMemoryDocument(b)),
+  );
+  const firstImported = ordered.findIndex(isImportedMemoryDocument);
+  return assembleIndex(
+    ordered.map((doc) => docIndexLine(doc)),
+    describeScanOmissions(ordered, omitted),
+    omitted.length,
+    firstImported < 0 ? 0 : firstImported,
+    includeNoticeInBudget,
+  );
 }
 
 /**
@@ -323,51 +401,103 @@ function groupTeamDocsByDescription(
  */
 export function buildTeamAutoMemoryIndex(
   docs: ScannedAutoMemoryDocument[],
+  omitted: readonly ScannedAutoMemoryDocument[] = [],
 ): string {
   return assembleIndex(
     groupTeamDocsByDescription(docs).map(({ primary, others }) =>
       docIndexLine(primary, others),
     ),
+    describeScanOmissions(docs, omitted),
+    omitted.length,
   );
-}
-
-async function readAutoMemoryMetadata(
-  projectRoot: string,
-): Promise<AutoMemoryMetadata | undefined> {
-  try {
-    const content = await fs.readFile(
-      getAutoMemoryMetadataPath(projectRoot),
-      'utf-8',
-    );
-    return JSON.parse(content) as AutoMemoryMetadata;
-  } catch {
-    return undefined;
-  }
 }
 
 export async function rebuildManagedAutoMemoryIndex(
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): Promise<string> {
-  const [docs, metadata] = await Promise.all([
-    scanAutoMemoryTopicDocuments(projectRoot),
-    readAutoMemoryMetadata(projectRoot),
-  ]);
-  const content = buildManagedAutoMemoryIndex(docs, metadata);
-  await atomicWriteFile(getAutoMemoryIndexPath(projectRoot), content, {
-    encoding: 'utf-8',
-    noFollow: true,
-  });
+  const root = getAutoMemoryRoot(projectRoot, owner);
+  return withProjectMemoryCommit(
+    root,
+    () => rebuildProjectMemoryIndexLocked(root, owner),
+    owner,
+  );
+}
+
+/** Call inside the project commit lock, after publishing any topic changes. */
+export async function rebuildProjectMemoryIndexLocked(
+  root: string,
+  owner?: ProjectMemoryOwner,
+): Promise<string> {
+  const cursor = await readProjectMemoryCursorLocked(root, owner);
+  let content: string;
+  try {
+    await fs.mkdir(root, { recursive: true });
+    await resolveTrustedMemoryRoot(
+      root,
+      getMemoryRootTrustedAnchor(root, owner),
+    );
+    const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+      root,
+      'project',
+      false,
+      owner,
+    );
+    content = buildManagedAutoMemoryIndex(docs, undefined, omitted, true);
+    await atomicWriteFile(
+      path.join(root, AUTO_MEMORY_INDEX_FILENAME),
+      content,
+      {
+        encoding: 'utf-8',
+        noFollow: true,
+      },
+    );
+  } catch (error) {
+    if (!cursor?.projectIndexRebuildPending)
+      await markProjectMemoryIndexPendingLocked(root, owner);
+    throw error;
+  }
+  if (cursor?.projectIndexRebuildPending) {
+    const { projectIndexRebuildPending: _pending, ...repaired } = cursor;
+    await writeProjectMemoryCursorLocked(root, repaired);
+  }
   return content;
+}
+
+export async function recoverProjectMemoryIndex(
+  root: string,
+  owner?: ProjectMemoryOwner,
+): Promise<void> {
+  if (!(await readProjectMemoryCursor(root, owner))?.projectIndexRebuildPending)
+    return;
+  await withProjectMemoryCommit(
+    root,
+    async () => {
+      if (
+        (await readProjectMemoryCursor(root, owner))?.projectIndexRebuildPending
+      ) {
+        await rebuildProjectMemoryIndexLocked(root, owner);
+      }
+    },
+    owner,
+  );
 }
 
 export async function rebuildAutoMemoryIndexAtRoot(
   root: string,
   scope: AutoMemoryScope,
+  owner?: ProjectMemoryOwner,
 ): Promise<string> {
   if (!existsSync(root)) return '';
-  await resolveTrustedMemoryRoot(root, getMemoryRootTrustedAnchor(root));
-  const docs = await scanAllAutoMemoryTopicDocumentsFromRoot(root, scope);
-  const content = buildManagedAutoMemoryIndex(docs);
+  await resolveTrustedMemoryRoot(root, getMemoryRootTrustedAnchor(root, owner));
+  // Preserve this compatibility entry point's mtime order, even for team roots.
+  const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+    root,
+    scope,
+    false,
+    owner,
+  );
+  const content = buildManagedAutoMemoryIndex(docs, undefined, omitted);
   await atomicWriteFile(path.join(root, AUTO_MEMORY_INDEX_FILENAME), content, {
     encoding: 'utf-8',
     noFollow: true,
@@ -382,8 +512,11 @@ export async function rebuildAutoMemoryIndexAtRoot(
  */
 export async function rebuildUserAutoMemoryIndex(): Promise<string> {
   if (!existsSync(getUserAutoMemoryRoot())) return '';
-  const docs = await scanUserAutoMemoryTopicDocuments();
-  const content = buildManagedAutoMemoryIndex(docs);
+  const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+    getUserAutoMemoryRoot(),
+    'user',
+  );
+  const content = buildManagedAutoMemoryIndex(docs, undefined, omitted);
   await atomicWriteFile(getUserAutoMemoryIndexPath(), content, {
     encoding: 'utf-8',
     noFollow: true,
@@ -455,7 +588,10 @@ export async function rebuildTeamAutoMemoryIndex(
         `may be redirecting it.`,
     );
   }
-  const docs = await scanTeamAutoMemoryTopicDocuments(projectRoot);
+  const { docs, omitted } = await scanAutoMemoryIndexDocumentsFromRoot(
+    teamRoot,
+    'team',
+  );
   // Code-unit comparison, NOT localeCompare: the index is committed and pushed,
   // so its ordering must be byte-identical across machines/locales — otherwise
   // two collaborators churn MEMORY.md back and forth and the ff-only sync wedges.
@@ -466,7 +602,7 @@ export async function rebuildTeamAutoMemoryIndex(
         ? 1
         : 0,
   );
-  const content = buildTeamAutoMemoryIndex(ordered);
+  const content = buildTeamAutoMemoryIndex(ordered, omitted);
   const indexPath = getTeamAutoMemoryIndexPath(projectRoot);
   // Skip a byte-identical rewrite: regenerating MEMORY.md every run would churn
   // its mtime and produce no-op commits that ping-pong between collaborators.

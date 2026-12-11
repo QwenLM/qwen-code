@@ -34,6 +34,7 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import {
   isScheduledTaskRunSource,
+  isWorkspaceSubSessionSourceType,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import {
@@ -55,13 +56,14 @@ import {
 } from '@qwen-code/qwen-code-core';
 import {
   AcpChildCapacityExceededError,
+  SystemOverloadedError,
   type AcpChildCapacity,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   parseCallerSuppliedSessionId,
   normalizeSessionIdForLookup,
   type CallerSuppliedSessionIdParseResult,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,
@@ -70,7 +72,7 @@ import {
   ConversationDirectoryIdentityError,
   isSameConversationPath,
   type ConversationDirectoryIdentity,
-} from '../../utils/conversation-directory-identity.js';
+} from '@qwen-code/serve/support/utils/conversation-directory-identity.js';
 import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type { SessionArchiveCoordinator } from '../server/session-archive.js';
 import {
@@ -79,6 +81,8 @@ import {
   type SessionExportResult,
 } from '../server/session-export.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
+import { laterActivityTimestamp } from '../server/activity-timestamp.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
@@ -145,6 +149,7 @@ export type StandaloneSessionServiceErrorCode =
   | 'model_selection_failed'
   | 'standalone_creation_rolled_back'
   | 'standalone_creation_outcome_unknown'
+  | 'managed_engine_quarantined'
   | 'working_directory_missing'
   | 'working_directory_compromised'
   | 'deletion_recovery_compromised'
@@ -264,6 +269,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -299,6 +305,12 @@ export interface RestoredStandaloneSession extends BridgeRestoredSession {
 
 export interface StandaloneSessionServiceOptions {
   daemonLog?: Pick<DaemonLogger, 'warn'>;
+  /**
+   * Channel label for standalone transcript exports, resolved once per
+   * daemon at boot (same value as the workspace-session export route) so
+   * both export surfaces bucket identically.
+   */
+  exportChannel?: string;
   ensureRuntime(): Promise<WorkspaceRuntime>;
   assertRuntimeCurrent(runtime: WorkspaceRuntime): void;
   quarantineRuntime(runtime: WorkspaceRuntime): Promise<void>;
@@ -371,6 +383,23 @@ class TerminalQuarantineSignal extends Error {
   }
 }
 
+/**
+ * Whether a bridge refusal is the Managed engine's liftable quarantine
+ * refusal: pending proof, never a terminal verdict a runtime freeze should
+ * follow.
+ */
+function isManagedEngineQuarantineRefusal(error: unknown): boolean {
+  const data =
+    typeof error === 'object' && error !== null
+      ? (error as { data?: unknown }).data
+      : undefined;
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { errorKind?: unknown }).errorKind === 'managed_engine_quarantined'
+  );
+}
+
 function invalidRequest(): StandaloneSessionServiceError {
   return new StandaloneSessionServiceError(
     'invalid_request',
@@ -408,6 +437,8 @@ function serviceError(
       'Standalone session creation failed before durable source persistence and was rolled back.',
     standalone_creation_outcome_unknown:
       'Standalone session creation could not be safely completed or rolled back.',
+    managed_engine_quarantined:
+      'The Managed engine is quarantined while a Runtime worker stop stays unproven; retry once it proves.',
     working_directory_missing: 'The standalone working directory is missing.',
     working_directory_compromised:
       'The standalone working directory identity is compromised.',
@@ -501,6 +532,7 @@ function mergeLiveStandaloneSummary(
       ? { displayName: live.displayName }
       : {}),
     updatedAt: laterTimestamp(live.updatedAt, persisted.updatedAt),
+    recencyAt: laterActivityTimestamp(live.recencyAt, persisted.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     ...(live.activeWorkState !== undefined
@@ -700,6 +732,7 @@ export class StandaloneSessionService {
         runtime.workspaceCwd,
         {
           conversationKind: 'standalone-top-level',
+          ...(options.sortBy !== undefined ? { sortBy: options.sortBy } : {}),
           ...(options.cursor !== undefined ? { cursor: options.cursor } : {}),
           ...(options.size !== undefined ? { size: options.size } : {}),
           ...(options.archiveState !== undefined
@@ -708,6 +741,8 @@ export class StandaloneSessionService {
         },
         {
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+          worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+          ...(runtime.trusted === false ? { allowSidecarWrite: false } : {}),
           ...(options.signal !== undefined ? { signal: options.signal } : {}),
         },
       );
@@ -898,6 +933,7 @@ export class StandaloneSessionService {
   async export(
     rawSessionId: string,
     format: SessionExportFormat,
+    signal?: AbortSignal,
   ): Promise<SessionExportResult> {
     const { sessionId } = parseRequiredSessionId(rawSessionId);
     const runtime = await this.options.ensureRuntime();
@@ -918,6 +954,9 @@ export class StandaloneSessionService {
           format,
           archiveState: durable.location,
           runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+          config: { getChannel: () => this.options.exportChannel },
+          preferStream: true,
+          ...(signal ? { signal } : {}),
         });
       });
     });
@@ -2298,7 +2337,8 @@ export class StandaloneSessionService {
               requiredPersistence === 'legacy' &&
               existing.sourceId === undefined &&
               (existing.sourceType === undefined ||
-                existing.sourceType === 'default') &&
+                existing.sourceType === 'default' ||
+                isWorkspaceSubSessionSourceType(existing.sourceType)) &&
               normalizeSessionIdForLookup(existing.parentSessionId ?? '') ===
                 normalizeSessionIdForLookup(
                   durable.source.metadata.parentSessionId ?? '',
@@ -2699,6 +2739,19 @@ export class StandaloneSessionService {
         this.recordCreationFailure(attempt, outcome);
         throw outcome;
       }
+      const loadRefusal =
+        error instanceof SystemOverloadedError
+          ? error
+          : error instanceof StandaloneSessionSpawnError &&
+              error.cause instanceof SystemOverloadedError
+            ? error.cause
+            : undefined;
+      if (loadRefusal) {
+        // Expected backpressure, not a creation defect: answer the retryable
+        // 503 without creation-failure diagnostics operators alert on.
+        attempt.cause ??= loadRefusal;
+        throw loadRefusal;
+      }
       attempt.cause ??= error;
       this.recordCreationFailure(attempt, error);
       throw error;
@@ -2854,6 +2907,11 @@ export class StandaloneSessionService {
             this.beginTerminalQuarantine(runtime);
           }
         }
+        if (error.cause instanceof SystemOverloadedError) {
+          // Load backpressure is a retryable refusal, not a creation defect:
+          // keep the 503 system_overloaded contract instead of a 500 rollback.
+          throw error.cause;
+        }
         const outcome = conflict
           ? serviceError('standalone_session_conflict', sessionId, false, error)
           : serviceError(
@@ -2990,6 +3048,23 @@ export class StandaloneSessionService {
       attempt.diagnostic.cleanupOutcome = 'unknown';
       await this.closeOwnedSessionOrQuarantine(runtime, sessionId);
       attempt.diagnostic.cleanupOutcome = 'closed';
+      // bindAndRelease already translates its quarantine refusals at the
+      // throw site: let the classification through rather than rewrapping
+      // it as a creation-outcome failure.
+      if (
+        error instanceof StandaloneSessionServiceError &&
+        error.code === 'managed_engine_quarantined'
+      ) {
+        throw error;
+      }
+      if (isManagedEngineQuarantineRefusal(error)) {
+        throw serviceError(
+          'managed_engine_quarantined',
+          sessionId,
+          true,
+          error,
+        );
+      }
       throw serviceError(
         'standalone_creation_outcome_unknown',
         sessionId,
@@ -3053,6 +3128,18 @@ export class StandaloneSessionService {
         if (retryError instanceof TerminalQuarantineSignal) {
           throw new TerminalQuarantineSignal(retryError.completion, error);
         }
+        // A quarantined-engine refusal lifts once its stop proves: keeping
+        // the activation retryable, not freezing the runtime that might
+        // lift seconds later. Translate at the throw site, once, so every
+        // caller — create and restore alike — sees one classification.
+        if (isManagedEngineQuarantineRefusal(retryError)) {
+          throw serviceError(
+            'managed_engine_quarantined',
+            sessionId,
+            true,
+            retryError,
+          );
+        }
         this.beginTerminalQuarantine(runtime, error);
       }
     }
@@ -3087,6 +3174,16 @@ export class StandaloneSessionService {
       } catch (retryError) {
         if (retryError instanceof TerminalQuarantineSignal) {
           throw new TerminalQuarantineSignal(retryError.completion, error);
+        }
+        // Same one-shot translation as the commit arm above: the release
+        // path's callers classify a liftable quarantine once.
+        if (isManagedEngineQuarantineRefusal(retryError)) {
+          throw serviceError(
+            'managed_engine_quarantined',
+            sessionId,
+            true,
+            retryError,
+          );
         }
         this.directoryStates.set(sessionId, { pinned });
         this.beginTerminalQuarantine(runtime, error);
@@ -3322,7 +3419,12 @@ export class StandaloneSessionService {
       } catch {
         prs = null;
       }
-      return { item, location, source, prs };
+      const recencyAt = await service
+        .getSessionRecencyAt(storageSessionId, location, {
+          allowSidecarWrite: runtime.trusted !== false,
+        })
+        .catch(() => undefined);
+      return { item, location, source, prs, recencyAt };
     });
     if (!durable) {
       throw serviceError('standalone_session_not_found', sessionId);
@@ -3337,6 +3439,7 @@ export class StandaloneSessionService {
       durable.location === 'archived',
       durable.source,
     );
+    summary.recencyAt = durable.recencyAt ?? summary.createdAt;
     return durable.prs
       ? {
           ...summary,

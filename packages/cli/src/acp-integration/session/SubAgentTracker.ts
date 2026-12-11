@@ -6,8 +6,10 @@
 
 import type {
   AgentEventEmitter,
+  AgentStartEvent,
   AgentToolCallEvent,
   AgentToolResultEvent,
+  AgentToolOutputUpdateEvent,
   AgentApprovalRequestEvent,
   AgentUsageEvent,
   AgentStreamTextEvent,
@@ -16,13 +18,13 @@ import type {
   AnyToolInvocation,
 } from '@qwen-code/qwen-code-core';
 
-import {
-  AgentEventType,
-  ToolConfirmationOutcome,
-  createDebugLogger,
-} from '@qwen-code/qwen-code-core';
+import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
+import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
-import type { SessionContext } from './types.js';
+import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
+import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 import { MessageEmitter } from './emitters/MessageEmitter.js';
 import type {
@@ -56,7 +58,7 @@ type PermissionRequester = (
 export class SubAgentTracker {
   private readonly toolCallEmitter: ToolCallEmitter;
   private readonly messageEmitter: MessageEmitter;
-  private readonly subagentMeta: {
+  private readonly subagentMeta: SubagentMeta & {
     parentToolCallId: string;
     subagentType: string;
   };
@@ -81,10 +83,20 @@ export class SubAgentTracker {
       signal,
     ) => requestPermissionWithAbort(this.client, params, signal),
     private readonly permissionPersistencePolicy?: PermissionPersistencePolicy,
+    private readonly parentAgent: AgentIdentity = ROOT_AGENT_IDENTITY,
   ) {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
     this.messageEmitter = new MessageEmitter(ctx);
-    this.subagentMeta = { parentToolCallId, subagentType };
+    this.subagentMeta = {
+      parentToolCallId,
+      subagentType,
+      agent: deriveSubagentIdentity(subagentType, parentAgent),
+    };
+  }
+
+  /** The identity every frame this tracker emits is attributed to. */
+  get agentIdentity(): AgentIdentity {
+    return this.subagentMeta.agent!;
   }
 
   /**
@@ -98,22 +110,78 @@ export class SubAgentTracker {
     eventEmitter: AgentEventEmitter,
     abortSignal: AbortSignal,
   ): Array<() => void> {
+    const onStart = (...args: unknown[]) => {
+      const event = args[0] as AgentStartEvent;
+      if (abortSignal.aborted) return;
+      this.subagentMeta.subagentType = event.name;
+      this.subagentMeta.agent = deriveSubagentIdentity(
+        event.name,
+        this.parentAgent,
+      );
+    };
     const onToolCall = this.createToolCallHandler(abortSignal);
     const onToolResult = this.createToolResultHandler(abortSignal);
+    const pending = new Set<string>();
+    let closing = false;
+    let drainTimer: ReturnType<typeof setTimeout> | undefined;
+    const stopLifecycle = () => {
+      eventEmitter.off(AgentEventType.TOOL_RESULT, onLifecycle);
+      eventEmitter.off(AgentEventType.TOOL_OUTPUT_UPDATE, onLifecycle);
+      if (drainTimer) clearTimeout(drainTimer);
+      pending.clear();
+    };
+    const onLifecycle = (...args: unknown[]) => {
+      const event = args[0] as
+        | AgentToolOutputUpdateEvent
+        | AgentToolResultEvent;
+      const lifecycle = event.lifecycle;
+      if (!lifecycle) return;
+      if (
+        closing &&
+        (lifecycle.phase !== 'ended' || !pending.has(lifecycle.executionId))
+      )
+        return;
+      if (
+        !closing &&
+        abortSignal.aborted &&
+        !pending.has(lifecycle.executionId) &&
+        !this.toolStates.has(this.toolKey(event))
+      )
+        return;
+      if (lifecycle.phase === 'started') pending.add(lifecycle.executionId);
+      else pending.delete(lifecycle.executionId);
+      void this.toolCallEmitter
+        .emitLifecycle(lifecycle)
+        .catch((error) =>
+          debugLogger.debug('Failed to emit subagent tool lifecycle', error),
+        );
+      if (closing && pending.size === 0) stopLifecycle();
+    };
     const onApproval = this.createApprovalHandler(abortSignal);
     const onUsageMetadata = this.createUsageMetadataHandler(abortSignal);
     const onStreamText = this.createStreamTextHandler(abortSignal);
 
+    eventEmitter.on(AgentEventType.START, onStart);
     eventEmitter.on(AgentEventType.TOOL_CALL, onToolCall);
+    eventEmitter.on(AgentEventType.TOOL_RESULT, onLifecycle);
     eventEmitter.on(AgentEventType.TOOL_RESULT, onToolResult);
+    eventEmitter.on(AgentEventType.TOOL_OUTPUT_UPDATE, onLifecycle);
     eventEmitter.on(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
     eventEmitter.on(AgentEventType.USAGE_METADATA, onUsageMetadata);
     eventEmitter.on(AgentEventType.STREAM_TEXT, onStreamText);
 
     return [
       () => {
+        eventEmitter.off(AgentEventType.START, onStart);
         eventEmitter.off(AgentEventType.TOOL_CALL, onToolCall);
         eventEmitter.off(AgentEventType.TOOL_RESULT, onToolResult);
+        if (closing) return;
+        closing = true;
+        if (pending.size === 0) stopLifecycle();
+        else {
+          drainTimer = setTimeout(stopLifecycle, TOOL_LIFECYCLE_DRAIN_MS);
+          drainTimer.unref();
+        }
         eventEmitter.off(AgentEventType.TOOL_WAITING_APPROVAL, onApproval);
         eventEmitter.off(AgentEventType.USAGE_METADATA, onUsageMetadata);
         eventEmitter.off(AgentEventType.STREAM_TEXT, onStreamText);
@@ -126,6 +194,14 @@ export class SubAgentTracker {
   /**
    * Creates a handler for tool call start events.
    */
+  private toolKey(event: {
+    subagentId: string;
+    round: number;
+    callId: string;
+  }): string {
+    return JSON.stringify([event.subagentId, event.round, event.callId]);
+  }
+
   private createToolCallHandler(
     abortSignal: AbortSignal,
   ): (...args: unknown[]) => void {
@@ -148,7 +224,7 @@ export class SubAgentTracker {
       }
 
       // Store tool, invocation, and args for result handling
-      this.toolStates.set(event.callId, {
+      this.toolStates.set(this.toolKey(event), {
         tool,
         invocation,
         args: event.args,
@@ -165,6 +241,7 @@ export class SubAgentTracker {
           this.subagentMeta.subagentType,
           progressMessage,
           event.name,
+          this.subagentMeta.agent,
         )
         .catch((error) => {
           debugLogger.debug(
@@ -198,9 +275,10 @@ export class SubAgentTracker {
   ): (...args: unknown[]) => void {
     return (...args: unknown[]) => {
       const event = args[0] as AgentToolResultEvent;
-      if (abortSignal.aborted) return;
+      if (abortSignal.aborted && !this.toolStates.has(this.toolKey(event)))
+        return;
 
-      const state = this.toolStates.get(event.callId);
+      const state = this.toolStates.get(this.toolKey(event));
 
       // Use unified emitter - handles TodoWriteTool plan updates internally
       void this.toolCallEmitter
@@ -222,7 +300,7 @@ export class SubAgentTracker {
         });
 
       // Clean up state
-      this.toolStates.delete(event.callId);
+      this.toolStates.delete(this.toolKey(event));
     };
   }
 
@@ -236,7 +314,7 @@ export class SubAgentTracker {
       const event = args[0] as AgentApprovalRequestEvent;
       if (abortSignal.aborted) return;
 
-      const state = this.toolStates.get(event.callId);
+      const state = this.toolStates.get(this.toolKey(event));
 
       // Update parent progress to indicate permission is needed
       if (!this.approvalNotified.has(event.callId) && !abortSignal.aborted) {
@@ -247,6 +325,7 @@ export class SubAgentTracker {
             this.subagentMeta.subagentType,
             `Waiting for permission: ${state?.tool?.displayName ?? event.name}`,
             event.name,
+            this.subagentMeta.agent,
           )
           .catch((error) => {
             debugLogger.debug(
@@ -264,7 +343,7 @@ export class SubAgentTracker {
         },
       } as unknown as ToolCallConfirmationDetails;
 
-      const { title, locations, kind } =
+      const { title, titleIsMachine, locations, kind } =
         this.toolCallEmitter.resolveToolMetadata(event.name, state?.args);
 
       const permissionOptions = toPermissionOptions(
@@ -293,6 +372,7 @@ export class SubAgentTracker {
           // path.
           _meta: {
             toolName: event.name,
+            ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
             ...interactionMetaFields(fullConfirmationDetails),
           },
         },

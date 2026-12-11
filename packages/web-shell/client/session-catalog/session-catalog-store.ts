@@ -1,3 +1,7 @@
+import {
+  DaemonUnavailableError,
+  isDaemonUnavailableError,
+} from '../daemon/availability.js';
 import type {
   DaemonClient,
   DaemonSessionLiveState,
@@ -112,6 +116,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
   return JSON.stringify([
     query.routeKind,
     query.workspaceCwd,
+    options?.sortBy ?? 'updatedAt',
     options?.pageSize ?? null,
     options?.cursor ?? null,
     options?.archiveState ?? null,
@@ -120,6 +125,7 @@ export function getSessionCatalogQueryKey(query: SessionCatalogQuery): string {
     options?.parentSessionId ?? null,
     options?.sourceType ?? null,
     options?.sourceId ?? null,
+    options?.liveOnly ?? null,
   ]);
 }
 
@@ -129,10 +135,16 @@ function hasAutoLoadSubscriber(entry: CatalogEntry): boolean {
   );
 }
 
-// Mirrors the server's getSummaryActivityTime: activity is updatedAt with a
-// createdAt lower bound fallback, and an unparsable stamp sorts last.
-function getSessionActivityTime(session: DaemonSessionSummary): number {
-  const time = Date.parse(session.updatedAt ?? session.createdAt ?? '');
+// Keep live reordering consistent with the requested server sort and cursor.
+function getSessionActivityTime(
+  session: DaemonSessionSummary,
+  sortBy?: DaemonSessionListPageOptions['sortBy'],
+): number {
+  const time = Date.parse(
+    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
+      session.createdAt ??
+      '',
+  );
   return Number.isFinite(time) ? time : 0;
 }
 
@@ -140,12 +152,14 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
+  sortBy?: DaemonSessionListPageOptions['sortBy'],
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
     if (byPinned !== 0) return byPinned;
   }
-  const byTime = getSessionActivityTime(b) - getSessionActivityTime(a);
+  const byTime =
+    getSessionActivityTime(b, sortBy) - getSessionActivityTime(a, sortBy);
   if (byTime !== 0) return byTime;
   return a.sessionId.localeCompare(b.sessionId);
 }
@@ -177,7 +191,9 @@ function liveSessionSnapshotsEqual(
         JSON.stringify(session.backgroundTurn) ||
       prior.isWaitingForPermission !== session.isWaitingForPermission ||
       prior.isWaitingForUserQuestion !== session.isWaitingForUserQuestion ||
-      prior.updatedAt !== session.updatedAt
+      prior.hasTurnError !== session.hasTurnError ||
+      prior.updatedAt !== session.updatedAt ||
+      prior.recencyAt !== session.recencyAt
     ) {
       return false;
     }
@@ -198,12 +214,24 @@ function getPollInterval(entry: CatalogEntry): number | undefined {
 
 export class SessionCatalogStore {
   private readonly entries = new Map<string, CatalogEntry>();
+  /**
+   * Prompt-derived titles for sessions whose rename has not landed yet.
+   * Applied to every published page so periodic and in-flight catalog reads
+   * cannot surface the session-id fallback first.
+   */
+  private readonly pendingSessionTitles = new Map<
+    string,
+    Map<string, string>
+  >();
   private readonly queue: QueueJob[] = [];
   private readonly trailingRefreshTimers = new Map<
     string,
     ReturnType<typeof setTimeout>
   >();
   private readonly liveStateWorkspaceUsers = new Map<string, number>();
+  private liveStateWorkspaceVersion = 0;
+  private disposeGeneration = 0;
+  private readonly liveStateWorkspaceListeners = new Set<() => void>();
   private readonly liveStateWorkspaceRefreshRequests = new Map<
     string,
     'interactive' | 'invalidated'
@@ -233,8 +261,35 @@ export class SessionCatalogStore {
   private activeBackgroundRequests = 0;
   private queueSequence = 0;
   private visibilityListening = false;
+  private paused = false;
 
   constructor(private readonly client: DaemonClient) {}
+
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    if (paused) {
+      for (const timer of this.trailingRefreshTimers.values())
+        clearTimeout(timer);
+      this.trailingRefreshTimers.clear();
+    }
+    for (const entry of this.entries.values()) {
+      this.clearPollTimer(entry);
+      if (paused || entry.subscribers.size === 0) continue;
+      entry.retryAt = undefined;
+      if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) {
+        this.requestLiveStateRefresh(entry.query.workspaceCwd, 'interactive');
+      } else if (
+        hasAutoLoadSubscriber(entry) ||
+        getPollInterval(entry) !== undefined
+      ) {
+        // Recovery must not reuse a read started before the outage.
+        if (entry.runningRevision !== undefined) entry.desiredRevision += 1;
+        this.requestBackground(entry, 'initial');
+      }
+    }
+    if (!paused) this.drainQueue();
+  }
 
   getSnapshot(query: SessionCatalogQuery): SessionCatalogSnapshot {
     return this.getOrCreateEntry(query).snapshot;
@@ -277,16 +332,41 @@ export class SessionCatalogStore {
   }
 
   retainWorkspaceLiveState(workspaceCwd: string): () => void {
-    this.liveStateWorkspaceUsers.set(
-      workspaceCwd,
-      (this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0) + 1,
-    );
+    const previous = this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0;
+    this.liveStateWorkspaceUsers.set(workspaceCwd, previous + 1);
+    if (previous === 0) {
+      for (const entry of this.entries.values()) {
+        if (entry.query.workspaceCwd !== workspaceCwd) continue;
+        this.clearPollTimer(entry);
+        entry.nextPollAt = undefined;
+        if (
+          entry.queuedJob?.background &&
+          entry.queuedJob.priority === PRIORITY.poll &&
+          entry.waiters.length === 0
+        ) {
+          this.removeQueuedJob(entry);
+          this.setSnapshot(entry, {
+            ...entry.snapshot,
+            loading: entry.runningRevision !== undefined,
+          });
+        }
+      }
+    }
+    this.notifyWorkspaceLiveStateListeners();
+    const generation = this.disposeGeneration;
+    let released = false;
     return () => {
+      if (released || this.disposeGeneration !== generation) return;
+      released = true;
       const remaining =
         (this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 1) - 1;
-      if (remaining > 0)
+      if (remaining > 0) {
         this.liveStateWorkspaceUsers.set(workspaceCwd, remaining);
-      else {
+        queueMicrotask(() => {
+          if (!this.liveStateWorkspaceUsers.has(workspaceCwd)) return;
+          this.notifyWorkspaceLiveStateListeners();
+        });
+      } else {
         this.liveStateWorkspaceUsers.delete(workspaceCwd);
         // React releases the old view before retaining its same-commit
         // replacement. Let that handoff keep the authoritative snapshot.
@@ -312,6 +392,7 @@ export class SessionCatalogStore {
               this.requestBackground(entry, 'initial');
             }
           }
+          this.notifyWorkspaceLiveStateListeners();
         });
       }
     };
@@ -319,6 +400,26 @@ export class SessionCatalogStore {
 
   isWorkspaceLiveStateEnabled(workspaceCwd: string): boolean {
     return this.liveStateWorkspaceUsers.has(workspaceCwd);
+  }
+
+  getWorkspaceLiveStateUserCount(workspaceCwd: string): number {
+    return this.liveStateWorkspaceUsers.get(workspaceCwd) ?? 0;
+  }
+
+  getWorkspaceLiveStateVersion(): number {
+    return this.liveStateWorkspaceVersion;
+  }
+
+  subscribeWorkspaceLiveState(listener: () => void): () => void {
+    this.liveStateWorkspaceListeners.add(listener);
+    return () => {
+      this.liveStateWorkspaceListeners.delete(listener);
+    };
+  }
+
+  private notifyWorkspaceLiveStateListeners(): void {
+    this.liveStateWorkspaceVersion += 1;
+    for (const listener of [...this.liveStateWorkspaceListeners]) listener();
   }
 
   consumeWorkspaceLiveStateRefreshRequest(
@@ -485,6 +586,7 @@ export class SessionCatalogStore {
     ) {
       return entry.snapshot.page;
     }
+    if (this.paused) throw new DaemonUnavailableError();
     let request: Promise<DaemonSessionListPage>;
     const reusableRunningRequest =
       entry.runningRevision !== undefined &&
@@ -584,6 +686,43 @@ export class SessionCatalogStore {
         ...entry.snapshot,
         page: { ...entry.snapshot.page, sessions },
       });
+    }
+  }
+
+  /**
+   * Record a prompt-derived title for a session whose rename is still in
+   * flight. Every subsequent page (poll, in-flight load, live merge) gets the
+   * title until the daemon reports a real custom title, so no read can publish
+   * the session-id fallback first.
+   */
+  setPendingSessionTitle(
+    workspaceCwd: string,
+    sessionId: string,
+    displayName: string,
+  ): void {
+    let pending = this.pendingSessionTitles.get(workspaceCwd);
+    if (!pending) {
+      pending = new Map();
+      this.pendingSessionTitles.set(workspaceCwd, pending);
+    }
+    pending.set(sessionId, displayName);
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      this.setSnapshot(entry, entry.snapshot);
+    }
+  }
+
+  /**
+   * Drop a pending prompt title once a real rename lands (or the session is
+   * closed), so a later catalog page cannot revive the provisional label.
+   */
+  clearPendingSessionTitle(workspaceCwd: string, sessionId: string): void {
+    const pending = this.pendingSessionTitles.get(workspaceCwd);
+    if (!pending?.delete(sessionId)) return;
+    if (pending.size === 0) this.pendingSessionTitles.delete(workspaceCwd);
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      this.setSnapshot(entry, entry.snapshot);
     }
   }
 
@@ -777,6 +916,7 @@ export class SessionCatalogStore {
         const isWaitingForPermission = live?.isWaitingForPermission ?? false;
         const isWaitingForUserQuestion =
           live?.isWaitingForUserQuestion ?? false;
+        const hasTurnError = live?.hasTurnError ?? session.hasTurnError;
         // The daemon watermark only ever advances recency; an equal or older
         // stamp (e.g. a staged page committed fresher data mid-flight) must
         // not regress the row.
@@ -787,12 +927,29 @@ export class SessionCatalogStore {
         const liveActivityTime =
           liveUpdatedAt !== undefined ? Date.parse(liveUpdatedAt) : Number.NaN;
         if (Number.isFinite(liveActivityTime)) absorbed.add(session.sessionId);
-        const updatedAt =
+        const activityAdvances =
           liveUpdatedAt !== undefined &&
           Number.isFinite(liveActivityTime) &&
-          liveActivityTime > getSessionActivityTime(session)
-            ? liveUpdatedAt
-            : session.updatedAt;
+          liveActivityTime > getSessionActivityTime(session);
+        const updatedAt = activityAdvances ? liveUpdatedAt : session.updatedAt;
+        const liveRecencyAt =
+          acceptsActivity && session.isArchived !== true
+            ? live?.recencyAt
+            : undefined;
+        const recencyAdvances =
+          liveRecencyAt !== undefined &&
+          Number.isFinite(Date.parse(liveRecencyAt)) &&
+          Date.parse(liveRecencyAt) >
+            getSessionActivityTime(session, 'recencyAt');
+        const recencyAt = recencyAdvances ? liveRecencyAt : session.recencyAt;
+        // A terminal observed in the current bridge that is newer than the
+        // row's persisted activity supersedes the cut-off hint: the
+        // continuation (or a fresh prompt) already settled, so the stale
+        // ledger evidence must not wait for the rate-limited full catalog
+        // reconcile to clear.
+        const needsContinuation = activityAdvances
+          ? undefined
+          : session.needsContinuation;
         if (
           session.clientCount === clientCount &&
           session.hasActivePrompt === hasActivePrompt &&
@@ -803,12 +960,20 @@ export class SessionCatalogStore {
             JSON.stringify(live?.backgroundTurn) &&
           session.isWaitingForPermission === isWaitingForPermission &&
           session.isWaitingForUserQuestion === isWaitingForUserQuestion &&
-          session.updatedAt === updatedAt
+          session.hasTurnError === hasTurnError &&
+          session.needsContinuation === needsContinuation &&
+          session.updatedAt === updatedAt &&
+          session.recencyAt === recencyAt
         ) {
           return session;
         }
         changed = true;
-        if (session.updatedAt !== updatedAt) activityAdvanced = true;
+        if (
+          entry.query.options.sortBy === 'recencyAt'
+            ? session.recencyAt !== recencyAt
+            : session.updatedAt !== updatedAt
+        )
+          activityAdvanced = true;
         return {
           ...session,
           clientCount,
@@ -818,16 +983,23 @@ export class SessionCatalogStore {
           hasRunningBackgroundTasks: live?.hasRunningBackgroundTasks,
           isWaitingForPermission,
           isWaitingForUserQuestion,
+          hasTurnError,
+          needsContinuation,
           ...(updatedAt !== undefined ? { updatedAt } : {}),
+          ...(recencyAt !== undefined ? { recencyAt } : {}),
         };
       });
       if (!changed) continue;
-      if (activityAdvanced) {
+      if (
+        activityAdvanced &&
+        entry.query.options.sortBy !== 'lastUserPromptAt'
+      ) {
         sessions.sort((a, b) =>
           compareSessionsByActivity(
             entry.query.options.view === 'organized',
             a,
             b,
+            entry.query.options.sortBy,
           ),
         );
       }
@@ -885,6 +1057,7 @@ export class SessionCatalogStore {
   async stageWorkspaceRefresh(
     workspaceCwd: string,
   ): Promise<StagedWorkspaceSessionCatalog> {
+    if (this.paused) throw new DaemonUnavailableError();
     const workspaceEntries = [...this.entries.values()].filter(
       (entry) => entry.query.workspaceCwd === workspaceCwd,
     );
@@ -968,6 +1141,14 @@ export class SessionCatalogStore {
       if ('superseded' in result) continue;
       firstFailure ??= result.error;
       if (result.entry.desiredRevision !== result.revision) continue;
+      if (this.paused || isDaemonUnavailableError(result.error)) {
+        this.setSnapshot(result.entry, {
+          ...result.entry.snapshot,
+          loading: false,
+        });
+        this.rejectWaiters(result.entry, result.revision, result.error);
+        continue;
+      }
       // Scope the failure to the entry whose own fetch rejected; entries
       // that already staged successfully keep their old page and commit on
       // the next reconcile.
@@ -1015,7 +1196,10 @@ export class SessionCatalogStore {
       entry.invalidated = false;
       entry.retryAt = undefined;
       entry.snapshot = {
-        page: stagedPage.page,
+        page: this.applyPendingSessionTitlesToPage(
+          staged.workspaceCwd,
+          stagedPage.page,
+        ),
         loading: false,
         stale: false,
         updatedAt: Date.now(),
@@ -1023,7 +1207,7 @@ export class SessionCatalogStore {
     }
     for (const { entry, stagedPage } of entries) {
       for (const subscriber of entry.subscribers) subscriber.listener();
-      this.resolveWaiters(entry, stagedPage.page);
+      this.resolveWaiters(entry, entry.snapshot.page ?? stagedPage.page);
     }
     return true;
   }
@@ -1032,6 +1216,7 @@ export class SessionCatalogStore {
     workspaceCwd: string,
     delayMs = SESSION_CATALOG_TRAILING_REFRESH_MS,
   ): void {
+    if (this.paused) return;
     const current = this.trailingRefreshTimers.get(workspaceCwd);
     if (current !== undefined) clearTimeout(current);
     const timer = setTimeout(() => {
@@ -1053,6 +1238,8 @@ export class SessionCatalogStore {
     for (const timer of this.trailingRefreshTimers.values())
       clearTimeout(timer);
     this.trailingRefreshTimers.clear();
+    const hadLiveStateUsers = this.liveStateWorkspaceUsers.size > 0;
+    this.disposeGeneration += 1;
     this.liveStateWorkspaceUsers.clear();
     this.liveStateWorkspaceRefreshRequests.clear();
     this.liveStatePendingActivity.clear();
@@ -1065,6 +1252,8 @@ export class SessionCatalogStore {
     this.entries.clear();
     this.queue.length = 0;
     this.removeVisibilityListener();
+    if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
+    this.liveStateWorkspaceListeners.clear();
   }
 
   private getOrCreateEntry(query: SessionCatalogQuery): CatalogEntry {
@@ -1093,6 +1282,7 @@ export class SessionCatalogStore {
     entry: CatalogEntry,
     bypassRetry = false,
   ): Promise<DaemonSessionListPage> {
+    if (this.paused) return Promise.reject(new DaemonUnavailableError());
     entry.desiredRevision += 1;
     const revision = entry.desiredRevision;
     this.setSnapshot(entry, { ...entry.snapshot, stale: true });
@@ -1134,6 +1324,7 @@ export class SessionCatalogStore {
     entry: CatalogEntry,
     priority: 'initial' | 'poll',
   ): void {
+    if (this.paused) return;
     if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) return;
     if (this.isHidden()) {
       entry.nextPollAt = Date.now();
@@ -1221,6 +1412,7 @@ export class SessionCatalogStore {
   }
 
   private drainQueue(): void {
+    if (this.paused) return;
     while (this.activeRequests < 2) {
       const index = this.queue.findIndex(
         (job) => !job.background || this.activeBackgroundRequests < 1,
@@ -1290,6 +1482,11 @@ export class SessionCatalogStore {
             if (entry.desiredRevision !== revision) return;
             if (stagedOwnsRevision()) return;
             const normalized = normalizeError(error);
+            if (this.paused || isDaemonUnavailableError(error)) {
+              this.setSnapshot(entry, { ...entry.snapshot, loading: false });
+              this.rejectWaiters(entry, revision, normalized);
+              return;
+            }
             entry.retryAt = Date.now() + SESSION_CATALOG_ERROR_RETRY_MS;
             this.setSnapshot(entry, {
               ...entry.snapshot,
@@ -1420,9 +1617,50 @@ export class SessionCatalogStore {
     entry: CatalogEntry,
     snapshot: SessionCatalogSnapshot,
   ): void {
-    if (entry.snapshot === snapshot) return;
-    entry.snapshot = snapshot;
+    const next = this.applyPendingSessionTitles(
+      entry.query.workspaceCwd,
+      snapshot,
+    );
+    if (entry.snapshot === next) return;
+    entry.snapshot = next;
     for (const subscriber of entry.subscribers) subscriber.listener();
+  }
+
+  private applyPendingSessionTitles(
+    workspaceCwd: string,
+    snapshot: SessionCatalogSnapshot,
+  ): SessionCatalogSnapshot {
+    const page = snapshot.page;
+    if (!page) return snapshot;
+    const nextPage = this.applyPendingSessionTitlesToPage(workspaceCwd, page);
+    return nextPage === page ? snapshot : { ...snapshot, page: nextPage };
+  }
+
+  private applyPendingSessionTitlesToPage(
+    workspaceCwd: string,
+    page: DaemonSessionListPage,
+  ): DaemonSessionListPage {
+    const pending = this.pendingSessionTitles.get(workspaceCwd);
+    if (!pending || pending.size === 0 || page.sessions.length === 0) {
+      return page;
+    }
+    let changed = false;
+    const sessions = page.sessions.map((session) => {
+      const pendingTitle = pending.get(session.sessionId);
+      if (pendingTitle === undefined) return session;
+      // A real custom title confirms the rename; stop overriding and keep
+      // the daemon's authoritative name.
+      if (session.titleSource !== undefined) {
+        pending.delete(session.sessionId);
+        return session;
+      }
+      // The pending title also beats the daemon's first-prompt label (which
+      // has no titleSource) until the rename lands.
+      if (session.displayName === pendingTitle) return session;
+      changed = true;
+      return { ...session, displayName: pendingTitle };
+    });
+    return changed ? { ...page, sessions } : page;
   }
 
   private resetPollSchedule(entry: CatalogEntry): void {
@@ -1431,6 +1669,11 @@ export class SessionCatalogStore {
 
   private schedulePollFromNow(entry: CatalogEntry): void {
     this.clearPollTimer(entry);
+    if (this.paused) return;
+    if (this.isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)) {
+      entry.nextPollAt = undefined;
+      return;
+    }
     const now = Date.now();
     if (this.isHidden() && entry.invalidated) {
       entry.nextPollAt = Math.min(entry.nextPollAt ?? now, now);
@@ -1533,6 +1776,7 @@ export class SessionCatalogStore {
   }
 
   private readonly onVisibilityChange = (): void => {
+    if (this.paused) return;
     if (this.isHidden()) {
       for (const entry of this.entries.values()) {
         this.clearPollTimer(entry);

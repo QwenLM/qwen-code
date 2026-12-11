@@ -40,7 +40,7 @@ permissions:
 
 concurrency:
   group: "${{ github.event_name == 'workflow_dispatch' && 'live-host-release' || format('live-host-release-pr-{0}', github.event.pull_request.number) }}"
-  cancel-in-progress: false
+  cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 env:
   NODE_VERSION: '22.20.0'
@@ -49,7 +49,9 @@ env:
 jobs:
   prepare:
     name: 'Prepare Live Host release'
-    runs-on: 'ubuntu-latest'
+    # PR runs stay hosted; only release dispatches use the persistent pool.
+    # Kill-switch: MAINTAINER_ECS_RUNNER_DISABLED.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && github.event_name != ''pull_request'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
     outputs:
       tag: '${{ steps.version.outputs.tag }}'
@@ -424,10 +426,11 @@ jobs:
       - 'prepare'
       - 'build'
       - 'publish'
+    permissions:
+      actions: 'read'
+      contents: 'read'
+      id-token: 'write'
     uses: './.github/workflows/sync-live-host-to-oss.yml'
     with:
       version: '${{ needs.prepare.outputs.version }}'
       source: 'artifact'
-    secrets:
-      ALIYUN_OSS_ACCESS_KEY_ID: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_ID }}'
-      ALIYUN_OSS_ACCESS_KEY_SECRET: '${{ secrets.ALIYUN_OSS_ACCESS_KEY_SECRET }}'

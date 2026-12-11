@@ -53,6 +53,7 @@ export type ToolFactory = () => Promise<AnyDeclarativeTool>;
 export interface DeferredToolSummary {
   name: string;
   description: string;
+  alwaysListsWhenToUse?: boolean;
   serverName?: string;
 }
 
@@ -356,6 +357,20 @@ export class ToolRegistry {
   }
 
   /**
+   * The permission aliases a registered tool advertises (the exact raw
+   * identity followed by the MCP legacy spelling, as
+   * `DiscoveredMCPTool.permissionAliases` publishes), or `undefined` for
+   * tools that advertise none. Permission matchers thread these so a rule
+   * written in a legacy spelling still reaches the tool it names (#10199).
+   */
+  getPermissionAliases(name: string): readonly string[] | undefined {
+    const tool = this.tools.get(name);
+    if (!(tool instanceof DiscoveredMCPTool)) return undefined;
+    const aliases = tool.permissionAliases;
+    return aliases.length ? aliases : undefined;
+  }
+
+  /**
    * A Managed session never runs a tool's side effect in the host process,
    * so its registry takes no tool from any path, including tools registered
    * after the session starts (image generation, workflows, advisor).
@@ -373,6 +388,41 @@ export class ToolRegistry {
   }
 
   /**
+   * The producer-carried identity of an MCP tool (`serverName` /
+   * `serverToolName`), or `undefined` for non-MCP tools. Permission matchers
+   * prefer this over re-deriving the boundary from a flattened
+   * `mcp__<server>__<tool>` rendering, which cannot tell `foo` from `foo_`.
+   */
+  getMcpToolIdentity(
+    name: string,
+  ): { serverName: string; serverToolName: string } | undefined {
+    const tool = this.tools.get(name);
+    if (tool instanceof DiscoveredMCPTool) {
+      return {
+        serverName: tool.serverName,
+        serverToolName: tool.serverToolName,
+      };
+    }
+    return undefined;
+  }
+
+  getMcpToolIdentities(): Array<{
+    serverName: string;
+    serverToolName: string;
+  }> {
+    const tools = new Map(this.mcpAppTools);
+    for (const tool of this.tools.values()) {
+      if (tool instanceof DiscoveredMCPTool) {
+        tools.set(JSON.stringify([tool.serverName, tool.serverToolName]), tool);
+      }
+    }
+    return Array.from(tools.values(), ({ serverName, serverToolName }) => ({
+      serverName,
+      serverToolName,
+    }));
+  }
+
+  /**
    * Registers a tool definition.
    * @param tool - The tool object containing schema and execution logic.
    */
@@ -381,7 +431,7 @@ export class ToolRegistry {
     if (
       this.isToolDisabled(
         tool.name,
-        tool instanceof DiscoveredMCPTool ? tool.permissionAliases : [],
+        tool instanceof DiscoveredMCPTool ? tool.disabledToolAliases : [],
       )
     ) {
       debugLogger.info(
@@ -423,13 +473,20 @@ export class ToolRegistry {
     if (
       this.isToolDisabled(
         tool.name,
-        tool instanceof DiscoveredMCPTool ? tool.permissionAliases : [],
+        tool instanceof DiscoveredMCPTool ? tool.disabledToolAliases : [],
       )
     ) {
       debugLogger.info(
         `Tool "${tool.name}" skipped (post-rename): present in disabledTools set.`,
       );
       return;
+    }
+    // Pool discovery uses a bootstrap Config; admission belongs to this owner.
+    if (
+      tool instanceof DiscoveredMCPTool &&
+      this.config.isBundledGeneratedUiServer?.(tool.serverName)
+    ) {
+      tool = tool.withSessionConfig(tool.trust, tool.alwaysLoad, this.config);
     }
     if (tool instanceof DiscoveredMCPTool) {
       if (tool.isAppVisible) {
@@ -499,6 +556,9 @@ export class ToolRegistry {
 
   unregisterTool(name: string): void {
     this.tools.delete(name);
+    this.factories.delete(name);
+    this.permissionDeferred.delete(name);
+    this.revealedDeferred.delete(name);
   }
 
   /**
@@ -540,6 +600,15 @@ export class ToolRegistry {
   }
 
   private isToolAvailable(name: string): boolean {
+    const tool = this.tools.get(name);
+    // Background MCP discovery can still register the tool after a startup toggle.
+    if (
+      tool instanceof DiscoveredMCPTool &&
+      this.config.isBundledGeneratedUiServer?.(tool.serverName) &&
+      !this.config.getBundledGeneratedUiStatus().enabled
+    ) {
+      return false;
+    }
     return (
       name !== ToolNames.IMAGE_GEN || this.config.isImageGenerationEnabled()
     );
@@ -623,7 +692,7 @@ export class ToolRegistry {
     for (const [key, tool] of source.mcpAppTools) {
       if (
         !this.mcpAppTools.has(key) &&
-        !this.isToolDisabled(tool.name, tool.permissionAliases)
+        !this.isToolDisabled(tool.name, tool.disabledToolAliases)
       ) {
         this.mcpAppTools.set(key, tool);
       }
@@ -1023,9 +1092,6 @@ export class ToolRegistry {
     allowedNames?: ReadonlySet<string>,
   ): FunctionDeclaration[] {
     const plan = this.getCodeModeBindingPlan(allowedNames);
-    const searchAvailable =
-      !!this.getTool(ToolNames.TOOL_SEARCH) &&
-      (!allowedNames || allowedNames.has(ToolNames.TOOL_SEARCH));
     return Array.from(this.tools.values())
       .filter((tool) => {
         const exposure = getToolExposure(tool.name);
@@ -1038,7 +1104,11 @@ export class ToolRegistry {
       .sort(ToolRegistry.compareCodeModeTools)
       .map((tool) =>
         tool.name === ToolNames.EXEC
-          ? buildExecDeclaration(tool, plan, searchAvailable)
+          ? buildExecDeclaration(
+              tool,
+              plan,
+              !allowedNames && !!this.config.getCodeModeSession?.(),
+            )
           : tool.schema,
       );
   }
@@ -1313,6 +1383,7 @@ export class ToolRegistry {
         summary.push({
           name: tool.name,
           description: tool.description,
+          ...(tool.alwaysListsWhenToUse ? { alwaysListsWhenToUse: true } : {}),
           ...(tool instanceof DiscoveredMCPTool
             ? { serverName: tool.serverName }
             : {}),
@@ -1423,6 +1494,11 @@ export class ToolRegistry {
     );
   }
 
+  /** True under `ToolMode.CodeModeOnly`, where `tool_call` is hidden and refused. */
+  isCodeModeOnly(): boolean {
+    return this.config.getToolMode?.() === ToolMode.CodeModeOnly;
+  }
+
   /**
    * Returns an array of all registered and discovered tool names,
    * including tools that are registered via factory but not yet loaded.
@@ -1475,7 +1551,7 @@ export class ToolRegistry {
     rawName: string,
   ): DiscoveredMCPTool | undefined {
     const tool = this.mcpAppTools.get(JSON.stringify([serverName, rawName]));
-    return tool && !this.isToolDisabled(tool.name, tool.permissionAliases)
+    return tool && !this.isToolDisabled(tool.name, tool.disabledToolAliases)
       ? tool
       : undefined;
   }
@@ -1486,7 +1562,7 @@ export class ToolRegistry {
         tool instanceof DiscoveredMCPTool &&
         tool.serverName === serverName &&
         tool.appResourceUri === uri &&
-        !this.isToolDisabled(tool.name, tool.permissionAliases),
+        !this.isToolDisabled(tool.name, tool.disabledToolAliases),
     );
   }
 

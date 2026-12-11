@@ -4,28 +4,38 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { registerManagedPackagePreparation } from './managed-package-preparation.js';
 import * as crypto from 'node:crypto';
+import { constants as fsConstants } from 'node:fs';
+import { isWithinRoot } from '../../config/path-comparison.js';
+import { MANAGED_PACKAGE_MAX_ARCHIVE_BYTES } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type {
+  Extension,
+  ExtensionInstallMetadata,
+  ExtensionManager,
+  ExtensionStoreSnapshot,
+  ClaudeMarketplaceConfig,
+  ExtensionSetting,
+  ExtensionCredentialPersistence,
+  ExtensionGitCredential,
+} from '@qwen-code/qwen-code-core';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
-  parseInstallSource,
-  redactUrlCredentials,
-  getErrorMessage,
   SettingScope,
-  type Extension,
-  type ExtensionInstallMetadata,
-  type ExtensionManager,
-  type ExtensionStoreSnapshot,
-  type ClaudeMarketplaceConfig,
-  type ExtensionSetting,
-  type ExtensionCredentialPersistence,
-  type ExtensionGitCredential,
   ExtensionNotUpdatableError,
-  isSupportedArchiveUrl,
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { getWorkspaceManifestRevision } from '@qwen-code/qwen-code-core/extension/workspace-extension-manifest.js';
+import { isSupportedArchiveUrl } from '@qwen-code/qwen-code-core/extension/github.js';
+import {
   qualifySkillName,
   validateSkillName,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/skills/types.js';
+import { isNpmPackage } from '@qwen-code/qwen-code-core/extension/npm.js';
 import express, {
   type Application,
   type Request,
@@ -43,7 +53,10 @@ import { createFifoTaskQueue } from '../extension-operation-scheduler.js';
 import { isBlockedAuthProviderHost } from '../server/auth-provider-helpers.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import type { safeBody as safeBodyType } from '../server/request-helpers.js';
-import { MAX_SKILL_NAME_LENGTH } from '../server/request-helpers.js';
+import {
+  MAX_SKILL_NAME_LENGTH,
+  parseRefreshSessionIds,
+} from '../server/request-helpers.js';
 import {
   isPortableAbsolutePath,
   requireTrustedWorkspaceRuntime,
@@ -81,6 +94,54 @@ const extensionArchiveBodyParser = express.raw({
   type: 'application/octet-stream',
   limit: EXTENSION_ARCHIVE_UPLOAD_LIMIT,
 });
+
+// Snapshot the exact bytes we verify. The caller can move or replace the
+// upload while preparation runs, and extraction opens its input by name.
+async function snapshotLocalZip(
+  source: string,
+  digest: string,
+  destination: string,
+  signal: AbortSignal,
+) {
+  const file = await fs.open(
+    source,
+    fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK,
+  );
+  try {
+    const stat = await file.stat();
+    if (
+      !stat.isFile() ||
+      !stat.size ||
+      stat.size > MANAGED_PACKAGE_MAX_ARCHIVE_BYTES ||
+      (await fs.realpath(source)) !== source
+    ) {
+      throw new Error('Invalid local extension archive.');
+    }
+    const current = await fs.stat(source);
+    if (current.dev !== stat.dev || current.ino !== stat.ino) {
+      throw new Error('Local extension archive changed during staging.');
+    }
+    const hash = crypto.createHash('sha256');
+    const stream = file.createReadStream({
+      autoClose: false,
+      end: stat.size - 1,
+    });
+    const output = await fs.open(destination, 'wx', 0o600);
+    try {
+      for await (const chunk of stream) {
+        hash.update(chunk);
+        await output.writeFile(chunk, { signal });
+      }
+    } finally {
+      await output.close();
+    }
+    if (stream.bytesRead !== stat.size || hash.digest('hex') !== digest) {
+      throw new Error('Local extension archive digest did not match.');
+    }
+  } finally {
+    await file.close();
+  }
+}
 
 const assertDaemonExtensionInstallSource = (
   installMetadata: ExtensionInstallMetadata,
@@ -533,7 +594,7 @@ type ResolveController = (
 export function registerWorkspaceExtensionRoutes(
   app: Application,
   deps: RegisterWorkspaceExtensionRoutesDeps,
-): void {
+): () => Promise<void> {
   const {
     boundWorkspace,
     bridge,
@@ -746,11 +807,54 @@ export function registerWorkspaceExtensionRoutes(
     };
   };
   const appliedGenerationByWorkspaceId = new Map<string, number>();
+  const appliedManifestRevisionByWorkspaceId = new Map<string, string | null>();
+  const manifestStateByWorkspaceId = new Map<
+    string,
+    { revision: string | null; bump: number }
+  >();
+  const desiredWorkspaceState = (
+    runtime: WorkspaceRuntime,
+    storeGeneration: number,
+  ): {
+    desiredGeneration: number;
+    desiredManifestRevision: string | null;
+    storeGeneration: number;
+  } => {
+    const revision = getWorkspaceManifestRevision(
+      runtime.workspaceCwd,
+      runtime.trusted,
+    );
+    const prev = manifestStateByWorkspaceId.get(runtime.workspaceId);
+    let bump = prev?.bump ?? 0;
+    if (!prev) {
+      const initialApplied = appliedGenerationByWorkspaceId.has(
+        runtime.workspaceId,
+      )
+        ? (appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+          null)
+        : revision;
+      if (initialApplied !== revision) bump += 1;
+      manifestStateByWorkspaceId.set(runtime.workspaceId, { revision, bump });
+    } else if (prev.revision !== revision) {
+      bump += 1;
+      manifestStateByWorkspaceId.set(runtime.workspaceId, { revision, bump });
+    }
+    return {
+      desiredGeneration: storeGeneration + bump,
+      desiredManifestRevision: revision,
+      storeGeneration,
+    };
+  };
   const onRuntimeReconciled = (
     runtime: WorkspaceRuntime,
-    generation: number,
+    desiredGeneration: number,
+    desiredManifestRevision: string | null,
   ): void => {
-    appliedGenerationByWorkspaceId.set(runtime.workspaceId, generation);
+    appliedGenerationByWorkspaceId.set(runtime.workspaceId, desiredGeneration);
+    appliedManifestRevisionByWorkspaceId.set(
+      runtime.workspaceId,
+      desiredManifestRevision,
+    );
   };
   const globalReconciliationOptions = () =>
     workspaceRegistry
@@ -758,6 +862,7 @@ export function registerWorkspaceExtensionRoutes(
           refreshRuntimes: () => workspaceRegistry.listAll(),
           reserveRuntimeReconciliation,
           onRuntimeReconciled,
+          captureDesiredState: desiredWorkspaceState,
         }
       : {};
   const mutationClientBridges = (
@@ -785,10 +890,16 @@ export function registerWorkspaceExtensionRoutes(
           .generation;
         const pendingRuntimes = workspaceRegistry
           .listAll()
+          .map((runtime) => ({
+            runtime,
+            desired: desiredWorkspaceState(runtime, generation),
+          }))
           .filter(
-            (runtime) =>
+            ({ runtime, desired }) =>
               (appliedGenerationByWorkspaceId.get(runtime.workspaceId) ?? 0) !==
-              generation,
+                desired.desiredGeneration ||
+              (appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+                null) !== desired.desiredManifestRevision,
           );
         if (generation === observedGeneration && pendingRuntimes.length === 0)
           return;
@@ -798,7 +909,7 @@ export function registerWorkspaceExtensionRoutes(
           runtimeReconciliationQueue.run(
             async () =>
               await Promise.allSettled(
-                runtimes.map(async (runtime) => {
+                runtimes.map(async ({ runtime }) => {
                   runtime.workspaceService.invalidateWorkspaceSkillsStatus();
                   try {
                     const result =
@@ -818,12 +929,16 @@ export function registerWorkspaceExtensionRoutes(
           ? await deps.conversationRuntimeActivity.run(reconcile)
           : await reconcile();
         results.forEach((result, index) => {
+          const entry = runtimes[index]!;
           if (result.status === 'fulfilled') {
-            const workspaceId = runtimes[index]!.workspaceId;
-            appliedGenerationByWorkspaceId.set(workspaceId, generation);
+            onRuntimeReconciled(
+              entry.runtime,
+              entry.desired.desiredGeneration,
+              entry.desired.desiredManifestRevision,
+            );
           } else {
             writeStderrLine(
-              `qwen serve: extension generation reconciliation failed for workspace ${runtimes[index]!.workspaceId}: ${redactUrlCredentials(
+              `qwen serve: extension generation reconciliation failed for workspace ${entry.runtime.workspaceId}: ${redactUrlCredentials(
                 result.reason instanceof Error
                   ? result.reason.message
                   : String(result.reason),
@@ -857,7 +972,13 @@ export function registerWorkspaceExtensionRoutes(
     ).stopExtensionGenerationReconciler = () => clearInterval(generationPoller);
   }
 
-  const registerFor = (base: string, resolve: ResolveController): void => {
+  const registerFor = (base: string, resolve: ResolveController) => {
+    const stopPreparation = registerManagedPackagePreparation(
+      app,
+      base,
+      resolve,
+      mutate,
+    );
     // GET {base} — read-only installed extension status.
     app.get(base, async (req, res) => {
       const assertGenerationOpen = deps.captureGenerationAssertion?.();
@@ -1307,7 +1428,8 @@ export function registerWorkspaceExtensionRoutes(
             return;
           }
         }
-        const npmSource = sourceValue.startsWith('@');
+        const npmSource =
+          sourceValue.startsWith('@') || isNpmPackage(sourceValue);
         const remoteSource =
           npmSource ||
           sourceValue.startsWith('https://') ||
@@ -1512,6 +1634,8 @@ export function registerWorkspaceExtensionRoutes(
       const ctrl = resolve(req, res, true);
       if (!ctrl) return;
       try {
+        const input = parseRefreshSessionIds(req.body, res, bridge);
+        if (!input) return;
         if (
           !ctrl.validateExtensionMutationClient(req, res, {
             requireClientId: false,
@@ -1522,7 +1646,9 @@ export function registerWorkspaceExtensionRoutes(
         const releaseOperationSlot = ctrl.acquireOperationSlot(res);
         if (!releaseOperationSlot) return;
         try {
-          const result = await ctrl.refreshExtensionsForAllSessions();
+          const result = await ctrl.refreshExtensionsForAllSessions(
+            input.sessionIds,
+          );
           res.status(200).json(result);
         } finally {
           releaseOperationSlot();
@@ -1778,10 +1904,11 @@ export function registerWorkspaceExtensionRoutes(
         sendBridgeError(res, err, { route: `DELETE ${base}/:name` });
       }
     });
+    return stopPreparation;
   };
 
   // Legacy singular routes bound to the primary workspace (behavior unchanged).
-  registerFor('/workspace/extensions', (_req, res, requireTrust) => {
+  const resolvePrimary: ResolveController = (_req, res, requireTrust) => {
     try {
       deps.captureGenerationAssertion?.()?.();
     } catch (error) {
@@ -1793,7 +1920,8 @@ export function registerWorkspaceExtensionRoutes(
       return null;
     }
     return primaryController;
-  });
+  };
+  const stopPreparation = registerFor('/workspace/extensions', resolvePrimary);
 
   const extensionById = (
     manager: ExtensionManager,
@@ -1865,6 +1993,7 @@ export function registerWorkspaceExtensionRoutes(
         | (() => readonly WorkspaceRuntime[]);
       skipRefresh?: boolean;
       skillsOnly?: boolean;
+      sessionIds?: readonly string[];
       deadlineMs?: number;
       assertGenerationOpen?: () => void;
     } = {},
@@ -1877,6 +2006,19 @@ export function registerWorkspaceExtensionRoutes(
     ) {
       return;
     }
+    const rawWait = req.query['waitForTurnDrainMs'];
+    if (
+      rawWait !== undefined &&
+      (typeof rawWait !== 'string' ||
+        !/^\d{1,6}$/.test(rawWait) ||
+        Number(rawWait) > 300_000)
+    ) {
+      res.status(400).json({
+        code: 'invalid_turn_drain_wait',
+        error: 'waitForTurnDrainMs must be an integer between 0 and 300000',
+      });
+      return;
+    }
     primaryController.runQueuedExtensionMutation(
       operation,
       failureContext,
@@ -1884,20 +2026,45 @@ export function registerWorkspaceExtensionRoutes(
       run,
       {
         manager,
+        waitForTurnDrainMs: Number(rawWait ?? 0),
         operationBasePath: '/extensions/operations',
-        onRuntimeReconciled: (runtime, generation) => {
+        onRuntimeReconciled: (
+          runtime,
+          desiredGeneration,
+          desiredManifestRevision,
+          storeGeneration,
+        ) => {
           const applied = appliedGenerationByWorkspaceId.get(
             runtime.workspaceId,
           );
-          // A skill refresh cannot certify an earlier failed full refresh.
+          // A skill refresh cannot certify an earlier failed full refresh; it
+          // may only certify its own single store-generation advance over a
+          // fully applied runtime, or a runtime already at the desired
+          // generation.
           if (
             options.skillsOnly &&
-            applied !== generation - 1 &&
-            applied !== generation
+            applied !== desiredGeneration - 1 &&
+            applied !== desiredGeneration
           )
             return;
-          onRuntimeReconciled(runtime, generation);
+          const appliedRevision =
+            appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+            null;
+          // A skills-only refresh applies the store generation but not the
+          // manifest revision. Do not fold a pending manifest bump into the
+          // applied generation, or desired/applied generations become equal
+          // while the declaration is still unapplied.
+          const certifiedGeneration =
+            options.skillsOnly && appliedRevision !== desiredManifestRevision
+              ? storeGeneration
+              : desiredGeneration;
+          onRuntimeReconciled(
+            runtime,
+            certifiedGeneration,
+            options.skillsOnly ? appliedRevision : desiredManifestRevision,
+          );
         },
+        captureDesiredState: desiredWorkspaceState,
         reserveRuntimeReconciliation,
         ...options,
       },
@@ -2278,6 +2445,112 @@ export function registerWorkspaceExtensionRoutes(
   );
 
   app.post(
+    '/extensions/:extensionId/update-local',
+    mutate({ strict: true }),
+    (req, res) => {
+      const extensionId = parseExtensionId(req, res);
+      if (!extensionId) return;
+      const { workspaceId, source, consent, expectedVersion, version } =
+        safeBody(req);
+      const runtime =
+        typeof workspaceId === 'string'
+          ? workspaceRegistry?.getByWorkspaceId(workspaceId)
+          : undefined;
+      if (
+        !runtime ||
+        typeof expectedVersion !== 'string' ||
+        !expectedVersion ||
+        typeof version !== 'string' ||
+        !version ||
+        expectedVersion === version ||
+        consent !== true
+      ) {
+        res.status(400).json({ code: 'invalid_local_extension_update' });
+        return;
+      }
+      if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+      const digest =
+        typeof source === 'string' &&
+        path.isAbsolute(source) &&
+        isWithinRoot(source, runtime.workspaceCwd) &&
+        /^([a-f0-9]{64})[.]zip$/.exec(path.basename(source))?.[1];
+      if (!digest || typeof source !== 'string') {
+        res.status(400).json({ code: 'invalid_local_extension_archive' });
+        return;
+      }
+      sendOperation(
+        req,
+        res,
+        'POST /extensions/:extensionId/update-local',
+        primaryController.createExtensionManager(runtime.workspaceCwd, true),
+        'update',
+        { name: extensionId },
+        async (manager, _signal, context) => {
+          const extension = extensionById(manager, extensionId);
+          if (
+            !extension ||
+            extension.installMetadata?.type !== 'local' ||
+            extension.version !== expectedVersion
+          ) {
+            throw new Error(
+              'Installed local extension does not match the expected version.',
+            );
+          }
+          let staged:
+            | Awaited<ReturnType<ExtensionManager['prepareLocalArchiveUpdate']>>
+            | undefined;
+          try {
+            const prepared = await context!.prepare(async (signal) => {
+              const directory = await fs.mkdtemp(
+                path.join(os.tmpdir(), 'qwen-extension-update-'),
+              );
+              try {
+                const archivePath = path.join(directory, 'archive.zip');
+                await snapshotLocalZip(source, digest, archivePath, signal);
+                staged = await manager.prepareLocalArchiveUpdate({
+                  extension,
+                  archivePath,
+                  archiveSha256: digest,
+                  signal,
+                });
+                return staged;
+              } finally {
+                await fs.rm(directory, { recursive: true, force: true });
+              }
+            });
+            if (
+              prepared.identity.name !== extension.name ||
+              prepared.identity.id !== extensionId ||
+              prepared.version !== version
+            ) {
+              throw new Error(
+                'Candidate extension does not match the requested identity.',
+              );
+            }
+            const committed = await context!.commit(
+              async (onCommitted) =>
+                await manager.commitPreparedExtension(prepared, onCommitted),
+            );
+            return {
+              status: 'updated',
+              name: extension.name,
+              updated: true,
+              version: committed.version,
+            };
+          } finally {
+            if (staged) await manager.disposePreparedExtension(staged);
+          }
+        },
+        {
+          deadlineMs: EXTENSION_PREPARE_DEADLINE_MS,
+          assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+          refreshRuntimes: () => workspaceRegistry?.listAll() ?? [],
+        },
+      );
+    },
+  );
+
+  app.post(
     '/extensions/:extensionId/update',
     mutate({ strict: true }),
     (req, res) => {
@@ -2439,14 +2712,20 @@ export function registerWorkspaceExtensionRoutes(
             activationSource: activation.source,
           };
         });
+        const { desiredGeneration, desiredManifestRevision } =
+          desiredWorkspaceState(runtime, snapshot.generation);
         res.status(200).json({
           v: 1,
           workspaceId: runtime.workspaceId,
           workspaceCwd: runtime.workspaceCwd,
           trusted: runtime.trusted,
-          desiredGeneration: snapshot.generation,
+          desiredGeneration,
           appliedGeneration:
             appliedGenerationByWorkspaceId.get(runtime.workspaceId) ?? 0,
+          desiredManifestRevision,
+          appliedManifestRevision:
+            appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+            null,
           extensions,
         });
       } catch (error) {
@@ -2728,6 +3007,16 @@ export function registerWorkspaceExtensionRoutes(
       (req, res) => {
         const runtime = resolveWorkspaceRuntimeFromParam(registry, req, res);
         if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+        let input: { sessionIds?: string[] } | undefined;
+        try {
+          input = parseRefreshSessionIds(req.body, res, runtime.bridge);
+        } catch (error) {
+          sendBridgeError(res, error, {
+            route: 'POST /workspaces/:workspace/extensions/refresh',
+          });
+          return;
+        }
+        if (!input) return;
         const manager = primaryController.createExtensionManager(
           runtime.workspaceCwd,
           true,
@@ -2742,10 +3031,14 @@ export function registerWorkspaceExtensionRoutes(
           async () => ({ status: 'refreshed' }),
           {
             refreshRuntimes: [runtime],
+            ...(input.sessionIds !== undefined
+              ? { sessionIds: input.sessionIds }
+              : {}),
             assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
           },
         );
       },
     );
   }
+  return stopPreparation;
 }

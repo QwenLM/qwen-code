@@ -23,6 +23,10 @@
   background: transparent;
   color: var(--muted-foreground);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transition:
     background 0.15s,
     color 0.15s,
@@ -58,13 +62,18 @@
   align-items: center;
   gap: 8px;
   height: 28px;
-  padding: 0 10px 0 9px;
+  padding-block: 0;
+  padding-inline: 9px 10px;
   border: none;
   border-radius: 14px;
   background: var(--secondary);
   color: var(--foreground);
   font-family: var(--font-sans, system-ui, sans-serif);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
   transition: filter 0.15s;
 }
 
@@ -105,7 +114,7 @@
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
-  text-align: right;
+  text-align: end;
 }
 
 .stop {
@@ -127,7 +136,7 @@
 /* Live interim transcript / error preview, floating above the control. */
 .interim {
   position: absolute;
-  right: 0;
+  inset-inline-end: 0;
   bottom: calc(100% + 8px);
   z-index: 120;
   width: max-content;
@@ -151,6 +160,240 @@
   border-color: transparent;
   background: var(--error-color, #d9534f);
   color: #fff;
+}
+
+.feedback {
+  max-width: min(280px, calc(100vw - 80px));
+  padding-block: 8px;
+  padding-inline: 10px 34px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  pointer-events: auto;
+}
+
+.dismiss {
+  position: absolute;
+  top: 2px;
+  inset-inline-end: 2px;
+  color: inherit;
+}
+
+.error .dismiss:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+}
+
+.dismiss:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+.collapsedRoot {
+  position: static;
+  gap: 2px;
+}
+
+.collapsedIconBtn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  color: var(--foreground);
+}
+
+.collapsedPill {
+  height: 44px;
+  gap: 6px;
+  padding-inline: 10px 10px;
+  border-radius: 999px;
+}
+
+.collapsedSendBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: opacity 0.15s;
+}
+
+.collapsedSendBtn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.collapsedSendBtn:focus-visible {
+  outline: 2px solid var(--agent-blue-500, #4a9eff);
+  outline-offset: 1px;
+}
+
+.sendSpinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, currentColor 35%, transparent);
+  border-top-color: currentColor;
+  border-radius: 50%;
+  animation: voiceSpin 0.8s linear infinite;
+}
+
+.collapsedRoot .interim {
+  inset-inline-end: auto;
+  right: 0;
+  bottom: calc(100% + 10px);
+  max-width: min(
+    360px,
+    calc(
+      100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+    )
+  );
+}
+
+.collapsedRoot .collapsedInterim {
+  box-sizing: border-box;
+  width: min(
+    360px,
+    calc(
+      100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+    )
+  );
+  max-height: min(160px, 28vh);
+  padding: 10px 12px;
+  border-radius: 12px;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+.reviewCard {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 120;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  box-sizing: border-box;
+  width: min(
+    360px,
+    calc(
+      100vw - max(32px, env(safe-area-inset-left) + env(safe-area-inset-right))
+    )
+  );
+  padding: 10px 12px 8px;
+  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--background) 98%, transparent);
+  color: var(--foreground);
+  box-shadow: 0 10px 28px color-mix(in srgb, #000 18%, transparent);
+  backdrop-filter: blur(10px);
+}
+
+.reviewText {
+  max-height: min(180px, 30vh);
+  overflow-y: auto;
+  font-size: 14px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.reviewActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.reviewPrimaryActions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.reviewDiscardBtn,
+.reviewEditBtn,
+.reviewSendBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 44px;
+  border: none;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition:
+    background 0.15s,
+    color 0.15s,
+    opacity 0.15s;
+}
+
+.reviewDiscardBtn {
+  width: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted-foreground);
+}
+
+.reviewDiscardBtn:hover {
+  background: var(--secondary);
+  color: var(--foreground);
+}
+
+.reviewEditBtn {
+  gap: 5px;
+  min-width: 44px;
+  padding: 0 12px;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  font-family: var(--font-sans, system-ui, sans-serif);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.reviewSendBtn {
+  width: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+
+.reviewSendBtn:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.reviewDiscardBtn:focus-visible,
+.reviewEditBtn:focus-visible,
+.reviewSendBtn:focus-visible {
+  outline: 2px solid var(--agent-blue-500, #4a9eff);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .collapsedSendBtn,
+  .reviewDiscardBtn,
+  .reviewEditBtn,
+  .reviewSendBtn {
+    transition: none;
+  }
+}
+
+@media (max-width: 300px) {
+  .collapsedPill .wave {
+    display: none;
+  }
 }
 
 @keyframes voicePulse {

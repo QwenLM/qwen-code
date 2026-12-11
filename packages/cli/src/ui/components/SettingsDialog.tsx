@@ -18,7 +18,6 @@ import { ICON } from '../constants.js';
 import {
   getDialogSettingKeys,
   setPendingSettingValue,
-  getDisplayValue,
   saveModifiedSettings,
   getSettingDefinition,
   isDefaultValue,
@@ -31,6 +30,7 @@ import {
   nextBooleanSettingValue,
   validateSettingValue,
 } from '../../config/settingsUtils.js';
+import { getDisplayValue } from '../utils/settings-display-value.js';
 import {
   isAutoLanguage,
   writeOutputLanguageAndRegisterPath,
@@ -255,6 +255,7 @@ export function SettingsDialog({
             newValue = nextBooleanSettingValue(
               currentValue,
               definition.default,
+              definition.unsetToggleValue,
             );
             setPendingSettings((prev) =>
               setPendingSettingValue(key, newValue as boolean, prev),
@@ -314,6 +315,12 @@ export function SettingsDialog({
                   error,
                 );
               }
+            }
+
+            if (key === 'ui.disableWorkflowKeywordTrigger') {
+              config?.setWorkflowKeywordTriggerEnabled(
+                settings.merged.ui?.disableWorkflowKeywordTrigger !== true,
+              );
             }
 
             // Remove from modifiedSettings since it's now saved
@@ -648,7 +655,7 @@ export function SettingsDialog({
 
   // Use the calculated maxVisibleItems or fall back to the original maxItemsToShow
   const effectiveMaxItemsToShow = availableTerminalHeight
-    ? Math.min(maxVisibleItems, items.length)
+    ? Math.min(maxItemsToShow, maxVisibleItems, items.length)
     : maxItemsToShow;
 
   // Scroll logic for settings

@@ -61,6 +61,8 @@ Notebook cells can then be edited with `notebook_edit`. The model should use the
 
 `notebook_edit` edits Jupyter notebook (`.ipynb`) files safely at the cell level. Use it instead of `edit` or `write_file` when changing notebook cells.
 
+In a standard direct-mode session, Qwen Code loads this tool on demand by default. The model reviews its schema with `tool_search` (for example, `select:notebook_edit`) and invokes it through `tool_call`. Add `notebook_edit` to `tools.visible` to declare it at startup.
+
 - **Tool name:** `notebook_edit`
 - **Display name:** NotebookEdit
 - **File:** `notebook-edit.ts`
@@ -223,6 +225,7 @@ grep_search(pattern="function", glob="*.js", limit=10)
   - If `old_string` is empty and `file_path` does not exist, creates a new file with `new_string` as content.
   - If `old_string` is provided, it reads the `file_path` and attempts to find exactly one occurrence unless `replace_all` is true.
   - If the match is unique (or `replace_all` is true), it replaces the text with `new_string`.
+  - For line-based fuzzy matches, counting and replacement use the same complete occurrences of the selected on-disk text at line boundaries. Indented suffixes and prefixes of longer lines are excluded; literal substring edits retain their existing behavior.
   - **Enhanced Reliability (Multi-Stage Edit Correction):** To significantly improve the success rate of edits, especially when the model-provided `old_string` might not be perfectly precise, the tool incorporates a multi-stage edit correction mechanism.
     - If the initial `old_string` isn't found or matches multiple locations, the tool can leverage the Qwen model to iteratively refine `old_string` (and potentially `new_string`).
     - This self-correction process attempts to identify the unique segment the model intended to modify, making the `edit` operation more robust even with slightly imperfect initial context.

@@ -27,7 +27,7 @@
 
 .overflowHint {
   color: var(--muted-foreground);
-  padding-left: 2ch;
+  padding-inline-start: 2ch;
 }
 
 .header {
@@ -152,7 +152,7 @@
   gap: 8px;
   max-height: min(520px, 50vh);
   overflow-y: auto;
-  padding-right: 4px;
+  padding-inline-end: 4px;
 }
 
 .detailTop {
@@ -258,13 +258,39 @@
 .monitorActionError {
   color: var(--error-color);
   font-size: 12px;
-  text-align: right;
+  text-align: end;
 }
 
 .monitorMetrics {
   display: grid;
   gap: 8px;
   grid-template-columns: repeat(auto-fit, minmax(88px, 1fr));
+}
+
+.monitorInlineMetrics {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+
+.monitorInlineMetric {
+  align-items: baseline;
+  display: inline-flex;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.monitorInlineLabel {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.monitorInlineValue {
+  color: var(--foreground);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
 }
 
 .monitorMetric {
@@ -314,6 +340,54 @@
   padding: 8px 10px;
 }
 
+.monitorSectionHeader {
+  align-items: center;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+}
+
+.shellSectionMeta {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.shellOutputLabel {
+  padding-top: 8px;
+}
+
+.shellOutput {
+  background: var(--muted);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--foreground);
+  direction: ltr;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 10px;
+  white-space: pre-wrap;
+}
+
+.shellOutputHint {
+  color: var(--muted-foreground);
+  font-size: 11px;
+}
+
+.shellCopyButton {
+  color: var(--muted-foreground);
+  flex: 0 0 auto;
+}
+
+.shellCopyButton:hover,
+.shellCopyButton:focus-visible {
+  color: var(--foreground);
+}
+
 .shellError {
   background: color-mix(in srgb, var(--error-color) 7%, transparent);
   border-radius: 6px;
@@ -325,6 +399,7 @@
   border: 1px solid var(--border);
   border-radius: 6px;
   color: var(--foreground);
+  direction: ltr;
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
@@ -352,7 +427,7 @@
 .embeddedPanel .detail {
   max-height: none;
   overflow: visible;
-  padding-right: 0;
+  padding-inline-end: 0;
 }
 
 .embeddedPanel .list {

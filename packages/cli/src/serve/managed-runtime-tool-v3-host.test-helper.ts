@@ -36,17 +36,20 @@ const script = `
   const { once } = require('node:events');
   (async () => {
     const bytes = Buffer.alloc(1024 * 1024, 0x91);
-    for (let index = 0; index < 100; index++) {
+    for (let index = 0; index < Number(process.argv[1]); index++) {
       if (!process.stdout.write(bytes)) await once(process.stdout, 'drain');
     }
   })().catch(() => process.exit(1));
 `;
-const command = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script.replace(/\s+/g, ' '))}`;
-const argsDigest = createHash('sha256')
-  .update(JSON.stringify({ command }))
-  .digest('hex');
+const outputCommand = `${JSON.stringify(process.execPath)} -e ${JSON.stringify(script.replace(/\s+/g, ' '))}`;
 
 async function run(root: string, crashBeforeReceipt: boolean) {
+  // Keep the 100 MiB stress case on the successful host path. The crash
+  // case only needs enough output to check a sealed multi-segment prefix.
+  const command = `${outputCommand} ${crashBeforeReceipt ? 3 : 100}`;
+  const argsDigest = createHash('sha256')
+    .update(JSON.stringify({ command }))
+    .digest('hex');
   const runtimeBaseDir = path.join(root, 'runtime');
   const transcriptPath = path.join(runtimeBaseDir, 'chats', 'session-a.jsonl');
   await fs.mkdir(path.dirname(transcriptPath), { recursive: true });
@@ -96,7 +99,23 @@ async function run(root: string, crashBeforeReceipt: boolean) {
   });
   const turnResult = await resources.publish(
     'managed-turn-result',
-    Buffer.from('{"state":"completed"}'),
+    Buffer.from(
+      JSON.stringify({
+        uuid: 'rec-turn-a',
+        parentUuid: null,
+        sessionId: sessionKey.sessionId,
+        timestamp: new Date(1).toISOString(),
+        type: 'system',
+        subtype: 'turn_result',
+        cwd: '/workspace',
+        version: 'test',
+        systemPayload: {
+          promptId: 'prompt-a',
+          state: 'completed',
+          stopReason: 'end_turn',
+        },
+      }),
+    ),
   );
   await session.authority.commitTurnComplete(
     commandIdentity('settleTurn', 'settle-a'),

@@ -11,10 +11,25 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonCapabilities,
+  DaemonClient,
+  DaemonSessionClient,
   DaemonSessionSummary,
+  DaemonStandaloneSessionSummary,
   DaemonStatusReportSession,
 } from '@qwen-code/sdk/daemon';
+import type { DaemonProductSessionContext } from '../daemon/session/types';
+import { DaemonAvailabilityContext } from '../daemon/availability-context.js';
+import {
+  DaemonUnavailableError,
+  type DaemonAvailability,
+  type DaemonAvailabilityState,
+} from '../daemon/availability.js';
+import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 import { I18nProvider } from '../i18n';
+import {
+  McpAppGeneratedUiOwnerContext,
+  type McpAppGeneratedUiOwner,
+} from '../mcpAppHostContext';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -33,10 +48,13 @@ if (!Element.prototype.hasPointerCapture) {
 // --- Mutable mock state, reset in beforeEach ---
 let connectionState: {
   sessionId?: string;
+  clientId?: string;
   capabilities?: DaemonCapabilities;
   workspaceCwd?: string;
+  sessionContext?: DaemonProductSessionContext;
 };
 let workspaceCapabilities: DaemonCapabilities | undefined;
+let generatedUiOwner: McpAppGeneratedUiOwner | undefined;
 let sessionsState: {
   sessions: DaemonSessionSummary[];
   loading: boolean;
@@ -47,6 +65,12 @@ let statusState: {
 };
 // Live sessions the mock daemon returns per non-primary workspace cwd.
 let otherWorkspaceSessions: Record<string, DaemonSessionSummary[]>;
+// Standalone pages queued (FIFO) for the mocked listStandaloneSessionsPage.
+let standalonePages: {
+  sessions: DaemonStandaloneSessionSummary[];
+  nextCursor?: string;
+}[];
+const standaloneListPage = vi.fn();
 // Options captured from the (mocked) useScopedSessions call, so tests can
 // assert the live-state vs catalog-poll fallback.
 let scopedSessionsOptions: { pollIntervalMs?: number };
@@ -67,23 +91,45 @@ let workspaceClient: {
   workspaceByCwd: ReturnType<typeof vi.fn>;
   archiveSessionsData: ReturnType<typeof vi.fn>;
   deleteSessionsData: ReturnType<typeof vi.fn>;
+  listStandaloneSessionsPage: ReturnType<typeof vi.fn>;
+  renameStandaloneSession: ReturnType<typeof vi.fn>;
+  exportStandaloneSession: ReturnType<typeof vi.fn>;
+  archiveStandaloneSessions: ReturnType<typeof vi.fn>;
+  deleteStandaloneSessions: ReturnType<typeof vi.fn>;
+  detachSession: ReturnType<typeof vi.fn>;
+  updateSessionMetadata: ReturnType<typeof vi.fn>;
 };
 // Primary-workspace actions surfaced by useWorkspace / useActions.
 let workspaceActions: {
   deleteSession: ReturnType<typeof vi.fn>;
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
+  bindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
+  restoreWorktreeSession: ReturnType<typeof vi.fn>;
 };
 
 const sessionsReload = vi.fn(async () => sessionsState.sessions);
 const statusReload = vi.fn(async () => statusState.report);
+// useDaemonResource arms its fetch from a passive effect keyed on autoLoad, so
+// any commit that renders autoLoad=true issues the request and a later
+// re-render cannot cancel it. Record that arming boundary, not just the last
+// options object.
+const statusAutoLoadFetch = vi.fn();
+let statusAutoLoadArmed = false;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => connectionState,
   useActions: () => workspaceActions,
   useStatusReport: (options: { autoLoad?: boolean; detail?: string } = {}) => {
     statusReportOptions = options;
+    const autoLoad = options.autoLoad === true;
+    if (autoLoad && !statusAutoLoadArmed) {
+      statusAutoLoadArmed = true;
+      statusAutoLoadFetch();
+    } else if (!autoLoad) {
+      statusAutoLoadArmed = false;
+    }
     return { ...statusState, reload: statusReload };
   },
   useWorkspace: () => ({
@@ -155,6 +201,18 @@ function session(
   };
 }
 
+function standaloneSession(
+  id: string,
+  extra: Partial<DaemonStandaloneSessionSummary> = {},
+): DaemonStandaloneSessionSummary {
+  return {
+    ...session(id, { workspaceCwd: '/standalone' }),
+    sourceType: 'standalone',
+    context: { kind: 'standalone' },
+    ...extra,
+  };
+}
+
 function statusSession(
   id: string,
   extra: Partial<DaemonStatusReportSession> = {},
@@ -170,6 +228,11 @@ function statusSession(
     pendingPermissionCount: 0,
     hasActivePrompt: false,
     lastEventId: 0,
+    eventRingCount: 0,
+    eventRingBytes: 0,
+    eventRingEvictedEvents: 0,
+    eventRingEvictedBytes: 0,
+    availableCommandsSnapshotBytes: 0,
     ...extra,
   };
 }
@@ -194,9 +257,15 @@ beforeEach(() => {
     workspaceCwd: '/w',
   };
   workspaceCapabilities = undefined;
+  generatedUiOwner = undefined;
   sessionsState = { sessions: [], loading: false };
   statusState = { report: { full: { sessions: [] } } };
   otherWorkspaceSessions = {};
+  standalonePages = [];
+  standaloneListPage.mockReset();
+  standaloneListPage.mockImplementation(
+    async () => standalonePages.shift() ?? { sessions: [] },
+  );
   scopedSessionsOptions = {};
   workspaceLiveStateOptions = { enabled: false };
   statusReportOptions = {};
@@ -206,12 +275,14 @@ beforeEach(() => {
     deleteSession: vi.fn(async () => true),
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
+    bindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',
       mimeType: 'text/html',
       format: 'html',
     })),
+    restoreWorktreeSession: vi.fn(),
   };
   workspaceClient = {
     listWorkspaceSessionsPage: vi.fn(async (cwd: string) => ({
@@ -233,6 +304,17 @@ beforeEach(() => {
         errors: [],
       })),
       updateSessionMetadata: vi.fn(async () => ({ displayName: 'Renamed' })),
+      refreshSessionPr: vi.fn(async (_sessionId: string, prNumber: number) => ({
+        number: prNumber,
+        url: `https://github.com/o/r/pull/${prNumber}`,
+        state: 'open' as const,
+      })),
+      workspaceGitHubPullRequests: vi.fn(async () => ({
+        v: 1,
+        workspaceCwd: cwd,
+        available: true,
+        pullRequests: [],
+      })),
       exportSession: vi.fn(async () => ({
         content: '<html></html>',
         filename: 'session.html',
@@ -251,9 +333,32 @@ beforeEach(() => {
       notFound: [],
       errors: [],
     })),
+    listStandaloneSessionsPage: standaloneListPage,
+    renameStandaloneSession: vi.fn(async () => {}),
+    exportStandaloneSession: vi.fn(async () => ({
+      content: '<html></html>',
+      filename: 'session.html',
+      mimeType: 'text/html',
+    })),
+    archiveStandaloneSessions: vi.fn(async (ids: string[]) => ({
+      archived: ids,
+      alreadyArchived: [],
+      notFound: [],
+      errors: [],
+    })),
+    deleteStandaloneSessions: vi.fn(async (ids: string[]) => ({
+      removed: ids,
+      notFound: [],
+      errors: [],
+      fileCleanupPending: [],
+    })),
+    detachSession: vi.fn(async () => {}),
+    updateSessionMetadata: vi.fn(async () => ({ prs: [] })),
   };
   sessionsReload.mockClear();
   statusReload.mockClear();
+  statusAutoLoadFetch.mockClear();
+  statusAutoLoadArmed = false;
   onOpenSession = vi.fn();
   onCurrentSessionRemoved = vi.fn(async () => {});
   openSpy = vi.fn().mockReturnValue({ focus: vi.fn() });
@@ -282,16 +387,27 @@ function render(
     }) => Promise<boolean | void> | boolean | void;
     manageLiveState?: boolean;
     workspaceCwd?: string;
+    onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+    hostLiveStateWorkspaceCwds?: readonly string[];
+    availability?: DaemonAvailability;
   } = {},
 ): void {
+  const { availability, ...panelProps } = props;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() =>
     root!.render(
-      <I18nProvider language="en">
-        <SessionOverviewPanel onOpenSession={onOpenSession} {...props} />
-      </I18nProvider>,
+      <DaemonAvailabilityContext.Provider value={availability}>
+        <I18nProvider language="en">
+          <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
+            <SessionOverviewPanel
+              onOpenSession={onOpenSession}
+              {...panelProps}
+            />
+          </McpAppGeneratedUiOwnerContext.Provider>
+        </I18nProvider>
+      </DaemonAvailabilityContext.Provider>,
     ),
   );
 }
@@ -305,13 +421,24 @@ function rerender(
     }) => Promise<boolean | void> | boolean | void;
     manageLiveState?: boolean;
     workspaceCwd?: string;
+    onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+    hostLiveStateWorkspaceCwds?: readonly string[];
+    availability?: DaemonAvailability;
   } = {},
 ): void {
+  const { availability, ...panelProps } = props;
   act(() =>
     root!.render(
-      <I18nProvider language="en">
-        <SessionOverviewPanel onOpenSession={onOpenSession} {...props} />
-      </I18nProvider>,
+      <DaemonAvailabilityContext.Provider value={availability}>
+        <I18nProvider language="en">
+          <McpAppGeneratedUiOwnerContext.Provider value={generatedUiOwner}>
+            <SessionOverviewPanel
+              onOpenSession={onOpenSession}
+              {...panelProps}
+            />
+          </McpAppGeneratedUiOwnerContext.Provider>
+        </I18nProvider>
+      </DaemonAvailabilityContext.Provider>,
     ),
   );
 }
@@ -392,6 +519,18 @@ function statusFilterButton(label: string): HTMLButtonElement {
       '[aria-label="Filter by session status"] button',
     ),
   ).find((button) => button.textContent?.startsWith(label))!;
+}
+
+function deletionOwner(
+  captureSessionDeletion: McpAppGeneratedUiOwner['captureSessionDeletion'],
+): McpAppGeneratedUiOwner {
+  return {
+    scopeId: 'overview-owner',
+    workspaceCwd: '/w',
+    subscribeInvalidation: () => () => {},
+    invalidate: vi.fn(),
+    captureSessionDeletion,
+  };
 }
 
 describe('deriveSessionCards', () => {
@@ -479,6 +618,28 @@ describe('deriveSessionCards', () => {
     ).toBe(true);
   });
 
+  it('matches a standalone current session by context kind, not cwd', () => {
+    const cards = deriveSessionCards(
+      [
+        {
+          ...session('st1', { workspaceCwd: '/conversations' }),
+          sourceType: 'standalone',
+        },
+        session('st1', { workspaceCwd: '/w' }),
+      ],
+      'st1',
+      [],
+      '/w',
+      'standalone',
+    );
+    expect(
+      cards.find((card) => card.workspaceCwd === '/conversations')?.isCurrent,
+    ).toBe(true);
+    expect(cards.find((card) => card.workspaceCwd === '/w')?.isCurrent).toBe(
+      false,
+    );
+  });
+
   it('uses status-report approval details as a compatibility fallback', () => {
     const cards = deriveSessionCards([session('s')], undefined, [
       statusSession('s', {
@@ -541,6 +702,30 @@ describe('SessionOverviewPanel', () => {
     expect(footerButton('Delete')!.disabled).toBe(true);
     expect(workspaceClient.deleteSessionsData).not.toHaveBeenCalled();
     expect(workspaceClient.archiveSessionsData).not.toHaveBeenCalled();
+  });
+
+  it('disables cleanup for a session whose only activity is background work', () => {
+    // The card grades this session idle, so the grade alone would offer both
+    // destructive actions while the sidebar refuses them.
+    sessionsState.sessions = [
+      session('background-only', {
+        displayName: 'Background task',
+        clientCount: 1,
+        hasActivePrompt: false,
+        hasRunningBackgroundTasks: true,
+        activeWorkState: 'idle',
+      }),
+    ];
+    render();
+    expect(rowTitles()).toEqual(['Background task']);
+    for (const action of ['Archive', 'Delete']) {
+      expect(rowActionButton(rows()[0]!, action).disabled).toBe(true);
+    }
+    act(() => click(selectAllCheckbox()));
+    expect(footerButton('Archive')!.disabled).toBe(true);
+    expect(footerButton('Delete')!.disabled).toBe(true);
+    expect(workspaceClient.archiveSessionsData).not.toHaveBeenCalled();
+    expect(workspaceClient.deleteSessionsData).not.toHaveBeenCalled();
   });
 
   it.each(['FEATURE/TOPIC', '1234', '#1234', 'SESSION-SEARCH'])(
@@ -694,6 +879,15 @@ describe('SessionOverviewPanel', () => {
         states[index]?.querySelector('svg')?.outerHTML,
       );
     }
+    const runningCue = rows()[2]!.querySelector(
+      '[data-web-shell-session-status-cue="running"]',
+    )?.firstElementChild;
+    const statusSpinner = states[2]?.querySelector(
+      '[data-web-shell-session-loading]',
+    );
+    expect(runningCue).toBeInstanceOf(HTMLSpanElement);
+    expect(statusSpinner).toBeInstanceOf(HTMLSpanElement);
+    expect(runningCue?.className).toBe(statusSpinner?.className);
     // An idle row renders no attention cue at all.
     expect(
       rows()[3]!.querySelector('[data-web-shell-session-status-cue]'),
@@ -726,7 +920,11 @@ describe('SessionOverviewPanel', () => {
     sessionsState.sessions = [session('s-run', { displayName: 'Alpha' })];
     render();
     act(() => click(rows()[0]!.querySelectorAll('td')[2] as HTMLElement));
-    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('s-run', '/w');
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+      's-run',
+      '/w',
+      undefined,
+    );
     expect(rowCheckbox(rows()[0]!).getAttribute('data-state')).toBe(
       'unchecked',
     );
@@ -755,13 +953,21 @@ describe('SessionOverviewPanel', () => {
       );
       expect(onOpenSession).not.toHaveBeenCalled();
       act(() => title.click());
-      expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('s1', '/w');
+      expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+        's1',
+        '/w',
+        undefined,
+      );
       onOpenSession.mockClear();
     } finally {
       selection.removeAllRanges();
     }
     act(() => click(cell));
-    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('s1', '/w');
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+      's1',
+      '/w',
+      undefined,
+    );
   });
 
   it('keeps an inline rename draft when clicking a plain row cell', () => {
@@ -1060,7 +1266,11 @@ describe('SessionOverviewPanel', () => {
       act(() => cell.dispatchEvent(mouseDown));
       expect(mouseDown.defaultPrevented).toBe(false);
       act(() => click(cell));
-      expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('question', '/w');
+      expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+        'question',
+        '/w',
+        undefined,
+      );
       sessionsState.sessions = sessionsState.sessions.map((entry) =>
         entry.sessionId === 'target' ? target : entry,
       );
@@ -1131,7 +1341,11 @@ describe('SessionOverviewPanel', () => {
     const title = titleTrigger(rows()[0]!);
     expect(title.tagName).toBe('BUTTON');
     act(() => click(title));
-    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('s-run', '/w');
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+      's-run',
+      '/w',
+      undefined,
+    );
     expect(rowCheckbox(rows()[0]!).getAttribute('data-state')).toBe(
       'unchecked',
     );
@@ -1317,6 +1531,22 @@ describe('SessionOverviewPanel', () => {
     expect(rows()[1]?.querySelector('[data-web-shell-session-git]')).toBeNull();
   });
 
+  it('falls back to the worktree slug when the branch is empty', () => {
+    // A detached managed worktree reports branch:''; the slug must display
+    // explicitly (an absent branch would not distinguish || from ??).
+    sessionsState.sessions = [
+      session('s1', {
+        displayName: 'One',
+        worktree: { slug: 'detached-slug', path: '/wt/one', branch: '' },
+      }),
+    ];
+    render();
+    const titleCell = titleTrigger(rows()[0]!).closest('td');
+    expect(
+      titleCell?.querySelector('[data-web-shell-session-git]')?.textContent,
+    ).toBe('detached-slug');
+  });
+
   it('does not open the session when a PR badge is clicked', async () => {
     sessionsState.sessions = [
       session('s1', {
@@ -1404,7 +1634,11 @@ describe('SessionOverviewPanel', () => {
     await flushAsync();
     const beta = rows().find((tr) => tr.textContent?.includes('Beta'))!;
     act(() => click(titleTrigger(beta)));
-    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('b1', '/wsB');
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+      'b1',
+      '/wsB',
+      undefined,
+    );
   });
 
   it('keeps equal session ids in different workspaces independent', async () => {
@@ -2050,7 +2284,7 @@ describe('SessionOverviewPanel', () => {
       '[data-slot="table"]',
     ) as HTMLTableElement;
     expect(renderedTable.dataset.layout).toBe('scroll');
-    expect(renderedTable.style.minWidth).toBe('696px');
+    expect(renderedTable.style.minWidth).toBe('720px');
     expect(renderedTable.style.tableLayout).toBe('fixed');
     expect(renderedTable.querySelectorAll('col')).toHaveLength(headers.length);
     expect(
@@ -2059,8 +2293,8 @@ describe('SessionOverviewPanel', () => {
     ).toBe('260px');
     expect(headers.at(-1)?.textContent).toContain('Actions');
     expect(headers.at(-1)?.className).toContain('text-center');
-    expect((headers.at(-1) as HTMLElement).style.width).toBe('156px');
-    expect((cells.at(-1) as HTMLElement).style.width).toBe('156px');
+    expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
+    expect((cells.at(-1) as HTMLElement).style.width).toBe('180px');
     expect(cells.at(-1)?.firstElementChild?.className).toContain(
       'justify-center',
     );
@@ -2155,7 +2389,7 @@ describe('SessionOverviewPanel', () => {
         parseFloat((headers[1] as HTMLElement).style.width),
       ).toBeGreaterThan(260);
       expect((headers[1] as HTMLElement).style.minWidth).toBe('260px');
-      expect((headers.at(-1) as HTMLElement).style.width).toBe('156px');
+      expect((headers.at(-1) as HTMLElement).style.width).toBe('180px');
       const columnWidth = Array.from(table.querySelectorAll('col')).reduce(
         (total, column) => total + parseFloat(column.style.width),
         0,
@@ -2595,6 +2829,158 @@ describe('SessionOverviewPanel', () => {
     expect(workspaceClient.deleteSessionsData).toHaveBeenCalledWith(['s1']);
   });
 
+  it.each(['removed', 'notFound'] as const)(
+    'cleans up a %s background session using the owner captured before deletion',
+    async (outcome) => {
+      sessionsState.sessions = [session('background', { displayName: 'Old' })];
+      const deleted = vi.fn();
+      const capture = vi.fn(() => deleted);
+      generatedUiOwner = deletionOwner(capture);
+      const result = {
+        removed: outcome === 'removed' ? ['background'] : [],
+        notFound: outcome === 'notFound' ? ['background'] : [],
+        errors: [],
+      };
+      let resolveDeletion!: (value: typeof result) => void;
+      workspaceClient.deleteSessionsData.mockImplementationOnce(
+        () =>
+          new Promise<typeof result>((resolve) => {
+            resolveDeletion = resolve;
+          }),
+      );
+      render();
+      act(() => click(rowActionButton(rows()[0]!, 'Delete')));
+      expect(capture).not.toHaveBeenCalled();
+      act(() =>
+        click(
+          document.querySelector<HTMLElement>(
+            '[data-slot="alert-dialog-action"]',
+          )!,
+        ),
+      );
+      expect(workspaceClient.deleteSessionsData).toHaveBeenCalledWith([
+        'background',
+      ]);
+      expect(capture).toHaveBeenCalledExactlyOnceWith('/w');
+      expect(capture.mock.invocationCallOrder[0]).toBeLessThan(
+        workspaceClient.deleteSessionsData.mock.invocationCallOrder[0]!,
+      );
+      expect(deleted).not.toHaveBeenCalled();
+
+      const nextDeleted = vi.fn();
+      const nextCapture = vi.fn(() => nextDeleted);
+      generatedUiOwner = {
+        ...deletionOwner(nextCapture),
+        scopeId: 'replacement-owner',
+        workspaceCwd: '/replacement',
+      };
+      rerender();
+      await act(async () => resolveDeletion(result));
+      await flushAsync();
+
+      expect(deleted).toHaveBeenCalledExactlyOnceWith(['background']);
+      expect(nextCapture).not.toHaveBeenCalled();
+      expect(nextDeleted).not.toHaveBeenCalled();
+    },
+  );
+
+  it('cleans up only confirmed batch deletions in each owning workspace', async () => {
+    connectionState.capabilities = {
+      features: ['session_archive', 'workspace_qualified_rest_core'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [
+      session('same', { displayName: 'Primary same' }),
+      session('missing', { displayName: 'Primary missing' }),
+      session('failed', { displayName: 'Primary failed' }),
+    ];
+    otherWorkspaceSessions['/wsB'] = [
+      session('same', { workspaceCwd: '/wsB', displayName: 'Secondary same' }),
+      session('other', {
+        workspaceCwd: '/wsB',
+        displayName: 'Secondary other',
+      }),
+    ];
+    const primaryDeleted = vi.fn();
+    const secondaryDeleted = vi.fn();
+    const capture = vi.fn((cwd: string | undefined) =>
+      cwd === '/w' ? primaryDeleted : secondaryDeleted,
+    );
+    generatedUiOwner = deletionOwner(capture);
+    workspaceClient.deleteSessionsData.mockResolvedValueOnce({
+      removed: ['same'],
+      notFound: ['missing'],
+      errors: [{ sessionId: 'failed', error: 'primary locked' }],
+    });
+    const qualified = workspaceClient.workspaceByCwd('/wsB');
+    qualified.deleteSessionsData.mockResolvedValueOnce({
+      removed: ['other'],
+      notFound: [],
+      errors: [{ sessionId: 'same', error: 'secondary locked' }],
+    });
+    workspaceClient.workspaceByCwd.mockReturnValue(qualified);
+
+    render();
+    await flushAsync();
+    expect(rows()).toHaveLength(5);
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Delete')!));
+    act(() =>
+      click(
+        document.querySelector<HTMLElement>(
+          '[data-slot="alert-dialog-action"]',
+        )!,
+      ),
+    );
+    await flushAsync();
+
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledWith([
+      'same',
+      'missing',
+      'failed',
+    ]);
+    expect(qualified.deleteSessionsData).toHaveBeenCalledWith([
+      'same',
+      'other',
+    ]);
+    expect(capture.mock.calls).toEqual([['/w'], ['/wsB']]);
+    expect(primaryDeleted).toHaveBeenCalledExactlyOnceWith(['same', 'missing']);
+    expect(secondaryDeleted).toHaveBeenCalledExactlyOnceWith(['other']);
+    expect(container!.textContent).toContain(
+      'Failed to delete session: primary locked',
+    );
+  });
+
+  it('keeps retained sessions when the overview delete request rejects', async () => {
+    sessionsState.sessions = [session('background', { displayName: 'Old' })];
+    const deleted = vi.fn();
+    const capture = vi.fn(() => deleted);
+    generatedUiOwner = deletionOwner(capture);
+    workspaceClient.deleteSessionsData.mockRejectedValueOnce(
+      new Error('daemon unavailable'),
+    );
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Delete')));
+    act(() =>
+      click(
+        document.querySelector<HTMLElement>(
+          '[data-slot="alert-dialog-action"]',
+        )!,
+      ),
+    );
+    await flushAsync();
+
+    expect(capture).toHaveBeenCalledExactlyOnceWith('/w');
+    expect(deleted).not.toHaveBeenCalled();
+    expect(container!.textContent).toContain(
+      'Failed to delete session: daemon unavailable',
+    );
+  });
+
   it('batch-archives the selected sessions', async () => {
     workspaceClient.archiveSessionsData.mockResolvedValueOnce({
       archived: ['a'],
@@ -2621,6 +3007,34 @@ describe('SessionOverviewPanel', () => {
       'b',
     ]);
     expect(container!.textContent).not.toContain('Failed to archive session');
+  });
+
+  it('splits archive batches at the route limit when more than 100 sessions are selected', async () => {
+    const many = Array.from({ length: 101 }, (_, index) =>
+      session(`bulk-${index}`, { displayName: `Bulk ${index}` }),
+    );
+    sessionsState.sessions = many;
+    render();
+    await flushAsync();
+
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Archive')!));
+    expect(document.body.textContent).toContain('Archive 101 sessions?');
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+
+    expect(workspaceClient.archiveSessionsData).toHaveBeenCalledTimes(2);
+    expect(workspaceClient.archiveSessionsData).toHaveBeenNthCalledWith(
+      1,
+      many.slice(0, 100).map((item) => item.sessionId),
+    );
+    expect(workspaceClient.archiveSessionsData).toHaveBeenNthCalledWith(
+      2,
+      many.slice(100).map((item) => item.sessionId),
+    );
   });
 
   it('disables row actions while a batch mutation is running', async () => {
@@ -2703,6 +3117,361 @@ describe('SessionOverviewPanel', () => {
     expect(container!.textContent).not.toContain('Failed to delete session');
   });
 
+  it.each([
+    { count: 100, batchSizes: [100] },
+    { count: 101, batchSizes: [100, 1] },
+    { count: 201, batchSizes: [100, 100, 1] },
+  ])(
+    'keeps delete requests within the route limit for $count selected sessions',
+    async ({ count, batchSizes }) => {
+      const many = Array.from({ length: count }, (_, index) =>
+        session(`bulk-${index}`, { displayName: `Bulk ${index}` }),
+      );
+      sessionsState.sessions = many;
+      const invalidators = batchSizes.map(() => vi.fn());
+      const capture = vi.fn();
+      for (const invalidate of invalidators) {
+        capture.mockReturnValueOnce(invalidate);
+      }
+      generatedUiOwner = deletionOwner(capture);
+      const completeBatches: Array<() => void> = [];
+      workspaceClient.deleteSessionsData.mockImplementation(
+        async (ids: string[]) => {
+          if (ids.length > 100) throw new Error('max 100 session IDs');
+          await new Promise<void>((resolve) => completeBatches.push(resolve));
+          return { removed: ids, notFound: [], errors: [] };
+        },
+      );
+      render();
+      act(() => click(selectAllCheckbox()));
+      act(() => click(footerButton('Delete')!));
+      expect(document.body.textContent).toContain(`Delete ${count} sessions?`);
+      const confirm = document.querySelector(
+        '[data-slot="alert-dialog-action"]',
+      ) as HTMLElement;
+      act(() => click(confirm));
+      await flushAsync();
+
+      for (let index = 0; index < batchSizes.length; index += 1) {
+        expect(workspaceClient.deleteSessionsData).toHaveBeenCalledTimes(
+          index + 1,
+        );
+        expect(completeBatches).toHaveLength(index + 1);
+        expect(capture).toHaveBeenCalledTimes(index + 1);
+        expect(capture).toHaveBeenNthCalledWith(index + 1, '/w');
+        expect(capture.mock.invocationCallOrder[index]).toBeLessThan(
+          workspaceClient.deleteSessionsData.mock.invocationCallOrder[index]!,
+        );
+        expect(invalidators[index]).not.toHaveBeenCalled();
+        await act(async () => completeBatches[index]!());
+        await flushAsync();
+        expect(invalidators[index]).toHaveBeenCalledExactlyOnceWith(
+          many
+            .slice(index * 100, (index + 1) * 100)
+            .map((item) => item.sessionId),
+        );
+      }
+      for (const invalidate of invalidators) {
+        expect(invalidate).toHaveBeenCalledOnce();
+      }
+
+      const batches = workspaceClient.deleteSessionsData.mock.calls.map(
+        ([ids]) => ids as string[],
+      );
+      expect(batches.map((ids) => ids.length)).toEqual(batchSizes);
+      expect(batches.flat()).toEqual(many.map((item) => item.sessionId));
+      expect(container!.textContent).not.toContain('Failed to delete session');
+      expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledOnce();
+      expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+        '/w',
+      );
+    },
+  );
+
+  it('splits qualified delete batches without mixing workspace scopes', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_qualified_rest_core'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('primary')];
+    const many = Array.from({ length: 101 }, (_, index) =>
+      session(`secondary-${index}`, { workspaceCwd: '/wsB' }),
+    );
+    otherWorkspaceSessions['/wsB'] = many;
+    const qualified = workspaceClient.workspaceByCwd('/wsB');
+    workspaceClient.workspaceByCwd.mockReturnValue(qualified);
+    render();
+    await flushAsync();
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Delete')!));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledOnce();
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledWith([
+      'primary',
+    ]);
+    expect(qualified.deleteSessionsData).toHaveBeenCalledTimes(2);
+    expect(qualified.deleteSessionsData).toHaveBeenNthCalledWith(
+      1,
+      many.slice(0, 100).map((item) => item.sessionId),
+    );
+    expect(qualified.deleteSessionsData).toHaveBeenNthCalledWith(2, [
+      many[100]!.sessionId,
+    ]);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledTimes(2);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/w',
+    );
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/wsB',
+    );
+  });
+
+  it.each(['request', 'per-session'])(
+    'retains cross-workspace delete failures when the first is %s',
+    async (firstFailure) => {
+      connectionState.capabilities = {
+        features: ['workspace_qualified_rest_core'],
+        workspaceCwd: '/w',
+        workspaces: [
+          { id: 'w0', cwd: '/w', primary: true, trusted: true },
+          { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+        ],
+      };
+      sessionsState.sessions = [
+        session('primary', { updatedAt: '2026-01-02T00:00:00.000Z' }),
+      ];
+      otherWorkspaceSessions['/wsB'] = [
+        session('secondary', {
+          workspaceCwd: '/wsB',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        }),
+      ];
+      const qualified = workspaceClient.workspaceByCwd('/wsB');
+      workspaceClient.workspaceByCwd.mockReturnValue(qualified);
+      let completePrimary!: () => void;
+      workspaceClient.deleteSessionsData.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            completePrimary = () => {
+              if (firstFailure === 'request') {
+                reject(new Error('request failed'));
+              } else {
+                resolve({
+                  removed: [],
+                  notFound: [],
+                  errors: [{ sessionId: 'primary', error: 'locked' }],
+                });
+              }
+            };
+          }),
+      );
+      if (firstFailure === 'request') {
+        qualified.deleteSessionsData.mockResolvedValueOnce({
+          removed: [],
+          notFound: [],
+          errors: [{ sessionId: 'secondary', error: 'locked' }],
+        });
+      } else {
+        qualified.deleteSessionsData.mockRejectedValueOnce(
+          new Error('request failed'),
+        );
+      }
+      render();
+      await flushAsync();
+      act(() => click(selectAllCheckbox()));
+      act(() => click(footerButton('Delete')!));
+      act(() =>
+        click(
+          document.querySelector(
+            '[data-slot="alert-dialog-action"]',
+          ) as HTMLElement,
+        ),
+      );
+      await flushAsync();
+      expect(workspaceClient.deleteSessionsData).toHaveBeenCalledOnce();
+      expect(workspaceClient.deleteSessionsData).toHaveBeenCalledWith([
+        'primary',
+      ]);
+      expect(qualified.deleteSessionsData).not.toHaveBeenCalled();
+      await act(async () => completePrimary());
+      await flushAsync();
+      expect(qualified.deleteSessionsData).toHaveBeenCalledOnce();
+      expect(qualified.deleteSessionsData).toHaveBeenCalledWith(['secondary']);
+      expect(container!.textContent).toContain('locked');
+      expect(container!.textContent).toContain('request failed');
+      expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledTimes(
+        2,
+      );
+      expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+        '/w',
+      );
+      expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+        '/wsB',
+      );
+    },
+  );
+
+  it('reports distinct per-session failures from consecutive delete batches', async () => {
+    const many = Array.from({ length: 101 }, (_, index) =>
+      session(`review-${index}`),
+    );
+    sessionsState.sessions = many;
+    connectionState.sessionId = many[0]!.sessionId;
+    workspaceClient.deleteSessionsData
+      .mockResolvedValueOnce({
+        removed: many.slice(0, 98).map((item) => item.sessionId),
+        notFound: [],
+        errors: [
+          { sessionId: many[98]!.sessionId, error: 'locked' },
+          { sessionId: many[99]!.sessionId, error: 'permission denied' },
+        ],
+      })
+      .mockResolvedValueOnce({
+        removed: [],
+        notFound: [],
+        errors: [{ sessionId: many[100]!.sessionId, error: 'busy' }],
+      });
+    render({ onCurrentSessionRemoved });
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Delete')!));
+    act(() =>
+      click(
+        document.querySelector(
+          '[data-slot="alert-dialog-action"]',
+        ) as HTMLElement,
+      ),
+    );
+    await flushAsync();
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledTimes(2);
+    expect(workspaceClient.deleteSessionsData).toHaveBeenNthCalledWith(
+      1,
+      many.slice(0, 100).map((item) => item.sessionId),
+    );
+    expect(workspaceClient.deleteSessionsData).toHaveBeenNthCalledWith(2, [
+      many[100]!.sessionId,
+    ]);
+    expect(container!.textContent).toContain(
+      'Failed to delete session: locked; permission denied; busy',
+    );
+    expect(onCurrentSessionRemoved).toHaveBeenCalledOnce();
+    expect(onCurrentSessionRemoved).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: many[0]!.sessionId }),
+    );
+  });
+
+  it('keeps partial delete results and clears a current session removed in a later batch', async () => {
+    const many = Array.from({ length: 201 }, (_, index) =>
+      session(`bulk-${index}`, { displayName: `Bulk ${index}` }),
+    );
+    sessionsState.sessions = many;
+    connectionState.sessionId = many[200]!.sessionId;
+    workspaceClient.deleteSessionsData.mockResolvedValueOnce({
+      removed: many.slice(0, 98).map((item) => item.sessionId),
+      notFound: [many[98]!.sessionId],
+      errors: [{ sessionId: many[99]!.sessionId, error: 'locked' }],
+    });
+    render({ onCurrentSessionRemoved });
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Delete')!));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledTimes(3);
+    expect(onCurrentSessionRemoved).toHaveBeenCalledOnce();
+    expect(onCurrentSessionRemoved).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: many[200]!.sessionId }),
+    );
+    expect(container!.textContent).toContain(
+      'Failed to delete session: locked',
+    );
+    expect(sessionsReload).toHaveBeenCalled();
+  });
+
+  it('keeps a successful deletion when a later batch request fails', async () => {
+    const many = Array.from({ length: 101 }, (_, index) =>
+      session(`bulk-${index}`, { displayName: `Bulk ${index}` }),
+    );
+    sessionsState.sessions = many;
+    connectionState.sessionId = many[0]!.sessionId;
+    workspaceClient.deleteSessionsData
+      .mockResolvedValueOnce({
+        removed: many.slice(0, 100).map((item) => item.sessionId),
+        notFound: [],
+        errors: [],
+      })
+      .mockRejectedValueOnce(new Error('request failed'));
+    render({ onCurrentSessionRemoved });
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Delete')!));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledTimes(2);
+    expect(onCurrentSessionRemoved).toHaveBeenCalledOnce();
+    expect(container!.textContent).toContain(
+      'Failed to delete session: request failed',
+    );
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/w',
+    );
+    expect(sessionsReload).toHaveBeenCalled();
+  });
+
+  it('reports a later delete request failure after a per-session error', async () => {
+    const many = Array.from({ length: 201 }, (_, index) =>
+      session(`bulk-${index}`, { displayName: `Bulk ${index}` }),
+    );
+    sessionsState.sessions = many;
+    connectionState.sessionId = many[0]!.sessionId;
+    workspaceClient.deleteSessionsData
+      .mockResolvedValueOnce({
+        removed: many.slice(0, 99).map((item) => item.sessionId),
+        notFound: [],
+        errors: [{ sessionId: many[99]!.sessionId, error: 'locked' }],
+      })
+      .mockRejectedValueOnce(new Error('live_session_active'));
+    render({ onCurrentSessionRemoved });
+    act(() => click(selectAllCheckbox()));
+    act(() => click(footerButton('Delete')!));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+
+    expect(workspaceClient.deleteSessionsData).toHaveBeenCalledTimes(2);
+    expect(workspaceClient.deleteSessionsData).toHaveBeenNthCalledWith(
+      2,
+      many.slice(100, 200).map((item) => item.sessionId),
+    );
+    expect(onCurrentSessionRemoved).toHaveBeenCalledOnce();
+    expect(onCurrentSessionRemoved).toHaveBeenCalledWith(
+      expect.objectContaining({ sessionId: many[0]!.sessionId }),
+    );
+    expect(container!.textContent).toContain(
+      'Failed to delete session: locked',
+    );
+    expect(container!.textContent).toContain('live_session_active');
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/w',
+    );
+  });
+
   it('clears a deleted current session after a partial batch failure', async () => {
     connectionState.sessionId = 'current';
     connectionState.capabilities = {
@@ -2773,7 +3542,7 @@ describe('SessionOverviewPanel', () => {
     ) as HTMLElement;
     act(() => click(confirm));
     await flushAsync();
-    expect(container!.textContent).toContain('Failed to create a new chat');
+    expect(container!.textContent).toContain('Failed to create a new session');
     expect(container!.textContent).not.toContain('Failed to delete session');
   });
 
@@ -2788,7 +3557,7 @@ describe('SessionOverviewPanel', () => {
     ) as HTMLElement;
     act(() => click(confirm));
     await flushAsync();
-    expect(container!.textContent).toContain('Failed to create a new chat');
+    expect(container!.textContent).toContain('Failed to create a new session');
     expect(container!.textContent).not.toContain('Failed to archive session');
   });
 
@@ -3008,6 +3777,339 @@ describe('SessionOverviewPanel', () => {
     );
   });
 
+  it('binds a PR to the current session through its own actions', async () => {
+    connectionState.sessionId = 's1';
+    connectionState.capabilities = { features: [], workspaceCwd: '/w' };
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    expect(input).not.toBeNull();
+    const url = 'https://github.com/QwenLM/qwen-code/pull/16865';
+    act(() => setInputValue(input, url));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    expect(workspaceActions.bindSessionPr).toHaveBeenCalledWith({
+      number: 16865,
+      url,
+    });
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/w',
+    );
+    expect(document.querySelector('input[aria-label="Bind PR"]')).toBeNull();
+  });
+
+  it('binds a PR number resolved through the workspace PR list', async () => {
+    connectionState.sessionId = 's1';
+    connectionState.capabilities = { features: [], workspaceCwd: '/w' };
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    const prUrl = 'https://github.com/QwenLM/qwen-code/pull/16865';
+    workspaceClient.workspaceByCwd.mockImplementation((cwd: string) => ({
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: otherWorkspaceSessions[cwd] ?? [],
+      })),
+      updateSessionMetadata: vi.fn(async () => ({})),
+      workspaceGitHubPullRequests: vi.fn(async () => ({
+        v: 1,
+        workspaceCwd: cwd,
+        available: true,
+        pullRequests: [{ number: 16865, url: prUrl, title: 'feat' }],
+      })),
+    }));
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    act(() => setInputValue(input, '16865'));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    // Pin the workspaceCwd the panel handed the bind dialog: the bare-number
+    // resolution fetches the PR list through that cwd, so routing the dialog
+    // at the wrong workspace would be caught here.
+    expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/w');
+    expect(workspaceActions.bindSessionPr).toHaveBeenCalledWith({
+      number: 16865,
+      url: prUrl,
+      state: 'open',
+    });
+  });
+
+  it('binds a PR to an other-workspace session through the qualified client', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_metadata', 'workspace_qualified_rest_core'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('a', { displayName: 'Alpha' })];
+    otherWorkspaceSessions['/wsB'] = [
+      session('b1', { workspaceCwd: '/wsB', displayName: 'Beta' }),
+    ];
+    render();
+    await flushAsync();
+    const beta = rows().find((tr) => tr.textContent?.includes('Beta'))!;
+    act(() => click(rowActionButton(beta, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    const url = 'https://github.com/QwenLM/qwen-code/pull/42';
+    act(() => setInputValue(input, url));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    // Pin the cwd the qualified client was opened for, not just "the last
+    // object": routing through the primary workspace must be caught.
+    expect(workspaceClient.workspaceByCwd).toHaveBeenCalledWith('/wsB');
+    const qualified = workspaceClient.workspaceByCwd.mock.results.at(-1)!.value;
+    expect(qualified.updateSessionMetadata).toHaveBeenCalledWith('b1', {
+      pr: { number: 42, url },
+    });
+    expect(workspaceActions.bindSessionPr).not.toHaveBeenCalled();
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/wsB',
+    );
+  });
+
+  it('binds a legacy primary session without a workspace cwd through the top-level client', async () => {
+    connectionState.sessionId = 'current';
+    connectionState.workspaceCwd = '';
+    connectionState.capabilities = {
+      features: ['workspace_session_metadata'],
+      workspaceCwd: '',
+    };
+    sessionsState.sessions = [
+      session('legacy', { workspaceCwd: '', displayName: 'Legacy' }),
+    ];
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    const url = 'https://github.com/QwenLM/qwen-code/pull/7';
+    act(() => setInputValue(input, url));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    expect(workspaceClient.updateSessionMetadata).toHaveBeenCalledWith(
+      'legacy',
+      { pr: { number: 7, url } },
+    );
+    expect(workspaceActions.bindSessionPr).not.toHaveBeenCalled();
+  });
+
+  it('keeps the bind dialog open with an error when the bind fails', async () => {
+    connectionState.sessionId = 's1';
+    connectionState.capabilities = { features: [], workspaceCwd: '/w' };
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    workspaceActions.bindSessionPr.mockRejectedValue(new Error('locked'));
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    act(() =>
+      setInputValue(input, 'https://github.com/QwenLM/qwen-code/pull/1'),
+    );
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    expect(
+      document.querySelector('input[aria-label="Bind PR"]'),
+    ).not.toBeNull();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Bind PR failed',
+    );
+  });
+
+  it('reports a late bind failure on the panel notice after the dialog is dismissed', async () => {
+    connectionState.sessionId = 's1';
+    connectionState.capabilities = { features: [], workspaceCwd: '/w' };
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    let rejectBind!: (err: Error) => void;
+    workspaceActions.bindSessionPr.mockImplementation(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectBind = reject;
+        }),
+    );
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    act(() =>
+      setInputValue(input, 'https://github.com/QwenLM/qwen-code/pull/1'),
+    );
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    // Dismiss the dialog while the write is in flight.
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'cancel');
+    act(() => click(cancel!));
+    await flushAsync();
+    expect(document.querySelector('input[aria-label="Bind PR"]')).toBeNull();
+    // The write now fails; with the dialog gone the panel notice is the only
+    // report path (the settle-time else arm), so it must carry the error.
+    await act(async () => {
+      rejectBind(new Error('locked'));
+    });
+    await flushAsync();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'Bind PR failed',
+    );
+  });
+
+  it('hides Bind PR on a non-current card when metadata mutation is unavailable', async () => {
+    connectionState.sessionId = 'someone-else';
+    connectionState.capabilities = { features: [], workspaceCwd: '/w' };
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('One'))!;
+    expect(rowActionButton(row, 'Bind PR')).toBeNull();
+  });
+
+  it('refuses number resolution for a cwd-less legacy card', async () => {
+    connectionState.sessionId = 'current';
+    connectionState.workspaceCwd = '';
+    connectionState.capabilities = {
+      features: ['workspace_session_metadata'],
+      workspaceCwd: '',
+    };
+    sessionsState.sessions = [
+      session('legacy', { workspaceCwd: '', displayName: 'Legacy' }),
+    ];
+    const prList = vi.fn(async () => ({
+      v: 1,
+      workspaceCwd: '',
+      available: true,
+      pullRequests: [],
+    }));
+    workspaceClient.workspaceByCwd.mockImplementation((cwd: string) => ({
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: otherWorkspaceSessions[cwd] ?? [],
+      })),
+      updateSessionMetadata: vi.fn(async () => ({})),
+      workspaceGitHubPullRequests: prList,
+    }));
+    render();
+    act(() => click(rowActionButton(rows()[0]!, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    act(() => setInputValue(input, '42'));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    // The card's own (empty) cwd is passed to the dialog, so it refuses the
+    // lookup and asks for the URL instead of resolving against a workspace.
+    expect(prList).not.toHaveBeenCalled();
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain(
+      'full PR URL',
+    );
+  });
+
+  it('does not close another card dialog when a bind completes late', async () => {
+    connectionState.sessionId = 's1';
+    connectionState.capabilities = {
+      features: ['workspace_session_metadata'],
+      workspaceCwd: '/w',
+    };
+    sessionsState.sessions = [
+      session('s1', { displayName: 'One' }),
+      session('s2', { displayName: 'Two' }),
+    ];
+    let resolveBind!: (value: { prs: never[] }) => void;
+    workspaceActions.bindSessionPr.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveBind = resolve;
+        }),
+    );
+    render();
+    await flushAsync();
+    const one = rows().find((tr) => tr.textContent?.includes('One'))!;
+    act(() => click(rowActionButton(one, 'Bind PR')));
+    const input = document.querySelector(
+      'input[aria-label="Bind PR"]',
+    ) as HTMLInputElement;
+    act(() =>
+      setInputValue(input, 'https://github.com/QwenLM/qwen-code/pull/1'),
+    );
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    // Dismiss One's dialog while its bind is still in flight, then open Two's.
+    const cancel = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) => button.textContent?.trim() === 'cancel');
+    act(() => click(cancel!));
+    await flushAsync();
+    const two = rows().find((tr) => tr.textContent?.includes('Two'))!;
+    act(() => click(rowActionButton(two, 'Bind PR')));
+    await flushAsync();
+    expect(
+      document.querySelector('input[aria-label="Bind PR"]'),
+    ).not.toBeNull();
+    // One's bind now completes; it must not close Two's dialog.
+    await act(async () => {
+      resolveBind({ prs: [] });
+    });
+    await flushAsync();
+    expect(
+      document.querySelector('input[aria-label="Bind PR"]'),
+    ).not.toBeNull();
+  });
+
   it('exports a session as an html download', async () => {
     connectionState.capabilities = {
       features: ['session_export'],
@@ -3194,11 +4296,223 @@ describe('SessionOverviewPanel polling', () => {
     sessionsState.sessions = [session('s')];
     render({ manageLiveState: false });
     expect(workspaceLiveStateOptions.enabled).toBe(false);
-    // No duplicate live-state channel — but the panel keeps its own catalog
-    // poll, because the sidebar's channel only covers trusted workspaces and
-    // must not freeze the rest of the overview.
+    // When manageLiveState is false and no external retainer covers /w yet,
+    // the panel falls back to catalog + status polling so it never freezes.
     expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
     expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+  });
+
+  it('skips catalog and full-status polling when manageLiveState is false and the shared store covers all workspaces', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+        {
+          id: 'live',
+          cwd: '/conversations/live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    otherWorkspaceSessions['/conversations/live'] = [];
+    const store = getSessionCatalogStore(
+      workspaceClient as unknown as DaemonClient,
+    );
+    const releasePrimary = store.retainWorkspaceLiveState('/w');
+    const releaseSecondary = store.retainWorkspaceLiveState('/wsB');
+    vi.useFakeTimers();
+    try {
+      render({ manageLiveState: false });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(workspaceLiveStateOptions.enabled).toBe(false);
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+      statusReload.mockClear();
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(11_000);
+      });
+      expect(statusReload).not.toHaveBeenCalled();
+      // Only the uncovered live workspace keeps polling on the 3s fallback;
+      // /wsB is covered by live-state so it emits zero catalog polls.
+      const polledCwds =
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        );
+      expect(polledCwds.length).toBeGreaterThan(0);
+      expect(polledCwds.every((cwd) => cwd === '/conversations/live')).toBe(
+        true,
+      );
+
+      // Manual refresh skips full-status when all non-live workspaces are covered.
+      act(() => click(footerButton('Refresh')!));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(statusReload).not.toHaveBeenCalled();
+
+      // When /wsB loses live-state coverage, fallback resumes cleanly.
+      await act(async () => {
+        releaseSecondary();
+        await Promise.resolve();
+      });
+      expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toContain('/wsB');
+    } finally {
+      releasePrimary();
+      releaseSecondary();
+      store.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('suppresses first-frame full-status fallback when hostLiveStateWorkspaceCwds covers the workspace and restores fallback when withdrawn', () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: true }],
+    };
+    sessionsState.sessions = [session('s')];
+    render({
+      manageLiveState: false,
+      hostLiveStateWorkspaceCwds: ['/w'],
+    });
+    expect(workspaceLiveStateOptions.enabled).toBe(false);
+    expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+    expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+    // Host withdraws coverage with `undefined` (matching App.tsx when its poller disables).
+    rerender({
+      manageLiveState: false,
+      hostLiveStateWorkspaceCwds: undefined,
+    });
+    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+  });
+
+  it('never arms a full-status load when the host declares gap coverage on the first commit', async () => {
+    // Sidebar retains only /w; the overview also shows the gap workspace /wsB.
+    // App computes the overview's pollable set itself, so the host prop already
+    // covers /wsB on the panel's first commit — a report-only hand-off would
+    // land after the passive effect armed the fetch.
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    const store = getSessionCatalogStore(
+      workspaceClient as unknown as DaemonClient,
+    );
+    const releasePrimary = store.retainWorkspaceLiveState('/w');
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    try {
+      render({
+        manageLiveState: false,
+        onLiveStateWorkspaceCwdsChange,
+        hostLiveStateWorkspaceCwds: ['/wsB'],
+      });
+      await flushAsync();
+      expect(onLiveStateWorkspaceCwdsChange).toHaveBeenCalledWith([
+        '/w',
+        '/wsB',
+      ]);
+      expect(statusAutoLoadFetch).not.toHaveBeenCalled();
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+    } finally {
+      releasePrimary();
+      store.dispose();
+    }
+  });
+
+  it('arms the full-status load on the first commit for a genuinely uncovered workspace', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: false }],
+    };
+    sessionsState.sessions = [session('s')];
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ manageLiveState: false, onLiveStateWorkspaceCwdsChange });
+    await flushAsync();
+    // Coverage that no host declares must not be treated as covered.
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+    expect(statusAutoLoadFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('isolates hostLiveStateWorkspaceCwds per workspace without store retainers', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    vi.useFakeTimers();
+    try {
+      // Partial host coverage: /w is covered, /wsB is uncovered and keeps polling.
+      render({
+        manageLiveState: false,
+        hostLiveStateWorkspaceCwds: ['/w'],
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toEqual(['/wsB']);
+
+      // Expanding host coverage to both workspaces (still zero store retainers)
+      // stops both /wsB catalog polling (pinning shouldPollOtherWorkspace) and full-status.
+      rerender({
+        manageLiveState: false,
+        hostLiveStateWorkspaceCwds: ['/w', '/wsB'],
+      });
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6200);
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    } finally {
+      getSessionCatalogStore(
+        workspaceClient as unknown as DaemonClient,
+      ).dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps its own catalog poll when it does not own the live-state channel', () => {
@@ -3230,7 +4544,7 @@ describe('SessionOverviewPanel polling', () => {
     expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
   });
 
-  it('keeps polling when a Live workspace has no session live-state route', async () => {
+  it('keeps catalog fallback only for a Live workspace while adopting live-state for trusted ordinary workspaces', async () => {
     connectionState.capabilities = {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
@@ -3245,11 +4559,32 @@ describe('SessionOverviewPanel polling', () => {
         },
       ],
     };
-    render();
-    await flushAsync();
-    expect(workspaceLiveStateOptions.enabled).toBe(false);
-    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
-    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+    otherWorkspaceSessions['/conversations/live'] = [];
+    vi.useFakeTimers();
+    try {
+      render();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(workspaceLiveStateOptions.enabled).toBe(true);
+      expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/w']);
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      // daemon/status?detail=full excludes internal live runtimes, so /w being
+      // covered means no full-status poll is needed.
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toEqual(['/conversations/live']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('subscribes live state for every visible workspace', async () => {
@@ -3277,6 +4612,147 @@ describe('SessionOverviewPanel polling', () => {
     };
     render({ workspaceCwd: '/wsB' });
     expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/wsB']);
+  });
+
+  it('reports its displayed live-state workspace set and clears it on unmount (#16355)', () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ onLiveStateWorkspaceCwdsChange });
+
+    // All entries are pollable here, so the reported subset coincides with
+    // what the panel would poll when it owns the channel.
+    expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/w', '/wsB']);
+    expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith([
+      '/w',
+      '/wsB',
+    ]);
+
+    act(() => root?.unmount());
+    root = null;
+    expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith([]);
+  });
+
+  it('reports live-state workspace set changes to the host poller', () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: true }],
+    };
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ onLiveStateWorkspaceCwdsChange });
+    expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith(['/w']);
+
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    rerender({ onLiveStateWorkspaceCwdsChange });
+    expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith([
+      '/w',
+      '/wsB',
+    ]);
+  });
+
+  it('adopts and reports the pollable subset when a live workspace shares the catalog (#16355)', () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        {
+          id: 'live',
+          cwd: '/conversations/live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ onLiveStateWorkspaceCwdsChange });
+
+    expect(workspaceLiveStateOptions.enabled).toBe(true);
+    expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/w', '/wsB']);
+    expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+    expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith([
+      '/w',
+      '/wsB',
+    ]);
+  });
+
+  it('adopts live-state per workspace and isolates full-status fallback to uncovered workspaces', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: false },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+        { id: 'w2', cwd: 'relative/path', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [
+      session('untrusted-s', {
+        displayName: 'Untrusted',
+        workspaceCwd: '/w',
+      }),
+    ];
+    otherWorkspaceSessions['/wsB'] = [
+      session('covered-s', {
+        displayName: 'Covered',
+        workspaceCwd: '/wsB',
+      }),
+    ];
+    // Stale 10s full-status reports both active: it should apply to the
+    // uncovered untrusted primary, but must NOT override live-state-covered /wsB.
+    statusState = {
+      report: {
+        full: {
+          sessions: [
+            {
+              sessionId: 'untrusted-s',
+              workspaceCwd: '/w',
+              hasActivePrompt: true,
+              pendingPermissionCount: 0,
+            } as DaemonStatusReportSession,
+            {
+              sessionId: 'covered-s',
+              workspaceCwd: '/wsB',
+              hasActivePrompt: true,
+              pendingPermissionCount: 1,
+            } as DaemonStatusReportSession,
+          ],
+        },
+      },
+    };
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ onLiveStateWorkspaceCwdsChange });
+    await flushAsync();
+
+    expect(workspaceLiveStateOptions.enabled).toBe(true);
+    expect(workspaceLiveStateOptions.workspaceCwds).toEqual(['/wsB']);
+    expect(onLiveStateWorkspaceCwdsChange).toHaveBeenLastCalledWith(['/wsB']);
+    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+
+    const untrustedRow = rows().find((tr) =>
+      tr.textContent?.includes('Untrusted'),
+    )!;
+    const coveredRow = rows().find((tr) =>
+      tr.textContent?.includes('Covered'),
+    )!;
+    expect(untrustedRow.textContent).toContain('Running');
+    expect(coveredRow.textContent).toContain('Idle');
   });
 
   it('falls back to the catalog poll without live-state', () => {
@@ -3351,5 +4827,1460 @@ describe('SessionOverviewPanel polling', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('SessionOverviewPanel standalone sessions', () => {
+  function useStandaloneCapabilities(): void {
+    connectionState.capabilities = {
+      features: ['standalone_sessions_v1'],
+      workspaceCwd: '/w',
+    };
+  }
+
+  // Production shape (wire-observed): the daemon advertises its internal
+  // Conversations runtime as a trusted non-primary live workspace, and every
+  // standalone card carries that cwd — so the capability gates pass and the
+  // routing, not the gating, decides which client serves the action.
+  function useConversationsRuntimeCapabilities(): void {
+    connectionState.capabilities = {
+      features: [
+        'standalone_sessions_v1',
+        'workspace_qualified_rest_core',
+        'workspace_session_metadata',
+        'workspace_session_export',
+        'session_archive',
+      ],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        {
+          id: 'conv',
+          cwd: '/conv',
+          displayName: 'Conversations',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+  }
+
+  it('does not request standalone sessions without the capability', async () => {
+    render();
+    await flushAsync();
+    expect(standaloneListPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps the standalone catalog hidden on a host-locked shell', async () => {
+    useStandaloneCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render({ workspaceCwd: '/w' });
+    await flushAsync();
+    expect(standaloneListPage).not.toHaveBeenCalled();
+    // No standalone row is merged (only the empty-state row remains).
+    expect(rowTitles()).not.toContain('Solo');
+  });
+
+  it('merges standalone sessions into the overview when advertised', async () => {
+    useStandaloneCapabilities();
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    expect(standaloneListPage).toHaveBeenCalledWith({
+      archiveState: 'active',
+      pageSize: 50,
+    });
+    expect(rowTitles()).toEqual(['Solo', 'One']);
+  });
+
+  it('collects every standalone page before rendering', async () => {
+    useStandaloneCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            displayName: 'First',
+            updatedAt: '2026-07-06T12:00:00.000Z',
+          }),
+        ],
+        nextCursor: 'c1',
+      },
+      {
+        sessions: [
+          standaloneSession('st2', {
+            displayName: 'Second',
+            updatedAt: '2026-07-06T11:30:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    expect(standaloneListPage).toHaveBeenCalledTimes(2);
+    expect(standaloneListPage).toHaveBeenLastCalledWith({
+      archiveState: 'active',
+      pageSize: 50,
+      cursor: 'c1',
+    });
+    expect(rowTitles()).toEqual(['First', 'Second']);
+  });
+
+  it('deduplicates a standalone session a workspace already lists', async () => {
+    useStandaloneCapabilities();
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('s1', {
+            workspaceCwd: '/w',
+            displayName: 'One',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    expect(rowTitles()).toEqual(['One']);
+  });
+
+  it('warns and keeps the overview when the standalone list fails', async () => {
+    useStandaloneCapabilities();
+    standaloneListPage.mockRejectedValue(new Error('offline'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      render();
+      await flushAsync();
+      expect(warn).toHaveBeenCalledWith(
+        '[web-shell] overview standalone sessions list failed:',
+        expect.any(Error),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('suppresses console warnings when standalone polling fails during a disconnect', async () => {
+    useStandaloneCapabilities();
+    standaloneListPage.mockRejectedValueOnce(new DaemonUnavailableError());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      render();
+      await flushAsync();
+      expect(warn).not.toHaveBeenCalled();
+
+      // Also silence plain errors if availability flipped unavailable while the walk was in flight.
+      let rejectMidFlight!: (err: Error) => void;
+      standaloneListPage.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectMidFlight = reject;
+          }),
+      );
+      let state: DaemonAvailabilityState = 'available';
+      const availability = {
+        getSnapshot: () => state,
+        subscribe: () => () => undefined,
+      } as unknown as DaemonAvailability;
+      rerender({ availability });
+      act(() => click(footerButton('Refresh')!));
+      state = 'unavailable';
+      rejectMidFlight(new Error('mid-flight disconnect'));
+      await flushAsync();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('opens a standalone row with the standalone context', async () => {
+    useStandaloneCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(row.querySelectorAll('td')[2] as HTMLElement));
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+      'st1',
+      '/standalone',
+      { kind: 'standalone' },
+    );
+  });
+
+  it('opens a standalone row from its title with the standalone context', async () => {
+    useStandaloneCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(titleTrigger(row)));
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+      'st1',
+      '/standalone',
+      { kind: 'standalone' },
+    );
+  });
+
+  it('opens a workspace row without a standalone context', async () => {
+    useStandaloneCapabilities();
+    sessionsState.sessions = [session('s1', { displayName: 'One' })];
+    render();
+    await flushAsync();
+    act(() => click(rows()[0]!.querySelectorAll('td')[2] as HTMLElement));
+    expect(onOpenSession).toHaveBeenCalledWith('s1', '/w', undefined);
+  });
+
+  it('classifies standalone rows by catalog, not by an empty cwd', async () => {
+    useStandaloneCapabilities();
+    sessionsState.sessions = [
+      session('e1', { displayName: 'Empty', workspaceCwd: '' }),
+    ];
+    render();
+    await flushAsync();
+    act(() => click(rows()[0]!.querySelectorAll('td')[2] as HTMLElement));
+    expect(onOpenSession).toHaveBeenCalledExactlyOnceWith('e1', '', undefined);
+  });
+
+  it('keeps the split and tab buttons disabled for a standalone selection', async () => {
+    useStandaloneCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render({ onOpenSplit: vi.fn() });
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(rowCheckbox(row)));
+    expect(footerButton('Open in split')?.disabled).toBe(true);
+    expect(footerButton('Open in new tab')?.disabled).toBe(true);
+  });
+
+  it('skips poll ticks while a standalone walk is still in flight', async () => {
+    useStandaloneCapabilities();
+    let resolveFirstPage!: (value: {
+      sessions: DaemonStandaloneSessionSummary[];
+    }) => void;
+    const firstPage = new Promise<{
+      sessions: DaemonStandaloneSessionSummary[];
+    }>((resolve) => {
+      resolveFirstPage = resolve;
+    });
+    standaloneListPage.mockImplementation(async () => firstPage);
+    vi.useFakeTimers();
+    try {
+      render();
+      // Advance past two 15s idle poll ticks while the initial walk is still
+      // in flight: both ticks must be skipped instead of starting duplicates.
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+      resolveFirstPage({
+        sessions: [standaloneSession('st1', { displayName: 'Solo' })],
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(rowTitles()).toEqual(['Solo']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('uses 15s idle backoff for standalone polling, switches to 3s for active or waiting sessions, and decays back to 15s when idle', async () => {
+    useStandaloneCapabilities();
+    let active = false;
+    let waitingPermission = false;
+    let waitingQuestion = false;
+    standaloneListPage.mockImplementation(async () => ({
+      sessions: [
+        standaloneSession('st1', {
+          displayName: 'Solo',
+          hasActivePrompt: active,
+          isWaitingForPermission: waitingPermission,
+          isWaitingForUserQuestion: waitingQuestion,
+        }),
+      ],
+    }));
+    vi.useFakeTimers();
+    try {
+      render();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      // Idle: no poll at 3s or 14s, polls once at 15s.
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      // Transition idle -> active (hasActivePrompt): next poll lands at 3s without refiring.
+      active = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(3);
+
+      // Transition active -> idle: decays back to 15s idle cadence.
+      active = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(4);
+
+      // Permission-waiting standalone session (hasActivePrompt=false) switches to 3s.
+      waitingPermission = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(6);
+
+      // User-question-waiting standalone session (hasActivePrompt=false, permission=false) keeps 3s.
+      waitingPermission = false;
+      waitingQuestion = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(8);
+
+      // Clearing waitingQuestion decays back to 15s.
+      waitingQuestion = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('pauses standalone polling while daemon is unavailable and refreshes on recovery and visibility return', async () => {
+    useStandaloneCapabilities();
+    standaloneListPage.mockImplementation(async () => ({
+      sessions: [standaloneSession('st1', { displayName: 'Solo' })],
+    }));
+    let state: DaemonAvailabilityState = 'unavailable';
+    const listeners = new Set<() => void>();
+    const availability = {
+      getSnapshot: () => state,
+      subscribe: (listener: () => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    } as unknown as DaemonAvailability;
+    const setAvailability = (next: DaemonAvailabilityState) => {
+      state = next;
+      for (const listener of listeners) listener();
+    };
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => hidden,
+    });
+    vi.useFakeTimers();
+    try {
+      render({ availability });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(standaloneListPage).not.toHaveBeenCalled();
+
+      act(() => setAvailability('available'));
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      // Returning from a hidden tab triggers an immediate standalone refresh.
+      hidden = true;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(1);
+
+      hidden = false;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+
+      // If the availability snapshot flips to unavailable before React re-renders,
+      // the controller check inside reloadStandalone must still block the walk.
+      state = 'unavailable';
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => false,
+      });
+    }
+  });
+
+  it('drops a standalone walk superseded by a host lock', async () => {
+    useStandaloneCapabilities();
+    let resolvePage!: (value: {
+      sessions: DaemonStandaloneSessionSummary[];
+    }) => void;
+    standaloneListPage.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePage = resolve;
+        }),
+    );
+    render();
+    await flushAsync();
+    expect(standaloneListPage).toHaveBeenCalledTimes(1);
+    // The lock lands while the walk's page is still pending: the walk's
+    // effect is gone, so its page must not repopulate the hidden catalog.
+    rerender({ workspaceCwd: '/w' });
+    await flushAsync();
+    resolvePage({
+      sessions: [standaloneSession('st1', { displayName: 'LeakedSolo' })],
+    });
+    await flushAsync();
+    expect(rowTitles()).not.toContain('LeakedSolo');
+  });
+
+  it('routes standalone rename and export to the standalone client routes', async () => {
+    useConversationsRuntimeCapabilities();
+    // Page 1 feeds the initial walk; page 2 feeds the post-rename refresh.
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo Two',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(rowActionButton(row, 'Rename')));
+    const input = container!.querySelector(
+      'input[aria-label="Rename: Solo"]',
+    ) as HTMLInputElement;
+    act(() => setInputValue(input, 'Solo Two'));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    expect(workspaceClient.renameStandaloneSession).toHaveBeenCalledWith(
+      'st1',
+      'Solo Two',
+    );
+    for (const call of workspaceClient.workspaceByCwd.mock.results) {
+      expect(call.value.updateSessionMetadata).not.toHaveBeenCalled();
+    }
+    const row2 = rows().find((tr) => tr.textContent?.includes('Solo Two'))!;
+    act(() => click(rowActionButton(row2, 'Export conversation record')));
+    await flushAsync();
+    expect(workspaceClient.exportStandaloneSession).toHaveBeenCalledWith(
+      'st1',
+      { format: 'html' },
+    );
+    for (const call of workspaceClient.workspaceByCwd.mock.results) {
+      expect(call.value.exportSession).not.toHaveBeenCalled();
+    }
+    expect(anchorClick).toHaveBeenCalled();
+  });
+
+  it('does not offer Bind PR on a standalone card', async () => {
+    useConversationsRuntimeCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    // Rename is available on the standalone card, but Bind PR is not: the
+    // standalone metadata route only accepts displayName.
+    expect(rowActionButton(row, 'Rename')).not.toBeNull();
+    expect(rowActionButton(row, 'Bind PR')).toBeNull();
+  });
+
+  it('routes standalone archive through the standalone client route', async () => {
+    useConversationsRuntimeCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+      { sessions: [] },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(rowActionButton(row, 'Archive')));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+    expect(workspaceClient.archiveStandaloneSessions).toHaveBeenCalledWith([
+      'st1',
+    ]);
+    expect(workspaceClient.archiveSessionsData).not.toHaveBeenCalled();
+    for (const call of workspaceClient.workspaceByCwd.mock.results) {
+      expect(call.value.archiveSessionsData).not.toHaveBeenCalled();
+    }
+  });
+
+  it('detaches the selected standalone session before archive succeeds', async () => {
+    useConversationsRuntimeCapabilities();
+    connectionState.sessionId = 'st1';
+    connectionState.sessionContext = { kind: 'standalone' };
+    connectionState.clientId = 'client-st1';
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+          }),
+        ],
+      },
+      { sessions: [] },
+    ];
+    let detached = false;
+    workspaceClient.detachSession.mockImplementation(
+      async (id: string, clientId: string) => {
+        expect(id).toBe('st1');
+        expect(clientId).toBe('client-st1');
+        detached = true;
+      },
+    );
+    workspaceClient.archiveStandaloneSessions.mockImplementation(
+      async (ids: string[]) => ({
+        archived: detached ? ids : [],
+        alreadyArchived: [],
+        notFound: [],
+        errors: detached
+          ? []
+          : [
+              {
+                sessionId: 'st1',
+                code: 'session_busy',
+                message: 'The standalone session is busy.',
+              },
+            ],
+      }),
+    );
+    render({ onCurrentSessionRemoved });
+    await flushAsync();
+
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(rowActionButton(row, 'Archive')));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    expect(confirm).not.toBeNull();
+    act(() => click(confirm));
+
+    await vi.waitFor(() => {
+      expect(onCurrentSessionRemoved).toHaveBeenCalledOnce();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledExactlyOnceWith(
+      'st1',
+      'client-st1',
+    );
+    expect(
+      workspaceClient.detachSession.mock.invocationCallOrder[0],
+    ).toBeLessThan(
+      workspaceClient.archiveStandaloneSessions.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('does not detach a different session during standalone archive', async () => {
+    useConversationsRuntimeCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st2', {
+            workspaceCwd: '/conv',
+            displayName: 'Other idle session',
+          }),
+        ],
+      },
+      { sessions: [] },
+    ];
+    render({ onCurrentSessionRemoved });
+    await flushAsync();
+
+    const row = rows().find((tr) =>
+      tr.textContent?.includes('Other idle session'),
+    )!;
+    act(() => click(rowActionButton(row, 'Archive')));
+    act(() =>
+      click(
+        document.querySelector(
+          '[data-slot="alert-dialog-action"]',
+        ) as HTMLElement,
+      ),
+    );
+
+    await vi.waitFor(() => {
+      expect(workspaceClient.archiveStandaloneSessions).toHaveBeenCalledOnce();
+    });
+    expect(workspaceClient.archiveStandaloneSessions).toHaveBeenCalledWith([
+      'st2',
+    ]);
+    expect(workspaceClient.detachSession).not.toHaveBeenCalled();
+    expect(onCurrentSessionRemoved).not.toHaveBeenCalled();
+  });
+
+  it('routes standalone delete through the standalone client route', async () => {
+    useConversationsRuntimeCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+      { sessions: [] },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    act(() => click(rowActionButton(row, 'Delete')));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+    expect(workspaceClient.deleteStandaloneSessions).toHaveBeenCalledWith([
+      'st1',
+    ]);
+    expect(workspaceClient.deleteSessionsData).not.toHaveBeenCalled();
+    for (const call of workspaceClient.workspaceByCwd.mock.results) {
+      expect(call.value.deleteSessionsData).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['per-session', 'request'] as const)(
+    'retains workspace and standalone delete failures for %s failures',
+    async (failure) => {
+      useConversationsRuntimeCapabilities();
+      sessionsState.sessions = [
+        session('primary', { displayName: 'Workspace row' }),
+      ];
+      standaloneListPage.mockResolvedValue({
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Standalone one',
+          }),
+          standaloneSession('st2', {
+            workspaceCwd: '/conv',
+            displayName: 'Standalone two',
+          }),
+        ],
+      });
+      workspaceClient.deleteSessionsData.mockResolvedValueOnce({
+        removed: [],
+        notFound: [],
+        errors: [{ sessionId: 'primary', error: 'workspace locked' }],
+      });
+      if (failure === 'request') {
+        workspaceClient.deleteStandaloneSessions.mockRejectedValueOnce(
+          new Error('solo unavailable'),
+        );
+      } else {
+        workspaceClient.deleteStandaloneSessions.mockResolvedValueOnce({
+          removed: [],
+          notFound: [],
+          errors: [
+            { sessionId: 'st1', message: 'solo locked' },
+            { sessionId: 'st2', message: 'solo busy' },
+          ],
+          fileCleanupPending: [],
+        });
+      }
+      render();
+      await flushAsync();
+      expect(rows()).toHaveLength(3);
+      act(() => click(selectAllCheckbox()));
+      act(() => click(footerButton('Delete')!));
+      act(() =>
+        click(
+          document.querySelector<HTMLElement>(
+            '[data-slot="alert-dialog-action"]',
+          )!,
+        ),
+      );
+      await flushAsync();
+
+      expect(
+        workspaceClient.deleteSessionsData,
+      ).toHaveBeenCalledExactlyOnceWith(['primary']);
+      expect(
+        workspaceClient.deleteStandaloneSessions,
+      ).toHaveBeenCalledExactlyOnceWith(['st1', 'st2']);
+      expect(container!.textContent).toContain(
+        `Failed to delete session: workspace locked; ${
+          failure === 'request' ? 'solo unavailable' : 'solo locked; solo busy'
+        }`,
+      );
+      expect(rows()).toHaveLength(3);
+    },
+  );
+
+  it('labels a standalone row "No workspace" instead of the internal root', async () => {
+    useConversationsRuntimeCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    const workspaceCell = row.querySelector(
+      '[data-web-shell-session-workspace]',
+    )!;
+    expect(workspaceCell.textContent).toBe('No workspace');
+    expect(workspaceCell.getAttribute('title')).toBe('No workspace');
+    await act(async () => click(rowActionButton(row, 'Details for Solo')));
+    const details = document.querySelector(
+      '[role="dialog"][aria-label="Solo"]',
+    ) as HTMLElement;
+    expect(details).not.toBeNull();
+    expect(details.textContent).toContain('No workspace');
+    expect(details.innerHTML).not.toContain('/conv');
+  });
+
+  it('labels the Conversations runtime facet "No workspace" in the workspace filter', async () => {
+    useConversationsRuntimeCapabilities();
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const trigger = container!.querySelector(
+      'button[aria-label^="Filter by workspace:"]',
+    ) as HTMLElement;
+    act(() => click(trigger));
+    const filterPanel = document.querySelector(
+      '[role="dialog"][aria-label="Filter by workspace"]',
+    ) as HTMLElement;
+    expect(filterPanel.textContent).toContain('No workspace');
+    expect(filterPanel.textContent).not.toContain('Conversations');
+  });
+
+  it('renames the open standalone session through the standalone route', async () => {
+    useConversationsRuntimeCapabilities();
+    connectionState.sessionId = 'st1';
+    connectionState.workspaceCwd = undefined;
+    connectionState.sessionContext = { kind: 'standalone' };
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+    ];
+    render();
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    expect(row.textContent).toContain('Current');
+    act(() => click(rowActionButton(row, 'Rename')));
+    const input = container!.querySelector(
+      'input[aria-label="Rename: Solo"]',
+    ) as HTMLInputElement;
+    act(() => setInputValue(input, 'Solo Two'));
+    act(() =>
+      input
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        ),
+    );
+    await flushAsync();
+    expect(workspaceClient.renameStandaloneSession).toHaveBeenCalledWith(
+      'st1',
+      'Solo Two',
+    );
+    expect(workspaceActions.renameSession).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['Archive', 'archiveStandaloneSessions'],
+    ['Delete', 'deleteStandaloneSessions'],
+  ] as const)(
+    'splits standalone %s batches at the route limit of 100 ids',
+    async (label, method) => {
+      useConversationsRuntimeCapabilities();
+      const many = Array.from({ length: 101 }, (_, index) =>
+        standaloneSession(`st-${index}`, {
+          workspaceCwd: '/conv',
+          displayName: `Solo ${index}`,
+        }),
+      );
+      standalonePages = [{ sessions: many }, { sessions: [] }];
+      render();
+      await flushAsync();
+      act(() => click(selectAllCheckbox()));
+      act(() => click(footerButton(label)!));
+      const confirm = document.querySelector(
+        '[data-slot="alert-dialog-action"]',
+      ) as HTMLElement;
+      act(() => click(confirm));
+      await flushAsync();
+      expect(workspaceClient[method]).toHaveBeenCalledTimes(2);
+      expect(workspaceClient[method]).toHaveBeenNthCalledWith(
+        1,
+        many.slice(0, 100).map((item) => item.sessionId),
+      );
+      expect(workspaceClient[method]).toHaveBeenNthCalledWith(
+        2,
+        many.slice(100).map((item) => item.sessionId),
+      );
+    },
+  );
+
+  it('marks the open standalone session as current and clears it on delete', async () => {
+    useConversationsRuntimeCapabilities();
+    connectionState.sessionId = 'st1';
+    connectionState.workspaceCwd = undefined;
+    connectionState.sessionContext = { kind: 'standalone' };
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('st1', {
+            workspaceCwd: '/conv',
+            displayName: 'Solo',
+            updatedAt: '2026-07-06T11:00:00.000Z',
+          }),
+        ],
+      },
+      { sessions: [] },
+    ];
+    render({ onCurrentSessionRemoved });
+    await flushAsync();
+    const row = rows().find((tr) => tr.textContent?.includes('Solo'))!;
+    expect(row.textContent).toContain('Current');
+    act(() => click(rowActionButton(row, 'Delete')));
+    const confirm = document.querySelector(
+      '[data-slot="alert-dialog-action"]',
+    ) as HTMLElement;
+    act(() => click(confirm));
+    await flushAsync();
+    expect(workspaceClient.deleteStandaloneSessions).toHaveBeenCalledWith([
+      'st1',
+    ]);
+    expect(onCurrentSessionRemoved).toHaveBeenCalledOnce();
+  });
+});
+
+describe('worktree snapshot restore in the session overview', () => {
+  const cwd = '/work/secondary';
+
+  function present(cardCanRestore = true): void {
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      features: [
+        ...(connectionState.capabilities?.features ?? []),
+        'session_worktree_restore_v1',
+      ],
+    };
+    sessionsState = {
+      sessions: [
+        session('removed-session', {
+          workspaceCwd: cwd,
+          worktree: {
+            slug: 'reclaimed',
+            path: `${cwd}/.qwen/worktrees/reclaimed`,
+            branch: '',
+            worktreeRemoved: {
+              archiveKey: 'removed-session.1.1.worktree-snapshot.tar.gz',
+            },
+            canRestore: cardCanRestore,
+          },
+        }),
+      ],
+      loading: false,
+    };
+    render();
+  }
+
+  function restoreButton(): HTMLButtonElement {
+    const button = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-restore-worktree]',
+    );
+    expect(button).not.toBeNull();
+    return button!;
+  }
+
+  function restoredClient() {
+    return {
+      sessionId: 'removed-session',
+      workspaceCwd: cwd,
+      clientId: 'restore-client',
+      state: { mode: 'replay-ready' },
+      lastEventId: 27,
+      eventEpoch: 'epoch-restore',
+      replaySnapshot: {
+        compactedReplay: [{ id: 1, v: 1, type: 'session_update', data: {} }],
+        liveJournal: [{ id: 27, v: 1, type: 'session_update', data: {} }],
+      },
+      replaySnapshotComplete: true,
+      historyHasMore: true,
+      historyAnchorRecordId: 'anchor-restore-1',
+      replayProjectionWatermark: 17,
+      replayDegraded: true,
+      restoredArtifacts: [],
+      detach: vi.fn(async () => undefined),
+    } as unknown as DaemonSessionClient & {
+      detach: ReturnType<typeof vi.fn>;
+    };
+  }
+
+  it.each(['row', 'title'] as const)(
+    'hands a hydrated restore to an ordinary %s open after catalog reload',
+    async (surface) => {
+      let finishReload = () => {};
+      sessionsReload.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finishReload = () => resolve(sessionsState.sessions);
+        }),
+      );
+      const restored = restoredClient();
+      const restore =
+        workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+      present();
+      const target =
+        surface === 'title'
+          ? titleTrigger(rows()[0]!)
+          : rows()[0]!.querySelectorAll('td')[2]!;
+      await act(async () => {
+        click(target);
+      });
+      expect(restore).toHaveBeenCalledExactlyOnceWith('removed-session', {
+        workspaceCwd: cwd,
+      });
+      expect(sessionsReload).toHaveBeenCalledOnce();
+      expect(onOpenSession).not.toHaveBeenCalled();
+      await act(async () => {
+        finishReload();
+      });
+      await vi.waitFor(() =>
+        expect(onOpenSession).toHaveBeenCalledExactlyOnceWith(
+          'removed-session',
+          cwd,
+          undefined,
+          restored,
+        ),
+      );
+      expect(restored.detach).not.toHaveBeenCalled();
+    },
+  );
+
+  it('detaches its restored client when the catalog reload fails', async () => {
+    sessionsReload.mockRejectedValueOnce(new Error('catalog unavailable'));
+    const restored = restoredClient();
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    present();
+
+    await act(async () => {
+      click(rows()[0]!.querySelectorAll('td')[2]!);
+    });
+
+    await vi.waitFor(() =>
+      expect(container!.textContent).toContain(
+        'Snapshot restore failed: catalog unavailable',
+      ),
+    );
+    expect(restored.detach).toHaveBeenCalledOnce();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('detaches a restored client instead of opening after the panel unmounts', async () => {
+    let finishReload = () => {};
+    sessionsReload.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finishReload = () => resolve(sessionsState.sessions);
+      }),
+    );
+    const restored = restoredClient();
+    workspaceActions.restoreWorktreeSession.mockResolvedValueOnce(restored);
+    present();
+
+    await act(async () => {
+      click(rows()[0]!.querySelectorAll('td')[2]!);
+    });
+    expect(sessionsReload).toHaveBeenCalledOnce();
+    act(() => root?.unmount());
+    root = null;
+    await act(async () => finishReload());
+
+    await vi.waitFor(() => expect(restored.detach).toHaveBeenCalledOnce());
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('does not ordinary-open a removed session whose snapshot is unavailable', () => {
+    workspaceClient.workspaceByCwd.mockClear();
+    present(false);
+    act(() => click(rows()[0]!.querySelectorAll('td')[2]!));
+    expect(container!.querySelector('[role="alert"]')?.textContent).toBe(
+      'Snapshot is unavailable for this workspace',
+    );
+    expect(workspaceClient.workspaceByCwd).not.toHaveBeenCalled();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('disables duplicate clicks while pending and opens the owning session after reload', async () => {
+    const restored = restoredClient();
+    let finish: () => void = () => {};
+    const pending = new Promise<DaemonSessionClient>((resolve) => {
+      finish = () => resolve(restored);
+    });
+    const restore =
+      workspaceActions.restoreWorktreeSession.mockReturnValueOnce(pending);
+    present();
+    const button = restoreButton();
+    expect(button.disabled).toBe(false);
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(
+      container!.querySelectorAll('[data-web-shell-session-restore-worktree]'),
+    ).toHaveLength(1);
+    expect(restore).toHaveBeenCalledOnce();
+    expect(restoreButton().disabled).toBe(true);
+    expect(restoreButton().getAttribute('aria-busy')).toBe('true');
+    expect(container!.textContent).toContain('Restoring…');
+    await act(async () => {
+      restoreButton().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(restore).toHaveBeenCalledOnce();
+    expect(restore).toHaveBeenCalledWith('removed-session', {
+      workspaceCwd: cwd,
+    });
+    expect(onOpenSession).not.toHaveBeenCalled();
+
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    await vi.waitFor(() =>
+      expect(onOpenSession).toHaveBeenCalledWith(
+        'removed-session',
+        cwd,
+        undefined,
+        restored,
+      ),
+    );
+    expect(restored.detach).not.toHaveBeenCalled();
+    expect(sessionsReload).toHaveBeenCalled();
+    expect(restoreButton().disabled).toBe(false);
+  });
+
+  it('does not present an unrelated export as worktree restoration', async () => {
+    connectionState.sessionId = 'removed-session';
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      features: [
+        ...(connectionState.capabilities?.features ?? []),
+        'session_export',
+      ],
+    };
+    connectionState.capabilities.workspaces = [
+      { id: 'primary', cwd: '/w', primary: true, trusted: true },
+      { id: 'secondary', cwd, primary: false, trusted: true },
+    ];
+    connectionState.capabilities.features?.push('workspace_session_export');
+    workspaceClient.workspaceByCwd.mockReturnValue({
+      exportSession: workspaceActions.exportSession,
+      listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+    });
+    const exportResult = {
+      content: '<html></html>',
+      filename: 'session.html',
+      mimeType: 'text/html',
+      format: 'html' as const,
+    };
+    let finish: () => void = () => {};
+    const pending = new Promise<typeof exportResult>((resolve) => {
+      finish = () => resolve(exportResult);
+    });
+    workspaceActions.exportSession.mockReturnValueOnce(pending);
+    present();
+
+    await act(async () => {
+      rowActionButton(rows()[0]!, 'Export conversation record').dispatchEvent(
+        new MouseEvent('click', { bubbles: true }),
+      );
+    });
+
+    expect(workspaceActions.exportSession).toHaveBeenCalledOnce();
+    expect(restoreButton().disabled).toBe(true);
+    expect(restoreButton().getAttribute('aria-busy')).toBeNull();
+    expect(restoreButton().textContent).not.toContain('Restoring…');
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    await vi.waitFor(() => expect(restoreButton().disabled).toBe(false));
+  });
+
+  it('shows failure without claiming the session opened, and releases busy state', async () => {
+    workspaceActions.restoreWorktreeSession.mockRejectedValueOnce(
+      new Error('damaged snapshot'),
+    );
+    present();
+    const button = restoreButton();
+    await act(async () => {
+      button.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    await vi.waitFor(() =>
+      expect(container!.textContent).toContain(
+        'Snapshot restore failed: damaged snapshot',
+      ),
+    );
+    expect(onOpenSession).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+  });
+
+  it('keeps an unavailable archive disabled instead of issuing a request', async () => {
+    workspaceClient.workspaceByCwd.mockClear();
+    present(false);
+    const button = restoreButton();
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute('aria-label')).toBe(
+      'Snapshot is unavailable for this workspace',
+    );
+    act(() => button.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    expect(workspaceClient.workspaceByCwd).not.toHaveBeenCalled();
+  });
+
+  it('does not enable restore without the daemon capability or without a removed state', async () => {
+    present();
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      features: (connectionState.capabilities?.features ?? []).filter(
+        (feature) => feature !== 'session_worktree_restore_v1',
+      ),
+    };
+    rerender({ manageLiveState: true });
+    const button = restoreButton();
+    expect(button.disabled).toBe(true);
+
+    sessionsState = {
+      sessions: [
+        session('healthy-session', {
+          workspaceCwd: cwd,
+          worktree: {
+            slug: 'healthy',
+            path: `${cwd}/.qwen/worktrees/healthy`,
+            branch: '',
+          },
+        }),
+      ],
+      loading: false,
+    };
+    rerender();
+    expect(
+      container!.querySelector('[data-web-shell-session-restore-worktree]'),
+    ).toBeNull();
+  });
+});
+
+describe('SessionOverviewPanel PR refresh in session details', () => {
+  it('refreshes open GitHub PRs for trusted primary and secondary sessions and withholds standalone, untrusted, and legacy daemons', async () => {
+    const refreshPrimary = vi.fn(async () => ({
+      number: 11,
+      url: 'https://github.com/o/r/pull/11',
+      state: 'open' as const,
+    }));
+    const refreshSecondary = vi.fn(async () => ({
+      number: 22,
+      url: 'https://github.com/o/r/pull/22',
+      state: 'open' as const,
+    }));
+    const originalByCwd =
+      workspaceClient.workspaceByCwd.getMockImplementation()!;
+    workspaceClient.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...originalByCwd(cwd),
+      refreshSessionPr: cwd === '/wsB' ? refreshSecondary : refreshPrimary,
+    }));
+
+    connectionState.capabilities = {
+      features: [
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_pr_refresh',
+        'standalone_sessions_v1',
+      ],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w-p', cwd: '/w', primary: true, trusted: true },
+        { id: 'w-b', cwd: '/wsB', primary: false, trusted: true },
+        { id: 'w-u', cwd: '/wsUntrusted', primary: false, trusted: false },
+      ],
+    };
+    sessionsState.sessions = [
+      session('s-primary', {
+        displayName: 'Primary PR',
+        workspaceCwd: '/w',
+        prs: [
+          {
+            number: 11,
+            url: 'https://github.com/o/r/pull/11',
+            state: 'open',
+          },
+        ],
+      }),
+      session('s-untrusted', {
+        displayName: 'Untrusted PR',
+        workspaceCwd: '/wsUntrusted',
+        prs: [
+          {
+            number: 33,
+            url: 'https://github.com/o/r/pull/33',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    otherWorkspaceSessions = {
+      '/wsB': [
+        session('s-secondary', {
+          displayName: 'Secondary PR',
+          workspaceCwd: '/wsB',
+          prs: [
+            {
+              number: 22,
+              url: 'https://github.com/o/r/pull/22',
+              state: 'open',
+            },
+          ],
+        }),
+      ],
+    };
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('s-standalone', {
+            displayName: 'Standalone PR',
+            prs: [
+              {
+                number: 44,
+                url: 'https://github.com/o/r/pull/44',
+                state: 'open',
+              },
+            ],
+          }),
+        ],
+      },
+    ];
+
+    render({ includeOtherWorkspaces: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const rowByLabel = (label: string) =>
+      rows().find((row) => row.textContent?.includes(label))!;
+
+    // Trusted primary session refreshes via /w and reconciles primary catalog.
+    sessionsReload.mockClear();
+    sessionCatalogController.refreshWorkspace.mockClear();
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Primary PR'), 'Details for Primary PR'),
+      ),
+    );
+    const primaryBtn = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-refresh]',
+    );
+    expect(primaryBtn).not.toBeNull();
+    await act(async () => {
+      click(primaryBtn!);
+      await Promise.resolve();
+    });
+    expect(refreshPrimary).toHaveBeenCalledWith('s-primary', 11);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/w',
+    );
+    expect(sessionsReload).toHaveBeenCalled();
+
+    // Trusted secondary session refreshes via /wsB and reconciles /wsB.
+    sessionCatalogController.refreshWorkspace.mockClear();
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Secondary PR'), 'Details for Secondary PR'),
+      ),
+    );
+    const secondaryBtn = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-refresh]',
+    );
+    expect(secondaryBtn).not.toBeNull();
+    await act(async () => {
+      click(secondaryBtn!);
+      await Promise.resolve();
+    });
+    expect(refreshSecondary).toHaveBeenCalledWith('s-secondary', 22);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/wsB',
+    );
+
+    // Untrusted workspace withholds refresh.
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Untrusted PR'), 'Details for Untrusted PR'),
+      ),
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+
+    // Standalone session withholds refresh.
+    await act(async () =>
+      click(
+        rowActionButton(
+          rowByLabel('Standalone PR'),
+          'Details for Standalone PR',
+        ),
+      ),
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+
+    // Older daemon advertising workspace_qualified_rest_core without
+    // session_pr_refresh withholds refresh.
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      features: [
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'standalone_sessions_v1',
+      ],
+    };
+    rerender({ includeOtherWorkspaces: true });
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Primary PR'), 'Details for Primary PR'),
+      ),
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
   });
 });

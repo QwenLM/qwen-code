@@ -22,7 +22,6 @@
  *   config.getMemoryManager().forget(projectRoot, query, options)
  *   config.getMemoryManager().getStatus(projectRoot)
  *   config.getMemoryManager().drain(options?)
- *   config.getMemoryManager().buildAutoMemoryPrompt(projectRoot)
  *
  * # Task records
  * Each scheduled operation is tracked as a lightweight MemoryTaskRecord.
@@ -34,12 +33,12 @@
  */
 
 import * as fs from 'node:fs/promises';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { Content, Part } from '@google/genai';
 import type { Config } from '../config/config.js';
 import { Storage } from '../config/storage.js';
-import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { canonicalToolName, ToolNames } from '../tools/tool-names.js';
 import {
@@ -58,13 +57,21 @@ import {
   isAnyAutoMemPath,
   isTeamAutoMemPath,
   isUserAutoMemPath,
+  type ProjectMemoryOwner,
 } from './paths.js';
-import {
-  getAutoMemoryConsolidationLockPath,
-  getAutoMemoryMetadataPath,
-} from './paths.js';
+import { getAutoMemoryConsolidationLockPath } from './paths.js';
 import { ensureAutoMemoryScaffold } from './store.js';
 import { runAutoMemoryExtract } from './extract.js';
+import {
+  getProjectMemoryQueueKey,
+  readProjectMemoryMetadata,
+  updateProjectMemoryMetadata,
+} from './project-commit.js';
+import {
+  EXTRACT_CADENCE_MAX_PENDING_ENTRIES,
+  EXTRACT_TAIL_ENTRIES,
+  getExtractNoopSkipTurns,
+} from './extract-cadence.js';
 import {
   runManagedAutoMemoryDream,
   type AutoMemoryDreamResult,
@@ -84,12 +91,6 @@ import {
   type ResolveRelevantAutoMemoryPromptOptions,
 } from './recall.js';
 import { getManagedAutoMemoryStatus } from './status.js';
-import {
-  buildManagedAutoMemoryPrompt,
-  type BuildMemoryPromptOptions,
-  type UserAutoMemorySection,
-  type TeamAutoMemorySection,
-} from './prompt.js';
 import { writeDreamManualRunToMetadata } from './dream.js';
 import { buildConsolidationTaskPrompt } from './dreamAgentPlanner.js';
 import {
@@ -102,7 +103,6 @@ import {
   rejectPendingSkill,
   type PendingSkill,
 } from './pending-skills.js';
-import type { AutoMemoryMetadata } from './types.js';
 import type { AutoMemoryDocumentCache } from './scan.js';
 import type { MemoryBodyCoverage } from './search-memory.js';
 import {
@@ -164,10 +164,47 @@ export interface MemoryTaskRecord {
 
 export interface ScheduleExtractParams {
   projectRoot: string;
+  projectMemoryOwner?: ProjectMemoryOwner;
   sessionId: string;
   history: Content[];
   now?: Date;
   config?: Config;
+  skippedHistory?: Content[];
+  /**
+   * Internal, #13004 only: raw-history index where `skippedHistory` was cut
+   * from the live history (the cursor base at skip time). Carried separately
+   * because a later carried settle moves the cadence entry's
+   * `lastExtractedLength` forward while the parked slice keeps the base it
+   * was cut at, and eviction of the slice from the captured tail is measured
+   * from the slice's own base.
+   */
+  skippedFrom?: number;
+  /**
+   * Internal, #13004 only: the parked snapshot a spliced `skippedHistory` was
+   * cut from. A request that waits in `extractQueued` re-checks this before
+   * running, because a concurrent run can consume that snapshot while it
+   * waits and replaying the orphaned slice would re-feed turns already
+   * extracted. Never set on a parked snapshot itself, so a flush replay is
+   * exempt by construction.
+   */
+  supplementedFrom?: ScheduleExtractParams;
+  /**
+   * Whether the turn's prompt stayed below the compaction warning threshold.
+   * Cadence skips (#13004) need `true`; near compaction every turn extracts.
+   */
+  belowCompactionWarn?: boolean;
+  /**
+   * Internal, #13004 flush only: threading the flush deadline into the fork
+   * so an abandoned run is cancelled instead of detaching past its boundary.
+   * Callers scheduling per-turn extractions never set this.
+   */
+  abortSignal?: AbortSignal;
+  /**
+   * Internal, #13004 flush only: this run replays a parked snapshot, whose
+   * history can be shorter than the cursor a later run already persisted, so
+   * its cursor write must not move that project cursor backwards.
+   */
+  flushReplay?: boolean;
 }
 
 export interface ScheduleSkillReviewParams {
@@ -410,6 +447,7 @@ function memoryWritePath(part: Part): string | undefined {
 function historyWritesToMemory(
   history: Content[],
   projectRoot: string,
+  owner?: ProjectMemoryOwner,
 ): boolean {
   const successfulCallIds = successfulFunctionCallIds(history);
   return history.some((msg) =>
@@ -444,7 +482,7 @@ function historyWritesToMemory(
       }
       return (
         filePath !== undefined &&
-        (isAnyAutoMemPath(filePath, projectRoot) ||
+        (isAnyAutoMemPath(filePath, projectRoot, owner) ||
           isTeamAutoMemPath(filePath, projectRoot))
       );
     }),
@@ -510,27 +548,6 @@ function isProcessRunning(pid: number): boolean {
   }
 }
 
-async function readDreamMetadata(
-  projectRoot: string,
-): Promise<AutoMemoryMetadata> {
-  const content = await fs.readFile(
-    getAutoMemoryMetadataPath(projectRoot),
-    'utf-8',
-  );
-  return JSON.parse(content) as AutoMemoryMetadata;
-}
-
-async function writeDreamMetadata(
-  projectRoot: string,
-  metadata: AutoMemoryMetadata,
-): Promise<void> {
-  await atomicWriteFile(
-    getAutoMemoryMetadataPath(projectRoot),
-    `${JSON.stringify(metadata, null, 2)}\n`,
-    { encoding: 'utf-8' },
-  );
-}
-
 function hoursSince(lastDreamAt: string | undefined, now: Date): number | null {
   if (!lastDreamAt) return null;
   const timestamp = Date.parse(lastDreamAt);
@@ -593,22 +610,12 @@ async function dreamLockExistsAt(lockPath: string): Promise<boolean> {
   return false;
 }
 
-async function dreamLockExists(projectRoot: string): Promise<boolean> {
-  return dreamLockExistsAt(getAutoMemoryConsolidationLockPath(projectRoot));
+async function acquireDreamLock(lockPath: string): Promise<void> {
+  await fs.writeFile(lockPath, String(process.pid), { flag: 'wx' });
 }
 
-async function acquireDreamLock(projectRoot: string): Promise<void> {
-  await fs.writeFile(
-    getAutoMemoryConsolidationLockPath(projectRoot),
-    String(process.pid),
-    { flag: 'wx' },
-  );
-}
-
-async function releaseDreamLock(projectRoot: string): Promise<void> {
-  await fs.rm(getAutoMemoryConsolidationLockPath(projectRoot), {
-    force: true,
-  });
+async function releaseDreamLock(lockPath: string): Promise<void> {
+  await fs.rm(lockPath, { force: true });
 }
 
 async function acquireUserDreamLock(): Promise<void> {
@@ -649,11 +656,80 @@ export class MemoryManager {
   private readonly inFlight = new Map<string, Promise<unknown>>();
 
   // ── Extract scheduling state ─────────────────────────────────────────────────
-  private readonly extractRunning = new Set<string>();
-  private readonly extractCurrentTaskId = new Map<string, string>();
-  private readonly extractQueued = new Map<
+  private static readonly activeExtracts = new Map<
     string,
-    { taskId: string; params: ScheduleExtractParams }
+    { taskId: string; owner: MemoryManager }
+  >();
+  private static readonly extractQueued = new Map<
+    string,
+    Map<
+      string,
+      { taskId: string; owner: MemoryManager; run: () => Promise<unknown> }
+    >
+  >();
+  // #13004 cadence, per session and in memory only. A session switch drops
+  // both ids' entries (discardExtractCadence), so /clear, /resume and /branch
+  // never inherit another session's skips.
+  private readonly extractCadence = new Map<
+    string,
+    {
+      projectRoot: string;
+      armed: boolean;
+      skips: number;
+      lastExtractedLength: number;
+      /**
+       * Sequence of the last run that consumed its history and settled the
+       * entry. Compared against a parked snapshot's sequence, not its
+       * length: lengths from different index spaces (a compaction between
+       * schedule and settle) prove nothing, order does (#13004).
+       */
+      lastSettledSeq?: number;
+      pending?: ScheduleExtractParams;
+    }
+  >();
+  // #13004 ordering stamps, in memory only. Every accepted run and every
+  // parked skip snapshot carries a per-manager monotonic sequence, so
+  // recordCadenceOutcome and the flush can tell which came first without
+  // comparing history lengths across a compaction.
+  private extractParamSeq = new WeakMap<ScheduleExtractParams, number>();
+  private nextExtractSeq = 0;
+  private stampExtractSeq<T extends ScheduleExtractParams>(params: T): T {
+    if (!this.extractParamSeq.has(params)) {
+      this.extractParamSeq.set(params, ++this.nextExtractSeq);
+    }
+    return params;
+  }
+  private seqOfExtractParams(
+    params: ScheduleExtractParams | undefined,
+  ): number {
+    return (params && this.extractParamSeq.get(params)) ?? 0;
+  }
+  /** Clone preserving the sequence: the flush replays the parked snapshot. */
+  private cloneExtractParams(
+    params: ScheduleExtractParams,
+    extra: Partial<ScheduleExtractParams>,
+  ): ScheduleExtractParams {
+    const clone = { ...params, ...extra };
+    const seq = this.extractParamSeq.get(params);
+    if (seq !== undefined) this.extractParamSeq.set(clone, seq);
+    return clone;
+  }
+  // Bumped by every cadence discard. An extraction that was in flight, or a
+  // trailing request already queued, when the discard lands drops its outcome:
+  // the discarded id can come back (/resume, or a failed resume restoring the
+  // old id), and must not be re-armed by a run the switch already left.
+  // Dropping an outcome only costs one arm. The epoch is captured where the
+  // request is queued, not where it starts, or a bump landing while it waits
+  // would be invisible to it.
+  private cadenceDiscardEpoch = 0;
+  // One shared flush run per session and snapshot (#13004), so overlapping
+  // boundaries over the same pending turns wait for one extraction instead of
+  // each passing on an entry the first one is already flushing, while a skip
+  // that lands behind a parked run gets its own run rather than the older
+  // one's answer. Each caller still applies its own timeout.
+  private readonly extractFlushRuns = new Map<
+    string,
+    { pending: ScheduleExtractParams; run: Promise<boolean> }
   >();
 
   // ── Skill-review in-flight dedup ─────────────────────────────────────────────
@@ -837,9 +913,10 @@ export class MemoryManager {
     if (this.isUnderMemoryPressure(params.config)) {
       return { status: 'skipped', skippedReason: 'memory_pressure' };
     }
+    const owner = params.config.getProjectMemoryOwner?.();
     const root =
       params.scope === 'project'
-        ? getAutoMemoryRoot(params.projectRoot)
+        ? getAutoMemoryRoot(params.projectRoot, owner)
         : params.scope === 'user'
           ? getUserAutoMemoryRoot()
           : getTeamAutoMemoryRoot(params.projectRoot);
@@ -848,6 +925,7 @@ export class MemoryManager {
         ? getProjectMetadataMigrationRoots(
             params.projectRoot,
             params.config.isTrustedFolder(),
+            owner,
           )
         : [root];
     const domain = `${params.scope}:${root}`;
@@ -891,6 +969,7 @@ export class MemoryManager {
               candidateRoot,
               params.scope,
               abortController.signal,
+              owner,
             ),
           ),
         ).then((scans) => scans.some((candidates) => candidates.length > 0)),
@@ -928,6 +1007,7 @@ export class MemoryManager {
         roots,
         params,
         abortController.signal,
+        owner,
       ),
     );
     return { status: 'scheduled', taskId: record.id, promise };
@@ -939,12 +1019,14 @@ export class MemoryManager {
     roots: readonly string[],
     params: ScheduleMetadataMigrationParams,
     abortSignal: AbortSignal,
+    owner?: ProjectMemoryOwner,
   ): Promise<MemoryTaskRecord> {
     const startedAt = Date.now();
     try {
       const result = await runMemoryMetadataMigration({
         config: params.config,
         projectRoot: params.projectRoot,
+        projectMemoryOwner: owner,
         roots,
         scope: params.scope,
         abortSignal,
@@ -1092,14 +1174,19 @@ export class MemoryManager {
    */
   async scheduleExtract(
     params: ScheduleExtractParams,
+    options: { bypassCadence?: boolean } = {},
   ): Promise<
     ReturnType<typeof runAutoMemoryExtract> extends Promise<infer T> ? T : never
   > {
+    const owner =
+      params.projectMemoryOwner ?? params.config?.getProjectMemoryOwner?.();
+    if (owner) params = { ...params, projectMemoryOwner: owner };
     const wroteUserMemory = latestHistoryWritesToUserMemory(params.history);
     if (
       historyWritesToMemory(
         latestTurnHistory(params.history) ?? params.history,
         params.projectRoot,
+        owner,
       )
     ) {
       const record = makeTaskRecord(
@@ -1115,6 +1202,14 @@ export class MemoryManager {
           historyLength: params.history.length,
         },
       });
+      // The main agent's write disarms cadence but does not cover earlier
+      // skipped turns. Keep that debt for the next extraction or close flush.
+      this.cadenceDiscardEpoch += 1;
+      const cadence = this.extractCadence.get(params.sessionId);
+      if (cadence) {
+        cadence.armed = false;
+        cadence.skips = 0;
+      }
       if (wroteUserMemory && params.config) {
         await this.recordUserMutation(
           params.projectRoot,
@@ -1132,26 +1227,102 @@ export class MemoryManager {
       } as never;
     }
 
-    if (this.extractRunning.has(params.projectRoot)) {
-      const currentTaskId = this.extractCurrentTaskId.get(params.projectRoot);
-      if (!currentTaskId) {
-        return {
-          touchedTopics: [],
-          skippedReason: 'already_running' as const,
-          cursor: {
-            sessionId: params.sessionId,
-            updatedAt: (params.now ?? new Date()).toISOString(),
-          },
-        } as never;
+    if (!options.bypassCadence && this.shouldSkipForCadence(params)) {
+      const record = makeTaskRecord(
+        'extract',
+        params.projectRoot,
+        params.sessionId,
+      );
+      this.storeWith(record, {
+        status: 'skipped',
+        progressText:
+          'Skipped: the last extraction saved nothing and recent turns still fit its window.',
+        metadata: {
+          skippedReason: 'cadence',
+          historyLength: params.history.length,
+        },
+      });
+      if (params.config) {
+        logMemoryExtract(
+          params.config,
+          new MemoryExtractEvent({
+            trigger: 'auto',
+            status: 'skipped',
+            skipped_reason: 'cadence',
+            patches_count: 0,
+            touched_topics: [],
+            duration_ms: 0,
+          }),
+        );
       }
+      return {
+        touchedTopics: [],
+        skippedReason: 'cadence' as const,
+        cursor: {
+          sessionId: params.sessionId,
+          updatedAt: (params.now ?? new Date()).toISOString(),
+        },
+      } as never;
+    }
 
-      const queued = this.extractQueued.get(params.projectRoot);
+    // Compaction and rewind shrink history without a session switch, so no
+    // discard fires. History only grows between this session's own requests,
+    // so a shorter one proves the parked snapshot predates the shrink. A flush
+    // replay is exempt: it runs a snapshot a newer skip replaced.
+    const cadenceNow = this.extractCadence.get(params.sessionId);
+    if (
+      !options.bypassCadence &&
+      cadenceNow?.pending !== undefined &&
+      params.history.length < cadenceNow.pending.history.length
+    ) {
+      delete cadenceNow.pending;
+    }
+
+    if (
+      cadenceNow?.pending &&
+      cadenceNow.projectRoot === params.projectRoot &&
+      params.history.length -
+        (cadenceNow.pending.skippedFrom ?? cadenceNow.lastExtractedLength) >
+        EXTRACT_TAIL_ENTRIES
+    ) {
+      // A long following turn can evict skipped turns from the captured tail.
+      // Measured from the snapshot's own base: a carried settle moves the
+      // entry's `lastExtractedLength` forward while the slice keeps the base
+      // it was cut at, so the entry's base both over-reports and
+      // under-reports what the tail still holds. Passing the whole slice is
+      // deliberate — the fork join drops the part the tail still holds, and
+      // only the captured tail itself can prove that coverage.
+      params = {
+        ...params,
+        skippedHistory: cadenceNow.pending.skippedHistory,
+        supplementedFrom: cadenceNow.pending,
+      };
+    }
+
+    // Stamp the accepted request before it can be queued or run: every
+    // completion below is ordered against parked snapshots by this sequence,
+    // never by history length (#13004).
+    params = this.stampExtractSeq(params);
+
+    const memoryRoot = getProjectMemoryQueueKey(
+      getAutoMemoryRoot(params.projectRoot, params.projectMemoryOwner),
+    );
+    const currentTaskId = MemoryManager.activeExtracts.get(memoryRoot)?.taskId;
+    if (currentTaskId) {
+      const queue = MemoryManager.extractQueued.get(memoryRoot) ?? new Map();
+      const queued = queue.get(params.sessionId);
+      const owner = queued?.owner ?? this;
+      const requestEpoch = owner.cadenceDiscardEpoch;
       if (queued) {
-        // Supersede the existing queued request with newer params
-        queued.params = params;
-        const queuedRecord = this.tasks.get(queued.taskId);
+        queued.run = AsyncLocalStorage.bind(() =>
+          owner.track(
+            queued.taskId,
+            owner.runExtract(queued.taskId, params, requestEpoch),
+          ),
+        );
+        const queuedRecord = owner.tasks.get(queued.taskId);
         if (queuedRecord) {
-          this.update(queuedRecord, {
+          owner.update(queuedRecord, {
             status: 'pending',
             progressText:
               'Updated trailing managed auto-memory extraction request while another extraction is running.',
@@ -1178,10 +1349,17 @@ export class MemoryManager {
             historyLength: params.history.length,
           },
         });
-        this.extractQueued.set(params.projectRoot, {
+        queue.set(params.sessionId, {
           taskId: record.id,
-          params,
+          owner: this,
+          run: AsyncLocalStorage.bind(() =>
+            this.track(
+              record.id,
+              this.runExtract(record.id, params, requestEpoch),
+            ),
+          ),
         });
+        MemoryManager.extractQueued.set(memoryRoot, queue);
       }
 
       return {
@@ -1201,6 +1379,431 @@ export class MemoryManager {
     );
     this.store(record);
     return this.track(record.id, this.runExtract(record.id, params)) as never;
+  }
+
+  /**
+   * #13004: skip this turn's extraction only when the previous run for the
+   * session engaged with memory and saved nothing, the skip budget is not
+   * spent, every unprocessed entry still fits the next run's history tail as
+   * measured at skip time, and the prompt is
+   * below the compaction warning. A skip records the turn as pending for
+   * {@link flushPendingExtract} and leaves the cursor untouched.
+   * Arming requires a completed run, so a skip can overlap this session's own
+   * extraction when that run is a trailing request with older history, and also
+   * when it is a direct run whose own gate returned false (see
+   * {@link recordCadenceOutcome}).
+   */
+  private shouldSkipForCadence(params: ScheduleExtractParams): boolean {
+    const budget = getExtractNoopSkipTurns();
+    const state = this.extractCadence.get(params.sessionId);
+    if (budget === 0 || !state?.armed || state.skips >= budget) return false;
+    // The pressure gate lives in `runExtract`, so a pressured turn can never
+    // fork. Recording it as a cadence skip would spend the experiment's budget
+    // and park a snapshot on a turn that was never eligible to extract; let the
+    // request through so `runExtract` records `memory_pressure` instead.
+    if (this.isUnderMemoryPressure(params.config)) return false;
+    // `/cd` and the daemon's `session/cd` relocate the project root without a
+    // session switch, so no discard fires and this entry outlives the project
+    // that earned it. An arm measured against one project's memory says
+    // nothing about the next one's, so it must not suppress a turn there.
+    if (state.projectRoot !== params.projectRoot) return false;
+    if (params.belowCompactionWarn !== true) return false;
+    // A second skip replaces the parked snapshot, so the span that must fit
+    // the next run's tail starts at the snapshot's own base when one is
+    // parked, not at the base a carried settle may have moved forward. The
+    // park is cut and stamped from that same base: a carried settle can leave
+    // `lastExtractedLength` past the live history, and slicing there would
+    // park an empty snapshot and drop the turns the entry still owes.
+    const pendingFrom = state.pending?.skippedFrom ?? state.lastExtractedLength;
+    const pendingEntries = params.history.length - pendingFrom;
+    if (
+      pendingEntries < 0 ||
+      pendingEntries > EXTRACT_CADENCE_MAX_PENDING_ENTRIES
+    ) {
+      return false;
+    }
+    state.skips += 1;
+    state.pending = this.stampExtractSeq({
+      ...params,
+      skippedHistory: params.history.slice(pendingFrom),
+      skippedFrom: pendingFrom,
+    });
+    return true;
+  }
+
+  private recordCadenceOutcome(
+    params: ScheduleExtractParams,
+    result: Awaited<ReturnType<typeof runAutoMemoryExtract>> | undefined,
+    startEpoch: number,
+  ): void {
+    // Both early returns below drop this run's outcome, but a completed run
+    // already persisted its own project's extract cursor by the time it lands
+    // here — `runAutoMemoryExtract` writes it before returning. Record what
+    // that write covers before either exit can leave the entry behind it, or a
+    // later flush replays a snapshot this run extracted and persists the
+    // cursor backwards, which the next run then reads as a reason to re-scan
+    // everything after it. Only the snapshot this run's own root parked is
+    // covered: after a `/cd` the entry belongs to the live root, whose newer
+    // snapshot this run never extracted (see the guard below).
+    // Coverage is an ordering test, not a length test: a run scheduled before
+    // the snapshot was parked cannot have seen its turns, and its
+    // `processedOffset` counts entries in its own (possibly pre-compaction)
+    // index space, so it must never delete that snapshot.
+    const runSeq = this.seqOfExtractParams(params);
+    // A replay can preserve a cursor ahead of its snapshot without consuming
+    // any turns. Only actual extraction progress establishes coverage.
+    const madeProgress = result?.madeGenuineProgress === true;
+    if (madeProgress && result && !result.skippedReason) {
+      const covered = this.extractCadence.get(params.sessionId);
+      if (
+        covered?.pending !== undefined &&
+        covered.pending.projectRoot === params.projectRoot &&
+        runSeq > this.seqOfExtractParams(covered.pending) &&
+        (result.cursor.processedOffset ?? 0) >= covered.pending.history.length
+      ) {
+        delete covered.pending;
+      }
+    }
+    if (startEpoch !== this.cadenceDiscardEpoch) return;
+    if (getExtractNoopSkipTurns() === 0) {
+      this.extractCadence.delete(params.sessionId);
+      return;
+    }
+    // A run that never forked because the runtime was under memory pressure
+    // says nothing about the cadence: keep the arm and its remaining budget for
+    // the next unpressured turn instead of taking the failed/unconsumed branch
+    // below, which would disarm it.
+    if (result?.skippedReason === 'memory_pressure') return;
+    // `/cd` relocates the live Config in place and fires no discard, so a run
+    // still in flight for the old root lands here afterwards. It describes
+    // another project's memory and must not re-key the entry or drop the
+    // snapshot the new root parked. Compare the live root, not the carried
+    // entry's, or the first run after a `/cd` could never re-arm the cadence.
+    const liveProjectRoot = params.config?.getProjectRoot?.();
+    if (
+      liveProjectRoot !== undefined &&
+      liveProjectRoot !== params.projectRoot
+    ) {
+      return;
+    }
+    // A failed, unconsumed, or never-forked run retries without dropping
+    // skipped history.
+    if (
+      !result ||
+      !madeProgress ||
+      (!result.skippedReason &&
+        (result.cursor.processedOffset ?? 0) < params.history.length)
+    ) {
+      const state = this.extractCadence.get(params.sessionId);
+      if (state) {
+        state.armed = false;
+        state.skips = 0;
+      }
+      return;
+    }
+    if (result.skippedReason) return;
+    // A snapshot parked after this run was scheduled cannot have been covered
+    // by it — whether the run is a trailing request with older history or a
+    // direct run a compaction made shorter than the parked snapshot. Keep
+    // that skipped turn pending rather than treating it as extracted, and
+    // keep its spent skip budget: the carried turn is still un-extracted, so
+    // refunding here would let a streak reach twice the documented N.
+    // Conversely, a snapshot parked before this run was scheduled is owed
+    // across this settle only when the coverage delete above did not already
+    // consume it.
+    const carried = this.extractCadence.get(params.sessionId);
+    const previous = carried?.pending;
+    // Root agreement is part of the debt test, not implied by the ordering:
+    // this settle re-keys the entry to `params.projectRoot`, and a snapshot
+    // parked under another root (`/cd` away and back while this run was in
+    // flight) must not follow the re-key — the supplement gate compares the
+    // entry's root alone and would splice foreign turns into this root's
+    // extraction, skip budget included.
+    const carry =
+      previous !== undefined &&
+      previous.projectRoot === params.projectRoot &&
+      runSeq < this.seqOfExtractParams(previous);
+    this.extractCadence.set(params.sessionId, {
+      projectRoot: params.projectRoot,
+      armed:
+        result.extractorEngaged === true && result.touchedTopics.length === 0,
+      skips: carry ? (carried?.skips ?? 0) : 0,
+      lastExtractedLength: params.history.length,
+      lastSettledSeq: runSeq,
+      ...(carry && { pending: previous }),
+    });
+  }
+
+  /**
+   * Turns a parked #13004 skip still owes the next extraction, in raw history
+   * entries; 0 when nothing is parked. Callers use it to report a boundary that
+   * is about to drop those turns rather than flush them.
+   */
+  pendingExtractTurns(sessionId: string): number {
+    return (
+      this.extractCadence.get(sessionId)?.pending?.skippedHistory?.length ?? 0
+    );
+  }
+
+  /**
+   * Runs one extraction for turns the cadence skipped, before an ACP session
+   * close discards them. Other boundaries (compaction, `/clear`, `/resume`,
+   * `/branch`, process exit) do not flush: the experiment accepts losing up to
+   * N skipped turns there. The extraction reads the session's cache-safe
+   * params and checks the live session id, so the caller awaits it while the
+   * session is still current.
+   *
+   * Resolves `true` only when the pending turns were extracted. Resolves
+   * `false` when this call did not settle within `timeoutMs`, when the run
+   * extracted nothing (skipped or threw — the turns stay recorded so a later
+   * boundary can retry them), when the snapshot went stale before it ran, and
+   * when the budget expired while the shared run was parked or mid-fork: the
+   * run is then abandoned — its scheduled extraction is aborted — rather
+   * than left to run after the caller has moved on, and the pending turns
+   * stay recorded for a later boundary.
+   * Overlapping calls for one session share a single run while keeping their
+   * own timeout. That shared run is tracked here, not in `inFlight`, so
+   * `drain()` does not wait for the flush wrapper itself — but the extraction
+   * it schedules goes through `scheduleExtract` and `track`, so `drain()` does
+   * wait for that extraction while it runs.
+   */
+  async flushPendingExtract(
+    sessionId: string,
+    timeoutMs: number,
+  ): Promise<boolean> {
+    const pending = this.extractCadence.get(sessionId)?.pending;
+    if (!pending) return true;
+    // Join a run only when it was started for this same snapshot: a skip that
+    // landed while an older run was parked replaced `pending`, and that run's
+    // answer describes turns this caller did not ask about.
+    let entry = this.extractFlushRuns.get(sessionId);
+    if (!entry || entry.pending !== pending) {
+      const deadline = Date.now() + timeoutMs;
+      const run = this.runPendingExtractFlush(sessionId, pending, deadline);
+      entry = { pending, run };
+      this.extractFlushRuns.set(sessionId, entry);
+      const started = entry;
+      void run.then(() => {
+        if (this.extractFlushRuns.get(sessionId) === started) {
+          this.extractFlushRuns.delete(sessionId);
+        }
+      });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        entry.run,
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => {
+            debugLogger.warn(
+              'Pending auto-memory extraction did not settle in time.',
+              sessionId,
+              timeoutMs,
+            );
+            resolve(false);
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Drops the #13004 cadence state of the sessions a switch leaves and enters.
+   * Skipped turns are not flushed there, and a resumed id must not inherit an
+   * earlier skip.
+   */
+  discardExtractCadence(...sessionIds: string[]): void {
+    this.cadenceDiscardEpoch += 1;
+    for (const sessionId of sessionIds) this.extractCadence.delete(sessionId);
+  }
+
+  /**
+   * #13004: drops only the parked skipped-turn snapshot of one session, where
+   * a history shrink no `scheduleExtract` gets to observe (compaction, then a
+   * turn ending cancelled) would otherwise leave it parked above the live
+   * history — and the flush's `bypassCadence` exempts its replay from the
+   * shrink guard that deletes observed shrinks. Unlike
+   * {@link discardExtractCadence} this does not bump the discard epoch, so
+   * other sessions' in-flight cadence outcomes in this manager survive it.
+   */
+  invalidatePendingExtract(sessionId: string, owner?: Config): void {
+    const state = this.extractCadence.get(sessionId);
+    if (!state) return;
+    // Ownership: the snapshot was cut from the history of the Config that
+    // scheduled it. A subagent's derived Config shares this manager and the
+    // base Config's session id while compacting a chat of its own, so its
+    // shrink says nothing about that history and must not drop the snapshot.
+    if (
+      owner !== undefined &&
+      state.pending?.config !== undefined &&
+      state.pending.config !== owner
+    ) {
+      return;
+    }
+    delete state.pending;
+  }
+
+  /**
+   * The shared body behind {@link flushPendingExtract}: waits for the project
+   * slot, then extracts the pending snapshot unless it went stale or the run
+   * outlived `deadline` (the creating caller's budget, which bounds the run
+   * itself, not only that caller's wait), and settles the cadence entry exactly
+   * once whenever it does run. A run abandoned for its deadline leaves the
+   * entry pending instead. Never rejects, so a boundary always gets a boolean.
+   */
+  private async runPendingExtractFlush(
+    sessionId: string,
+    pending: ScheduleExtractParams,
+    deadline: number,
+  ): Promise<boolean> {
+    // The deadline cancels the run, not only the wait: a budget that expires
+    // mid-fork aborts the extraction instead of letting it run against a
+    // Config the close path has since torn down. Abandoned outcomes resolve
+    // false below and leave the entry pending for a later boundary.
+    const controller = new AbortController();
+    const killer = setTimeout(
+      () => {
+        controller.abort();
+      },
+      Math.max(0, deadline - Date.now()),
+    );
+    try {
+      // This session's own in-flight or trailing extraction may hold the
+      // slot, and so can a run recorded for a session this Config has since
+      // left: `startNewSession()` mutates one canonical Config in place, so
+      // this manager outlives the session id, and both maps are keyed by
+      // memory root/taskId rather than by session. Wait for it and for any
+      // trailing request it starts.
+      const memoryRoot = getProjectMemoryQueueKey(
+        getAutoMemoryRoot(pending.projectRoot, pending.projectMemoryOwner),
+      );
+      for (;;) {
+        const running = MemoryManager.activeExtracts.get(memoryRoot);
+        const active = running?.owner.inFlight.get(running.taskId);
+        if (!active) break;
+        await active.catch(() => undefined);
+      }
+      // `pending.config` is the live Config, which `startNewSession()` mutates
+      // in place, so a flush that outlived its boundary would otherwise fork
+      // against the *incoming* session: both sides of the cache-safe mismatch
+      // guard move together and it never fires. The session this snapshot
+      // describes is gone, so drop it rather than keep its history alive for a
+      // retry no boundary will ever ask for.
+      const liveSessionId = pending.config?.getSessionId();
+      if (liveSessionId !== undefined && liveSessionId !== pending.sessionId) {
+        this.extractCadence.delete(sessionId);
+        return false;
+      }
+      // `/cd` mutates that same live Config in place too
+      // (`relocateWorkingDirectory`), and the fork's conversation comes from
+      // the session's cache-safe capture, not from this snapshot's history:
+      // running a snapshot earned in project A after the session moved to B
+      // would read B's turns against A's memory and write A's memory from
+      // them. The session-id guard above cannot see a relocation, so check
+      // the root the same way. Only refuse this snapshot: the session lives on
+      // across a `/cd`, so a skip in the new root can have parked a newer one
+      // behind this flush, and that one is still owed the run.
+      const liveProjectRoot = pending.config?.getProjectRoot?.();
+      if (
+        liveProjectRoot !== undefined &&
+        liveProjectRoot !== pending.projectRoot
+      ) {
+        if (this.extractCadence.get(sessionId)?.pending === pending) {
+          this.extractCadence.delete(sessionId);
+        }
+        return false;
+      }
+      // The deadline bounds the run, not only the wait: a flush that outlived
+      // its boundary must not fork an extraction the close path has already
+      // torn the Config down under. Leave the snapshot pending so a later
+      // boundary can retry the turns.
+      if (Date.now() >= deadline) {
+        // The loss is real at a close, where no later boundary comes: say so
+        // rather than returning false silently.
+        const owedTurns = pending.skippedHistory?.length ?? 0;
+        debugLogger.warn(
+          `#13004: the auto-memory flush expired before it could run; ${owedTurns} skipped turn(s) stay owed.`,
+          {
+            sessionId,
+            reason: 'flush_deadline_expired',
+            owedTurns,
+          },
+        );
+        return false;
+      }
+      // The entry no longer holds this snapshot: a newer run for the session
+      // completed while the slot was held (leaving its own coverage, or a
+      // dropped snapshot behind) or a newer skip replaced it. Either way the
+      // state it carries describes turns this run never extracted, and
+      // replaying it forks over content that was already covered and persists
+      // the cursor backwards, which the next run then reads as a reason to
+      // re-scan everything after it. A replacement that *shrank* under the
+      // snapshot (compaction, then another skip) is the same case: the length
+      // test below cannot see it, because a shrink rewrites the cursor
+      // downward while the parked snapshot keeps a length no live history has.
+      // Leave the newer entry alone; only clear one this snapshot still owns.
+      const state = this.extractCadence.get(sessionId);
+      // A deleted entry owns nothing: the snapshot was discarded while this
+      // run was parked (a session switch, compaction, or another flush's
+      // coverage), so replaying it would fork turns no live state claims and
+      // persist their cursor over the live one.
+      if (state === undefined || state.pending !== pending) return false;
+      // Staleness is an ordering test plus a length test: only a run
+      // scheduled AFTER this snapshot was parked can have covered it, and a
+      // bare length comparison mis-dates post-compaction settles (a run can
+      // carry a longer length from a different index space).
+      if (
+        state !== undefined &&
+        state.lastSettledSeq !== undefined &&
+        state.lastSettledSeq > this.seqOfExtractParams(pending) &&
+        state.lastExtractedLength >= pending.history.length
+      ) {
+        this.extractCadence.delete(sessionId);
+        return false;
+      }
+      const result = await this.scheduleExtract(
+        this.cloneExtractParams(pending, {
+          abortSignal: controller.signal,
+          flushReplay: true,
+        }),
+        {
+          bypassCadence: true,
+        },
+      );
+      // Nothing was extracted (session mismatch, memory pressure, a queued
+      // slot, or the throw below): keep the entry so the next boundary retries
+      // the same turns instead of a no-op consuming them.
+      if (
+        !result ||
+        result.madeGenuineProgress !== true ||
+        result.skippedReason ||
+        (result.cursor.processedOffset ?? 0) < pending.history.length
+      ) {
+        return false;
+      }
+      // The run re-armed the cadence under the session this boundary is
+      // leaving behind, and `/resume` restores that id — drop the entry so a
+      // resumed session inherits no skip. The next completed run re-arms from
+      // scratch, including on the compaction boundary, where the session
+      // lives on. Only when this snapshot still owns the entry: a skip that
+      // landed while this run was parked left a newer snapshot pending, and
+      // that one describes turns this run never extracted.
+      const settled = this.extractCadence.get(sessionId);
+      if (!settled?.pending || settled.pending === pending) {
+        this.extractCadence.delete(sessionId);
+      }
+      return true;
+    } catch (error) {
+      debugLogger.warn(
+        'Failed to flush pending auto-memory extraction.',
+        error,
+      );
+      return false;
+    } finally {
+      clearTimeout(killer);
+    }
   }
 
   /**
@@ -1224,10 +1827,13 @@ export class MemoryManager {
    * gate that ignores the stall would suppress consolidation forever. Shared
    * so the scheduled and manual paths cannot disagree on the key or the limit.
    */
-  private isProjectMigrationStalled(projectRoot: string): boolean {
+  private isProjectMigrationStalled(
+    projectRoot: string,
+    owner?: ProjectMemoryOwner,
+  ): boolean {
     return (
       (this.migrationStallCountByDomain.get(
-        `project:${getAutoMemoryRoot(projectRoot)}`,
+        `project:${getAutoMemoryRoot(projectRoot, owner)}`,
       ) ?? 0) >= MIGRATION_STALL_LIMIT
     );
   }
@@ -1235,11 +1841,33 @@ export class MemoryManager {
   private async runExtract(
     taskId: string,
     params: ScheduleExtractParams,
+    // Captured when the request was queued: a bump landing while it waited must
+    // discard its outcome too, and `finally` starts it after that bump.
+    queuedEpoch?: number,
   ): Promise<Awaited<ReturnType<typeof runAutoMemoryExtract>>> {
     const record = this.tasks.get(taskId)!;
 
-    this.extractCurrentTaskId.set(params.projectRoot, taskId);
-    this.extractRunning.add(params.projectRoot);
+    // A request that waited in `extractQueued` can outlive the parked snapshot
+    // its supplement was cut from: `recordCadenceOutcome` deletes that snapshot
+    // once a concurrent run covers it, and `startQueuedExtract` re-enters here
+    // without re-deriving anything. Replaying the orphaned slice would re-feed
+    // turns the covering run already extracted. A flush replay carries no
+    // stamp, so the slice the flush exists to extract survives this check.
+    const supplementedFrom = params.supplementedFrom;
+    if (
+      supplementedFrom !== undefined &&
+      this.extractCadence.get(params.sessionId)?.pending !== supplementedFrom
+    ) {
+      params = this.cloneExtractParams(params, {
+        skippedHistory: undefined,
+        supplementedFrom: undefined,
+      });
+    }
+
+    const memoryRoot = getProjectMemoryQueueKey(
+      getAutoMemoryRoot(params.projectRoot, params.projectMemoryOwner),
+    );
+    MemoryManager.activeExtracts.set(memoryRoot, { taskId, owner: this });
     this.update(record, {
       status: 'running',
       progressText: 'Running managed auto-memory extraction.',
@@ -1247,9 +1875,10 @@ export class MemoryManager {
     });
 
     const t0 = Date.now();
+    const cadenceEpoch = queuedEpoch ?? this.cadenceDiscardEpoch;
     try {
       // Memory-pressure gate. Checked inside try so the finally block
-      // always runs — extractRunning/extractCurrentTaskId are cleaned up
+      // always runs — activeExtracts is cleaned up
       // and startQueuedExtract is called regardless of the gate outcome.
       if (this.isUnderMemoryPressure(params.config)) {
         debugLogger.warn('Skipping extract: memory pressure too high.');
@@ -1282,6 +1911,7 @@ export class MemoryManager {
       }
 
       const result = await runAutoMemoryExtract(params);
+      this.recordCadenceOutcome(params, result, cadenceEpoch);
       if (result.touchedUserScope && params.config) {
         await this.recordUserMutation(
           params.projectRoot,
@@ -1323,6 +1953,7 @@ export class MemoryManager {
       return result;
     } catch (error) {
       const durationMs = Date.now() - t0;
+      this.recordCadenceOutcome(params, undefined, cadenceEpoch);
       this.update(record, {
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
@@ -1341,21 +1972,31 @@ export class MemoryManager {
       }
       throw error;
     } finally {
-      this.extractCurrentTaskId.delete(params.projectRoot);
-      this.extractRunning.delete(params.projectRoot);
-      void this.startQueuedExtract(params.projectRoot);
+      if (MemoryManager.activeExtracts.get(memoryRoot)?.taskId === taskId) {
+        MemoryManager.activeExtracts.delete(memoryRoot);
+      }
+      // A queued extraction has no caller left to inform: scheduleExtract
+      // already returned a 'queued' result, and the task record plus the
+      // telemetry event carry the failure. Without this handler the rejection
+      // reaches the process-wide unhandledRejection handler.
+      void this.startQueuedExtract(memoryRoot).catch((error: unknown) => {
+        debugLogger.warn(
+          'Failed to run queued managed auto-memory extraction.',
+          error,
+        );
+      });
     }
   }
 
-  private async startQueuedExtract(projectRoot: string): Promise<void> {
-    if (this.extractRunning.has(projectRoot)) return;
-    const queued = this.extractQueued.get(projectRoot);
-    if (!queued) return;
-    this.extractQueued.delete(projectRoot);
-    await this.track(
-      queued.taskId,
-      this.runExtract(queued.taskId, queued.params),
-    );
+  private async startQueuedExtract(memoryRoot: string): Promise<void> {
+    if (MemoryManager.activeExtracts.has(memoryRoot)) return;
+    const queue = MemoryManager.extractQueued.get(memoryRoot);
+    const next = queue?.entries().next().value;
+    if (!queue || !next) return;
+    const [sessionId, request] = next;
+    queue.delete(sessionId);
+    if (queue.size === 0) MemoryManager.extractQueued.delete(memoryRoot);
+    await request.run();
   }
 
   // ─── Skill review ─────────────────────────────────────────────────────────────
@@ -1502,6 +2143,7 @@ export class MemoryManager {
     if (!params.config || !params.config.getManagedAutoDreamEnabled()) {
       return { status: 'skipped', skippedReason: 'disabled' };
     }
+    const owner = params.config.getProjectMemoryOwner?.();
 
     // Also skip dream under memory pressure — dream does its own
     // structuredClone of full history, and shouldn't add extra pressure
@@ -1518,6 +2160,7 @@ export class MemoryManager {
     // even pay for the candidate scan.
     const projectMigrationStalled = this.isProjectMigrationStalled(
       params.projectRoot,
+      owner,
     );
     if (
       params.config.getStructuredMemoryRecallEnabled() &&
@@ -1528,8 +2171,14 @@ export class MemoryManager {
           getProjectMetadataMigrationRoots(
             params.projectRoot,
             params.config.isTrustedFolder(),
+            owner,
           ).map((root) =>
-            scanMemoryMetadataMigrationCandidates(root, 'project'),
+            scanMemoryMetadataMigrationCandidates(
+              root,
+              'project',
+              undefined,
+              owner,
+            ),
           ),
         ).catch((error: unknown) => {
           // A root that cannot be scanned (a symlinked or unreadable
@@ -1555,8 +2204,8 @@ export class MemoryManager {
     const minSessions =
       params.minSessionsBetweenDreams ?? DEFAULT_AUTO_DREAM_MIN_SESSIONS;
 
-    await ensureAutoMemoryScaffold(params.projectRoot, now);
-    const metadata = await readDreamMetadata(params.projectRoot);
+    await ensureAutoMemoryScaffold(params.projectRoot, now, owner);
+    const metadata = await readProjectMemoryMetadata(params.projectRoot, owner);
 
     if (metadata.lastDreamSessionId === params.sessionId) {
       return { status: 'skipped', skippedReason: 'same_session' };
@@ -1593,9 +2242,13 @@ export class MemoryManager {
     // on the dialog), the lock file is still on disk and dreamLockExists()
     // would silently suppress every subsequent dream until next process
     // start. Force-clean it here so the same session recovers.
+    const lockPath = getAutoMemoryConsolidationLockPath(
+      params.projectRoot,
+      owner,
+    );
     if (this.dreamLockReleaseFailed) {
       await fs
-        .rm(getAutoMemoryConsolidationLockPath(params.projectRoot), {
+        .rm(lockPath, {
           force: true,
         })
         .catch(() => {
@@ -1605,12 +2258,12 @@ export class MemoryManager {
         });
       this.dreamLockReleaseFailed = false;
     }
-    if (await dreamLockExists(params.projectRoot)) {
+    if (await dreamLockExistsAt(lockPath)) {
       return { status: 'skipped', skippedReason: 'locked' };
     }
 
     // Deduplication — only one dream per projectRoot at a time
-    const dedupeKey = `${DREAM_TASK_TYPE}:${params.projectRoot}`;
+    const dedupeKey = `${DREAM_TASK_TYPE}:${lockPath}`;
     const existingId = this.dreamInFlightByKey.get(dedupeKey);
     if (existingId) {
       return {
@@ -1647,7 +2300,15 @@ export class MemoryManager {
 
     const promise = this.track(
       record.id,
-      this.runDream(record, dedupeKey, params, now, abortController.signal),
+      this.runDream(
+        record,
+        dedupeKey,
+        params,
+        now,
+        abortController.signal,
+        lockPath,
+        owner,
+      ),
     );
 
     return { status: 'scheduled', taskId: record.id, promise };
@@ -1880,11 +2541,13 @@ export class MemoryManager {
     params: ScheduleDreamParams,
     now: Date,
     abortSignal: AbortSignal,
+    lockPath: string,
+    owner?: ProjectMemoryOwner,
   ): Promise<MemoryTaskRecord> {
     const dreamStartMs = Date.now();
     try {
       try {
-        await acquireDreamLock(params.projectRoot);
+        await acquireDreamLock(lockPath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
           this.update(record, {
@@ -1904,6 +2567,7 @@ export class MemoryManager {
           now,
           params.config,
           abortSignal,
+          { projectMemoryOwner: owner },
         );
         // Defense-in-depth: runForkedAgent maps cancelled fork-agents
         // to a resolved `{status: 'cancelled'}` rather than a rejection.
@@ -1979,20 +2643,21 @@ export class MemoryManager {
         // bumped lastDreamAt and may re-fire — same trade as the
         // original best-effort behavior.
         try {
-          const nextMetadata = await readDreamMetadata(params.projectRoot);
-          nextMetadata.lastDreamAt = now.toISOString();
-          nextMetadata.lastDreamSessionId = params.sessionId;
-          nextMetadata.updatedAt = now.toISOString();
-          nextMetadata.lastDreamTouchedTopics = result.touchedTopics;
-          nextMetadata.lastDreamStatus =
-            result.touchedTopics.length > 0 ? 'updated' : 'noop';
-          // Mirror the manual /dream path's reset so the two write
-          // sites don't drift. The field is currently dead code on
-          // main (only ever written, never read) but keeping the two
-          // paths in sync avoids surprises if a future change starts
-          // reading it.
-          nextMetadata.recentSessionIdsSinceDream = [];
-          await writeDreamMetadata(params.projectRoot, nextMetadata);
+          await updateProjectMemoryMetadata(
+            params.projectRoot,
+            now,
+            (metadata) => {
+              const iso = now.toISOString();
+              if (metadata.lastDreamAt && metadata.lastDreamAt > iso) return;
+              metadata.lastDreamAt = iso;
+              metadata.lastDreamSessionId = params.sessionId;
+              metadata.lastDreamTouchedTopics = result.touchedTopics;
+              metadata.lastDreamStatus =
+                result.touchedTopics.length > 0 ? 'updated' : 'noop';
+              metadata.recentSessionIdsSinceDream = [];
+            },
+            owner,
+          );
         } catch (metaError) {
           const message =
             metaError instanceof Error ? metaError.message : String(metaError);
@@ -2013,7 +2678,7 @@ export class MemoryManager {
         // session start via the staleness sweep, so swallowing the
         // error here doesn't risk a permanently-stuck lock.
         try {
-          await releaseDreamLock(params.projectRoot);
+          await releaseDreamLock(lockPath);
         } catch (lockError) {
           const message =
             lockError instanceof Error ? lockError.message : String(lockError);
@@ -2357,7 +3022,11 @@ export class MemoryManager {
       projectRoot,
       matches,
       now,
-      options,
+      {
+        abortSignal: options.abortSignal,
+        projectMemoryOwner: options.config?.getProjectMemoryOwner?.(),
+        trustedProject: options.config?.isTrustedFolder?.(),
+      },
     );
     if (result.touchedScopes.includes('user') && options.config) {
       await this.recordUserMutation(
@@ -2399,34 +3068,8 @@ export class MemoryManager {
   // ─── Status ───────────────────────────────────────────────────────────────────
 
   /** Return a full status snapshot for the given project's memory. */
-  getStatus(projectRoot: string) {
-    return getManagedAutoMemoryStatus(projectRoot, this);
-  }
-
-  // ─── Prompt build ─────────────────────────────────────────────────────────────
-
-  /**
-   * Build the managed auto-memory section of the system prompt. This is the
-   * volatile prompt layer — it is rewritten in-session on every memory save,
-   * so callers must keep it after the stable/context layers. When
-   * `userSection` is provided, the prompt teaches the model to route saves
-   * between the project dir and the user (cross-project) dir using the
-   * per-type scope guidance.
-   */
-  buildAutoMemoryPrompt(
-    memoryDir: string,
-    indexContent?: string | null,
-    userSection?: UserAutoMemorySection,
-    teamSection?: TeamAutoMemorySection,
-    options?: BuildMemoryPromptOptions,
-  ): string {
-    return buildManagedAutoMemoryPrompt(
-      memoryDir,
-      indexContent,
-      userSection,
-      teamSection,
-      options,
-    );
+  getStatus(projectRoot: string, owner?: ProjectMemoryOwner) {
+    return getManagedAutoMemoryStatus(projectRoot, this, owner);
   }
 
   // ─── Dream utilities ──────────────────────────────────────────────────────────
@@ -2439,8 +3082,9 @@ export class MemoryManager {
     projectRoot: string,
     sessionId: string,
     now?: Date,
+    owner?: ProjectMemoryOwner,
   ): Promise<void> {
-    return writeDreamManualRunToMetadata(projectRoot, sessionId, now);
+    return writeDreamManualRunToMetadata(projectRoot, sessionId, now, owner);
   }
 
   /**
@@ -2457,8 +3101,12 @@ export class MemoryManager {
     config: Config,
     sessionId: string,
     now = new Date(),
+    abortSignal?: AbortSignal,
   ): Promise<AutoMemoryDreamResult> {
-    await ensureAutoMemoryScaffold(projectRoot, now);
+    abortSignal?.throwIfAborted();
+    const owner = config.getProjectMemoryOwner?.();
+    const lockPath = getAutoMemoryConsolidationLockPath(projectRoot, owner);
+    await ensureAutoMemoryScaffold(projectRoot, now, owner);
     const alreadyRunning: AutoMemoryDreamResult = {
       touchedTopics: [],
       createdEntries: 0,
@@ -2478,22 +3126,20 @@ export class MemoryManager {
     // scheduleDream: best-effort, and only when the leak is ours, so a lock
     // held by a genuinely running dream still reports 'already running'.
     if (this.dreamLockReleaseFailed) {
-      await fs
-        .rm(getAutoMemoryConsolidationLockPath(projectRoot), { force: true })
-        .catch(() => {
-          // Best-effort recovery — fall through to the existence check.
-        });
+      await fs.rm(lockPath, { force: true }).catch(() => {
+        // Best-effort recovery — fall through to the existence check.
+      });
       this.dreamLockReleaseFailed = false;
     }
     // Mirror scheduleDream's sweep: acquireDreamLock creates with 'wx', so
     // it fails on ANY existing lock — including one orphaned by a crashed
     // CLI. Sweep by holder liveness first or that lock blocks /dream for
     // the whole session; the EEXIST branch below stays as the race backstop.
-    if (await dreamLockExists(projectRoot)) {
+    if (await dreamLockExistsAt(lockPath)) {
       return alreadyRunning;
     }
     try {
-      await acquireDreamLock(projectRoot);
+      await acquireDreamLock(lockPath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
         return alreadyRunning;
@@ -2505,16 +3151,17 @@ export class MemoryManager {
         projectRoot,
         now,
         config,
-        undefined,
+        abortSignal,
         {
           trigger: 'manual',
           recordMetadata: true,
           sessionId,
+          projectMemoryOwner: owner,
           // The manual gate in dream.ts cannot read the stall counter itself;
           // without this it would keep refusing /dream for the life of the
           // process once the migration gave up, while telling the user a
           // migration is pending.
-          migrationStalled: this.isProjectMigrationStalled(projectRoot),
+          migrationStalled: this.isProjectMigrationStalled(projectRoot, owner),
         },
       );
     } finally {
@@ -2523,7 +3170,7 @@ export class MemoryManager {
       // next scheduleDream force-clean the leaked lock instead of reporting
       // 'locked' until the staleness window expires.
       try {
-        await releaseDreamLock(projectRoot);
+        await releaseDreamLock(lockPath);
       } catch (error) {
         this.dreamLockReleaseFailed = true;
         const message = error instanceof Error ? error.message : String(error);
@@ -2547,9 +3194,14 @@ export class MemoryManager {
 
   /** Reset all extract scheduling state. Call from afterEach in tests. */
   resetExtractStateForTests(): void {
-    this.extractRunning.clear();
-    this.extractCurrentTaskId.clear();
-    this.extractQueued.clear();
+    MemoryManager.activeExtracts.clear();
+    MemoryManager.extractQueued.clear();
+    this.extractCadence.clear();
+    this.extractFlushRuns.clear();
+    // Bump (never re-zero) the discard epoch: a run that started before the
+    // reset holds the old value and would otherwise pass the guard and re-arm
+    // an id this helper just cleared.
+    this.cadenceDiscardEpoch += 1;
   }
 
   /** Reset all dream scheduling state. */

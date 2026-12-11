@@ -47,6 +47,13 @@ PRs are exempt):
 **When in doubt, escalate. Better to wrongly escalate than to wrongly
 approve.**
 
+## Module-specific Instructions
+
+Before changing `packages/managed-agent-server/**`, read its
+[AGENTS.md](packages/managed-agent-server/AGENTS.md). It supplements
+these repository-wide rules with Java verification and service constraints;
+the common design, self-audit, and PR workflows still apply.
+
 ## Common Commands
 
 ### Building
@@ -69,7 +76,8 @@ Runs the CLI via `tsx` with `DEV=true`. Changes to `packages/core` or
 `packages/cli` are reflected immediately without rebuilding. Browser Use reuses
 its built runtime, like other compiled workspace dependencies. After editing
 Browser Use, run `npm run build --workspace=@qwen-code/browser-use` to rebuild
-and stage its runtime for dev. Normal `npm install` prepares it automatically.
+its runtime for dev. A normal `corepack pnpm install` prepares it
+automatically.
 
 ### Unit Testing
 
@@ -151,7 +159,7 @@ ANSI output streams asynchronously.
 ### Linting & Formatting
 
 ```bash
-npm run lint       # ESLint check
+npm run lint       # Oxlint + ESLint checks
 npm run lint:fix   # Auto-fix lint issues
 npm run format     # Prettier formatting
 npm run typecheck  # TypeScript type checking
@@ -170,7 +178,13 @@ npm run preflight  # Full check: clean → install → format → lint → build
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
 - **Tests**: Collocated with source (`file.test.ts` next to `file.ts`),
-  vitest framework
+  vitest framework. Prefer keeping test files under ~1,000 lines by splitting
+  new topic suites into sibling `file.<topic>.test.ts` files (reusing shared
+  helpers) rather than appending to large files. CI emits an advisory warning
+  for new test files over 1,000 lines or net additions of 80+ lines to existing
+  files over 1,000 lines, and blocks new test files over 2,500 lines or net
+  additions of >30 lines to existing files over 2,500 lines (editing existing
+  assertions stays allowed; maintainers can bypass with `large-test-approved`).
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.
@@ -218,15 +232,24 @@ npm run preflight  # Full check: clean → install → format → lint → build
 2. **Test plan for behavioral changes** — write an E2E test plan in
    `.qwen/e2e-tests/` when the change affects user-observable behavior. Dry-run
    against the global `qwen` CLI first to confirm the baseline.
-3. **Build, typecheck, and test before declaring done**:
+3. **Update workflow meta-tests when changing CI definitions** — if you edit
+   `.github/workflows/*.yml`, run
+   `grep -R ".github/workflows/<filename>.yml" scripts/tests/` and update every
+   `scripts/tests/*.test.js` that parses the changed file. These tests pin
+   trigger shape and failure-routing contracts; leaving them stale turns a
+   workflow change into a red main CI run.
+4. **Build, typecheck, and test before declaring done**:
    `npm run build && npm run typecheck`, plus unit tests for the files you
-   changed.
-4. **Self-audit before declaring done** — read the full diff you are about
+   changed. Changes confined to `packages/managed-agent-server/`
+   follow its local Maven verification instructions instead. Cross-language
+   changes require both the affected Java checks and the TypeScript checks
+   above. Documentation-only changes require formatting and reference checks.
+5. **Self-audit before declaring done** — read the full diff you are about
    to ship, including new untracked files, in open-ended passes, not hunting
    for anything specific. Then verify each change, and each green test you
    rely on as evidence, presuming it wrong (a passing test can assert the
    wrong thing). Stop after two consecutive clean passes — a clean pass is
-   evidence about that pass, not the code. A fix re-runs step 3, resets the
+   evidence about that pass, not the code. A fix re-runs step 4, resets the
    clean-pass count, and gets a further pass over the updated diff — never
    exit on a pass that found something. If five passes bring no convergence,
    say so instead of declaring done. Scale to the diff: one clean, careful
@@ -248,6 +271,8 @@ Project-specific rules for `/review`. The skill loads this section verbatim (by
 its `## Code Review` heading) and hands it to every review agent, so keep it to
 things a reviewer of _this_ codebase must check — not general advice.
 
+- **Apply module-specific review rules.** Read any nested `AGENTS.md` that
+  applies to the reviewed files and include its `## Code Review` rules.
 - **Verify a finding against the exact reviewed commit before reporting it.**
   Read the lines you are about to cite. A Critical that quotes code not present at
   the commit under review is worse than no finding — it blocks the author over
@@ -284,6 +309,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   must include linked English and Chinese versions with matching structure,
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
+- **Defer new named third-party provider listings to a maintainer.** Treat
+  setup guides, endpoint examples, and signup links that recommend a provider
+  in official docs as endorsement decisions under the
+  [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
+  A maintainer must confirm eligibility and vetting before approval, including
+  for docs-only PRs. Generic protocol documentation can follow normal review.
 
 ## GitHub Operations
 
@@ -305,6 +336,13 @@ or manual REST calls.
   (tmux) mode, MCP server testing, and API traffic inspection. The
   `test-engineer` agent invokes this skill internally — you typically don't
   need to use it directly.
+- **Disposable background services** (throwaway servers, proxies, workers):
+  never leave one running across turns; cap its output (bounded `ulimit -f`,
+  the service's own log file rather than a shell redirect); confirm the
+  process is gone before deleting its state. A background wrapper's
+  "terminated by signal 9" kills only the wrapper — re-check the real child.
+  For disposable MySQL, see
+  [managed-agent-server](packages/managed-agent-server/AGENTS.md).
 
 ## Submitting PRs
 

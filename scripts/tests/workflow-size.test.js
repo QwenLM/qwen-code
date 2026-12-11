@@ -234,13 +234,12 @@ describe('workflow size growth ratchet', () => {
   });
 });
 
-// The gate script's `declare -A baseline=()` needs bash 4+. The merge-queue
-// macOS lane ships bash 3.2, where the assoc-array errors leave the ratchet
-// failing open, so probe the capability rather than the platform: that lane
-// must skip instead of reporting red on a script it cannot execute.
-const bashSupportsAssocArrays =
-  spawnSync('bash', ['-c', 'declare -A t=()'], { stdio: 'ignore' }).status ===
-  0;
+// The gate script's associative arrays need bash 4+. Probe the capability
+// so the full execution suite only runs with a supported interpreter.
+const bashProbe = spawnSync('bash', ['-c', 'declare -A t=()'], {
+  stdio: 'ignore',
+});
+const bashSupportsAssocArrays = bashProbe.status === 0;
 // The stale-baseline fixtures commit their base with git. Only the fixtures
 // need it — the strict-path tests above run on a git-less runner too, so
 // gate the git block separately instead of folding git into this skip.
@@ -272,6 +271,44 @@ const hermeticGateEnv = (dir) => {
     GIT_CONFIG_GLOBAL: gitconfigPath,
   });
 };
+
+// BASH_VERSINFO[0] is read-only, so a real 3.2 interpreter cannot be faked on
+// a newer bash. The guard is a pure predicate on that value, so the gate is
+// run from a copy reporting bash 3. Every lane can then prove the fail-closed
+// branch; skipping it on bash-4 hosts left that branch unwitnessed once the
+// macOS scripts lane gained a bash 4.
+it.skipIf(process.platform === 'win32' || !bashSupportsAssocArrays)(
+  'rejects unsupported Bash instead of passing a workflow growth violation',
+  () => {
+    const dir = mkdtempSync(join(tmpdir(), 'workflow-size-old-bash-'));
+    try {
+      const fixtureDir = join(dir, WORKFLOW_DIR);
+      mkdirSync(fixtureDir, { recursive: true });
+      writeFileSync(join(fixtureDir, 'example.yml'), 'a'.repeat(5000));
+      writeFileSync(join(fixtureDir, '.size-baseline'), '10 example.yml\n');
+      const oldBashGate = join(dir, 'check-workflow-size-bash3.sh');
+      const gateSource = readFileSync(gatePath, 'utf8');
+      expect(gateSource).toContain('BASH_VERSINFO[0] < 4');
+      writeFileSync(
+        oldBashGate,
+        gateSource.replace('BASH_VERSINFO[0] < 4', '3 < 4'),
+      );
+
+      const result = spawnSync('bash', [oldBashGate], {
+        cwd: dir,
+        encoding: 'utf8',
+        env: hermeticGateEnv(dir),
+      });
+
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('requires Bash 4 or newer');
+      expect(result.stderr).not.toContain('declare:');
+      expect(result.stdout).not.toContain('every workflow file is under');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 // Both fetch-arm fixtures need the same shape: a bare origin whose base
 // commit sits behind an unrelated tip, so a depth-1 clone of the tip lacks

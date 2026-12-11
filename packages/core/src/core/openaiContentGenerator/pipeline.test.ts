@@ -16,6 +16,7 @@ import {
 } from '@google/genai';
 import type { ErrorHandler, PipelineConfig } from './types.js';
 import {
+  chatChunkContentChars,
   ContentGenerationPipeline,
   NonSSEResponseError,
   StreamContentError,
@@ -25,6 +26,7 @@ import {
 import { OpenAIContentConverter } from './converter.js';
 import { toolCallArgumentsWereIncomplete } from '../incomplete-tool-call-args.js';
 import { openaiRequestCaptureContext } from './requestCaptureContext.js';
+import { observeRequestDispatch } from '../loggingContentGenerator/request-dispatch.js';
 import { StreamingToolCallParser } from './streamingToolCallParser.js';
 import type { Config } from '../../config/config.js';
 import {
@@ -37,8 +39,11 @@ import { determineProvider } from './index.js';
 import { DefaultOpenAICompatibleProvider } from './provider/default.js';
 import { DashScopeOpenAICompatibleProvider } from './provider/dashscope.js';
 import {
+  DEFAULT_OPENAI_BASE_URL,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_MAX_LIFETIME_MS,
+  STREAM_PROGRESS_MIN_CHARS,
+  STREAM_PROGRESS_WINDOW_MS,
   MAX_STREAM_GUARD_TIMEOUT_MS,
   QWEN_STREAM_IDLE_TIMEOUT_MS_ENV,
   QWEN_STREAM_MAX_LIFETIME_MS_ENV,
@@ -57,11 +62,18 @@ import {
   resolveBaseUrl,
 } from '../../providers/provider-config.js';
 import { DeepSeekOpenAICompatibleProvider } from './provider/deepseek.js';
+import { getBuiltinDeepSeekReasoning } from '../deepseek-reasoning.js';
 import { fnCall } from '../../test-utils/model-fixtures.js';
+import { getErrorStatus } from '../../utils/errors.js';
+import { retryContext } from '../../utils/retryContext.js';
+import { resolveModelPreferenceReasoning } from '../../models/model-preferences.js';
 
 const mockReportOpenAiRequest = vi.hoisted(() => vi.fn());
 const mockReportOpenAiResponse = vi.hoisted(() => vi.fn());
 const mockReportOpenAiChunk = vi.hoisted(() => vi.fn());
+const mockPipelineWarn = vi.hoisted(() => vi.fn());
+/** Span attribute writes made through the attempt handle, keyed as recorded. */
+const mockSpanAttributes = vi.hoisted(() => new Map<string, unknown>());
 
 vi.mock('./converter.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./converter.js')>();
@@ -79,6 +91,19 @@ vi.mock('./converter.js', async (importOriginal) => {
   };
 });
 vi.mock('openai');
+vi.mock('../../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return tag === 'OPENAI_PIPELINE'
+        ? { ...logger, warn: mockPipelineWarn }
+        : logger;
+    },
+  };
+});
 vi.mock('../../telemetry/loggers.js', () => ({
   logProtocolTagSanitized: vi.fn(),
 }));
@@ -257,6 +282,11 @@ function expectStopWithUsage(response: GenerateContentResponse) {
 }
 
 describe('ContentGenerationPipeline', () => {
+  const httpResponse = (
+    headers: Record<string, string>,
+    body: ReadableStream | null = null,
+  ) => ({ headers: new Headers(headers), status: 200, body }) as Response;
+
   let pipeline: ContentGenerationPipeline;
   let mockConfig: PipelineConfig;
   let mockProvider: OpenAICompatibleProvider;
@@ -268,8 +298,12 @@ describe('ContentGenerationPipeline', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mockSpanAttributes.clear();
+    activeHandle = attemptHandle();
+    mockReportOpenAiRequest.mockReturnValue(activeHandle);
 
     mockClient = {
+      baseURL: DEFAULT_OPENAI_BASE_URL,
       chat: {
         completions: {
           create: vi.fn(),
@@ -320,6 +354,26 @@ describe('ContentGenerationPipeline', () => {
   });
 
   const createMock = () => mockClient.chat.completions.create as Mock;
+
+  /**
+   * The handle the pipeline is given for one attempt. `recordResponseAttribute`
+   * is the only member the OpenRouter capture uses, so it records into a map
+   * rather than standing up a real span.
+   */
+  const attemptHandle = () => ({
+    controller: {
+      recordResponseAttribute: (
+        handle: unknown,
+        key: string,
+        value: unknown,
+      ) => {
+        if (handle !== activeHandle) return;
+        mockSpanAttributes.set(key, value);
+      },
+    },
+    generation: 1,
+  });
+  let activeHandle: ReturnType<typeof attemptHandle> | undefined;
 
   /** The body the SDK received on its `index`-th create() call. */
   const sentBody = (index = 0) => createMock().mock.calls.at(index)![0];
@@ -430,6 +484,32 @@ describe('ContentGenerationPipeline', () => {
     return pipeline.executeStream(request, promptId);
   }
 
+  it('preserves an explicit DashScope samplingParams.tool_stream opt-out', async () => {
+    const model = 'qwen3.8-max';
+    pipelineWith({
+      model,
+      baseUrl: DASHSCOPE_URL,
+      enableCacheControl: false,
+      enableRequestMetadata: false,
+      samplingParams: { tool_stream: false },
+    });
+    mockCliConfig = {
+      getContentGeneratorConfig: () => mockContentGeneratorConfig,
+    } as Config;
+    pipelineOnProvider(DashScopeOpenAICompatibleProvider);
+    mockForcedTool();
+
+    await collect(
+      await streamFrom(streamOf(), userRequest(model, forcedToolConfig(false))),
+    );
+
+    expect(sentBody()).toMatchObject({
+      stream: true,
+      tools: [{ type: 'function', function: { name: 'respond_in_schema' } }],
+      tool_stream: false,
+    });
+  });
+
   /** Makes the chunk converter return `responses`, one per call. */
   function convertChunksTo(...responses: GenerateContentResponse[]) {
     const convert = mockConverter.convertOpenAIChunkToLlm as Mock;
@@ -455,6 +535,34 @@ describe('ContentGenerationPipeline', () => {
   /** Makes every chunk conversion return `response`. */
   const convertEveryChunkTo = (response: GenerateContentResponse) =>
     (mockConverter.convertOpenAIChunkToLlm as Mock).mockReturnValue(response);
+
+  /**
+   * Runs `body` with the real chunk converter installed on the module-level
+   * stub, then puts the factory default back. That stub is shared with every
+   * later test in this file and the top-level `vi.clearAllMocks()` clears
+   * calls without uninstalling implementations, so an explicit restore is what
+   * keeps the suite order-independent.
+   */
+  async function withRealChunkConverter(
+    body: () => Promise<void>,
+    parsingOptions: Record<string, boolean> = {
+      contentOnlyThinkingTagLeaks: true,
+    },
+  ) {
+    const actual =
+      await vi.importActual<typeof import('./converter.js')>('./converter.js');
+    vi.mocked(
+      OpenAIContentConverter.convertOpenAIChunkToLlm,
+    ).mockImplementation(actual.OpenAIContentConverter.convertOpenAIChunkToLlm);
+    mockProvider.getResponseParsingOptions = vi
+      .fn()
+      .mockReturnValue(parsingOptions);
+    try {
+      await body();
+    } finally {
+      vi.mocked(OpenAIContentConverter.convertOpenAIChunkToLlm).mockReset();
+    }
+  }
 
   /** Streams `chunks` (an Error item throws) and collects what is yielded. */
   const streamed = async (...chunks: unknown[]) =>
@@ -592,6 +700,46 @@ describe('ContentGenerationPipeline', () => {
             config: { toolResultContentFormat: 'parts' },
             expected: { toolResultContentFormat: 'string' },
           },
+        'should auto-select Data URI audio encoding on DashScope-compatible endpoints':
+          {
+            overrides: {},
+            config: {
+              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            },
+            expected: { useAudioDataUri: true },
+          },
+        'should auto-select raw base64 audio encoding on non-DashScope OpenAI-compatible endpoints':
+          {
+            overrides: {},
+            config: {
+              baseUrl: 'https://api.openai.com/v1',
+            },
+            expected: { useAudioDataUri: false },
+          },
+        'should auto-select raw base64 audio encoding on local SGLang/vLLM endpoints':
+          {
+            overrides: {},
+            config: {
+              baseUrl: 'http://127.0.0.1:8000/v1',
+            },
+            expected: { useAudioDataUri: false },
+          },
+        'should let provider useAudioDataUri overrides take precedence over endpoint detection':
+          {
+            overrides: { useAudioDataUri: false },
+            config: {
+              baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+            },
+            expected: { useAudioDataUri: false },
+          },
+        'should let provider useAudioDataUri=true override non-DashScope endpoints':
+          {
+            overrides: { useAudioDataUri: true },
+            config: {
+              baseUrl: 'https://api.openai.com/v1',
+            },
+            expected: { useAudioDataUri: true },
+          },
       }),
     )('%s', async (_title, { overrides, config, expected }) => {
       Object.assign(mockContentGeneratorConfig, config);
@@ -643,12 +791,36 @@ describe('ContentGenerationPipeline', () => {
       expect(mockConverter.convertLlmToolsToOpenAI).toHaveBeenCalledWith(
         request.config!.tools,
         'auto',
+        false,
       );
       expect(createMock()).toHaveBeenCalledWith(
         expect.objectContaining({ tools: mockTools }),
         expect.objectContaining({ signal: undefined }),
       );
     });
+
+    it.each([
+      { baseUrl: DASHSCOPE_URL, clientUrl: DASHSCOPE_URL, enabled: true },
+      { baseUrl: undefined, clientUrl: DASHSCOPE_URL, enabled: true },
+      { baseUrl: '', clientUrl: DEFAULT_OPENAI_BASE_URL, enabled: false },
+    ])(
+      'sets schema opening to $enabled for SDK endpoint $clientUrl (configured: $baseUrl)',
+      async ({ baseUrl, clientUrl, enabled }) => {
+        const request = userRequest('qwen4-max', {
+          tools: [{ functionDeclarations: [{ name: 'test-function' }] }],
+        });
+        mockClient.baseURL = clientUrl;
+        (mockConverter.convertLlmToolsToOpenAI as Mock).mockResolvedValue([]);
+
+        await executeWith({ baseUrl }, request);
+
+        expect(mockConverter.convertLlmToolsToOpenAI).toHaveBeenCalledWith(
+          request.config!.tools,
+          'auto',
+          enabled,
+        );
+      },
+    );
 
     it('should skip empty tools array in request', async () => {
       // tools: [] must NOT reach the API request
@@ -757,6 +929,14 @@ describe('ContentGenerationPipeline', () => {
             model: 'qwen3.8-max',
             extraBody: { reasoning_effort: 'high' },
             includeThoughts: false,
+            expectedReasoningEffort: 'none',
+            expectedToolChoice: 'required',
+          },
+        'emit the tier-native disable shape for unconfigured qwen3.8-flash side queries':
+          {
+            model: 'qwen3.8-flash',
+            includeThoughts: false,
+            expectedThinking: undefined,
             expectedReasoningEffort: 'none',
             expectedToolChoice: 'required',
           },
@@ -870,28 +1050,158 @@ describe('ContentGenerationPipeline', () => {
       });
     });
 
-    it('never ships the max tier to the tiered DashScope family end to end', async () => {
-      // `/effort max` persists the tier in config, so a raw pass-through 400s
-      // on this and every later request of the session: through the real
-      // provider, the wire body must carry the tier capped at xhigh.
+    it.each([
+      'qwen3.8-max',
+      'qwen-latest-series-invite-202610-m6',
+      'qwen4-plus',
+    ])(
+      'never ships the max tier to the tiered DashScope family end to end (%s)',
+      async (model) => {
+        // `/effort max` persists the tier in config, so a raw pass-through 400s
+        // on this and every later request of the session: through the real
+        // provider, the wire body must carry the tier capped at xhigh.
+        const apiCall = await executeWith(
+          {
+            baseUrl: DASHSCOPE_URL,
+            model,
+            authType: AuthType.QWEN_OAUTH,
+            reasoning: { effort: 'max' },
+          },
+          userRequest(model, {
+            thinkingConfig: { includeThoughts: true },
+          }),
+          'prompt-id',
+          DashScopeOpenAICompatibleProvider,
+        );
+
+        // The tier ships alone — no competing nested knob.
+        expectFields(apiCall, {
+          reasoning_effort: 'xhigh',
+          reasoning: undefined,
+        });
+      },
+    );
+
+    it('clamps qwen4 non-thinking output to the 131072 range', async () => {
+      // The auto budget is sized for thinking mode (262144, ceiling-exempt).
+      // With thinking disabled the non-thinking cap is 131072, so a short
+      // prompt must not ship the thinking-sized max_tokens (400 range error).
       const apiCall = await executeWith(
         {
           baseUrl: DASHSCOPE_URL,
-          model: 'qwen3.8-max',
+          model: 'qwen4-max',
           authType: AuthType.QWEN_OAUTH,
-          reasoning: { effort: 'max' },
+          samplingParams: undefined,
+          reasoning: false,
         },
-        userRequest('qwen3.8-max', {
-          thinkingConfig: { includeThoughts: true },
-        }),
+        userRequest('qwen4-max'),
         'prompt-id',
         DashScopeOpenAICompatibleProvider,
       );
-
-      // The tier ships alone — no competing nested knob.
       expectFields(apiCall, {
-        reasoning_effort: 'xhigh',
-        reasoning: undefined,
+        reasoning_effort: 'none',
+        max_tokens: 131072,
+      });
+    });
+
+    it('keeps the qwen4 thinking-mode output budget above the non-thinking cap', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: DASHSCOPE_URL,
+          model: 'qwen4-max',
+          authType: AuthType.QWEN_OAUTH,
+          samplingParams: undefined,
+          reasoning: { effort: 'high' },
+        },
+        userRequest('qwen4-max', { thinkingConfig: { includeThoughts: true } }),
+        'prompt-id',
+        DashScopeOpenAICompatibleProvider,
+      );
+      expectFields(apiCall, {
+        reasoning_effort: 'high',
+        max_tokens: 262144,
+      });
+    });
+
+    it('clamps an explicit user max_tokens to the non-thinking cap when thinking is off', async () => {
+      // samplingParams merge into the base request before the reasoning
+      // shaping, so the clamp bounds an explicit user ceiling too — it only
+      // shrinks the value, never raises it.
+      const apiCall = await executeWith(
+        {
+          baseUrl: DASHSCOPE_URL,
+          model: 'qwen4-max',
+          authType: AuthType.QWEN_OAUTH,
+          samplingParams: { max_tokens: 200000 },
+          reasoning: false,
+        },
+        userRequest('qwen4-max'),
+        'prompt-id',
+        DashScopeOpenAICompatibleProvider,
+      );
+      expectFields(apiCall, {
+        reasoning_effort: 'none',
+        max_tokens: 131072,
+      });
+    });
+
+    it('clamps a provider output-budget key to the non-thinking cap when thinking is off', async () => {
+      // The budget can travel under max_completion_tokens (samplingParams
+      // escape hatch) instead of max_tokens; the non-thinking clamp must
+      // bound that key too, not just max_tokens.
+      const apiCall = await executeWith(
+        {
+          baseUrl: DASHSCOPE_URL,
+          model: 'qwen4-max',
+          authType: AuthType.QWEN_OAUTH,
+          samplingParams: { max_completion_tokens: 262144 },
+          reasoning: false,
+        },
+        userRequest('qwen4-max'),
+        'prompt-id',
+        DashScopeOpenAICompatibleProvider,
+      );
+      expectFields(apiCall, {
+        reasoning_effort: 'none',
+        max_completion_tokens: 131072,
+      });
+    });
+
+    it('keeps an explicit provider output-budget key below the non-thinking cap', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: DASHSCOPE_URL,
+          model: 'qwen4-max',
+          authType: AuthType.QWEN_OAUTH,
+          samplingParams: { max_completion_tokens: 50000 },
+          reasoning: false,
+        },
+        userRequest('qwen4-max'),
+        'prompt-id',
+        DashScopeOpenAICompatibleProvider,
+      );
+      expectFields(apiCall, {
+        reasoning_effort: 'none',
+        max_completion_tokens: 50000,
+      });
+    });
+
+    it('does not apply the qwen4-max non-thinking cap to other qwen4 routes', async () => {
+      const apiCall = await executeWith(
+        {
+          baseUrl: DASHSCOPE_URL,
+          model: 'qwen4-plus',
+          authType: AuthType.QWEN_OAUTH,
+          samplingParams: { max_completion_tokens: 200000 },
+          reasoning: false,
+        },
+        userRequest('qwen4-plus'),
+        'prompt-id',
+        DashScopeOpenAICompatibleProvider,
+      );
+      expectFields(apiCall, {
+        reasoning_effort: 'none',
+        max_completion_tokens: 200000,
       });
     });
 
@@ -1184,6 +1494,334 @@ describe('ContentGenerationPipeline', () => {
       expect(mockErrorHandler.handle).not.toHaveBeenCalled();
     });
 
+    it('returns a required-thinking error on a single attempt', async () => {
+      const model = 'qwen3.8-max-preview';
+      pipelineWith({
+        baseUrl: TOKEN_PLAN_URL,
+        model,
+        extra_body: { enable_thinking: true },
+      });
+      providerAdds({ enable_thinking: true });
+      mockCompletion();
+      const error = requiredThinkingError();
+      createMock().mockRejectedValueOnce(error);
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        singleAttempt: true,
+      };
+
+      await expect(
+        retryContext.run(context, () =>
+          pipeline.execute(sideQuery(model), 'side-query:mod-model-complete'),
+        ),
+      ).rejects.toBe(error);
+      expect(createMock()).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ reasoning_effort: 'none' }),
+        expect.objectContaining({ maxRetries: 0 }),
+      );
+    });
+
+    it('recovers on the pinned model and preserves a later explicit disable', async () => {
+      const model = 'qwen3.8-max-preview';
+      pipelineWith({ baseUrl: TOKEN_PLAN_URL, model });
+      providerAdds({ enable_thinking: true });
+      mockCompletion();
+      const error = requiredThinkingError();
+      createMock().mockRejectedValueOnce(error);
+      const context = {
+        attempt: 1,
+        retryTotalDelayMs: 0,
+        requestSetupMs: 0,
+        singleAttempt: true,
+      };
+
+      await retryContext.run({ ...context, requiredThinking: 'retry' }, () =>
+        pipeline.execute(sideQuery(model), 'generation:implicit-effort'),
+      );
+      createMock().mockRejectedValueOnce(error);
+      await expect(
+        retryContext.run(
+          { ...context, requiredThinking: 'preserve-disable' },
+          () => pipeline.execute(sideQuery(model), 'generation:disable'),
+        ),
+      ).rejects.toBe(error);
+
+      expect(createMock().mock.calls).toEqual([
+        [
+          expect.objectContaining({ model, reasoning_effort: 'none' }),
+          expect.objectContaining({ maxRetries: 0 }),
+        ],
+        [
+          expect.objectContaining({ model, enable_thinking: true }),
+          expect.objectContaining({ maxRetries: 0 }),
+        ],
+        [
+          expect.objectContaining({ model, reasoning_effort: 'none' }),
+          expect.objectContaining({ maxRetries: 0 }),
+        ],
+      ]);
+    });
+
+    it('flips explicit extra_body.enable_thinking to false on custom non-Qwen gateways when thoughts are disabled', async () => {
+      const model = 'custom-reasoning-model';
+      providerAdds({ enable_thinking: true });
+
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://custom-gateway.example.com/v1',
+          model,
+          extra_body: { enable_thinking: true },
+        },
+        sideQuery(model),
+      );
+
+      expect(apiCall.enable_thinking).toBe(false);
+    });
+
+    it('flips explicit chat_template_kwargs.enable_thinking to false on custom non-Qwen gateways while preserving sibling keys', async () => {
+      const model = 'custom-reasoning-model';
+      providerAdds({
+        chat_template_kwargs: { enable_thinking: true, preserve_flag: 'yes' },
+      });
+
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://custom-gateway.example.com/v1',
+          model,
+          extra_body: {
+            chat_template_kwargs: {
+              enable_thinking: true,
+              preserve_flag: 'yes',
+            },
+          },
+        },
+        sideQuery(model),
+      );
+
+      expect(apiCall.chat_template_kwargs).toEqual({
+        enable_thinking: false,
+        preserve_flag: 'yes',
+      });
+    });
+
+    it('does not invent enable_thinking on custom non-Qwen gateways that did not declare it', async () => {
+      const model = 'custom-plain-model';
+
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://custom-gateway.example.com/v1',
+          model,
+        },
+        sideQuery(model),
+      );
+
+      expect(apiCall.enable_thinking).toBeUndefined();
+      expect(apiCall.chat_template_kwargs).toBeUndefined();
+    });
+
+    it('keeps explicit extra_body.enable_thinking true when thinkingMandatory is set on a custom gateway', async () => {
+      const model = 'custom-mandatory-model';
+      providerAdds({ enable_thinking: true });
+
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://custom-gateway.example.com/v1',
+          model,
+          thinkingMandatory: true,
+          extra_body: { enable_thinking: true },
+        },
+        sideQuery(model),
+      );
+
+      expect(apiCall.enable_thinking).toBe(true);
+    });
+
+    it('learns required thinking and retries when a custom gateway rejects the flipped enable_thinking: false', async () => {
+      const model = 'custom-secretly-mandatory-model';
+      pipelineWith({
+        baseUrl: 'https://custom-gateway.example.com/v1',
+        model,
+        extra_body: { enable_thinking: true },
+      });
+      providerAdds({ enable_thinking: true });
+      mockCompletion();
+      createMock().mockRejectedValueOnce(
+        requiredThinkingError('enable_thinking must be true for this model'),
+      );
+
+      await pipeline.execute(sideQuery(model), 'side-query:chat-compression');
+
+      const calls = createMock().mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0][0].enable_thinking).toBe(false);
+      expect(calls[1][0].enable_thinking).toBe(true);
+    });
+
+    it('drops conflicting extra_body.enable_thinking when a gateway-native disable switch is already emitted', async () => {
+      const model = 'deepseek-chat';
+      providerAdds({
+        enable_thinking: true,
+        chat_template_kwargs: { enable_thinking: true },
+      });
+
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://api.deepseek.com/v1',
+          model,
+          extra_body: {
+            enable_thinking: true,
+            chat_template_kwargs: { enable_thinking: true },
+          },
+        },
+        sideQuery(model),
+      );
+
+      expect(apiCall.thinking).toEqual({ type: 'disabled' });
+      expect(apiCall.enable_thinking).toBeUndefined();
+      expect(apiCall.chat_template_kwargs).toBeUndefined();
+    });
+
+    it('drops conflicting chat_template_kwargs.enable_thinking on OpenRouter while keeping sibling keys', async () => {
+      const model = 'anthropic/claude-sonnet-4';
+      providerAdds({
+        enable_thinking: true,
+        chat_template_kwargs: { enable_thinking: true, keep_me: 1 },
+      });
+
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://openrouter.ai/api/v1',
+          model,
+          extra_body: {
+            enable_thinking: true,
+            chat_template_kwargs: { enable_thinking: true, keep_me: 1 },
+          },
+        },
+        sideQuery(model),
+      );
+
+      expect(apiCall.reasoning).toEqual({ enabled: false });
+      expect(apiCall.enable_thinking).toBeUndefined();
+      expect(apiCall.chat_template_kwargs).toEqual({ keep_me: 1 });
+    });
+
+    it('flips enable_thinking and retries on required-thinking error during executeStream', async () => {
+      const model = 'custom-stream-mandatory-model';
+      pipelineWith({
+        baseUrl: 'https://custom-gateway.example.com/v1',
+        model,
+        extra_body: { enable_thinking: true },
+      });
+      providerAdds({ enable_thinking: true });
+      convertChunksTo(finishOf([{ text: 'ok' }]));
+      createMock()
+        .mockRejectedValueOnce(
+          requiredThinkingError('enable_thinking must be true for this model'),
+        )
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield {
+              id: 'chatcmpl-stream-1',
+              object: 'chat.completion.chunk',
+              created: 1,
+              model,
+              choices: [
+                {
+                  index: 0,
+                  delta: { content: 'ok' },
+                  finish_reason: 'stop',
+                },
+              ],
+            };
+          })(),
+        );
+
+      const stream = await pipeline.executeStream(
+        sideQuery(model),
+        'side-query:chat-compression',
+      );
+      const chunks = [];
+      for await (const chunk of stream) {
+        chunks.push(chunk);
+      }
+
+      const calls = createMock().mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0][0].enable_thinking).toBe(false);
+      expect(calls[1][0].enable_thinking).toBe(true);
+      expect(chunks.length).toBeGreaterThan(0);
+    });
+
+    it.each([
+      ['max_tokens', 111, 8],
+      ['max_completion_tokens', 111, 8],
+      ['max_new_tokens', 4, 4],
+    ])(
+      'keeps the isolated Mod request envelope and bounds %s',
+      async (outputField, configuredLimit, expectedLimit) => {
+        const body = await retryContext.run(
+          {
+            attempt: 1,
+            retryTotalDelayMs: 0,
+            requestSetupMs: 0,
+            singleAttempt: true,
+          },
+          () =>
+            executeWith(
+              {
+                samplingParams: {
+                  messages: [{ role: 'system', content: 'sampling override' }],
+                  enable_search: true,
+                  n: 2,
+                },
+                extra_body: {
+                  model: 'different-model',
+                  messages: [{ role: 'user', content: 'body override' }],
+                  tools: [{ type: 'function' }],
+                  functions: [{ name: 'legacy-function' }],
+                  web_search_options: { search_context_size: 'low' },
+                  search_options: { forced_search: true },
+                  stream: true,
+                  fixture_option: 'preserved',
+                  [outputField]: configuredLimit,
+                },
+              },
+              userRequest('requested-model', { maxOutputTokens: 8 }),
+              'side-query:mod-model-complete',
+              DefaultOpenAICompatibleProvider,
+            ),
+        );
+
+        expectFields(body, {
+          model: 'requested-model',
+          messages: [{ role: 'user', content: 'Hello' }],
+          tools: undefined,
+          functions: undefined,
+          enable_search: undefined,
+          web_search_options: undefined,
+          search_options: undefined,
+          n: undefined,
+          stream: false,
+          fixture_option: 'preserved',
+          max_tokens: undefined,
+          [outputField]: expectedLimit,
+        });
+      },
+    );
+
+    it('keeps configured hosted search options for ordinary requests', async () => {
+      const search = { search_context_size: 'low' };
+      const body = await executeWith(
+        { extra_body: { web_search_options: search } },
+        userRequest(),
+        'normal-prompt',
+        DefaultOpenAICompatibleProvider,
+      );
+      expect(body['web_search_options']).toEqual(search);
+    });
+
     it.each([
       {
         name: 'preserving unrelated chat_template_kwargs',
@@ -1334,7 +1972,9 @@ describe('ContentGenerationPipeline', () => {
     async function executeWithCapability(
       capability: unknown,
       configOverrides: Partial<ContentGeneratorConfig>,
-      model = 'deepseek-v4-pro',
+      // Neutral id: the DeepSeek-V4 prefix now carries a built-in contract on
+      // every host, which would mask the declared-capability path under test.
+      model = 'capability-probe',
     ): Promise<Record<string, unknown>> {
       mockCliConfig = {
         getResolvedModelConfig: vi
@@ -1373,6 +2013,376 @@ describe('ContentGenerationPipeline', () => {
         ),
       );
 
+    async function deepSeekWire(
+      settings: Partial<ContentGeneratorConfig>,
+      capability?: unknown,
+      requestModel?: string,
+    ) {
+      mockContentGeneratorConfig = {
+        ...mockContentGeneratorConfig,
+        model: 'deepseek-v4.1-flash-1017',
+        baseUrl: 'https://api.deepseek.com/v1',
+        authType: AuthType.USE_OPENAI,
+        enableCacheControl: false,
+        samplingParams: undefined,
+        extra_body: undefined,
+        reasoning: undefined,
+        ...settings,
+      };
+      mockCliConfig = {
+        ...mockCliConfig,
+        getContentGeneratorConfig: () => mockContentGeneratorConfig,
+        getResolvedModelConfig: vi
+          .fn()
+          .mockReturnValue(
+            capability
+              ? { capabilities: { reasoning: capability } }
+              : undefined,
+          ),
+        getCliVersion: () => 'test',
+      } as unknown as Config;
+      const provider = determineProvider(
+        mockContentGeneratorConfig,
+        mockCliConfig,
+      );
+      vi.spyOn(provider, 'buildClient').mockReturnValue(mockClient);
+      pipeline = new ContentGenerationPipeline({
+        ...mockConfig,
+        provider,
+        cliConfig: mockCliConfig,
+        contentGeneratorConfig: mockContentGeneratorConfig,
+      });
+      await executeOk(
+        userRequest(requestModel ?? mockContentGeneratorConfig.model),
+      );
+      return sentBody(-1);
+    }
+
+    it.each([
+      ['https://api.deepseek.com/v1', 'thinking'],
+      [
+        'https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        'enable_thinking',
+      ],
+      [TOKEN_PLAN_URL, 'enable_thinking'],
+      [DASHSCOPE_URL, 'enable_thinking'],
+      ['https://model-proxy.alibaba-inc.com/v1', 'enable_thinking'],
+      ['https://model-proxy.aliyun-inc.com/v1', 'enable_thinking'],
+      ['https://model-proxy.alicloudapi.com/v1', 'enable_thinking'],
+      [
+        'https://gateway.cn-shanghai.pai-eas.aliyuncs.com/api/predict/demo/v1',
+        'enable_thinking',
+      ],
+    ])(
+      'sends built-in DeepSeek selection and defaults through %s',
+      async (baseUrl, field) => {
+        for (const [reasoning, effort] of [
+          [undefined, 'high'],
+          [{ effort: 'low' }, 'low'],
+          [{ effort: 'high' }, 'high'],
+          [{ effort: 'max' }, 'max'],
+          [{ effort: 'medium' }, 'high'],
+          [{ effort: 'xhigh' }, 'high'],
+          [false, undefined],
+        ] as const) {
+          const wire = await deepSeekWire({
+            baseUrl,
+            reasoning,
+            samplingParams: { max_tokens: 64 },
+          });
+          expect(wire.model).toBe('deepseek-v4.1-flash-1017');
+          expect(wire.reasoning).toBeUndefined();
+          expect(wire.reasoning_effort).toBe(effort);
+          expect(wire.max_tokens).toBe(64);
+          expect(wire[field]).toEqual(
+            field === 'thinking'
+              ? { type: reasoning === false ? 'disabled' : 'enabled' }
+              : reasoning !== false,
+          );
+          expect(
+            wire[field === 'thinking' ? 'enable_thinking' : 'thinking'],
+          ).toBeUndefined();
+        }
+      },
+    );
+
+    it.each([
+      ['https://api.deepseek.com/v1', 'thinking'],
+      [TOKEN_PLAN_URL, 'enable_thinking'],
+      ['https://model-proxy.alibaba-inc.com/v1', 'enable_thinking'],
+    ])(
+      'preserves static overrides with built-in and legacy capabilities on %s',
+      async (baseUrl, field) => {
+        for (const capability of [
+          undefined,
+          {
+            thinking: true,
+            efforts: ['low', 'high', 'max'],
+            defaultEffort: 'high',
+            disableField: field,
+          },
+        ]) {
+          const nested = await deepSeekWire(
+            {
+              baseUrl,
+              reasoning: { effort: 'low' },
+              extra_body: { reasoning: { effort: 'max', budget_tokens: 8192 } },
+            },
+            capability,
+          );
+          expect(nested.reasoning_effort).toBe('max');
+          expect(nested.reasoning).toEqual({ budget_tokens: 8192 });
+
+          const flat = await deepSeekWire(
+            {
+              baseUrl,
+              reasoning: { effort: 'high' },
+              samplingParams: { reasoning_effort: 'low' },
+              extra_body: { reasoning: { effort: 'max' } },
+            },
+            capability,
+          );
+          expect(flat.reasoning_effort).toBe('low');
+          expect(flat.reasoning).toBeUndefined();
+
+          for (const extra_body of [
+            { reasoning_effort: 'none' },
+            field === 'thinking'
+              ? { thinking: { type: 'disabled' } }
+              : { enable_thinking: false },
+          ]) {
+            const disabled = await deepSeekWire(
+              { baseUrl, extra_body },
+              capability,
+            );
+            expect(disabled.reasoning_effort).toBeUndefined();
+            expect(disabled[field]).toEqual(
+              field === 'thinking' ? { type: 'disabled' } : false,
+            );
+          }
+        }
+      },
+    );
+
+    it('preserves a declared static effort for a newly recognized MaaS alias', async () => {
+      // The alias was not a known id before prefix recognition, so even on a
+      // MaaS host the declaration governs: the built-in normalizer must not
+      // flatten or re-tier the static nested effort.
+      const wire = await deepSeekWire(
+        {
+          baseUrl:
+            'https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          samplingParams: { reasoning: { effort: 'medium' } },
+        },
+        {
+          thinking: true,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+          disableField: 'reasoning_effort',
+        },
+        'deepseek-v4.1-flash-custom',
+      );
+      expect(wire.reasoning).toEqual({ effort: 'medium' });
+      expect(wire.reasoning_effort).toBeUndefined();
+    });
+
+    it('preserves a declared configured effort for a newly recognized MaaS alias', async () => {
+      // A tier outside the declaration is dropped by the declared-capability
+      // path (the pre-PR contract); the new built-in must not normalize it
+      // into a declared tier and ship that instead.
+      const wire = await deepSeekWire(
+        {
+          baseUrl:
+            'https://workspace.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          reasoning: { effort: 'xhigh' },
+        },
+        {
+          thinking: true,
+          efforts: ['low', 'medium', 'high'],
+          defaultEffort: 'medium',
+          disableField: 'reasoning_effort',
+        },
+        'deepseek-v4.1-flash-custom',
+      );
+      expect(wire.reasoning).toBeUndefined();
+      expect(wire.reasoning_effort).toBeUndefined();
+    });
+
+    it.each([
+      [
+        'a toggle-only declaration',
+        {
+          thinking: true,
+          toggleOnly: true,
+          disableField: 'enable_thinking',
+        },
+        false,
+      ],
+      ['no declaration', undefined, true],
+    ] as const)(
+      'disables a qwen4 route with %s using the knob it reads',
+      async (_label, capability, tiered) => {
+        const wire = await deepSeekWire(
+          { baseUrl: DASHSCOPE_URL, reasoning: false },
+          capability,
+          'qwen4-plus',
+        );
+        if (tiered) {
+          expect(wire.reasoning_effort).toBe('none');
+          expect(wire.enable_thinking).toBeUndefined();
+        } else {
+          expect(wire.enable_thinking).toBe(false);
+          expect(wire.reasoning_effort).toBeUndefined();
+        }
+      },
+    );
+
+    it('uses the requested wire model for DeepSeek aliases and avoids leaking its knobs', async () => {
+      const legacy = await deepSeekWire(
+        {
+          baseUrl: TOKEN_PLAN_URL,
+          reasoning: { effort: 'xhigh' },
+        },
+        undefined,
+        'deepseek-v4-pro',
+      );
+      expect(legacy.reasoning_effort).toBe('max');
+      expect(legacy.enable_thinking).toBe(true);
+      const other = await deepSeekWire(
+        {
+          baseUrl: TOKEN_PLAN_URL,
+          reasoning: { effort: 'max' },
+        },
+        undefined,
+        'other-model',
+      );
+      expect(other.thinking).toBeUndefined();
+      expect(other.enable_thinking).toBeUndefined();
+      expect(other.reasoning_effort).toBeUndefined();
+      expect(other.reasoning).toEqual({ effort: 'xhigh' });
+    });
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'resolves inferred reasoning after the %s model override',
+      async (source) => {
+        const otherModel = 'qwen2.5-coder-32b-instruct';
+        const other = await deepSeekWire({
+          baseUrl: DASHSCOPE_URL,
+          [source]: { model: otherModel },
+        });
+        expect(other.model).toBe(otherModel);
+        expect(other.reasoning_effort).toBeUndefined();
+        expect(other.enable_thinking).toBeUndefined();
+        expect(other.thinking).toBeUndefined();
+        expect(other.reasoning).toBeUndefined();
+
+        const deepSeek = await deepSeekWire({
+          model: otherModel,
+          baseUrl: DASHSCOPE_URL,
+          [source]: { model: 'deepseek-v4.1-flash-1017' },
+        });
+        expect(deepSeek.model).toBe('deepseek-v4.1-flash-1017');
+        expect(deepSeek.reasoning_effort).toBe('high');
+        expect(deepSeek.enable_thinking).toBe(true);
+        expect(deepSeek.reasoning).toBeUndefined();
+      },
+    );
+
+    it.each([
+      ['deepseek-v4.1-flash-1017', 'qwen2.5-coder-32b-instruct', 'high'],
+      ['qwen2.5-coder-32b-instruct', 'deepseek-v4.1-flash-1017', undefined],
+    ])(
+      'uses extra_body model %s after sampling model %s for reasoning',
+      async (finalModel, samplingModel, effort) => {
+        const wire = await deepSeekWire({
+          baseUrl: DASHSCOPE_URL,
+          samplingParams: { model: samplingModel },
+          extra_body: { model: finalModel },
+        });
+        expect(wire.model).toBe(finalModel);
+        expect(wire.reasoning_effort).toBe(effort);
+        expect(wire.enable_thinking).toBe(effort ? true : undefined);
+        expect(wire.reasoning).toBeUndefined();
+      },
+    );
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'respects the final model profile after a %s override',
+      async (source) => {
+        const wire = await deepSeekWire({
+          baseUrl: DASHSCOPE_URL,
+          [source]: { model: 'company-alias' },
+          reasoningSnapshot: [
+            {
+              id: 'company-alias',
+              authType: AuthType.USE_OPENAI,
+              baseUrl: DASHSCOPE_URL,
+              reasoning: {
+                profile: 'openai-reasoning',
+                efforts: ['low', 'medium', 'high'],
+                defaultEffort: 'medium',
+              },
+            },
+          ],
+        });
+        expect(wire.model).toBe('company-alias');
+        expect(wire.reasoning).toEqual({ effort: 'medium' });
+        expect(wire.reasoning_effort).toBeUndefined();
+        expect(wire.enable_thinking).toBeUndefined();
+        expect(wire.thinking).toBeUndefined();
+      },
+    );
+
+    it('keeps an unspecified legacy DeepSeek default off the wire', async () => {
+      const wire = await deepSeekWire(
+        {},
+        {
+          thinking: true,
+          efforts: ['low', 'max'],
+          disableField: 'thinking',
+        },
+      );
+      expect(wire.reasoning_effort).toBeUndefined();
+      expect(wire.reasoning).toBeUndefined();
+    });
+
+    it.each([
+      'https://api.deepseek.com/v1',
+      'https://model-proxy.alibaba-inc.com/v1',
+    ])(
+      'keeps explicit profiles ahead of built-in DeepSeek on %s',
+      async (baseUrl) => {
+        const wire = await deepSeekWire(
+          {
+            baseUrl,
+            samplingParams: { reasoning: { effort: 'medium' } },
+          },
+          {
+            profile: 'openai-reasoning',
+            efforts: ['low', 'medium', 'high'],
+            defaultEffort: 'medium',
+          },
+        );
+        expect(wire.reasoning).toEqual({ effort: 'medium' });
+        expect(wire.reasoning_effort).toBeUndefined();
+        expect(wire.thinking).toBeUndefined();
+      },
+    );
+
+    it('honors legacy capability tier subsets after normalizing a DeepSeek alias', async () => {
+      const wire = await deepSeekWire(
+        { reasoning: { effort: 'xhigh' } },
+        {
+          thinking: true,
+          efforts: ['low', 'max'],
+          defaultEffort: 'max',
+          disableField: 'thinking',
+        },
+      );
+      expect(wire.reasoning_effort).toBe('max');
+      expect(wire.reasoning).toBeUndefined();
+    });
+
     it.each([
       [{ effort: 'max' as const }, 'max', undefined],
       [{ effort: 'low' as const }, undefined, undefined],
@@ -1398,23 +2408,33 @@ describe('ContentGenerationPipeline', () => {
       ['moonshot', 'kimi-k2.7-code-highspeed', undefined, undefined, true],
       ['moonshot', 'kimi-k2.6', undefined, 'thinking', false],
       ['deepseek', 'deepseek-v4-pro', 'low', 'thinking', false],
-      ['deepseek', 'deepseek-v4-flash', 'low', 'thinking', false],
+      ['deepseek', 'deepseek-flash', 'low', 'thinking', false],
       [std, 'qwen3.8-max', 'low', 'reasoning_effort', false],
       [std, 'qwen3.8-max-0902', 'medium', 'reasoning_effort', false],
       [std, 'qwen3.8-flash', 'xhigh', 'reasoning_effort', false],
       [std, 'qwen3.7-plus', undefined, 'enable_thinking', false],
       [std, 'deepseek-v4-pro', 'high', 'enable_thinking', false],
       [std, 'deepseek-v4-pro', 'max', 'enable_thinking', false],
-      [std, 'deepseek-v4-flash', 'high', 'enable_thinking', false],
+      [std, 'qwen3.8-max', 'max', 'reasoning_effort', false],
+      [std, 'qwen3.8-flash', 'max', 'reasoning_effort', false],
+      [std, 'deepseek-v4.1-flash', 'low', 'enable_thinking', false],
+      [std, 'glm-5.2', undefined, 'enable_thinking', false],
+      [std, 'glm-5.1', undefined, 'enable_thinking', false],
+      [std, 'glm-5.3', undefined, undefined, true],
       [std, 'deepseek-v4-pro-0813', 'low', 'enable_thinking', false],
       [std, 'deepseek-v4-flash-0731', 'low', 'enable_thinking', false],
       [std, 'kimi-k3', 'low', undefined, true],
       [std, 'kimi-k2.7-code', undefined, undefined, true],
       [std, 'kimi-k2.6', undefined, 'enable_thinking', false],
-      ['token-plan', 'qwen3.8-max', 'low', undefined, true],
-      ['token-plan', 'qwen3.8-max-preview', 'medium', undefined, true],
+      ['token-plan', 'qwen3.8-max', 'low', 'reasoning_effort', false],
+      ['token-plan', 'qwen3.8-max', 'max', 'reasoning_effort', false],
       ['token-plan', 'qwen3.8-flash', 'low', 'reasoning_effort', false],
+      ['token-plan', 'qwen3.8-flash', 'max', 'reasoning_effort', false],
       ['token-plan', 'deepseek-v4-pro-0813', 'low', 'enable_thinking', false],
+      ['token-plan', 'deepseek-v4.1-flash', 'low', 'enable_thinking', false],
+      ['token-plan', 'glm-5.2', undefined, 'enable_thinking', false],
+      ['token-plan', 'glm-5.3', undefined, undefined, true],
+      ['token-plan', 'MiniMax-M2.5', undefined, undefined, true],
       ['coding-plan', 'qwen3.5-plus', undefined, 'enable_thinking', false],
       ['coding-plan', 'kimi-k2.5', undefined, 'enable_thinking', false],
     ] as const)(
@@ -1608,9 +2628,181 @@ describe('ContentGenerationPipeline', () => {
       });
     });
 
-    it.each(['samplingParams', 'extra_body'] as const)(
-      'keeps native DeepSeek %s reasoning projection with a profile',
-      async (source) => {
+    it('maps qwen4 subscription effort to the qwen4 thinking_budget ladder', async () => {
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['low', 'high', 'xhigh'],
+          defaultEffort: 'high',
+          disableField: 'reasoning_effort',
+        },
+        {
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
+          reasoning: { effort: 'xhigh' },
+        },
+        'qwen4-max',
+      );
+      expectFields(wire, {
+        enable_thinking: true,
+        thinking_budget: 262144,
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each([
+      ['qwen4-max', 'xhigh', 4000, 2000],
+      ['qwen4-max', 'xhigh', 200000, 191808],
+      ['qwen4-max', 'xhigh', 300000, 262144],
+      ['qwen4-max', 'low', 4096, 2048],
+      ['qwen3.8-max', 'xhigh', 4000, 32768],
+    ] as const)(
+      'fits the injected %s %s thinking_budget under max_tokens %d',
+      async (model, effort, maxOutputTokens, budget) => {
+        mockCliConfig = {
+          getResolvedModelConfig: vi.fn().mockReturnValue({
+            capabilities: {
+              reasoning: {
+                thinking: true,
+                efforts: ['low', 'high', 'xhigh'],
+                defaultEffort: 'high',
+                disableField: 'reasoning_effort',
+              },
+            },
+          }),
+        } as unknown as Config;
+        mockConfig = { ...mockConfig, cliConfig: mockCliConfig };
+        pipelineWith({
+          model,
+          baseUrl: 'https://example.com/v1',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
+          reasoning: { effort },
+        });
+        await executeOk(userRequest(model, { maxOutputTokens }), 'main');
+        expectFields(sentBody(-1), {
+          max_tokens: maxOutputTokens,
+          thinking_budget: budget,
+        });
+      },
+    );
+
+    it('keeps subscription wire budget mapping for advertised effort levels', async () => {
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['high', 'low'],
+          defaultEffort: 'high',
+          disableField: 'enable_thinking',
+        },
+        {
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          reasoning: { effort: 'medium' },
+        },
+        'qwen3.8-max',
+      );
+      expectFields(wire, {
+        enable_thinking: true,
+        thinking_budget: 32768,
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('keeps the qwen3.8 subscription budget table for qwen3.8-max', async () => {
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['low', 'medium', 'xhigh'],
+          defaultEffort: 'xhigh',
+          disableField: 'reasoning_effort',
+        },
+        {
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          reasoning: { effort: 'xhigh' },
+        },
+        'qwen3.8-max',
+      );
+      expectFields(wire, {
+        enable_thinking: true,
+        thinking_budget: 32768,
+      });
+    });
+
+    it('clamps qwen4 subscription non-thinking output to the 131072 range', async () => {
+      // The subscription gateway is not DashScope-detected, yet its disable
+      // shape (enable_thinking:false) ships through the same pipeline path.
+      // The real provider sizes the thinking-mode auto budget (262144); the
+      // clamp must still bound it to the non-thinking cap or the gateway
+      // rejects the max_tokens range (400).
+      const apiCall = await executeWith(
+        {
+          baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+          model: 'qwen4-max',
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          samplingParams: undefined,
+          reasoning: false,
+        },
+        userRequest('qwen4-max'),
+        'prompt-id',
+        DefaultOpenAICompatibleProvider,
+      );
+      expectFields(apiCall, {
+        enable_thinking: false,
+        max_tokens: 131072,
+      });
+    });
+
+    it('clamps legacy tiers onto the declared qwen4 ladder instead of dropping them', async () => {
+      // The presets declare efforts:['low','high','xhigh'] without a profile.
+      // A persisted `max`/`medium` must ship as xhigh/high per the documented
+      // contract, not vanish into the server default (high).
+      const capability = {
+        thinking: true,
+        efforts: ['low', 'high', 'xhigh'],
+        defaultEffort: 'high',
+        disableField: 'reasoning_effort',
+      };
+      const maxWire = await executeWithCapability(
+        capability,
+        { reasoning: { effort: 'max' } },
+        'qwen4-max',
+      );
+      expectFields(maxWire, { reasoning_effort: 'xhigh' });
+      const mediumWire = await executeWithCapability(
+        capability,
+        { reasoning: { effort: 'medium' } },
+        'qwen4-max',
+      );
+      expectFields(mediumWire, { reasoning_effort: 'high' });
+    });
+
+    it('keeps the drop-to-server-default semantics for non-qwen4 declarations', async () => {
+      // Profile-less legacy declarations are not re-tiered; an unsupported
+      // tier stays dropped outside the qwen4 generation.
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['low', 'high', 'xhigh'],
+          defaultEffort: 'high',
+          disableField: 'reasoning_effort',
+        },
+        { reasoning: { effort: 'max' } },
+        'capability-probe',
+      );
+      expectFields(wire, { reasoning_effort: undefined });
+    });
+
+    it.each(
+      [
+        'deepseek-v4-pro',
+        'deepseek-reasoner',
+        'deepseek-v4-flash-vision-exp',
+      ].flatMap((model) =>
+        ['samplingParams', 'extra_body'].map((source) => [model, source]),
+      ),
+    )(
+      'keeps native DeepSeek %s %s reasoning projection with a profile',
+      async (model, source) => {
         routeThrough(DeepSeekOpenAICompatibleProvider);
         const wire = await executeWithCapability(
           {
@@ -1620,12 +2812,36 @@ describe('ContentGenerationPipeline', () => {
           },
           {
             baseUrl: 'https://api.deepseek.com/v1',
-            [source]: { reasoning: { effort: 'max' } },
+            [source]: { reasoning: { effort: 'max', budget_tokens: 8192 } },
           },
+          model,
         );
-        expectFields(wire, { reasoning_effort: 'max', reasoning: undefined });
+        expectFields(wire, {
+          reasoning_effort: 'max',
+          reasoning: { budget_tokens: 8192 },
+        });
       },
     );
+
+    it('preserves another explicit profile for an unlisted official model', async () => {
+      routeThrough(DeepSeekOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          profile: 'openai-reasoning',
+          efforts: ['high', 'max'],
+          defaultEffort: 'high',
+        },
+        {
+          baseUrl: 'https://api.deepseek.com/v1',
+          samplingParams: { reasoning: { effort: 'max' } },
+        },
+        'deepseek-reasoner',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'max' },
+        reasoning_effort: undefined,
+      });
+    });
 
     it.each([
       ['https://api.deepseek.com/v1', 'openai-effort', 'reasoning_content', ''],
@@ -1726,6 +2942,1013 @@ describe('ContentGenerationPipeline', () => {
       });
     });
 
+    it('uses nested reasoning for inferred Kimi K3 on OpenRouter', async () => {
+      const wire = await executeWithCapability(
+        undefined,
+        { baseUrl: OPENROUTER_URL },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'max' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'does not mix an explicit OpenRouter %s effort with a nested default',
+      async (source) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            [source]: { reasoning_effort: 'low' },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'low',
+        });
+      },
+    );
+
+    it('does not mix extra_body effort with a default when samplingParams is unset', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: undefined,
+          extra_body: { reasoning_effort: 'low' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'low',
+      });
+    });
+
+    it('keeps flat precedence while preserving configured reasoning siblings', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 8192 },
+          samplingParams: undefined,
+          extra_body: { reasoning_effort: 'low' },
+        },
+        'openai/gpt-5.4',
+      );
+      expectFields(wire, {
+        reasoning: { budget_tokens: 8192 },
+        reasoning_effort: 'low',
+      });
+    });
+
+    it('preserves reasoning siblings under a sampling flat override', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 8192 },
+          samplingParams: { reasoning_effort: 'low' },
+        },
+        'openai/gpt-5.4',
+      );
+      expectFields(wire, {
+        reasoning: { budget_tokens: 8192 },
+        reasoning_effort: 'low',
+      });
+    });
+
+    it.each(
+      (['samplingParams', 'extra_body'] as const).flatMap((source) =>
+        [undefined, true].map(
+          (thinkingMandatory) => [source, thinkingMandatory] as const,
+        ),
+      ),
+    )(
+      'keeps inferred DeepSeek thinking beside an OpenRouter %s effort when mandatory=%s',
+      async (source, thinkingMandatory) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            thinkingMandatory,
+            ...(source === 'extra_body'
+              ? { samplingParams: { reasoning_effort: 'high' } }
+              : {}),
+            [source]: { reasoning_effort: 'low' },
+          },
+          'deepseek-v4.1-flash',
+        );
+        const disableField = getBuiltinDeepSeekReasoning(
+          mockContentGeneratorConfig,
+        )?.disableField;
+        expect(disableField).toBe('enable_thinking');
+        expect(wire[disableField!]).toBe(true);
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'low',
+        });
+      },
+    );
+
+    it.each(
+      (['samplingParams', 'extra_body'] as const).flatMap((source) =>
+        [null, ''].map((placeholder) => [source, placeholder] as const),
+      ),
+    )(
+      'treats an OpenRouter %s flat %j placeholder as unset for inferred K3',
+      async (source, placeholder) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning_effort: placeholder },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'max' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it.each([
+      ['samplingParams', undefined, 'max'],
+      ['extra_body', undefined, 'max'],
+      ['samplingParams', 'high', 'high'],
+      ['extra_body', 'high', 'high'],
+    ] as const)(
+      'restores the mandatory K3 default over OpenRouter %s raw none (declared default %s)',
+      async (source, declaredDefault, expectedEffort) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning_effort: 'none' },
+            ...(declaredDefault === undefined
+              ? {}
+              : {
+                  reasoningSnapshot: [
+                    {
+                      id: 'kimi-k3',
+                      authType: AuthType.USE_OPENAI,
+                      baseUrl: OPENROUTER_URL,
+                      reasoning: { defaultEffort: declaredDefault },
+                    },
+                  ],
+                }),
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: expectedEffort },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'restores an openai-effort K3 default over %s raw none',
+      async (source) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          { defaultEffort: 'high' },
+          {
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning_effort: 'none' },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'high',
+        });
+      },
+    );
+
+    it('keeps raw none for a complete K3 declaration that can disable', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          profile: 'openai-effort',
+          efforts: ['low', 'high', 'max'],
+          defaultEffort: 'high',
+        },
+        {
+          samplingParams: undefined,
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'none',
+      });
+    });
+
+    it.each([
+      ['samplingParams', { enabled: false }, { effort: 'max' }],
+      ['extra_body', { enabled: false }, { effort: 'max' }],
+      ['samplingParams', { effort: 'none' }, { effort: 'max' }],
+      ['extra_body', { effort: 'none' }, { effort: 'max' }],
+      ['samplingParams', false, { effort: 'max' }],
+      ['extra_body', false, { effort: 'max' }],
+      ['samplingParams', { enabled: false, effort: 'low' }, { effort: 'low' }],
+      ['extra_body', { enabled: false, effort: 'low' }, { effort: 'low' }],
+      [
+        'samplingParams',
+        { enabled: false, max_tokens: 8192 },
+        { max_tokens: 8192 },
+      ],
+      [
+        'extra_body',
+        { enabled: false, max_tokens: 8192 },
+        { max_tokens: 8192 },
+      ],
+      [
+        'samplingParams',
+        { effort: 'none', max_tokens: 8192 },
+        { max_tokens: 8192 },
+      ],
+      ['samplingParams', { enabled: false, max_tokens: 0 }, { effort: 'max' }],
+      ['samplingParams', { enabled: false, effort: '' }, { effort: 'max' }],
+      [
+        'samplingParams',
+        { enabled: false, exclude: true },
+        { effort: 'max', exclude: true },
+      ],
+      [
+        'samplingParams',
+        { enabled: false, budget_tokens: 8192 },
+        { effort: 'max', budget_tokens: 8192 },
+      ],
+      [
+        'extra_body',
+        { enabled: false, budget_tokens: 8192 },
+        { effort: 'max', budget_tokens: 8192 },
+      ],
+    ] as const)(
+      'reconciles mandatory K3 OpenRouter %s nested disable %#',
+      async (source, reasoning, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning },
+          },
+          'kimi-k3',
+        );
+        expect(wire['reasoning']).toEqual(expected);
+      },
+    );
+
+    it.each([
+      [
+        'openai-reasoning',
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning: { enabled: false, effort: 'none', max_tokens: 8192 },
+          },
+        },
+        {
+          reasoning: { max_tokens: 8192 },
+          reasoning_effort: undefined,
+        },
+      ],
+      [
+        'openai-effort',
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        { reasoning: undefined, reasoning_effort: 'high' },
+      ],
+      [
+        'deepseek-openai',
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        {
+          reasoning: undefined,
+          reasoning_effort: 'high',
+          thinking: { type: 'enabled' },
+        },
+      ],
+      [
+        'dashscope-effort',
+        { samplingParams: { reasoning_effort: 'none' } },
+        { reasoning: undefined, reasoning_effort: 'high' },
+      ],
+    ] as const)(
+      'restores mandatory K3 defaults after a partial %s declaration disables thinking',
+      async (profile, configOverrides, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          { profile, defaultEffort: 'high' },
+          configOverrides,
+          'kimi-k3',
+        );
+        expectFields(wire, expected);
+      },
+    );
+
+    it('preserves an OpenRouter max_tokens budget without adding effort when flat none is stripped', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { max_tokens: 8192 } },
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each([false, { enabled: false }, { effort: 'none' }] as const)(
+      'restores the mandatory K3 OpenRouter default when both flat none and nested %j are present',
+      async (nested) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: { reasoning_effort: 'none', reasoning: nested },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'max' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it('keeps a surviving nested effort without adding a flat tier', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        { profile: 'openai-effort', defaultEffort: 'high' },
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'low' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('keeps a surviving nested max_tokens without adding a flat tier', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        { profile: 'openai-effort', defaultEffort: 'high' },
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, max_tokens: 8192 } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'restores a profile-less mandatory capability flat default over %s raw none',
+      async (source) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          {
+            thinking: true,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+            disableField: 'reasoning_effort',
+            canDisable: false,
+          },
+          {
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning_effort: 'none' },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'high',
+        });
+      },
+    );
+
+    it.each([
+      { reasoning_effort: 'none' },
+      { reasoning: { enabled: false } },
+    ] as const)(
+      'restores a profile-less mandatory capability nested default on OpenRouter over %j',
+      async (raw) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          {
+            thinking: true,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+            disableField: 'reasoning_effort',
+            canDisable: false,
+          },
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: raw,
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'high' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it('drops nested reasoning siblings on a profile-less DeepSeek route', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['high', 'max'],
+          disableField: 'reasoning_effort',
+        },
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 4096 },
+          extra_body: { reasoning_effort: 'low' },
+        },
+        'deepseek-v4.1-flash',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'low',
+      });
+    });
+
+    it.each([
+      { reasoning: { enabled: false } },
+      { reasoning_effort: 'none' },
+      { thinking: { type: 'disabled' } },
+      { enable_thinking: false },
+      { chat_template_kwargs: { enable_thinking: false } },
+    ] as const)(
+      'warns once per wire model when replacing mandatory disable %j with the default tier',
+      async (samplingParams) => {
+        mockPipelineWarn.mockClear();
+        routeThrough(DefaultOpenAICompatibleProvider);
+        await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams,
+          },
+          'kimi-k3',
+        );
+        await executeOk(userRequest('kimi-k3'), 'second');
+        expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+        expect(mockPipelineWarn).toHaveBeenCalledWith(
+          "reasoning disable shape removed for kimi-k3: request uses reasoning effort 'max'",
+        );
+      },
+    );
+
+    it('warns again for a different wire model on the same pipeline', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        'kimi-k3',
+      );
+      await executeOk(userRequest('kimi-k3.1-pro'), 'other-model');
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(2);
+      expect(mockPipelineWarn).toHaveBeenLastCalledWith(
+        "reasoning disable shape removed for kimi-k3.1-pro: request uses reasoning effort 'max'",
+      );
+    });
+
+    it('warns when a mandatory OpenRouter route strips a disable without a resolved capability', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        'gpt-6-astra',
+      );
+      expectFields(wire, { reasoning: undefined });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        "reasoning disable shape removed for gpt-6-astra: request uses the model's mandatory reasoning default",
+      );
+    });
+
+    it('strips a disable without re-injecting a tier under a request-level opt-out', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      mockCliConfig = {
+        getResolvedModelConfig: vi.fn().mockReturnValue({
+          capabilities: {
+            reasoning: {
+              thinking: true,
+              efforts: ['low', 'high'],
+              defaultEffort: 'high',
+              disableField: 'reasoning_effort',
+              canDisable: false,
+            },
+          },
+        }),
+      } as unknown as Config;
+      mockConfig = { ...mockConfig, cliConfig: mockCliConfig };
+      pipelineWith({
+        model: 'capability-probe',
+        baseUrl: OPENROUTER_URL,
+        samplingParams: { reasoning_effort: 'none' },
+      });
+      await executeOk(
+        userRequest('capability-probe', {
+          thinkingConfig: { includeThoughts: false },
+        }),
+        'opt-out',
+      );
+      expectFields(sentBody(-1), {
+        reasoning: undefined,
+        reasoning_effort: undefined,
+      });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        "reasoning disable shape removed for capability-probe: request uses the model's mandatory reasoning default",
+      );
+    });
+
+    it('clamps a surviving nested tier onto the built-in GPT ladder when no capability resolves', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        'gpt-5-pro',
+      );
+      expectFields(wire, { reasoning: { effort: 'high' } });
+    });
+
+    it('clamps an out-of-ladder nested tier while restoring after a flat disable', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning_effort: 'none',
+            reasoning: { effort: 'medium' },
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'high' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('strips a nested disable on a non-OpenRouter mandatory route without a flat override', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: 'https://gateway.example.com/v1',
+          samplingParams: { reasoning: { enabled: false } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'max',
+      });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+    });
+
+    it('reconciles a nested disable on a mandatory custom gateway, not only OpenRouter', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        { profile: 'openai-reasoning', defaultEffort: 'high' },
+        {
+          baseUrl: 'https://gateway.example.com/v1',
+          thinkingMandatory: true,
+          samplingParams: { reasoning: { enabled: false } },
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'high' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('stays silent on a mandatory route that carries no disable shape', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        { baseUrl: OPENROUTER_URL },
+        'kimi-k3',
+      );
+      expectFields(wire, { reasoning: { effort: 'max' } });
+      expect(mockPipelineWarn).not.toHaveBeenCalled();
+    });
+
+    it('names the surviving budget in the strip warning instead of a replaced tier', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const budgetWire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 4096 },
+          samplingParams: { reasoning: { enabled: false, max_tokens: 8192 } },
+        },
+        'kimi-k3',
+      );
+      expectFields(budgetWire, {
+        reasoning: { budget_tokens: 4096, max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        'reasoning disable shape removed for kimi-k3: request uses a reasoning budget of 8192 tokens',
+      );
+    });
+
+    it('names the surviving nested tier in the strip warning', async () => {
+      mockPipelineWarn.mockClear();
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const effortWire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 4096 },
+          samplingParams: { reasoning: { enabled: false, effort: 'low' } },
+        },
+        'kimi-k3',
+      );
+      expectFields(effortWire, {
+        reasoning: { effort: 'low', budget_tokens: 4096 },
+        reasoning_effort: undefined,
+      });
+      expect(mockPipelineWarn).toHaveBeenCalledTimes(1);
+      expect(mockPipelineWarn).toHaveBeenCalledWith(
+        "reasoning disable shape removed for kimi-k3: request uses reasoning effort 'low'",
+      );
+    });
+
+    it('keeps a positive budget over a surviving nested tier on mandatory OpenRouter K3', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning: { enabled: false, effort: 'low', max_tokens: 8192 },
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('strips a placeholder nested effort next to a positive budget after a flat disable', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            reasoning_effort: 'none',
+            reasoning: { effort: '', max_tokens: 8192 },
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { max_tokens: 8192 },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('clamps an out-of-ladder surviving nested effort onto the mandatory ladder', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: { reasoning: { enabled: false, effort: 'medium' } },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { effort: 'high' },
+        reasoning_effort: undefined,
+      });
+    });
+
+    it('keeps a user thinking budget when a mandatory DeepSeek default is merged back', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          profile: 'deepseek-openai',
+          defaultEffort: 'high',
+          canDisable: false,
+        },
+        {
+          baseUrl: OPENROUTER_URL,
+          samplingParams: {
+            thinking: { type: 'disabled', budget_tokens: 2048 },
+            reasoning_effort: 'none',
+          },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        thinking: { type: 'enabled', budget_tokens: 2048 },
+        reasoning_effort: 'high',
+      });
+    });
+
+    it.each(['none', 'low'] as const)(
+      'does not preserve reasoning siblings on an unknown OpenRouter route with flat %s',
+      async (flat) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            reasoning: { budget_tokens: 8192 },
+            extra_body: { reasoning_effort: flat },
+          },
+          'some-unknown-model',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: flat,
+        });
+      },
+    );
+
+    it('does not preserve reasoning siblings beside a flat disable on a capable OpenRouter route', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          thinking: true,
+          efforts: ['low', 'high', 'max'],
+          defaultEffort: 'high',
+          disableField: 'reasoning_effort',
+        },
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high', budget_tokens: 8192 },
+          extra_body: { reasoning_effort: 'none' },
+        },
+        'capability-probe',
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: 'none',
+      });
+    });
+
+    it('lets a real flat tier win while keeping nested budget data', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          reasoning: { effort: 'high' },
+          samplingParams: {
+            reasoning: { enabled: false, budget_tokens: 8192 },
+          },
+          extra_body: { reasoning_effort: 'low' },
+        },
+        'kimi-k3',
+      );
+      expectFields(wire, {
+        reasoning: { budget_tokens: 8192 },
+        reasoning_effort: 'low',
+      });
+    });
+
+    it('keeps inferred DeepSeek non-effort thinking with a real flat tier', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        undefined,
+        {
+          baseUrl: OPENROUTER_URL,
+          thinkingMandatory: true,
+          samplingParams: { reasoning: { enabled: false } },
+          extra_body: { reasoning_effort: 'low' },
+        },
+        'deepseek-v4.1-flash',
+      );
+      expectFields(wire, {
+        enable_thinking: true,
+        reasoning: undefined,
+        reasoning_effort: 'low',
+      });
+    });
+
+    it('honors a request opt-out without restoring an inferred K3 default', async () => {
+      const wire = await executeWith(
+        {
+          model: 'kimi-k3',
+          baseUrl: OPENROUTER_URL,
+          samplingParams: undefined,
+          extra_body: { reasoning: { enabled: false } },
+        },
+        sideQuery('kimi-k3'),
+        'main',
+        DefaultOpenAICompatibleProvider,
+      );
+      expectFields(wire, {
+        reasoning: undefined,
+        reasoning_effort: undefined,
+      });
+    });
+
+    it.each(['samplingParams', 'extra_body'] as const)(
+      'does not mix a partial declaration with explicit OpenRouter %s effort',
+      async (source) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          { defaultEffort: 'high' },
+          {
+            baseUrl: OPENROUTER_URL,
+            ...(source === 'extra_body' ? { samplingParams: undefined } : {}),
+            [source]: { reasoning_effort: 'low' },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'low',
+        });
+      },
+    );
+
+    it.each([null, ''] as const)(
+      'uses the inferred K3 default when extra_body %j replaces sampling effort',
+      async (placeholder) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: { reasoning_effort: 'low' },
+            extra_body: { reasoning_effort: placeholder },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'max' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it.each([null, ''] as const)(
+      'keeps final extra_body effort when a sampling %j placeholder is shadowed',
+      async (placeholder) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          undefined,
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: { reasoning_effort: placeholder },
+            extra_body: { reasoning_effort: 'low' },
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: undefined,
+          reasoning_effort: 'low',
+        });
+      },
+    );
+
+    it.each([null, ''] as const)(
+      'cleans a declared OpenRouter profile placeholder %j',
+      async (placeholder) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          {
+            profile: 'openai-reasoning',
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+          },
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: { reasoning_effort: placeholder },
+            extra_body: undefined,
+          },
+          'kimi-k3',
+        );
+        expectFields(wire, {
+          reasoning: { effort: 'high' },
+          reasoning_effort: undefined,
+        });
+      },
+    );
+
+    it.each([
+      [
+        'deepseek-openai',
+        {
+          thinking: { type: 'enabled' },
+          reasoning_effort: 'low',
+          reasoning: undefined,
+        },
+      ],
+      [
+        'openai-reasoning',
+        {
+          reasoning: { effort: 'high' },
+          reasoning_effort: 'low',
+          thinking: undefined,
+        },
+      ],
+    ] as const)(
+      'preserves a declared OpenRouter %s default beside an explicit flat tier',
+      async (profile, expected) => {
+        routeThrough(DefaultOpenAICompatibleProvider);
+        const wire = await executeWithCapability(
+          {
+            profile,
+            efforts: ['low', 'high'],
+            defaultEffort: 'high',
+          },
+          {
+            baseUrl: OPENROUTER_URL,
+            samplingParams: undefined,
+            extra_body: { reasoning_effort: 'low' },
+          },
+          'company-alias',
+        );
+        expectFields(wire, expected);
+      },
+    );
+
+    it('honors reasoning off for a derived-profile custom Kimi K3', async () => {
+      routeThrough(DefaultOpenAICompatibleProvider);
+      const wire = await executeWithCapability(
+        {
+          efforts: ['low', 'high', 'max'],
+          defaultEffort: 'low',
+        },
+        { reasoning: false },
+        'kimi-k3.1-pro',
+      );
+      expectFields(wire, {
+        reasoning_effort: 'none',
+        reasoning: undefined,
+      });
+    });
+
     it.each([
       ['qwen3.8-max', DASHSCOPE_URL],
       ['openai/gpt-5.4', OPENROUTER_URL],
@@ -1783,6 +4006,38 @@ describe('ContentGenerationPipeline', () => {
         expect(apiCall['reasoning_effort']).toBeUndefined();
       },
     );
+
+    it('omits empty generated reasoning when model settings turn thinking on', async () => {
+      const reasoning = resolveModelPreferenceReasoning(
+        undefined,
+        { enabled: true },
+        undefined,
+        true,
+      );
+      const apiCall = await executeWithCapability(
+        { thinking: true, toggleOnly: true, disableField: 'enable_thinking' },
+        { reasoning, samplingParams: undefined },
+      );
+      expect(apiCall).not.toHaveProperty('reasoning');
+    });
+
+    it('keeps an explicit thinking preference on for a default-off profile', async () => {
+      const reasoning = resolveModelPreferenceReasoning(
+        false,
+        { enabled: true },
+        undefined,
+        true,
+      );
+      const apiCall = await executeWithCapability(
+        { profile: 'qwen-chat-template' },
+        { reasoning, samplingParams: undefined },
+        'gpt-5.1',
+      );
+      expect(apiCall['chat_template_kwargs']).toEqual({
+        enable_thinking: true,
+      });
+      expect(apiCall).not.toHaveProperty('reasoning');
+    });
 
     it('emits no disable shape for a capability that forbids disabling', async () => {
       const apiCall = await executeWithCapability(
@@ -2201,6 +4456,134 @@ describe('ContentGenerationPipeline', () => {
     });
   });
 
+  describe('OpenRouter routing attributes (non-streaming)', () => {
+    /** Serves `completion` from an OpenRouter-configured pipeline. */
+    const completeFromOpenRouter = async (
+      completion: Record<string, unknown>,
+      headers: Record<string, string> = {},
+    ) => {
+      pipelineWith({ baseUrl: OPENROUTER_URL });
+      (mockConverter.convertOpenAIResponseToLlm as Mock).mockReturnValue(
+        new GenerateContentResponse(),
+      );
+      createMock().mockImplementation(() =>
+        Object.assign(Promise.resolve(completion), {
+          withResponse: () =>
+            Promise.resolve({
+              data: completion,
+              response: httpResponse(headers),
+            }),
+        }),
+      );
+      await pipeline.execute(userRequest(), 'test-id');
+    };
+
+    it('records the X-Generation-Id response header', async () => {
+      await completeFromOpenRouter(
+        { id: 'r', choices: [{ message: { content: 'ok' } }] },
+        { 'x-generation-id': 'gen-abc123' },
+      );
+
+      expect(mockSpanAttributes.get('openrouter.generation_id')).toBe(
+        'gen-abc123',
+      );
+    });
+
+    it('records the provider from the response body', async () => {
+      await completeFromOpenRouter({
+        id: 'r',
+        choices: [{ message: { content: 'ok' } }],
+        provider: 'DigitalOcean',
+      });
+
+      expect(mockSpanAttributes.get('openrouter.provider')).toBe(
+        'DigitalOcean',
+      );
+    });
+
+    it('still reads the body when withResponse is unavailable', async () => {
+      pipelineWith({ baseUrl: OPENROUTER_URL });
+      (mockConverter.convertOpenAIResponseToLlm as Mock).mockReturnValue(
+        new GenerateContentResponse(),
+      );
+      createMock().mockResolvedValue({
+        id: 'r',
+        choices: [{ message: { content: 'ok' } }],
+        provider: 'SiliconFlow',
+      });
+
+      await pipeline.execute(userRequest(), 'test-id');
+
+      expect(mockSpanAttributes.get('openrouter.provider')).toBe('SiliconFlow');
+      expect(mockSpanAttributes.has('openrouter.generation_id')).toBe(false);
+    });
+
+    it('records nothing for a non-OpenRouter endpoint', async () => {
+      (mockConverter.convertOpenAIResponseToLlm as Mock).mockReturnValue(
+        new GenerateContentResponse(),
+      );
+      createMock().mockImplementation(() =>
+        Object.assign(
+          Promise.resolve({
+            id: 'r',
+            choices: [{ message: { content: 'ok' } }],
+            provider: 'DigitalOcean',
+          }),
+          {
+            withResponse: () =>
+              Promise.resolve({
+                data: {
+                  id: 'r',
+                  choices: [{ message: { content: 'ok' } }],
+                  provider: 'DigitalOcean',
+                },
+                response: httpResponse({ 'x-generation-id': 'gen-abc123' }),
+              }),
+          },
+        ),
+      );
+
+      await pipeline.execute(userRequest(), 'test-id');
+
+      expect(mockSpanAttributes.size).toBe(0);
+    });
+
+    it('records nothing when the exchange is disabled for telemetry', async () => {
+      // `reportOpenAiRequest` returns undefined whenever telemetry is off, so
+      // an OpenRouter response still reaches the capture with no controller.
+      mockReportOpenAiRequest.mockReturnValue(undefined);
+      createMock().mockImplementation(() =>
+        Object.assign(
+          Promise.resolve({
+            id: 'r',
+            choices: [{ message: { content: 'ok' } }],
+            provider: 'DigitalOcean',
+          }),
+          {
+            withResponse: () =>
+              Promise.resolve({
+                data: {
+                  id: 'r',
+                  choices: [{ message: { content: 'ok' } }],
+                  provider: 'DigitalOcean',
+                },
+                response: httpResponse({ 'x-generation-id': 'gen-abc123' }),
+              }),
+          },
+        ),
+      );
+      pipelineWith({ baseUrl: OPENROUTER_URL });
+      (mockConverter.convertOpenAIResponseToLlm as Mock).mockReturnValue(
+        new GenerateContentResponse(),
+      );
+
+      const response = await pipeline.execute(userRequest(), 'test-id');
+
+      expect(response).toBeDefined();
+      expect(mockSpanAttributes.size).toBe(0);
+    });
+  });
+
   describe('executeStream', () => {
     /** An APIPromise for `stream` whose withResponse() returns `withResponse()`. */
     const apiPromise = (
@@ -2221,11 +4604,6 @@ describe('ContentGenerationPipeline', () => {
         ),
       );
     }
-
-    const httpResponse = (
-      headers: Record<string, string>,
-      body: ReadableStream | null = null,
-    ) => ({ headers: new Headers(headers), status: 200, body }) as Response;
 
     const bodyOf = (text: string) =>
       new ReadableStream({
@@ -2661,6 +5039,268 @@ describe('ContentGenerationPipeline', () => {
       );
     });
 
+    it.each([false, true])(
+      'preserves pending suffix text without a normal stop (transport error: %s)',
+      async (transportError) =>
+        withRealChunkConverter(async () => {
+          const error = new Error('connection reset');
+          const { items, error: observedError } = await settle(
+            await streamFrom(
+              streamOf(
+                chunkOf({ content: 'Answer.\n</thi' }),
+                ...(transportError ? [error] : []),
+              ),
+            ),
+          );
+          expect(observedError).toBe(transportError ? error : undefined);
+          expect(
+            items
+              .flatMap((item) => item.candidates?.[0]?.content?.parts ?? [])
+              .map((part) => part.text ?? '')
+              .join(''),
+          ).toBe('Answer.\n</thi');
+          expect(
+            items.every((item) => !item.candidates?.[0]?.finishReason),
+          ).toBe(true);
+        }),
+    );
+
+    it('withholds the pending suffix when reasoning carried a thinking tag', async () =>
+      withRealChunkConverter(async () => {
+        const { items, error: observedError } = await settle(
+          await streamFrom(
+            streamOf(
+              chunkOf({ content: 'Answer.\n</thinking>' }),
+              chunkOf({ reasoning_content: 'Let me check<think>' }),
+            ),
+          ),
+        );
+        expect(observedError).toBeUndefined();
+        expect(
+          items
+            .flatMap((item) => item.candidates?.[0]?.content?.parts ?? [])
+            .filter((part) => !part.thought)
+            .map((part) => part.text ?? '')
+            .join(''),
+        ).toBe('Answer.');
+      }));
+
+    /** Joined non-thought text across everything the pipeline yielded. */
+    const visibleText = (items: GenerateContentResponse[]) =>
+      items
+        .flatMap((item) => item.candidates?.[0]?.content?.parts ?? [])
+        .filter((part) => !part.thought)
+        .map((part) => part.text ?? '')
+        .join('');
+
+    it.each(['leak verdict', 'transport error'] as const)(
+      'keeps a stranded filter tail out of a tagged-thinking turn (%s)',
+      async (termination) =>
+        withRealChunkConverter(
+          async () => {
+            // Once the stream hands off to TaggedThinkingParser,
+            // `convertOpenAITextToParts` never calls the filter again, so
+            // whatever it withheld is stranded rather than held for this
+            // turn's end.
+            const streamError = new Error('socket reset');
+            const { items, error } = await settle(
+              await streamFrom(
+                streamOf(
+                  chunkOf({ content: 'Answer.\n</thi' }),
+                  chunkOf({ reasoning_content: ' hmm' }),
+                  chunkOf({ content: '<think>\nleaked' }),
+                  ...(termination === 'transport error' ? [streamError] : []),
+                ),
+              ),
+            );
+            if (termination === 'transport error') {
+              expect(error).toBe(streamError);
+            } else {
+              expect(error).toMatchObject({ type: 'PROTOCOL_TAG_LEAK' });
+            }
+            // The prose the caller was shown survives; the stranded tag
+            // fragment does not become ordinary model prose alongside it.
+            expect(visibleText(items)).toBe('Answer.');
+          },
+          {
+            contentOnlyThinkingTagLeaks: true,
+            taggedThinkingTagsAfterReasoning: true,
+          },
+        ),
+    );
+
+    it('hands a stranded whitespace tail to the tagged-thinking takeover', async () =>
+      withRealChunkConverter(
+        async () => {
+          // The filter withholds the newline ahead of the opened think block,
+          // and the takeover never calls it again, so that hold has to be
+          // handed back here or the model's line break is lost and two prose
+          // runs are glued together.
+          const { items, error } = await settle(
+            await streamFrom(
+              streamOf(
+                chunkOf({ reasoning_content: 'Let me think.' }),
+                chunkOf({ content: 'I will help.\n' }),
+                chunkOf({ content: '<think>hmm</thinking>Answer.' }),
+              ),
+            ),
+          );
+          expect(error).toBeUndefined();
+          expect(visibleText(items)).toBe('I will help.\nAnswer.');
+        },
+        {
+          contentOnlyThinkingTagLeaks: true,
+          taggedThinkingTagsAfterReasoning: true,
+        },
+      ));
+
+    it('does not release a lone closing tag over discarded parked prose', async () =>
+      withRealChunkConverter(async () => {
+        const streamError = new Error('connection reset');
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(
+              chunkOf({
+                content: 'Answer.\n</thinking>',
+                // A tool call with no name: the converter parks the parts it
+                // cannot attribute instead of yielding them.
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: { arguments: '{}' },
+                  },
+                ],
+              }),
+              streamError,
+            ),
+          ),
+        );
+        expect(error).toBe(streamError);
+        // The error handler discards the parked prose, so releasing the
+        // withheld tail would leave a bare closer as the turn's only content.
+        expect(visibleText(items)).toBe('');
+      }));
+
+    it('does not release the filter tail into a cancelled turn', async () =>
+      withRealChunkConverter(async () => {
+        const abortController = new AbortController();
+        const abortError = new Error('Aborted');
+        abortError.name = 'AbortError';
+        const mockStream = {
+          async *[Symbol.asyncIterator]() {
+            yield chunkOf({ content: 'Answer.\n</thi' });
+            abortController.abort();
+            throw abortError;
+          },
+        };
+        const { items, error } = await settle(
+          await streamFrom(mockStream, abortable(abortController.signal)),
+        );
+        expect(error).toBe(abortError);
+        expect(visibleText(items)).toBe('Answer.');
+      }));
+
+    it('does not release a tail that arrived after the finish chunk', async () =>
+      withRealChunkConverter(async () => {
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(
+              chunkOf({ content: 'Answer.' }),
+              chunkOf({}, 'stop'),
+              // Withheld by the filter, so this response carries no parts and
+              // the in-loop "continued after a finish reason" guard cannot see
+              // it; the loop ends with the tail still pending.
+              chunkOf({ content: '\n</thinking>' }),
+            ),
+          ),
+        );
+        expect(error).toBeUndefined();
+        // Nothing visible may be delivered past the terminal finish reason.
+        expect(visibleText(items)).toBe('Answer.');
+        expect(items.some((item) => item.candidates?.[0]?.finishReason)).toBe(
+          true,
+        );
+      }));
+
+    it.each(['transport error', 'clean end'] as const)(
+      'withholds the filter tail on a quarantined tag candidate (%s)',
+      async (termination) =>
+        withRealChunkConverter(async () => {
+          // The converter quarantines `{text: '<thi'}` and parks nothing, so
+          // `pendingUntrustedResponseParts` exists but is empty. One byte
+          // stream, two terminations: the leak verdict the loop ends with has
+          // to agree with the error path.
+          const streamError = new Error('connection reset');
+          const { items, error } = await settle(
+            await streamFrom(
+              streamOf(
+                chunkOf({ reasoning_content: 'Let me think.' }),
+                chunkOf({ content: '<thi' }),
+                chunkOf({ content: '\n</thinking>' }),
+                ...(termination === 'transport error' ? [streamError] : []),
+              ),
+            ),
+          );
+          if (termination === 'transport error') {
+            expect(error).toBe(streamError);
+          } else {
+            expect(error).toMatchObject({ type: 'PROTOCOL_TAG_LEAK' });
+          }
+          expect(visibleText(items)).toBe('');
+        }),
+    );
+
+    it('strips a complete orphan closer when the stream ends with no finish frame', async () =>
+      withRealChunkConverter(async () => {
+        // An endpoint that closes the SSE stream after the final content delta
+        // reports no reason at all, which the converter's own mapper treats as
+        // finished normally -- so the tail must be stripped, not released.
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(chunkOf({ content: 'Answer.\n</thinking>' })),
+          ),
+        );
+        expect(error).toBeUndefined();
+        expect(visibleText(items)).toBe('Answer.');
+        // The strip happened on this route, so it owes the same telemetry the
+        // in-loop strip path emits.
+        expect(logProtocolTagSanitized).toHaveBeenCalledTimes(1);
+        expect(logProtocolTagSanitized).toHaveBeenCalledWith(
+          mockCliConfig,
+          expect.objectContaining({ tag_name: 'thinking', tool_call_count: 0 }),
+        );
+      }));
+
+    it('releases a complete orphan closer verbatim when the stream errors', async () =>
+      withRealChunkConverter(async () => {
+        // A transport failure is a truncation, not an absent reason: the
+        // complete closer already received stays in the delivered answer.
+        const streamError = new Error('socket hang up');
+        const { items, error } = await settle(
+          await streamFrom(
+            streamOf(chunkOf({ content: 'Answer.\n</thinking>' }), streamError),
+          ),
+        );
+        expect(error).toBe(streamError);
+        expect(visibleText(items)).toBe('Answer.\n</thinking>');
+        expect(logProtocolTagSanitized).not.toHaveBeenCalled();
+      }));
+
+    it('leaves the chunk-converter stub unimplemented for later tests', () => {
+      // Placed after every real-converter case above: the module-level stub
+      // must be back at its factory default (a bare `vi.fn()`), or every later
+      // test in this file silently runs real chunk conversion wherever it
+      // streamed one chunk more than it queued `mockReturnValueOnce` responses
+      // for.
+      expect(
+        vi
+          .mocked(OpenAIContentConverter.convertOpenAIChunkToLlm)
+          .getMockImplementation(),
+      ).toBeUndefined();
+    });
+
     it('should redact proxy credentials from stream creation errors', async () => {
       const request = userRequest();
       const testError = new Error('407 via http://user:pass@proxy.local');
@@ -2788,6 +5428,64 @@ describe('ContentGenerationPipeline', () => {
       // streamFrom resolves create() plainly — no withResponse method.
       const results = await streamed(chunkOf({ content: 'Hello' }, 'stop'));
       expect(results.length).toBeGreaterThan(0);
+    });
+
+    describe('OpenRouter routing attributes (streaming)', () => {
+      /** Streams `chunks` from an OpenRouter-configured pipeline. */
+      const streamFromOpenRouter = async (...chunks: unknown[]) => {
+        pipelineWith({ baseUrl: OPENROUTER_URL });
+        convertEveryChunkTo(new GenerateContentResponse());
+        serveWithResponse(httpResponse({}), null, streamOf(...chunks));
+        await collect(await pipeline.executeStream(userRequest(), 'test-id'));
+      };
+
+      it('records the X-Generation-Id response header', async () => {
+        pipelineWith({ baseUrl: OPENROUTER_URL });
+        convertEveryChunkTo(new GenerateContentResponse());
+        serveWithResponse(
+          httpResponse({ 'x-generation-id': 'gen-abc123' }),
+          null,
+        );
+
+        await collect(await pipeline.executeStream(userRequest(), 'test-id'));
+
+        expect(mockSpanAttributes.get('openrouter.generation_id')).toBe(
+          'gen-abc123',
+        );
+      });
+
+      it('records the provider from the first chunk that carries one', async () => {
+        await streamFromOpenRouter(
+          chunkOf({ content: 'a' }, null, { provider: 'SiliconFlow' }),
+          chunkOf({ content: 'b' }, null, { provider: 'DigitalOcean' }),
+        );
+
+        expect(mockSpanAttributes.get('openrouter.provider')).toBe(
+          'SiliconFlow',
+        );
+      });
+
+      it('skips chunks without a provider until the first one that has it', async () => {
+        await streamFromOpenRouter(
+          chunkOf({ content: 'a' }),
+          chunkOf({ content: 'b' }, null, { provider: 'Parasail' }),
+        );
+
+        expect(mockSpanAttributes.get('openrouter.provider')).toBe('Parasail');
+      });
+
+      it('records nothing for a non-OpenRouter endpoint with the same fields', async () => {
+        convertEveryChunkTo(new GenerateContentResponse());
+        serveWithResponse(
+          httpResponse({ 'x-generation-id': 'gen-abc123' }),
+          null,
+          streamOf(chunkOf({ content: 'a' }, null, { provider: 'X' })),
+        );
+
+        await collect(await pipeline.executeStream(userRequest(), 'test-id'));
+
+        expect(mockSpanAttributes.size).toBe(0);
+      });
     });
 
     it('should pass abort signal to OpenAI client for streaming requests', async () => {
@@ -3964,6 +6662,24 @@ describe('ContentGenerationPipeline', () => {
     });
   });
 
+  it('reports the request dispatch after building the request and before the SDK call', async () => {
+    convertEveryChunkTo(new GenerateContentResponse());
+    const onDispatch = vi.fn();
+
+    await observeRequestDispatch(onDispatch, async () => {
+      await collect(await streamFrom(streamOf(), userRequest(), 'p'));
+    });
+
+    expect(onDispatch).toHaveBeenCalledTimes(1);
+    const dispatchOrder = onDispatch.mock.invocationCallOrder[0];
+    expect(
+      (mockProvider.buildRequest as Mock).mock.invocationCallOrder[0],
+    ).toBeLessThan(dispatchOrder);
+    expect(dispatchOrder).toBeLessThan(
+      createMock().mock.invocationCallOrder[0],
+    );
+  });
+
   describe('openaiRequestCaptureContext integration', () => {
     /** Runs `fn` under a request capture; resolves with what was captured. */
     async function captureDuring(fn: () => Promise<unknown>) {
@@ -4202,9 +6918,10 @@ describe('ContentGenerationPipeline', () => {
       gated: ReturnType<typeof gatedStream>,
       count: number,
       everyMs = 500,
+      text = 'x',
     ) {
       for (let i = 0; i < count; i++) {
-        gated.push(chunk('x'));
+        gated.push(chunk(text));
         await vi.advanceTimersByTimeAsync(everyMs);
       }
     }
@@ -4270,6 +6987,102 @@ describe('ContentGenerationPipeline', () => {
         'modelProviders[providerId][].generationConfig.streamIdleTimeoutMs',
       );
       expect(message).toContain('QWEN_STREAM_IDLE_TIMEOUT_MS');
+    });
+
+    it.each(
+      named({
+        'keeps a valid tool name': {
+          toolName: 'structured_output',
+          expectedName: 'structured_output',
+        },
+        'omits a status marker': {
+          toolName: 'example HTTP_STATUS/429',
+          expectedName: null,
+        },
+        'omits a multiline name': {
+          toolName: 'example\nname',
+          expectedName: null,
+        },
+        'omits an oversized name': {
+          toolName: 'x'.repeat(65),
+          expectedName: null,
+        },
+      }),
+    )(
+      '$name in tool argument timeout diagnostics',
+      async ({ toolName, expectedName }) => {
+        await withRealChunkConverter(async () => {
+          const { gated, run } = await drainGated(1000);
+          gated.push(
+            chunkOf({
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name: toolName, arguments: '{"docs": [' },
+                },
+              ],
+            }),
+          );
+          await vi.advanceTimersByTimeAsync(1000);
+          const error = await run.done;
+          expect(error).toBeInstanceOf(StreamInactivityTimeoutError);
+          expect(getErrorStatus(error)).toBeUndefined();
+          expect(error).toMatchObject({
+            code: 'ETIMEDOUT',
+            idleMs: 1000,
+            chunksReceived: 1,
+            openToolCallName: expectedName,
+          });
+          const message = (error as Error).message;
+          const label = expectedName
+            ? `tool call "${expectedName}"`
+            : 'a tool call';
+          expect(message).toContain(
+            `the arguments of ${label} were still open`,
+          );
+          if (expectedName === null) {
+            expect(message).not.toContain(toolName);
+          }
+          expect(mockPipelineWarn).toHaveBeenCalledWith(
+            'OpenAI stream inactivity timeout',
+            expect.objectContaining({ openToolCallName: expectedName }),
+          );
+          expect(gated.wasReturned()).toBe(true);
+        });
+      },
+    );
+
+    it('keeps an idle timeout after a length finish generic', async () => {
+      await withRealChunkConverter(async () => {
+        const { gated, run } = await drainGated(1000);
+        gated.push(
+          chunkOf({
+            tool_calls: [
+              {
+                index: 0,
+                id: 'call_1',
+                type: 'function',
+                function: {
+                  name: 'structured_output',
+                  arguments: '{"docs": [',
+                },
+              },
+            ],
+          }),
+        );
+        gated.push(chunkOf({}, 'length'));
+        await vi.advanceTimersByTimeAsync(1000);
+        const error = await run.done;
+        expect(error).toBeInstanceOf(StreamInactivityTimeoutError);
+        expect(error).toMatchObject({
+          code: 'ETIMEDOUT',
+          chunksReceived: 2,
+          openToolCallName: undefined,
+        });
+        expect((error as Error).message).not.toContain('structured_output');
+      });
     });
 
     it('uses the default stream idle timeout when no override is configured', async () => {
@@ -4617,20 +7430,162 @@ describe('ContentGenerationPipeline', () => {
       vi.stubEnv(QWEN_STREAM_MAX_LIFETIME_MS_ENV, 'not-a-number');
       const { gated, run } = await drainGated(1000); // idle never reached
       // Not tripping early proves the value did not become 0/disabled or fire
-      // at once; tripping at the default proves no other value was used.
+      // at once; tripping at the default proves no other value was used. The
+      // chunks carry enough content to pass every progress window.
       const drips = Math.ceil(DEFAULT_STREAM_MAX_LIFETIME_MS / 500);
-      await drip(gated, drips - 1);
+      await drip(gated, drips - 1, 500, 'x'.repeat(10));
       expect(run.error).toBeUndefined();
-      await drip(gated, 1);
+      await drip(gated, 1, 500, 'x'.repeat(10));
       await expectLifetimeCap(run, DEFAULT_STREAM_MAX_LIFETIME_MS);
     });
 
     it('uses the default lifetime cap when nothing overrides it', async () => {
       const { gated, run } = await drainGated(1000);
-      // Drip every 500ms up to the default cap: the idle watchdog never
-      // fires, the 15-minute lifetime cap does.
-      await drip(gated, Math.ceil(DEFAULT_STREAM_MAX_LIFETIME_MS / 500));
-      await expectLifetimeCap(run, DEFAULT_STREAM_MAX_LIFETIME_MS);
+      // A steadily producing stream (20 chars/s) passes every progress window
+      // and the old 15-minute mark; the 30-minute ceiling stops it.
+      await drip(gated, 900_000 / 500, 500, 'x'.repeat(10));
+      expect(run.error).toBeUndefined();
+      await drip(
+        gated,
+        (DEFAULT_STREAM_MAX_LIFETIME_MS - 900_000) / 500,
+        500,
+        'x'.repeat(10),
+      );
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBeUndefined();
+    });
+
+    it('cuts a stream that brings too little content per progress window', async () => {
+      const { gated, run } = await drainGated(1000);
+      // The #8597 drip: one character every 500ms resets the idle watchdog
+      // but brings ~1800 characters per 15-minute window, under the 3000 floor.
+      // Chunk n arrives after (n - 1) × 500ms of upstream wait.
+      await drip(gated, STREAM_PROGRESS_WINDOW_MS / 500);
+      expect(run.error).toBeUndefined();
+      await drip(gated, 1);
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBe(STREAM_PROGRESS_WINDOW_MS / 500 + 1);
+      expect(error.message).toContain('characters of new content');
+      expect(error.message).toContain(`${QWEN_STREAM_MAX_LIFETIME_MS_ENV}=0`);
+      expect(gated.wasReturned()).toBe(true);
+    });
+
+    it('cuts a stall one window after the last progress', async () => {
+      const { gated, run } = await drainGated(1000);
+      // Content first (#8597: reasoning and an announcement), then a drip.
+      gated.push(chunk('x'.repeat(5000)));
+      await vi.advanceTimersByTimeAsync(0);
+      // The first drip lands with no wait, drip n after (n - 1) × 500ms.
+      await drip(gated, STREAM_PROGRESS_WINDOW_MS / 500);
+      expect(run.error).toBeUndefined();
+      await drip(gated, 1);
+      expect(run.settled).toBe(true);
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBe(STREAM_PROGRESS_WINDOW_MS / 500 + 1);
+    });
+
+    it('cuts a stream of content-less chunks at the progress window', async () => {
+      const { gated, run } = await drainGated(1000);
+      for (let i = 0; i <= STREAM_PROGRESS_WINDOW_MS / 500; i++) {
+        gated.push({
+          id: 'c',
+          choices: [{ delta: { role: 'assistant' } }],
+        } as OpenAI.Chat.ChatCompletionChunk);
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      const error = await expectLifetimeCap(
+        run,
+        DEFAULT_STREAM_MAX_LIFETIME_MS,
+      );
+      expect(error.progressChars).toBe(0);
+    });
+
+    it('lets a content-less stream that completes under the old 15-minute cap finish', async () => {
+      const { gated, run } = await drainGated(1000);
+      // Only content-less chunks up to just before the window, then the
+      // answer at 899.5 s: a stream that completed under the old cap still
+      // completes.
+      for (let i = 0; i < STREAM_PROGRESS_WINDOW_MS / 500 - 1; i++) {
+        gated.push({
+          id: 'c',
+          choices: [{ delta: { role: 'assistant' } }],
+        } as OpenAI.Chat.ChatCompletionChunk);
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      gated.push(chunk('done'));
+      await vi.advanceTimersByTimeAsync(0);
+      gated.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.done;
+      expect(run.error).toBeUndefined();
+      expect(run.completed).toBe(true);
+    });
+
+    it('counts a withheld argument that lands after a long silence', async () => {
+      // Idle watchdog off, as for a user who raised it: a provider holds an
+      // argument back past a whole window, then sends it in one chunk.
+      const { gated, run } = await drainGated(0);
+      await vi.advanceTimersByTimeAsync(STREAM_PROGRESS_WINDOW_MS + 60_000);
+      gated.push(chunk('x'.repeat(STREAM_PROGRESS_MIN_CHARS)));
+      await vi.advanceTimersByTimeAsync(0);
+      gated.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.done;
+      expect(run.error).toBeUndefined();
+      expect(run.completed).toBe(true);
+    });
+
+    it('counts every content string of a chunk for the progress window', () => {
+      expect(
+        chatChunkContentChars({
+          id: 'chunk-id',
+          choices: [
+            {
+              index: 0,
+              delta: {
+                role: 'assistant',
+                content: 'ab',
+                reasoning_content: 'cde',
+                reasoning_details: [{ type: 'reasoning.text', text: 'f' }],
+                tool_calls: [
+                  {
+                    index: 0,
+                    id: 'call_1',
+                    type: 'function',
+                    function: { name: 'gh', arguments: '{"i":1}' },
+                  },
+                ],
+              },
+            },
+          ],
+        } as unknown as OpenAI.Chat.ChatCompletionChunk),
+      ).toBe(2 + 3 + 1 + 2 + 7);
+      expect(
+        chatChunkContentChars({
+          id: 'c',
+          choices: [],
+          usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+        } as unknown as OpenAI.Chat.ChatCompletionChunk),
+      ).toBe(0);
+    });
+
+    it('turns the progress window off with the lifetime cap', async () => {
+      const { gated, run } = await drainGated(1000, 0, null);
+      await drip(gated, STREAM_PROGRESS_WINDOW_MS / 500 + 10);
+      gated.end();
+      await vi.advanceTimersByTimeAsync(0);
+      await run.done;
+      expect(run.error).toBeUndefined();
+      expect(run.completed).toBe(true);
     });
 
     it('keeps the idle guard answering when the lifetime cap is disabled', async () => {

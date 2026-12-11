@@ -18,19 +18,69 @@
 // limitations under the License.
 
 import { execSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, '..');
 
-// Install if node_modules was removed (e.g. via npm run clean or scripts/clean.js)
-if (!existsSync(join(root, 'node_modules'))) {
-  execSync('corepack pnpm install --frozen-lockfile', {
-    stdio: 'inherit',
-    cwd: root,
-  });
+// Shared with the incremental CI build (scripts/ci-build-cache.mjs), which
+// rebuilds only changed workspaces and so never reaches the rest of this file.
+const preflight = () => {
+  // Install if node_modules was removed (e.g. via npm run clean or scripts/clean.js)
+  if (!existsSync(join(root, 'node_modules'))) {
+    execSync('corepack pnpm install --frozen-lockfile', {
+      stdio: 'inherit',
+      cwd: root,
+    });
+  }
+
+  // The root postinstall applies patches/ink+7.0.3.patch, and packages/cli
+  // compiles against ink types only that patch adds: an install that skipped
+  // lifecycle scripts fails the build with ~50 errors that all blame ink. The
+  // patch creates frame-controller.d.ts, which pristine ink@7.0.3 lacks.
+  const inkFrameController = join(
+    root,
+    'node_modules/ink/build/frame-controller.d.ts',
+  );
+  // patches/chokidar+4.0.3.patch adds this call to `_handleDir`, after its
+  // watch attaches. A skipped postinstall leaves 4.0.3 installed without it,
+  // and the lost-add race returns. A regenerated patch that edits this line
+  // fails scripts/tests/package-scripts.test.js until the needle follows.
+  const chokidarPatchNeedle =
+    'if (closer && !initialAdd && !target && !tracked)';
+  const hasChokidarPatch = () =>
+    ['handler.js', 'esm/handler.js'].every((file) => {
+      const handler = join(root, 'node_modules/chokidar', file);
+      return (
+        existsSync(handler) &&
+        readFileSync(handler, 'utf8').includes(chokidarPatchNeedle)
+      );
+    });
+  if (!existsSync(inkFrameController) || !hasChokidarPatch()) {
+    execSync('npm run postinstall', { stdio: 'inherit', cwd: root });
+    if (!existsSync(inkFrameController)) {
+      console.error(
+        'build: patches/ink+7.0.3.patch is not applied to node_modules/ink, so\n' +
+          'packages/cli cannot typecheck against it. Run "npm run postinstall"\n' +
+          'and resolve what patch-package reports.',
+      );
+      process.exit(1);
+    }
+    if (!hasChokidarPatch()) {
+      console.error(
+        'build: patches/chokidar+4.0.3.patch is not applied to both module formats.\n' +
+          'Run "npm run postinstall" and resolve what patch-package reports.',
+      );
+      process.exit(1);
+    }
+  }
+};
+
+preflight();
+if (process.argv.includes('--preflight')) {
+  process.exit(0);
 }
 
 // build all workspaces/packages in dependency order
@@ -40,7 +90,7 @@ execSync('npm run generate', { stdio: 'inherit', cwd: root });
 const cliOnly = process.argv.includes('--cli-only');
 // Mobile MCP has an independent build and was never part of the root build.
 const filter = cliOnly
-  ? '--filter "{./packages/cli}..." --filter @qwen-code/node-repl-mcp --filter @qwen-code/channel-plugin-example'
+  ? '--filter "{./packages/cli}..." --filter @qwen-code/node-repl-mcp --filter @qwen-code/channel-plugin-example --filter @qwen-code/generated-ui'
   : '--filter "!@qwen-code/mobile-mcp"';
 execSync(`corepack pnpm -r ${filter} run build`, {
   stdio: 'inherit',

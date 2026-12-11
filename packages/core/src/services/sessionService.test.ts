@@ -28,6 +28,7 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
+import * as sessionScanner from './session-scanner.js';
 import { getProjectHash } from '../utils/paths.js';
 import { readRuntimeStatus } from '../utils/runtimeStatus.js';
 import {
@@ -36,6 +37,7 @@ import {
   buildApiHistoryFromConversation,
   computeUniqueBranchTitle,
   getApiHistoryPromptId,
+  markApiHistoryPrompt,
   normalizeDerivedBranchTitle,
   getResumePromptTokenCount,
   getResumeTokenCounts,
@@ -58,7 +60,19 @@ import { CompressionStatus } from '../core/turn.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import * as jsonl from '../utils/jsonl-utils.js';
 import { moveSessionPrSidecar } from './session-pr-service.js';
+import {
+  deleteSessionGoalSidecar,
+  moveSessionGoalSidecar,
+} from './session-goal-sidecar.js';
+import {
+  moveSessionPromptTimeSidecar,
+  removeSessionPromptTimeSidecar,
+} from './session-prompt-time-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   content,
   fnCall,
@@ -66,6 +80,7 @@ import {
   modelText,
   userText,
 } from '../test-utils/model-fixtures.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 vi.mock('./usageHistoryService.js', () => ({
   prepareUsageBeforeTranscriptDeletion: vi.fn().mockResolvedValue({
@@ -78,6 +93,21 @@ vi.mock('node:path');
 vi.mock('../utils/paths.js');
 vi.mock('../utils/runtimeStatus.js');
 vi.mock('../utils/jsonl-utils.js');
+// The storage-boundary fence is exercised against disk in
+// session-archive-write-fence.test.ts, not this mocked filesystem.
+vi.mock('./session-archive-write-fence.js', () => ({
+  acquireSessionArchiveWriteLock: vi.fn(async () => ({
+    assertHeld: vi.fn(),
+    release: vi.fn(async () => {}),
+  })),
+  advanceSessionArchiveGeneration: vi.fn(),
+  assertSessionArchiveReadIdentity: vi.fn(),
+  readSessionArchiveReadIdentity: vi.fn(() => ({
+    generation: undefined,
+    dev: 0,
+    ino: 0,
+  })),
+}));
 // The archive-transition move runs real filesystem locks this mocked-fs suite
 // cannot host; its semantics (rename, split-pair merge, lock coverage) are
 // pinned in session-pr-service.test.ts.
@@ -85,6 +115,26 @@ vi.mock('./session-pr-service.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./session-pr-service.js')>()),
   moveSessionPrSidecar: vi.fn().mockResolvedValue(undefined),
 }));
+// Same rationale: the goal move does real fs/promises I/O this mocked-fs
+// suite cannot host; its semantics are pinned in session-goal-sidecar.test.ts.
+vi.mock('./session-goal-sidecar.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./session-goal-sidecar.js')>()),
+  moveSessionGoalSidecar: vi.fn(() => Promise.resolve()),
+  deleteSessionGoalSidecar: vi.fn(() => Promise.resolve()),
+}));
+vi.mock('./session-prompt-time-sidecar.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./session-prompt-time-sidecar.js')>();
+  return {
+    ...actual,
+    removeSessionPromptTimeSidecar: vi.fn((filePath: string) =>
+      actual.removeSessionPromptTimeSidecar(filePath),
+    ),
+    moveSessionPromptTimeSidecar: vi.fn((from: string, to: string) =>
+      actual.moveSessionPromptTimeSidecar(from, to),
+    ),
+  };
+});
 
 type Line = Record<string, unknown>;
 
@@ -254,10 +304,12 @@ describe('SessionService', () => {
   let sessionService: SessionService;
 
   let readdirSyncSpy: MockInstance<typeof fs.readdirSync>;
+  let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
   let existsSyncSpy: MockInstance<typeof fs.existsSync>;
+  let lstatSyncSpy: MockInstance<typeof fs.lstatSync>;
   let mkdirSyncSpy: MockInstance<typeof fs.mkdirSync>;
   let renameSyncSpy: MockInstance<typeof fs.renameSync>;
   let rmSyncSpy: MockInstance<typeof fs.rmSync>;
@@ -283,8 +335,11 @@ describe('SessionService', () => {
     vi.mocked(commitUsageBeforeTranscriptDeletion)
       .mockReset()
       .mockReturnValue(true);
+    vi.mocked(removeSessionPromptTimeSidecar).mockClear();
+    vi.mocked(moveSessionPromptTimeSidecar).mockClear();
 
     readdirSyncSpy = vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
+    readdirPromiseSpy = vi.spyOn(fs.promises, 'readdir').mockResolvedValue([]);
     statSyncSpy = vi.spyOn(fs, 'statSync').mockImplementation(
       () =>
         ({
@@ -304,6 +359,7 @@ describe('SessionService', () => {
       .spyOn(fs, 'unlinkSync')
       .mockImplementation(() => undefined);
     existsSyncSpy = vi.spyOn(fs, 'existsSync');
+    lstatSyncSpy = vi.spyOn(fs, 'lstatSync');
     mkdirSyncSpy = vi.spyOn(fs, 'mkdirSync');
     renameSyncSpy = vi
       .spyOn(fs, 'renameSync')
@@ -438,12 +494,15 @@ describe('SessionService', () => {
       legacyGoalPayload(condition),
     );
 
-  const stubStat = (extra: Partial<fs.Stats> = {}) =>
-    statSyncSpy.mockReturnValue({
+  const stubStat = (extra: Partial<fs.Stats> = {}) => {
+    const stat = {
       mtimeMs: Date.now(),
       isFile: () => true,
       ...extra,
-    } as fs.Stats);
+    } as fs.Stats;
+    statSyncSpy.mockReturnValue(stat);
+    statPromiseSpy.mockResolvedValue(stat);
+  };
   /** Only `state`'s copy of each transcript head is readable; the other is ENOENT. */
   const onlyIn = (
     state: 'active' | 'archived',
@@ -455,9 +514,9 @@ describe('SessionService', () => {
       }
       return head(filePath);
     });
-  /** statSync reports `mtimes[id]` for files naming `id`, else `fallback`. */
-  const byMtime = (mtimes: Record<string, number>, fallback: number) =>
-    statSyncSpy.mockImplementation((filePath: fs.PathLike) => {
+  /** stat reports `mtimes[id]` for files naming `id`, else `fallback`. */
+  const byMtime = (mtimes: Record<string, number>, fallback: number) => {
+    const resolveStat = (filePath: fs.PathLike) => {
       const id = Object.keys(mtimes).find((key) =>
         filePath.toString().includes(key),
       );
@@ -465,7 +524,12 @@ describe('SessionService', () => {
         mtimeMs: id ? mtimes[id] : fallback,
         isFile: () => true,
       } as fs.Stats;
-    });
+    };
+    statSyncSpy.mockImplementation(resolveStat);
+    statPromiseSpy.mockImplementation(async (filePath: fs.PathLike) =>
+      resolveStat(filePath),
+    );
+  };
   const headsById = (filePath: string) =>
     filePath.includes(sessionIdA)
       ? [recordA1]
@@ -475,9 +539,9 @@ describe('SessionService', () => {
   /** Active A and B transcripts, B modified more recently. */
   const newestB = () => {
     const now = Date.now();
-    readdirSyncSpy.mockReturnValue(
-      dirents(`${sessionIdA}.jsonl`, `${sessionIdB}.jsonl`),
-    );
+    const names = dirents(`${sessionIdA}.jsonl`, `${sessionIdB}.jsonl`);
+    readdirSyncSpy.mockReturnValue(names);
+    readdirPromiseSpy.mockResolvedValue(names);
     byMtime({ [sessionIdB]: now }, now - 10000);
     vi.mocked(jsonl.readLines).mockImplementation(async (filePath) =>
       headsById(filePath),
@@ -496,6 +560,8 @@ describe('SessionService', () => {
     vi.mocked(readRuntimeStatus).mockResolvedValue({
       schemaVersion: 1,
       pid: 123,
+      procStart: null,
+      pidNs: null,
       sessionId,
       workDir,
       hostname: 'host',
@@ -510,10 +576,15 @@ describe('SessionService', () => {
     });
     return { service, warnings };
   };
-  const existsFor = (...suffixes: string[]) =>
-    existsSyncSpy.mockImplementation((filePath: fs.PathLike) =>
-      suffixes.some((suffix) => filePath.toString().endsWith(suffix)),
-    );
+  const existsFor = (...suffixes: string[]) => {
+    const matches = (filePath: fs.PathLike) =>
+      suffixes.some((suffix) => filePath.toString().endsWith(suffix));
+    existsSyncSpy.mockImplementation(matches);
+    lstatSyncSpy.mockImplementation(((filePath: fs.PathLike) =>
+      matches(filePath)
+        ? ({ isFile: () => true } as fs.Stats)
+        : undefined) as typeof fs.lstatSync);
+  };
   const inChats = (ext = '.jsonl') =>
     expect.stringContaining(`/chats/${sessionIdA}${ext}`);
   const inArchive = (ext = '.jsonl') =>
@@ -590,6 +661,9 @@ describe('SessionService', () => {
         vi.mocked(jsonl.parseLineTolerant).mockImplementation(
           actualJsonl.parseLineTolerant,
         );
+        vi.mocked(jsonl.parseLineTolerantWithIntegrity).mockImplementation(
+          actualJsonl.parseLineTolerantWithIntegrity,
+        );
       }
       if (mode === 'write') {
         vi.mocked(jsonl.writeLineSync).mockImplementation(
@@ -598,6 +672,7 @@ describe('SessionService', () => {
       }
       for (const spy of [
         readdirSyncSpy,
+        readdirPromiseSpy,
         statSyncSpy,
         statPromiseSpy,
         unlinkSyncSpy,
@@ -675,13 +750,13 @@ describe('SessionService', () => {
   describe('listSessions', () => {
     /** One active transcript (sessionIdA) whose head holds `records`. */
     const listOne = (...records: ChatRecord[]) => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       stubStat();
       vi.mocked(jsonl.readLines).mockResolvedValue(records);
       return sessionService.listSessions();
     };
     const manyFiles = () =>
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(
           ...Array.from(
             { length: 129 },
@@ -691,12 +766,16 @@ describe('SessionService', () => {
       );
     // path.join is mocked to join with '/', so match '/' rather than path.sep
     // (still the real host separator under the automock).
-    const chatsListing = (active: string[], archived: string[] = []) =>
-      readdirSyncSpy.mockImplementation((dir: fs.PathLike) =>
-        dirents(...(dir.toString().endsWith('/archive') ? archived : active)),
+    const chatsListing = (active: string[], archived: string[] = []) => {
+      const resolveDir = (dir: fs.PathLike) =>
+        dirents(...(dir.toString().endsWith('/archive') ? archived : active));
+      readdirSyncSpy.mockImplementation(resolveDir);
+      readdirPromiseSpy.mockImplementation(async (dir: fs.PathLike) =>
+        resolveDir(dir),
       );
+    };
     const listIds = (...ids: string[]) =>
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(...ids.map((id) => `${id}.jsonl`)),
       );
     const countsOf = (active: number, archived: number, truncated = false) => ({
@@ -707,40 +786,321 @@ describe('SessionService', () => {
     });
 
     it('should return empty list when no sessions exist', async () => {
-      readdirSyncSpy.mockReturnValue([]);
+      readdirPromiseSpy.mockResolvedValue([]);
 
       const result = await sessionService.listSessions();
 
       expect(result.items).toHaveLength(0);
       expect(result.hasMore).toBe(false);
       expect(result.nextCursor).toBeUndefined();
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
     });
 
-    it('yields after 128 directory entries and stops statting after cancellation', async () => {
+    it('uses async readdir/stat with bounded concurrency and stops statting after cancellation', async () => {
       manyFiles();
       const controller = new AbortController();
       const reason = errno('catalog request disconnected', 'ENOENT');
-      setImmediate(() => controller.abort(reason));
+      statPromiseSpy.mockImplementation(async () => {
+        if (statPromiseSpy.mock.calls.length === 16) {
+          controller.abort(reason);
+        }
+        return {
+          mtimeMs: Date.now(),
+          isFile: () => true,
+        } as fs.Stats;
+      });
 
       await expect(
         sessionService.listSessions({ signal: controller.signal }),
       ).rejects.toBe(reason);
-      expect(statSyncSpy).toHaveBeenCalledTimes(128);
+      expect(statPromiseSpy.mock.calls.length).toBeLessThan(129);
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
       expect(jsonl.readLines).not.toHaveBeenCalled();
     });
 
-    it('does not yield during directory enumeration without a signal', async () => {
+    describe('capped Rust catalog scans', () => {
+      const cursorMtime = 5_000;
+      const okEntry = (name: string, mtimeMs: number) => ({
+        name,
+        mtimeMs,
+        status: 'ok' as const,
+        sessionId: name.replace(/\.jsonl$/, ''),
+        cwd: '/test/project/root',
+        startTime: new Date(mtimeMs).toISOString(),
+        promptText: 'hello',
+      });
+
+      it('reuses the scan once it reached below the cursor and fills the page', async () => {
+        const entries = Array.from({ length: 10_001 }, (_, i) =>
+          okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime - i),
+        );
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        // The boundary group is whole and the page is full, so no second walk
+        // happens.
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items).toHaveLength(5);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toBeDefined();
+      });
+
+      it('trims a split tail tie group yet reuses the scan in localeCompare order when complete groups fill the page', async () => {
+        const tieMtime = cursorMtime - 1;
+        const uppercaseTie = Array.from({ length: 5 }, (_, i) =>
+          okEntry(`B${i.toString(16).padStart(31, '0')}.jsonl`, tieMtime),
+        );
+        const lowercaseTie = Array.from({ length: 5 }, (_, i) =>
+          okEntry(`a${i.toString(16).padStart(31, '0')}.jsonl`, tieMtime),
+        );
+        // Supply uppercase before lowercase (Rust's ASCII order) so the test
+        // fails if localeCompare tie-breaking is dropped or reversed.
+        const entries = [
+          okEntry('00000000000000000000000000000000.jsonl', cursorMtime),
+          ...uppercaseTie,
+          ...lowercaseTie,
+          ...Array.from({ length: 9_990 }, (_, i) =>
+            okEntry(
+              `c${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1_000,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items.map((item) => item.sessionId)).toEqual(
+          lowercaseTie.map((entry) => entry.sessionId),
+        );
+        expect(result.nextCursor).toBe(`${tieMtime}|${lowercaseTie[4]!.name}`);
+        expect(result.hasMore).toBe(true);
+      });
+
+      it('delegates to JS when trimming a split tail tie group leaves too few entries to fill the page', async () => {
+        const entries = [
+          okEntry('00000000000000000000000000000001.jsonl', cursorMtime),
+          ...Array.from({ length: 9_990 }, (_, i) => ({
+            ...okEntry(
+              `1${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1,
+            ),
+            sourceType: 'agent' as const,
+          })),
+          ...Array.from({ length: 10 }, (_, i) =>
+            okEntry(
+              `B${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 2,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+          excludeSourceTypes: ['agent'],
+        });
+
+        // The split tail group at cursorMtime - 2 was trimmed so Rust's ASCII
+        // cap cut cannot skip lowercase peers that localeCompare orders first;
+        // because the complete groups above it produced 0 matching items, the
+        // page delegates to JS.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('delegates to JS instead of returning a short page when pre-cursor entries consume the cap budget', async () => {
+        const entries = [
+          ...Array.from({ length: 9_995 }, (_, i) =>
+            okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+          ),
+          ...Array.from({ length: 6 }, (_, i) =>
+            okEntry(
+              `2${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1 - i,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 20,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[9_994]!.name}`,
+        });
+
+        // Only 5 post-cursor entries survived under the cap for a 20-item page,
+        // so the read must delegate to JS instead of returning a short page.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('delegates to JS for a numeric cursor when post-cursor entries under the cap cannot fill the page', async () => {
+        const entries = [
+          ...Array.from({ length: 9_995 }, (_, i) =>
+            okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+          ),
+          ...Array.from({ length: 6 }, (_, i) =>
+            okEntry(
+              `3${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1 - i,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 20,
+          forCatalog: true,
+          cursor: cursorMtime,
+        });
+
+        // Numeric cursors also delegate instead of returning a 5-item short
+        // page when entries at/above the cursor consumed the cap budget.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('returns a budget-exhausted short page with hasMore=true without delegating to JS', async () => {
+        const postCursor = Array.from({ length: 10_000 }, (_, i) => ({
+          ...okEntry(
+            `${i.toString(16).padStart(32, '0')}.jsonl`,
+            cursorMtime - 1 - i,
+          ),
+          sourceType: 'agent' as const,
+        }));
+        const entries = [
+          ...postCursor,
+          okEntry('f'.repeat(32) + '.jsonl', cursorMtime - 20_000),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${'0'.repeat(32)}.jsonl`,
+          excludeSourceTypes: ['agent'],
+        });
+
+        // All 10,000 post-cursor slots of the per-call budget were processed,
+        // matching JS's cap stop — return hasMore=true without a second walk.
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items).toHaveLength(0);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toBe(
+          `${cursorMtime - 10_000}|${postCursor[9_999]!.name}`,
+        );
+      });
+
+      it('delegates to JS when the cap cut lands inside the cursor group', async () => {
+        const entries = Array.from({ length: 10_001 }, (_, i) =>
+          okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+        );
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        // Nothing below the cursor was reached, so JS must order the group.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+    });
+
+    it('stats all matching directory entries asynchronously with bounded concurrency and no sync fs calls', async () => {
       manyFiles();
-      const setImmediateSpy = vi.spyOn(globalThis, 'setImmediate');
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const pending: Array<() => void> = [];
+      statPromiseSpy.mockImplementation(
+        () =>
+          new Promise<fs.Stats>((resolve) => {
+            inFlight += 1;
+            if (inFlight > peakInFlight) peakInFlight = inFlight;
+            pending.push(() => {
+              inFlight -= 1;
+              resolve({
+                mtimeMs: Date.now(),
+                isFile: () => true,
+              } as fs.Stats);
+            });
+          }),
+      );
 
-      await sessionService.listSessions({ size: 0 });
+      const listPromise = sessionService.listSessions({ size: 0 });
+      await vi.waitFor(() => expect(pending.length).toBe(16));
+      expect(peakInFlight).toBe(16);
+      while (pending.length > 0) {
+        const batch = pending.splice(0);
+        for (const release of batch) release();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      await listPromise;
 
-      expect(statSyncSpy).toHaveBeenCalledTimes(129);
-      expect(setImmediateSpy).not.toHaveBeenCalled();
+      expect(statPromiseSpy).toHaveBeenCalledTimes(129);
+      expect(peakInFlight).toBe(16);
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
     });
 
     it('passes cancellation to the per-file JSONL read', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       const controller = new AbortController();
       const reason = new Error('cancelled during session JSONL read');
       let readSignal: AbortSignal | undefined;
@@ -767,7 +1127,7 @@ describe('SessionService', () => {
     });
 
     it('passes cancellation through migrated-session membership reads', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       vi.mocked(jsonl.readLines).mockResolvedValue([migratedHead]);
       otherProject();
       migrated();
@@ -781,9 +1141,7 @@ describe('SessionService', () => {
     });
 
     it('should return empty list when chats directory does not exist', async () => {
-      readdirSyncSpy.mockImplementation(() => {
-        throw enoent();
-      });
+      readdirPromiseSpy.mockRejectedValue(enoent());
 
       const result = await sessionService.listSessions();
 
@@ -802,7 +1160,9 @@ describe('SessionService', () => {
     });
 
     it('should ignore archive directory when listing active sessions', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`, 'archive'));
+      readdirPromiseSpy.mockResolvedValue(
+        dirents(`${sessionIdA}.jsonl`, 'archive'),
+      );
       stubStat();
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
 
@@ -1040,7 +1400,12 @@ describe('SessionService', () => {
       expect(result.items[0].sessionId).toBe(sessionIdC); // newest
       expect(result.items[1].sessionId).toBe(sessionIdB);
       expect(result.hasMore).toBe(true);
-      expect(result.nextCursor).toBeDefined();
+      // The boundary mtime is unique here, so this pins the published format:
+      // a bare numeric mtime satisfies every shape-agnostic cursor assertion
+      // in this suite while breaking the documented cursor.
+      expect(result.nextCursor).toMatch(
+        /^\d+(\.\d+)?\|[0-9a-f-]{32,36}\.jsonl$/,
+      );
     });
 
     it('should paginate with cursor parameter', async () => {
@@ -1056,6 +1421,40 @@ describe('SessionService', () => {
       expect(result.items).toHaveLength(1);
       expect(result.items[0].sessionId).toBe(sessionIdA);
       expect(result.hasMore).toBe(false);
+    });
+
+    it('should return every session once when all files share an mtime', async () => {
+      // A tie group larger than one page must not be dropped at the page
+      // boundary: the cursor has to carry the ordering tie-break, not just
+      // the timestamp (bulk copies, restores and coarse-timestamp
+      // filesystems all produce equal mtimes).
+      const ids = Array.from({ length: 25 }, (_, index) =>
+        (index + 1).toString(16).padStart(32, '0'),
+      );
+      // readdir order is not name order (ext4 returns hash order), so hand the
+      // files over reversed: only the sort's tie-break can restore the order
+      // the cursor filter assumes.
+      listIds(...ids.slice().reverse());
+      byMtime({}, Date.now());
+      vi.mocked(jsonl.readLines).mockImplementation(async (filePath) => [
+        {
+          ...recordA1,
+          sessionId: filePath.toString().match(/([0-9a-f]{32})\.jsonl/)![1],
+        },
+      ]);
+
+      const seen: string[] = [];
+      let cursor: number | string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const result = await sessionService.listSessions({ cursor, size: 5 });
+        seen.push(...result.items.map((item) => item.sessionId));
+        if (!result.hasMore) break;
+        cursor = result.nextCursor;
+        expect(cursor).toBeDefined();
+      }
+
+      expect(seen).toHaveLength(ids.length);
+      expect(new Set(seen).size).toBe(ids.length);
     });
 
     it('should skip files from different projects', async () => {
@@ -1075,7 +1474,7 @@ describe('SessionService', () => {
     });
 
     it('should skip files that do not match session file pattern', async () => {
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(
           `${sessionIdA}.jsonl`, // valid
           'not-a-uuid.jsonl', // invalid pattern
@@ -1187,6 +1586,39 @@ describe('SessionService', () => {
         { onIncompleteRead: expect.any(Function) },
       );
       expect(statSyncSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('treats active and archived transcript read errors as missing unless strict reads are requested', async () => {
+      stubStat();
+      const actualJsonl = await vi.importActual<
+        typeof import('../utils/jsonl-utils.js')
+      >('../utils/jsonl-utils.js');
+      vi.mocked(jsonl.read).mockImplementation(actualJsonl.read);
+      const error = Object.assign(errno('read failed', 'EIO'), {
+        syscall: 'read',
+      });
+      vi.spyOn(fs, 'createReadStream').mockImplementation(
+        () =>
+          new Readable({
+            read() {
+              this.destroy(error);
+            },
+          }) as fs.ReadStream,
+      );
+
+      await expect(
+        sessionService.loadSession(sessionIdB),
+      ).resolves.toBeUndefined();
+      await expect(loadArchivedB()).resolves.toBeUndefined();
+      await expect(
+        sessionService.loadSession(sessionIdB, { throwOnNonEnoentError: true }),
+      ).rejects.toBe(error);
+      await expect(
+        sessionService.loadArchivedSession(sessionIdB, {
+          maxBytes: SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
+          throwOnNonEnoentError: true,
+        }),
+      ).rejects.toBe(error);
     });
 
     it('accepts an archived session exactly at the requested size limit', async () => {
@@ -1580,7 +2012,9 @@ describe('SessionService', () => {
       ).resolves.toBe(true);
 
       expect(assertCanMutate).toHaveBeenCalledOnce();
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(7);
+      // One fence check per cleanup step: main's goal + artifact-summary +
+      // branch sidecars (11) plus prompt-time sidecar removal (1) → 12.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(12);
       expect(removeOrganizationSpy).toHaveBeenCalledWith(sessionIdA, {
         assertCanCommit: assertCleanupOwned,
       });
@@ -1702,8 +2136,16 @@ describe('SessionService', () => {
         '.pr.json',
       ],
       [
+        'should remove goal sidecars in both states when removing a session',
+        '.goal.json',
+      ],
+      [
         'should remove prompt ledger sidecars in both archive states',
         '.ledger.jsonl',
+      ],
+      [
+        'should remove prompt-time sidecars in both archive states',
+        '.prompt-time.json',
       ],
     ])('%s', async (_title, ext) => {
       onlyIn('archived');
@@ -1711,8 +2153,34 @@ describe('SessionService', () => {
 
       expect(await removeA()).toBe(true);
       expect(unlinkSyncSpy).toHaveBeenCalledWith(inArchive());
-      expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats(ext));
-      expect(unlinkSyncSpy).toHaveBeenCalledWith(inArchive(ext));
+      if (ext === '.prompt-time.json') {
+        expect(removeSessionPromptTimeSidecar).toHaveBeenCalledWith(
+          inChats(ext),
+        );
+        expect(removeSessionPromptTimeSidecar).toHaveBeenCalledWith(
+          inArchive(ext),
+        );
+      } else {
+        expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats(ext));
+        expect(unlinkSyncSpy).toHaveBeenCalledWith(inArchive(ext));
+      }
+    });
+
+    it('warns and finishes sibling cleanup when unlinking a worktree sidecar throws', async () => {
+      onlyIn('active');
+      existsFor(`${sessionIdA}.worktree.json`, `${sessionIdA}.pr.json`);
+      const { service, warnings } = withWarnings();
+      unlinkSyncSpy.mockImplementation((filePath: fs.PathLike) => {
+        if (filePath.toString().endsWith('.worktree.json')) {
+          throw errno('EISDIR: illegal operation on a directory', 'EISDIR');
+        }
+      });
+
+      expect(await service.removeSession(sessionIdA)).toBe(true);
+      expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats());
+      expect(unlinkSyncSpy).toHaveBeenCalledWith(inChats('.pr.json'));
+      expect(warnings.join('\n')).toContain('worktree sidecar not removed');
+      expect(warnings.join('\n')).toContain('EISDIR');
     });
 
     it('should remove both JSONL files when active and archived copies conflict', async () => {
@@ -1830,13 +2298,19 @@ describe('SessionService', () => {
       existsFor(
         `${sessionIdA}.worktree.json`,
         `${sessionIdA}.pr.json`,
+        `${sessionIdA}.goal.json`,
         `${sessionIdA}.ledger.jsonl`,
       );
       const removeOrganizationSpy = spyOrganizationRemove().mockResolvedValue();
 
       await sessionService.cleanupRemovedSessionState(sessionIdA);
 
-      for (const sidecar of ['.worktree.json', '.pr.json', '.ledger.jsonl']) {
+      for (const sidecar of [
+        '.worktree.json',
+        '.pr.json',
+        '.goal.json',
+        '.ledger.jsonl',
+      ]) {
         expect(unlinkSyncSpy).toHaveBeenCalledWith(
           expect.stringContaining(`${sessionIdA}${sidecar}`),
         );
@@ -1976,6 +2450,78 @@ describe('SessionService', () => {
         ),
       ).toBe(true);
     },
+    movesGoalSidecar: async (kind: MoveKind) => {
+      const m = seeded(kind);
+
+      const result = await m.run();
+
+      expect(result.moved).toEqual([sessionIdA]);
+      expect(result.errors).toEqual([]);
+      expect(moveSessionGoalSidecar).toHaveBeenCalledWith(
+        m.from('.goal.json'),
+        m.to('.goal.json'),
+      );
+    },
+    warnsOnGoalSidecarFailure: async (kind: MoveKind) => {
+      const m = seeded(kind);
+      vi.mocked(moveSessionGoalSidecar).mockRejectedValueOnce(
+        new Error('goal move failed'),
+      );
+      const { service, warnings } = withWarnings();
+
+      const result = await m.run(undefined, service);
+
+      expect(result.moved).toEqual([sessionIdA]);
+      expect(result.errors).toEqual([]);
+      expect(
+        warnings.some((message) =>
+          message.includes('failed to move goal sidecar'),
+        ),
+      ).toBe(true);
+    },
+    reconcilesGoalSidecarOnConflict: async (kind: MoveKind) => {
+      const toArchive = kind === 'archive';
+      const keptGoal = toArchive
+        ? `/chats/archive/${sessionIdA}.goal.json`
+        : `/chats/${sessionIdA}.goal.json`;
+      const droppedGoal = toArchive
+        ? `/chats/${sessionIdA}.goal.json`
+        : `/chats/archive/${sessionIdA}.goal.json`;
+
+      // Kept projection present: the dropped lineage is deleted, never
+      // renamed over the survivor (which would show the deleted transcript's
+      // Goal).
+      vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
+      vi.mocked(moveSessionGoalSidecar).mockClear();
+      vi.mocked(deleteSessionGoalSidecar).mockClear();
+      existsFor(keptGoal);
+
+      const keptResult = await mirror(kind).run({ resolveConflicts: true });
+
+      expect(keptResult.resolvedConflicts).toEqual([sessionIdA]);
+      expect(deleteSessionGoalSidecar).toHaveBeenCalledWith(
+        expect.stringContaining(droppedGoal),
+      );
+      expect(moveSessionGoalSidecar).not.toHaveBeenCalled();
+
+      // Kept projection absent: the dropped projection is discarded too, NOT
+      // adopted. Absence is a value here (the survivor's goal may be cleared),
+      // so adopting the dropped lineage would resurrect a goal the kept
+      // transcript no longer records — and an archived survivor never
+      // re-projects to repair it.
+      vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
+      vi.mocked(moveSessionGoalSidecar).mockClear();
+      vi.mocked(deleteSessionGoalSidecar).mockClear();
+      existsSyncSpy.mockReturnValue(false);
+
+      const absentResult = await mirror(kind).run({ resolveConflicts: true });
+
+      expect(absentResult.resolvedConflicts).toEqual([sessionIdA]);
+      expect(deleteSessionGoalSidecar).toHaveBeenCalledWith(
+        expect.stringContaining(droppedGoal),
+      );
+      expect(moveSessionGoalSidecar).not.toHaveBeenCalled();
+    },
     movesKnownLocation: async (kind: MoveKind) => {
       const m = seeded(kind);
 
@@ -2032,7 +2578,21 @@ describe('SessionService', () => {
         errors: [],
       });
       expect(assertCanMutate).toHaveBeenCalledOnce();
-      expect(assertCleanupOwned).toHaveBeenCalledTimes(3);
+      // The goal sidecar move added one fence check to the conflict path (5);
+      // this PR's separate branch-sidecar reconcile try adds one more → 6.
+      expect(assertCleanupOwned).toHaveBeenCalledTimes(6);
+      // Conflict reconcile also drops the discarded lineage's prompt-time sidecar.
+      const droppedPromptTime =
+        kind === 'archive'
+          ? inChats('.prompt-time.json')
+          : inArchive('.prompt-time.json');
+      expect(removeSessionPromptTimeSidecar).toHaveBeenCalledWith(
+        droppedPromptTime,
+      );
+      expect(moveSessionPromptTimeSidecar).not.toHaveBeenCalledWith(
+        droppedPromptTime,
+        expect.anything(),
+      );
     },
     warnsOnWorktreeSidecarFailure: async (kind: MoveKind) => {
       const m = seeded(kind, '.worktree.json');
@@ -2178,6 +2738,15 @@ describe('SessionService', () => {
 
     it('should warn but still archive when the pr sidecar move fails', () =>
       mirrored.warnsOnPrSidecarFailure('archive'));
+
+    it('should move the goal sidecar into the archive directory', () =>
+      mirrored.movesGoalSidecar('archive'));
+
+    it('should warn but still archive when the goal sidecar move fails', () =>
+      mirrored.warnsOnGoalSidecarFailure('archive'));
+
+    it('should let the kept goal sidecar win on an archive conflict', () =>
+      mirrored.reconcilesGoalSidecarOnConflict('archive'));
 
     const bothPrSidecarsExist = () => {
       archive.seed();
@@ -2381,6 +2950,15 @@ describe('SessionService', () => {
 
     it('should warn but still unarchive when the pr sidecar move fails', () =>
       mirrored.warnsOnPrSidecarFailure('unarchive'));
+
+    it('should move the goal sidecar back to the active directory', () =>
+      mirrored.movesGoalSidecar('unarchive'));
+
+    it('should warn but still unarchive when the goal sidecar move fails', () =>
+      mirrored.warnsOnGoalSidecarFailure('unarchive'));
+
+    it('should let the kept goal sidecar win on an unarchive conflict', () =>
+      mirrored.reconcilesGoalSidecarOnConflict('unarchive'));
 
     it('should unarchive known archived sessions', () =>
       mirrored.movesKnownLocation('unarchive'));
@@ -3267,9 +3845,13 @@ describe('SessionService', () => {
         message: userText('backend task'),
       };
 
-      expect(historyOf([realtimeUser, realtimeAssistant, backendUser])).toEqual(
-        [backendUser.message],
-      );
+      const history = historyOf([realtimeUser, realtimeAssistant, backendUser]);
+      expect(history.map(({ role, parts }) => ({ role, parts }))).toEqual([
+        backendUser.message,
+      ]);
+      expect(history.map(getApiHistoryPromptId)).toEqual([
+        'legacy-record:backend-user',
+      ]);
     });
 
     it('does not deep-clone stored messages when rebuilding resume API history', () => {
@@ -3298,7 +3880,14 @@ describe('SessionService', () => {
       const history = historyOf([recordA1, toolResult], '2024-01-01T00:02:00Z');
 
       expect(structuredCloneSpy).not.toHaveBeenCalled();
-      expect(history).toEqual([recordA1.message, toolResult.message]);
+      expect(history.map(({ role, parts }) => ({ role, parts }))).toEqual([
+        recordA1.message,
+        toolResult.message,
+      ]);
+      expect(history.map(getApiHistoryPromptId)).toEqual([
+        'legacy-record:a1',
+        undefined,
+      ]);
       expect(history[1]).not.toBe(toolResult.message);
       expect(history[1].parts).not.toBe(toolResult.message!.parts);
       const response = history[1].parts![0] as {
@@ -3344,10 +3933,15 @@ describe('SessionService', () => {
         '2024-01-01T00:03:00Z',
       );
 
-      expect(history).toEqual([
+      expect(history.map(({ role, parts }) => ({ role, parts }))).toEqual([
         recordA1.message,
         assistantWithToolCall.message,
         merged(toolResult, midTurnUserMessage),
+      ]);
+      expect(history.map(getApiHistoryPromptId)).toEqual([
+        'legacy-record:a1',
+        undefined,
+        undefined,
       ]);
     });
 
@@ -3373,11 +3967,17 @@ describe('SessionService', () => {
         '2024-01-02T04:00:00Z',
       );
 
-      expect(history).toEqual([
+      expect(history.map(({ role, parts }) => ({ role, parts }))).toEqual([
         userText('summary'),
         modelText('Got it. Thanks for the additional context!'),
         recordB2.message,
         postCompressionRecord.message,
+      ]);
+      expect(history.map(getApiHistoryPromptId)).toEqual([
+        undefined,
+        undefined,
+        undefined,
+        'legacy-record:c2',
       ]);
     });
 
@@ -3464,6 +4064,78 @@ describe('SessionService', () => {
         { text: 'deep thinking', thought: true },
         { text: 'final answer' },
       ]);
+    });
+  });
+
+  describe('readGeneratedUiStates', () => {
+    let realPath: RealDisk['realPath'];
+    let service: SessionService;
+    let cwd: string;
+    useRealDisk(
+      'generated-ui-states-',
+      (disk) => ({ realPath, service, cwd } = disk),
+      'fork',
+    );
+    const [sessionId] = realDiskIds;
+    const cardId = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
+    const writeTranscript = (records: Line[]) => {
+      const chatsDir = realPath.join(
+        service['storage'].getProjectDir(),
+        'chats',
+      );
+      fs.mkdirSync(chatsDir, { recursive: true });
+      writeJsonl(
+        realPath.join(chatsDir, `${sessionId}.jsonl`),
+        records.map((record) => ({ ...record, cwd })),
+      );
+    };
+    const prompt = msgLine(sessionId, 'prompt', null, 'user', 0, 'hello');
+    const answer = (uuid: string, parentUuid: string) =>
+      msgLine(sessionId, uuid, parentUuid, 'assistant', 2, 'answer');
+    const save = (parentUuid: string, revision: number, value: string) =>
+      sysLine(
+        sessionId,
+        `save-${revision}`,
+        parentUuid,
+        'generated_ui_state',
+        1,
+        { version: 1, cardId, revision, value },
+      );
+
+    it.each([
+      ['missing parent', [answer('answer', 'missing')]],
+      ['parent cycle', [answer('answer', 'answer')]],
+      [
+        'conflicting parents',
+        [answer('answer', 'prompt'), answer('answer', 'missing')],
+      ],
+    ])(
+      'reports an active transcript with %s as unavailable',
+      async (_, tail) => {
+        writeTranscript([prompt, save('prompt', 1, 'retained'), ...tail]);
+
+        await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual(
+          { unavailable: true },
+        );
+      },
+    );
+
+    it('restores state after a rewind despite broken abandoned ancestry', async () => {
+      writeTranscript([
+        prompt,
+        save('prompt', 1, 'retained'),
+        answer('abandoned', 'missing'),
+        answer('abandoned', 'another-missing'),
+        save('abandoned', 2, 'abandoned'),
+        sysLine(sessionId, 'rewind', 'prompt', 'rewind', 3, {
+          truncatedCount: 1,
+        }),
+      ]);
+
+      await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual({
+        states: new Map([[cardId, { revision: 1, value: 'retained' }]]),
+        maxRevision: 2,
+      });
     });
   });
 
@@ -3608,6 +4280,64 @@ describe('SessionService', () => {
       expect(srcLines.every((r) => !r.forkedFrom)).toBe(true);
     });
 
+    it('carries Generated UI view state saved on the copied branch', async () => {
+      const card = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
+      const state = (revision: number, value: string) => ({
+        version: 1,
+        cardId: card,
+        revision,
+        value,
+      });
+      const file = transcriptPath(oldId);
+      fs.mkdirSync(chatsDir(), { recursive: true });
+      writeJsonl(file, [
+        msg('u1', null, 'user', 0, 'hello', {
+          provenance: 'real_user',
+          cwd,
+        }),
+        msg('abandoned', 'u1', 'assistant', 1, 'old answer', { cwd }),
+        sys(
+          'state-abandoned',
+          'abandoned',
+          'generated_ui_state',
+          2,
+          state(2, 'abandoned'),
+        ),
+        msg('u2', 'u1', 'assistant', 3, 'hi', {
+          provenance: 'assistant_output',
+          cwd,
+        }),
+        sys('state-kept', 'u2', 'generated_ui_state', 4, state(1, 'kept')),
+      ]);
+      expect(await service.readGeneratedUiStates(oldId)).toEqual({
+        states: new Map([[card, { revision: 1, value: 'kept' }]]),
+        maxRevision: 2,
+      });
+
+      const result = await fork();
+      const written = readJsonl(result.filePath);
+      expect(written.map((record) => record['uuid'])).toEqual([
+        'u1',
+        'u2',
+        'state-kept',
+      ]);
+      expect(written[2]).toMatchObject({ parentUuid: 'u2', sessionId: newId });
+      expect(await service.readGeneratedUiStates(newId)).toEqual({
+        states: new Map([[card, { revision: 1, value: 'kept' }]]),
+        maxRevision: 1,
+      });
+
+      expect(await service.readGeneratedUiStates(nestedId)).toEqual({
+        states: new Map(),
+        maxRevision: 0,
+      });
+      fs.unlinkSync(file);
+      fs.mkdirSync(file);
+      await expect(service.readGeneratedUiStates(oldId)).resolves.toEqual({
+        unavailable: true,
+      });
+    });
+
     it('copies the selected branch approval state into a fork', async () => {
       const { file, lines } = seedSession();
       lines[1]!['parentUuid'] = 'approval-yolo';
@@ -3726,9 +4456,59 @@ describe('SessionService', () => {
       expect(approvalRecords[0].systemPayload).toEqual({ mode: 'default' });
     });
 
+    it('replays cleared images and files in forks of the session', async () => {
+      const image = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+      const media = [
+        image,
+        {
+          fileData: { mimeType: 'application/pdf', fileUri: 'file:///old.pdf' },
+        },
+        image,
+      ];
+      const prompts = media.map((part, index): Content => {
+        const message: Content = { role: 'user', parts: [part] };
+        markApiHistoryPrompt(message, `${oldId}########${index + 2}`);
+        return message;
+      });
+      const compacted = microcompactHistory(
+        prompts,
+        null,
+        { toolResultsNumToKeep: 1 },
+        { force: true },
+      ).history;
+      const edits = collectMicrocompactionEdits(prompts, compacted);
+      const { file } = seedSession([
+        ...prompts.map((message, index) =>
+          msg(
+            `media-${index}`,
+            index === 0 ? 'u2' : `media-${index - 1}`,
+            'user',
+            index + 2,
+            '',
+            { message, promptId: getApiHistoryPromptId(message) },
+          ),
+        ),
+        sys('clear-media', 'media-2', 'microcompaction', 5, { edits }),
+      ]);
+      const firstFork = await fork();
+      const secondFork = await service.forkSession(newId, nestedId);
+
+      for (const filePath of [file, firstFork.filePath, secondFork.filePath]) {
+        const history = buildApiHistoryFromConversation({
+          messages: readJsonl(filePath),
+        });
+        expect(history.slice(-3).map(({ parts }) => parts)).toEqual([
+          [{ text: '[Old inline media cleared: image/png]' }],
+          [{ text: '[Old inline media cleared: application/pdf]' }],
+          [image],
+        ]);
+      }
+    });
+
     it('remaps persisted telemetry prompt ids into the fork', async () => {
       seedSession([
         sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
+          rootAgentPromptId: `${oldId}########2`,
           uiEvent: {
             'event.name': 'api_response',
             prompt_id: `${oldId}#Explore#0`,
@@ -3744,6 +4524,104 @@ describe('SessionService', () => {
       expect(telemetry.systemPayload.uiEvent.prompt_id).toBe(
         `${newId}#Explore#0`,
       );
+      expect(telemetry.systemPayload.rootAgentPromptId).toBe(
+        `${newId}########2`,
+      );
+    });
+
+    it('remaps a late tool timing correction into the fork', async () => {
+      seedSession([
+        sys('telemetry-1', 'u2', 'ui_telemetry', 2, {
+          uiEvent: {
+            'event.name': 'api_response',
+            prompt_id: 'prompt_hook',
+            tool_api_overlap_adjustment: {
+              promptId: `${oldId}########2`,
+              callId: 'shell-call',
+            },
+          },
+        }),
+      ]);
+      const result = await fork();
+      const telemetry = readJsonl(result.filePath).find(
+        (record) => record.subtype === 'ui_telemetry',
+      );
+      expect(telemetry.systemPayload.uiEvent).toMatchObject({
+        prompt_id: 'prompt_hook',
+        tool_api_overlap_adjustment: {
+          promptId: `${newId}########2`,
+          callId: 'shell-call',
+        },
+      });
+    });
+
+    it.each(['request_lifecycle', 'hook_lifecycle'])(
+      'remaps %s ownership into the fork without changing execution identity',
+      async (eventName) => {
+        seedSession([
+          sys('lifecycle-1', 'u2', 'ui_telemetry', 2, {
+            uiEvent: {
+              'event.name': eventName,
+              v: 1,
+              kind: eventName === 'hook_lifecycle' ? 'hook' : 'request',
+              ...(eventName === 'hook_lifecycle'
+                ? {
+                    runtimeId: 'runtime',
+                    agentId: null,
+                    eventName: 'Stop',
+                    hookType: 'command',
+                    source: 'project',
+                    name: 'safe',
+                  }
+                : {}),
+              executionId: 'execution-1',
+              sessionId: oldId,
+              promptId: `${oldId}#Explore#0`,
+              model: 'model',
+              startedAt: 10,
+              phase: 'started',
+            },
+          }),
+        ]);
+        const result = await fork();
+        const telemetry = readJsonl(result.filePath).find(
+          (record) => record.subtype === 'ui_telemetry',
+        );
+        expect(telemetry.systemPayload.uiEvent).toMatchObject({
+          sessionId: newId,
+          promptId: `${newId}#Explore#0`,
+          executionId: 'execution-1',
+        });
+      },
+    );
+
+    it('remaps tool lifecycle owner without inventing a prompt id', async () => {
+      const event = {
+        'event.name': 'tool_lifecycle',
+        v: 1,
+        kind: 'tool',
+        executionId: 'tool-execution',
+        sessionId: oldId,
+        subagentId: 'child',
+        callId: 'call',
+        toolName: 'shell',
+        startedAt: 10,
+        phase: 'started',
+        executionStatus: 'running',
+      };
+      seedSession([
+        sys('tool-lifecycle', 'u2', 'ui_telemetry', 2, { uiEvent: event }),
+      ]);
+      const result = await fork();
+      const telemetry = readJsonl(result.filePath).find(
+        (record) => record.subtype === 'ui_telemetry',
+      );
+      expect(telemetry.systemPayload.uiEvent).toEqual({
+        ...event,
+        sessionId: newId,
+      });
+      expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('promptId');
+      expect(telemetry.systemPayload.uiEvent).not.toHaveProperty('prompt_id');
     });
 
     it('remaps record and chat_compression promptIds into the fork', async () => {
@@ -4871,7 +5749,9 @@ describe('SessionService', () => {
     const worktreeSessionId = '7ca8c920-e29b-41d4-a716-446655440001';
     const listFromWorktree = (worktreeCwd: string) => {
       (path as unknown as Record<string, unknown>)['sep'] = '/';
-      readdirSyncSpy.mockReturnValue(dirents(`${worktreeSessionId}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(
+        dirents(`${worktreeSessionId}.jsonl`),
+      );
       vi.mocked(jsonl.readLines).mockResolvedValue([
         { ...recordA1, sessionId: worktreeSessionId, cwd: worktreeCwd },
       ]);
@@ -5101,6 +5981,31 @@ describe('SessionService', () => {
       await expectUnlabelled();
     });
 
+    it('ignores a nested Goal marker in a record carrying a Goal payload', async () => {
+      // The scan prefilters on the raw `"subtype":"goal_state"` substring, so a
+      // line whose nested content contains that marker is a candidate even when
+      // the record itself is not a Goal record. The case above cannot tell
+      // whether the reader's own type/subtype check rejected it, because its
+      // record has no top-level `systemPayload` to read an objective from; this
+      // one does, so only that check keeps the decoy's objective off the label.
+      write([
+        ...fillerLines(9 * 400).slice(0, 9),
+        msgLine(sessionId, 'payload-bearing-marker', null, 'assistant', 5, '', {
+          message: content(
+            'model',
+            fnCall('persist', {
+              type: 'system',
+              subtype: 'goal_state',
+              objective: 'injected',
+            }),
+          ),
+          systemPayload: goalPayload('Decoy objective'),
+        }),
+      ]);
+
+      await expectUnlabelled();
+    });
+
     it.each([
       ['first array element', false],
       ['comma-positioned array element', true],
@@ -5313,5 +6218,115 @@ describe('SessionService', () => {
     it('readParentSessionId returns undefined for a nonexistent session', async () => {
       expect(await service.readParentSessionId(sessionId)).toBeUndefined();
     });
+  });
+
+  describe('removeSession dangling worktree sidecars', () => {
+    let service: SessionService;
+    let cwd: string;
+    let realTmpDir: string;
+    let realPath: typeof import('node:path');
+    const disk = useRealDisk(
+      'remove-dangling-worktree-',
+      (d) => ({ service, cwd, realTmpDir, realPath } = d),
+    );
+    const [sessionId] = realDiskIds;
+
+    it('unlinks dangling active and archived worktree sidecar symlinks when deleting a session', async () => {
+      disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);
+      const activeSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const archivedSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'archived',
+      );
+      fs.mkdirSync(realPath.dirname(archivedSidecar), { recursive: true });
+      const missingTarget = realPath.join(realTmpDir, 'missing-target');
+      fs.symlinkSync(missingTarget, activeSidecar);
+      fs.symlinkSync(missingTarget, archivedSidecar);
+
+      expect(await service.removeSession(sessionId)).toBe(true);
+      expect(
+        fs.lstatSync(activeSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+      expect(
+        fs.lstatSync(archivedSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+    });
+
+    it('keeps cleaning sibling sidecars when the archived sidecar parent raises ENOTDIR', async () => {
+      disk.write(sessionId, [msgLine(sessionId, 'u1', null, 'user', 0, 'hi')]);
+      const activeSidecar = service.getWorktreeSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const activePrSidecar = service.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const archivedDir = realPath.dirname(
+        service.getWorktreeSessionPathForArchiveState(sessionId, 'archived'),
+      );
+      fs.symlinkSync(
+        realPath.join(realTmpDir, 'missing-target'),
+        activeSidecar,
+      );
+      fs.writeFileSync(activePrSidecar, '{"prs":[]}\n');
+      // Place a regular file at `chats/archive` so lstat on archived sidecars
+      // raises ENOTDIR rather than ENOENT.
+      fs.writeFileSync(archivedDir, 'not-a-directory');
+
+      expect(await service.removeSession(sessionId)).toBe(true);
+      expect(
+        fs.lstatSync(activeSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+      expect(
+        fs.lstatSync(activePrSidecar, { throwIfNoEntry: false }),
+      ).toBeUndefined();
+    });
+
+    it.skipIf(!arePermissionBitsEnforced())(
+      'warns and finishes sibling cleanup when unlinking a dangling archived sidecar hits EACCES',
+      async () => {
+        disk.write(sessionId, [
+          msgLine(sessionId, 'u1', null, 'user', 0, 'hi'),
+        ]);
+        const { service: warnedService, warnings } = withWarnings(cwd);
+        const activePrSidecar = warnedService.getPrSessionPathForArchiveState(
+          sessionId,
+          'active',
+        );
+        const archivedSidecar =
+          warnedService.getWorktreeSessionPathForArchiveState(
+            sessionId,
+            'archived',
+          );
+        const archivedDir = realPath.dirname(archivedSidecar);
+        fs.mkdirSync(archivedDir, { recursive: true });
+        fs.symlinkSync(
+          realPath.join(realTmpDir, 'missing-target'),
+          archivedSidecar,
+        );
+        fs.writeFileSync(activePrSidecar, '{"prs":[]}\n');
+        // Searchable (lstat succeeds and sees the dangling symlink) but
+        // non-writable (unlinkSync raises EACCES).
+        fs.chmodSync(archivedDir, 0o555);
+
+        try {
+          expect(await warnedService.removeSession(sessionId)).toBe(true);
+          expect(
+            fs.lstatSync(archivedSidecar, { throwIfNoEntry: false }),
+          ).toBeDefined();
+          expect(
+            fs.lstatSync(activePrSidecar, { throwIfNoEntry: false }),
+          ).toBeUndefined();
+          expect(warnings.join('\n')).toContain('worktree sidecar not removed');
+          expect(warnings.join('\n')).toContain('EACCES');
+        } finally {
+          fs.chmodSync(archivedDir, 0o700);
+        }
+      },
+    );
   });
 });

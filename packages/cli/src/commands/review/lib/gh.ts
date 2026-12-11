@@ -9,6 +9,9 @@
 // and escaping is consistent across macOS, Linux, and Windows.
 
 import { execFileSync } from 'node:child_process';
+import { HOSTNAME_RE } from '@qwen-code/serve/support/commands/review/lib/gh-hostname.js';
+
+export { HOSTNAME_RE };
 
 // ---------------------------------------------------------------------------
 // Transient-error retry
@@ -25,7 +28,7 @@ function sleepSync(ms: number): void {
 const TRANSIENT_RE =
   /HTTP 5\d{2}|server is currently unavailable|service unavailable|bad gateway|internal server error/i;
 
-function isTransientGhError(err: unknown): boolean {
+export function isTransientGhError(err: unknown): boolean {
   const stderr =
     typeof (err as { stderr?: unknown }).stderr === 'string'
       ? ((err as { stderr: string }).stderr as string)
@@ -81,12 +84,6 @@ function execGhWithRetry(
 
 let ghHost: string | undefined;
 
-// First char must be alphanumeric: without it the class admits flag-shaped
-// values like `--help`/`-x`, which are interpolated into CLI invocations
-// downstream and misparsed as options (measured: a tampered plan carrying
-// host "--help" turned the welded issue-context call into a help print).
-export const HOSTNAME_RE = /^[A-Za-z0-9][A-Za-z0-9.-]*(?::\d+)?$/;
-
 // A leading dash makes the value flag-shaped on the command line
 // (`--repo -evil/repo` misparses as flags). Only the OWNER half bans it:
 // GitHub owners cannot start with a hyphen, but REPO names can (real repo
@@ -127,8 +124,9 @@ export function isOwnerRepo(repo: string): boolean {
  * a dropped host silently reads from and posts to github.com's same-named
  * `owner/repo`.
  *
- * `undefined` (or `''`) restores the default: the child then inherits the
- * parent env untouched, so an operator-exported GH_HOST stays in effect.
+ * `undefined` (or `''`) restores the default: no `GH_HOST` key is added, so an
+ * operator-exported GH_HOST still reaches the child. {@link ghEnv} neutralises
+ * forced colour/TTY on every spawn regardless of the host.
  */
 export function setGhHost(host: string | undefined): void {
   // Trim once here so every caller is consistent — `resolveGhHost` trims
@@ -208,12 +206,31 @@ export function normalizeGhHostForUrl(host: string): string {
 }
 
 /**
- * Environment for `gh` child processes. `undefined` means "inherit the
- * parent env untouched"; with a host set, the inherited env is extended
- * with GH_HOST, which `gh` honours on every command.
+ * Environment for `gh` child processes: the inherited env with forced colour
+ * and TTY emulation turned off, plus GH_HOST when a host is set.
+ *
+ * Every `gh` read in this module is machine-read — `JSON.parse` in
+ * {@link ghApi}/{@link ghApiAll}, line-split NDJSON in {@link parseNdjson},
+ * byte-exact diff text in {@link ghRaw} — so an operator who exports
+ * `CLICOLOR_FORCE=1` or `GH_FORCE_TTY=1` corrupts the payload instead of
+ * decorating it. Measured on gh 2.97.0 with a piped stdout: forced colour
+ * interleaves SGR escapes BETWEEN tokens and switches `--jq '.[]'` from one
+ * JSON value per line to pretty-printed multi-line, so the per-line decode
+ * meets a bare `{` and either throws (strict) or drops the record, and
+ * `gh pr diff` carries the escapes into the bytes platform/github.ts stores.
+ * One rule at the spawn covers every read; stripping escapes afterwards could
+ * not, because the line framing is already gone.
+ *
+ * `NO_COLOR=1` is not sufficient — gh lets `CLICOLOR_FORCE=1` win over it —
+ * and `GH_FORCE_TTY=0` is not sufficient either, because gh reads ANY
+ * non-empty value as "pretend a TTY" (`GH_FORCE_TTY=0` still colourised). So
+ * the first is pinned to '0' and the second is deleted.
  */
-export function ghEnv(): NodeJS.ProcessEnv | undefined {
-  return ghHost ? { ...process.env, GH_HOST: ghHost } : undefined;
+export function ghEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, CLICOLOR_FORCE: '0' };
+  delete env['GH_FORCE_TTY'];
+  if (ghHost) env['GH_HOST'] = ghHost;
+  return env;
 }
 
 /**
@@ -379,8 +396,37 @@ export function parseNdjson(
   return values;
 }
 
-/** Login of the currently authenticated GitHub user. */
+/**
+ * Env the trusted review workflow publishes the reviewing account in.
+ *
+ * The fork lane runs the review agent under the read-only job token, and
+ * `GET /user` answers 403 to it, so `gh api user` cannot name the account that
+ * will post the review. The trusted `authorize` job resolves it once with
+ * `CI_BOT_PAT` and passes only the login (public data) down; the CLI adopts it
+ * verbatim so the ledger split, the critical-marker re-check and the supersede
+ * witness all see the same identity the posting credential has.
+ */
+export const REVIEW_IDENTITY_ENV = 'REVIEW_IDENTITY_LOGIN';
+
+/** A GitHub login: the shape the API returns, and nothing an env can forge. */
+function configuredReviewIdentity(): string {
+  const value = (process.env[REVIEW_IDENTITY_ENV] ?? '').trim();
+  return /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/.test(value)
+    ? value
+    : '';
+}
+
+/**
+ * Login of the currently authenticated GitHub user.
+ *
+ * When the workflow already resolved it (see {@link REVIEW_IDENTITY_ENV}) that
+ * value wins and no `gh api user` call is made: the fork lane's token cannot
+ * answer one, and paying a failing round-trip before every identity-dependent
+ * decision is what made the cancel/witness paths disagree with the poster.
+ */
 export function currentUser(): string {
+  const configured = configuredReviewIdentity();
+  if (configured !== '') return configured;
   return gh('api', 'user', '--jq', '.login');
 }
 

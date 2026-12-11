@@ -29,7 +29,8 @@ async function getMcpServersFromConfig(
   const extManager =
     extensionManager ??
     new ExtensionManager({
-      isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+      isWorkspaceTrusted:
+        isWorkspaceTrusted(settings.merged).isTrusted === true,
       telemetrySettings: settings.merged.telemetry,
       locale: getCurrentLanguage(),
     });
@@ -44,17 +45,19 @@ async function getMcpServersFromConfig(
   );
   for (const extension of extensions) {
     if (extension.isActive) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
-        ([key, server]) => {
-          if (mcpServers[key]) {
-            return;
-          }
-          mcpServers[key] = {
-            ...server,
-            extensionName: extension.config.name,
-          };
-        },
-      );
+      Object.entries(
+        extManager.getRuntimeMcpServers?.(extension) ??
+          extension.config.mcpServers ??
+          {},
+      ).forEach(([key, server]) => {
+        if (mcpServers[key]) {
+          return;
+        }
+        mcpServers[key] = {
+          ...server,
+          extensionName: extension.config.name,
+        };
+      });
     }
   }
   return mcpServers;
@@ -103,7 +106,7 @@ async function createMinimalConfig(): Promise<Config> {
     // state. Without it `isTrustedFolder()` defaults to true here, the
     // untrusted-skip reporting below becomes unreachable, and this command
     // would attempt connections a normal session would not (issue #9944).
-    trustedFolder: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+    trustedFolder: isWorkspaceTrusted(settings.merged).isTrusted === true,
     // Mirror loadCliConfig's usage-statistics resolution (env ?? settings ??
     // true): without it this throwaway Config defaults
     // `usageStatisticsEnabled` to true, so `initialize()` flushes a
@@ -112,6 +115,16 @@ async function createMinimalConfig(): Promise<Config> {
       parseBooleanEnvFlag(process.env['QWEN_USAGE_STATISTICS_ENABLED']) ??
       settings.merged.privacy?.usageStatisticsEnabled ??
       true,
+    // Mirror loadCliConfig's catalog-refresh resolution: without it this
+    // throwaway Config leaves `modelCatalogRefreshEnabled` undefined, so the
+    // model-catalog refresh gate defaults to on and this command contacts
+    // `https://models.dev/api.json` even when the user disabled it (issue
+    // #16006). The env var has no catalog equivalent, so only the settings
+    // value is mirrored.
+    modelCatalogRefreshEnabled:
+      typeof settings.merged.model?.catalogRefresh === 'boolean'
+        ? settings.merged.model.catalogRefresh
+        : undefined,
     // Mirror loadCliConfig's proxy resolution (minus the --proxy flag this
     // command does not take): without it the session_start flush above
     // bypasses the proxy the user configured (issue #12844).
@@ -129,7 +142,11 @@ async function createMinimalConfig(): Promise<Config> {
   // pass `initialize()` would otherwise start. Skipping it removes the race
   // where that background pass re-arms health-check timers after
   // `config.shutdown()` and leaves the process hanging (issue #9944).
-  await config.initialize({ skipMcpDiscovery: true });
+  await config.initialize({
+    skipMcpDiscovery: true,
+    skipFileWatching: true,
+    skipLlmInitialization: true,
+  });
 
   return config;
 }
@@ -288,7 +305,7 @@ async function reconnectMcpServer(serverName: string): Promise<void> {
 async function reconnectAllMcpServers(): Promise<void> {
   const settings = loadSettings();
   const extensionManager = new ExtensionManager({
-    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted === true,
     telemetrySettings: settings.merged.telemetry,
     locale: getCurrentLanguage(),
   });

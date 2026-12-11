@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ToolLifecycleEvent } from '@qwen-code/qwen-code-core';
+
 import { BaseEmitter } from './base-emitter.js';
 import { PlanEmitter } from './PlanEmitter.js';
 import type {
@@ -12,6 +14,7 @@ import type {
   ToolCallResultParams,
   ResolvedToolMetadata,
   SubagentMeta,
+  AgentIdentity,
 } from '../types.js';
 import { hasFullSessionContext } from '../types.js';
 import type {
@@ -22,16 +25,34 @@ import type {
 import {
   formatVisionBridgeNoticeDisplay,
   isVisionBridgeNoticeDisplay,
-  toolResultBoundaryArtifact,
-  ToolNames,
-  Kind,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { toolResultBoundaryArtifact } from '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { Kind } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createToolLifecycle } from '@qwen-code/qwen-code-core/telemetry/tool-lifecycle.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
+  createTranscriptToolLifecycleUpdate,
   createTranscriptToolCallResultUpdate,
   createTranscriptToolCallStartUpdate,
 } from '@qwen-code/acp-bridge/transcriptReplay';
 import { sanitizeTerminalText } from '../../../ui/utils/textUtils.js';
 import { associateAcpToolResultArtifact } from '../../../nonInteractive/tool-result-boundary-diagnostics.js';
+
+const debugLogger = createDebugLogger('TOOL_CALL_EMITTER');
+
+// These built-in descriptions render paths/patterns/commands with machine
+// framing, not authored prose. Other tool titles keep the legacy display
+// fallback.
+const MACHINE_TITLE_TOOLS: ReadonlySet<string> = new Set([
+  ToolNames.READ_FILE,
+  ToolNames.WRITE_FILE,
+  ToolNames.EDIT,
+  ToolNames.LS,
+  ToolNames.GREP,
+  ToolNames.GLOB,
+  ToolNames.SHELL,
+]);
 
 const KIND_MAP: Record<Kind, ToolKind> = {
   [Kind.Read]: 'read',
@@ -97,6 +118,10 @@ function stripBoundaryArtifactsFromRawOutput(resultDisplay: unknown): unknown {
 export class ToolCallEmitter extends BaseEmitter {
   private readonly planEmitter: PlanEmitter;
   private readonly preparedCallIds = new Set<string>();
+  private readonly preparedLifecycles = new Map<
+    string,
+    ReturnType<typeof createToolLifecycle>
+  >();
 
   constructor(ctx: SessionEmitterContext) {
     super(ctx);
@@ -109,6 +134,15 @@ export class ToolCallEmitter extends BaseEmitter {
    * @param params - Tool call start parameters
    * @returns true if event was emitted, false if skipped (e.g., TodoWriteTool)
    */
+  async emitLifecycle(event: ToolLifecycleEvent): Promise<void> {
+    if (
+      this.isTodoWriteTool(event.toolName) ||
+      (hasFullSessionContext(this.ctx) && this.ctx.isDisposed?.())
+    )
+      return;
+    await this.sendUpdate(createTranscriptToolLifecycleUpdate(event));
+  }
+
   async emitStart(params: ToolCallStartParams): Promise<boolean> {
     // Skip tool_call for TodoWriteTool - plan updates sent on result
     if (this.isTodoWriteTool(params.toolName)) {
@@ -121,10 +155,15 @@ export class ToolCallEmitter extends BaseEmitter {
       return false;
     }
 
-    const { title, locations, kind } = this.resolveToolMetadata(
-      params.toolName,
-      params.args,
-    );
+    if (params.phase === 'preparing' && hasFullSessionContext(this.ctx)) {
+      this.preparedLifecycles.set(
+        params.callId,
+        createToolLifecycle(this.ctx.config, params.callId, params.toolName),
+      );
+    } else if (params.phase !== 'preparing') {
+      this.preparedLifecycles.delete(params.callId);
+    }
+    const metadata = this.resolveToolMetadata(params.toolName, params.args);
     const provenance = ToolCallEmitter.resolveToolProvenance(
       params.toolName,
       params.subagentMeta,
@@ -139,7 +178,7 @@ export class ToolCallEmitter extends BaseEmitter {
         callId: params.callId,
         status: params.status || 'pending',
         args: params.args,
-        metadata: { title, locations, kind },
+        metadata,
         timestamp: params.timestamp,
         asUpdate: updatesPreparedCall,
         extra: {
@@ -177,6 +216,15 @@ export class ToolCallEmitter extends BaseEmitter {
     if (this.isTodoWriteTool(toolName)) return;
 
     this.preparedCallIds.delete(callId);
+    const lifecycle = this.preparedLifecycles
+      .get(callId)
+      ?.finish('cancelled', 'not_started');
+    this.preparedLifecycles.delete(callId);
+    if (lifecycle) {
+      await this.emitLifecycle(lifecycle).catch((error) =>
+        debugLogger.debug('Failed to emit discarded tool lifecycle', error),
+      );
+    }
     const provenance = ToolCallEmitter.resolveToolProvenance(toolName);
     await this.sendUpdate({
       sessionUpdate: 'tool_call_update',
@@ -221,6 +269,7 @@ export class ToolCallEmitter extends BaseEmitter {
     }
 
     this.preparedCallIds.delete(params.callId);
+    this.preparedLifecycles.delete(params.callId);
     const provenance = ToolCallEmitter.resolveToolProvenance(
       params.toolName,
       params.subagentMeta,
@@ -275,6 +324,7 @@ export class ToolCallEmitter extends BaseEmitter {
     timing?: { startedAt: number; durationMs: number },
   ): Promise<void> {
     this.preparedCallIds.delete(callId);
+    this.preparedLifecycles.delete(callId);
     const provenance = ToolCallEmitter.resolveToolProvenance(
       toolName,
       subagentMeta,
@@ -309,6 +359,7 @@ export class ToolCallEmitter extends BaseEmitter {
     subagentType: string,
     message: string,
     toolName?: string,
+    agent?: AgentIdentity,
   ): Promise<void> {
     if (toolName && this.isTodoWriteTool(toolName)) return;
 
@@ -329,6 +380,7 @@ export class ToolCallEmitter extends BaseEmitter {
         subagentType,
         provenance: 'subagent',
         subagentProgress: true,
+        ...(agent ? { agent } : {}),
       },
     });
   }
@@ -418,6 +470,7 @@ export class ToolCallEmitter extends BaseEmitter {
           : '';
       return {
         title: description ? `${toolName}: ${description}` : toolName,
+        ...(description ? { titleIsMachine: false } : {}),
         locations: [],
         kind: 'other',
       };
@@ -426,6 +479,7 @@ export class ToolCallEmitter extends BaseEmitter {
     const tool = toolRegistry.getTool(toolName);
 
     let title = tool?.displayName ?? toolName;
+    let titleIsMachine: boolean | undefined;
     let locations: ToolCallLocation[] = [];
     let kind: ToolKind = 'other';
 
@@ -440,10 +494,14 @@ export class ToolCallEmitter extends BaseEmitter {
         }));
         // Pass tool name to handle special cases like exit_plan_mode -> switch_mode
         kind = this.mapToolKind(tool.kind, toolName);
+        if (MACHINE_TITLE_TOOLS.has(toolName)) {
+          titleIsMachine = this.isMachineTitleTool(toolName, args);
+        }
       } catch {
         // Fallback: use the description arg directly if available
         if (typeof args['description'] === 'string') {
           title = `${title}: ${args['description']}`;
+          titleIsMachine = false;
         }
         if (tool.kind) {
           kind = this.mapToolKind(tool.kind, toolName);
@@ -451,7 +509,24 @@ export class ToolCallEmitter extends BaseEmitter {
       }
     }
 
-    return { title, locations, kind };
+    return {
+      title,
+      locations,
+      kind,
+      ...(titleIsMachine !== undefined ? { titleIsMachine } : {}),
+    };
+  }
+
+  isMachineTitleTool(
+    toolName: string,
+    args?: Record<string, unknown>,
+  ): boolean {
+    // core appends the model's own prose to a shell description, so that title
+    // is not machine text even though the command it decorates is.
+    return (
+      MACHINE_TITLE_TOOLS.has(toolName) &&
+      !(toolName === ToolNames.SHELL && args?.['description'])
+    );
   }
 
   /**

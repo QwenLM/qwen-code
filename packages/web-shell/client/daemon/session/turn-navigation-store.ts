@@ -40,7 +40,13 @@ class TurnIndexPageTooLargeError extends Error {
   }
 }
 
-export interface ConversationSearchHit {
+export interface ConversationSearchMatch {
+  snippet: string;
+  matchStart: number;
+  matchEnd: number;
+}
+
+export interface ConversationSearchHit extends ConversationSearchMatch {
   sessionId: string;
   snapshot: string;
   revision: number;
@@ -49,9 +55,6 @@ export interface ConversationSearchHit {
   turnId: string;
   turnOrdinal: number;
   role: 'user' | 'assistant';
-  snippet: string;
-  matchStart: number;
-  matchEnd: number;
 }
 
 export interface ConversationSearchResult {
@@ -67,7 +70,10 @@ export interface ConversationSearchOptions extends HistoryViewportRequest {
   stopAfterMessages?: number;
 }
 
-export function createConversationSearchSnippet(text: string, query: string) {
+export function createConversationSearchSnippet(
+  text: string,
+  query: string,
+): ConversationSearchMatch | undefined {
   if (!query) return undefined;
   const escaped = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const match = new RegExp(escaped, 'iu').exec(text);
@@ -701,7 +707,11 @@ export function createDaemonTurnNavigationStore(
   }
 
   function handleSessionEvent(type: string): void {
-    if (type === 'session_rewound' || type === 'session.rewound') {
+    if (
+      type === 'session_rewound' ||
+      type === 'session.rewound' ||
+      type === 'session_messages_deleted'
+    ) {
       liveLocations = new Map();
       livePromptAliases = new Map();
       liveRecordIds = new Set();

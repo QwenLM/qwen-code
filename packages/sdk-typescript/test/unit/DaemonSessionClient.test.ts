@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { DaemonAttachmentUploadError } from '../../src/daemon/DaemonAttachmentUploadError.js';
 import {
   DaemonClient,
+  DaemonHttpError,
   DaemonPendingPromptLimitError,
 } from '../../src/daemon/DaemonClient.js';
 import {
@@ -160,6 +161,59 @@ function turnCompleteFrame(promptId: string): string {
 }
 
 describe('DaemonSessionClient', () => {
+  it.each([
+    ['workflow_mode', 'invalid'],
+    ['workflow_mode', 'on', { persist: true }],
+  ])(
+    'rejects invalid runtime mode arguments through its Promise: %j',
+    async (...args) => {
+      const { fetch, calls } = recordingFetch(() => jsonResponse(200, {}));
+      const session = new DaemonSessionClient({
+        client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+        session: {
+          sessionId: 'workflow-session',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'workflow-client',
+        },
+      });
+      const pending: unknown = Reflect.apply(
+        session.setConfigOption,
+        session,
+        args,
+      );
+      await expect(pending).rejects.toThrow(
+        'Workflow mode requires on/off and does not accept persist',
+      );
+      expect(calls).toHaveLength(0);
+    },
+  );
+
+  it('writes durable Workflow mode without a user settings persistence flag', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, { configOptions: [], persisted: true }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'workflow-session',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'workflow-client',
+      },
+    });
+    await expect(
+      session.setConfigOption('workflow_mode', 'off'),
+    ).resolves.toEqual({ configOptions: [], persisted: true });
+    expect(calls).toHaveLength(1);
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      configId: 'workflow_mode',
+      value: 'off',
+    });
+    expect(calls[0]!.headers['x-qwen-client-id']).toBe('workflow-client');
+  });
+
   it('binds continuation admission to the session without waiting for SSE', async () => {
     const body = {
       accepted: true,
@@ -218,7 +272,11 @@ describe('DaemonSessionClient', () => {
       },
     });
 
-    await expect(session.continueSession()).resolves.toEqual({
+    await expect(
+      session.continueSession(undefined, {
+        confirmCancellation: 'legacy-daemon',
+      }),
+    ).resolves.toEqual({
       accepted: false,
       interruption: 'none',
     });
@@ -228,6 +286,10 @@ describe('DaemonSessionClient', () => {
       '/session/s-1/continue',
     ]);
     expect(calls[2]?.headers['x-qwen-client-id']).toBe('fresh-client');
+    expect([calls[0]?.body, calls[2]?.body]).toEqual([
+      JSON.stringify({ confirmCancellation: 'legacy-daemon' }),
+      JSON.stringify({ confirmCancellation: 'legacy-daemon' }),
+    ]);
   });
 
   it('does not retry an unknown continuation admission outcome', async () => {
@@ -246,6 +308,34 @@ describe('DaemonSessionClient', () => {
 
     await expect(session.continueSession()).rejects.toThrow('fetch failed');
     expect(calls).toHaveLength(1);
+  });
+
+  it('binds rateSessionTurn to the session and client identity', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, { recorded: true }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+
+    await expect(session.rateSessionTurn('prompt-1', 'up')).resolves.toEqual({
+      recorded: true,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe('http://daemon/session/s-1/feedback');
+    expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+    expect(JSON.parse(calls[0]!.body!)).toEqual({
+      promptId: 'prompt-1',
+      rating: 'up',
+    });
   });
 
   it('binds agent, trace, and attachment reads to the session identity', async () => {
@@ -877,6 +967,19 @@ describe('DaemonSessionClient', () => {
           lastEventId: 7,
           compactedReplay: [{ id: 1, v: 1, type: 'session_update', data: {} }],
           liveJournal: [{ id: 7, v: 1, type: 'session_update', data: {} }],
+          lifecycleReplay: [
+            {
+              id: 6,
+              v: 1,
+              type: 'session_update',
+              data: {
+                _meta: {
+                  executionLifecycle: { executionId: 'only-lifecycle' },
+                },
+              },
+            },
+          ],
+          lifecycleReplayIncomplete: true,
         });
       }
       return jsonResponse(500, { error: `unexpected ${req.url}` });
@@ -887,7 +990,12 @@ describe('DaemonSessionClient', () => {
     expect(session.replaySnapshot.compactedReplay).toHaveLength(1);
     expect(session.replaySnapshot.liveJournal).toHaveLength(1);
 
+    expect(session.replaySnapshot.lifecycleReplay).toHaveLength(1);
+    expect(session.replaySnapshot.lifecycleReplayIncomplete).toBe(true);
+    expect(JSON.stringify(session.session)).not.toContain('only-lifecycle');
     const consumed = session.consumeReplaySnapshot();
+    expect(consumed.lifecycleReplay).toHaveLength(1);
+    expect(session.replaySnapshot.lifecycleReplay).toBeUndefined();
     expect(consumed.compactedReplay).toHaveLength(1);
     expect(consumed.liveJournal).toHaveLength(1);
     expect(session.replaySnapshot.compactedReplay).toHaveLength(0);
@@ -1083,6 +1191,232 @@ describe('DaemonSessionClient', () => {
       calls.filter((call) => call.url.endsWith('/attachments/report.pdf')),
     ).toHaveLength(0);
   });
+
+  it('returns a detachable client when replay hydration is aborted', async () => {
+    const controller = new AbortController();
+    const { fetch, calls } = recordingFetch((req) => {
+      if (req.url.endsWith('/session/s-1/load')) {
+        return jsonResponse(200, {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: false,
+          clientId: 'client-1',
+          compactedReplay: [
+            {
+              id: 1,
+              v: 1,
+              type: 'session_update',
+              data: {
+                update: {
+                  sessionUpdate: 'user_message_chunk',
+                  content: {
+                    type: 'image',
+                    attachmentId: 'media-1',
+                    mimeType: 'image/png',
+                    size: 3,
+                  },
+                },
+              },
+            },
+          ],
+        });
+      }
+      if (req.url.endsWith('/session/s-1/attachments/media-1')) {
+        return new Promise<Response>((_resolve, reject) => {
+          const rejectOnAbort = (): void => reject(req.signal?.reason);
+          if (req.signal?.aborted) {
+            rejectOnAbort();
+            return;
+          }
+          req.signal?.addEventListener('abort', rejectOnAbort, { once: true });
+        });
+      }
+      if (req.url.endsWith('/session/s-1/detach')) {
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+    const loading = DaemonSessionClient.load(client, 's-1', {
+      signal: controller.signal,
+    });
+    await vi.waitFor(() => {
+      expect(
+        calls.some((call) => call.url.endsWith('/attachments/media-1')),
+      ).toBe(true);
+    });
+    controller.abort();
+    const session = await loading;
+
+    expect(session.replaySnapshot.compactedReplay[0]?.data).toMatchObject({
+      update: { content: { attachmentId: 'media-1' } },
+    });
+    expect(
+      calls.find((call) => call.url.endsWith('/attachments/media-1'))?.signal
+        ?.aborted,
+    ).toBe(true);
+    await session.detach();
+    expect(calls.filter((call) => call.url.endsWith('/detach'))).toHaveLength(
+      1,
+    );
+  });
+
+  it('aborts live attachment hydration with the subscription signal', async () => {
+    const controller = new AbortController();
+    const { fetch, calls } = recordingFetch((req) => {
+      if (requestPathEndsWith(req, '/session/s-1/events')) {
+        return sseResponse(
+          'id: 1\nevent: session_update\ndata: {"id":1,"v":1,"type":"session_update","data":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","attachmentId":"media-1","mimeType":"image/png","size":3}}}}\n\n',
+        );
+      }
+      if (req.url.endsWith('/session/s-1/attachments/media-1')) {
+        return new Promise<Response>((_resolve, reject) => {
+          const rejectOnAbort = (): void => reject(req.signal?.reason);
+          if (req.signal?.aborted) {
+            rejectOnAbort();
+            return;
+          }
+          req.signal?.addEventListener('abort', rejectOnAbort, { once: true });
+        });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: {
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+    const iterator = session.events({ signal: controller.signal });
+    const next = iterator.next();
+    await vi.waitFor(() => {
+      expect(
+        calls.some((call) => call.url.endsWith('/attachments/media-1')),
+      ).toBe(true);
+    });
+    controller.abort();
+
+    await expect(next).resolves.toMatchObject({
+      done: false,
+      value: {
+        data: { update: { content: { attachmentId: 'media-1' } } },
+      },
+    });
+    await iterator.return(undefined);
+  });
+
+  it.each([true, false])(
+    'keeps attachment cancellation scoped to its consumer (subscription first: %s)',
+    async (subscriptionFirst) => {
+      const controller = new AbortController();
+      const attachmentReads: CapturedRequest[] = [];
+      const attachmentResolvers: Array<(response: Response) => void> = [];
+      const { fetch } = recordingFetch((req) => {
+        if (requestPathEndsWith(req, '/session/s-1/events')) {
+          return sseResponse(
+            'id: 1\nevent: session_update\ndata: {"id":1,"v":1,"type":"session_update","data":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"image","attachmentId":"media-1","mimeType":"image/png","size":3}}}}\n\n',
+          );
+        }
+        if (requestPathEndsWith(req, '/session/s-1/transcript')) {
+          return jsonResponse(200, {
+            v: 1,
+            sessionId: 's-1',
+            hasMore: false,
+            events: [
+              {
+                v: 1,
+                type: 'session_update',
+                data: {
+                  sessionUpdate: 'user_message_chunk',
+                  content: {
+                    type: 'image',
+                    attachmentId: 'media-1',
+                    mimeType: 'image/png',
+                    size: 3,
+                  },
+                },
+              },
+            ],
+          });
+        }
+        if (req.url.endsWith('/session/s-1/attachments/media-1')) {
+          attachmentReads.push(req);
+          return new Promise<Response>((resolve, reject) => {
+            attachmentResolvers.push(resolve);
+            const rejectOnAbort = (): void => reject(req.signal?.reason);
+            if (req.signal?.aborted) {
+              rejectOnAbort();
+              return;
+            }
+            req.signal?.addEventListener('abort', rejectOnAbort, {
+              once: true,
+            });
+          });
+        }
+        return jsonResponse(500, { error: `unexpected ${req.url}` });
+      });
+      const session = new DaemonSessionClient({
+        client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+        session: {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'client-1',
+        },
+      });
+      const iterator = session.events({ signal: controller.signal });
+      let next: ReturnType<typeof iterator.next> | undefined;
+      let page: ReturnType<typeof session.getTranscriptPage> | undefined;
+      if (subscriptionFirst) {
+        next = iterator.next();
+        await vi.waitFor(() => expect(attachmentReads).toHaveLength(1));
+        page = session.getTranscriptPage();
+      } else {
+        page = session.getTranscriptPage();
+        await vi.waitFor(() => expect(attachmentReads).toHaveLength(1));
+        next = iterator.next();
+      }
+      await vi.waitFor(() => expect(attachmentReads).toHaveLength(2));
+
+      controller.abort();
+      const subscriptionRead = attachmentReads[subscriptionFirst ? 0 : 1];
+      const transcriptRead = attachmentReads[subscriptionFirst ? 1 : 0];
+      expect(subscriptionRead?.signal?.aborted).toBe(true);
+      expect(transcriptRead?.signal?.aborted).toBe(false);
+      await expect(next).resolves.toMatchObject({
+        done: false,
+        value: {
+          data: { update: { content: { attachmentId: 'media-1' } } },
+        },
+      });
+      attachmentResolvers[subscriptionFirst ? 1 : 0]?.(
+        new Response(Uint8Array.from([1, 2, 3]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        }),
+      );
+      await expect(page).resolves.toMatchObject({
+        events: [
+          {
+            data: {
+              sessionUpdate: 'user_message_chunk',
+              content: {
+                type: 'image',
+                data: 'AQID',
+                mimeType: 'image/png',
+                attachmentId: 'media-1',
+              },
+            },
+          },
+        ],
+      });
+      await iterator.return(undefined);
+    },
+  );
 
   it('keeps a visible placeholder when replay media is unavailable', async () => {
     const { fetch, calls } = recordingFetch((req) => {
@@ -1642,6 +1976,99 @@ describe('DaemonSessionClient', () => {
     expect(session.replayDegraded).toBe(true);
   });
 
+  it('surfaces restoredArtifacts from workspace load/resume and standalone load/resume', async () => {
+    const artifacts = [{ id: 'a1', title: 'T' }];
+    const payload = (standalone: boolean) => ({
+      sessionId: 's-1',
+      workspaceCwd: '/work/a',
+      attached: true,
+      clientId: 'client-1',
+      state: {},
+      compactedReplay: [],
+      liveJournal: [],
+      artifacts,
+      ...(standalone
+        ? {
+            sourceType: 'standalone',
+            context: { kind: 'standalone' },
+            projectlessOutputDirectory: '/conversations/example',
+            workingDirectory: { state: 'ready' },
+          }
+        : {}),
+    });
+    const makeClient = (standalone: boolean) => {
+      const { fetch } = recordingFetch((req) => {
+        if (req.url.endsWith('/capabilities'))
+          return jsonResponse(200, { features: ['standalone_sessions_v1'] });
+        return jsonResponse(200, payload(standalone));
+      });
+      return new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    };
+
+    const ws = await DaemonSessionClient.load(makeClient(false), 's-1', {
+      workspaceCwd: '/work/a',
+    });
+    expect(ws.restoredArtifacts).toEqual(artifacts);
+    const wr = await DaemonSessionClient.resume(makeClient(false), 's-1', {
+      workspaceCwd: '/work/a',
+    });
+    expect(wr.restoredArtifacts).toEqual(artifacts);
+    const ls = await DaemonSessionClient.loadStandalone(
+      makeClient(true),
+      's-1',
+    );
+    expect(ls.restoredArtifacts).toEqual(artifacts);
+    const rs = await DaemonSessionClient.resumeStandalone(
+      makeClient(true),
+      's-1',
+    );
+    expect(rs.restoredArtifacts).toEqual(artifacts);
+  });
+
+  it.each([undefined, 0, 7])(
+    'preserves optional replay projection watermark %s for both load factories',
+    async (watermark) => {
+      const sessionId = '550e8400-e29b-41d4-a716-446655440000';
+      for (const standalone of [false, true]) {
+        const { fetch } = recordingFetch((req) => {
+          if (req.url.endsWith('/capabilities'))
+            return jsonResponse(200, { features: ['standalone_sessions_v1'] });
+          return jsonResponse(200, {
+            sessionId,
+            workspaceCwd: '/work/a',
+            attached: true,
+            clientId: 'client-1',
+            state: {},
+            compactedReplay: [],
+            liveJournal: [],
+            lastEventId: 10,
+            eventEpoch: 'epoch',
+            ...(watermark === undefined
+              ? {}
+              : { replayProjectionWatermark: watermark }),
+            ...(standalone
+              ? {
+                  sourceType: 'standalone',
+                  context: { kind: 'standalone' },
+                  projectlessOutputDirectory: '/conversations/example',
+                  workingDirectory: { state: 'ready' },
+                }
+              : {}),
+          });
+        });
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const session = standalone
+          ? await DaemonSessionClient.loadStandalone(client, sessionId)
+          : await DaemonSessionClient.load(client, sessionId, {
+              workspaceCwd: '/work/a',
+            });
+        expect(session.replayProjectionWatermark).toBe(watermark);
+        expect(session.session).not.toHaveProperty('replayProjectionWatermark');
+        client.dispose();
+      }
+    },
+  );
+
   it('reports incomplete and partial load replay snapshots', async () => {
     const { fetch } = recordingFetch((req) => {
       if (req.url.endsWith('/session/s-1/load')) {
@@ -2162,6 +2589,31 @@ describe('DaemonSessionClient', () => {
     expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
   });
 
+  it('forwards send-now for queued mid-turn messages with clientId', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(200, { requested: false }),
+    );
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'session with/slash',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-1',
+      },
+    });
+
+    await expect(session.sendMidTurnMessagesNow()).resolves.toEqual({
+      requested: false,
+    });
+    expect(calls[0]?.url).toBe(
+      'http://daemon/session/session%20with%2Fslash/mid-turn-messages/send-now',
+    );
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
+  });
+
   it('maps pending prompt HTTP failures through DaemonClient errors', async () => {
     const { fetch } = recordingFetch(() =>
       jsonResponse(404, { error: 'not found' }),
@@ -2485,7 +2937,7 @@ describe('DaemonSessionClient', () => {
     }
   });
 
-  it('coalesces a prompt abort with an explicit session cancel', async () => {
+  it('keeps a mechanical prompt abort separate from a later explicit cancel', async () => {
     let eventsController:
       | ReadableStreamDefaultController<Uint8Array>
       | undefined;
@@ -2546,16 +2998,68 @@ describe('DaemonSessionClient', () => {
     const explicitCancel = session.cancel();
     await vi.waitFor(() => {
       expect(calls.filter((call) => call.url.endsWith('/cancel'))).toHaveLength(
-        1,
+        2,
       );
     });
 
+    expect(
+      calls
+        .filter((call) => call.url.endsWith('/cancel'))
+        .map((call) => JSON.parse(call.body!)),
+    ).toEqual([{ _meta: { 'qwen.cancelReason': 'interrupted' } }, {}]);
     resolveCancel(new Response(null, { status: 204 }));
     await explicitCancel;
     await prompt;
     eventsController?.close();
     eventsAbort.abort();
     await eventPump;
+  });
+
+  it('sends lifecycle interruption independently of a later user cancellation', async () => {
+    let release!: () => void;
+    const { fetch, calls } = recordingFetch((request) => {
+      const body = JSON.parse(request.body ?? '{}');
+      if (body._meta?.['qwen.cancelReason'] === 'interrupted') {
+        return new Promise<Response>((resolve) => {
+          release = () => resolve(new Response(null, { status: 204 }));
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      session: { sessionId: 's-1', workspaceCwd: '/work/a', attached: true },
+    });
+    const interruption = session.interrupt();
+    await session.cancel();
+    expect(calls.map((request) => JSON.parse(request.body ?? '{}'))).toEqual([
+      { _meta: { 'qwen.cancelReason': 'interrupted' } },
+      {},
+    ]);
+    release();
+    await interruption;
+  });
+
+  it('coalesces duplicate public cancellations with the existing request shape', async () => {
+    const { fetch } = recordingFetch(() => new Response(null, { status: 204 }));
+    const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+    let release!: () => void;
+    const cancel = vi.spyOn(client, 'cancel').mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const session = new DaemonSessionClient({
+      client,
+      session: { sessionId: 's-1', workspaceCwd: '/work/a', attached: true },
+    });
+    const first = session.cancel();
+    const duplicate = session.cancel();
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith('s-1', undefined);
+    release();
+    await Promise.all([first, duplicate]);
   });
 
   it('releases a subscription prompt slot after a non-202 result', async () => {
@@ -3578,6 +4082,813 @@ describe('DaemonSessionClient clientId self-heal', () => {
     });
   }
 
+  it.each([false, undefined])(
+    'refreshes or clears Generated UI state after reattachment: %s',
+    async (enabled) => {
+      let prompts = 0;
+      const generatedUi =
+        enabled === undefined ? undefined : { version: 1 as const, enabled };
+      const { fetch } = recordingFetch((req) => {
+        if (req.url.endsWith('/resume'))
+          return jsonResponse(200, {
+            sessionId: 's-1',
+            workspaceCwd: '/work/a',
+            attached: true,
+            clientId: 'client-2',
+            state: {},
+            ...(generatedUi ? { generatedUi } : {}),
+          });
+        if (req.url.endsWith('/prompt')) {
+          prompts++;
+          return prompts === 1
+            ? invalidClientIdResponse()
+            : jsonResponse(200, { stopReason: 'end_turn' });
+        }
+        return jsonResponse(500, { error: 'unexpected request' });
+      });
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      session.session.generatedUi = { version: 1, enabled: true };
+      const revoked = vi.fn();
+      session.subscribeGeneratedUiRevocation(revoked);
+      await session.prompt({ prompt: [{ type: 'text', text: 'hello' }] });
+      expect(session.clientId).toBe('client-2');
+      expect(session.session.generatedUi).toEqual(generatedUi);
+      expect(revoked).toHaveBeenCalledTimes(enabled === false ? 1 : 0);
+    },
+  );
+
+  it.each([
+    {
+      sessionId: 's-1',
+      generatedUi: { version: 1, enabled: false },
+      expected: { version: 1, enabled: false },
+    },
+    { sessionId: 's-1', generatedUi: undefined, expected: undefined },
+    {
+      sessionId: 's-1',
+      generatedUi: { version: 1, enabled: true },
+      expected: { version: 1, enabled: true },
+    },
+    {
+      sessionId: 'other',
+      generatedUi: { version: 1, enabled: false },
+      expected: undefined,
+    },
+    {
+      sessionId: 'other',
+      generatedUi: { version: 1, enabled: true },
+      expected: undefined,
+    },
+    {
+      sessionId: 's-1',
+      generatedUi: { version: 2, enabled: true },
+      expected: undefined,
+    },
+    {
+      sessionId: 's-1',
+      generatedUi: { version: 1, enabled: 'true' },
+      expected: undefined,
+    },
+  ])(
+    'refreshes Generated UI from the current owner context: %j',
+    async ({ sessionId, generatedUi, expected }) => {
+      const { fetch } = recordingFetch(() =>
+        jsonResponse(200, {
+          v: 1,
+          sessionId,
+          workspaceCwd: '/work/a',
+          state: { _meta: { generatedUi } },
+        }),
+      );
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      session.session.generatedUi = { version: 1, enabled: true };
+      const revoked = vi.fn();
+      session.subscribeGeneratedUiRevocation(revoked);
+      await session.context();
+      expect(session.session.generatedUi).toEqual(expected);
+      expect(revoked).toHaveBeenCalledTimes(
+        expected?.enabled === false ? 1 : 0,
+      );
+    },
+  );
+
+  it('clears Generated UI if the owner context cannot be confirmed', async () => {
+    const { fetch } = recordingFetch(() =>
+      jsonResponse(500, { error: 'unavailable' }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    session.session.generatedUi = { version: 1, enabled: true };
+    const revoked = vi.fn();
+    session.subscribeGeneratedUiRevocation(revoked);
+    await expect(session.context()).rejects.toThrow('unavailable');
+    expect(session.session.generatedUi).toBeUndefined();
+    expect(revoked).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])(
+    'ignores an older Generated UI context receipt: enabled=%s',
+    async (olderEnabled) => {
+      let resolveOlder!: (response: Response) => void;
+      let calls = 0;
+      const older = new Promise<Response>((resolve) => {
+        resolveOlder = resolve;
+      });
+      const reply = (enabled: boolean) =>
+        jsonResponse(200, {
+          v: 1,
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          state: { _meta: { generatedUi: { version: 1, enabled } } },
+        });
+      const { fetch } = recordingFetch(() =>
+        ++calls === 1 ? older : reply(!olderEnabled),
+      );
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      const revoked = vi.fn();
+      session.subscribeGeneratedUiRevocation(revoked);
+      const first = session.context();
+      await session.context();
+      expect(session.session.generatedUi?.enabled).toBe(!olderEnabled);
+      resolveOlder(reply(olderEnabled));
+      await first;
+      expect(session.session.generatedUi?.enabled).toBe(!olderEnabled);
+      expect(revoked).toHaveBeenCalledTimes(olderEnabled ? 1 : 0);
+    },
+  );
+
+  it('replays confirmed Generated UI revocations after re-enabling and releases subscriptions', async () => {
+    let enabled = true;
+    const { fetch } = recordingFetch(() =>
+      jsonResponse(200, {
+        v: 1,
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        state: { _meta: { generatedUi: { version: 1, enabled } } },
+      }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const first = vi.fn();
+    const unsubscribe = session.subscribeGeneratedUiRevocation(first);
+    expect(first).not.toHaveBeenCalled();
+    enabled = false;
+    await session.context();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(first).toHaveBeenLastCalledWith(1);
+    enabled = true;
+    await session.context();
+    const late = vi.fn();
+    session.subscribeGeneratedUiRevocation(late);
+    expect(late).toHaveBeenCalledTimes(1);
+    expect(late).toHaveBeenLastCalledWith(1);
+    unsubscribe();
+    enabled = false;
+    await session.context();
+    expect(first).toHaveBeenCalledTimes(1);
+    expect(late).toHaveBeenLastCalledWith(2);
+  });
+
+  it('replays a disabled load receipt to the first Generated UI subscriber', () => {
+    const session = new DaemonSessionClient({
+      client: new DaemonClient({ baseUrl: 'http://daemon' }),
+      session: {
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        generatedUi: { version: 1, enabled: false },
+      },
+    });
+    const revoked = vi.fn();
+    session.subscribeGeneratedUiRevocation(revoked);
+    expect(revoked).toHaveBeenCalledTimes(1);
+    expect(revoked).toHaveBeenLastCalledWith(1);
+  });
+
+  it('does not replace a newer Generated UI restriction with an older reattach response', async () => {
+    let resolveResume!: (response: Response) => void;
+    const resume = new Promise<Response>((resolve) => {
+      resolveResume = resolve;
+    });
+    let prompts = 0;
+    const { fetch, calls } = recordingFetch((req) => {
+      if (req.url.endsWith('/resume')) return resume;
+      if (req.url.endsWith('/context'))
+        return jsonResponse(200, {
+          v: 1,
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          state: {
+            _meta: {
+              generatedUi: {
+                version: 1,
+                enabled: false,
+                reason: 'policy-disabled',
+              },
+            },
+          },
+        });
+      if (req.url.endsWith('/prompt'))
+        return ++prompts === 1
+          ? invalidClientIdResponse()
+          : jsonResponse(200, { stopReason: 'end_turn' });
+      return jsonResponse(500, { error: 'unexpected request' });
+    });
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const prompt = session.prompt({
+      prompt: [{ type: 'text', text: 'hello' }],
+    });
+    await vi.waitFor(() =>
+      expect(calls.some((req) => req.url.endsWith('/resume'))).toBe(true),
+    );
+    await session.context();
+    resolveResume(
+      jsonResponse(200, {
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-2',
+        state: {},
+        generatedUi: { version: 1, enabled: true },
+      }),
+    );
+    await prompt;
+    expect(session.clientId).toBe('client-2');
+    expect(session.session.generatedUi).toEqual({
+      version: 1,
+      enabled: false,
+      reason: 'policy-disabled',
+    });
+  });
+
+  it('checks the caller before the first admission request', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(202, { promptId: 'p-1', lastEventId: 0 }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const beforeDispatch = vi.fn(() => {
+      throw new DOMException('Caller expired', 'AbortError');
+    });
+
+    await expect(
+      session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'hi' }] },
+        undefined,
+        beforeDispatch,
+      ),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(beforeDispatch).toHaveBeenCalledWith('client-1');
+    expect(calls).toHaveLength(0);
+  });
+
+  it.each([
+    { label: 'default abort', reason: undefined },
+    {
+      label: 'invalid_client_id-shaped abort reason',
+      reason: new DaemonHttpError(
+        400,
+        { code: 'invalid_client_id' },
+        'caller stop',
+      ),
+    },
+    { label: 'null abort reason', reason: null },
+  ])(
+    'preserves cancellation before the first admission: $label',
+    async ({ reason }) => {
+      let releaseGuard!: () => void;
+      const guard = new Promise<void>((resolve) => {
+        releaseGuard = resolve;
+      });
+      let releaseResume!: (response: Response) => void;
+      const resume = new Promise<Response>((resolve) => {
+        releaseResume = resolve;
+      });
+      const { fetch, calls } = recordingFetch((req) => {
+        if (req.url.endsWith('/resume')) return resume;
+        return jsonResponse(500, { error: `unexpected ${req.url}` });
+      });
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      const caller = new AbortController();
+      const beforeDispatch = vi.fn(async () => {
+        await guard;
+      });
+      const pending = session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'hi' }] },
+        caller.signal,
+        beforeDispatch,
+      );
+      let settled = false;
+      const outcome = pending.then(
+        (value) => ({ kind: 'accepted', value }) as const,
+        (error: unknown) => ({ kind: 'error', error }) as const,
+      );
+      void outcome.then(() => {
+        settled = true;
+      });
+
+      await vi.waitFor(() =>
+        expect(beforeDispatch).toHaveBeenCalledWith('client-1'),
+      );
+      expect(calls).toHaveLength(0);
+      if (reason === undefined) caller.abort();
+      else caller.abort(reason);
+      try {
+        await vi.waitFor(() => expect(settled).toBe(true), {
+          timeout: 1000,
+          interval: 1,
+        });
+      } finally {
+        releaseGuard();
+        releaseResume(jsonResponse(500, { error: 'unused recovery' }));
+      }
+      expect(calls).toHaveLength(0);
+      const result = await outcome;
+      if (reason === undefined) {
+        expect(result).toMatchObject({
+          kind: 'error',
+          error: { name: 'AbortError' },
+        });
+      } else if (reason === null) {
+        expect(result).toEqual({ kind: 'error', error: null });
+      } else {
+        expect(result).toEqual({ kind: 'error', error: reason });
+      }
+    },
+  );
+
+  it.each([false, true])(
+    'waits for asynchronous revalidation before retrying admission (callerSignal=$withCallerSignal)',
+    async (withCallerSignal) => {
+      let releaseResume!: (response: Response) => void;
+      const resume = new Promise<Response>((resolve) => {
+        releaseResume = resolve;
+      });
+      let releaseRevalidation!: () => void;
+      const revalidation = new Promise<void>((resolve) => {
+        releaseRevalidation = resolve;
+      });
+      let promptCalls = 0;
+      const { fetch, calls } = recordingFetch((req) => {
+        if (req.url.endsWith('/resume')) return resume;
+        if (req.url.endsWith('/prompt')) {
+          promptCalls++;
+          return promptCalls === 1
+            ? invalidClientIdResponse()
+            : jsonResponse(202, { promptId: 'p-1', lastEventId: 0 });
+        }
+        return jsonResponse(500, { error: `unexpected ${req.url}` });
+      });
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      const beforeDispatch = vi.fn(async (clientId: string | undefined) => {
+        if (clientId === 'client-2') await revalidation;
+      });
+      const caller = withCallerSignal ? new AbortController() : undefined;
+      const pending = session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'hi' }] },
+        caller?.signal,
+        beforeDispatch,
+      );
+
+      await vi.waitFor(() =>
+        expect(calls.some((call) => call.url.endsWith('/resume'))).toBe(true),
+      );
+      releaseResume(
+        jsonResponse(200, {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'client-2',
+          state: {},
+        }),
+      );
+      await vi.waitFor(() =>
+        expect(beforeDispatch).toHaveBeenCalledWith('client-2'),
+      );
+      expect(calls.filter((call) => call.url.endsWith('/prompt'))).toHaveLength(
+        1,
+      );
+      releaseRevalidation();
+      await expect(pending).resolves.toEqual({
+        promptId: 'p-1',
+        lastEventId: 0,
+      });
+      expect(calls.filter((call) => call.url.endsWith('/prompt'))).toHaveLength(
+        2,
+      );
+    },
+  );
+
+  it.each(['success', 'failure'] as const)(
+    'aborts the caller during reattach: %s',
+    async (resumeOutcome) => {
+      let releaseResume!: (response: Response) => void;
+      const resume = new Promise<Response>((resolve) => {
+        releaseResume = resolve;
+      });
+      let promptCalls = 0;
+      const { fetch, calls } = recordingFetch((req) => {
+        if (req.url.endsWith('/resume')) return resume;
+        if (req.url.endsWith('/prompt')) {
+          promptCalls++;
+          return promptCalls === 1
+            ? invalidClientIdResponse()
+            : jsonResponse(202, { promptId: 'p-1', lastEventId: 0 });
+        }
+        return jsonResponse(500, { error: `unexpected ${req.url}` });
+      });
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      const caller = new AbortController();
+      const pending = session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'hi' }] },
+        caller.signal,
+      );
+      let settled = false;
+      const outcome = pending.then(
+        (value) => ({ kind: 'accepted', value }) as const,
+        (error: unknown) => ({ kind: 'error', error }) as const,
+      );
+      void outcome.then(() => {
+        settled = true;
+      });
+      await vi.waitFor(() =>
+        expect(calls.some((call) => call.url.endsWith('/resume'))).toBe(true),
+      );
+      expect(promptCalls).toBe(1);
+      const reason = new DaemonHttpError(
+        400,
+        { code: 'invalid_client_id' },
+        'caller stop',
+      );
+      caller.abort(reason);
+      try {
+        await vi.waitFor(() => expect(settled).toBe(true), {
+          timeout: 1000,
+          interval: 1,
+        });
+      } finally {
+        if (resumeOutcome === 'success') {
+          releaseResume(
+            jsonResponse(200, {
+              sessionId: 's-1',
+              workspaceCwd: '/work/a',
+              attached: true,
+              clientId: 'client-2',
+              state: {},
+            }),
+          );
+        } else {
+          releaseResume(jsonResponse(500, { error: 'recovery failed' }));
+        }
+      }
+      expect(promptCalls).toBe(1);
+      const result = await outcome;
+      expect(result.kind).toBe('error');
+      if (result.kind !== 'error') throw new Error('unexpected acceptance');
+      expect(result.error).toBe(reason);
+    },
+  );
+
+  it('keeps a shared reattach alive for the unaborted caller', async () => {
+    let releaseResume!: (response: Response) => void;
+    const resume = new Promise<Response>((resolve) => {
+      releaseResume = resolve;
+    });
+    let promptCalls = 0;
+    const { fetch, calls } = recordingFetch((req) => {
+      if (req.url.endsWith('/resume')) return resume;
+      if (req.url.endsWith('/prompt')) {
+        promptCalls++;
+        return promptCalls <= 2
+          ? invalidClientIdResponse()
+          : jsonResponse(202, { promptId: 'p-1', lastEventId: 0 });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const first = new AbortController();
+    const second = new AbortController();
+    const firstPending = session.submitPrompt(
+      { prompt: [{ type: 'text', text: 'first' }] },
+      first.signal,
+    );
+    const secondPending = session.submitPrompt(
+      { prompt: [{ type: 'text', text: 'second' }] },
+      second.signal,
+    );
+    let firstSettled = false;
+    let secondSettled = false;
+    const firstOutcome = firstPending.then(
+      (value) => ({ kind: 'accepted', value }) as const,
+      (error: unknown) => ({ kind: 'error', error }) as const,
+    );
+    const secondOutcome = secondPending.then(
+      (value) => ({ kind: 'accepted', value }) as const,
+      (error: unknown) => ({ kind: 'error', error }) as const,
+    );
+    void firstOutcome.then(() => {
+      firstSettled = true;
+    });
+    void secondOutcome.then(() => {
+      secondSettled = true;
+    });
+
+    await vi.waitFor(() =>
+      expect(calls.filter((call) => call.url.endsWith('/resume'))).toHaveLength(
+        1,
+      ),
+    );
+    expect(promptCalls).toBe(2);
+    const reason = new DaemonHttpError(
+      400,
+      { code: 'invalid_client_id' },
+      'first caller cancels',
+    );
+    first.abort(reason);
+    try {
+      await vi.waitFor(() => expect(firstSettled).toBe(true), {
+        timeout: 1000,
+        interval: 1,
+      });
+      expect(secondSettled).toBe(false);
+    } finally {
+      releaseResume(
+        jsonResponse(200, {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'client-2',
+          state: {},
+        }),
+      );
+    }
+    const firstResult = await firstOutcome;
+    expect(firstResult.kind).toBe('error');
+    if (firstResult.kind !== 'error') {
+      throw new Error('unexpected first acceptance');
+    }
+    expect(firstResult.error).toBe(reason);
+    await expect(secondOutcome).resolves.toEqual({
+      kind: 'accepted',
+      value: { promptId: 'p-1', lastEventId: 0 },
+    });
+    expect(promptCalls).toBe(3);
+    expect(calls.filter((call) => call.url.endsWith('/resume'))).toHaveLength(
+      1,
+    );
+    expect(calls.at(-1)?.headers['x-qwen-client-id']).toBe('client-2');
+  });
+
+  it('honors cancellation while asynchronous revalidation is pending', async () => {
+    let releaseResume!: (response: Response) => void;
+    const resume = new Promise<Response>((resolve) => {
+      releaseResume = resolve;
+    });
+    let releaseRevalidation!: () => void;
+    const revalidation = new Promise<void>((resolve) => {
+      releaseRevalidation = resolve;
+    });
+    let promptCalls = 0;
+    const { fetch, calls } = recordingFetch((req) => {
+      if (req.url.endsWith('/resume')) return resume;
+      if (req.url.endsWith('/prompt')) {
+        promptCalls++;
+        return promptCalls === 1
+          ? invalidClientIdResponse()
+          : jsonResponse(202, { promptId: 'p-1', lastEventId: 0 });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const caller = new AbortController();
+    const beforeDispatch = vi.fn(async (clientId: string | undefined) => {
+      if (clientId === 'client-2') await revalidation;
+    });
+    const pending = session.submitPrompt(
+      { prompt: [{ type: 'text', text: 'hi' }] },
+      caller.signal,
+      beforeDispatch,
+    );
+    let settled = false;
+    const outcome = pending.then(
+      (value) => ({ kind: 'accepted', value }) as const,
+      (error: unknown) => ({ kind: 'error', error }) as const,
+    );
+    void outcome.then(() => {
+      settled = true;
+    });
+
+    await vi.waitFor(() =>
+      expect(calls.some((call) => call.url.endsWith('/resume'))).toBe(true),
+    );
+    releaseResume(
+      jsonResponse(200, {
+        sessionId: 's-1',
+        workspaceCwd: '/work/a',
+        attached: true,
+        clientId: 'client-2',
+        state: {},
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(beforeDispatch).toHaveBeenCalledWith('client-2'),
+    );
+    expect(promptCalls).toBe(1);
+    expect(caller.signal.aborted).toBe(false);
+
+    caller.abort();
+    try {
+      await vi.waitFor(() => expect(settled).toBe(true), {
+        timeout: 1000,
+        interval: 1,
+      });
+    } finally {
+      releaseRevalidation();
+    }
+    expect(await outcome).toMatchObject({
+      kind: 'error',
+      error: { name: 'AbortError' },
+    });
+    expect(promptCalls).toBe(1);
+    expect(beforeDispatch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['cancel', 'owner', 'client', 'unchanged', 'no-guard'] as const)(
+    'revalidates admission after client recovery: %s',
+    async (change) => {
+      let releaseResume!: (response: Response) => void;
+      const resume = new Promise<Response>((resolve) => {
+        releaseResume = resolve;
+      });
+      let promptCalls = 0;
+      const { fetch, calls } = recordingFetch((req) => {
+        if (req.url.endsWith('/resume')) return resume;
+        if (req.url.endsWith('/prompt')) {
+          promptCalls++;
+          return promptCalls === 1
+            ? invalidClientIdResponse()
+            : jsonResponse(202, { promptId: 'p-1', lastEventId: 0 });
+        }
+        return jsonResponse(500, { error: `unexpected ${req.url}` });
+      });
+      const session = newSession(
+        new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+      );
+      const caller = new AbortController();
+      let ownerCurrent = true;
+      const beforeDispatch = vi.fn((clientId: string | undefined) => {
+        caller.signal.throwIfAborted();
+        if (!ownerCurrent || (change === 'client' && clientId !== 'client-1')) {
+          throw new DOMException('Caller expired', 'AbortError');
+        }
+      });
+      const pending = session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'hi' }] },
+        undefined,
+        change === 'no-guard' ? undefined : beforeDispatch,
+      );
+      const result = pending.catch((error: unknown) => error);
+      await vi.waitFor(() =>
+        expect(calls.some((call) => call.url.endsWith('/resume'))).toBe(true),
+      );
+      if (change === 'cancel') caller.abort();
+      if (change === 'owner') ownerCurrent = false;
+      releaseResume(
+        jsonResponse(200, {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'client-2',
+          state: {},
+        }),
+      );
+
+      if (change === 'unchanged' || change === 'no-guard') {
+        expect(await result).toEqual({ promptId: 'p-1', lastEventId: 0 });
+        expect(promptCalls).toBe(2);
+        expect(calls.at(-1)?.headers['x-qwen-client-id']).toBe('client-2');
+      } else {
+        expect(await result).toMatchObject({ name: 'AbortError' });
+        expect(promptCalls).toBe(1);
+      }
+      if (change !== 'no-guard') {
+        expect(beforeDispatch.mock.calls).toEqual([['client-1'], ['client-2']]);
+      }
+    },
+  );
+
+  it('revalidates a queued admission after another caller reattaches', async () => {
+    let releaseGuard!: () => void;
+    const firstGuard = new Promise<void>((resolve) => {
+      releaseGuard = resolve;
+    });
+    const promptRequests: string[] = [];
+    const { fetch } = recordingFetch((req) => {
+      if (req.url.endsWith('/resume')) {
+        return jsonResponse(200, {
+          sessionId: 's-1',
+          workspaceCwd: '/work/a',
+          attached: true,
+          clientId: 'client-2',
+          state: {},
+        });
+      }
+      if (req.url.endsWith('/prompt')) {
+        const clientId = req.headers['x-qwen-client-id'];
+        promptRequests.push(clientId);
+        return clientId === 'client-1'
+          ? invalidClientIdResponse()
+          : jsonResponse(202, { promptId: 'accepted', lastEventId: 0 });
+      }
+      return jsonResponse(500, { error: `unexpected ${req.url}` });
+    });
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const beforeDispatch = vi.fn(async (clientId: string | undefined) => {
+      if (clientId !== 'client-1') {
+        throw new DOMException('Caller expired', 'AbortError');
+      }
+      await firstGuard;
+    });
+    const pending = session.submitPrompt(
+      { prompt: [{ type: 'text', text: 'queued caller' }] },
+      undefined,
+      beforeDispatch,
+    );
+    await vi.waitFor(() => expect(beforeDispatch).toHaveBeenCalledOnce());
+
+    await expect(
+      session.submitPrompt({
+        prompt: [{ type: 'text', text: 'other caller' }],
+      }),
+    ).resolves.toEqual({ promptId: 'accepted', lastEventId: 0 });
+    expect(session.clientId).toBe('client-2');
+    expect(promptRequests).toEqual(['client-1', 'client-2']);
+
+    releaseGuard();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(beforeDispatch.mock.calls).toEqual([['client-1'], ['client-2']]);
+    expect(promptRequests).toEqual(['client-1', 'client-2']);
+  });
+
+  it('does not invoke beforeDispatch after a synchronous caller abort(null) even when clientId changes', async () => {
+    const { fetch, calls } = recordingFetch(() =>
+      jsonResponse(202, { promptId: 'unexpected', lastEventId: 0 }),
+    );
+    const session = newSession(
+      new DaemonClient({ baseUrl: 'http://daemon', fetch }),
+    );
+    const preAborted = new AbortController();
+    preAborted.abort(null);
+    const skippedGuard = vi.fn();
+    await expect(
+      session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'already aborted' }] },
+        preAborted.signal,
+        skippedGuard,
+      ),
+    ).rejects.toBeNull();
+    expect(skippedGuard).not.toHaveBeenCalled();
+
+    const caller = new AbortController();
+    const beforeDispatch = vi.fn(() => {
+      (
+        session as unknown as { session: { clientId: string } }
+      ).session.clientId = 'client-2';
+      caller.abort(null);
+    });
+    await expect(
+      session.submitPrompt(
+        { prompt: [{ type: 'text', text: 'aborted in guard' }] },
+        caller.signal,
+        beforeDispatch,
+      ),
+    ).rejects.toBeNull();
+    expect(beforeDispatch).toHaveBeenCalledTimes(1);
+    expect(calls).toHaveLength(0);
+  });
+
   it('retries a worktree prompt only after matching durable reattachment', async () => {
     let promptCalls = 0;
     const { fetch } = recordingFetch((req) => {
@@ -4139,5 +5450,107 @@ describe('DaemonSessionClient clientId self-heal', () => {
     expect(b).toEqual({ stopReason: 'end_turn' });
     expect(resumeCalls).toBe(1);
     expect(session.clientId).toBe('client-2');
+  });
+
+  it('accepts workspace-less standalone metadata while keeping workspaceCwd a string', () => {
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const standalone = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-1',
+        attached: false,
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+      },
+    });
+    expect(standalone.restoreStrategy).toEqual({ kind: 'standalone' });
+    expect(standalone.workspaceCwd).toBe('');
+    expect(standalone.session.workspaceCwd).toBe('');
+  });
+
+  it('waits for accepted event stream readiness and resets when the stream closes', async () => {
+    let releaseStream: (() => void) | undefined;
+    let notifyAccepted: ((streamId?: string) => void) | undefined;
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    vi.spyOn(client, 'subscribeEvents').mockImplementation(
+      async function* (_sessionId, opts) {
+        notifyAccepted = opts.onSseStreamAccepted;
+        await new Promise<void>((resolve) => {
+          releaseStream = resolve;
+        });
+        yield* [];
+      },
+    );
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-stream',
+        attached: false,
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+      },
+    });
+
+    const controller = new AbortController();
+    const waitPromise = session.waitForEventStream(controller.signal);
+    const iter = session.events();
+    const nextPromise = iter.next();
+    await Promise.resolve();
+
+    notifyAccepted?.('stream-1');
+    await expect(waitPromise).resolves.toBeUndefined();
+
+    // Closing the stream clears readiness so a subsequent wait respects abort.
+    releaseStream?.();
+    await nextPromise;
+
+    const aborted = new AbortController();
+    const secondWait = session.waitForEventStream(aborted.signal);
+    aborted.abort(new DOMException('Cancelled', 'AbortError'));
+    await expect(secondWait).rejects.toThrow('Cancelled');
+  });
+
+  it('forwards keepalive on detach({ keepalive: true }) while keeping default detach() unchanged', async () => {
+    const fetchInits: Array<{ url: string; init: RequestInit | undefined }> =
+      [];
+    const fetchMock: typeof globalThis.fetch = async (input, init) => {
+      fetchInits.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        init,
+      });
+      return new Response(null, { status: 204 });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchMock,
+    });
+    const detachSpy = vi.spyOn(client, 'detachSession');
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-detach-1',
+        workspaceCwd: '',
+        attached: true,
+        clientId: 'client-sa-1',
+      },
+    });
+
+    await session.detach();
+    expect(detachSpy).toHaveBeenLastCalledWith(
+      'sa-detach-1',
+      'client-sa-1',
+      undefined,
+    );
+    expect(fetchInits[0]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[0]?.init?.keepalive).toBeUndefined();
+    expect(fetchInits[0]?.init?.signal).toBeDefined();
+
+    await session.detach({ keepalive: true });
+    expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1', {
+      keepalive: true,
+    });
+    expect(fetchInits[1]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[1]?.init?.keepalive).toBe(true);
+    expect(fetchInits[1]?.init?.signal).toBeUndefined();
   });
 });

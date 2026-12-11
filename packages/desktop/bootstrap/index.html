@@ -22,7 +22,8 @@
         min-width: 320px;
         min-height: 100vh;
         margin: 0;
-        overflow: hidden;
+        overflow-x: hidden;
+        overflow-y: auto;
         background:
           radial-gradient(
             circle at 18% 20%,
@@ -282,12 +283,32 @@
       }
       #error {
         display: none;
+        max-height: 180px;
+        overflow: auto;
         margin-top: 16px;
         color: #ff9c91;
         font:
           12px/1.55 ui-monospace,
           monospace;
         white-space: pre-wrap;
+        overflow-wrap: anywhere;
+      }
+      @media (max-height: 700px) {
+        main {
+          padding: 24px 48px;
+        }
+        .shell {
+          padding: 26px 42px;
+        }
+        .actions {
+          margin-top: 18px;
+        }
+        footer {
+          margin-top: 20px;
+        }
+        #error {
+          max-height: 110px;
+        }
       }
       @media (max-width: 640px) {
         main {
@@ -331,6 +352,9 @@
           </div>
         </div>
         <div class="actions">
+          <button id="download" class="primary" hidden>
+            Download Apple Silicon version
+          </button>
           <button id="choose" class="primary" hidden>
             Choose another workspace
           </button>

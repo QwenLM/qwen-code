@@ -23,6 +23,8 @@ import {
   type Settings,
   type SettingsSchema,
 } from './settingsSchema.js';
+import { DAEMON_APPROVAL_MODES } from '@qwen-code/sdk/daemon';
+import { advertisedMaxSessions } from '../serve/server/serve-features.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import {
   MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER,
@@ -31,7 +33,107 @@ import {
 } from '../serve/create-sub-session.js';
 
 describe('SettingsSchema', () => {
+  it('defaults regular subagents to background execution and requires a restart', () => {
+    expect(
+      getSettingsSchema().agents.properties.defaultBackground,
+    ).toMatchObject({
+      type: 'boolean',
+      default: true,
+      requiresRestart: true,
+      showInDialog: false,
+    });
+  });
+
+  it('exposes a default-on Generated UI setting that requires restarting its owner', () => {
+    expect(
+      getSettingsSchema().experimental.properties.generatedUi,
+    ).toMatchObject({
+      type: 'boolean',
+      default: true,
+      category: 'Experimental',
+      requiresRestart: true,
+      showInDialog: true,
+    });
+  });
+
+  it('declares a replace-only Web Shell approval mode allowlist', () => {
+    const { allowedApprovalModes } = getSettingsSchema().ui.properties;
+    expect(allowedApprovalModes).toMatchObject({
+      type: 'array',
+      default: undefined,
+      mergeStrategy: MergeStrategy.REPLACE,
+      showInDialog: false,
+      items: {
+        type: 'string',
+        // Pinned to the SDK vocabulary rather than restated as a literal, so
+        // a permission mode added there without this schema following turns
+        // this assertion red instead of shipping a stale editor enum.
+        enum: DAEMON_APPROVAL_MODES.filter((mode) => mode !== 'plan'),
+      },
+    });
+    // The key is workspace-restricted; the description is the only in-editor
+    // signal, so it must say so (mirrored verbatim into the VSCode schema).
+    expect(allowedApprovalModes.description).toMatch(
+      /values set in Workspace settings are ignored/,
+    );
+  });
+
+  it('declares default-on Web Shell sidebar entry switches', () => {
+    const { sidebar } = getSettingsSchema().ui.properties;
+    expect(sidebar).toMatchObject({
+      type: 'object',
+      category: 'UI',
+      showInDialog: false,
+    });
+    for (const key of [
+      'showPrWatches',
+      'showGoals',
+      'showArtifacts',
+    ] as const) {
+      expect(sidebar.properties?.[key]).toMatchObject({
+        type: 'boolean',
+        default: true,
+        category: 'UI',
+        requiresRestart: false,
+        showInDialog: true,
+      });
+    }
+  });
+
   describe('getSettingsSchema', () => {
+    it('declares the operator-scoped model catalog refresh switch', () => {
+      expect(getSettingsSchema().model.properties.catalogRefresh).toMatchObject(
+        {
+          type: 'boolean',
+          default: true,
+          requiresRestart: true,
+          showInDialog: false,
+        },
+      );
+      expect(
+        getSettingsSchema().model.properties.catalogRefresh.description,
+      ).toMatch(/values set in Workspace settings are ignored/);
+      expect(
+        getSettingsSchema().privacy.properties.usageStatisticsEnabled
+          .description,
+      ).toMatch(/also stops the models.dev catalog refresh/);
+    });
+
+    it('declares the workspace-restricted IDE auto-connect switch', () => {
+      expect(getSettingsSchema().ide.properties.enabled).toMatchObject({
+        type: 'boolean',
+        default: false,
+        requiresRestart: true,
+        showInDialog: true,
+      });
+      // The key is workspace-restricted; the description is the only
+      // in-editor signal, so it must say so (mirrored verbatim into the
+      // VSCode schema).
+      expect(getSettingsSchema().ide.properties.enabled.description).toMatch(
+        /values set in Workspace settings are ignored/,
+      );
+    });
+
     it('should describe prompt hooks supported by the runtime', () => {
       const hookProperties =
         getSettingsSchema().hooks.properties.PreToolUse.items.properties?.[
@@ -165,13 +267,17 @@ describe('SettingsSchema', () => {
     });
 
     it('should have accessibility nested properties', () => {
-      expect(
-        getSettingsSchema().ui?.properties?.accessibility?.properties,
-      ).toBeDefined();
-      expect(
-        getSettingsSchema().ui?.properties?.accessibility.properties
-          ?.enableLoadingPhrases.type,
-      ).toBe('boolean');
+      const schema = getSettingsSchema();
+      const enableLoadingPhrases =
+        schema.ui?.properties?.accessibility?.properties?.enableLoadingPhrases;
+      const customWittyPhrases = schema.ui?.properties?.customWittyPhrases;
+      expect(schema.ui?.properties?.accessibility?.properties).toBeDefined();
+      expect(enableLoadingPhrases?.type).toBe('boolean');
+      expect(enableLoadingPhrases?.default).toBe(false);
+      expect(enableLoadingPhrases?.showInDialog).toBe(false);
+      expect(enableLoadingPhrases?.description).toMatch(/^Deprecated\./);
+      expect(customWittyPhrases?.showInDialog).toBe(false);
+      expect(customWittyPhrases?.description).toMatch(/^Deprecated\./);
     });
 
     it('should have fileFiltering nested properties', () => {
@@ -216,6 +322,18 @@ describe('SettingsSchema', () => {
       });
     });
 
+    it('should keep model availability tracking opt-in', () => {
+      expect(
+        getSettingsSchema().experimental.properties.modelAvailabilityTracking,
+      ).toMatchObject({
+        type: 'boolean',
+        default: false,
+        category: 'Experimental',
+        requiresRestart: true,
+        showInDialog: true,
+      });
+    });
+
     // requiresRestart is load-bearing, not decorative: the Workflow tool is
     // registered once while the tool registry is built, so a mid-session
     // toggle would leave the dialog claiming the feature is on while the
@@ -230,6 +348,14 @@ describe('SettingsSchema', () => {
         showInDialog: true,
         category: 'Tools',
       });
+    });
+
+    it('should warn that an execution sandbox refuses the LSP setting', () => {
+      const description =
+        getSettingsSchema().tools.properties.lspEnabled?.description ?? '';
+
+      expect(description).toContain('tools.executionSandbox');
+      expect(description).toContain('--safe-mode');
     });
 
     it('should expose cumulative tool result threshold in clearContextOnIdle', () => {
@@ -771,6 +897,17 @@ describe('SettingsSchema', () => {
       expect(mouseTracking.requiresRestart).toBe(true);
     });
 
+    it('should have arrowKeysScrollTranscript in ui settings', () => {
+      const arrowKeysScrollTranscript =
+        getSettingsSchema().ui.properties.arrowKeysScrollTranscript;
+      expect(arrowKeysScrollTranscript).toBeDefined();
+      expect(arrowKeysScrollTranscript.type).toBe('boolean');
+      // Default must stay false — bare ↑/↓ are input-history keys.
+      expect(arrowKeysScrollTranscript.default).toBe(false);
+      expect(arrowKeysScrollTranscript.showInDialog).toBe(true);
+      expect(arrowKeysScrollTranscript.requiresRestart).toBe(false);
+    });
+
     it('should expose tool call details as a live UI setting', () => {
       const showToolCallDetails =
         getSettingsSchema().ui.properties.showToolCallDetails;
@@ -779,6 +916,9 @@ describe('SettingsSchema', () => {
       expect(showToolCallDetails.default).toBe(true);
       expect(showToolCallDetails.showInDialog).toBe(true);
       expect(showToolCallDetails.requiresRestart).toBe(false);
+      expect(showToolCallDetails.description).toContain(
+        'click the summary to expand it and the first row of the expanded group to collapse it again',
+      );
     });
 
     it('should have showToolCallArgs in ui settings', () => {
@@ -803,8 +943,12 @@ describe('SettingsSchema', () => {
       expect(responseTokensPerSecond.requiresRestart).toBe(true);
     });
 
-    it('should pin serve sub-session caps to the runtime defaults', () => {
+    it('should pin serve limits to the runtime defaults', () => {
       const serve = getSettingsSchema().serve.properties;
+      expect(serve.maxSessions.type).toBe('integer');
+      expect(serve.maxSessions.minimum).toBe(0);
+      expect(serve.maxSessions.default).toBe(advertisedMaxSessions(undefined));
+      expect(serve.maxSessions.requiresRestart).toBe(true);
       expect(serve.maxConcurrentSubSessionsPerCaller.default).toBe(
         MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER,
       );

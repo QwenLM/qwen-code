@@ -2,18 +2,16 @@ import OpenAI from 'openai';
 import type { GenerateContentConfig } from '@google/genai';
 import type { Config } from '../../../config/config.js';
 import type { ContentGeneratorConfig } from '../../contentGenerator.js';
-import { AuthType } from '../../contentGenerator.js';
+import { AuthType } from '../../../utils/auth-type.js';
 import {
   DEFAULT_MAX_RETRIES,
   DEFAULT_DASHSCOPE_BASE_URL,
-  getDashscopeProxyBaseUrl,
   resolveRequestTimeout,
 } from '../constants.js';
 import type {
   DashScopeRequestMetadata,
   ChatCompletionContentPartTextWithCache,
   ChatCompletionContentPartWithCache,
-  ChatCompletionToolWithCache,
 } from './types.js';
 import { buildRuntimeFetchOptions } from '../../../utils/runtimeFetchOptions.js';
 import { createDebugLogger } from '../../../utils/debugLogger.js';
@@ -26,13 +24,23 @@ import { getEffectiveReasoning } from '../../reasoning-overrides.js';
 import { clampReasoningEffort } from '../../reasoning-effort.js';
 import { DefaultOpenAICompatibleProvider } from './default.js';
 import { buildSessionAwareFetch } from '../../outbound-session-id.js';
+import { filterIsolatedModelOverrides } from './utils.js';
+import {
+  QWENCLOUD_MAAS_HOSTS,
+  withDashScopeSourceConfig,
+  withoutDashScopeSourceConfig,
+} from '../../dashscope-source-config.js';
+import {
+  DASHSCOPE_REGIONAL_HOSTS,
+  isDashScopeProvider,
+} from './dashscope-detection.js';
 
 const debugLogger = createDebugLogger('DashScopeOpenAICompatibleProvider');
 
 /**
  * Legacy input ladder for routes without an explicit reasoning capability.
- * DashScope accepts high/max as xhigh aliases; configured presets expose only
- * native low/medium/xhigh choices. Keep this fallback's clamp and warning for
+ * Configured presets declare the tiers the model accepts (qwen3.8 goes up to
+ * max) and bypass this ladder. Keep this fallback's clamp and warning for
  * existing unconfigured routes.
  */
 const DASHSCOPE_TIERED_EFFORTS: readonly ReasoningEffort[] = [
@@ -41,6 +49,29 @@ const DASHSCOPE_TIERED_EFFORTS: readonly ReasoningEffort[] = [
   'high',
   'xhigh',
 ] as const;
+
+/**
+ * Output caps DashScope enforces on hosted third-party models that sit below
+ * the vendor's own limit (and so below the shared tokenLimits table, which
+ * describes the vendor API). Keys are lowercase wire model ids. A request
+ * above the cap is rejected with `400 Range of max_tokens should be [1, N]`
+ * on every DashScope endpoint (Standard, Token Plan); probe 2026-10-22.
+ */
+const DASHSCOPE_OUTPUT_TOKEN_CAPS: ReadonlyMap<string, number> = new Map([
+  ['minimax-m2.5', 32_768],
+]);
+
+// These families switched from buffered to incremental arguments in the
+// Model Studio streaming tests. Support for the extension varies by backend.
+const TOOL_STREAM_MODEL_FAMILIES = [
+  'qwen4-max',
+  'qwen3.8-max',
+  'qwen3.8-flash',
+  'qwen3.7-plus',
+] as const;
+
+/** DashScope cache breakpoint marker; qwen4 accepts an explicit `ttl`. */
+type DashScopeCacheControl = { type: 'ephemeral'; ttl?: '5m' | '1h' };
 
 export type DashScopeThinkingKnobSelection = {
   source: 'extra_body' | 'samplingParams' | 'reasoning';
@@ -164,16 +195,7 @@ function withoutNullishThinkingKnobs(
   return sanitized;
 }
 
-/**
- * Official DashScope regional API hosts (matched exactly or as a parent
- * domain of the endpoint hostname). Shared with the WebSearch side channel's
- * endpoint gate (tools/web-search.ts) so a new region is added in one place.
- */
-export const DASHSCOPE_REGIONAL_HOSTS: readonly string[] = [
-  'dashscope.aliyuncs.com',
-  'dashscope-intl.aliyuncs.com',
-  'dashscope-us.aliyuncs.com',
-];
+export { DASHSCOPE_REGIONAL_HOSTS, QWENCLOUD_MAAS_HOSTS };
 
 export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatibleProvider {
   constructor(
@@ -185,105 +207,15 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
 
   /**
    * Determines whether to use the DashScope-compatible provider.
-   * Covers the official regional hosts (DASHSCOPE_REGIONAL_HOSTS),
-   * Token Plan endpoints under token-plan.<region>.maas.aliyuncs.com,
-   * internal Alibaba domains (*.alibaba-inc.com, *.aliyun-inc.com),
-   * Alibaba Cloud API Gateway domains (*.alicloudapi.com),
-   * and proxy matches.
-   *
-   * Note: any *.alibaba-inc.com / *.aliyun-inc.com host is treated as a
-   * DashScope-compatible endpoint by design. Keep this generic and avoid
-   * embedding individual private gateway hostnames in provider detection.
+   * Delegates to {@link isDashScopeProvider} in `dashscope-detection.ts`.
    */
   static isDashScopeProvider(
-    contentGeneratorConfig: ContentGeneratorConfig,
+    contentGeneratorConfig: Pick<
+      ContentGeneratorConfig,
+      'authType' | 'baseUrl'
+    >,
   ): boolean {
-    const { authType, baseUrl } = contentGeneratorConfig;
-
-    if (authType === AuthType.QWEN_OAUTH) return true;
-    if (!baseUrl) return true;
-
-    const normalizedBaseUrl = baseUrl.endsWith('/')
-      ? baseUrl.slice(0, -1)
-      : baseUrl;
-
-    // Parse the URL and check hostname instead of regex to avoid ReDoS on
-    // attacker-controlled baseUrl and to reject path-only matches like
-    // https://evil.example/dashscope.aliyuncs.com/...
-    let hostname: string | null = null;
-    try {
-      hostname = new URL(normalizedBaseUrl).hostname.toLowerCase();
-    } catch {
-      hostname = null;
-    }
-
-    // Matches an official regional host or any subdomain of one.
-    const isDashscopeOrigin =
-      hostname !== null &&
-      DASHSCOPE_REGIONAL_HOSTS.some(
-        (host) => hostname === host || hostname.endsWith('.' + host),
-      );
-
-    const isTokenPlanOrigin =
-      hostname !== null &&
-      hostname.startsWith('token-plan.') &&
-      hostname.endsWith('.maas.aliyuncs.com');
-
-    // Internal Alibaba domains proxying to DashScope-compatible APIs.
-    // Covers *.alibaba-inc.com and *.aliyun-inc.com.
-    const isInternalOrigin =
-      hostname !== null &&
-      (hostname.endsWith('.alibaba-inc.com') ||
-        hostname.endsWith('.aliyun-inc.com'));
-
-    // Alibaba Cloud API Gateway domains proxying to DashScope-compatible
-    // APIs. Covers *.alicloudapi.com.
-    const isAliCloudApiOrigin =
-      hostname !== null && hostname.endsWith('.alicloudapi.com');
-
-    // Check if proxy is configured and matches
-    const proxyBaseUrl = getDashscopeProxyBaseUrl();
-    const normalizedProxyUrl = proxyBaseUrl?.endsWith('/')
-      ? proxyBaseUrl.slice(0, -1)
-      : proxyBaseUrl;
-
-    const isProxyMatch = Boolean(
-      normalizedProxyUrl &&
-        normalizedBaseUrl.toLowerCase() === normalizedProxyUrl.toLowerCase(),
-    );
-
-    if (
-      normalizedProxyUrl &&
-      !isDashscopeOrigin &&
-      !isTokenPlanOrigin &&
-      !isInternalOrigin &&
-      !isAliCloudApiOrigin &&
-      !isProxyMatch
-    ) {
-      debugLogger.debug(
-        `DASHSCOPE_PROXY_BASE_URL is configured but the request baseUrl does not match. DashScope headers/cache control will be skipped.`,
-      );
-    }
-
-    if (isInternalOrigin) {
-      debugLogger.debug(
-        `DashScope provider activated via internal origin: ${hostname}`,
-      );
-    }
-
-    if (isAliCloudApiOrigin) {
-      debugLogger.debug(
-        `DashScope provider activated via alicloudapi origin: ${hostname}`,
-      );
-    }
-
-    return (
-      isDashscopeOrigin ||
-      isTokenPlanOrigin ||
-      isInternalOrigin ||
-      isAliCloudApiOrigin ||
-      isProxyMatch
-    );
+    return isDashScopeProvider(contentGeneratorConfig);
   }
 
   override buildHeaders(): Record<string, string | undefined> {
@@ -304,9 +236,11 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       defaultHeaders['X-DashScope-OssResourceResolve'] = 'enable';
     }
 
-    return customHeaders
-      ? { ...defaultHeaders, ...customHeaders }
-      : defaultHeaders;
+    return withDashScopeSourceConfig(
+      customHeaders ? { ...defaultHeaders, ...customHeaders } : defaultHeaders,
+      this.contentGeneratorConfig.baseUrl,
+      this.cliConfig.getChannel?.(),
+    );
   }
 
   override buildClient(): OpenAI {
@@ -327,6 +261,10 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
     return new OpenAI({
       apiKey,
       baseURL: baseUrl,
+      ...(this.contentGeneratorConfig.isolatedRoute && {
+        organization: null,
+        project: null,
+      }),
       timeout,
       maxRetries,
       defaultHeaders,
@@ -334,7 +272,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       fetch: buildSessionAwareFetch(
         runtimeOptions?.fetch,
         this.cliConfig,
-        this.contentGeneratorConfig.customHeaders,
+        withoutDashScopeSourceConfig(this.contentGeneratorConfig.customHeaders),
       ),
     });
   }
@@ -345,7 +283,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * This method applies DashScope-specific configurations including:
    * - Cache control for the system message, last tool message (when tools are configured),
    *   and the latest history message — or, when a reattach region trails the
-   *   conversation, the last stable block before it
+   *   conversation, the last message lying entirely before it
    * - Output token limits based on model capabilities
    * - Vision model specific parameters (vl_high_resolution_images)
    * - Request metadata for session tracking
@@ -363,7 +301,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
     reattachBlockCount = 0,
   ): OpenAI.Chat.ChatCompletionCreateParams {
     let messages = request.messages;
-    let tools = request.tools;
+    const tools = request.tools;
 
     // glm-* models served via DashScope only parse structured "content parts"
     // arrays when the request is in function-calling mode. A tool-less request
@@ -383,28 +321,28 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       messages = this.flattenTextContent(messages);
     } else if (this.shouldEnableCacheControl()) {
       // Apply DashScope cache control if enabled (default is enabled).
-      const { messages: updatedMessages, tools: updatedTools } =
-        this.addDashScopeCacheControl(
-          request,
-          request.stream ? 'all' : 'system_only',
-          reattachBlockCount,
-        );
-      messages = updatedMessages;
-      tools = updatedTools;
+      messages = this.addDashScopeCacheControl(
+        request,
+        request.stream ? 'all' : 'system_only',
+        reattachBlockCount,
+      );
     }
 
     // Apply output token limits using parent class logic.
     const requestWithTokenLimits = this.applyOutputTokenLimit(request);
 
     const isTieredQwenModel = this.isTieredEffortModel(request.model);
+    const configuredExtraBody = filterIsolatedModelOverrides(
+      this.contentGeneratorConfig.extra_body,
+    );
     const extraBody = isTieredQwenModel
-      ? withoutNullishThinkingKnobs(this.contentGeneratorConfig.extra_body)
-      : this.contentGeneratorConfig.extra_body;
+      ? withoutNullishThinkingKnobs(configuredExtraBody)
+      : configuredExtraBody;
 
-    // qwen3.8-max accepts the unified effort tiers directly. Older qwen hybrid
-    // models still expose only the on/off `enable_thinking` switch. User
-    // extra_body wins (merged last); the disable path (reasoning: false) is
-    // handled upstream in the pipeline.
+    // The tiered-effort families accept the unified effort tiers directly.
+    // Older qwen hybrid models still expose only the on/off `enable_thinking`
+    // switch. User extra_body wins (merged last); the disable path
+    // (reasoning: false) is handled upstream in the pipeline.
     const qwenEffortConfig = this.buildQwenEffortConfig(request.model);
     const rawRequestParams = requestWithTokenLimits as unknown as Record<
       string,
@@ -514,6 +452,18 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
       ...result,
       ...(extraBody ? extraBody : {}),
     };
+    const { tool_stream: toolStream, stream, tools, model: wireModel } = merged;
+    if (
+      toolStream === undefined &&
+      stream === true &&
+      Array.isArray(tools) &&
+      tools.length > 0 &&
+      typeof wireModel === 'string' &&
+      this.supportsToolStreaming(wireModel)
+    ) {
+      merged['tool_stream'] = true;
+    }
+    this.capHostedOutputTokens(merged, model);
     const reasoningEffort = merged['reasoning_effort'];
     const dropped = new Set<string>();
     if (selectedThinkingKnob?.field === 'thinking_budget') {
@@ -542,7 +492,34 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
     }
     this.warnConflictingKnobDrop(model, reasoningEffort, [...dropped]);
     this.flattenGptReasoningEffort(merged);
-    return merged as unknown as OpenAI.Chat.ChatCompletionCreateParams;
+    return this.flattenDeepSeekReasoningEffort(
+      merged,
+    ) as unknown as OpenAI.Chat.ChatCompletionCreateParams;
+  }
+
+  private supportsToolStreaming(model: string): boolean {
+    const modelId = this.resolveWireModel(model);
+    if (
+      this.contentGeneratorConfig.authType === AuthType.QWEN_OAUTH ||
+      !TOOL_STREAM_MODEL_FAMILIES.some(
+        (family) => modelId === family || modelId.startsWith(`${family}-`),
+      )
+    ) {
+      return false;
+    }
+    try {
+      const url = new URL(
+        this.contentGeneratorConfig.baseUrl ?? DEFAULT_DASHSCOPE_BASE_URL,
+      );
+      return (
+        url.protocol === 'https:' &&
+        url.pathname.replace(/\/$/, '') === '/compatible-mode/v1' &&
+        (DASHSCOPE_REGIONAL_HOSTS.includes(url.hostname) ||
+          url.hostname.endsWith('.maas.aliyuncs.com'))
+      );
+    } catch {
+      return false;
+    }
   }
 
   private getConfiguredReasoning(model: string | undefined) {
@@ -564,8 +541,10 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
 
   /**
    * Translate the unified reasoning effort into the wire shape the model
-   * accepts. The qwen3.8-max family takes the tiered `reasoning_effort`
-   * directly; older qwen hybrid models expose only the on/off
+   * accepts. The tiered-effort Qwen families — whatever
+   * `isTieredEffortWireModel` accepts, unless a configured reasoning protocol
+   * overrides it — take the tiered `reasoning_effort` directly; older qwen
+   * hybrid models expose only the on/off
    * `enable_thinking` switch, so the effort ladder collapses to on/off
    * there. Gated to qwen-family wire models (mirroring the pipeline's
    * disable gate) so the qwen-specific fields never leak to a non-qwen
@@ -600,6 +579,23 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
   }
 
   /**
+   * Clamp max_tokens to the DashScope cap for hosted models whose endpoint
+   * limit is lower than the vendor's. Runs on the final body, so the default,
+   * samplingParams and extra_body values are all bounded: the server rejects
+   * anything above the cap, whichever layer set it.
+   */
+  private capHostedOutputTokens(
+    merged: Record<string, unknown>,
+    model: string | undefined,
+  ): void {
+    const cap = DASHSCOPE_OUTPUT_TOKEN_CAPS.get(this.resolveWireModel(model));
+    const maxTokens = merged['max_tokens'];
+    if (cap !== undefined && typeof maxTokens === 'number' && maxTokens > cap) {
+      merged['max_tokens'] = cap;
+    }
+  }
+
+  /**
    * Preserve the legacy clamp for a route without an explicit capability.
    * Only the unified reasoning.effort preference reaches this fallback;
    * extra_body and samplingParams remain verbatim provider overrides.
@@ -620,7 +616,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * Resolve thinking knobs that conflict with a shipping `reasoning_effort`.
    * Preset extra_body injects `enable_thinking` for models declared with
    * enableThinking (provider-config.ts), and user extra_body merges last.
-   * Only the qwen3.8-max family reads `reasoning_effort` itself — there an
+   * Only the tiered-effort families read `reasoning_effort` itself — there an
    * effort tier ships alone: an `enable_thinking: true` alongside an effort
    * tier is a second competing knob (the shape the nested-`reasoning` strip
    * in buildRequest exists to prevent), and DashScope rejects
@@ -784,25 +780,44 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
   }
 
   /**
-   * Add cache control flag to specified message(s) for DashScope providers
+   * Resolve the cache breakpoint marker for a wire model. The qwen4 generation
+   * accepts an explicit cache TTL; `cacheRetention:'1h'` requests the extended
+   * tier (`ttl:'1h'`, 2x input write cost), while the default omits `ttl` (the
+   * 5m spec default). Other models keep the plain ephemeral marker.
+   */
+  private resolveCacheControl(
+    model: string | undefined,
+  ): DashScopeCacheControl {
+    if (
+      this.resolveWireModel(model).startsWith('qwen4') &&
+      this.contentGeneratorConfig.cacheRetention === '1h'
+    ) {
+      return { type: 'ephemeral', ttl: '1h' };
+    }
+    return { type: 'ephemeral' };
+  }
+
+  /**
+   * Add cache control flag to specified message(s) for DashScope providers.
+   * Tool definitions get no marker: DashScope ignores `cache_control` on
+   * tools, and the system marker already covers them (they render first).
    */
   private addDashScopeCacheControl(
     request: OpenAI.Chat.ChatCompletionCreateParams,
     cacheControl: 'system_only' | 'all',
     reattachBlockCount = 0,
-  ): {
-    messages: OpenAI.Chat.ChatCompletionMessageParam[];
-    tools?: ChatCompletionToolWithCache[];
-  } {
+  ): OpenAI.Chat.ChatCompletionMessageParam[] {
     const messages = request.messages;
+    const cacheMarker = this.resolveCacheControl(request.model);
 
     const systemIndex = messages.findIndex((msg) => msg.role === 'system');
     const lastIndex = messages.length - 1;
 
     // With a volatile reattach region trailing the conversation, the breakpoint
-    // must sit on the last STABLE block — before the reattached images — or the
-    // cached prefix shifts every turn (issue #11627). Otherwise keep the
-    // historical "last block of the last message" anchor.
+    // must sit on the last message lying entirely before that region — the
+    // gateway's cache boundary is message-level, and an anchor inside the
+    // message carrying the region restores no reuse (issue #11627). Otherwise
+    // keep the historical "last block of the last message" anchor.
     const stableBlock =
       reattachBlockCount > 0 && lastIndex >= 0
         ? this.lastStableBlock(messages, reattachBlockCount)
@@ -835,26 +850,19 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
                 isConversationAnchor && stableBlock
                   ? stableBlock.excludeTail
                   : 0,
+                cacheMarker,
               ),
             } as OpenAI.Chat.ChatCompletionMessageParam;
           });
 
-    const updatedTools =
-      cacheControl === 'all' && request.tools?.length
-        ? this.addCacheControlToTools(request.tools)
-        : (request.tools as ChatCompletionToolWithCache[] | undefined);
-
-    return {
-      messages: updatedMessages,
-      tools: updatedTools,
-    };
+    return updatedMessages;
   }
 
   /**
-   * Locate the last block that is not part of the trailing reattach region,
-   * walking back through messages as needed. Returns the owning message index
-   * plus how many trailing blocks of that message to skip when stamping the
-   * conversation `cache_control` breakpoint.
+   * Locate the last message lying entirely before the trailing reattach
+   * region, walking back through messages as needed. Returns the owning
+   * message index plus how many trailing blocks of that message to skip when
+   * stamping the conversation `cache_control` breakpoint.
    */
   private lastStableBlock(
     messages: OpenAI.Chat.ChatCompletionMessageParam[],
@@ -877,28 +885,19 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
             : 0;
       if (blockCount === 0) continue;
       if (blockCount > remaining) {
+        // The gateway's cache boundary is message-level: when this message
+        // itself carries the volatile region, a block-level anchor inside it
+        // restores no reuse. Keep walking to a message lying entirely before
+        // the region (issue #11627).
+        if (remaining > 0) {
+          remaining = 0;
+          continue;
+        }
         return { messageIndex: index, excludeTail: remaining };
       }
       remaining -= blockCount;
     }
     return undefined;
-  }
-
-  private addCacheControlToTools(
-    tools: OpenAI.Chat.ChatCompletionTool[],
-  ): ChatCompletionToolWithCache[] {
-    if (tools.length === 0) {
-      return tools as ChatCompletionToolWithCache[];
-    }
-
-    const updatedTools = [...tools] as ChatCompletionToolWithCache[];
-    const lastToolIndex = tools.length - 1;
-    updatedTools[lastToolIndex] = {
-      ...updatedTools[lastToolIndex],
-      cache_control: { type: 'ephemeral' },
-    };
-
-    return updatedTools;
   }
 
   /**
@@ -907,12 +906,17 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
   private addCacheControlToContent(
     content: NonNullable<OpenAI.Chat.ChatCompletionMessageParam['content']>,
     excludeTail = 0,
+    cacheMarker: DashScopeCacheControl = { type: 'ephemeral' },
   ): ChatCompletionContentPartWithCache[] {
     // Convert content to array format if it's a string
     const contentArray = this.normalizeContentToArray(content);
 
     // Add cache control to the last text item or create one if needed
-    return this.addCacheControlToContentArray(contentArray, excludeTail);
+    return this.addCacheControlToContentArray(
+      contentArray,
+      excludeTail,
+      cacheMarker,
+    );
   }
 
   /**
@@ -940,6 +944,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
   private addCacheControlToContentArray(
     contentArray: ChatCompletionContentPartWithCache[],
     excludeTail = 0,
+    cacheMarker: DashScopeCacheControl = { type: 'ephemeral' },
   ): ChatCompletionContentPartWithCache[] {
     if (contentArray.length === 0) {
       return contentArray;
@@ -963,7 +968,7 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
     const lastItem = contentArray[targetIndex];
     contentArray[targetIndex] = {
       ...lastItem,
-      cache_control: { type: 'ephemeral' },
+      cache_control: cacheMarker,
     } as ChatCompletionContentPartTextWithCache;
 
     return contentArray;
@@ -1079,9 +1084,9 @@ export class DashScopeOpenAICompatibleProvider extends DefaultOpenAICompatiblePr
    * @returns true if cache control should be enabled, false otherwise
    */
   private shouldEnableCacheControl(): boolean {
-    // Cache control is enabled by default (when enableCacheControl is undefined or true).
-    return (
-      this.cliConfig.getContentGeneratorConfig()?.enableCacheControl !== false
-    );
+    const config = this.contentGeneratorConfig.isolatedRoute
+      ? this.contentGeneratorConfig
+      : this.cliConfig.getContentGeneratorConfig();
+    return config?.enableCacheControl !== false;
   }
 }

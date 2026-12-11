@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { WebShellCustomizationProvider } from '../../customization';
-import { act, StrictMode } from 'react';
+import {
+  WebShellCustomizationProvider,
+  type ArtifactActionsRenderInfo,
+} from '../../customization';
+import { TOAST_REQUEST_EVENT } from '../ToastHost';
+import { act, startTransition, StrictMode, Suspense } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionArtifact } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 
 const {
   readFileBytes,
@@ -22,12 +27,9 @@ const {
   workspaceByCwd: vi.fn(),
 }));
 
-vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useWorkspaceActions: () => ({
-    readFileBytes,
-    stat,
-  }),
-  useWorkspace: () => ({
+const workspaceRuntimeMock = vi.hoisted(() => ({
+  enabled: true,
+  value: {
     actions: { readFileBytes, stat },
     client: { workspaceByCwd },
     capabilities: {
@@ -47,10 +49,16 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
         },
       ],
     },
-  }),
+  },
+}));
+
+vi.mock('../../utils/workspace-context.js', () => ({
+  useOptionalWorkspaceRuntime: () =>
+    workspaceRuntimeMock.enabled ? workspaceRuntimeMock.value : undefined,
 }));
 
 const { TurnOutputs } = await import('./TurnOutputs');
+const styles = (await import('./TurnOutputs.module.css')).default;
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -104,7 +112,7 @@ afterEach(() => {
 });
 
 describe('TurnOutputs artifact downloads', () => {
-  it('shows Download for every available workspace artifact kind', () => {
+  it('shows Download for available and changed workspace artifact kinds', () => {
     const kinds = [
       'file',
       'link',
@@ -117,16 +125,18 @@ describe('TurnOutputs artifact downloads', () => {
       'document',
       'other',
     ];
-    const artifacts = kinds.map(
-      (kind, index) =>
-        ({
-          id: `artifact-${index}`,
-          kind,
-          storage: 'workspace',
-          status: 'available',
-          title: `${kind} artifact`,
-          workspacePath: `output/${kind}`,
-        }) as DaemonSessionArtifact,
+    const artifacts = kinds.flatMap((kind, index) =>
+      ['available', 'changed'].map(
+        (status) =>
+          ({
+            id: `artifact-${index}-${status}`,
+            kind,
+            storage: 'workspace',
+            status,
+            title: `${kind} ${status} artifact`,
+            workspacePath: `output/${kind}`,
+          }) as DaemonSessionArtifact,
+      ),
     );
     const container = document.createElement('div');
     document.body.appendChild(container);
@@ -167,12 +177,12 @@ describe('TurnOutputs artifact downloads', () => {
       Array.from(container.querySelectorAll('button')).filter(
         (button) => button.textContent?.trim() === 'Download',
       ),
-    ).toHaveLength(kinds.length);
+    ).toHaveLength(artifacts.length);
 
     act(() => root.unmount());
   });
 
-  it('downloads workspace bytes with the artifact basename', async () => {
+  it('downloads current changed workspace bytes with the artifact basename', async () => {
     const click = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => {});
@@ -192,8 +202,10 @@ describe('TurnOutputs artifact downloads', () => {
                 id: 'artifact-1',
                 kind: 'pdf',
                 storage: 'workspace',
-                status: 'available',
+                status: 'changed',
                 title: 'Report',
+                sizeBytes: 3,
+                metadata: { 'qwen.workspace.sizeBytes': 2 },
                 workspacePath: 'reports/report.pdf',
                 mimeType: 'application/pdf',
               } as DaemonSessionArtifact,
@@ -222,6 +234,13 @@ describe('TurnOutputs artifact downloads', () => {
     expect(click).toHaveBeenCalledOnce();
     expect(click.mock.instances[0]?.download).toBe('report.pdf');
     expect(createdBlobs[0]?.type).toBe('application/pdf');
+    const savedContent = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as string);
+      reader.onerror = () => reject(reader.error);
+      reader.readAsText(createdBlobs[0]!);
+    });
+    expect(savedContent).toBe('abc');
 
     act(() => root.unmount());
   });
@@ -378,7 +397,7 @@ describe('TurnOutputs artifact downloads', () => {
         .querySelector<HTMLButtonElement>('button[title="changed.ts"]')
         ?.click();
       container
-        .querySelector<HTMLElement>('[title="Secondary artifact"]')
+        .querySelector<HTMLElement>('[title="report.txt"]')
         ?.querySelector('button')
         ?.click();
       container
@@ -481,7 +500,7 @@ describe('TurnOutputs artifact downloads', () => {
     act(() => root.unmount());
   });
 
-  it('does not show Download for managed, pending, or pathless artifacts', () => {
+  it('does not show Download for managed, unavailable, or pathless artifacts', () => {
     const artifacts = [
       {
         id: 'workspace-1',
@@ -506,6 +525,14 @@ describe('TurnOutputs artifact downloads', () => {
         status: 'pending',
         title: 'pending artifact',
         workspacePath: 'output/pending.txt',
+      },
+      {
+        id: 'missing-1',
+        kind: 'file',
+        storage: 'workspace',
+        status: 'missing',
+        title: 'missing artifact',
+        workspacePath: 'output/missing.txt',
       },
       {
         id: 'pathless-1',
@@ -668,6 +695,595 @@ describe('TurnOutputs artifact downloads', () => {
     act(() => root.unmount());
   });
 
+  it('labels a rendered HTML artifact Preview and opens the preview tab', () => {
+    const onOpenRequest = vi.fn();
+    const onOpenArtifact = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-html"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'html-artifact',
+                kind: 'html',
+                storage: 'workspace',
+                status: 'available',
+                title: 'ask-details.html',
+                workspacePath: '.qwen/tmp/ask-details.html',
+                mimeType: 'text/html',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={() => {}}
+            onOpenArtifact={onOpenArtifact}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const preview = buttons.find(
+      (button) => button.textContent?.trim() === 'Preview',
+    );
+    expect(preview).toBeDefined();
+    expect(preview?.disabled).toBe(false);
+    // The rendered action carries the eye icon, not the external-link icon.
+    expect(preview?.querySelector('svg.lucide-eye')).not.toBeNull();
+    expect(
+      preview?.querySelector('svg.lucide-square-arrow-out-up-right'),
+    ).toBeNull();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Open'),
+    ).toBeUndefined();
+
+    act(() => preview?.click());
+    expect(onOpenRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'artifact',
+        artifactId: 'html-artifact',
+      }),
+    );
+
+    act(() => root.unmount());
+  });
+
+  it('keeps Open for a non-rendered artifact', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-csv"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'csv-artifact',
+                kind: 'file',
+                storage: 'workspace',
+                status: 'available',
+                title: 'report.csv',
+                workspacePath: 'reports/report.csv',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Open'),
+    ).toBeDefined();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Preview'),
+    ).toBeUndefined();
+
+    act(() => root.unmount());
+  });
+
+  it.each(['notes.md', 'notes.markdown'])(
+    'labels a rendered Markdown artifact Preview (%s)',
+    (workspacePath) => {
+      // Markdown reaches `rendered` only through isRenderedFilePath, so pin the
+      // label itself: dropping .md/.markdown from that predicate must red this.
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <TurnOutputs
+              turnId="turn-markdown"
+              workspaceCwd="/primary"
+              changes={[]}
+              artifacts={[
+                {
+                  id: 'markdown-artifact',
+                  kind: 'file',
+                  storage: 'workspace',
+                  status: 'available',
+                  title: workspacePath,
+                  workspacePath,
+                } as DaemonSessionArtifact,
+              ]}
+              scheduledTasks={[]}
+              onReviewChanges={() => {}}
+              onOpenArtifact={() => {}}
+              onOpenScheduledTask={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+
+      const buttons = Array.from(container.querySelectorAll('button'));
+      const preview = buttons.find(
+        (button) => button.textContent?.trim() === 'Preview',
+      );
+      expect(preview).toBeDefined();
+      expect(preview?.querySelector('svg.lucide-eye')).not.toBeNull();
+      expect(
+        buttons.find((button) => button.textContent?.trim() === 'Open'),
+      ).toBeUndefined();
+
+      act(() => root.unmount());
+    },
+  );
+
+  it('disables Preview for a missing HTML artifact', () => {
+    const onOpenRequest = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-html-missing"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'html-missing',
+                kind: 'html',
+                storage: 'workspace',
+                status: 'missing',
+                title: 'ask-details.html',
+                workspacePath: '.qwen/tmp/ask-details.html',
+                mimeType: 'text/html',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const preview = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Preview',
+    );
+    expect(preview?.disabled).toBe(true);
+    act(() => preview?.click());
+    expect(onOpenRequest).not.toHaveBeenCalled();
+
+    act(() => root.unmount());
+  });
+
+  it('labels a rendered HTML artifact Preview in zh-CN', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="zh-CN">
+          <TurnOutputs
+            turnId="turn-html-zh"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'html-artifact-zh',
+                kind: 'html',
+                storage: 'workspace',
+                status: 'available',
+                title: 'ask-details.html',
+                workspacePath: '.qwen/tmp/ask-details.html',
+                mimeType: 'text/html',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const preview = buttons.find(
+      (button) => button.textContent?.trim() === '预览',
+    );
+    expect(preview).toBeDefined();
+    expect(preview?.querySelector('svg.lucide-eye')).not.toBeNull();
+
+    act(() => root.unmount());
+  });
+
+  it('labels an image artifact identified by mime alone Preview', () => {
+    // The panel renders an image/* mime even when the path has no extension;
+    // the card must agree rather than fall back to Open.
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-image-mime"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'image-mime-artifact',
+                kind: 'image',
+                storage: 'workspace',
+                status: 'available',
+                title: 'diagram',
+                workspacePath: 'out/diagram',
+                mimeType: 'image/png',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Preview'),
+    ).toBeDefined();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Open'),
+    ).toBeUndefined();
+
+    act(() => root.unmount());
+  });
+
+  it('labels an HTML artifact with a charset mime parameter Preview', () => {
+    // text/html; charset=utf-8 normalises to text/html, which the panel
+    // renders; the card must not keep Open on the raw parameterised string.
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-html-charset"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'html-charset-artifact',
+                kind: 'file',
+                storage: 'workspace',
+                status: 'available',
+                title: 'page-param',
+                workspacePath: 'out/page-param',
+                mimeType: 'text/html; charset=utf-8',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Preview'),
+    ).toBeDefined();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Open'),
+    ).toBeUndefined();
+
+    act(() => root.unmount());
+  });
+
+  it('keeps Open for an external-URL image that only shows metadata', () => {
+    // record_artifact accepts an image with a url and no workspace path, which
+    // lands as storage:'external_url'. The panel shows metadata and an Open
+    // link for it (no rendered preview), so the card must not promise Preview.
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-external-image"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'external-image-artifact',
+                kind: 'image',
+                storage: 'external_url',
+                status: 'available',
+                title: 'External diagram',
+                url: 'https://example.com/diagram.png',
+                mimeType: 'image/png',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Open'),
+    ).toBeDefined();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Preview'),
+    ).toBeUndefined();
+
+    act(() => root.unmount());
+  });
+
+  it('keeps Open for a managed artifact that only shows metadata', () => {
+    // record_artifact accepts {kind:'image', managedId, mimeType} which lands as
+    // storage:'managed'. The default panel shows only metadata and the managed
+    // ID (no content), so the card must not promise Preview without a host.
+    const onOpenRequest = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-managed-image"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              {
+                id: 'managed-image-artifact',
+                kind: 'image',
+                storage: 'managed',
+                status: 'available',
+                title: 'Diagram',
+                managedId: 'ext-123',
+                mimeType: 'image/png',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const open = buttons.find(
+      (button) => button.textContent?.trim() === 'Open',
+    );
+    expect(open).toBeDefined();
+    expect(open?.disabled).toBe(false);
+    expect(open?.querySelector('svg.lucide-eye')).toBeNull();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Preview'),
+    ).toBeUndefined();
+
+    // The open path is unchanged: still a plain artifact panel request.
+    act(() => open?.click());
+    expect(onOpenRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'artifact',
+        artifactId: 'managed-image-artifact',
+        managedId: 'ext-123',
+      }),
+    );
+
+    act(() => root.unmount());
+  });
+
+  it('labels a managed artifact Preview when the host claims the preview', () => {
+    // An embedding host that claims right-panel opens may render the managed
+    // artifact itself, so Preview is truthful in that case.
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <WebShellCustomizationProvider
+          value={{ hostOwnsArtifactPreview: true }}
+        >
+          <I18nProvider language="en">
+            <TurnOutputs
+              turnId="turn-managed-host"
+              workspaceCwd="/primary"
+              changes={[]}
+              artifacts={[
+                {
+                  id: 'managed-image-artifact',
+                  kind: 'image',
+                  storage: 'managed',
+                  status: 'available',
+                  title: 'Diagram',
+                  managedId: 'ext-123',
+                  mimeType: 'image/png',
+                } as DaemonSessionArtifact,
+              ]}
+              scheduledTasks={[]}
+              onReviewChanges={() => {}}
+              onOpenArtifact={() => {}}
+              onOpenScheduledTask={() => {}}
+            />
+          </I18nProvider>
+        </WebShellCustomizationProvider>,
+      );
+    });
+
+    const buttons = Array.from(container.querySelectorAll('button'));
+    const preview = buttons.find(
+      (button) => button.textContent?.trim() === 'Preview',
+    );
+    expect(preview).toBeDefined();
+    expect(preview?.querySelector('svg.lucide-eye')).not.toBeNull();
+    expect(
+      buttons.find((button) => button.textContent?.trim() === 'Open'),
+    ).toBeUndefined();
+
+    act(() => root.unmount());
+  });
+
+  it.each([
+    ['file:///tmp/diagram.html', false, 'Open'],
+    ['file:///tmp/diagram.html', true, 'Preview'],
+    ['https://example.com/diagram.html', false, 'Open'],
+    ['https://example.com/diagram.html', true, 'Preview'],
+  ])(
+    'labels a published artifact (url=%s, snapshot=%s) %s',
+    (url, snapshot, label) => {
+      // Only a saved web-preview snapshot promises Preview; a live preview
+      // tab also needs the webPreview panel and an accepted URL, which the
+      // card cannot verify, so any other publication keeps Open regardless
+      // of its URL scheme.
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <TurnOutputs
+              turnId="turn-published"
+              workspaceCwd="/primary"
+              changes={[]}
+              artifacts={[
+                {
+                  id: 'published-artifact',
+                  kind: 'html',
+                  storage: 'published',
+                  status: 'available',
+                  title: 'diagram.html',
+                  url,
+                  ...(snapshot
+                    ? { metadata: { artifactType: 'web_preview_snapshot' } }
+                    : {}),
+                } as DaemonSessionArtifact,
+              ]}
+              scheduledTasks={[]}
+              onReviewChanges={() => {}}
+              onOpenArtifact={() => {}}
+              onOpenScheduledTask={() => {}}
+            />
+          </I18nProvider>,
+        );
+      });
+
+      const buttons = Array.from(container.querySelectorAll('button'));
+      expect(
+        buttons.find((button) => button.textContent?.trim() === label),
+      ).toBeDefined();
+      expect(
+        buttons.find(
+          (button) =>
+            button.textContent?.trim() ===
+            (label === 'Preview' ? 'Open' : 'Preview'),
+        ),
+      ).toBeUndefined();
+
+      act(() => root.unmount());
+    },
+  );
+
+  it('marks only changed workspace artifacts as modified since recorded', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-changed"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={(['available', 'changed'] as const).map(
+              (status) =>
+                ({
+                  id: `${status}-artifact`,
+                  kind: 'file',
+                  storage: 'workspace',
+                  status,
+                  title: `${status}.csv`,
+                  workspacePath: `reports/${status}.csv`,
+                }) as DaemonSessionArtifact,
+            )}
+            scheduledTasks={[]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(
+      Array.from(
+        container.querySelectorAll(`.${styles.artifactMeta}`),
+        (meta) => meta.textContent?.includes('Modified since recorded'),
+      ),
+    ).toEqual([false, true]);
+
+    act(() => root.unmount());
+  });
+
   it('opens a recorded link through the external opener instead of the panel', () => {
     const invoke = vi.fn().mockResolvedValue(undefined);
     (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
@@ -728,6 +1344,135 @@ describe('TurnOutputs artifact downloads', () => {
     act(() => root.unmount());
     delete (window as { __TAURI__?: unknown }).__TAURI__;
   });
+
+  it('shows a workspace file by its filename and keeps a link title', () => {
+    const onOpenRequest = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const workspaceArtifact = {
+      id: 'pptx',
+      kind: 'document',
+      storage: 'workspace',
+      status: 'available',
+      title: 'artifact_test 节点创建报告 PPT',
+      workspacePath: 'w/agent/artifact_test_节点创建报告.pptx',
+    } as DaemonSessionArtifact;
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-1"
+            workspaceCwd="/primary"
+            changes={[]}
+            artifacts={[
+              workspaceArtifact,
+              {
+                id: 'link-1',
+                kind: 'link',
+                storage: 'external_url',
+                status: 'available',
+                title: 'Table details',
+                url: 'https://example.com/orders',
+              } as DaemonSessionArtifact,
+            ]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    expect(container.textContent).toContain('artifact_test_节点创建报告.pptx');
+    expect(container.textContent).not.toContain(
+      'artifact_test 节点创建报告 PPT',
+    );
+    expect(container.textContent).toContain('Table details');
+    expect(
+      container.querySelector('[title="artifact_test_节点创建报告.pptx"]'),
+    ).not.toBeNull();
+    const download = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Download',
+    );
+    expect(download?.getAttribute('title')).toBe(
+      'Download artifact_test_节点创建报告.pptx',
+    );
+
+    const open = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Open',
+    );
+    act(() => open?.click());
+    expect(onOpenRequest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'artifact',
+        title: 'artifact_test_节点创建报告.pptx',
+        artifact: workspaceArtifact,
+      }),
+    );
+
+    act(() => root.unmount());
+  });
+
+  it('ellipsizes artifact names without clamping scheduled-task titles', () => {
+    const taskTitle =
+      'Daily dependency audit and summary post for the platform team';
+    const artifact = {
+      id: 'artifact-1',
+      kind: 'file',
+      storage: 'workspace',
+      status: 'available',
+      title: 'Quarterly report',
+      workspacePath: 'reports/summary.html',
+    } as DaemonSessionArtifact;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TurnOutputs
+            turnId="turn-titles"
+            changes={[]}
+            artifacts={[artifact]}
+            scheduledTasks={[
+              {
+                id: 'task-1',
+                toolCallId: 'task-call',
+                title: taskTitle,
+                cron: '0 9 * * *',
+                prompt: 'audit',
+                recurring: true,
+                durable: true,
+              },
+            ]}
+            onReviewChanges={() => {}}
+            onOpenArtifact={() => {}}
+            onOpenScheduledTask={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    const nodes = [...container.querySelectorAll('div')];
+    const artifactTitle = nodes.find(
+      (node) => node.textContent === 'summary.html',
+    );
+    const scheduledTitle = nodes.find((node) => node.textContent === taskTitle);
+    expect(artifactTitle?.className.split(/\s+/)).toEqual(
+      expect.arrayContaining([styles.title, styles.artifactTitle]),
+    );
+    expect(scheduledTitle?.className.split(/\s+/)).toContain(styles.title);
+    expect(scheduledTitle?.className.split(/\s+/)).not.toContain(
+      styles.artifactTitle,
+    );
+
+    act(() => root.unmount());
+  });
 });
 
 describe('host artifact visibility', () => {
@@ -769,9 +1514,9 @@ describe('host artifact visibility', () => {
         ),
       );
     render();
-    expect(container.textContent).not.toContain('Report 0');
-    expect(container.textContent).toContain('Report 2');
-    expect(container.textContent).not.toContain('Report 5');
+    expect(container.textContent).not.toContain('report-0.txt');
+    expect(container.textContent).toContain('report-2.txt');
+    expect(container.textContent).not.toContain('report-5.txt');
     expect(filterArtifact).toHaveBeenCalledWith(artifacts[0], {
       turnId: 'turn-1',
       sourceSessionId: 'session-1',
@@ -781,12 +1526,781 @@ describe('host artifact visibility', () => {
     );
     expect(more).toBeDefined();
     act(() => more?.click());
-    expect(container.textContent).toContain('Report 5');
+    expect(container.textContent).toContain('report-5.txt');
     render(vi.fn(() => false));
     expect(container.textContent).toBe('');
     render();
-    expect(container.textContent).toContain('Report 2');
+    expect(container.textContent).toContain('report-2.txt');
     expect(artifacts).toEqual(originalArtifacts);
     act(() => root.unmount());
+  });
+
+  it('renders artifacts safely when no WorkspaceRuntimeContext provider is mounted', () => {
+    workspaceRuntimeMock.enabled = false;
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <TurnOutputs
+              turnId="turn-managed"
+              workspaceCwd="/managed"
+              changes={[]}
+              artifacts={[
+                {
+                  id: 'managed-art',
+                  title: 'managed-report.md',
+                  kind: 'document',
+                  storage: 'workspace',
+                  workspacePath: 'docs/managed-report.md',
+                  status: 'available',
+                  source: 'tool',
+                  retention: 'restorable',
+                  clientRetained: false,
+                  createdAt: '2026-11-28T00:00:00.000Z',
+                  updatedAt: '2026-11-28T00:00:00.000Z',
+                },
+              ]}
+              scheduledTasks={[]}
+              onReviewChanges={() => {}}
+              onOpenArtifact={() => {}}
+              onOpenScheduledTask={() => {}}
+            />
+          </I18nProvider>,
+        ),
+      );
+      expect(container.textContent).toContain('managed-report.md');
+    } finally {
+      workspaceRuntimeMock.enabled = true;
+      act(() => root.unmount());
+    }
+  });
+});
+
+describe('custom artifact card actions', () => {
+  const workspaceTextArtifact: DaemonSessionArtifact = {
+    id: 'art-text',
+    title: 'notes.txt',
+    kind: 'file',
+    storage: 'workspace',
+    status: 'available',
+    workspacePath: '/primary/notes.txt',
+  } as DaemonSessionArtifact;
+
+  const workspaceHtmlArtifact: DaemonSessionArtifact = {
+    id: 'art-html',
+    title: 'report.html',
+    kind: 'html',
+    storage: 'workspace',
+    status: 'available',
+    workspacePath: '/primary/report.html',
+  } as DaemonSessionArtifact;
+
+  const linkArtifact: DaemonSessionArtifact = {
+    id: 'art-link',
+    title: 'External Docs',
+    kind: 'link',
+    storage: 'external_url',
+    status: 'available',
+    url: 'https://example.com/docs',
+  } as DaemonSessionArtifact;
+
+  const missingArtifact: DaemonSessionArtifact = {
+    id: 'art-missing',
+    title: 'missing.txt',
+    kind: 'file',
+    storage: 'workspace',
+    status: 'missing',
+    workspacePath: '/primary/missing.txt',
+  } as DaemonSessionArtifact;
+
+  it('opens the visible workspace while a workspace update is suspended', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const onOpenRequest = vi.fn();
+    const pending = new Promise<never>(() => {});
+    const didSuspend = vi.fn();
+    const noop = () => {};
+    function SuspendedUpdate(): never {
+      didSuspend();
+      throw pending;
+    }
+    const view = (workspaceCwd: string, suspend = false) => (
+      <I18nProvider language="en">
+        <Suspense fallback="Loading workspace">
+          <TurnOutputs
+            turnId="turn"
+            workspaceCwd={workspaceCwd}
+            changes={[]}
+            artifacts={[workspaceHtmlArtifact]}
+            scheduledTasks={[]}
+            onOpenRequest={onOpenRequest}
+            onReviewChanges={noop}
+            onOpenScheduledTask={noop}
+          />
+          {suspend && <SuspendedUpdate />}
+        </Suspense>
+      </I18nProvider>
+    );
+
+    try {
+      act(() => root.render(view('/visible')));
+      await act(async () => {
+        startTransition(() => root.render(view('/pending', true)));
+      });
+      expect(didSuspend).toHaveBeenCalled();
+      expect(container.textContent).not.toContain('Loading workspace');
+      act(() => container.querySelector('button')!.click());
+      expect(onOpenRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          artifactId: workspaceHtmlArtifact.id,
+          workspaceCwd: '/visible',
+        }),
+      );
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('keeps default actions when renderActions is omitted or returns undefined', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderActions = vi.fn(() => undefined);
+
+    const renderWith = (useCustom: boolean) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={useCustom ? { artifact: { renderActions } } : {}}
+            >
+              <TurnOutputs
+                turnId="turn-1"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[workspaceTextArtifact]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderWith(false);
+      const baselineButtons = Array.from(
+        container.querySelectorAll(`.${styles.actions} button`),
+      ).map((btn) => btn.textContent?.trim());
+      expect(baselineButtons).toEqual(['Download', 'Open']);
+
+      renderWith(true);
+      expect(renderActions).toHaveBeenCalledTimes(1);
+      const fallbackButtons = Array.from(
+        container.querySelectorAll(`.${styles.actions} button`),
+      ).map((btn) => btn.textContent?.trim());
+      expect(fallbackButtons).toEqual(['Download', 'Open']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('hides the actions container cleanly when renderActions returns null or false', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderReturn = (result: null | false) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{ artifact: { renderActions: () => result } }}
+            >
+              <TurnOutputs
+                turnId="turn-hide"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[workspaceTextArtifact]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderReturn(null);
+      expect(container.querySelector(`.${styles.actions}`)).toBeNull();
+      expect(
+        container
+          .querySelector(`.${styles.artifactSummary}`)
+          ?.className.split(/\s+/),
+      ).toContain(styles.artifactSummaryNoActions);
+
+      renderReturn(false);
+      expect(container.querySelector(`.${styles.actions}`)).toBeNull();
+      expect(
+        container
+          .querySelector(`.${styles.artifactSummary}`)
+          ?.className.split(/\s+/),
+      ).toContain(styles.artifactSummaryNoActions);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('supports appending custom buttons around defaultActions and composing independent built-in nodes', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let capturedLinkInfo: ArtifactActionsRenderInfo | undefined;
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{
+                artifact: {
+                  renderActions: (info) => {
+                    if (info.artifact.id === 'art-text') {
+                      return (
+                        <>
+                          <button type="button" data-testid="share-btn">
+                            Share
+                          </button>
+                          {info.defaultActions}
+                        </>
+                      );
+                    }
+                    if (info.artifact.id === 'art-html') {
+                      return (
+                        <>
+                          {info.defaultDownloadAction}
+                          <button type="button" data-testid="middle-btn">
+                            Publish
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="custom-open-btn"
+                            onClick={info.open}
+                          >
+                            Host Open
+                          </button>
+                        </>
+                      );
+                    }
+                    if (info.artifact.id === 'art-link') {
+                      capturedLinkInfo = info;
+                      return (
+                        <>
+                          <button type="button" data-testid="link-extra-btn">
+                            Copy Link
+                          </button>
+                          {info.defaultOpenAction}
+                        </>
+                      );
+                    }
+                    return undefined;
+                  },
+                },
+              }}
+            >
+              <TurnOutputs
+                turnId="turn-compose"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[
+                  workspaceTextArtifact,
+                  workspaceHtmlArtifact,
+                  linkArtifact,
+                ]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const cards = Array.from(container.querySelectorAll(`.${styles.card}`));
+      expect(cards).toHaveLength(3);
+
+      const textActions = Array.from(
+        cards[0]!.querySelectorAll(`.${styles.actions} button`),
+      ).map((el) => el.textContent?.trim());
+      expect(textActions).toEqual(['Share', 'Download', 'Open']);
+
+      const htmlActions = Array.from(
+        cards[1]!.querySelectorAll(`.${styles.actions} button`),
+      ).map((el) => el.textContent?.trim());
+      expect(htmlActions).toEqual(['Download', 'Publish', 'Host Open']);
+
+      expect(capturedLinkInfo?.defaultDownloadAction).toBeNull();
+      const linkActions = Array.from(
+        cards[2]!.querySelectorAll(
+          `.${styles.actions} button, .${styles.actions} a`,
+        ),
+      ).map((el) => el.textContent?.trim());
+      expect(linkActions).toEqual(['Copy Link', 'Open']);
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('passes accurate metadata and wires open() across workspace, host preview, browser link, and desktop link', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onOpenRequest = vi.fn();
+    const captured = new Map<string, ArtifactActionsRenderInfo>();
+
+    const managedArtifact: DaemonSessionArtifact = {
+      id: 'art-managed',
+      managedId: 'm-1',
+      title: 'chart.html',
+      kind: 'html',
+      storage: 'managed',
+      status: 'available',
+    } as DaemonSessionArtifact;
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{
+                hostOwnsArtifactPreview: true,
+                artifact: {
+                  renderActions: (info) => {
+                    captured.set(info.artifact.id, info);
+                    return (
+                      <button
+                        type="button"
+                        data-open-id={info.artifact.id}
+                        disabled={!info.canOpen}
+                        onClick={info.open}
+                      >
+                        {info.isPreview ? 'Custom Preview' : 'Custom Open'}
+                      </button>
+                    );
+                  },
+                },
+              }}
+            >
+              <TurnOutputs
+                turnId="turn-meta"
+                sourceSessionId="sess-9"
+                workspaceCwd="/primary"
+                changes={[
+                  {
+                    path: '/primary/report.html',
+                    status: 'created',
+                    toolCallId: 'tc-1',
+                    isArtifact: true,
+                    diffs: [
+                      {
+                        oldText: '',
+                        newText: '<h1>Preview</h1>',
+                        fullContent: true,
+                      },
+                    ],
+                  },
+                ]}
+                artifacts={[
+                  workspaceHtmlArtifact,
+                  managedArtifact,
+                  missingArtifact,
+                ]}
+                scheduledTasks={[]}
+                onOpenRequest={onOpenRequest}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const htmlInfo = captured.get('art-html')!;
+      expect(htmlInfo).toMatchObject({
+        turnId: 'turn-meta',
+        sourceSessionId: 'sess-9',
+        workspaceCwd: '/primary',
+        canOpen: true,
+        openBlockedReason: undefined,
+        isPreview: true,
+        externalUrl: undefined,
+        canDownload: true,
+        isDownloading: false,
+      });
+
+      const managedInfo = captured.get('art-managed')!;
+      expect(managedInfo).toMatchObject({
+        canOpen: true,
+        isPreview: true,
+        canDownload: false,
+      });
+      expect(managedInfo.download).toBeUndefined();
+
+      const missingInfo = captured.get('art-missing')!;
+      expect(missingInfo.canOpen).toBe(false);
+      expect(missingInfo.open).toBeUndefined();
+      expect(missingInfo.openBlockedReason).toBeTruthy();
+      expect(missingInfo.canDownload).toBe(false);
+
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-open-id="art-html"]')
+          ?.click();
+      });
+      expect(onOpenRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          kind: 'artifact',
+          artifactId: 'art-html',
+          previewContent: '<h1>Preview</h1>',
+          workspaceCwd: '/primary',
+          workspaceId: 'primary-id',
+        }),
+      );
+
+      // Browser external link via info.open()
+      const windowOpenSpy = vi
+        .spyOn(window, 'open')
+        .mockImplementation(() => null);
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellPortalRootContext.Provider value={container}>
+              <WebShellCustomizationProvider
+                value={{
+                  artifact: {
+                    renderActions: (info) => {
+                      captured.set(info.artifact.id, info);
+                      return (
+                        <button
+                          type="button"
+                          data-open-id={info.artifact.id}
+                          onClick={info.open}
+                        >
+                          Go
+                        </button>
+                      );
+                    },
+                  },
+                }}
+              >
+                <TurnOutputs
+                  turnId="turn-link-open"
+                  workspaceCwd="/primary"
+                  changes={[]}
+                  artifacts={[linkArtifact]}
+                  scheduledTasks={[]}
+                  onOpenRequest={onOpenRequest}
+                  onReviewChanges={() => {}}
+                  onOpenArtifact={() => {}}
+                  onOpenScheduledTask={() => {}}
+                />
+              </WebShellCustomizationProvider>
+            </WebShellPortalRootContext.Provider>
+          </I18nProvider>,
+        );
+      });
+      expect(captured.get('art-link')?.externalUrl).toBe(
+        'https://example.com/docs',
+      );
+      expect(captured.get('art-link')?.canOpen).toBe(true);
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-open-id="art-link"]')
+          ?.click();
+      });
+      expect(windowOpenSpy).toHaveBeenCalledWith(
+        'https://example.com/docs',
+        '_blank',
+        'noopener,noreferrer',
+      );
+      windowOpenSpy.mockClear();
+
+      // Desktop shell external link via info.open() + failure toast
+      const invoke = vi.fn().mockRejectedValueOnce(new Error('opener failed'));
+      (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
+      const toasts: Array<{ tone: string; message: string }> = [];
+      const onToast = (event: Event) => {
+        toasts.push(
+          (event as CustomEvent<{ tone: string; message: string }>).detail,
+        );
+      };
+      const otherShell = document.createElement('div');
+      otherShell.dataset.webShellRoot = '';
+      otherShell.tabIndex = 0;
+      document.body.appendChild(otherShell);
+      const otherToast = vi.fn();
+      otherShell.addEventListener(TOAST_REQUEST_EVENT, otherToast);
+      container.addEventListener(TOAST_REQUEST_EVENT, onToast);
+      try {
+        await act(async () => {
+          container
+            .querySelector<HTMLButtonElement>('button[data-open-id="art-link"]')
+            ?.click();
+          otherShell.focus();
+          expect(document.activeElement).toBe(otherShell);
+          await Promise.resolve();
+        });
+        expect(invoke).toHaveBeenCalledWith('plugin:opener|open_url', {
+          url: 'https://example.com/docs',
+        });
+        expect(windowOpenSpy).not.toHaveBeenCalled();
+        expect(toasts).toEqual([
+          expect.objectContaining({
+            tone: 'error',
+            message: expect.stringContaining('opener failed'),
+          }),
+        ]);
+        expect(otherToast).not.toHaveBeenCalled();
+      } finally {
+        container.removeEventListener(TOAST_REQUEST_EVENT, onToast);
+        otherShell.remove();
+        delete (window as { __TAURI__?: unknown }).__TAURI__;
+      }
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
+  it('wires info.download() with isDownloading state, duplicate-click guard, and onError', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onError = vi.fn();
+
+    let resolveRead!: (value: {
+      contentBase64: string;
+      offset: number;
+      returnedBytes: number;
+      sizeBytes: number;
+    }) => void;
+    readFileBytes.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRead = resolve;
+        }),
+    );
+
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider
+              value={{
+                artifact: {
+                  renderActions: (info) => (
+                    <button
+                      type="button"
+                      data-testid="custom-dl"
+                      onClick={() => void info.download?.()}
+                    >
+                      {info.isDownloading ? 'Saving...' : 'Save'}
+                    </button>
+                  ),
+                },
+              }}
+            >
+              <TurnOutputs
+                turnId="turn-dl"
+                workspaceCwd="/primary"
+                changes={[]}
+                artifacts={[workspaceTextArtifact]}
+                scheduledTasks={[]}
+                onReviewChanges={() => {}}
+                onOpenArtifact={() => {}}
+                onOpenScheduledTask={() => {}}
+                onError={onError}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      const button = container.querySelector<HTMLButtonElement>(
+        '[data-testid="custom-dl"]',
+      )!;
+      expect(button.textContent).toBe('Save');
+
+      // Rapid duplicate clicks must only trigger one download.
+      await act(async () => {
+        button.click();
+        button.click();
+        await Promise.resolve();
+      });
+      expect(button.textContent).toBe('Saving...');
+      expect(stat).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolveRead({
+          contentBase64: btoa('abc'),
+          offset: 0,
+          returnedBytes: 3,
+          sizeBytes: 3,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button.textContent).toBe('Save');
+      expect(onError).not.toHaveBeenCalled();
+
+      // Next click tests error propagation via onError.
+      stat.mockRejectedValueOnce(new Error('disk offline'));
+      await act(async () => {
+        button.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(button.textContent).toBe('Save');
+      expect(onError).toHaveBeenCalledWith(
+        expect.any(Error),
+        expect.stringContaining('disk offline'),
+      );
+    } finally {
+      anchorClick.mockRestore();
+      act(() => root.unmount());
+    }
+  });
+
+  it('skips filtered-out artifacts and isolates sibling ArtifactCard renders for performance', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderActions = vi.fn((info: ArtifactActionsRenderInfo) => (
+      <button
+        type="button"
+        data-dl-id={info.artifact.id}
+        onClick={() => void info.download?.()}
+      >
+        {info.isDownloading ? 'Downloading' : 'Download'}
+      </button>
+    ));
+    const filterArtifact = (artifact: DaemonSessionArtifact) =>
+      artifact.id !== 'art-html';
+    const changes = Array.from({ length: 4 }, (_, i) => ({
+      path: `/primary/file-${i}.ts`,
+      status: 'modified' as const,
+      toolCallId: `tc-${i}`,
+      isArtifact: false,
+      diffs: [],
+    }));
+    const artifacts: DaemonSessionArtifact[] = [
+      workspaceTextArtifact,
+      workspaceHtmlArtifact,
+      {
+        id: 'art-second',
+        title: 'second.txt',
+        kind: 'file',
+        storage: 'workspace',
+        status: 'available',
+        workspacePath: '/primary/second.txt',
+      } as DaemonSessionArtifact,
+    ];
+    const customization = {
+      filterArtifact,
+      artifact: { renderActions },
+    };
+    const noop = () => {};
+    const anchorClick = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <WebShellCustomizationProvider value={customization}>
+              <TurnOutputs
+                turnId="turn-perf"
+                workspaceCwd="/primary"
+                changes={changes}
+                artifacts={artifacts}
+                scheduledTasks={[]}
+                onReviewChanges={noop}
+                onOpenArtifact={noop}
+                onOpenScheduledTask={noop}
+              />
+            </WebShellCustomizationProvider>
+          </I18nProvider>,
+        );
+      });
+
+      // Filtered-out artifact never reaches renderActions.
+      expect(
+        renderActions.mock.calls.map(([info]) => info.artifact.id),
+      ).toEqual(['art-text', 'art-second']);
+      renderActions.mockClear();
+
+      // Toggling showAllChanges in sibling file-changes card must not re-render ArtifactCard.
+      const showMoreFilesBtn = Array.from(
+        container.querySelectorAll('button'),
+      ).find((btn) => /more/i.test(btn.textContent ?? ''));
+      expect(showMoreFilesBtn).toBeDefined();
+      act(() => showMoreFilesBtn?.click());
+      expect(renderActions).not.toHaveBeenCalled();
+
+      // Downloading art-text must only re-render art-text, not sibling art-second.
+      let resolveRead!: (value: {
+        contentBase64: string;
+        offset: number;
+        returnedBytes: number;
+        sizeBytes: number;
+      }) => void;
+      readFileBytes.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRead = resolve;
+          }),
+      );
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>('button[data-dl-id="art-text"]')
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(
+        renderActions.mock.calls.map(([info]) => info.artifact.id),
+      ).toEqual(['art-text']);
+      renderActions.mockClear();
+
+      await act(async () => {
+        resolveRead({
+          contentBase64: btoa('abc'),
+          offset: 0,
+          returnedBytes: 3,
+          sizeBytes: 3,
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(
+        renderActions.mock.calls.map(([info]) => info.artifact.id),
+      ).toEqual(['art-text']);
+    } finally {
+      anchorClick.mockRestore();
+      act(() => root.unmount());
+    }
   });
 });

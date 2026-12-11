@@ -6,7 +6,7 @@
 
 import { promises as fsp } from 'node:fs';
 import * as path from 'node:path';
-import { isWithinRoot } from '@qwen-code/qwen-code-core';
+import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
 import { FsError, type FsErrorKind } from './errors.js';
 
 // `canonicalizeWorkspace` and `MAX_WORKSPACE_PATH_LENGTH` lifted to
@@ -58,7 +58,14 @@ export type ResolvedPath = string & { readonly __brand: 'ResolvedPath' };
  * resolved path itself and surfaces the natural ENOENT to the
  * caller, so the resolver doesn't need to pre-emptively reject.
  */
-export type Intent = 'read' | 'write' | 'edit' | 'list' | 'glob' | 'stat';
+export type Intent =
+  | 'read'
+  | 'write'
+  | 'edit'
+  | 'delete'
+  | 'list'
+  | 'glob'
+  | 'stat';
 
 /**
  * Intents that tolerate a non-existent leaf — see `Intent`'s

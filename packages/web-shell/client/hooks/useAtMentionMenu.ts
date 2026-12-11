@@ -19,11 +19,14 @@ import {
   ITEM_LIMIT,
   MCP_RESOURCES_PROVIDER_ID,
   SAFE_DISPLAY_FALLBACK,
+  SESSION_PROVIDER_ID,
+  SESSION_REFERENCE_PREFIX,
   createBuiltinProviderCache,
   createComposerTagForItem,
   createExtensionProvider,
   createFileProvider,
   createMcpResourcesProvider,
+  createSessionProvider,
   escapeAtReferenceText,
   fileSearchGlobPattern,
   getCached,
@@ -89,12 +92,27 @@ interface LoadMcpResourceOptions {
   validateServer?: boolean;
 }
 
+export interface AtMentionEditor {
+  getText: () => string;
+  getRevision: () => object | number;
+  isCurrent: () => boolean;
+  replace: (change: {
+    from: number;
+    to?: number;
+    insert: string;
+    tag?: WebShellComposerTag;
+    focus?: boolean;
+  }) => void;
+}
+
 export interface UseAtMentionMenuOptions {
   viewRef: RefObject<EditorView | null>;
+  getTouchEditor?: () => AtMentionEditor | null;
   disabledRef: RefObject<boolean>;
   shellModeRef: RefObject<boolean>;
   workspaceActionsRef: RefObject<AtMentionWorkspaceActions | undefined>;
   workspaceKey?: string;
+  workspaceClient?: object;
   builtinProviders?: WebShellBuiltinAtProvidersConfig;
   providers?: readonly WebShellAtProvider[];
   createInlineTagEffect?: (range: {
@@ -161,13 +179,17 @@ function equalProviderViews(
   );
 }
 
-function isBuiltinProviderId(providerId: string): boolean {
+function isBuiltinProviderId(
+  providerId: string,
+  sessionProviderEnabled: boolean,
+): boolean {
+  if (providerId === SESSION_PROVIDER_ID) return sessionProviderEnabled;
   return BUILTIN_PROVIDER_IDS.includes(
     providerId as WebShellBuiltinAtProviderId,
   );
 }
 
-function isBuiltinProviderEnabled(
+export function isBuiltinProviderEnabled(
   providerId: WebShellBuiltinAtProviderId,
   config: WebShellBuiltinAtProvidersConfig | undefined,
 ): boolean {
@@ -190,8 +212,10 @@ function isBuiltinProviderEnabled(
 
 function getRegisteredCustomProviders(
   customProviders: readonly WebShellAtProvider[],
+  sessionProviderEnabled: boolean,
 ): WebShellAtProvider[] {
   const registeredIds = new Set<string>(BUILTIN_PROVIDER_IDS);
+  if (sessionProviderEnabled) registeredIds.add(SESSION_PROVIDER_ID);
   const accepted: WebShellAtProvider[] = [];
   for (const provider of customProviders) {
     if (registeredIds.has(provider.id)) {
@@ -212,7 +236,7 @@ function getProviderTextValue(provider: WebShellAtProvider): string {
       ? undefined
       : sanitizeDisplayText(provider.textValue)) ??
     (typeof provider.label === 'string'
-      ? (sanitizeDisplayText(provider.label) ?? undefined)
+      ? sanitizeDisplayText(provider.label)
       : undefined) ??
     safeDisplayText(provider.id) ??
     SAFE_DISPLAY_FALLBACK
@@ -236,12 +260,19 @@ function splitInsertedReferenceQuery(
   query: string,
   lastSelectedProviderId: string | null,
   lastSelectedMcpServerName: string | null,
+  sessionProviderEnabled: boolean,
 ): {
   providerId: string;
   serverName?: string;
   itemQuery: string;
   validateServer?: boolean;
 } | null {
+  if (sessionProviderEnabled && query.startsWith(SESSION_REFERENCE_PREFIX)) {
+    return {
+      providerId: SESSION_PROVIDER_ID,
+      itemQuery: query.slice(SESSION_REFERENCE_PREFIX.length),
+    };
+  }
   const unescapedQuery = unescapeAtReferenceText(query);
   if (
     lastSelectedProviderId === MCP_RESOURCES_PROVIDER_ID &&
@@ -273,8 +304,16 @@ function splitInsertedReferenceQuery(
 function getProviderQueryFromMention(
   providerId: string,
   parsedQuery: string,
+  sessionProviderEnabled: boolean,
   mcpServerName?: string,
 ): string {
+  if (
+    sessionProviderEnabled &&
+    providerId === SESSION_PROVIDER_ID &&
+    parsedQuery.startsWith(SESSION_REFERENCE_PREFIX)
+  ) {
+    return parsedQuery.slice(SESSION_REFERENCE_PREFIX.length);
+  }
   if (providerId === EXTENSIONS_PROVIDER_ID && parsedQuery.startsWith('ext:')) {
     return parsedQuery.slice('ext:'.length);
   }
@@ -293,7 +332,7 @@ function getProviderQueryFromMention(
     return unescapedQuery.slice(mcpServerName.length + 1);
   }
   if (
-    !isBuiltinProviderId(providerId) &&
+    !isBuiltinProviderId(providerId, sessionProviderEnabled) &&
     parsedQuery.startsWith(`${providerId}:`)
   ) {
     return parsedQuery.slice(providerId.length + 1);
@@ -329,24 +368,16 @@ function parentDirectoryPath(path: string): string {
   return slashIndex < 0 ? '.' : normalized.slice(0, slashIndex);
 }
 
-function parseAtMention(view: EditorView | null) {
-  if (!view) return null;
-  const selection = view.state.selection.main;
-  if (!selection.empty) return null;
-  const line = view.state.doc.lineAt(selection.head);
-  const textBefore = line.text.slice(0, selection.head - line.from);
+function parseAtMention(textBefore: string, lineFrom: number) {
   const match = textBefore.match(AT_PATTERN);
   if (!match) return null;
-  const from = selection.head - match[0].length;
-  if (from > line.from) {
-    const previous = view.state.doc.sliceString(from - 1, from);
-    if (!/[\s([{'"]/.test(previous)) {
-      return null;
-    }
+  const from = textBefore.length - match[0].length;
+  if (from > 0 && !/[\s([{'"]/.test(textBefore.charAt(from - 1))) {
+    return null;
   }
   return {
-    from,
-    to: selection.head,
+    from: lineFrom + from,
+    to: lineFrom + textBefore.length,
     query: match[1] ?? '',
   };
 }
@@ -363,10 +394,12 @@ function nextSelectionIndex(
 
 export function useAtMentionMenu({
   viewRef,
+  getTouchEditor,
   disabledRef,
   shellModeRef,
   workspaceActionsRef,
   workspaceKey,
+  workspaceClient,
   builtinProviders,
   providers = EMPTY_PROVIDERS,
   createInlineTagEffect,
@@ -386,6 +419,10 @@ export function useAtMentionMenu({
   const lastSelectedMcpServerNameRef = useRef<string | null>(null);
   const preserveProviderSelectionRef = useRef(false);
 
+  const sessionProviderEnabled =
+    Boolean(workspaceActionsRef.current?.listSessionReferences) &&
+    isBuiltinProviderEnabled(SESSION_PROVIDER_ID, builtinProviders);
+  const currentSessionId = workspaceActionsRef.current?.currentSessionId;
   const allProviders = useMemo(() => {
     const builtinAtProviders = [
       createFileProvider(
@@ -418,6 +455,16 @@ export function useAtMentionMenu({
         t('at.category.mcpResources.description'),
         (count) => t('mcp.resourceCount', { count }),
       ),
+      ...(sessionProviderEnabled
+        ? [
+            createSessionProvider(
+              () => workspaceActionsRef.current,
+              () => builtinCacheRef.current,
+              t('at.category.sessions'),
+              t('at.category.sessions.description'),
+            ),
+          ]
+        : []),
     ].filter((provider) =>
       isBuiltinProviderEnabled(
         provider.id as WebShellBuiltinAtProviderId,
@@ -426,9 +473,16 @@ export function useAtMentionMenu({
     );
     return [
       ...builtinAtProviders,
-      ...getRegisteredCustomProviders(providers),
+      ...getRegisteredCustomProviders(providers, sessionProviderEnabled),
     ].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-  }, [builtinProviders, providers, t, workspaceActionsRef, onUploadRequest]);
+  }, [
+    builtinProviders,
+    providers,
+    t,
+    workspaceActionsRef,
+    onUploadRequest,
+    sessionProviderEnabled,
+  ]);
   const allProvidersRef = useRef(allProviders);
   allProvidersRef.current = allProviders;
 
@@ -476,7 +530,7 @@ export function useAtMentionMenu({
     builtinCacheRef.current = createBuiltinProviderCache();
     stateRef.current = null;
     setState(null);
-  }, [workspaceKey]);
+  }, [workspaceKey, workspaceClient, currentSessionId, sessionProviderEnabled]);
 
   const clearPendingLoad = useCallback(() => {
     abortRef.current?.abort();
@@ -570,7 +624,10 @@ export function useAtMentionMenu({
       ) {
         return [];
       }
-      if (current.query !== query && !isBuiltinProviderId(providerId)) {
+      if (
+        current.query !== query &&
+        !isBuiltinProviderId(providerId, sessionProviderEnabled)
+      ) {
         return [];
       }
       if (
@@ -582,7 +639,7 @@ export function useAtMentionMenu({
       }
       return current.items;
     },
-    [],
+    [sessionProviderEnabled],
   );
 
   const hasCachedProviderData = useCallback(
@@ -607,6 +664,9 @@ export function useAtMentionMenu({
       }
       if (providerId === EXTENSIONS_PROVIDER_ID) {
         return cache.extensionsStatus !== undefined;
+      }
+      if (providerId === SESSION_PROVIDER_ID) {
+        return cache.sessionReferences !== undefined;
       }
       if (providerId === MCP_RESOURCES_PROVIDER_ID) {
         return cache.mcpStatus !== undefined;
@@ -671,7 +731,10 @@ export function useAtMentionMenu({
               ...prev,
               items: items.slice(0, maxItems).map((item) =>
                 sanitizeAtMentionItem(item, {
-                  customProvider: !isBuiltinProviderId(providerId),
+                  customProvider: !isBuiltinProviderId(
+                    providerId,
+                    sessionProviderEnabled,
+                  ),
                 }),
               ),
               selectedIndex: 0,
@@ -698,7 +761,7 @@ export function useAtMentionMenu({
           });
         });
     },
-    [getPreviousProviderItems, setMenu],
+    [getPreviousProviderItems, sessionProviderEnabled, setMenu],
   );
 
   const scheduleLoadItems = useCallback(
@@ -793,6 +856,7 @@ export function useAtMentionMenu({
             builtinCacheRef.current.mcpResources,
             serverName,
             () => loadMcpResources(serverName, { signal: abort.signal }),
+            abort.signal,
           );
         })
         .then((status) => {
@@ -893,18 +957,16 @@ export function useAtMentionMenu({
     [loadMcpResourceItems, setMenu],
   );
 
-  const refreshForView = useCallback(
-    (view: EditorView | null) => {
-      if (disabledRef.current || shellModeRef.current) {
-        close();
-        return false;
-      }
-      const parsed = parseAtMention(view);
-      if (!parsed) {
+  const refresh = useCallback(
+    (parsed: ReturnType<typeof parseAtMention>) => {
+      if (!parsed || disabledRef.current || shellModeRef.current) {
         close();
         return false;
       }
       const current = stateRef.current;
+      const typedSessionReference =
+        sessionProviderEnabled &&
+        parsed.query.startsWith(SESSION_REFERENCE_PREFIX);
       const keepItemsLevel =
         current?.level === 'items' &&
         current.from === parsed.from &&
@@ -912,6 +974,9 @@ export function useAtMentionMenu({
           (current.inputMode === 'search' && parsed.to >= current.to) ||
           (current.inputMode === 'context' && parsed.to >= current.to)) &&
         current.selectedProviderId !== undefined &&
+        (!typedSessionReference ||
+          current.inputMode === 'search' ||
+          current.selectedProviderId === SESSION_PROVIDER_ID) &&
         providerViewsRef.current.some(
           (provider) => provider.id === current.selectedProviderId,
         );
@@ -923,6 +988,7 @@ export function useAtMentionMenu({
             ? getProviderQueryFromMention(
                 providerId,
                 parsed.query,
+                sessionProviderEnabled,
                 current.mcpServerName,
               )
             : current.query;
@@ -962,10 +1028,9 @@ export function useAtMentionMenu({
       }
       const filteredProviders = providerViewsRef.current
         .filter((provider) => {
-          return matchesQuery(
-            parsed.query,
-            provider.textValue,
-            provider.description,
+          return (
+            !typedSessionReference &&
+            matchesQuery(parsed.query, provider.textValue, provider.description)
           );
         })
         .slice(0, ITEM_LIMIT);
@@ -983,6 +1048,7 @@ export function useAtMentionMenu({
           parsed.query,
           lastSelectedProviderIdRef.current,
           lastSelectedMcpServerNameRef.current,
+          sessionProviderEnabled,
         );
         if (
           insertedReference &&
@@ -1040,7 +1106,7 @@ export function useAtMentionMenu({
         }
         const prefixedProvider = providerViewsRef.current.find(
           (provider) =>
-            !isBuiltinProviderId(provider.id) &&
+            !isBuiltinProviderId(provider.id, sessionProviderEnabled) &&
             parsed.query.startsWith(`${provider.id}:`),
         );
         if (prefixedProvider) {
@@ -1062,7 +1128,7 @@ export function useAtMentionMenu({
         }
         const claimingProvider = providerViewsRef.current.find(
           (view) =>
-            !isBuiltinProviderId(view.id) &&
+            !isBuiltinProviderId(view.id, sessionProviderEnabled) &&
             view.provider.claimsTypedQuery?.(parsed.query),
         );
         if (claimingProvider) {
@@ -1121,9 +1187,36 @@ export function useAtMentionMenu({
       disabledRef,
       scheduleLoadItems,
       scheduleLoadMcpResourceItems,
+      sessionProviderEnabled,
       setMenu,
       shellModeRef,
     ],
+  );
+
+  const refreshForView = useCallback(
+    (view: EditorView | null) => {
+      if (!view) return refresh(null);
+      const selection = view.state.selection.main;
+      if (!selection.empty) return refresh(null);
+      const line = view.state.doc.lineAt(selection.head);
+      return refresh(
+        parseAtMention(
+          line.text.slice(0, selection.head - line.from),
+          line.from,
+        ),
+      );
+    },
+    [refresh],
+  );
+
+  const refreshForTextarea = useCallback(
+    (text: string, start: number, end: number, open = false) => {
+      const from = open ? start - 1 : stateRef.current?.from;
+      if (from === undefined) return false;
+      if (from < 0 || start <= from || start !== end) return refresh(null);
+      return refresh(parseAtMention(text.slice(from, start), from));
+    },
+    [refresh],
   );
 
   const moveSelection = useCallback(
@@ -1314,7 +1407,34 @@ export function useAtMentionMenu({
         return enterCategory(index);
       }
       const view = viewRef.current;
-      if (!view) return false;
+      const editor: AtMentionEditor | null = view
+        ? {
+            getText: () => view.state.doc.toString(),
+            getRevision: () => view.state.doc,
+            isCurrent: () => viewRef.current === view,
+            replace: ({ tag, focus, ...changes }) => {
+              const { from, insert } = changes;
+              const effects =
+                tag && createInlineTagEffect
+                  ? [
+                      createInlineTagEffect({
+                        from,
+                        to: from + insert.trimEnd().length,
+                        tag,
+                      }),
+                    ]
+                  : undefined;
+              view.dispatch({
+                changes,
+                selection: { anchor: from + insert.length },
+                ...(effects ? { effects } : {}),
+                ...(focus ? { scrollIntoView: true } : {}),
+              });
+              if (focus) view.focus();
+            },
+          }
+        : (getTouchEditor?.() ?? null);
+      if (!editor) return false;
       if (current.loading) return true;
       const item = current.items[index ?? current.selectedIndex];
       if (!item) return false;
@@ -1329,12 +1449,13 @@ export function useAtMentionMenu({
           close();
           return true;
         }
-        const removedText = view.state.sliceDoc(current.from, current.to);
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert: '' },
-          selection: { anchor: current.from },
+        const removedText = editor.getText().slice(current.from, current.to);
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: '',
         });
-        const docAfterRemoval = view.state.doc;
+        const textAfterRemoval = editor.getText();
         // Typed queries (`@src/`) browse a directory derived from the query
         // text without syncing fileDirectoryRef, so re-derive the same
         // directory the panel is displaying.
@@ -1343,31 +1464,31 @@ export function useAtMentionMenu({
           fileDirectoryRef.current,
         );
         onUploadRequest(dirPath, () => {
-          const doc = view.state.doc;
+          const text = editor.getText();
           // Tolerate a pure end-append — the upload flow's own completed
           // `@file` tags land there while the picker is open and never move
           // the insertion point. Whole-doc session swaps flush this callback
           // before the swap, so a foreign doc never reaches here.
           if (
-            current.from > doc.length ||
-            doc.length < docAfterRemoval.length ||
-            doc.sliceString(0, docAfterRemoval.length) !==
-              docAfterRemoval.toString()
+            !editor.isCurrent() ||
+            current.from > text.length ||
+            !text.startsWith(textAfterRemoval)
           ) {
             return;
           }
-          view.dispatch({
-            changes: { from: current.from, insert: removedText },
-            selection: { anchor: current.from + removedText.length },
+          editor.replace({
+            from: current.from,
+            insert: removedText,
           });
         });
         close();
         return true;
       }
       if (item.onSelect) {
-        view.dispatch({
-          changes: { from: current.from, to: current.to, insert: '' },
-          selection: { anchor: current.from },
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert: '',
         });
         close();
         item.onSelect();
@@ -1413,7 +1534,8 @@ export function useAtMentionMenu({
         item.composerTag && !/\s$/.test(rawInsert)
           ? `${rawInsert} `
           : rawInsert;
-      const docLength = view.state.doc.length;
+      const text = editor.getText();
+      const docLength = text.length;
       if (
         current.from < 0 ||
         current.to < current.from ||
@@ -1427,10 +1549,7 @@ export function useAtMentionMenu({
         close();
         return true;
       }
-      const currentMention = view.state.doc.sliceString(
-        current.from,
-        current.to,
-      );
+      const currentMention = text.slice(current.from, current.to);
       if (!currentMention.startsWith('@')) {
         console.warn('[@mention] stale insertion text', {
           from: current.from,
@@ -1445,25 +1564,30 @@ export function useAtMentionMenu({
         item,
         insert,
       );
-      const tagText = insert.trimEnd();
-      const effects =
-        tag && createInlineTagEffect
-          ? [
-              createInlineTagEffect({
-                from: current.from,
-                to: current.from + tagText.length,
-                tag,
-              }),
-            ]
-          : undefined;
-      view.dispatch({
-        changes: { from: current.from, to: current.to, insert },
-        ...(effects ? { effects } : {}),
-        selection: { anchor: current.from + insert.length },
-        scrollIntoView: true,
-      });
-      view.focus();
-      close({ preserveProviderSelection: true });
+      const insertPrepared = (prepared: WebShellComposerTag | null) => {
+        editor.replace({
+          from: current.from,
+          to: current.to,
+          insert,
+          tag: prepared ?? undefined,
+          focus: true,
+        });
+        close({ preserveProviderSelection: true });
+      };
+      const actions = workspaceActionsRef.current;
+      if (tag?.kind === 'file' && actions?.prepareFileReference) {
+        const revision = editor.getRevision();
+        close({ preserveProviderSelection: true });
+        void actions
+          .prepareFileReference(tag)
+          .then((prepared) => {
+            if (editor.isCurrent() && workspaceActionsRef.current === actions) {
+              if (editor.getRevision() === revision) insertPrepared(prepared);
+              else actions.onFileReferenceDiscarded?.();
+            }
+          })
+          .catch(() => undefined);
+      } else insertPrepared(tag);
       return true;
     },
     [
@@ -1473,8 +1597,10 @@ export function useAtMentionMenu({
       scheduleLoadItems,
       scheduleLoadMcpResourceItems,
       disabledRef,
+      getTouchEditor,
       viewRef,
       onUploadRequest,
+      workspaceActionsRef,
     ],
   );
 
@@ -1483,6 +1609,7 @@ export function useAtMentionMenu({
     close,
     closeIfOpen,
     refreshForView,
+    refreshForTextarea,
     moveSelection,
     select,
     accept,

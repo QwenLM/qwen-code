@@ -7,7 +7,8 @@
 import { resolveVoiceTransport } from '../../services/voice-model.js';
 
 import * as net from 'node:net';
-import { ALL_PROVIDERS, shouldShowStep } from '@qwen-code/qwen-code-core';
+import { ALL_PROVIDERS } from '@qwen-code/qwen-code-core/providers/all-providers.js';
+import { shouldShowStep } from '@qwen-code/qwen-code-core/providers/provider-config.js';
 import type {
   ServeAuthProviderCatalog,
   ServeAuthProviderDescriptor,
@@ -85,6 +86,13 @@ export function buildAuthProviderCatalog(
     workspaceCwd,
     providers,
     groups: [
+      {
+        id: 'qwencloud',
+        label: 'QwenCloud',
+        description:
+          'Official recommended setup: Token Plan or Standard API Key',
+        providerIds: providerIdsByGroup('qwencloud'),
+      },
       {
         id: 'alibaba',
         label: 'Alibaba ModelStudio',

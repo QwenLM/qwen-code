@@ -11,6 +11,7 @@ import {
   getCustomSystemPrompt,
   getManualPlanExitSystemReminder,
   getPlanModeSystemReminder,
+  loadCoreSystemPromptSource,
   resolvePathFromEnv,
   getCompressionPrompt,
   resolveInteractionMode,
@@ -21,13 +22,13 @@ import {
 // pin it against the resolver here so the prompt and the per-turn reminder
 // cannot drift apart.
 import { getMainSessionBaseSystemPrompt } from './client.js';
+import { CodeModeSession } from '../code-mode/session.js';
 import {
   BUILT_IN_OUTPUT_STYLES,
   getBuiltInOutputStyle,
   type OutputStyleDefinition,
 } from './output-styles.js';
 import { InputFormat } from '../output/types.js';
-import { isGitRepository } from '../utils/gitUtils.js';
 import { ToolNames } from '../tools/tool-names.js';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -49,9 +50,6 @@ vi.mock('../tools/shell', () => ({
 vi.mock('../tools/write-file', () => ({
   WriteFileTool: { Name: 'write_file' },
 }));
-vi.mock('../utils/gitUtils', () => ({
-  isGitRepository: vi.fn(),
-}));
 vi.mock('node:fs');
 
 interface PromptOpts {
@@ -63,6 +61,7 @@ interface PromptOpts {
   todo?: boolean;
   codeMode?: boolean;
   declaredTools?: ReadonlySet<string>;
+  agentReachable?: boolean;
 }
 
 /** getCoreSystemPrompt with named options; omitted ones take their defaults. */
@@ -75,7 +74,9 @@ const corePrompt = (o: PromptOpts = {}) =>
     o.style,
     o.todo,
     o.codeMode,
-    o.declaredTools ? { declaredTools: o.declaredTools } : undefined,
+    o.declaredTools || o.agentReachable !== undefined
+      ? { declaredTools: o.declaredTools, agentReachable: o.agentReachable }
+      : undefined,
   );
 
 /** Asserts `text` contains every `has` entry and none of the `lacks` ones. */
@@ -120,13 +121,14 @@ function mockOnlyFile(file: string, text: string) {
 
 const makeConfig = (opts: {
   customPrompt?: string;
+  model?: string;
   style?: OutputStyleDefinition;
   codeModeOnly?: boolean;
   interactive: boolean;
   acp: boolean;
 }) => ({
   getSystemPrompt: () => opts.customPrompt,
-  getModel: () => 'test-model',
+  getModel: () => opts.model ?? 'test-model',
   getOutputStyle: () => opts.style,
   getCodeModeOnly: () => opts.codeModeOnly ?? false,
   getExperimentalZedIntegration: () => opts.acp,
@@ -156,6 +158,54 @@ describe('Core System Prompt (prompts.ts)', () => {
 
   it('should return the base prompt when no userMemory is provided', () => {
     expectBasePrompt(unsandboxed(), '# Executing actions with care');
+  });
+
+  it.each([
+    ['interactive', 'qwen4-max'],
+    ['headless', 'qwen4-max'],
+    ['acp', 'Qwen4-Max'],
+  ] as const)(
+    'adds plain-language guidance for Qwen4 Max in %s mode',
+    (mode, model) => {
+      const prompt = getMainSessionBaseSystemPrompt(
+        makeConfig({
+          model,
+          interactive: mode === 'interactive',
+          acp: mode === 'acp',
+        }),
+      );
+
+      expect(prompt).toContain('Use plain, literal language');
+      expect(prompt).toContain('only when the user asks for them');
+    },
+  );
+
+  it.each(['qwen4-flash', 'qwen4-max-preview', 'gpt-4'])(
+    'omits Qwen4 Max style guidance for %s',
+    (model) => {
+      const config = makeConfig({ model, interactive: true, acp: false });
+      expect(getMainSessionBaseSystemPrompt(config)).not.toContain(
+        'Use plain, literal language',
+      );
+    },
+  );
+
+  it('omits plain-language guidance from standalone core prompts', () => {
+    expect(unsandboxed({ model: 'qwen4-max' })).not.toContain(
+      'Use plain, literal language',
+    );
+  });
+
+  it('respects a custom system prompt for Qwen4 Max', () => {
+    vi.stubEnv('QWEN_SYSTEM_MD', '1');
+    mockAnyFile();
+
+    const config = makeConfig({
+      model: 'qwen4-max',
+      interactive: true,
+      acp: false,
+    });
+    expect(getMainSessionBaseSystemPrompt(config)).toBe(CUSTOM);
   });
 
   it('keeps the merged verification and faithful-reporting rules', () => {
@@ -236,7 +286,7 @@ describe('Core System Prompt (prompts.ts)', () => {
     [
       'headless',
       'a non-interactive CLI agent',
-      'Never ask the user a question',
+      'no reply can be received after your response',
     ],
     [
       'acp',
@@ -254,7 +304,6 @@ describe('Core System Prompt (prompts.ts)', () => {
   );
 
   it('does not tell headless runs to wait for user input', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
     const prompt = unsandboxed({ mode: 'headless' });
     expectText(
       prompt,
@@ -281,7 +330,10 @@ describe('Core System Prompt (prompts.ts)', () => {
   ] as const)(
     'keeps %s headless examples free of follow-up questions',
     (_name, model, codeMode) => {
-      vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', undefined);
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        _name === 'general' ? 'general' : undefined,
+      );
       const prompt = corePrompt({ model, mode: 'headless', codeMode });
       const responses = [
         ...prompt.matchAll(
@@ -298,12 +350,9 @@ describe('Core System Prompt (prompts.ts)', () => {
   );
 
   it('instructs the model to preserve unrelated existing work', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
     expectText(unsandboxed(), [
       'Treat existing or unexpected changes as user-owned',
       'Do not modify, stage, commit, or revert unrelated changes',
-      'Stage only paths that belong to the requested change',
-      'Do not use broad staging commands such as `git add -A` when unrelated changes are present',
     ]);
   });
 
@@ -497,25 +546,58 @@ describe('Core System Prompt (prompts.ts)', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should include git instructions when in a git repo', () => {
-    vi.mocked(isGitRepository).mockReturnValue(true);
-    const prompt = unsandboxed();
-    expect(prompt).toContain('# Git Repository');
-    expect(prompt).toContain('## Git as Source of Truth');
-    expect(prompt).toContain('`git log` / `git blame` are authoritative');
-    expect(prompt).toMatchSnapshot();
-  });
-
-  it('should not include git instructions when not in a git repo', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    const prompt = unsandboxed();
-    expect(prompt).not.toContain('# Git Repository');
-    expect(prompt).not.toContain('Git as Source of Truth');
-    expect(prompt).not.toMatch(/\bgit (?:log|blame|status|diff|show|add)\b/);
-    expect(prompt).toMatchSnapshot();
-  });
-
   describe('QWEN_SYSTEM_MD environment variable', () => {
+    it('reuses loaded source text without per-request file reads or dumps', () => {
+      vi.stubEnv('QWEN_SYSTEM_IDENTITY_MD', '/identity.md');
+      vi.stubEnv('QWEN_WRITE_SYSTEM_MD', '/dump.md');
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue('Pinned identity');
+      const source = loadCoreSystemPromptSource();
+      vi.mocked(fs.readFileSync).mockClear();
+      vi.mocked(fs.writeFileSync).mockClear();
+      const render = (model: string) =>
+        getCoreSystemPrompt(
+          undefined,
+          model,
+          undefined,
+          'interactive',
+          undefined,
+          false,
+          false,
+          { source },
+        );
+      const coder = render('qwen3-coder');
+      const vl = render('qwen3-vl');
+      expect(coder).toContain('Pinned identity');
+      expect(vl).toContain('Pinned identity');
+      expect(coder).not.toBe(vl);
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('keeps a loaded full override literal for every request model', () => {
+      vi.stubEnv('QWEN_SYSTEM_MD', '/system.md');
+      vi.mocked(fs.existsSync).mockReturnValue(true);
+      vi.mocked(fs.readFileSync).mockReturnValue('Literal system body');
+      const source = loadCoreSystemPromptSource();
+      vi.mocked(fs.readFileSync).mockClear();
+      for (const model of ['qwen3-coder', 'qwen3-vl']) {
+        expect(
+          getCoreSystemPrompt(
+            undefined,
+            model,
+            undefined,
+            'interactive',
+            undefined,
+            false,
+            false,
+            { source },
+          ),
+        ).toBe('Literal system body');
+      }
+      expect(fs.readFileSync).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['should use default prompt when QWEN_SYSTEM_MD is "false"', 'false'],
       ['should use default prompt when QWEN_SYSTEM_MD is "0"', '0'],
@@ -973,6 +1055,24 @@ describe('main-session style: reminder decision matches prompt section', () => {
     );
   });
 
+  it.each(['direct', 'code_mode', 'repl'] as const)(
+    'leaves evaluator-specific guidance to the tool declaration (%s)',
+    (mode) => {
+      const session = mode === 'repl' ? new CodeModeSession() : undefined;
+      const config = {
+        ...makeConfig({
+          interactive: true,
+          acp: false,
+          codeModeOnly: mode !== 'direct',
+        }),
+        getCodeModeSession: () => session,
+      };
+      const prompt = getMainSessionBaseSystemPrompt(config);
+      expect(prompt).not.toContain('text(rows.length);');
+      expect(prompt).not.toContain('Reuse data across calls');
+    },
+  );
+
   it('forwards the todo_write setting to the base prompt', () => {
     const config = { ...headlessConfig(), isTodoWriteEnabled: () => true };
     expect(getMainSessionBaseSystemPrompt(config)).toContain('todo_write');
@@ -1123,9 +1223,8 @@ describe('Model-specific tool call formats', () => {
     vi.stubEnv('SANDBOX', undefined);
   });
 
-  /** The prompt for `model` outside a git repo. */
+  /** The prompt for `model`. */
   function modelPrompt(model?: string, memory?: string) {
-    vi.mocked(isGitRepository).mockReturnValue(false);
     return getCoreSystemPrompt(memory, model);
   }
 
@@ -1140,7 +1239,11 @@ describe('Model-specific tool call formats', () => {
     ['gemma4', 'gemma-4'],
   ])(
     'reads the write target before establishing absence in the %s tool-call example',
-    (_style, model) => {
+    (style, model) => {
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        style === 'generic' ? 'general' : undefined,
+      );
       const prompt = modelPrompt(model);
       const exampleStart = prompt.indexOf('user: Write tests for someFile.ts');
       const exampleEnd = prompt.indexOf('</example>', exampleStart);
@@ -1194,7 +1297,8 @@ describe('Model-specific tool call formats', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should use bracket format for generic models', () => {
+  it('should use bracket format for an explicit general override', () => {
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     const prompt = modelPrompt('gpt-4');
     // Bracket-style calls, and neither the XML nor the JSON style.
     expectText(
@@ -1205,16 +1309,23 @@ describe('Model-specific tool call formats', () => {
     expect(prompt).toMatchSnapshot();
   });
 
-  it('should use bracket format when no model is specified', () => {
-    const prompt = modelPrompt();
-    // Bracket-style calls by default, and neither the XML nor the JSON style.
-    expectText(
-      prompt,
-      [BRACKET_CALL, 'because it must run in the background]'],
-      [XML_CALL, JSON_CALL],
-    );
-    expect(prompt).toMatchSnapshot();
-  });
+  it.each([undefined, 'gpt-4'])(
+    'omits automatic examples for the general model %s',
+    (model) => {
+      vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', undefined);
+      const prompt = modelPrompt(model);
+      expectText(
+        prompt,
+        [
+          '# Executing actions with care',
+          'If confirmation is needed and the current interaction mode cannot receive it, stop and report the blocker.',
+          'Prior approval applies only within its original scope.',
+          'Protect existing user work',
+        ],
+        ['# Examples', BRACKET_CALL, XML_CALL, JSON_CALL],
+      );
+    },
+  );
 
   it('should preserve model-specific formats with user memory', () => {
     const prompt = modelPrompt(
@@ -1266,7 +1377,7 @@ describe('Model-specific tool call formats', () => {
 describe('resident tool gating (#12032)', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
-    vi.mocked(isGitRepository).mockReturnValue(false);
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
   });
 
   const promptFor = (declaredTools?: ReadonlySet<string>) =>
@@ -1278,19 +1389,28 @@ describe('resident tool gating (#12032)', () => {
     expect(promptFor(everyTool)).toBe(promptFor());
   });
 
-  it('drops the dedicated-tool lines for tools the session did not declare', () => {
-    const prompt = promptFor(new Set([ToolNames.SHELL, ToolNames.READ_FILE]));
+  it.each([
+    { tools: [ToolNames.SHELL] },
+    { tools: [ToolNames.SHELL, ToolNames.READ_FILE] },
+  ])(
+    'keeps the dedicated-tool rule without naming omitted tools ($tools)',
+    ({ tools }) => {
+      const prompt = promptFor(new Set(tools));
 
-    expect(prompt).toContain(`To read files use '${ToolNames.READ_FILE}'`);
-    expect(prompt).not.toContain(`To search for files use '${ToolNames.GLOB}'`);
-    expect(prompt).not.toContain('- **Subagent Delegation:**');
-    expect(prompt).not.toContain('- **Codebase Search:**');
-    // Shell policy survives because the shell itself is declared.
-    expect(prompt).toContain('- **Background Processes:**');
-  });
+      expect(prompt).toContain(
+        '- **Prefer Dedicated Tools:** Use a dedicated file or search tool when available. Reserve the shell for terminal operations.',
+      );
+      expect(prompt).not.toContain(
+        `To search for files use '${ToolNames.GLOB}'`,
+      );
+      expect(prompt).not.toContain('- **Subagent Delegation:**');
+      expect(prompt).not.toContain('- **Codebase Search:**');
+      expect(prompt).toContain('- **Background Processes:**');
+    },
+  );
 
-  it('drops the prefer-dedicated bullet when it would recommend nothing', () => {
-    const prompt = promptFor(new Set([ToolNames.AGENT]));
+  it('drops the dedicated-tool rule when the shell is excluded', () => {
+    const prompt = promptFor(new Set([ToolNames.AGENT, ToolNames.READ_FILE]));
 
     expect(prompt).not.toContain('- **Prefer Dedicated Tools:**');
     expect(prompt).not.toContain('- **Background Processes:**');
@@ -1327,6 +1447,10 @@ describe('resident tool gating (#12032)', () => {
   it.each(['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4'])(
     'omits the examples heading when no %s example tools are declared',
     (model) => {
+      vi.stubEnv(
+        'QWEN_CODE_TOOL_CALL_STYLE',
+        model === 'gpt-4' ? 'general' : undefined,
+      );
       const declaredTools = new Set([ToolNames.ASK_USER_QUESTION]);
       expectText(
         corePrompt({ model, declaredTools }),
@@ -1372,7 +1496,7 @@ describe('resident tool gating (#12032)', () => {
     return [guidance, examples];
   }
 
-  it('saves about 1.1k characters of policy text for a file-work allowlist', () => {
+  it('saves about 1.1k characters of policy text for a file-work allowlist when Agent is not bridge-reachable', () => {
     const full = promptFor();
     const trimmed = promptFor(FILE_WORK_TOOLS);
 
@@ -1386,17 +1510,36 @@ describe('resident tool gating (#12032)', () => {
     expect(countExamples(trimmed)).toBe(countExamples(full));
   });
 
+  it('saves only the monitor policy text for a file-work allowlist when Agent is bridge-reachable', () => {
+    // The bridge-intact trimmed session is the default: tool_search/tool_call
+    // are exempt from `tools.eager`, so Agent stays reachable and §4.6 keeps
+    // both Agent bullets. The only policy text that drops is the monitor
+    // line (317 characters at the commit that added this pin) — the
+    // delegation (448) and codebase-search (368) bullets survive. Goes red
+    // if the Agent bullets start dropping in a bridge-intact session (the
+    // §4.6 regression) or if the monitor line stops dropping.
+    const full = promptFor();
+    const trimmed = corePrompt({
+      model: 'gpt-4',
+      declaredTools: FILE_WORK_TOOLS,
+      agentReachable: true,
+    });
+
+    expect(trimmed).toContain('- **Subagent Delegation:**');
+    expect(trimmed).toContain('- **Codebase Search:**');
+    expect(trimmed).not.toContain('- **Monitor Processes:**');
+    const saved = full.length - trimmed.length;
+    expect(saved).toBeGreaterThan(250);
+    expect(saved).toBeLessThan(450);
+    expect(countExamples(trimmed)).toBe(countExamples(full));
+  });
+
   it('keeps the policy text of every tool that is declared', () => {
     // The other half of the invariant: gating must not take guidance for a
     // tool the session does have. Only the bullets whose tools are absent go.
     expectText(
       promptFor(FILE_WORK_TOOLS),
       [
-        `To read files use '${ToolNames.READ_FILE}'`,
-        `To edit files use '${ToolNames.EDIT}'`,
-        `To create files use '${ToolNames.WRITE_FILE}'`,
-        `To search for files use '${ToolNames.GLOB}'`,
-        `To search the content of files, use '${ToolNames.GREP}'`,
         '- **Prefer Dedicated Tools:**',
         '- **File Paths:**',
         '- **Background Processes:**',
@@ -1410,8 +1553,11 @@ describe('resident tool gating (#12032)', () => {
   // session leaves it out of `getFunctionDeclarations()` and therefore out of
   // the prompt snapshot built from it. The bullet has to follow the tool:
   // discovery of a still-deferred `monitor` is the startup reminder's job, and
-  // a policy line for a tool the session cannot call directly is exactly what
-  // #12032 gates away.
+  // usage guidance for a deferred tool is exactly what #12032 gates away.
+  // Agent is the one exception (`agentReachable`): its delegation bullets are
+  // the policy that sends the model to the bridge to discover Agent at all, so
+  // gating them whenever Agent is deferred would turn deferral into silent
+  // removal — no other deferred tool's guidance drives its own discovery.
   it('gates the monitor bullet on the session declaring monitor', () => {
     const withMonitor = new Set<string>([
       ...FILE_WORK_TOOLS,
@@ -1465,58 +1611,91 @@ describe('resident tool gating (#12032)', () => {
   });
 
   it('never names an undeclared tool inside the gated sections', () => {
-    const [guidance, examples] = gatedParts(promptFor(NARROW_TOOLS));
-    expect(guidance).not.toBe('');
-    expect(examples).not.toBe('');
-    const gated = `${guidance}\n${examples}`;
+    // Extracted so the bridge-reachable arm below reads the gated text, the
+    // declared set and the regex exactly as this one does.
+    const leakedNames = (
+      declaredTools: ReadonlySet<string>,
+      agentReachable?: boolean,
+    ) => {
+      const [guidance, examples] = gatedParts(
+        corePrompt({ model: 'gpt-4', declaredTools, agentReachable }),
+      );
+      expect(guidance).not.toBe('');
+      expect(examples).not.toBe('');
+      const gated = `${guidance}\n${examples}`;
 
-    // Mechanical sweep rather than hand-picked assertions: it catches
-    // under-gating (a line that survived and should not have) and, read the
-    // other way with a full set, over-gating.
-    const leaked = Object.values(ToolNames).filter(
-      (name) =>
-        name !== ToolNames.TOOL_CALL &&
-        !NARROW_TOOLS.has(name) &&
-        new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(gated),
-    );
+      // Mechanical sweep rather than hand-picked assertions: it catches
+      // under-gating (a line that survived and should not have) and, read the
+      // other way with a full set, over-gating.
+      return Object.values(ToolNames).filter(
+        (name) =>
+          name !== ToolNames.TOOL_CALL &&
+          !declaredTools.has(name) &&
+          new RegExp(`(?<![a-z_])${name}(?![a-z_])`).test(gated),
+      );
+    };
 
-    expect(leaked).toEqual([]);
+    expect(leakedNames(NARROW_TOOLS)).toEqual([]);
+
+    // The one configuration in which the gated sections may legitimately name
+    // an undeclared tool: a session that withholds `agent` but keeps it
+    // bridge-reachable retains the two Agent bullets (§4.6). Pinned exactly —
+    // a second name leaking through that branch, here or in a future one,
+    // fails this arm instead of shipping.
+    expect(leakedNames(NARROW_TOOLS, true)).toEqual([ToolNames.AGENT]);
   });
 
   it('gates every tool name the gated sections can mention, on every example set', () => {
     const everyTool = new Set<string>(Object.values(ToolNames));
-    const leaked: string[] = [];
 
-    // Withhold one tool at a time, against each model's example set: the
-    // config-independent version of the invariant above, and the check that
-    // would have caught the example notations going ungated.
-    for (const model of ['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4']) {
-      for (const tool of everyTool) {
-        // `ask_user_question` is exempt from `tools.eager`, so it is declared
-        // in practice, and the interaction-mode bullet naming it also carries
-        // the policy for not asking questions — gating that bullet would drop
-        // real guidance. Recorded as residue in the design's §6. `tool_call`
-        // is also the literal protocol marker in every example notation, so a
-        // text scan cannot distinguish that syntax from the bridge tool name.
-        if (
-          tool === ToolNames.ASK_USER_QUESTION ||
-          tool === ToolNames.TOOL_CALL
-        ) {
-          continue;
-        }
-        const declaredTools = new Set(everyTool);
-        declaredTools.delete(tool);
-        const [guidance, examples] = gatedParts(
-          corePrompt({ model, declaredTools }),
+    // Both arms: with `agentReachable` unset nothing withheld may survive,
+    // and with it set the exception is exactly one name wide. Sweeping only
+    // the unset arm would leave the one configuration where the sections may
+    // legitimately name an undeclared tool — the one the new exception branch
+    // creates — outside the invariant the design's §7 item 3 calls the
+    // config-independent guard.
+    for (const agentReachable of [undefined, true]) {
+      const leaked: string[] = [];
+
+      // Withhold one tool at a time, against each model's example set: the
+      // config-independent version of the invariant above, and the check that
+      // would have caught the example notations going ungated.
+      for (const model of ['gpt-4', 'qwen3-coder', 'qwen3-vl', 'gemma4']) {
+        vi.stubEnv(
+          'QWEN_CODE_TOOL_CALL_STYLE',
+          model === 'gpt-4' ? 'general' : undefined,
         );
-        const gated = `${guidance}\n${examples}`;
-        if (new RegExp(`(?<![a-z_])${tool}(?![a-z_])`).test(gated)) {
-          leaked.push(`${model}: ${tool}`);
+        for (const tool of everyTool) {
+          // `ask_user_question` is exempt from `tools.eager`, so it is declared
+          // in practice, and the interaction-mode bullet naming it also carries
+          // the policy for not asking questions — gating that bullet would drop
+          // real guidance. Recorded as residue in the design's §6. `tool_call`
+          // is also the literal protocol marker in every example notation, so a
+          // text scan cannot distinguish that syntax from the bridge tool name.
+          if (
+            tool === ToolNames.ASK_USER_QUESTION ||
+            tool === ToolNames.TOOL_CALL
+          ) {
+            continue;
+          }
+          const declaredTools = new Set(everyTool);
+          declaredTools.delete(tool);
+          const [guidance, examples] = gatedParts(
+            corePrompt({ model, declaredTools, agentReachable }),
+          );
+          const gated = `${guidance}\n${examples}`;
+          if (new RegExp(`(?<![a-z_])${tool}(?![a-z_])`).test(gated)) {
+            leaked.push(`${model}: ${tool}`);
+          }
         }
       }
-    }
 
-    expect(leaked).toEqual([]);
+      // Distinct names, not occurrences: under the reachable arm the surviving
+      // Agent bullet names `agent` on every model's set, and nothing else may.
+      expect([...new Set(leaked.map((entry) => entry.split(': ')[1]))]).toEqual(
+        agentReachable ? [ToolNames.AGENT] : [],
+      );
+    }
   });
 
   it('leaves CodeModeOnly guidance untouched by the declared set', () => {
@@ -1529,21 +1708,24 @@ describe('resident tool gating (#12032)', () => {
     expect(codeModePrompt(new Set([ToolNames.EXEC]))).toBe(codeModePrompt());
   });
 
-  it('takes the declared set from the Config snapshot', () => {
+  it('keeps Agent guidance when Agent is bridge-reachable', () => {
     const base = {
       ...makeConfig({ interactive: true, acp: false }),
       getModel: () => 'gpt-4',
     };
 
-    // The snapshot is the single source `/context` and the request share, so
-    // the prompt must actually read it rather than recompute from a registry.
+    // `/context` and the request share these session snapshots, so the prompt
+    // must read them rather than recompute from a live registry.
     const gated = getMainSessionBaseSystemPrompt({
       ...base,
-      getPromptToolSnapshot: () => FILE_WORK_TOOLS,
+      getPromptToolSnapshot: () =>
+        new Set([...FILE_WORK_TOOLS, ToolNames.TOOL_CALL]),
+      getPromptAgentReachable: () => true,
     });
     const ungated = getMainSessionBaseSystemPrompt(base);
 
-    expect(gated).not.toContain('- **Subagent Delegation:**');
+    expect(gated).toContain('- **Subagent Delegation:**');
+    expect(gated).toContain('- **Codebase Search:**');
     expect(ungated).toContain('- **Subagent Delegation:**');
     expect(gated.length).toBeLessThan(ungated.length);
   });
@@ -1552,7 +1734,6 @@ describe('resident tool gating (#12032)', () => {
 describe('CodeModeOnly tool guidance', () => {
   beforeEach(() => {
     resetPromptEnv('QWEN_CODE_TOOL_CALL_STYLE', 'SANDBOX');
-    vi.mocked(isGitRepository).mockReturnValue(false);
   });
 
   const codeModePrompt = (model = 'gpt-4') =>
@@ -1563,8 +1744,8 @@ describe('CodeModeOnly tool guidance', () => {
       codeModePrompt(),
       [
         'as `tools.<jsName>(args)`',
-        "use the top-level 'tool_search' when available",
-        'Read its returned schema and JavaScript name',
+        'filter `ALL_TOOLS`',
+        'matching signature with `text()`',
         'To read files use `tools.read_file`',
       ],
       ["To read files use 'read_file'"],
@@ -1637,10 +1818,11 @@ describe('CodeModeOnly tool guidance', () => {
   });
 
   it('keeps direct calls and parallelism in Direct mode', () => {
+    vi.stubEnv('QWEN_CODE_TOOL_CALL_STYLE', 'general');
     expectText(
       getCoreSystemPrompt(undefined, 'gpt-4'),
       [
-        "To read files use 'read_file'",
+        'Use a dedicated file or search tool when available.',
         'Call independent tools in parallel; run dependent calls sequentially',
         '[tool_call: run_shell_command for',
       ],
@@ -1823,31 +2005,6 @@ describe('resolvePathFromEnv helper function', () => {
   });
 });
 
-describe('New Applications workflow deferred to skill', () => {
-  beforeEach(() => {
-    vi.resetAllMocks();
-    vi.stubEnv('SANDBOX', undefined);
-  });
-
-  it('system prompt does not contain the full New Applications workflow', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    expectText(
-      getCoreSystemPrompt(),
-      [],
-      [
-        'Autonomously implement and deliver a visually appealing',
-        'Websites (Frontend):',
-        'npx create-react-app',
-      ],
-    );
-  });
-
-  it('system prompt references the new-app skill', () => {
-    vi.mocked(isGitRepository).mockReturnValue(false);
-    expectText(getCoreSystemPrompt(), ['new-app', '## New Applications']);
-  });
-});
-
 describe('getCompressionPrompt', () => {
   it('uses the <state_snapshot> XML envelope with all 9 required section tags', () => {
     const prompt = getCompressionPrompt();
@@ -1947,12 +2104,11 @@ describe('assembleSystemPrompt', () => {
       base: 'BASE',
       contextFiles: 'CONTEXT_FILES',
       appendPrompt: 'APPEND',
-      gitStatus: 'GIT_STATUS',
       autoMemory: 'AUTO_MEMORY',
     });
 
     expect(result).toBe(
-      'BASE\n\n---\n\nCONTEXT_FILES\n\n---\n\nAPPEND\n\nGIT_STATUS\n\n---\n\nAUTO_MEMORY',
+      'BASE\n\n---\n\nCONTEXT_FILES\n\n---\n\nAPPEND\n\n---\n\nAUTO_MEMORY',
     );
   });
 
@@ -1963,7 +2119,6 @@ describe('assembleSystemPrompt', () => {
         base: 'BASE',
         contextFiles: '',
         appendPrompt: '   ',
-        gitStatus: null,
         autoMemory: '',
       }),
     ).toBe('BASE');
@@ -1977,19 +2132,6 @@ describe('assembleSystemPrompt', () => {
     });
 
     expect(result).toBe('BASE\n\n---\n\nAPPEND\n\n---\n\nAUTO_MEMORY');
-  });
-
-  it('keeps the volatile auto-memory slot last even after git status', () => {
-    const result = assembleSystemPrompt({
-      base: 'BASE',
-      gitStatus: 'GIT_STATUS',
-      autoMemory: 'AUTO_MEMORY',
-    });
-
-    expect(result.endsWith('\n\n---\n\nAUTO_MEMORY')).toBe(true);
-    expect(result.indexOf('GIT_STATUS')).toBeLessThan(
-      result.indexOf('AUTO_MEMORY'),
-    );
   });
 
   it('matches the composition getCoreSystemPrompt produces for the same inputs', () => {

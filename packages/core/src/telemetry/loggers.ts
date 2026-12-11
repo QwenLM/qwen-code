@@ -24,7 +24,6 @@ import {
   EVENT_EXTENSION_ENABLE,
   EVENT_IDE_CONNECTION,
   EVENT_TOOL_CALL,
-  EVENT_REPEATED_TOOL_FAILURE_GUARD,
   EVENT_USER_PROMPT,
   EVENT_USER_RETRY,
   EVENT_FLASH_FALLBACK,
@@ -82,8 +81,8 @@ import {
   recordGoalStateMetrics,
   recordTokenUsageMetrics,
   recordToolCallMetrics,
+  recordToolResultSizeMetrics,
   recordToolExecutionMetrics,
-  recordRepeatedToolFailureGuardMetrics,
   recordArenaSessionStartedMetrics,
   recordArenaAgentCompletedMetrics,
   recordArenaSessionEndedMetrics,
@@ -103,13 +102,13 @@ import type {
   IdeConnectionEvent,
   StartSessionEvent,
   ToolCallEvent,
+  ToolResultSizeEvent,
+  ToolResultPersistedEvent,
   UserPromptEvent,
   UserRetryEvent,
   FlashFallbackEvent,
   NextSpeakerCheckEvent,
   LoopDetectedEvent,
-  RepeatedToolFailureGuardEvent,
-  LoopDetectionDisabledEvent,
   SlashCommandEvent,
   ConversationFinishedEvent,
   KittySequenceOverflowEvent,
@@ -153,6 +152,10 @@ import type {
 import type { HookCallEvent } from './types.js';
 import type { UiEvent, UiSubagentIdentity } from './uiTelemetry.js';
 import { uiTelemetryService } from './uiTelemetry.js';
+import {
+  recordPromptHookTiming,
+  recordToolApiTiming,
+} from './tool-duration.js';
 import { apiActivityTracker } from './api-activity-tracker.js';
 import { recordTokenUsageFromApiResponseBestEffort } from '../services/tokenUsageService.js';
 import { isChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
@@ -172,6 +175,41 @@ function getCommonAttributes(config: Config): LogAttributes {
 function recordUiTelemetryEventToChat(config: Config, uiEvent: UiEvent): void {
   if (isChatRecordingSuppressed()) return;
   config.getChatRecordingService()?.recordUiTelemetryEvent(uiEvent);
+}
+
+type ApiUiEvent =
+  | (Omit<ApiResponseEvent, 'event.name'> & {
+      'event.name': typeof EVENT_API_RESPONSE;
+    })
+  | (Omit<ApiErrorEvent, 'event.name'> & {
+      'event.name': typeof EVENT_API_ERROR;
+    });
+
+function recordApiUiEventToChat(
+  config: Config,
+  event: ApiUiEvent,
+  classifierOwner: ReturnType<typeof recordToolApiTiming>,
+): void {
+  if (classifierOwner) {
+    // Replay the classifier's metrics under the owning call without saving
+    // its private response or provider error text.
+    const replayEvent = {
+      ...event,
+      ...classifierOwner,
+      permission_classifier: true,
+    };
+    if (replayEvent['event.name'] === EVENT_API_RESPONSE) {
+      delete replayEvent.response_text;
+      delete replayEvent.ttft_ms;
+      delete replayEvent.generation_ms;
+      delete replayEvent.first_visible_offset_ms;
+    } else {
+      replayEvent.error_message = '';
+    }
+    recordUiTelemetryEventToChat(config, replayEvent as UiEvent);
+  } else if (!isInternalPromptId(event.prompt_id)) {
+    recordUiTelemetryEventToChat(config, event as UiEvent);
+  }
 }
 
 export { getCommonAttributes };
@@ -373,6 +411,54 @@ export function logToolCall(config: Config, event: ToolCallEvent): void {
   });
 }
 
+export function logToolResultSize(
+  config: Config,
+  event: ToolResultSizeEvent,
+): void {
+  runToolTelemetrySink(() => {
+    QwenLogger.getInstance(config)?.logToolResultSizeEvent(event);
+  });
+  if (!isTelemetrySdkInitialized()) return;
+  runToolTelemetrySink(() => {
+    logs.getLogger(SERVICE_NAME).emit({
+      body: `Tool result size: ${event.function_name} (${event.layer}).`,
+      attributes: {
+        ...getCommonAttributes(config),
+        ...event,
+        'event.name': `${SERVICE_NAME}.${event['event.name']}`,
+      },
+    });
+  });
+  if (event.layer === 'injection')
+    runToolTelemetrySink(() => {
+      recordToolResultSizeMetrics(config, event);
+    });
+}
+
+export function logToolResultPersisted(
+  config: Config,
+  event: ToolResultPersistedEvent,
+): void {
+  // Output paths stay local; this event's public sinks carry numbers only.
+  runToolTelemetrySink(() => {
+    QwenLogger.getInstance(config)?.logToolResultPersistedEvent(event);
+  });
+  if (!isTelemetrySdkInitialized()) return;
+  runToolTelemetrySink(() => {
+    logs.getLogger(SERVICE_NAME).emit({
+      body: `Tool result persisted: ${event.tool_name}.`,
+      attributes: {
+        ...getCommonAttributes(config),
+        'event.name': `${SERVICE_NAME}.tool_result_persisted`,
+        'event.timestamp': event['event.timestamp'],
+        tool_name: event.tool_name,
+        bytes_written: event.bytes_written,
+        prompt_id: event.prompt_id,
+      },
+    });
+  });
+}
+
 export function logToolOutputTruncated(
   config: Config,
   event: ToolOutputTruncatedEvent,
@@ -539,8 +625,13 @@ export function logApiError(
   sessionId?: string,
   uiSubagentIdentity?: UiSubagentIdentity,
 ): void {
+  const ownerSessionId = config.getSessionId();
+  const overlapAdjustment = recordPromptHookTiming(ownerSessionId, event);
   const uiEvent = {
     ...event,
+    ...(overlapAdjustment
+      ? { tool_api_overlap_adjustment: overlapAdjustment }
+      : {}),
     ...(uiSubagentIdentity
       ? {
           subagent_id: uiSubagentIdentity.id,
@@ -550,14 +641,13 @@ export function logApiError(
       : {}),
     'event.name': EVENT_API_ERROR,
     'event.timestamp': new Date().toISOString(),
-  } as UiEvent;
-  uiTelemetryService.addEvent(uiEvent, config.getSessionId());
+  } satisfies ApiUiEvent;
+  uiTelemetryService.addEvent(uiEvent as UiEvent, ownerSessionId);
+  const classifierOwner = recordToolApiTiming(ownerSessionId, event);
   // Feed the daemon-status model-API-health charts: one model API error per
   // failed attempt, drained per live model round by the ACP MessageEmitter.
   apiActivityTracker.recordError();
-  if (!isInternalPromptId(event.prompt_id)) {
-    recordUiTelemetryEventToChat(config, uiEvent);
-  }
+  recordApiUiEventToChat(config, uiEvent, classifierOwner);
   QwenLogger.getInstance(config)?.logApiErrorEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
@@ -624,8 +714,17 @@ export function logApiResponse(
   sessionId?: string,
   uiSubagentIdentity?: UiSubagentIdentity,
 ): void {
+  const { first_visible_offset_ms, ...apiEvent } = event;
+  const ownerSessionId = config.getSessionId();
+  const overlapAdjustment = recordPromptHookTiming(ownerSessionId, event);
   const uiEvent = {
-    ...event,
+    ...apiEvent,
+    ...(overlapAdjustment
+      ? { tool_api_overlap_adjustment: overlapAdjustment }
+      : {}),
+    ...(first_visible_offset_ms === undefined
+      ? {}
+      : { first_visible_offset_ms }),
     ...(uiSubagentIdentity
       ? {
           subagent_id: uiSubagentIdentity.id,
@@ -635,19 +734,18 @@ export function logApiResponse(
       : {}),
     'event.name': EVENT_API_RESPONSE,
     'event.timestamp': new Date().toISOString(),
-  } as UiEvent;
-  uiTelemetryService.addEvent(uiEvent, config.getSessionId());
-  if (!isInternalPromptId(event.prompt_id)) {
-    if (config.getUsageStatisticsEnabled()) {
-      recordTokenUsageFromApiResponseBestEffort(config, event);
-    }
-    recordUiTelemetryEventToChat(config, uiEvent);
+  } satisfies ApiUiEvent;
+  uiTelemetryService.addEvent(uiEvent as UiEvent, ownerSessionId);
+  const classifierOwner = recordToolApiTiming(ownerSessionId, event);
+  if (config.getUsageStatisticsEnabled()) {
+    recordTokenUsageFromApiResponseBestEffort(config, event);
   }
+  recordApiUiEventToChat(config, uiEvent, classifierOwner);
   QwenLogger.getInstance(config)?.logApiResponseEvent(event);
   if (!isTelemetrySdkInitialized()) return;
   const attributes: LogAttributes = {
     ...getCommonAttributes(config),
-    ...event,
+    ...apiEvent,
     ...(sessionId ? { 'session.id': sessionId } : {}),
     'event.name': EVENT_API_RESPONSE,
     'event.timestamp': new Date().toISOString(),
@@ -692,11 +790,8 @@ export function logApiResponse(
 export function logLoopDetected(
   config: Config,
   event: LoopDetectedEvent,
-  options: { recordToQwenLogger?: boolean } = {},
 ): void {
-  if (options.recordToQwenLogger !== false) {
-    QwenLogger.getInstance(config)?.logLoopDetectedEvent(event);
-  }
+  QwenLogger.getInstance(config)?.logLoopDetectedEvent(event);
   if (!isTelemetrySdkInitialized()) return;
 
   const attributes: LogAttributes = {
@@ -710,53 +805,6 @@ export function logLoopDetected(
     attributes,
   };
   logger.emit(logRecord);
-}
-
-export function logRepeatedToolFailureGuard(
-  event: RepeatedToolFailureGuardEvent,
-): void {
-  // Deployment cohort and service version come from the OpenTelemetry
-  // Resource, which is attached to both the logger and meter providers.
-  runToolTelemetrySink(() => {
-    if (isTelemetrySdkInitialized()) {
-      const logger = logs.getLogger(SERVICE_NAME);
-      logger.emit({
-        body: `Repeated tool failure guard decision: ${event.decision}.`,
-        attributes: {
-          ...event,
-          'event.name': EVENT_REPEATED_TOOL_FAILURE_GUARD,
-        },
-      });
-    }
-  });
-  runToolTelemetrySink(() => {
-    recordRepeatedToolFailureGuardMetrics({
-      route: event.route,
-      mode: event.mode,
-      phase_before: event.phase_before,
-      phase_after: event.phase_after,
-      decision: event.decision,
-      failure_count_bucket: event.failure_count_bucket,
-      batch_count_bucket: event.batch_count_bucket,
-      ...(event.reset_reason !== undefined
-        ? { reset_reason: event.reset_reason }
-        : {}),
-      ...(event.terminal_status !== undefined
-        ? { terminal_status: event.terminal_status }
-        : {}),
-      ...(event.execution_status !== undefined
-        ? { execution_status: event.execution_status }
-        : {}),
-      ...(event.tool_type !== undefined ? { tool_type: event.tool_type } : {}),
-    });
-  });
-}
-
-export function logLoopDetectionDisabled(
-  config: Config,
-  _event: LoopDetectionDisabledEvent,
-): void {
-  QwenLogger.getInstance(config)?.logLoopDetectionDisabledEvent();
 }
 
 export function logNextSpeakerCheck(

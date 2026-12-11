@@ -46,7 +46,10 @@ import {
   formatStopHookBlockingCapWarning,
 } from '../hooks/stopHookCap.js';
 import { toModelVisibleSubagentResult } from './subagent-result.js';
-import { runWithAgentContext } from './runtime/agent-context.js';
+import {
+  runWithAgentContext,
+  runWithAgentLaunchPromptId,
+} from './runtime/agent-context.js';
 import {
   createApprovalModeOverride,
   stampBackgroundPromptPolicy,
@@ -77,7 +80,9 @@ import {
 } from './runtime/agent-core.js';
 import { toolConfigAllowsSkill } from './runtime/subagent-plan-tool-policy.js';
 import { ToolMode } from '../tools/code-mode.js';
+import { toolSearchBridgeSentence } from '../skills/bundled-reference.js';
 import { ToolNames } from '../tools/tool-names.js';
+import { isDirectToolBridgeAvailable } from '../tools/tool-search.js';
 import type {
   AgentExternalInput,
   PromptConfig,
@@ -440,11 +445,21 @@ function buildRecoveredNotice(count: number): string {
     : `Restored ${count} background agents from this session. Open Background tasks to inspect them.`;
 }
 
-function buildRecoveredModelNotice(count: number): string {
+function buildRecoveredModelNotice(
+  count: number,
+  listAgentsAvailable: boolean,
+  bridgeAvailable: boolean,
+): string {
+  const restored = `${count} background agent${count === 1 ? ' was' : 's were'} restored from this session.`;
+  // Without list_agents the model has no way to learn the restored agents'
+  // ids, so offer no instruction it cannot follow.
+  if (!listAgentsAvailable) return restored;
   return (
-    `${count} background agent${count === 1 ? ' was' : 's were'} restored ` +
-    `from this session. Use list_agents to inspect ${count === 1 ? 'it' : 'them'} ` +
-    'and send_message with a task_id to continue one.'
+    `${restored} Use list_agents to inspect ${count === 1 ? 'it' : 'them'} ` +
+    'and send_message with a task_id to continue one.' +
+    (bridgeAvailable
+      ? ` In Direct mode: ${toolSearchBridgeSentence(ToolNames.LIST_AGENTS)}`
+      : '')
   );
 }
 
@@ -565,6 +580,8 @@ export class BackgroundAgentResumeService {
           )
         ) {
           retainedStateBlockedReason = TRANSCRIPT_IDENTITY_BLOCKED_REASON;
+        } else if (meta.resumeBlockedReason) {
+          retainedStateBlockedReason = meta.resumeBlockedReason;
         } else if (
           meta.isolation === 'container' ||
           meta.executionBackend !== undefined
@@ -744,6 +761,10 @@ export class BackgroundAgentResumeService {
       );
       return undefined;
     }
+    if (meta.resumeBlockedReason) {
+      entry.resumeBlockedReason = meta.resumeBlockedReason;
+      return undefined;
+    }
     if (meta.isolation === 'container' || meta.executionBackend !== undefined) {
       entry.resumeBlockedReason = CONTAINER_EXECUTION_BLOCKED_REASON;
       return undefined;
@@ -866,6 +887,8 @@ export class BackgroundAgentResumeService {
       registry.register({
         ...existing,
         status: 'running',
+        // The replacement runtime uses the session's current workspace.
+        workspacePinned: false,
         abortController: bgAbortController,
         endTime: undefined,
         result: undefined,
@@ -1152,6 +1175,7 @@ export class BackgroundAgentResumeService {
         subagentType: target.agentName,
         isBackgrounded: true,
         status: 'running',
+        workspacePinned: false,
         abortController: bgAbortController,
         endTime: undefined,
         result: undefined,
@@ -1469,10 +1493,15 @@ export class BackgroundAgentResumeService {
         const body = () =>
           runBody(turnContextState, turnAbortController, fireStartHook);
         const framedRunBody = () =>
-          runWithAgentContext(
-            meta.agentId,
-            body,
-            normalizeResumedAgentDepth(meta.depth),
+          runWithAgentLaunchPromptId(
+            meta.parentSessionId,
+            meta.rootPromptId,
+            () =>
+              runWithAgentContext(
+                meta.agentId,
+                body,
+                normalizeResumedAgentDepth(meta.depth),
+              ),
           );
         const invocationRunBody = () =>
           runWithInvocationContext(undefined, framedRunBody);
@@ -1624,7 +1653,12 @@ export class BackgroundAgentResumeService {
   }
 
   buildRecoveredBackgroundAgentsModelNotice(count: number): string {
-    return buildRecoveredModelNotice(count);
+    const registry = this.config.getToolRegistry?.();
+    return buildRecoveredModelNotice(
+      count,
+      !!registry?.getAllToolNames().includes(ToolNames.LIST_AGENTS),
+      !!registry && isDirectToolBridgeAvailable(registry),
+    );
   }
 
   private async resolveResumeTarget(
@@ -1970,9 +2004,10 @@ export class BackgroundAgentResumeService {
         );
 
         const typedStopOutput = stopHookOutput as StopHookOutput | undefined;
+        const continuation = typedStopOutput?.getContinuationReason();
         if (
-          !typedStopOutput?.isBlockingDecision() &&
-          !typedStopOutput?.shouldStopExecution()
+          continuation === undefined ||
+          subagent.getTerminateMode() === AgentTerminateMode.HOOK_STOPPED
         ) {
           return undefined;
         }
@@ -1989,10 +2024,7 @@ export class BackgroundAgentResumeService {
         }
 
         const continueContext = new ContextState();
-        continueContext.set(
-          'task_prompt',
-          typedStopOutput.getEffectiveReason(),
-        );
+        continueContext.set('task_prompt', continuation);
         continueContext.set('hook_context', '');
         await subagent.execute(continueContext, signal, {
           resetStats: false,

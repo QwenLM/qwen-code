@@ -12,6 +12,7 @@ import type {
   DaemonWorkspaceProviderStatus,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
+import { isDiscontinuedSettingsModel } from '../../utils/composerModels';
 import styles from './ModelManagementSection.module.css';
 
 export interface ModelDeleteTarget {
@@ -144,6 +145,16 @@ export function ModelManagementSection({
       isRuntime: false,
     });
   }
+  // Settings is the third surface that has to drop the discontinued built-in
+  // OAuth entry, so it asks the shared policy rather than restating it. The
+  // filter runs on the merged list, not on `providers`, because the loop above
+  // recreates the row from a persisted configuration after the provider input
+  // has been read (issue #13965).
+  for (const provider of displayProviders) {
+    provider.models = provider.models.filter(
+      (model) => !isDiscontinuedSettingsModel(provider, model),
+    );
+  }
   const hasModels = displayProviders.some((p) => p.models.length > 0);
   const currentRowKey = findCurrentRowKey(providers, currentModelId);
 
@@ -199,7 +210,11 @@ export function ModelManagementSection({
                 <div className={styles.modelRow} key={rowKey}>
                   <div className={styles.modelInfo}>
                     <span className={styles.modelName}>
-                      {model.name || model.baseModelId}
+                      {model.name && model.name !== model.baseModelId ? (
+                        model.name
+                      ) : (
+                        <bdi dir="ltr">{model.baseModelId}</bdi>
+                      )}
                     </span>
                     {current && (
                       <span className={styles.currentBadge}>
@@ -217,9 +232,9 @@ export function ModelManagementSection({
                       </span>
                     )}
                     {model.name && model.name !== model.baseModelId && (
-                      <span className={styles.modelId}>
+                      <bdi className={styles.modelId} dir="ltr">
                         {model.baseModelId}
-                      </span>
+                      </bdi>
                     )}
                     {model.description && (
                       <div className={styles.modelDescription}>
@@ -227,9 +242,9 @@ export function ModelManagementSection({
                       </div>
                     )}
                     {model.baseUrl && (
-                      <span className={styles.modelBaseUrl}>
+                      <bdi className={styles.modelBaseUrl} dir="ltr">
                         {model.baseUrl.split(/[?#]/)[0]}
-                      </span>
+                      </bdi>
                     )}
                     {(model.contextLimit ||
                       model.modalities ||
@@ -429,7 +444,7 @@ function ModelWindowEditor({
       }}
     >
       <Field>
-        <FieldLabel htmlFor={id}>{t('auth.advanced.contextWindow')}</FieldLabel>
+        <FieldLabel htmlFor={id}>{t('settings.models.editWindow')}</FieldLabel>
         <Input
           id={id}
           value={value}

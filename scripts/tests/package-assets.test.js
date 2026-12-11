@@ -17,6 +17,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import {
@@ -24,7 +26,22 @@ import {
   reviewSourceDigestForBuild,
 } from '../copy_bundle_assets.js';
 import { copyFiles } from '../copy_files.js';
-import { preparePackage } from '../prepare-package.js';
+import {
+  nativeStageLockRoot,
+  preparePackage,
+  swapStagedNativeDir,
+} from '../prepare-package.js';
+import {
+  NPM_BUN_OPTIONAL_DEPENDENCIES,
+  NPM_OPENTUI_NATIVE_ASSETS,
+  OPENTUI_COMMON_ASSETS,
+} from '../opentui-package-assets.js';
+import {
+  NATIVE_PLATFORM_PACKAGES,
+  NATIVE_PLATFORM_SPECS,
+  NATIVE_VENDOR_TOOLS,
+} from '../release-packages.mjs';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const realReadFileSync = fs.readFileSync;
 const realReaddirSync = fs.readdirSync;
@@ -45,6 +62,7 @@ describe('package asset scripts', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     for (const tempDir of tempDirs.splice(0)) {
+      rmSync(nativeStageLockRoot(tempDir), { force: true, recursive: true });
       rmSync(tempDir, { force: true, recursive: true });
     }
   });
@@ -569,12 +587,12 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
-  // chmod is the only lever this case has: on Windows it is a no-op, and a
-  // root user reads through it, so the branch under test is unreachable
-  // there. The case skips rather than running into the other branch — a
-  // readable tree, stamped as usual — and failing red against the no-stamp
-  // assertion.
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  // chmod is the only lever this case has: on Windows it is a no-op, and
+  // root with its DAC capabilities reads through it, so the branch under
+  // test is unreachable there. The case skips rather than running into the
+  // other branch — a readable tree, stamped as usual — and failing red
+  // against the no-stamp assertion.
+  it.skipIf(!arePermissionBitsEnforced())(
     'refuses when a digest root exists but cannot be listed',
     () => {
       // The root-level arm of the unlistable-directory refusal: with the
@@ -638,7 +656,7 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
-  it('copies the HTML export renderer into the published package', () => {
+  it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(
@@ -654,73 +672,40 @@ describe('package asset scripts', () => {
     stubConsole();
 
     copyBundleAssets({ root: rootDir });
+    createOpenTuiArtifacts(rootDir);
     preparePackage({ rootDir, requireNativeAudioCapture: false });
 
     expect(
-      readFileSync(
-        path.join(rootDir, 'dist', 'export-transcript-document.js'),
-        'utf8',
-      ),
-    ).toBe('window.QwenExportRenderer = true;');
+      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.js')),
+    ).toBe(false);
     expect(
-      readFileSync(
-        path.join(rootDir, 'dist', 'export-transcript-document.css'),
-        'utf8',
-      ),
-    ).toBe('body{color:red}');
+      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.css')),
+    ).toBe(false);
     const distPackageJson = JSON.parse(
       readFileSync(path.join(rootDir, 'dist', 'package.json'), 'utf8'),
     );
-    expect(distPackageJson.files).toContain('export-transcript-document.js');
-    expect(distPackageJson.files).toContain('export-transcript-document.css');
+    expect(distPackageJson.files).not.toContain(
+      'export-transcript-document.js',
+    );
+    expect(distPackageJson.files).not.toContain(
+      'export-transcript-document.css',
+    );
     expect(distPackageJson.files).toContain('execution-worker.js');
     expect(distPackageJson.files).toContain('mem0');
-  });
-
-  it('names the missing stylesheet when only the renderer JS was built', () => {
-    const rootDir = createFixtureRoot();
-    writeFile(
-      rootDir,
-      'packages/web-templates/src/export-html/dist/export-transcript-document.js',
-      'window.QwenExportRenderer = true;',
-    );
-    stubConsole();
-
-    copyBundleAssets({ root: rootDir });
-
-    const warning = console.warn.mock.calls
-      .map(([message]) => String(message))
-      .find((message) => message.includes('HTML export renderer assets'));
-    // The reachable way into that branch with the JS present is a stale
-    // web-templates build, so the warning has to name the CSS that is actually
-    // missing rather than send the operator looking for a JS file that exists.
-    expect(warning).toContain(
-      path.join(
-        rootDir,
-        'packages',
-        'web-templates',
-        'src',
-        'export-html',
-        'dist',
-        'export-transcript-document.css',
-      ),
-    );
-    expect(warning).not.toContain('export-transcript-document.js');
-    // All-or-nothing stays: prepare-package.js requires both artifacts, so the
-    // renderer JS that *was* found must not be half-published into dist/.
-    expect(
-      existsSync(path.join(rootDir, 'dist', 'export-transcript-document.js')),
-    ).toBe(false);
+    expect(distPackageJson.files).toContain('generated-ui');
   });
 
   it.each([
     'execution-worker.js',
     'mem0/main.js',
     'mem0/write-confirmation.js',
+    'generated-ui/main.js',
+    'generated-ui/app.html',
+    'generated-ui/skills/generated-ui/SKILL.md',
+    'generated-ui/THIRD_PARTY_NOTICES.txt',
     'sandboxBwrapRelay.js',
     'sandboxLandlockRelay.js',
     'sandboxFileWorker.js',
-    'export-transcript-document.css',
   ])('fails packaging when the published %s is missing', (missingArtifact) => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
@@ -791,7 +776,7 @@ describe('package asset scripts', () => {
     },
   );
 
-  it('copies Computer Use platform references to both CLI and core distributions', () => {
+  it('copies bundled skill references to both CLI and core distributions', () => {
     const rootDir = createFixtureRoot();
     const coreDir = path.join(rootDir, 'packages', 'core');
     const resources = [
@@ -802,7 +787,7 @@ describe('package asset scripts', () => {
     for (const resource of resources) {
       writeFile(
         rootDir,
-        `packages/core/src/skills/bundled/computer-use/${resource}`,
+        `packages/core/src/skills/bundled/fixture-skill/${resource}`,
         resource,
       );
     }
@@ -812,13 +797,13 @@ describe('package asset scripts', () => {
     for (const resource of resources) {
       expect(
         readFileSync(
-          path.join(rootDir, 'dist/bundled/computer-use', resource),
+          path.join(rootDir, 'dist/bundled/fixture-skill', resource),
           'utf8',
         ),
       ).toBe(resource);
       expect(
         readFileSync(
-          path.join(coreDir, 'dist/src/skills/bundled/computer-use', resource),
+          path.join(coreDir, 'dist/src/skills/bundled/fixture-skill', resource),
           'utf8',
         ),
       ).toBe(resource);
@@ -989,6 +974,1026 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
+  it('copies helper binaries without vendor/<helper> build inputs or sources', () => {
+    const rootDir = createFixtureRoot();
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/Cargo.toml',
+      '[package]\nname = "qwen-session-scan"\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/Cargo.lock',
+      'version = 4\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/.gitignore',
+      '/target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/target/release/qwen-session-scan',
+      'scratch-target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/src/main.rs',
+      'fn main() {}\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
+      'binary\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/COPYING',
+      'license\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/ripgrep/COPYING',
+      'ripgrep-license\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/landlock-run/src/qwen-landlock-run.c',
+      'int main(void) { return 0; }\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/landlock-run/x64-linux/qwen-landlock-run',
+      'binary\n',
+    );
+    stubConsole();
+
+    copyBundleAssets({ root: rootDir });
+
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'session-scan',
+          'x64-linux',
+          'qwen-session-scan',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(
+        path.join(rootDir, 'dist', 'vendor', 'session-scan', 'COPYING'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep', 'COPYING')),
+    ).toBe(true);
+    for (const skipped of [
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]) {
+      expect(
+        existsSync(
+          path.join(rootDir, 'dist', 'vendor', 'session-scan', skipped),
+        ),
+      ).toBe(false);
+    }
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'landlock-run',
+          'x64-linux',
+          'qwen-landlock-run',
+        ),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run', 'src')),
+    ).toBe(false);
+  });
+
+  it('rejects npm packaging when a required native platform binary is missing', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    stubConsole();
+    rmSync(
+      path.join(
+        rootDir,
+        'packages',
+        'core',
+        'vendor',
+        'session-scan',
+        'arm64-darwin',
+        'qwen-session-scan',
+      ),
+    );
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(
+      /Required native binary not found for @qwen-code\/native-darwin-arm64/,
+    );
+  });
+
+  it('keeps preparePackage idempotent on the dist/vendor fallback source when packages/core/vendor is absent', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    rmSync(path.join(rootDir, 'packages', 'core', 'vendor'), {
+      recursive: true,
+      force: true,
+    });
+    stubConsole();
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
+      false,
+    );
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        expect(
+          existsSync(
+            path.join(
+              rootDir,
+              'dist-native',
+              spec.id,
+              'vendor',
+              tool,
+              spec.vendorDir,
+              binaryName(spec.os),
+            ),
+          ),
+        ).toBe(true);
+      }
+    }
+  });
+
+  it('preserves completed dist-native on swap failure rollback and serializes concurrent preparePackage calls', async () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    rmSync(path.join(rootDir, 'packages', 'core', 'vendor'), {
+      recursive: true,
+      force: true,
+    });
+    stubConsole();
+
+    // Process B completes first on the dist/vendor fallback layout.
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    const nativeOutDir = path.join(rootDir, 'dist-native');
+
+    // Simulate Process A attempting to swap after its staging dir vanished:
+    // rollback must restore Process B's completed dist-native so all 5
+    // packages survive and a subsequent preparePackage still succeeds.
+    const vanishedStaging = path.join(rootDir, '.dist-native-staging-vanished');
+    expect(() => swapStagedNativeDir(vanishedStaging, nativeOutDir)).toThrow(
+      /ENOENT/,
+    );
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    // Simulate Process A having staged into its own unique directory while B
+    // completed: A's swap replaces dist-native cleanly without deleting it.
+    const stagingA = path.join(rootDir, '.dist-native-staging-procA');
+    fs.cpSync(nativeOutDir, stagingA, { recursive: true });
+    writeFile(
+      rootDir,
+      '.dist-native-staging-procA/linux-x64/marker.txt',
+      'from-A',
+    );
+    swapStagedNativeDir(stagingA, nativeOutDir);
+    expect(
+      readFileSync(path.join(nativeOutDir, 'linux-x64', 'marker.txt'), 'utf8'),
+    ).toBe('from-A');
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+
+    // Run two real child processes calling preparePackage concurrently on the
+    // same fallback checkout: both must succeed and leave all 5 packages intact.
+    const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
+    const runChild = () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+    const results = await Promise.all([runChild(), runChild()]);
+    for (const res of results) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+  });
+
+  it('recovers from an interrupted swap backup, partial dist/vendor cleanup, and contended stale-lock reclamation', async () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    rmSync(path.join(rootDir, 'packages', 'core', 'vendor'), {
+      recursive: true,
+      force: true,
+    });
+    stubConsole();
+
+    // 1. Complete initial fallback preparePackage (strips dist/vendor/{ripgrep,session-scan,landlock-run}).
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    const nativeOutDir = path.join(rootDir, 'dist-native');
+
+    // 2. Simulate crash mid-swap: dist-native moved to .dist-native-backup,
+    //    leftover staging dir, and a dead-socket active ticket left behind.
+    const deadEndpoint = (slug) =>
+      process.platform === 'win32'
+        ? `\\\\.\\pipe\\qwen-native-lock-dead-${slug}`
+        : `.s-dead-${slug}`;
+    const lockRoot = nativeStageLockRoot(rootDir);
+    fs.renameSync(nativeOutDir, path.join(rootDir, '.dist-native-backup'));
+    mkdirSync(path.join(rootDir, '.dist-native-staging-crashed'), {
+      recursive: true,
+    });
+    mkdirSync(lockRoot, { recursive: true });
+    writeFileSync(
+      path.join(lockRoot, '000000000000099.lock'),
+      JSON.stringify({ endpoint: deadEndpoint('crashed-holder') }) + '\n',
+    );
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(existsSync(path.join(lockRoot, '000000000000099.done'))).toBe(true);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+
+    // 3. Simulate crash mid-cleanup: dist/vendor/ripgrep/COPYING deleted while
+    //    rg files, session-scan, and landlock-run remain. Retry must recover
+    //    COPYING from same-version dist-native and finish cleaning dist/vendor.
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      if (!spec.requiredTools.includes('ripgrep')) continue;
+      const rgLeaf = spec.os === 'win32' ? 'rg.exe' : 'rg';
+      writeFile(
+        rootDir,
+        `dist/vendor/ripgrep/${spec.vendorDir}/${rgLeaf}`,
+        `${spec.id}-ripgrep`,
+      );
+    }
+    writeFile(
+      rootDir,
+      'dist/vendor/session-scan/x64-linux/qwen-session-scan',
+      'leftover-ss',
+    );
+    writeFile(
+      rootDir,
+      'dist/vendor/landlock-run/x64-linux/qwen-landlock-run',
+      'leftover-ll',
+    );
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
+      false,
+    );
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan')),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run')),
+    ).toBe(false);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+      if (spec.requiredTools.includes('ripgrep')) {
+        expect(
+          existsSync(
+            path.join(nativeOutDir, spec.id, 'vendor', 'ripgrep', 'COPYING'),
+          ),
+          `${spec.id} COPYING`,
+        ).toBe(true);
+      }
+    }
+
+    // Missing COPYING across every valid same-version source must fail closed.
+    rmSync(
+      path.join(nativeOutDir, 'linux-x64', 'vendor', 'ripgrep', 'COPYING'),
+    );
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(
+      /Required native asset not found for @qwen-code\/native-linux-x64: vendor\/ripgrep\/COPYING/,
+    );
+    writeFile(rootDir, 'dist-native/linux-x64/vendor/ripgrep/COPYING', 'MIT\n');
+
+    // 4. Reject reusing an older version's dist-native when root version bumps
+    //    and a required binary is missing from the new dist/vendor inputs.
+    const rootPkgPath = path.join(rootDir, 'package.json');
+    const prevRootPkg = readFileSync(rootPkgPath, 'utf8');
+    const bumpedRootPkg = JSON.parse(prevRootPkg);
+    bumpedRootPkg.version = '0.17.1';
+    writeFileSync(rootPkgPath, JSON.stringify(bumpedRootPkg, null, 2));
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        if (spec.id === 'linux-x64' && tool === 'session-scan') continue;
+        writeFile(
+          rootDir,
+          `dist/vendor/${tool}/${spec.vendorDir}/${binaryName(spec.os)}`,
+          `0.17.1-${spec.id}-${tool}`,
+        );
+        for (const extra of extraFiles) {
+          writeFile(rootDir, `dist/vendor/${tool}/${extra}`, 'MIT\n');
+        }
+      }
+    }
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(
+      /Required native binary not found for @qwen-code\/native-linux-x64: vendor\/session-scan\/x64-linux\/qwen-session-scan/,
+    );
+    writeFileSync(rootPkgPath, prevRootPkg);
+    rmSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(path.join(rootDir, 'dist', 'vendor', 'session-scan'), {
+      recursive: true,
+      force: true,
+    });
+    rmSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run'), {
+      recursive: true,
+      force: true,
+    });
+
+    // 5. Simulate 4 concurrent processes contending on reclaiming the same
+    //    dead active ticket: each marks only the dead generation done without
+    //    ever evicting a live contender's higher ticket.
+    writeFileSync(
+      path.join(lockRoot, '000000000000500.lock'),
+      JSON.stringify({ endpoint: deadEndpoint('contended-500') }) + '\n',
+    );
+    const prepareUrl = new URL('../prepare-package.js', import.meta.url).href;
+    const runChild = () =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+    const contended = await Promise.all([
+      runChild(),
+      runChild(),
+      runChild(),
+      runChild(),
+    ]);
+    for (const res of contended) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+    expect(existsSync(path.join(lockRoot, '000000000000500.done'))).toBe(true);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      expect(
+        existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+        spec.id,
+      ).toBe(true);
+    }
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+
+    // 6. Simulate PID reuse: an aged dead-endpoint ticket (even with an active
+    //    PID unrelated to it) is reclaimed immediately because liveness comes
+    //    from the kernel-owned socket, not PID/proc/ps heuristics.
+    const agedTicket = path.join(lockRoot, '000000000000600.lock');
+    writeFileSync(
+      agedTicket,
+      JSON.stringify({
+        pid: process.pid,
+        endpoint: deadEndpoint('reused-pid'),
+      }) + '\n',
+    );
+    const oneDayAgo = new Date(Date.now() - 86_400_000);
+    fs.utimesSync(agedTicket, oneDayAgo, oneDayAgo);
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    expect(existsSync(path.join(lockRoot, '000000000000600.done'))).toBe(true);
+
+    // 7. Processes with different TMPDIR values still share the workspace lock
+    //    at <rootDir>/.dist-native-locks (pinned directly, not incidentally).
+    expect(nativeStageLockRoot(rootDir)).toBe(
+      path.join(path.resolve(rootDir), '.dist-native-locks'),
+    );
+    const lockCountBefore = readdirSync(lockRoot).filter((name) =>
+      name.endsWith('.lock'),
+    ).length;
+    const tmpA = createFixtureRoot();
+    const tmpB = createFixtureRoot();
+    const runChildWithTmp = (tmpDir) =>
+      new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, TMPDIR: tmpDir, TMP: tmpDir, TEMP: tmpDir },
+          },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ code, stderr }));
+      });
+    const crossTmp = await Promise.all([
+      runChildWithTmp(tmpA),
+      runChildWithTmp(tmpB),
+    ]);
+    for (const res of crossTmp) {
+      expect(res.code, res.stderr).toBe(0);
+    }
+    const lockCountAfter = readdirSync(lockRoot).filter((name) =>
+      name.endsWith('.lock'),
+    ).length;
+    expect(lockCountAfter).toBe(lockCountBefore + 2);
+    expect(readdirSync(tmpA).some((name) => name.includes('native-lock'))).toBe(
+      false,
+    );
+    expect(readdirSync(tmpB).some((name) => name.includes('native-lock'))).toBe(
+      false,
+    );
+    expect(
+      readdirSync(rootDir).filter(
+        (name) =>
+          name.startsWith('.dist-native-staging-') ||
+          name === '.dist-native-backup',
+      ),
+    ).toEqual([]);
+
+    // 8. A live holder paused past 60 s even with PATH='' (no `ps`) and
+    //    different TZ values must NOT be evicted because the kernel keeps its
+    //    lock socket open until the process actually exits.
+    if (process.platform !== 'win32') {
+      const aMidSwap = path.join(rootDir, '.a-mid-swap');
+      const aRelease = path.join(rootDir, '.a-release');
+      const childA = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import fs from 'node:fs';
+           const origRename = fs.renameSync;
+           let paused = false;
+           const buf = new Int32Array(new SharedArrayBuffer(4));
+           fs.renameSync = function(from, to) {
+             const r = origRename.call(this, from, to);
+             if (!paused && String(to).endsWith('.dist-native-backup')) {
+               paused = true;
+               fs.writeFileSync(${JSON.stringify(aMidSwap)}, '1');
+               while (!fs.existsSync(${JSON.stringify(aRelease)})) {
+                 Atomics.wait(buf, 0, 0, 10);
+               }
+             }
+             return r;
+           };
+           const { preparePackage } = await import(${JSON.stringify(prepareUrl)});
+           preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+        ],
+        {
+          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...process.env, PATH: '', TZ: 'UTC' },
+        },
+      );
+      let aErr = '';
+      childA.stderr.on('data', (chunk) => {
+        aErr += String(chunk);
+      });
+
+      const waitBuf = new Int32Array(new SharedArrayBuffer(4));
+      let childB;
+      let bErr = '';
+      try {
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(aMidSwap) && Date.now() < deadline) {
+          Atomics.wait(waitBuf, 0, 0, 10);
+        }
+        expect(existsSync(aMidSwap)).toBe(true);
+
+        // Pause A with SIGSTOP and backdate A's active ticket > 60 s.
+        process.kill(childA.pid, 'SIGSTOP');
+        const listActive = () =>
+          readdirSync(lockRoot).filter(
+            (name) =>
+              name.endsWith('.lock') &&
+              !existsSync(
+                path.join(lockRoot, name.replace(/\.lock$/, '.done')),
+              ),
+          );
+        const activeTickets = listActive();
+        expect(activeTickets).toHaveLength(1);
+        const aTicketPath = path.join(lockRoot, activeTickets[0]);
+        const aDonePath = path.join(
+          lockRoot,
+          activeTickets[0].replace(/\.lock$/, '.done'),
+        );
+        const twoMinAgo = new Date(Date.now() - 120_000);
+        fs.utimesSync(aTicketPath, twoMinAgo, twoMinAgo);
+
+        childB = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, PATH: '', TZ: 'Asia/Shanghai' },
+          },
+        );
+        childB.stderr.on('data', (chunk) => {
+          bErr += String(chunk);
+        });
+
+        // Wait until B has actually booted, claimed its own ticket, and begun
+        // probing A's >60 s-old ticket before asserting A is not evicted.
+        const contendDeadline = Date.now() + 10_000;
+        while (
+          listActive().length < 2 &&
+          !existsSync(aDonePath) &&
+          Date.now() < contendDeadline
+        ) {
+          Atomics.wait(waitBuf, 0, 0, 10);
+        }
+        expect(existsSync(aDonePath)).toBe(false);
+        expect(listActive().length).toBeGreaterThanOrEqual(2);
+        Atomics.wait(waitBuf, 0, 0, 150);
+        expect(existsSync(aDonePath)).toBe(false);
+        expect(
+          readdirSync(rootDir).some((name) =>
+            name.startsWith('.dist-native-staging-'),
+          ),
+        ).toBe(true);
+      } finally {
+        writeFileSync(aRelease, '1');
+        try {
+          process.kill(childA.pid, 'SIGCONT');
+        } catch {
+          // Process already exited.
+        }
+      }
+
+      const [aCode, bCode] = await Promise.all([
+        new Promise((resolve) => childA.on('close', resolve)),
+        childB
+          ? new Promise((resolve) => childB.on('close', resolve))
+          : Promise.resolve(0),
+      ]);
+      expect(aCode, aErr).toBe(0);
+      expect(bCode, bErr).toBe(0);
+      rmSync(aMidSwap, { force: true });
+      rmSync(aRelease, { force: true });
+
+      // 9. Same-process lock ownership + atomic SIGKILL takeover: the lock
+      //    socket belongs to the staging process itself (no separate helper
+      //    PID can be killed independently to cause split-brain). Killing the
+      //    holder mid-swap immediately releases the socket so waiter B takes
+      //    over, recovers .dist-native-backup, and cleans up A's retired
+      //    ticket-numbered staging directory.
+      const f9MidSwap = path.join(rootDir, '.f9-mid-swap');
+      const f9Release = path.join(rootDir, '.f9-release');
+      const f9ChildA = spawn(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `import fs from 'node:fs';
+           const origRename = fs.renameSync;
+           let paused = false;
+           const buf = new Int32Array(new SharedArrayBuffer(4));
+           fs.renameSync = function(from, to) {
+             const r = origRename.call(this, from, to);
+             if (!paused && String(to).endsWith('.dist-native-backup')) {
+               paused = true;
+               fs.writeFileSync(${JSON.stringify(f9MidSwap)}, '1');
+               while (!fs.existsSync(${JSON.stringify(f9Release)})) {
+                 Atomics.wait(buf, 0, 0, 10);
+               }
+             }
+             return r;
+           };
+           const { preparePackage } = await import(${JSON.stringify(prepareUrl)});
+           preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] },
+      );
+      let aStagingDirName;
+      try {
+        const f9Deadline = Date.now() + 10_000;
+        while (!existsSync(f9MidSwap) && Date.now() < f9Deadline) {
+          Atomics.wait(waitBuf, 0, 0, 10);
+        }
+        expect(existsSync(f9MidSwap)).toBe(true);
+
+        const f9Active = readdirSync(lockRoot).filter(
+          (name) =>
+            name.endsWith('.lock') &&
+            !existsSync(path.join(lockRoot, name.replace(/\.lock$/, '.done'))),
+        );
+        expect(f9Active).toHaveLength(1);
+        const f9Seq = f9Active[0].replace(/\.lock$/, '');
+        const f9Payload = JSON.parse(
+          readFileSync(path.join(lockRoot, f9Active[0]), 'utf8'),
+        );
+        expect(f9Payload.endpoint).toMatch(
+          new RegExp(`-${f9ChildA.pid}-[a-f0-9]+(?:\\.s)?$`),
+        );
+        aStagingDirName = readdirSync(rootDir).find((name) =>
+          name.startsWith(`.dist-native-staging-${f9Seq}-`),
+        );
+        expect(aStagingDirName).toBeTruthy();
+
+        process.kill(f9ChildA.pid, 'SIGKILL');
+        await new Promise((resolve) => f9ChildA.on('close', resolve));
+
+        const f9B = await runChild();
+        expect(f9B.code, f9B.stderr).toBe(0);
+      } finally {
+        writeFileSync(f9Release, '1');
+        try {
+          process.kill(f9ChildA.pid, 'SIGKILL');
+        } catch {
+          // Process already exited.
+        }
+      }
+      expect(existsSync(path.join(rootDir, aStagingDirName))).toBe(false);
+      expect(existsSync(path.join(rootDir, '.dist-native-backup'))).toBe(false);
+      for (const spec of NATIVE_PLATFORM_SPECS) {
+        expect(
+          existsSync(path.join(nativeOutDir, spec.id, 'package.json')),
+          spec.id,
+        ).toBe(true);
+      }
+      rmSync(f9MidSwap, { force: true });
+      rmSync(f9Release, { force: true });
+
+      // 9b. Ticket-scoped staging recovery: only remove numbered staging dirs
+      //     proven to belong to an earlier, retired ticket; preserve unretired
+      //     or higher-sequence staging directories.
+      const retiredSeq = '000000000000001';
+      const unretiredSeq = '000000000000002';
+      const futureSeq = '000000000999999';
+      writeFileSync(path.join(lockRoot, `${retiredSeq}.done`), '');
+      rmSync(path.join(lockRoot, `${unretiredSeq}.done`), { force: true });
+      rmSync(path.join(lockRoot, `${futureSeq}.done`), { force: true });
+      const retiredStaging = path.join(
+        rootDir,
+        `.dist-native-staging-${retiredSeq}-old`,
+      );
+      const unretiredStaging = path.join(
+        rootDir,
+        `.dist-native-staging-${unretiredSeq}-active`,
+      );
+      const futureStaging = path.join(
+        rootDir,
+        `.dist-native-staging-${futureSeq}-newer`,
+      );
+      mkdirSync(retiredStaging, { recursive: true });
+      mkdirSync(unretiredStaging, { recursive: true });
+      mkdirSync(futureStaging, { recursive: true });
+      try {
+        preparePackage({ rootDir, requireNativeAudioCapture: false });
+        expect(existsSync(retiredStaging)).toBe(false);
+        expect(existsSync(unretiredStaging)).toBe(true);
+        expect(existsSync(futureStaging)).toBe(true);
+      } finally {
+        rmSync(retiredStaging, { recursive: true, force: true });
+        rmSync(unretiredStaging, { recursive: true, force: true });
+        rmSync(futureStaging, { recursive: true, force: true });
+      }
+
+      // 9c. Deep workspace path (> 170 UTF-8 bytes, exceeding macOS 104-byte
+      //     and Linux 108-byte sun_path limits) binds a workspace-local
+      //     relative socket inside .dist-native-locks/ (never touching /tmp),
+      //     transfers the handle into the staging process via SCM_RIGHTS IPC,
+      //     and unlinks the socket on exit.
+      const deepRoot = path.join(
+        rootDir,
+        'nested-workspace-segment-alpha-0123456789',
+        'nested-workspace-segment-beta-0123456789',
+        'nested-workspace-segment-gamma-0123456789',
+      );
+      mkdirSync(path.join(deepRoot, 'dist'), { recursive: true });
+      fs.cpSync(
+        path.join(rootDir, 'package.json'),
+        path.join(deepRoot, 'package.json'),
+      );
+      fs.cpSync(
+        path.join(rootDir, 'README.md'),
+        path.join(deepRoot, 'README.md'),
+      );
+      fs.cpSync(path.join(rootDir, 'LICENSE'), path.join(deepRoot, 'LICENSE'));
+      fs.cpSync(
+        path.join(rootDir, 'packages'),
+        path.join(deepRoot, 'packages'),
+        { recursive: true },
+      );
+      fs.cpSync(path.join(rootDir, 'dist'), path.join(deepRoot, 'dist'), {
+        recursive: true,
+      });
+      fs.cpSync(
+        path.join(rootDir, 'dist-native'),
+        path.join(deepRoot, 'dist-native'),
+        { recursive: true },
+      );
+      fs.symlinkSync(
+        path.join(rootDir, 'node_modules'),
+        path.join(deepRoot, 'node_modules'),
+        'dir',
+      );
+      const deepLockRoot = nativeStageLockRoot(deepRoot);
+      expect(Buffer.byteLength(deepLockRoot)).toBeGreaterThan(170);
+      mkdirSync(deepLockRoot, { recursive: true });
+      writeFileSync(
+        path.join(deepLockRoot, '000000000000001.lock'),
+        JSON.stringify({ endpoint: '.s-dead-deep-path' }) + '\n',
+      );
+      try {
+        preparePackage({ rootDir: deepRoot, requireNativeAudioCapture: false });
+        expect(
+          existsSync(path.join(deepLockRoot, '000000000000001.done')),
+        ).toBe(true);
+        const deepTicket2 = JSON.parse(
+          readFileSync(path.join(deepLockRoot, '000000000000002.lock'), 'utf8'),
+        );
+        expect(deepTicket2.endpoint).toMatch(/^\.s-\d+-[a-f0-9]+$/);
+        expect(existsSync(path.join(deepLockRoot, deepTicket2.endpoint))).toBe(
+          false,
+        );
+
+        // 9d. Moving/renaming a > 170-byte deep workspace after mid-swap
+        //     SIGKILL must still probe the workspace-local relative socket
+        //     (ECONNREFUSED), unlink it, and restore dist-native from backup.
+        const moveMidSwap = path.join(deepRoot, '.move-mid-swap');
+        const moveRelease = path.join(deepRoot, '.move-release');
+        const moveChild = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import fs from 'node:fs';
+             const origRename = fs.renameSync;
+             let paused = false;
+             const buf = new Int32Array(new SharedArrayBuffer(4));
+             fs.renameSync = function(from, to) {
+               const r = origRename.call(this, from, to);
+               if (!paused && String(to).endsWith('.dist-native-backup')) {
+                 paused = true;
+                 fs.writeFileSync(${JSON.stringify(moveMidSwap)}, '1');
+                 while (!fs.existsSync(${JSON.stringify(moveRelease)})) {
+                   Atomics.wait(buf, 0, 0, 10);
+                 }
+               }
+               return r;
+             };
+             const { preparePackage } = await import(${JSON.stringify(prepareUrl)});
+             preparePackage({ rootDir: ${JSON.stringify(deepRoot)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let deadMoveEndpoint;
+        try {
+          const moveDeadline = Date.now() + 10_000;
+          while (!existsSync(moveMidSwap) && Date.now() < moveDeadline) {
+            Atomics.wait(waitBuf, 0, 0, 10);
+          }
+          expect(existsSync(moveMidSwap)).toBe(true);
+          const ticket3 = JSON.parse(
+            readFileSync(
+              path.join(deepLockRoot, '000000000000003.lock'),
+              'utf8',
+            ),
+          );
+          deadMoveEndpoint = ticket3.endpoint;
+          expect(deadMoveEndpoint).toMatch(
+            new RegExp(`^\\.s-${moveChild.pid}-[a-f0-9]+$`),
+          );
+          process.kill(moveChild.pid, 'SIGKILL');
+          await new Promise((resolve) => moveChild.on('close', resolve));
+          expect(existsSync(path.join(deepLockRoot, deadMoveEndpoint))).toBe(
+            true,
+          );
+        } finally {
+          try {
+            process.kill(moveChild.pid, 'SIGKILL');
+          } catch {
+            // Already exited.
+          }
+        }
+        const renamedDeepRoot = path.join(
+          path.dirname(deepRoot),
+          'nested-workspace-segment-gamma-renamed-9876543210',
+        );
+        fs.renameSync(deepRoot, renamedDeepRoot);
+        const renamedLockRoot = nativeStageLockRoot(renamedDeepRoot);
+        expect(existsSync(path.join(renamedDeepRoot, 'dist-native'))).toBe(
+          false,
+        );
+        expect(
+          existsSync(path.join(renamedDeepRoot, '.dist-native-backup')),
+        ).toBe(true);
+        preparePackage({
+          rootDir: renamedDeepRoot,
+          requireNativeAudioCapture: false,
+        });
+        expect(
+          existsSync(path.join(renamedLockRoot, '000000000000003.done')),
+        ).toBe(true);
+        expect(existsSync(path.join(renamedLockRoot, deadMoveEndpoint))).toBe(
+          false,
+        );
+        expect(
+          existsSync(path.join(renamedDeepRoot, '.dist-native-backup')),
+        ).toBe(false);
+        for (const spec of NATIVE_PLATFORM_SPECS) {
+          expect(
+            existsSync(
+              path.join(
+                renamedDeepRoot,
+                'dist-native',
+                spec.id,
+                'package.json',
+              ),
+            ),
+            spec.id,
+          ).toBe(true);
+        }
+      } finally {
+        rmSync(
+          path.join(rootDir, 'nested-workspace-segment-alpha-0123456789'),
+          {
+            recursive: true,
+            force: true,
+          },
+        );
+      }
+
+      // 10. H4 & H5: probeEndpointDead must stay fail-closed on non-ENOENT /
+      //     non-ECONNREFUSED errors (ELOOP symlink loop) and malformed
+      //     endpoints (../outside-escape) without evicting or unlinking them.
+      const loopSock = path.join(lockRoot, '.s-eloop-probe');
+      fs.symlinkSync('.s-eloop-probe', loopSock);
+      const outsideTarget = path.join(rootDir, 'outside-escape');
+      writeFileSync(outsideTarget, 'keep');
+
+      for (const [seq, endpoint] of [
+        ['000000000000800', '.s-eloop-probe'],
+        ['000000000000900', '../outside-escape'],
+      ]) {
+        const lockFile = path.join(lockRoot, `${seq}.lock`);
+        const doneFile = path.join(lockRoot, `${seq}.done`);
+        writeFileSync(lockFile, JSON.stringify({ endpoint }) + '\n');
+        const waiter = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          { stdio: ['ignore', 'pipe', 'pipe'] },
+        );
+        let wErr = '';
+        waiter.stderr.on('data', (chunk) => {
+          wErr += String(chunk);
+        });
+        Atomics.wait(waitBuf, 0, 0, 250);
+        expect(existsSync(doneFile), `must not evict ${endpoint}`).toBe(false);
+        expect(existsSync(outsideTarget)).toBe(true);
+        writeFileSync(doneFile, '');
+        const wCode = await new Promise((resolve) =>
+          waiter.on('close', resolve),
+        );
+        expect(wCode, wErr).toBe(0);
+      }
+      rmSync(loopSock, { force: true });
+      rmSync(outsideTarget, { force: true });
+
+      // 11. H6: inherited NODE_OPTIONS must be stripped from the lock helper.
+      const pidLog = path.join(rootDir, '.node-options-pids.log');
+      const loaderFile = path.join(rootDir, '.node-options-loader.cjs');
+      writeFileSync(
+        loaderFile,
+        `require('node:fs').appendFileSync(${JSON.stringify(pidLog)}, process.pid + '\\n');\n`,
+      );
+      const nodeOptChild = await new Promise((resolve, reject) => {
+        const child = spawn(
+          process.execPath,
+          [
+            '--input-type=module',
+            '-e',
+            `import { preparePackage } from ${JSON.stringify(prepareUrl)};
+             preparePackage({ rootDir: ${JSON.stringify(rootDir)}, requireNativeAudioCapture: false });`,
+          ],
+          {
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: {
+              ...process.env,
+              NODE_OPTIONS: `--require=${loaderFile}`,
+            },
+          },
+        );
+        let stderr = '';
+        child.stderr.on('data', (chunk) => {
+          stderr += String(chunk);
+        });
+        child.on('error', reject);
+        child.on('close', (code) => resolve({ pid: child.pid, code, stderr }));
+      });
+      expect(nodeOptChild.code, nodeOptChild.stderr).toBe(0);
+      const recordedPids = readFileSync(pidLog, 'utf8')
+        .trim()
+        .split('\n')
+        .map(Number);
+      expect(recordedPids).toEqual([nodeOptChild.pid]);
+      rmSync(pidLog, { force: true });
+      rmSync(loaderFile, { force: true });
+    }
+  });
+
   it('keeps bundled-skill DESIGN.md out of the per-package dist/src copy', () => {
     const rootDir = createFixtureRoot();
     writeFile(
@@ -1037,7 +2042,43 @@ describe('package asset scripts', () => {
     expect(distPackageJson.bundledDependencies).toBeUndefined();
     expect(distPackageJson.optionalDependencies).toMatchObject({
       '@qwen-code/audio-capture': rootPackageJson.version,
+      ...Object.fromEntries(
+        NATIVE_PLATFORM_PACKAGES.map((name) => [name, rootPackageJson.version]),
+      ),
+      ...NPM_BUN_OPTIONAL_DEPENDENCIES,
     });
+    expect(existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep'))).toBe(
+      false,
+    );
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan')),
+    ).toBe(false);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'landlock-run')),
+    ).toBe(false);
+    expect(
+      existsSync(
+        path.join(
+          rootDir,
+          'dist',
+          'vendor',
+          'tree-sitter',
+          'tree-sitter-bash.wasm',
+        ),
+      ),
+    ).toBe(true);
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      const nativeManifest = JSON.parse(
+        readFileSync(
+          path.join(rootDir, 'dist-native', spec.id, 'package.json'),
+          'utf8',
+        ),
+      );
+      expect(nativeManifest.name).toBe(spec.packageName);
+      expect(nativeManifest.version).toBe(rootPackageJson.version);
+      expect(nativeManifest.os).toEqual([spec.os]);
+      expect(nativeManifest.cpu).toEqual([spec.cpu]);
+    }
 
     expect(distPackageJson.optionalDependencies.sharp).toBe('0.35.4');
     expect(
@@ -1144,6 +2185,238 @@ describe('package asset scripts', () => {
     ).toThrow(/installed 0\.35\.4, packages\/core declares \^0\.34\.0/);
   });
 
+  it('publishes a complete POSIX asset tree and leaves host-only dist assets intact', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    stubConsole();
+    const windowsAsset =
+      'dist/opentui-assets/@opentui/core-win32-x64/opentui.dll';
+    writeFile(rootDir, windowsAsset, 'windows-host-library');
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+    const published = JSON.parse(
+      readFileSync(path.join(rootDir, 'dist/package.json'), 'utf8'),
+    );
+    expect(published.files).toEqual(
+      expect.arrayContaining([
+        'opentui-assets/@opentui/core',
+        'opentui-assets/web-tree-sitter',
+        ...Object.keys(NPM_OPENTUI_NATIVE_ASSETS).map(
+          (name) => `opentui-assets/${name}`,
+        ),
+      ]),
+    );
+    expect(published.files).not.toContain('opentui-assets');
+    expect(published.files).not.toContain(
+      'opentui-assets/@opentui/core-win32-x64',
+    );
+    expect(readFileSync(path.join(rootDir, windowsAsset), 'utf8')).toBe(
+      'windows-host-library',
+    );
+    expect(published.scripts).toBeUndefined();
+  });
+
+  it.each([
+    ...OPENTUI_COMMON_ASSETS,
+    ...Object.entries(NPM_OPENTUI_NATIVE_ASSETS).map(
+      ([name, library]) => `${name}/${library}`,
+    ),
+  ])('rejects npm packaging without %s', (key) => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    stubConsole();
+    rmSync(path.join(rootDir, 'dist/opentui-assets', key));
+    expect(() =>
+      preparePackage({ rootDir, requireNativeAudioCapture: false }),
+    ).toThrow(`Required npm OpenTUI asset not found: ${key}`);
+  });
+
+  it('prepares desktop metadata without universal assets or Bun dependencies', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    stubConsole();
+    rmSync(path.join(rootDir, 'dist/opentui-assets'), { recursive: true });
+    writeFile(
+      rootDir,
+      'dist/opentui-assets/@opentui/core-win32-x64/opentui.dll',
+      'host-native',
+    );
+    preparePackage({
+      rootDir,
+      requireNativeAudioCapture: false,
+      npmDistribution: false,
+    });
+    const published = JSON.parse(
+      readFileSync(path.join(rootDir, 'dist/package.json'), 'utf8'),
+    );
+    expect(
+      Object.keys(published.optionalDependencies).some((name) =>
+        name.startsWith('@oven/'),
+      ),
+    ).toBe(false);
+    expect(
+      Object.keys(published.optionalDependencies).some((name) =>
+        name.startsWith('@qwen-code/native-'),
+      ),
+    ).toBe(false);
+    expect(
+      existsSync(
+        path.join(rootDir, 'dist', 'vendor', 'ripgrep', 'x64-linux', 'rg'),
+      ),
+    ).toBe(true);
+    expect(existsSync(path.join(rootDir, 'dist-native'))).toBe(false);
+    expect(
+      readFileSync(
+        path.join(
+          rootDir,
+          'dist/opentui-assets/@opentui/core-win32-x64/opentui.dll',
+        ),
+        'utf8',
+      ),
+    ).toBe('host-native');
+    expect(
+      existsSync(
+        path.join(rootDir, 'dist/opentui-assets/@opentui/core-linux-x64'),
+      ),
+    ).toBe(false);
+  });
+
+  it.each([
+    ['darwin-x64', false],
+    ['win32-x64', false],
+    ['', true],
+    ['', false],
+    ['unknown-x64', false],
+  ])(
+    'keeps VSIX metadata and copied assets scoped to target=%s universal=%s',
+    (target, universal) => {
+      const rootDir = createFixtureRoot();
+      createBundleArtifacts(rootDir);
+      const extension = 'packages/vscode-ide-companion';
+      writeFile(rootDir, `${extension}/package.json`, '{"type":"module"}');
+      for (const script of ['prepackage.js', 'copy-bundled-cli.js']) {
+        writeFile(
+          rootDir,
+          `${extension}/scripts/${script}`,
+          readFileSync(
+            new URL(`../../${extension}/scripts/${script}`, import.meta.url),
+            'utf8',
+          ),
+        );
+      }
+      writeFile(
+        rootDir,
+        'dist/opentui-assets/@opentui/core-win32-x64/opentui.dll',
+        'windows-native',
+      );
+      writeFile(
+        rootDir,
+        `${extension}/dist/qwen-cli/node_modules/existing-runtime/index.js`,
+        'keep-existing-dependency',
+      );
+      const preload = path.join(rootDir, 'prepackage-fixture.mjs');
+      const callsFile = path.join(rootDir, 'calls.jsonl');
+      const bundled = path.join(rootDir, extension, 'dist', 'qwen-cli');
+      // Execute the real orchestration, metadata builder, and copy script.
+      // Only npm build/install processes are replaced; no downloads occur.
+      writeFileSync(
+        preload,
+        `
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { preparePackage } from ${JSON.stringify(new URL('../prepare-package.js', import.meta.url).href)};
+const realSpawn = childProcess.spawnSync;
+childProcess.spawnSync = (command, args, options) => {
+  if (command === 'node') {
+    return realSpawn(process.execPath, args, { ...options, shell: false });
+  }
+  if (args.includes('prepare:package')) {
+    preparePackage({
+      rootDir: ${JSON.stringify(rootDir)},
+      requireNativeAudioCapture: false,
+      npmDistribution: !args.includes('--host-runtime'),
+    });
+  }
+  const manifest = args.includes('install')
+    ? JSON.parse(fs.readFileSync(${JSON.stringify(path.join(bundled, 'package.json'))}, 'utf8'))
+    : undefined;
+  fs.appendFileSync(${JSON.stringify(callsFile)}, JSON.stringify({ args, manifest }) + '\\n');
+  return { status: 0 };
+};
+syncBuiltinESMExports();
+`,
+      );
+      const home = path.join(rootDir, 'home');
+      mkdirSync(home);
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          pathToFileURL(preload).href,
+          path.join(rootDir, extension, 'scripts', 'prepackage.js'),
+        ],
+        {
+          cwd: rootDir,
+          encoding: 'utf8',
+          timeout: 30_000,
+          env: {
+            ...process.env,
+            HOME: home,
+            USERPROFILE: home,
+            QWEN_HOME: path.join(home, '.qwen'),
+            npm_config_cache: path.join(rootDir, 'npm-cache'),
+            npm_config_prefix: path.join(rootDir, 'npm-prefix'),
+            NODE_OPTIONS: '',
+            UNIVERSAL_BUILD: String(universal),
+            VSCODE_TARGET: target,
+          },
+        },
+      );
+      expect(result.error).toBeUndefined();
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      const calls = readFileSync(callsFile, 'utf8')
+        .trim()
+        .split('\n')
+        .map((line) => JSON.parse(line));
+      const install = calls.find(({ args }) => args.includes('install'));
+      expect(
+        Object.keys(install.manifest.optionalDependencies).some((name) =>
+          name.startsWith('@oven/'),
+        ),
+      ).toBe(false);
+      expect(install.manifest.optionalDependencies).toMatchObject({
+        '@qwen-code/audio-capture': '0.17.0',
+        '@teddyzhu/clipboard': '0.0.5',
+        sharp: '0.35.4',
+      });
+      expect(install.args.includes('--omit=optional')).toBe(universal);
+      expect(install.args).toContain('--omit=dev');
+      const scope = 'opentui-assets/@opentui';
+      const sourceEntries = readdirSync(
+        path.join(rootDir, 'dist', scope),
+      ).sort();
+      const expectedEntries =
+        target === 'darwin-x64' || target === 'win32-x64'
+          ? ['core', `core-${target}`]
+          : sourceEntries;
+      expect(readdirSync(path.join(bundled, scope)).sort()).toEqual(
+        expectedEntries,
+      );
+      expect(sourceEntries).toHaveLength(6);
+      for (const key of OPENTUI_COMMON_ASSETS) {
+        expect(
+          readFileSync(path.join(bundled, 'opentui-assets', key), 'utf8'),
+        ).toBe(key);
+      }
+      expect(
+        readFileSync(
+          path.join(bundled, 'node_modules/existing-runtime/index.js'),
+          'utf8',
+        ),
+      ).toBe('keep-existing-dependency');
+    },
+  );
+
   it('omits browser MCP install hooks and deps from the prepared dist package', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
@@ -1227,12 +2500,12 @@ describe('package asset scripts', () => {
     ).toThrow(/Prepared package unpacked size \d+ bytes exceeds 50000 bytes/);
   });
 
-  it('enforces a 128 MiB default unpacked size budget', () => {
+  it('enforces a 161 MiB default unpacked size budget', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);
     writeFile(rootDir, 'dist/chunks/large.bin', '');
     const largeFile = path.join(rootDir, 'dist', 'chunks', 'large.bin');
-    truncateSync(largeFile, 127 * 1024 * 1024);
+    truncateSync(largeFile, 160 * 1024 * 1024);
     stubConsole();
 
     expect(() =>
@@ -1242,7 +2515,7 @@ describe('package asset scripts', () => {
       }),
     ).not.toThrow();
 
-    truncateSync(largeFile, 128 * 1024 * 1024);
+    truncateSync(largeFile, 161 * 1024 * 1024);
 
     expect(() =>
       preparePackage({
@@ -1250,7 +2523,7 @@ describe('package asset scripts', () => {
         requireNativeAudioCapture: false,
       }),
     ).toThrow(
-      /Prepared package unpacked size \d+ bytes exceeds 134217728 bytes/,
+      /Prepared package unpacked size \d+ bytes exceeds 168820736 bytes/,
     );
   });
 
@@ -1584,9 +2857,54 @@ describe('package asset scripts', () => {
     return rootDir;
   }
 
+  function createOpenTuiArtifacts(rootDir) {
+    for (const key of [
+      ...OPENTUI_COMMON_ASSETS,
+      ...Object.entries(NPM_OPENTUI_NATIVE_ASSETS).map(
+        ([name, library]) => `${name}/${library}`,
+      ),
+    ]) {
+      writeFile(rootDir, `dist/opentui-assets/${key}`, key);
+    }
+  }
+
+  function createNativeVendorArtifacts(rootDir) {
+    for (const spec of NATIVE_PLATFORM_SPECS) {
+      for (const { tool, binaryName, extraFiles } of NATIVE_VENDOR_TOOLS) {
+        if (!spec.requiredTools.includes(tool)) continue;
+        const leaf = binaryName(spec.os);
+        writeFile(
+          rootDir,
+          `packages/core/vendor/${tool}/${spec.vendorDir}/${leaf}`,
+          `${spec.id}-${tool}`,
+        );
+        writeFile(
+          rootDir,
+          `dist/vendor/${tool}/${spec.vendorDir}/${leaf}`,
+          `${spec.id}-${tool}`,
+        );
+        for (const extra of extraFiles) {
+          writeFile(rootDir, `packages/core/vendor/${tool}/${extra}`, 'MIT\n');
+          writeFile(rootDir, `dist/vendor/${tool}/${extra}`, 'MIT\n');
+        }
+      }
+    }
+    writeFile(rootDir, 'dist/vendor/tree-sitter/tree-sitter-bash.wasm', 'wasm');
+  }
+
   function createBundleArtifacts(rootDir) {
+    createOpenTuiArtifacts(rootDir);
+    createNativeVendorArtifacts(rootDir);
     writeFile(rootDir, 'dist/mem0/main.js', '');
     writeFile(rootDir, 'dist/mem0/write-confirmation.js', '');
+    for (const file of [
+      'main.js',
+      'app.html',
+      'skills/generated-ui/SKILL.md',
+      'THIRD_PARTY_NOTICES.txt',
+    ]) {
+      writeFile(rootDir, `dist/generated-ui/${file}`, 'generated-ui asset\n');
+    }
     writeFile(rootDir, 'dist/cli.js', '');
     writeFile(rootDir, 'dist/execution-worker.js', '');
     writeFile(rootDir, 'dist/sandboxBwrapRelay.js', '');
@@ -1608,16 +2926,6 @@ describe('package asset scripts', () => {
     mkdirSync(path.join(rootDir, 'dist', 'web-shell', 'assets'), {
       recursive: true,
     });
-    writeFile(
-      rootDir,
-      'dist/export-transcript-document.js',
-      'window.QwenExportRenderer = true;\n',
-    );
-    writeFile(
-      rootDir,
-      'dist/export-transcript-document.css',
-      'body{color:red}\n',
-    );
   }
 
   function writeFile(rootDir, relativePath, content) {

@@ -16,6 +16,7 @@
  * Auto-stops after max_events or idle_timeout_ms of silence.
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
@@ -36,6 +37,7 @@ import type {
 import type { PermissionDecision } from '../permissions/types.js';
 import { BaseDeclarativeTool, BaseToolInvocation, Kind } from './tools.js';
 import { getErrorMessage } from '../utils/errors.js';
+import { ToolErrorType } from '../utils/tool-error-type.js';
 import {
   buildOutsideWorkspaceWarning,
   buildShellExecWarnings,
@@ -96,6 +98,9 @@ const STRUCTURAL_ENVELOPE_TAGS = new Set([
   'event-count',
   'summary',
   'result',
+  // Wrappers of a scheduled task's gate output (services/cron-gate.ts).
+  'gate-output',
+  'gate-stderr',
 ]);
 
 const STRUCTURAL_TAG_REGEX = /<(\/?)([a-zA-Z][a-zA-Z0-9-]*)>/g;
@@ -323,6 +328,9 @@ class MonitorToolInvocation extends BaseToolInvocation<
       return {
         llmContent: 'Monitor was cancelled before it could start.',
         returnDisplay: 'Monitor cancelled.',
+        // Returned rather than thrown, so the scheduler needs this to avoid
+        // reporting a monitor that never spawned as already completed.
+        interruptedBeforeCompletion: true,
       };
     }
 
@@ -351,9 +359,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Check concurrent monitor limit before spawning
     const running = registry.getRunning();
     if (running.length >= MAX_CONCURRENT_MONITORS) {
+      const message = `Cannot start monitor: maximum concurrent monitors (${MAX_CONCURRENT_MONITORS}) reached. Stop an existing monitor first.`;
       return {
-        llmContent: `Cannot start monitor: maximum concurrent monitors (${MAX_CONCURRENT_MONITORS}) reached. Stop an existing monitor first.`,
+        llmContent: message,
         returnDisplay: `Monitor rejected: too many concurrent monitors.`,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
       };
     }
 
@@ -407,9 +417,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
           },
         });
     } catch (err) {
+      const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {
-        llmContent: `Monitor failed to start: ${getErrorMessage(err)}`,
+        llmContent: message,
         returnDisplay: `Monitor failed: ${getErrorMessage(err)}`,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
       };
     }
 
@@ -549,9 +561,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
       )?.destroy?.();
       child?.removeListener('error', captureEarlySpawnError);
       child?.on('error', () => {});
+      const message = `Monitor failed to start: ${getErrorMessage(err)}`;
       return {
-        llmContent: `Monitor failed to start: ${getErrorMessage(err)}`,
+        llmContent: message,
         returnDisplay: `Monitor failed: ${getErrorMessage(err)}`,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
       };
     }
 
@@ -725,19 +739,22 @@ class MonitorToolInvocation extends BaseToolInvocation<
         );
       } catch (error) {
         onError(error instanceof Error ? error : new Error(String(error)));
+        const message = `Monitor failed to start: ${getErrorMessage(error)}`;
         return {
-          llmContent: `Monitor failed to start: ${getErrorMessage(error)}`,
+          llmContent: message,
           returnDisplay: `Monitor failed: ${getErrorMessage(error)}`,
-          error: { message: getErrorMessage(error) },
+          error: { message, type: ToolErrorType.EXECUTION_FAILED },
         };
       }
     }
 
     if (earlySpawnError) {
       onError(earlySpawnError);
+      const message = `Monitor failed to start: ${getErrorMessage(earlySpawnError)}`;
       return {
-        llmContent: `Monitor failed to start: ${getErrorMessage(earlySpawnError)}`,
+        llmContent: message,
         returnDisplay: `Monitor failed: ${getErrorMessage(earlySpawnError)}`,
+        error: { message, type: ToolErrorType.EXECUTION_FAILED },
       };
     }
 
@@ -752,6 +769,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
         `Events will be delivered as notifications. ` +
         `The monitor auto-stops after ${maxEvents} events or ${idleTimeoutMs}ms of silence.\n` +
         `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates).`,
+      ...codeModeFields(() => ({
+        task_id: monitorId,
+        max_events: maxEvents,
+        idle_timeout_ms: idleTimeoutMs,
+      })),
       returnDisplay: `Monitor started: ${displayDescription} (${monitorId})`,
     };
   }
@@ -761,6 +783,9 @@ export class MonitorTool extends BaseDeclarativeTool<
   MonitorToolParams,
   ToolResult
 > {
+  override readonly alwaysListsWhenToUse = true;
+  override readonly codeModeResultSignature =
+    'task_id?: string; max_events?: number; idle_timeout_ms?: number; truncated?: boolean';
   static readonly Name = ToolNames.MONITOR;
 
   constructor(private readonly config: Config) {

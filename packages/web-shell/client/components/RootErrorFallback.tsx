@@ -24,18 +24,38 @@ interface FallbackCopy {
 // This surface renders OUTSIDE the in-app I18nProvider (the boundary wraps the
 // whole App, which owns that provider), so it cannot call useI18n. It carries
 // its own minimal copy instead of pulling the full translation table.
+const EN_COPY: FallbackCopy = {
+  title: 'Something went wrong',
+  body: 'An unexpected error occurred and this content could not be displayed.',
+  retry: 'Try again',
+  reload: 'Reload page',
+};
+
 const COPY: Record<WebShellLanguage, FallbackCopy> = {
-  en: {
-    title: 'Something went wrong',
-    body: 'An unexpected error occurred and this content could not be displayed.',
-    retry: 'Try again',
-    reload: 'Reload page',
+  en: EN_COPY,
+  'zh-TW': {
+    title: '出了點問題',
+    body: '發生意外錯誤，無法顯示此內容。',
+    retry: '重試',
+    reload: '重新載入',
   },
   'zh-CN': {
     title: '出了点问题',
     body: '发生意外错误，无法显示此内容。',
     retry: '重试',
     reload: '重新加载',
+  },
+  ru: {
+    title: 'Что-то пошло не так',
+    body: 'Произошла непредвиденная ошибка, и это содержимое не удалось отобразить.',
+    retry: 'Повторить',
+    reload: 'Перезагрузить страницу',
+  },
+  ar: {
+    title: 'حدث خطأ ما',
+    body: 'وقع خطأ غير متوقع وتعذر عرض هذا المحتوى.',
+    retry: 'إعادة المحاولة',
+    reload: 'إعادة تحميل الصفحة',
   },
 };
 
@@ -95,7 +115,13 @@ export function RootErrorFallback({
 }: RootErrorFallbackProps) {
   const copy = COPY[language] ?? COPY.en;
   return (
-    <div role="alert" style={containerStyle} data-web-shell-error>
+    <div
+      role="alert"
+      style={containerStyle}
+      data-web-shell-error
+      lang={language}
+      dir={language === 'ar' ? 'rtl' : 'ltr'}
+    >
       <p style={titleStyle}>{copy.title}</p>
       <p style={bodyStyle}>{copy.body}</p>
       {/* Dev-only: end users (and embedded hosts) shouldn't see raw internal

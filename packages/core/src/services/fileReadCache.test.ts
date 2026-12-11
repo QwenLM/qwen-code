@@ -9,7 +9,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Stats } from 'node:fs';
-import { FileReadCache, type FileReadEntry } from './fileReadCache.js';
+import {
+  FileReadCache,
+  FileReadCacheStage,
+  runWithStagedFileReadCache,
+  type FileReadEntry,
+  type FileReadRecordOpts,
+} from './fileReadCache.js';
 
 /**
  * Build a Stats-shaped object with the fields the cache actually reads.
@@ -44,7 +50,7 @@ describe('FileReadCache', () => {
   const read = (
     absPath: string,
     stats: Stats,
-    opts = { full: true, cacheable: true },
+    opts: FileReadRecordOpts = { full: true, cacheable: true },
   ) => cache.recordRead(absPath, stats, opts);
   // Full reads of `/x/<prefix>-<i>.ts` at ino i for i in [from, to].
   const readRange = (prefix: string, from: number, to: number) => {
@@ -69,6 +75,27 @@ describe('FileReadCache', () => {
     expect(cache.getClearGeneration()).toBe(generation);
     cache.clear();
     expect(cache.getClearGeneration()).toBe(generation + 1);
+  });
+
+  it('keeps recovered-write baseline state across inode replacement until a text Read', () => {
+    const original = makeStats();
+    read('/x/file', original);
+    const replaced = makeStats({ ino: 101, mtimeMs: 2_000_000 });
+    cache.recordWrite('/x/file', replaced, { readBaselineNeedsRefresh: true });
+    expect(fresh(replaced).readBaselineNeedsRefresh).toBe(true);
+    expect(fresh(replaced).readResidentInHistory).toBe(false);
+    expect(fresh(replaced).lastReadWasFull).toBe(false);
+    cache.recordWrite('/x/file', replaced);
+    expect(fresh(replaced).readBaselineNeedsRefresh).toBe(true);
+    read('/x/file', replaced, { full: false, cacheable: false });
+    expect(fresh(replaced).readBaselineNeedsRefresh).toBe(true);
+    read('/x/file', replaced, { full: false, cacheable: true });
+    expect(fresh(replaced).readBaselineNeedsRefresh).toBe(false);
+    expect(fresh(replaced).lastReadWasFull).toBe(false);
+    expect(fresh(replaced).readResidentInHistory).toBe(false);
+    read('/x/file', replaced);
+    expect(fresh(replaced).lastReadWasFull).toBe(true);
+    expect(fresh(replaced).readResidentInHistory).toBe(true);
   });
 
   describe('inodeKey', () => {
@@ -449,6 +476,57 @@ describe('FileReadCache', () => {
     });
   });
 
+  describe('lastReadRange / ranged fast-path view', () => {
+    const range = { offset: 5, limit: 3 };
+
+    it('records the request range for a satisfied ranged read', () => {
+      const entry = read('/x/foo.ts', makeStats(), {
+        full: false,
+        cacheable: true,
+        range,
+      });
+      expect(entry.lastReadRange).toEqual(range);
+      expect(entry.lastReadRangeResident).toBe(true);
+    });
+
+    it('records no view for a no-args read', () => {
+      const entry = read('/x/foo.ts', makeStats());
+      expect(entry.lastReadRange).toBeUndefined();
+      expect(entry.lastReadRangeResident).toBe(false);
+    });
+
+    it('records no view for non-text reads', () => {
+      const entry = read('/x/foo.png', makeStats(), {
+        full: false,
+        cacheable: false,
+        range,
+      });
+      expect(entry.lastReadRange).toBeUndefined();
+      expect(entry.lastReadRangeResident).toBe(false);
+    });
+
+    it('lets the most recent read overwrite the view', () => {
+      read('/x/foo.ts', makeStats(), { full: false, cacheable: true, range });
+      const entry = read('/x/foo.ts', makeStats());
+      expect(entry.lastReadRange).toBeUndefined();
+      expect(entry.lastReadRangeResident).toBe(false);
+    });
+
+    it('markReadEvictedFromHistory disarms the ranged view too', () => {
+      const stats = makeStats();
+      read('/x/foo.ts', stats, { full: false, cacheable: true, range });
+      expect(cache.markReadEvictedFromHistory(stats)).toBe(true);
+      expect(fresh(stats).lastReadRangeResident).toBe(false);
+    });
+
+    it('markAllReadsEvictedFromHistory disarms the ranged view too', () => {
+      const stats = makeStats();
+      read('/x/foo.ts', stats, { full: false, cacheable: true, range });
+      cache.markAllReadsEvictedFromHistory();
+      expect(fresh(stats).lastReadRangeResident).toBe(false);
+    });
+  });
+
   describe('readResidentInHistory / markReadEvictedFromHistory (issue #4239)', () => {
     it('a fresh recordRead is resident in history', () => {
       expect(read('/x/foo.ts', makeStats()).readResidentInHistory).toBe(true);
@@ -472,6 +550,22 @@ describe('FileReadCache', () => {
       expect(entry.lastReadAt).toBeDefined();
       expect(entry.lastReadWasFull).toBe(true);
       expect(entry.lastReadCacheable).toBe(true);
+    });
+
+    it('disarms unknown truncated reads without revoking rights', () => {
+      const stats = makeStats();
+      const otherStats = makeStats({ ino: 101 });
+      const entry = read('/x/foo.ts', stats);
+      const other = read('/x/other.ts', otherStats);
+      const generation = cache.getClearGeneration();
+      cache.markAllReadsEvictedFromHistory();
+      expect(fresh(stats)).toBe(entry);
+      expect(entry.readResidentInHistory).toBe(false);
+      expect(entry.lastReadAt).toBeDefined();
+      expect(entry.lastReadWasFull).toBe(true);
+      expect(entry.lastReadCacheable).toBe(true);
+      expect(other.readResidentInHistory).toBe(false);
+      expect(cache.getClearGeneration()).toBe(generation);
     });
 
     it('returns false (caller must fall back to clear) when there is no entry for the stats', () => {
@@ -686,6 +780,78 @@ describe('FileReadCache', () => {
       expect(cache.evictNotAccessedSince(-30)).toBe(0);
       expect(cache.evictNotAccessedSince(0.0000001)).toBe(0);
       expect(cache.size()).toBe(1);
+    });
+  });
+
+  describe('FileReadCacheStage (speculative read isolation)', () => {
+    it('isolates staged reads until commit and does not affect another FileReadCache instance', () => {
+      const stats = makeStats({ ino: 501 });
+      const otherCache = new FileReadCache();
+      const stage = new FileReadCacheStage(cache);
+
+      runWithStagedFileReadCache(stage, () => {
+        cache.recordRead('/proj/a.ts', stats, { full: true, cacheable: true });
+        otherCache.recordRead('/proj/a.ts', stats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+
+      expect(cache.check(stats).state).toBe('unknown');
+      expect(otherCache.check(stats).state).toBe('fresh');
+
+      expect(stage.commit()).toBe(true);
+      expect(cache.check(stats).state).toBe('fresh');
+    });
+
+    it('drops staged reads on discard without mutating the underlying cache', () => {
+      const stats = makeStats({ ino: 502 });
+      const stage = new FileReadCacheStage(cache);
+
+      runWithStagedFileReadCache(stage, () => {
+        cache.recordRead('/proj/b.ts', stats, { full: true, cacheable: true });
+      });
+
+      stage.discard();
+      expect(stage.commit()).toBe(false);
+      expect(cache.check(stats).state).toBe('unknown');
+    });
+
+    it('refuses to commit when the underlying cache was invalidated, evicted, written, or cleared during staging', () => {
+      const mutators: Array<[string, (c: FileReadCache, s: Stats) => void]> = [
+        ['invalidate', (c, s) => c.invalidate(s)],
+        ['invalidateByPath', (c) => c.invalidateByPath('/proj/c.ts')],
+        ['recordWrite', (c, s) => c.recordWrite('/proj/c.ts', s)],
+        [
+          'markAllReadsEvictedFromHistory',
+          (c) => c.markAllReadsEvictedFromHistory(),
+        ],
+        [
+          'markReadEvictedFromHistory',
+          (c, s) => c.markReadEvictedFromHistory(s),
+        ],
+        ['clear', (c) => c.clear()],
+      ];
+
+      for (const [label, mutate] of mutators) {
+        const localCache = new FileReadCache();
+        const stats = makeStats({ ino: 600 });
+        const stage = new FileReadCacheStage(localCache);
+
+        runWithStagedFileReadCache(stage, () => {
+          localCache.recordRead('/proj/c.ts', stats, {
+            full: true,
+            cacheable: true,
+          });
+        });
+
+        mutate(localCache, stats);
+        expect(stage.isValid(), `${label} should invalidate stage`).toBe(false);
+        expect(stage.commit(), `${label} should prevent commit`).toBe(false);
+        if (label !== 'recordWrite') {
+          expect(localCache.check(stats).state).toBe('unknown');
+        }
+      }
     });
   });
 });

@@ -6,10 +6,8 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import {
-  createDebugLogger,
-  stripTerminalControlSequences,
-} from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import { SaxesParser } from 'saxes';
 import type { LoadedSettings } from '../config/settings.js';
 import { resolvePath } from '../utils/resolvePath.js';

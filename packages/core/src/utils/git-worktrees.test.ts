@@ -5,14 +5,16 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import * as fs from 'node:fs';
+import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   dryRunGitWorktreePrune,
   realpathOnDiskOrSelf,
+  realpathOnDiskOrSelfAsync,
   realpathOrSelf,
+  realpathOrSelfAsync,
   listGitWorktrees,
   parseGitWorktreeList,
   pruneGitWorktrees,
@@ -20,6 +22,7 @@ import {
   worktreeAdminHoldsModules,
   worktreeHoldsSubmodules,
 } from './git-worktrees.js';
+import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 
 const tmpRoots: string[] = [];
 
@@ -396,6 +399,41 @@ describe('worktreeHoldsSubmodules, on an index it cannot hold', () => {
     },
     20_000,
   );
+
+  it.skipIf(process.platform === 'win32')(
+    'stops the git index stream early on the first initialized submodule even if git fails later',
+    async () => {
+      const root = tmpDir('qwen-wt-early-stop-');
+      const subDir = path.join(root, 'sub');
+      fs.mkdirSync(path.join(subDir, '.git'), { recursive: true });
+      fs.writeFileSync(
+        path.join(subDir, '.git', 'HEAD'),
+        'ref: refs/heads/main\n',
+      );
+      const binDir = path.join(root, 'bin');
+      fs.mkdirSync(binDir);
+      const fakeGit = path.join(binDir, 'git');
+      fs.writeFileSync(
+        fakeGit,
+        `#!/bin/sh
+printf '160000 0000000000000000000000000000000000000000 0\\tsub\\0'
+sleep 0.6
+exit 128
+`,
+        { mode: 0o755 },
+      );
+
+      const t0 = Date.now();
+      const result = await worktreeHoldsSubmodules(root, {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env['PATH'] ?? ''}`,
+      });
+      expect(result).toBe('present');
+      // Must have aborted git well before the 600ms sleep + exit 128 tail.
+      expect(Date.now() - t0).toBeLessThan(500);
+    },
+    20_000,
+  );
 });
 
 describe('worktreeAdminHoldsModules', () => {
@@ -463,9 +501,9 @@ describe('worktreeAdminHoldsModules', () => {
     expect(await worktreeAdminHoldsModules(repo, beta)).toBe('present');
   }, 20_000);
 
-  // POSIX fixtures: Windows ignores a directory's mode bits, and a relative
-  // link loop needs the symlink privilege. Measured on windows-2022.
-  it.skipIf(process.platform === 'win32')(
+  // The fixture needs permission bits to bind: Windows ignores a
+  // directory's mode bits, and root with its DAC capabilities bypasses them.
+  it.skipIf(!arePermissionBitsEnforced())(
     'never lets "cannot look" pass for "nothing is there"',
     async () => {
       const { repo, wt } = repoAndWorktree();
@@ -482,9 +520,19 @@ describe('worktreeAdminHoldsModules', () => {
       } finally {
         fs.chmodSync(modules, 0o755);
       }
+    },
+    20_000,
+  );
 
-      // Nor can it even be looked at: a loop is not "nothing is there".
-      fs.rmSync(modules, { recursive: true });
+  // A relative link loop needs the symlink privilege on Windows. Measured on
+  // windows-2022.
+  it.skipIf(process.platform === 'win32')(
+    'never lets a link loop pass for "nothing is there"',
+    async () => {
+      const { repo, wt } = repoAndWorktree();
+      const modules = adminDir(repo, 'wt', 'modules');
+
+      // A loop is not "nothing is there".
       fs.symlinkSync('modules', modules);
       expect(await worktreeAdminHoldsModules(repo, wt)).toBe('unknown');
     },
@@ -642,9 +690,9 @@ describe('worktreeAdminHoldsModules', () => {
     expect(await worktreeAdminHoldsModules(repo, b)).toBe('unknown');
   }, 20_000);
 
-  // POSIX fixtures: Windows ignores a directory's mode bits and needs a
-  // privilege to make a link. Measured on windows-2022.
-  it.skipIf(process.platform === 'win32')(
+  // The fixtures need permission bits to bind: Windows ignores a directory's
+  // mode bits, and root with its DAC capabilities bypasses them.
+  it.skipIf(!arePermissionBitsEnforced())(
     'says it cannot tell wherever it could not look',
     async () => {
       const { repo, wt } = repoAndWorktree();
@@ -668,9 +716,20 @@ describe('worktreeAdminHoldsModules', () => {
       } finally {
         fs.chmodSync(dot, 0o755);
       }
+    },
+    20_000,
+  );
+
+  // Windows needs a privilege to make a link. Measured on windows-2022.
+  it.skipIf(process.platform === 'win32')(
+    'says it cannot tell from a `.git` it will not read',
+    async () => {
+      const { repo, wt } = repoAndWorktree();
+      gitlink(wt, 'sub', git(repo, 'rev-parse', 'HEAD').trim());
+      mkdirp(wt, 'sub');
+      const dot = path.join(wt, 'sub', '.git');
 
       // A `.git` file that is a link, which this will not open.
-      fs.rmSync(dot, { recursive: true });
       const target = path.join(path.dirname(repo), 'gitfile');
       fs.writeFileSync(target, 'gitdir: /somewhere\n');
       fs.symlinkSync(target, dot);
@@ -771,6 +830,69 @@ describe('realpathOrSelf / realpathOnDiskOrSelf', () => {
     expect(realpathOrSelf(gone)).toBe(path.resolve(gone));
     expect(realpathOnDiskOrSelf(gone)).toBe(path.resolve(gone));
   });
+
+  it('async variants preserve the caller-spelling vs on-disk contract', async () => {
+    const root = fs.realpathSync(tmpDir('qwen-rp-async-'));
+    // Unmocked runtime proof: callback `fs.realpath` (JS walker) lexically
+    // folds `missing/..` before walking, whereas native `fs.promises.realpath`
+    // rejects the missing intermediate segment with ENOENT on POSIX.
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub);
+    // Real symlink lookup: fails if realpathOrSelfAsync degrades to path.resolve.
+    const link = path.join(root, 'link-to-sub');
+    fs.symlinkSync(sub, link, 'dir');
+    expect(await realpathOrSelfAsync(link)).toBe(sub);
+    expect(await realpathOnDiskOrSelfAsync(link)).toBe(sub);
+
+    // Keep the literal `..` segment unnormalized (path.join would fold it).
+    const viaMissing = `${root}${path.sep}does-not-exist${path.sep}..${path.sep}sub`;
+    if (process.platform !== 'win32') {
+      await expect(fs.promises.realpath(viaMissing)).rejects.toThrow(/ENOENT/);
+    }
+    expect(await realpathOrSelfAsync(viaMissing)).toBe(sub);
+
+    // Bidirectional dispatch spy: neither helper may silently cross over to
+    // the other realpath implementation when both succeed.
+    const onDisk = vi
+      .spyOn(fs.promises, 'realpath')
+      .mockResolvedValue('/as/the/disk/Spells/It');
+    const jsWalker = vi.spyOn(fs, 'realpath').mockImplementation(((
+      _target: fs.PathLike,
+      cb: (err: NodeJS.ErrnoException | null, resolved: string) => void,
+    ) => {
+      cb(null, '/as/the/caller/spells/it');
+    }) as typeof fs.realpath);
+    try {
+      expect(await realpathOnDiskOrSelfAsync(root)).toBe(
+        '/as/the/disk/Spells/It',
+      );
+      expect(onDisk).toHaveBeenCalledTimes(1);
+      expect(jsWalker).not.toHaveBeenCalled();
+
+      onDisk.mockClear();
+      expect(await realpathOrSelfAsync(root)).toBe('/as/the/caller/spells/it');
+      expect(jsWalker).toHaveBeenCalledTimes(1);
+      expect(onDisk).not.toHaveBeenCalled();
+
+      // When native realpath fails, realpathOnDiskOrSelfAsync falls back to
+      // the JS walker (matching realpathOnDiskOrSelf).
+      onDisk.mockRejectedValueOnce(
+        Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+      );
+      jsWalker.mockClear();
+      expect(await realpathOnDiskOrSelfAsync(root)).toBe(
+        '/as/the/caller/spells/it',
+      );
+      expect(jsWalker).toHaveBeenCalledTimes(1);
+    } finally {
+      onDisk.mockRestore();
+      jsWalker.mockRestore();
+    }
+
+    const gone = path.join(os.tmpdir(), 'qwen-rp-async-missing', 'x');
+    expect(await realpathOrSelfAsync(gone)).toBe(path.resolve(gone));
+    expect(await realpathOnDiskOrSelfAsync(gone)).toBe(path.resolve(gone));
+  });
 });
 
 describe('dryRunGitWorktreePrune', () => {
@@ -807,7 +929,16 @@ describe('dryRunGitWorktreePrune', () => {
       path.join(adminDir(repo), 'dangling'),
     );
 
-    expect(await dryRunGitWorktreePrune(repo)).toEqual([
+    // git announces in readdir() order, not by name, so which of the two
+    // comes first is a filesystem property, not a contract: on a filesystem
+    // whose hash puts `stale` ahead of `dangling`, the same two entries come
+    // back reversed. The set and each entry's attribution are what this
+    // protects, so the order is normalised away rather than pinned.
+    expect(
+      (await dryRunGitWorktreePrune(repo)).sort((a, b) =>
+        String(a.id).localeCompare(String(b.id)),
+      ),
+    ).toEqual([
       { id: 'dangling', worktreePath: null },
       { id: 'stale', worktreePath: fs.realpathSync(stale) },
     ]);

@@ -6,6 +6,7 @@
 
 import type { Part } from '@google/genai';
 import type { ChatRecord } from './chatRecordingService.js';
+import { isInternalCodeModeToolResult } from '../utils/transcript-records.js';
 
 export type BranchPointRecord = Pick<
   ChatRecord,
@@ -38,11 +39,7 @@ function nonEmptyString(value: unknown): string | undefined {
 }
 
 function parts(record: BranchPointRecord): readonly Part[] {
-  if (
-    record.type === 'tool_result' &&
-    record.subtype === 'code_mode_tool_result'
-  )
-    return [];
+  if (isInternalCodeModeToolResult(record)) return [];
   // Transcript JSONL can contain null part elements; validation only checks
   // that parts is an array, so skip non-object entries before dereferencing.
   return ((record.message?.parts ?? []) as unknown[]).filter(
@@ -159,7 +156,7 @@ function resolveCompletedTurnBranchCandidateInRange(input: {
     const responses = functionResponses(record);
     if (
       (record.type === 'tool_result' &&
-        record.subtype !== 'code_mode_tool_result') ||
+        !isInternalCodeModeToolResult(record)) ||
       responses.length > 0
     ) {
       lastToolResultIndex = index;
@@ -358,4 +355,152 @@ export function resolveBranchPoints(
     );
   }
   return points;
+}
+
+export interface BranchPointBaseIdentity {
+  readonly parentUuid: string | null;
+  readonly type: BranchPointRecord['type'];
+  readonly subtype?: string;
+}
+
+function projectBranchPointParts(record: ChatRecord): Part[] {
+  return ((record.message?.parts ?? []) as unknown[]).flatMap((rawPart) => {
+    const projected: Part[] = [];
+    if (rawPart === null || typeof rawPart !== 'object') return projected;
+    const part = rawPart as Part;
+    if (part.functionCall) {
+      projected.push({
+        functionCall: {
+          ...(part.functionCall.id !== undefined
+            ? { id: part.functionCall.id }
+            : {}),
+          ...(part.functionCall.name !== undefined
+            ? { name: part.functionCall.name }
+            : {}),
+        },
+      });
+    }
+    if (part.functionResponse) {
+      projected.push({
+        functionResponse: {
+          ...(part.functionResponse.id !== undefined
+            ? { id: part.functionResponse.id }
+            : {}),
+          ...(part.functionResponse.name !== undefined
+            ? { name: part.functionResponse.name }
+            : {}),
+        },
+      });
+    }
+    if (
+      record.type === 'assistant' &&
+      part.thought !== true &&
+      typeof part.text === 'string' &&
+      part.text.trim().length > 0
+    ) {
+      projected.push({ text: 'visible' });
+    }
+    return projected;
+  });
+}
+
+/**
+ * Populates a sparse `BranchPointRecord` map containing only records that carry
+ * branch-point-relevant `message.parts` or a valid `branch_checkpoint` payload.
+ * Identity fields follow first-wins semantics matching `byUuid` so duplicate
+ * fragments never overwrite an earlier fragment's identity or checkpoint state.
+ */
+export function appendSparseBranchPointRecord(
+  records: Map<string, BranchPointRecord>,
+  record: ChatRecord,
+  existingByUuid?: BranchPointBaseIdentity,
+): void {
+  const parts = projectBranchPointParts(record);
+  const existing = records.get(record.uuid);
+  if (existing) {
+    if (parts.length === 0) return;
+    const mergedParts = [...(existing.message?.parts ?? []), ...parts];
+    records.set(record.uuid, {
+      ...existing,
+      message: { parts: mergedParts },
+    });
+    return;
+  }
+  if (existingByUuid) {
+    if (parts.length === 0) return;
+    records.set(record.uuid, {
+      uuid: record.uuid,
+      parentUuid: existingByUuid.parentUuid,
+      type: existingByUuid.type,
+      ...(existingByUuid.subtype !== undefined
+        ? { subtype: existingByUuid.subtype as BranchPointRecord['subtype'] }
+        : {}),
+      message: { parts },
+    });
+    return;
+  }
+  const checkpointPayload =
+    record.subtype === 'branch_checkpoint'
+      ? parseBranchCheckpointPayload(record.systemPayload)
+      : undefined;
+  if (parts.length === 0 && checkpointPayload === undefined) return;
+  records.set(record.uuid, {
+    uuid: record.uuid,
+    parentUuid: record.parentUuid,
+    type: record.type,
+    ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
+    ...(parts.length > 0 ? { message: { parts } } : {}),
+    ...(checkpointPayload !== undefined
+      ? { systemPayload: checkpointPayload }
+      : {}),
+  });
+}
+
+/**
+ * Resolves assistant->checkpoint branch points from a sparse
+ * `branchPointRecords` map and `byUuid`. Returns an empty Map in O(1) when no
+ * valid `branch_checkpoint` exists.
+ */
+export function resolveBranchPointsForReplayChain(
+  replayUuids: readonly string[],
+  byUuid: ReadonlyMap<string, BranchPointBaseIdentity>,
+  branchPointRecords: ReadonlyMap<string, BranchPointRecord>,
+): Map<string, string> {
+  let hasCheckpoint = false;
+  for (const rec of branchPointRecords.values()) {
+    if (
+      rec.subtype === 'branch_checkpoint' &&
+      rec.systemPayload !== undefined
+    ) {
+      hasCheckpoint = true;
+      break;
+    }
+  }
+  if (!hasCheckpoint) return new Map();
+
+  const activeChain: BranchPointRecord[] = [];
+  for (const uuid of replayUuids) {
+    const sparse = branchPointRecords.get(uuid);
+    if (sparse) {
+      activeChain.push(sparse);
+      continue;
+    }
+    const entry = byUuid.get(uuid);
+    if (entry) {
+      activeChain.push({
+        uuid,
+        parentUuid: entry.parentUuid,
+        type: entry.type,
+        ...(entry.subtype !== undefined
+          ? { subtype: entry.subtype as BranchPointRecord['subtype'] }
+          : {}),
+      });
+    }
+  }
+  return new Map(
+    [...resolveBranchPoints(activeChain).values()].map((point) => [
+      point.assistantRecordUuid,
+      point.checkpointUuid,
+    ]),
+  );
 }

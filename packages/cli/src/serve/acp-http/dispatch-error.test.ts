@@ -161,6 +161,48 @@ describe('paired Bridge rejections', () => {
       },
     });
   });
+
+  it('maps a Managed engine quarantine to a temporary refusal, never the resume-conflict shape', () => {
+    expect(
+      toRpcError({
+        code: -32024,
+        message:
+          "The Managed engine is quarantined: a Runtime worker's stop could not be proven (3 groups remain).",
+        data: { errorKind: 'managed_engine_quarantined' },
+      }),
+    ).toEqual({
+      code: -32024,
+      message:
+        "The Managed engine is quarantined: a Runtime worker's stop could not be proven (3 groups remain).",
+      data: {
+        httpStatus: 503,
+        errorKind: 'managed_engine_quarantined',
+      },
+    });
+  });
+
+  it('answers the service-level quarantine code with httpStatus 503', () => {
+    // After the bindAndRelease translation a liftable refusal arrives as a
+    // StandaloneSessionServiceError; the ladder must keep 503=retry-later
+    // instead of falling to the default 409 the ACP surface already avoids.
+    expect(
+      toRpcError(
+        new StandaloneSessionServiceError(
+          'managed_engine_quarantined',
+          'session-1',
+          'The Managed engine is quarantined while a Runtime worker stop stays unproven; retry once it proves.',
+          true,
+        ),
+      ),
+    ).toMatchObject({
+      data: {
+        code: 'managed_engine_quarantined',
+        errorKind: 'managed_engine_quarantined',
+        httpStatus: 503,
+        retryable: true,
+      },
+    });
+  });
 });
 
 describe('transcript snapshot rejections', () => {
@@ -190,6 +232,28 @@ describe('transcript snapshot rejections', () => {
 });
 
 describe('toRpcError', () => {
+  it.each(['request', 'wire'] as const)(
+    'preserves repeated-tool-call recovery guidance from a %s error',
+    (transport) => {
+      const message = 'Provider rejected repeated tool calls. Try /compress.';
+      const data = {
+        errorKind: 'repetitive_tool_calls',
+        details: message,
+      };
+      const source = new RequestError(RPC.INTERNAL_ERROR, message, data);
+      const error: unknown =
+        transport === 'request'
+          ? source
+          : JSON.parse(JSON.stringify(source.toErrorResponse()));
+
+      expect(toRpcError(error)).toEqual({
+        code: RPC.INTERNAL_ERROR,
+        message,
+        data,
+      });
+    },
+  );
+
   it.each(['request', 'wire'] as const)(
     'preserves workflow parameter details from a %s error',
     (transport) => {
@@ -261,9 +325,13 @@ describe('toRpcError', () => {
     new Error('Unexpected workflow failure'),
     RequestError.invalidParams(undefined, 'Unclassified parameter error'),
     RequestError.internalError(
-      { errorKind: 'unknown_workflow_error' },
+      { errorKind: 'unknown_workflow_error', details: 'Internal details' },
       'Unexpected workflow failure',
     ),
+    new RequestError(RPC.INTERNAL_ERROR, 'Internal error', {
+      errorKind: 'repetitive_tool_calls',
+      details: 'Internal details',
+    }),
   ])('keeps unclassified errors as internal failures: %s', (error) => {
     expect(toRpcError(error)).toEqual({
       code: RPC.INTERNAL_ERROR,

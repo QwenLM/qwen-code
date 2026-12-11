@@ -53,6 +53,7 @@ export interface ClaudePluginConfig {
   repository?: string;
   license?: string;
   keywords?: string[];
+  dependencies?: unknown;
   commands?: string | string[];
   agents?: string | string[];
   skills?: string | string[];
@@ -464,6 +465,7 @@ export async function convertClaudePluginPackage(
   config: ExtensionConfig;
   convertedDir: string;
   externalContent: boolean;
+  contentSourceDir: string;
 }> {
   signal?.throwIfAborted();
   // Step 1: Load marketplace.json
@@ -502,7 +504,6 @@ export async function convertClaudePluginPackage(
     extensionDir,
     `plugin${createHash('sha256').update(`${extensionDir}/${pluginName}`).digest('hex')}`,
   );
-  await fs.promises.mkdir(pluginDir, { recursive: true });
 
   const { pluginSource, externalContent } = await resolvePluginSource(
     marketplacePlugin,
@@ -559,7 +560,7 @@ export async function convertClaudePluginPackage(
     pluginSource,
     mergedConfig,
   );
-  return { ...converted, externalContent };
+  return { ...converted, externalContent, contentSourceDir: pluginSource };
 }
 
 /**
@@ -610,6 +611,8 @@ export async function buildQwenExtensionFromPlugin(
   pluginSource: string,
   mergedConfig: ClaudePluginConfig,
 ): Promise<{ config: ExtensionConfig; convertedDir: string }> {
+  // Mod discovery needs the effective paths before classic config is resolved.
+  const claudeManifest = JSON.stringify(mergedConfig, null, 2);
   // Resolve MCP servers from a JSON file path if needed.
   if (mergedConfig.mcpServers && typeof mergedConfig.mcpServers === 'string') {
     const mcpServersPath = resolvePluginRelativeFile(
@@ -636,6 +639,14 @@ export async function buildQwenExtensionFromPlugin(
 
   try {
     await copyDirectory(pluginSource, tmpDir);
+
+    const manifestDir = path.join(tmpDir, '.claude-plugin');
+    fs.mkdirSync(manifestDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(manifestDir, 'plugin.json'),
+      claudeManifest,
+      'utf-8',
+    );
 
     // A standalone plugin's source is a full git clone; drop VCS metadata so
     // it isn't shipped into the installed extension.
@@ -1059,6 +1070,8 @@ export function mergeClaudeConfigs(
     merged.repository = marketplacePlugin.repository;
   if (marketplacePlugin.license) merged.license = marketplacePlugin.license;
   if (marketplacePlugin.keywords) merged.keywords = marketplacePlugin.keywords;
+  if (marketplacePlugin.dependencies !== undefined)
+    merged.dependencies = marketplacePlugin.dependencies;
   if (marketplacePlugin.commands) merged.commands = marketplacePlugin.commands;
   if (marketplacePlugin.agents) merged.agents = marketplacePlugin.agents;
   if (marketplacePlugin.skills) merged.skills = marketplacePlugin.skills;
@@ -1152,6 +1165,7 @@ async function resolvePluginSource(
       lowerSource.startsWith('http://') ||
       lowerSource.startsWith('https://')
     ) {
+      await fs.promises.mkdir(pluginDir, { recursive: true });
       // Download from URL
       const installMetadata: ExtensionInstallMetadata = {
         source,
@@ -1197,19 +1211,15 @@ async function resolvePluginSource(
       );
     }
 
-    // If source path equals marketplace dir (source is '.' or ''),
-    // return marketplaceDir directly to avoid copying to subdirectory of self
-    if (path.resolve(sourcePath) === path.resolve(marketplaceDir)) {
-      return { pluginSource: marketplaceDir, externalContent: false };
-    }
-
-    // Copy to plugin directory
-    await fs.promises.cp(sourcePath, pluginDir, { recursive: true });
-    return { pluginSource: pluginDir, externalContent: false };
+    // Return the confined sub-plugin directory directly without creating a
+    // sibling copy inside marketplaceDir: buildQwenExtensionFromPlugin copies
+    // pluginSource into its own temp dir and never mutates it.
+    return { pluginSource: resolvedSource, externalContent: false };
   }
 
   // Handle object source (github or url)
   if (source.source === 'github') {
+    await fs.promises.mkdir(pluginDir, { recursive: true });
     const installMetadata: ExtensionInstallMetadata = {
       source: `https://github.com/${source.repo}`,
       type: 'git',
@@ -1225,6 +1235,7 @@ async function resolvePluginSource(
   }
 
   if (source.source === 'url') {
+    await fs.promises.mkdir(pluginDir, { recursive: true });
     const installMetadata: ExtensionInstallMetadata = {
       source: source.url,
       type: 'git',
@@ -1240,6 +1251,7 @@ async function resolvePluginSource(
   }
 
   if (source.source === 'git-subdir') {
+    await fs.promises.mkdir(pluginDir, { recursive: true });
     // The plugin lives in a subdirectory of a git repository. Clone the repo
     // (pinned to the provided ref/sha when present) and return the subdir.
     const installMetadata: ExtensionInstallMetadata = {

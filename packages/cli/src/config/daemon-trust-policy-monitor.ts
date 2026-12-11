@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ideContextStore } from '@qwen-code/qwen-code-core';
+import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import {
   type DaemonTrustPolicySnapshot,
   readDaemonTrustPolicySnapshot,
@@ -60,6 +60,8 @@ export function createDaemonTrustPolicyMonitor(
           lastRevision = snapshot.revision;
         }
       } catch (error) {
+        if (stopped) return;
+        lastRevision = undefined;
         options.onError?.(error);
       }
     }

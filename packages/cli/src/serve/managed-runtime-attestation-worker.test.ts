@@ -5,12 +5,28 @@
  */
 
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { Server } from 'node:http';
+import { prepareManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { connect, createServer, type AddressInfo } from 'node:net';
-import { networkInterfaces } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { ManagedCsiMount } from './managed-csi-mount.js';
+import { parseManagedCsiFileBoot } from './managed-csi-file-envelope.js';
+import type { ManagedSshRuntime } from './managed-runtime-ssh-worker.js';
+import * as csiFileWorker from './managed-csi-file-worker.js';
+import {
+  MANAGED_CSI_ACK_PATH,
+  parseManagedCsiBoot,
+  type ManagedCsiPodIdentity,
+  type ManagedCsiAckRequest,
+} from './managed-csi-envelope.js';
+import type { ManagedShellCapturePublisher } from './managed-runtime-tool-executor.js';
 import {
   isManagedContextReady,
   type ManagedContextBoot,
@@ -22,6 +38,26 @@ import {
   type ManagedRuntimeWorkerBoot,
   type ManagedRuntimeWorkerReady,
 } from './managed-runtime-attestation-worker.js';
+import {
+  MANAGED_RUNTIME_LEDGER_ENV,
+  ManagedRuntimeLedger,
+  testInternals,
+} from './managed-runtime-ledger.js';
+import { ManagedToolExecutor } from './managed-runtime-tool-executor.js';
+import {
+  MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+  MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST,
+} from './managed-extension-profile.js';
+import { MANAGED_SHELL_PUBLISHER_ROUTE } from './managed-shell-publisher.js';
+import { MANAGED_SHELL_WORKER_ROUTE } from './managed-shell-routes.js';
+import { MANAGED_MONITOR_WORKER_ROUTE } from './managed-monitor-routes.js';
+import {
+  WORKSPACE_CAPABILITY_DIGEST,
+  WORKSPACE_CONTEXT_CONFIG_REF,
+} from './managed-workspace-activation.js';
+import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
+import type { ManagedExternalContextBoot } from './managed-external-storage.js';
+import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 
 const boot = Object.freeze({
   type: 'boot',
@@ -137,6 +173,95 @@ async function waitForReady(
 }
 
 describe('Managed Runtime attestation worker', () => {
+  it('refuses an SSH runtime for every CSI boot before worker delegation', async () => {
+    const fixtures = JSON.parse(
+      readFileSync(
+        new URL(
+          './contracts/managed-csi-files-v2.fixtures.json',
+          import.meta.url,
+        ),
+        'utf8',
+      ),
+    ) as { boot: unknown; executionBoot5: unknown; finalizationBoot6: unknown };
+    const start = vi
+      .spyOn(csiFileWorker, 'startManagedCsiFileWorker')
+      .mockRejectedValue(new Error('private worker delegation must not run'));
+    onTestFinished(() => start.mockRestore());
+    const sshRuntime = {} as ManagedSshRuntime;
+    for (const document of [
+      fixtures.boot,
+      fixtures.executionBoot5,
+      fixtures.finalizationBoot6,
+    ]) {
+      const csi = parseManagedCsiFileBoot(document);
+      await expect(
+        startManagedRuntimeAttestationWorker(
+          csi,
+          undefined,
+          undefined,
+          true,
+          sshRuntime,
+        ),
+      ).rejects.toThrow('Managed Runtime worker boot payload is invalid.');
+    }
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps background Shell and monitor disabled for SSH extension workers',
+    async () => {
+      const directory = await mkdtemp(
+        path.join(tmpdir(), 'qwen-ssh-extensions-'),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(workspace);
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        mountRoot: workspace,
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'cache'),
+        },
+      };
+      const sshRuntime = {
+        verifyStorage: vi.fn().mockResolvedValue(undefined),
+        register: vi.fn(),
+      } as unknown as ManagedSshRuntime;
+      const worker = await startManagedRuntimeAttestationWorker(
+        contextBoot,
+        undefined,
+        undefined,
+        false,
+        sshRuntime,
+      );
+      try {
+        for (const route of [
+          MANAGED_SHELL_WORKER_ROUTE,
+          MANAGED_MONITOR_WORKER_ROUTE,
+        ]) {
+          const response = await fetch(worker.ready.url + route.path, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${contextBoot.token}`,
+              'cache-control': 'no-store',
+              'x-qwen-managed-lease-id': contextBoot.leaseId,
+              'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+            },
+          });
+          expect(response.status).toBe(501);
+          expect(await response.json()).toEqual({
+            code: 'managed_runtime_profile_unsupported',
+          });
+        }
+      } finally {
+        await worker.close();
+      }
+    },
+  );
+
   it('reads one bounded closed boot payload from stdin', async () => {
     const serialized = JSON.stringify(boot);
     const parsed = await readManagedRuntimeWorkerBoot(
@@ -319,6 +444,70 @@ describe('Managed Runtime attestation worker', () => {
     expect(unknown.headers.get('cache-control')).toBe('no-store');
   });
 
+  it('keeps publication routes unowned without an external publication', async () => {
+    const worker = await startManagedRuntimeAttestationWorker({
+      ...contextFixtures.boot,
+      capabilityDigest: WORKSPACE_CAPABILITY_DIGEST,
+    });
+    openWorkers.add(worker);
+    expect(worker.ready.publication).toBeUndefined();
+    for (const route of EXTERNAL_PUBLICATION_ROUTES) {
+      const response = await fetch(worker.ready.url + route.path, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${contextFixtures.boot.token}`,
+          'content-type': 'application/json',
+          'x-qwen-managed-lease-id': contextFixtures.boot.leaseId,
+          'x-qwen-managed-lease-epoch': String(contextFixtures.boot.epoch),
+        },
+        body: JSON.stringify({ protocolVersion: 2, channel: 'all' }),
+      });
+      expect(response.status).toBe(404);
+    }
+  });
+
+  it.each([boot, contextFixtures.boot])(
+    'creates a boot v$version ledger from the launch environment and never leaks its path',
+    async (document) => {
+      const sandbox = await mkdtemp(path.join(tmpdir(), 'qwen-worker-ledger-'));
+      const ledgerFile = path.join(sandbox, 'worker.json');
+      const previous = process.env[MANAGED_RUNTIME_LEDGER_ENV];
+      const forWorkspace = vi.spyOn(ManagedToolExecutor, 'forWorkspace');
+      const watch = vi.spyOn(ManagedRuntimeLedger.prototype, 'watch');
+      onTestFinished(async () => {
+        forWorkspace.mockRestore();
+        watch.mockRestore();
+        await worker.close().catch(() => undefined);
+        if (previous === undefined) {
+          delete process.env[MANAGED_RUNTIME_LEDGER_ENV];
+        } else {
+          process.env[MANAGED_RUNTIME_LEDGER_ENV] = previous;
+        }
+        await rm(sandbox, { recursive: true, force: true });
+      });
+      process.env[MANAGED_RUNTIME_LEDGER_ENV] = ledgerFile;
+
+      const worker = await startManagedRuntimeAttestationWorker(document);
+
+      if (document.version === 1) {
+        expect(forWorkspace).toHaveBeenCalledWith(
+          document.workspaceCwd,
+          document.runtimeInstanceId,
+          expect.objectContaining({ ledger: expect.any(ManagedRuntimeLedger) }),
+        );
+      } else expect(forWorkspace).not.toHaveBeenCalled();
+      expect(watch).toHaveBeenCalledTimes(1);
+      // The path is for the worker alone: no Shell command inherits the name
+      // of the file that accounts for it.
+      expect(process.env[MANAGED_RUNTIME_LEDGER_ENV]).toBeUndefined();
+      expect(
+        testInternals.readLedgerDocument(ledgerFile)?.worker.incarnation,
+      ).toBe(document.runtimeIncarnation);
+      await worker.close();
+      expect(testInternals.readLedgerDocument(ledgerFile)).toBeUndefined();
+    },
+  );
+
   it('rejects an invalid identity before opening a listener', async () => {
     const listeners = () =>
       process
@@ -332,18 +521,36 @@ describe('Managed Runtime attestation worker', () => {
     expect(listeners()).toBe(before);
   });
 
-  function spawnWorker(): ReturnType<typeof spawn> {
+  function spawnWorker(containerBootPath?: string): ReturnType<typeof spawn> {
     const cliEntry = fileURLToPath(new URL('../cli.ts', import.meta.url));
     const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
-    const child = spawn(
-      process.execPath,
-      ['--import', 'tsx/esm', cliEntry, 'managed-runtime-worker'],
-      {
-        cwd: packageRoot,
-        env: { ...process.env, NO_COLOR: '1' },
-        stdio: ['pipe', 'pipe', 'pipe'],
-      },
-    );
+    const args = ['--import', 'tsx/esm'];
+    if (containerBootPath !== undefined) {
+      // The container ports are fixed in production. Give the child two
+      // loopback ports of its own so other workers on the CI host can coexist.
+      const loopback = `
+        import { Server } from 'node:http';
+        const listen = Server.prototype.listen;
+        Server.prototype.listen = function (port, host, ...rest) {
+          return (port === 43190 || port === 43191) && host === '0.0.0.0'
+            ? listen.call(this, 0, '127.0.0.1', ...rest)
+            : listen.call(this, ...arguments);
+        };
+      `;
+      args.push(
+        '--import',
+        `data:text/javascript,${encodeURIComponent(loopback)}`,
+      );
+    }
+    args.push(cliEntry, 'managed-runtime-worker');
+    if (containerBootPath !== undefined) {
+      args.push('--container-boot', containerBootPath);
+    }
+    const child = spawn(process.execPath, args, {
+      cwd: packageRoot,
+      env: { ...process.env, NO_COLOR: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     onTestFinished(() => {
       if (child.exitCode === null && child.signalCode === null) {
         child.kill('SIGKILL');
@@ -385,6 +592,315 @@ describe('Managed Runtime attestation worker', () => {
     child.kill('SIGTERM');
     expect(await exited).toBe(process.platform === 'win32' ? null : 0);
   }, 30_000);
+
+  it.each([
+    'workspace',
+    ...(process.platform === 'darwin' || process.platform === 'linux'
+      ? ['extensions', 'external extensions']
+      : []),
+  ])(
+    'registers the Shell publisher in the native %s worker and requires an active Session',
+    async (profile) => {
+      const directory = await realpath(
+        await mkdtemp(path.join(tmpdir(), 'qwen-publisher-')),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(workspace, { mode: 0o700 });
+      const external = profile === 'external extensions';
+      const linuxCgroup =
+        profile === 'extensions' && process.platform === 'linux';
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        mountRoot: workspace,
+        capabilityDigest:
+          profile !== 'workspace'
+            ? linuxCgroup
+              ? MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST
+              : MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST
+            : WORKSPACE_CAPABILITY_DIGEST,
+        ...(profile !== 'workspace'
+          ? {
+              managedExtensions: {
+                enabled: true,
+                mode: linuxCgroup ? 'linux-cgroup' : 'developer-process-group',
+                cacheDirectory: path.join(directory, 'private-cache'),
+                ...(linuxCgroup ? { cgroupRoot: directory } : {}),
+              },
+            }
+          : {}),
+      };
+      let containerBootPath: string | undefined;
+      if (external) {
+        const externalBoot: ManagedExternalContextBoot = {
+          ...contextBoot,
+          storageId: contextBoot.workspaceId,
+          storage: {
+            kind: 'ephemeral',
+            mountRoot: workspace,
+            workspaceId: contextBoot.workspaceId,
+            registrationRevision: 1,
+            provisionRequestId: contextBoot.provisionRequestId,
+            runtimeIncarnation: contextBoot.runtimeIncarnation,
+          },
+        };
+        containerBootPath = path.join(directory, 'boot.json');
+        await writeFile(containerBootPath, JSON.stringify(externalBoot), {
+          mode: 0o600,
+        });
+      }
+      const child = spawnWorker(containerBootPath);
+      child.stdin?.end(
+        containerBootPath ? undefined : JSON.stringify(contextBoot),
+      );
+      const ready = await waitForReady(child);
+      const response = await fetch(
+        ready.url + MANAGED_SHELL_PUBLISHER_ROUTE.path,
+        {
+          method: 'POST',
+          headers: {
+            authorization: `Bearer ${contextBoot.token}`,
+            'cache-control': 'no-store',
+            'content-type': 'application/json',
+            'x-qwen-managed-lease-id': contextBoot.leaseId,
+            'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+          },
+          body: JSON.stringify({
+            protocolVersion: 3,
+            toolResult: MANAGED_TOOL_RESULT_PROTOCOL,
+            sessionId: 'uninstalled-session',
+            publisher: {
+              url: 'http://127.0.0.1:43123/internal/hosted-shell-publisher/v1',
+              token: 'a'.repeat(43),
+            },
+          }),
+        },
+      );
+      expect(response.status).toBe(409);
+      expect(response.headers.get('cache-control')).toBe('no-store');
+      expect(await response.json()).toEqual({
+        code: 'managed_runtime_identity_conflict',
+      });
+      const exited = new Promise<number | null>((resolve) =>
+        child.once('exit', resolve),
+      );
+      child.kill('SIGTERM');
+      expect(await exited).toBe(process.platform === 'win32' ? null : 0);
+    },
+    30_000,
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'serves Shell and Monitor and degrades package agents on the external extension worker',
+    async () => {
+      const directory = await realpath(
+        await mkdtemp(path.join(tmpdir(), 'qwen-external-routes-')),
+      );
+      onTestFinished(() => rm(directory, { recursive: true, force: true }));
+      const workspace = path.join(directory, 'workspace');
+      await mkdir(path.join(workspace, 'services', 'api'), {
+        recursive: true,
+        mode: 0o700,
+      });
+      const source = path.join(directory, 'source');
+      await mkdir(path.join(source, 'agents'), { recursive: true });
+      await writeFile(
+        path.join(source, 'qwen-extension.json'),
+        JSON.stringify({ name: 'agents-fixture', version: '1.0.0' }),
+      );
+      await writeFile(
+        path.join(source, 'agents', 'reviewer.md'),
+        '---\nname: reviewer\ndescription: Reviews changes.\n---\nReview the change.\n',
+      );
+      const target =
+        process.platform === 'darwin'
+          ? {
+              platform: 'darwin' as const,
+              arch: process.arch as 'arm64' | 'x64',
+            }
+          : {
+              platform: 'linux' as const,
+              arch: process.arch as 'arm64' | 'x64',
+            };
+      // The artifact is the producer's, not a hand-rolled tarball: the real
+      // prepare route rewrites `qwen-extension.json` with `managedTarget` /
+      // `managedSource` and packs its own file list, so a test that tars two
+      // hardcoded entries pins a shape no client uploads.
+      const artifact = await prepareManagedExtensionPackage(
+        { type: 'local', source },
+        { target, destination: path.join(directory, 'prepared') },
+      );
+      const bytes = readFileSync(artifact.archivePath);
+      const pin = {
+        extensionId: 'one',
+        packageRevision: 1,
+        packageDigest: artifact.packageDigest,
+      };
+      const contextBoot: ManagedContextBoot = {
+        ...contextFixtures.boot,
+        mountRoot: workspace,
+        capabilityDigest: MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST,
+        managedExtensions: {
+          enabled: true,
+          mode: 'developer-process-group',
+          cacheDirectory: path.join(directory, 'private-cache'),
+        },
+      };
+      const externalBoot: ManagedExternalContextBoot = {
+        ...contextBoot,
+        storageId: contextBoot.workspaceId,
+        storage: {
+          kind: 'ephemeral',
+          mountRoot: workspace,
+          workspaceId: contextBoot.workspaceId,
+          registrationRevision: 1,
+          provisionRequestId: contextBoot.provisionRequestId,
+          runtimeIncarnation: contextBoot.runtimeIncarnation,
+        },
+      };
+      const containerBootPath = path.join(directory, 'boot.json');
+      await writeFile(containerBootPath, JSON.stringify(externalBoot), {
+        mode: 0o600,
+      });
+      const child = spawnWorker(containerBootPath);
+      const ready = await waitForReady(child);
+      const headers = {
+        authorization: `Bearer ${contextBoot.token}`,
+        'cache-control': 'no-store',
+        'content-type': 'application/json',
+        'x-qwen-managed-lease-id': contextBoot.leaseId,
+        'x-qwen-managed-lease-epoch': String(contextBoot.epoch),
+      };
+      const post = (route: string, body: unknown) =>
+        fetch(ready.url + route, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(body),
+        });
+
+      // The full-execution lane keeps the background Shell and Monitor routes:
+      // a foreground-only regression would answer 501 here instead.
+      const shell = await post(MANAGED_SHELL_WORKER_ROUTE.path, {});
+      expect(shell.status).toBe(400);
+      expect(await shell.json()).toEqual({ code: 'managed_shell_invalid' });
+      const monitor = await post(MANAGED_MONITOR_WORKER_ROUTE.path, {});
+      expect(monitor.status).toBe(400);
+      expect(await monitor.json()).toEqual({ code: 'managed_monitor_invalid' });
+
+      const uploaded = await fetch(
+        `${ready.url}/internal/managed-runtime/v3/extensions/packages/${pin.packageDigest}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, 'content-type': 'application/gzip' },
+          body: bytes,
+        },
+      );
+      expect(uploaded.status).toBe(200);
+      const prepareRequest = (operationId: string, storageId: string) => ({
+        protocolVersion: 1,
+        sessionKey: {
+          tenantId: contextBoot.tenantId,
+          workspaceId: contextBoot.workspaceId,
+          sessionId: '550e8400-e29b-41d4-a716-446655440201',
+        },
+        contextBinding: {
+          tenantId: contextBoot.tenantId,
+          workspaceId: contextBoot.workspaceId,
+          workspaceGeneration: contextBoot.workspaceGeneration,
+          storageId,
+          cwdRelative: 'services/api',
+          contextConfigRef: WORKSPACE_CONTEXT_CONFIG_REF,
+          contextRevision: '1',
+        },
+        operation: {
+          kind: 'extension-prepare',
+          operationId,
+          command: {
+            operationId,
+            actorKey: 'a'.repeat(64),
+            expectedRevision: 0,
+            extensions: [pin],
+          },
+          expectedRevision: 0,
+          extensions: [pin],
+          baseMcpServers: [],
+          baseHookCatalog: null,
+          toolProfile: 'hosted-workspace-shell/1',
+          packageManifests: { one: artifact.manifest },
+        },
+      });
+      const prepared = await post(
+        '/internal/managed-runtime/v3/extensions',
+        prepareRequest(randomUUID(), contextBoot.workspaceId),
+      );
+      expect(prepared.status).toBe(200);
+      const body = (await prepared.json()) as {
+        result: {
+          packages: Array<{
+            degradedComponents?: string[];
+            contributions: { agents: unknown[] };
+          }>;
+        };
+      };
+      // developer-process-group cannot launch package agents on the external
+      // worker: prepare must report them degraded, not silently enable them.
+      expect(body.result.packages[0]!.degradedComponents).toEqual(['agents']);
+      expect(body.result.packages[0]!.contributions.agents).toEqual([]);
+
+      const exited = new Promise<number | null>((resolve) =>
+        child.once('exit', resolve),
+      );
+      child.kill('SIGTERM');
+      expect(await exited).toBe(0);
+
+      // Control for the other disjunct of `agentsEnabled`: the same package on
+      // a local worker keeps its agents, so dropping `transport !== 'external'`
+      // — or narrowing the expression to the mode test — goes red here. The
+      // mode is forced on every platform: the existing local worker test picks
+      // it by platform, which on Linux satisfies the second disjunct instead.
+      const local = spawnWorker();
+      local.stdin?.end(JSON.stringify(contextBoot));
+      const localReady = await waitForReady(local);
+      const localUpload = await fetch(
+        `${localReady.url}/internal/managed-runtime/v3/extensions/packages/${pin.packageDigest}`,
+        {
+          method: 'PUT',
+          headers: { ...headers, 'content-type': 'application/gzip' },
+          body: bytes,
+        },
+      );
+      expect(localUpload.status).toBe(200);
+      const localPrepared = await fetch(
+        `${localReady.url}/internal/managed-runtime/v3/extensions`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(
+            prepareRequest(randomUUID(), contextBoot.storageId),
+          ),
+        },
+      );
+      expect(localPrepared.status).toBe(200);
+      const localBody = (await localPrepared.json()) as {
+        result: {
+          packages: Array<{
+            degradedComponents?: string[];
+            contributions: { agents: unknown[] };
+          }>;
+        };
+      };
+      expect(localBody.result.packages[0]!.degradedComponents).toBeUndefined();
+      expect(localBody.result.packages[0]!.contributions.agents).toHaveLength(
+        1,
+      );
+      const localExited = new Promise<number | null>((resolve) =>
+        local.once('exit', resolve),
+      );
+      local.kill('SIGTERM');
+      expect(await localExited).toBe(0);
+    },
+    30_000,
+  );
 
   it.each([
     ['boot v2 with an extra key', { ...contextFixtures.boot, extra: true }],
@@ -530,4 +1046,249 @@ describe('Managed Runtime attestation worker', () => {
       /scrubbed inherited loader env vars from the Managed Runtime worker process;.*NODE_OPTIONS/u,
     );
   }, 30_000);
+});
+
+const csiAckFixture = JSON.parse(
+  readFileSync(
+    new URL(
+      './contracts/managed-csi-worker-ack-v1.fixtures.json',
+      import.meta.url,
+    ),
+    'utf8',
+  ),
+) as {
+  boot: unknown;
+  expectedPod: ManagedCsiPodIdentity;
+  request: ManagedCsiAckRequest;
+};
+
+describe('CSI root descriptor ownership in worker startup', () => {
+  function setup() {
+    const boot = parseManagedCsiBoot(csiAckFixture.boot);
+    vi.stubEnv('QWEN_POD_UID', csiAckFixture.expectedPod.uid);
+    vi.stubEnv('QWEN_POD_NAMESPACE', csiAckFixture.expectedPod.namespace);
+    vi.stubEnv('QWEN_NODE_NAME', csiAckFixture.expectedPod.nodeName);
+    const observe = vi
+      .spyOn(ManagedCsiMount.prototype, 'observe')
+      .mockResolvedValue({
+        mountId: '1',
+        device: '259:8',
+        source: '/dev/nvme0n1',
+        diskSerial: boot.storage.diskSerial,
+        rootDevice: '66312',
+        rootInode: '2',
+      });
+    const close = vi.spyOn(ManagedCsiMount.prototype, 'close');
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+    });
+    return { boot, observe, close };
+  }
+
+  it('closes the mount owner when Pod route registration refuses startup', async () => {
+    const { boot, observe, close } = setup();
+    vi.stubEnv('QWEN_NODE_NAME', 'not/a/node');
+    const listen = vi.spyOn(Server.prototype, 'listen');
+    await expect(
+      startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+    ).rejects.toThrow();
+    expect(observe).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(listen).not.toHaveBeenCalled();
+  });
+
+  it('closes the mount owner on listener failure', async () => {
+    const { boot, close } = setup();
+    vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+      this: Server,
+    ) {
+      queueMicrotask(() => this.emit('error', new Error('listener failed')));
+      return this;
+    });
+    await expect(
+      startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+    ).rejects.toThrow('listener failed');
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['registration', 'listen', 'address'])(
+    'retains the %s error and a simultaneous mount cleanup failure',
+    async (stage) => {
+      const { boot, close } = setup();
+      const cleanup = new Error('mount cleanup failed');
+      close.mockRejectedValue(cleanup);
+      let primary: string;
+      if (stage === 'registration') {
+        primary = 'Managed CSI Pod identity is unavailable.';
+        vi.stubEnv('QWEN_NODE_NAME', 'not/a/node');
+      } else if (stage === 'listen') {
+        primary = 'listener failed';
+        vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+          this: Server,
+        ) {
+          queueMicrotask(() => this.emit('error', new Error(primary)));
+          return this;
+        });
+      } else {
+        primary = 'Managed Runtime worker listener is unavailable.';
+        vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+          this: Server,
+        ) {
+          queueMicrotask(() => this.emit('listening'));
+          return this;
+        });
+      }
+      await expect(
+        startManagedRuntimeAttestationWorker(boot, undefined, undefined, true),
+      ).rejects.toMatchObject({
+        message: primary,
+        cause: expect.objectContaining({ message: primary }),
+        errors: [expect.objectContaining({ message: primary }), cleanup],
+      });
+      expect(close).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('closes the listener and mount even when executor shutdown fails', async () => {
+    const { boot, close } = setup();
+    const nativeListen = Server.prototype.listen;
+    vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+      this: Server,
+    ) {
+      return Reflect.apply(nativeListen, this, [0, '127.0.0.1']);
+    });
+    const worker = await startManagedRuntimeAttestationWorker(
+      boot,
+      undefined,
+      undefined,
+      true,
+    );
+    vi.spyOn(ManagedToolExecutor.prototype, 'close').mockRejectedValue(
+      new Error('executor close failed'),
+    );
+    await expect(worker.close()).rejects.toThrow('executor close failed');
+    expect(close).toHaveBeenCalledTimes(1);
+    const url = new URL(worker.ready.url);
+    expect(await connects(url.hostname, Number(url.port))).toBe(false);
+  });
+
+  it('retains executor, listener and mount failures after attempting every shutdown', async () => {
+    const { boot, close } = setup();
+    const nativeListen = Server.prototype.listen;
+    vi.spyOn(Server.prototype, 'listen').mockImplementation(function (
+      this: Server,
+    ) {
+      return Reflect.apply(nativeListen, this, [0, '127.0.0.1']);
+    });
+    const worker = await startManagedRuntimeAttestationWorker(
+      boot,
+      undefined,
+      undefined,
+      true,
+    );
+    const executorFailure = new Error('executor close failed');
+    const listenerFailure = new Error('listener close failed');
+    const mountFailure = new Error('mount close failed');
+    vi.spyOn(ManagedToolExecutor.prototype, 'close').mockRejectedValue(
+      executorFailure,
+    );
+    const nativeClose = Server.prototype.close;
+    vi.spyOn(Server.prototype, 'close').mockImplementation(function (
+      this: Server,
+      callback?: (error?: Error) => void,
+    ) {
+      return nativeClose.call(this, () => callback?.(listenerFailure));
+    });
+    close.mockRejectedValue(mountFailure);
+    const closing = worker.close();
+    expect(worker.close()).toBe(closing);
+    await expect(closing).rejects.toMatchObject({
+      message: executorFailure.message,
+      cause: executorFailure,
+      errors: [executorFailure, listenerFailure, mountFailure],
+    });
+    expect(close).toHaveBeenCalledTimes(1);
+    const url = new URL(worker.ready.url);
+    expect(await connects(url.hostname, Number(url.port))).toBe(false);
+  });
+});
+
+describe('boot-v3 original-worker ACK ownership', () => {
+  it.each([false, true])(
+    'registers the owned ACK route in the actual boot-v3 startup (capture profile: %s)',
+    async (captureProfile) => {
+      const boot = parseManagedCsiBoot(csiAckFixture.boot);
+      vi.stubEnv('QWEN_POD_UID', csiAckFixture.expectedPod.uid);
+      vi.stubEnv('QWEN_POD_NAMESPACE', csiAckFixture.expectedPod.namespace);
+      vi.stubEnv('QWEN_NODE_NAME', csiAckFixture.expectedPod.nodeName);
+      const observation = vi
+        .spyOn(ManagedCsiMount.prototype, 'observe')
+        .mockResolvedValue({
+          mountId: '1',
+          device: '259:8',
+          source: '/dev/nvme0n1',
+          diskSerial: boot.storage.diskSerial,
+          rootDevice: '66312',
+          rootInode: '2',
+        });
+      const prepare = vi.fn(async () => {
+        throw new Error('must never prepare');
+      });
+      const publisher: ManagedShellCapturePublisher | undefined = captureProfile
+        ? { prepare }
+        : undefined;
+      const nativeListen = Server.prototype.listen;
+      const listen = vi
+        .spyOn(Server.prototype, 'listen')
+        .mockImplementation(function (this: Server, ...args: unknown[]) {
+          return Reflect.apply(nativeListen, this, [0, ...args.slice(1)]);
+        });
+      try {
+        const worker = await startManagedRuntimeAttestationWorker(
+          boot,
+          publisher,
+          undefined,
+          true,
+        );
+        openWorkers.add(worker);
+        expect(listen).toHaveBeenCalledWith(43190, '0.0.0.0');
+        const response = await fetch(worker.ready.url + MANAGED_CSI_ACK_PATH, {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + boot.context.token,
+            'Cache-Control': 'no-store',
+            'Content-Type': 'application/json',
+            'X-Qwen-Managed-Lease-Id': boot.context.leaseId,
+            'X-Qwen-Managed-Lease-Epoch': String(boot.context.epoch),
+          },
+          body: JSON.stringify(csiAckFixture.request),
+        });
+        expect(response.status).toBe(409);
+        expect(response.headers.get('cache-control')).toBe('no-store');
+        expect(await response.json()).toEqual({
+          code: 'managed_csi_ack_conflict',
+          error: 'Managed CSI acknowledgement conflicts.',
+        });
+        expect(prepare).not.toHaveBeenCalled();
+        expect(observation).toHaveBeenCalledTimes(1);
+      } finally {
+        listen.mockRestore();
+        observation.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+  it('keeps the ACK path unowned for unchanged boot-v2 workers', async () => {
+    const worker = await startManagedRuntimeAttestationWorker(
+      contextFixtures.boot,
+    );
+    openWorkers.add(worker);
+    const response = await fetch(worker.ready.url + MANAGED_CSI_ACK_PATH, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(csiAckFixture.request),
+    });
+    expect(response.status).toBe(404);
+  });
 });

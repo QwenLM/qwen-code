@@ -15,6 +15,9 @@ import type {
 
 const spawnMock = vi.hoisted(() => vi.fn());
 const execFileMock = vi.hoisted(() => vi.fn());
+const getCliNodeExecutableMock = vi.hoisted(() =>
+  vi.fn(() => process.execPath),
+);
 
 // AcpConnection imports AcpFileHandler which imports vscode.
 // Mock vscode so it can be resolved without the actual VS Code runtime.
@@ -23,6 +26,9 @@ vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   return { ...actual, spawn: spawnMock, execFile: execFileMock };
 });
+vi.mock('../utils/nodeRuntime.js', () => ({
+  getCliNodeExecutable: getCliNodeExecutableMock,
+}));
 
 import { AcpConnection } from './acpConnection.js';
 import { ACP_ERROR_CODES } from '../constants/acpSchema.js';
@@ -108,6 +114,24 @@ describe('AcpConnection process spawning', () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it('spawns the ACP child with the resolved Node runtime', async () => {
+    getCliNodeExecutableMock.mockReturnValueOnce('/usr/bin/node');
+    spawnMock.mockReturnValue(createMockChild());
+    const conn = new AcpConnection() as unknown as {
+      connect: (cliEntryPath: string, workingDir: string) => Promise<void>;
+      setupChildProcessHandlers: () => Promise<void>;
+    };
+    conn.setupChildProcessHandlers = vi.fn().mockResolvedValue(undefined);
+
+    await conn.connect(process.execPath, '/workspace');
+
+    expect(spawnMock.mock.calls.at(-1)?.[0]).toBe('/usr/bin/node');
+    expect(getCliNodeExecutableMock).toHaveBeenLastCalledWith('/workspace');
+    expect(spawnMock.mock.calls.at(-1)?.[2]).toMatchObject({
+      cwd: '/workspace',
+    });
   });
 
   it('creates a POSIX process group for shutdown escalation', async () => {
@@ -203,6 +227,32 @@ describe('AcpConnection readTextFile error mapping', () => {
       prompt: promptBlocks,
     });
     expect(onEndTurn).toHaveBeenCalled();
+  });
+});
+
+describe('AcpConnection submitted prompt', () => {
+  it('forwards only an explicitly supplied original submission', async () => {
+    const prompt = vi.fn().mockResolvedValue({});
+    const connection = createConnection({
+      child: createMockChild(),
+      sdkConnection: { prompt },
+      sessionId: 'session-1',
+    }) as unknown as AcpConnection;
+
+    await connection.sendPrompt('derived ultracode attachment');
+    expect(prompt).toHaveBeenLastCalledWith({
+      sessionId: 'session-1',
+      prompt: [{ type: 'text', text: 'derived ultracode attachment' }],
+    });
+
+    await connection.sendPrompt('derived ultracode attachment', {
+      submittedPrompt: 'inspect this file',
+    });
+    expect(prompt).toHaveBeenLastCalledWith({
+      sessionId: 'session-1',
+      prompt: [{ type: 'text', text: 'derived ultracode attachment' }],
+      _meta: { 'qwen.submittedPrompt': 'inspect this file' },
+    });
   });
 });
 

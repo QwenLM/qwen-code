@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import type { OperationGrant } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
 import { MANAGED_MCP_TOOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type {
   ManagedMcpCatalog,
   ManagedMcpConfigure,
@@ -20,6 +21,7 @@ import type {
   ManagedMcpOperationView,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-mcp-protocol.js';
 import {
+  loadManagedMcpManifest,
   ManagedMcpRuntime,
   type ManagedMcpDefinition,
   type ManagedMcpManifest,
@@ -211,6 +213,353 @@ function invoke(
 }
 
 describe('Managed MCP Runtime', () => {
+  it('installs package definitions only for the selected Session and drains that Session', async () => {
+    const instance = runtime([]);
+    instance.installSessionDefinitions(sessionKey.sessionId, {
+      version: 1,
+      servers: [stdioDefinition()],
+    });
+    expect(
+      instance.publishedDefinitions(
+        sessionKey.tenantId,
+        sessionKey.workspaceId,
+      ),
+    ).toEqual([]);
+    const configured = await settled(instance, configure());
+    expect(configured.state).toBe('settled');
+    expect(configured.error).toBeUndefined();
+    expect(instance.hasHolds(runtimeSessionId)).toBe(true);
+    await instance.drainSession('unrelated-session');
+    expect(instance.hasHolds(runtimeSessionId)).toBe(true);
+    expect(() =>
+      instance.installSessionDefinitions(sessionKey.sessionId, {
+        version: 1,
+        servers: [],
+      }),
+    ).toThrow('busy');
+    await instance.drainSession(runtimeSessionId);
+    expect(instance.hasHolds(runtimeSessionId)).toBe(false);
+    instance.installSessionDefinitions(sessionKey.sessionId, {
+      version: 1,
+      servers: [],
+    });
+  });
+
+  it('preserves independent MCP connection identity across another component change and leaves sibling Sessions untouched', async () => {
+    const independent = stdioDefinition();
+    const extension = { ...stdioDefinition(), serverId: 'one:fixture' };
+    const otherKey = { ...sessionKey, sessionId: 'session-b' };
+    const otherOwner = 'mcp:session-b';
+    const instance = new ManagedMcpRuntime(
+      { ...sessionKey, workspaceGeneration: '1' },
+      async () => directory,
+      { version: 1, servers: [independent] },
+    );
+    runtimes.push(instance);
+    instance.installSessionDefinitions(sessionKey.sessionId, {
+      version: 1,
+      servers: [independent, extension],
+    });
+    instance.installSessionDefinitions(otherKey.sessionId, {
+      version: 1,
+      servers: [independent],
+    });
+    const finish = async (owner: string, control: ManagedMcpControl) => {
+      let value =
+        control.kind === 'mcp-invoke' && control.request.kind === 'tool_call'
+          ? await instance.invokeTool(owner, control)
+          : await instance.control(owner, control);
+      await vi.waitFor(
+        async () => {
+          value = await instance.control(owner, {
+            kind: 'mcp-status',
+            sessionKey: control.sessionKey,
+            operationId: 'lookup',
+            targetOperationId: control.operationId,
+          });
+          expect(value.state).not.toBe('running');
+        },
+        { timeout: 15000 },
+      );
+      return value;
+    };
+    const original = (await finish(runtimeSessionId, configure())).catalog!;
+    await finish(runtimeSessionId, {
+      ...configure(),
+      operationId: 'extension-configuration',
+      serverId: extension.serverId,
+      grant: grant('extension-configuration'),
+    });
+    const otherControl = {
+      ...configure(),
+      operationId: 'configuration-2',
+      configRevision: 2,
+      sessionKey: otherKey,
+      grant: { ...grant('configuration-2'), sessionKey: otherKey },
+    };
+    const sibling = (await finish(otherOwner, otherControl)).catalog!;
+    const before = (
+      await readFile(path.join(directory, 'calls-1'), 'utf8')
+    ).split('initialize').length;
+    const next = { version: 1 as const, servers: [independent] };
+    await instance.drainExtensionSession(sessionKey.sessionId, next);
+    instance.installSessionDefinitions(sessionKey.sessionId, next);
+    expect(instance.hasHolds(runtimeSessionId)).toBe(true);
+    expect(instance.hasHolds(otherOwner)).toBe(true);
+    const invokeA = invoke(original, 'same-a', {
+      kind: 'tool_call',
+      name: 'echo',
+      arguments: { preserved: 'a' },
+    });
+    const resultA = await finish(runtimeSessionId, invokeA);
+    expect(resultA.state).toBe('settled');
+    expect(resultA.error).toBeUndefined();
+    const invokeB = invoke(sibling, 'same-b', {
+      kind: 'tool_call',
+      name: 'echo',
+      arguments: { preserved: 'b' },
+    });
+    const resultB = await finish(otherOwner, {
+      ...invokeB,
+      sessionKey: otherKey,
+      grant: { ...invokeB.grant, sessionKey: otherKey },
+    });
+    expect(resultB.state).toBe('settled');
+    expect(resultB.error).toBeUndefined();
+    expect(
+      (await readFile(path.join(directory, 'calls-1'), 'utf8')).split(
+        'initialize',
+      ).length,
+    ).toBe(before);
+    expect(
+      (
+        await finish(runtimeSessionId, {
+          kind: 'mcp-discover',
+          sessionKey,
+          operationId: 'unchanged-discovery',
+          serverId: original.serverId,
+          serverRevision: original.serverRevision,
+          connectionGeneration: original.connectionGeneration,
+          grant: grant('configuration-1'),
+        })
+      ).catalog,
+    ).toMatchObject({
+      configRevision: original.configRevision,
+      connectionGeneration: original.connectionGeneration,
+    });
+  });
+
+  it('isolates pending Session lookups while preserving the Workspace drain total', async () => {
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+      path.join(directory, 'global'),
+    );
+    const otherRuntime = 'mcp:session-b';
+    const otherKey = { ...sessionKey, sessionId: 'session-b' };
+    let entered!: () => void;
+    let resume!: () => void;
+    const waiting = new Promise<void>((resolve) => (entered = resolve));
+    const gate = new Promise<void>((resolve) => (resume = resolve));
+    const instance = new ManagedMcpRuntime(
+      { ...sessionKey, workspaceGeneration: '1' },
+      async (id) => {
+        if (id === otherRuntime) {
+          entered();
+          await gate;
+          return undefined;
+        }
+        return directory;
+      },
+      { version: 1, servers: [stdioDefinition()] },
+    );
+    runtimes.push(instance);
+    const executor = new ManagedToolExecutor(
+      async () => ({
+        sessionId: runtimeSessionId,
+        directory,
+        admitsDirectory: () => true,
+        tools: new Map(),
+      }),
+      undefined,
+      instance,
+    );
+    await executor.controlFileHistory(sessionKey.sessionId, runtimeSessionId, {
+      kind: 'raw-file-history',
+      action: 'bind',
+      state: null,
+    });
+    const input = configure();
+    const pending = instance
+      .control(otherRuntime, {
+        ...input,
+        sessionKey: otherKey,
+        grant: { ...input.grant, sessionKey: otherKey },
+      })
+      .catch((cause: unknown) => cause);
+    await waiting;
+    try {
+      expect(instance.getDrainInspection().pendingStarts).toBe(1);
+      expect(instance.hasPendingWork(otherRuntime)).toBe(true);
+      expect(instance.hasPendingWork(runtimeSessionId)).toBe(false);
+      expect(instance.hasExtensionPendingOperations(sessionKey.sessionId)).toBe(
+        false,
+      );
+      expect(instance.hasExtensionPendingOperations(otherKey.sessionId)).toBe(
+        true,
+      );
+      await expect(
+        executor.controlFileHistory(sessionKey.sessionId, runtimeSessionId, {
+          kind: 'raw-file-history',
+          action: 'snapshot',
+        }),
+      ).resolves.toMatchObject({ ownerSessionId: sessionKey.sessionId });
+    } finally {
+      resume();
+      expect(await pending).toMatchObject({
+        code: 'managed_mcp_session_unavailable',
+      });
+    }
+    expect(instance.getDrainInspection().pendingStarts).toBe(0);
+    expect(instance.hasPendingWork(otherRuntime)).toBe(false);
+  });
+
+  it('refuses a parked configuration after sealing before any connection starts', async () => {
+    let enter!: () => void;
+    let resume!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const instance = new ManagedMcpRuntime(
+      { ...sessionKey, workspaceGeneration: '1' },
+      async () => {
+        enter();
+        await gate;
+        return directory;
+      },
+      { version: 1, servers: [stdioDefinition()] },
+    );
+    runtimes.push(instance);
+    const executor = new ManagedToolExecutor(
+      async () => undefined,
+      undefined,
+      instance,
+    );
+    const connect = vi.spyOn(Client.prototype, 'connect');
+    const request = instance.control(runtimeSessionId, configure());
+    const refusal = request.catch((error: unknown) => error);
+    await entered;
+    const retirementId = '550e8400-e29b-41d4-a716-446655440000';
+    executor.sealAdmission(retirementId);
+    expect(instance.getDrainInspection()).toEqual({
+      pendingStarts: 1,
+      pendingInvocations: 0,
+      hasActivity: true,
+    });
+    resume();
+    expect(await refusal).toMatchObject({ code: 'managed_mcp_closed' });
+    expect(connect).not.toHaveBeenCalled();
+    expect(instance.getDrainInspection()).toEqual({
+      pendingStarts: 0,
+      pendingInvocations: 0,
+      hasActivity: true,
+    });
+    expect(executor.getDrainObservation(retirementId).workState).toBe(
+      'BLOCKED',
+    );
+    expect(executor.getDrainObservation(retirementId).blockers).toContain(
+      'mcp_lifecycle_unqualified',
+    );
+    connect.mockRestore();
+  });
+
+  it('preserves original MCP observation and release while refusing new work', async () => {
+    const instance = runtime();
+    const executor = new ManagedToolExecutor(
+      async () => undefined,
+      undefined,
+      instance,
+    );
+    const original = await settled(instance, configure());
+    const catalog = original.catalog!;
+    const request = invoke(catalog, 'original-invoke', {
+      kind: 'tool_call',
+      name: 'echo',
+      arguments: {},
+    });
+    const result = await instance.invokeTool(runtimeSessionId, request);
+    const retirementId = '550e8400-e29b-41d4-a716-446655440000';
+    executor.sealAdmission(retirementId);
+    expect(await instance.control(runtimeSessionId, configure())).toEqual(
+      original,
+    );
+    expect(await instance.invokeTool(runtimeSessionId, request)).toEqual(
+      result,
+    );
+    expect(
+      await instance.control(runtimeSessionId, {
+        kind: 'mcp-cancel',
+        sessionKey,
+        operationId: 'cancel',
+        targetOperationId: request.operationId,
+      }),
+    ).toEqual(result);
+    await expect(
+      instance.control(runtimeSessionId, {
+        ...configure(),
+        operationId: 'fresh-configure',
+        grant: grant('fresh-configure'),
+      }),
+    ).rejects.toMatchObject({ code: 'managed_mcp_closed' });
+    await expect(
+      instance.control(runtimeSessionId, {
+        kind: 'mcp-discover',
+        sessionKey,
+        operationId: 'fresh-discover',
+        serverId: catalog.serverId,
+        serverRevision: catalog.serverRevision,
+        connectionGeneration: catalog.connectionGeneration,
+        grant: grant('configuration-1'),
+      }),
+    ).rejects.toMatchObject({ code: 'managed_mcp_closed' });
+    await expect(
+      instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, 'fresh-invoke', {
+          kind: 'tool_call',
+          name: 'echo',
+          arguments: {},
+        }),
+      ),
+    ).rejects.toMatchObject({ code: 'managed_mcp_closed' });
+    expect(
+      (
+        await settled(instance, {
+          kind: 'mcp-release',
+          sessionKey,
+          operationId: 'original-release',
+          serverId: catalog.serverId,
+          serverRevision: catalog.serverRevision,
+          connectionGeneration: catalog.connectionGeneration,
+          grant: grant('configuration-1'),
+        })
+      ).response,
+    ).toEqual({ released: true });
+    expect(instance.hasHolds(runtimeSessionId)).toBe(false);
+    expect(executor.getDrainObservation(retirementId).blockers).toContain(
+      'mcp_lifecycle_unqualified',
+    );
+    await instance.close();
+    expect(executor.getDrainObservation(retirementId).workState).toBe(
+      'BLOCKED',
+    );
+    const calls = await readFile(path.join(directory, 'calls-1'), 'utf8');
+    expect(
+      calls.split('\n').filter((method) => method === 'tools/call'),
+    ).toHaveLength(1);
+  });
+
   it.each(['toString', 'constructor', '__proto__'])(
     'ignores inherited notification names without changing the catalog: %s',
     async (method) => {
@@ -525,11 +874,52 @@ describe('Managed MCP Runtime', () => {
     { args: ['\0'] },
     { env: { KEY: '\0' } },
     { env: { ['KEY\0']: 'value' } },
-  ])('rejects stdio NUL inputs before allocating a connection: %j', (input) => {
-    expect(() => runtime([{ ...stdioDefinition(), ...input }])).toThrow(
-      'managed_mcp_manifest_invalid',
-    );
-  });
+    { description: 'bad\0desc' },
+    { description: 'x'.repeat(4097) },
+    { includeTools: ['bad\0name'] },
+    { discoveryTimeoutMs: 0 },
+    { discoveryTimeoutMs: 300_001 },
+  ])(
+    'rejects invalid manifest fields before allocating a connection: %j',
+    (input) => {
+      expect(() => runtime([{ ...stdioDefinition(), ...input }])).toThrow(
+        'managed_mcp_manifest_invalid',
+      );
+    },
+  );
+
+  it.each([{ includeTools: ['echo'] }, { includeTools: [] }])(
+    'restricts the tool catalog and direct calls to $includeTools',
+    async ({ includeTools }) => {
+      const instance = runtime([{ ...stdioDefinition(), includeTools }]);
+      const catalog = (await settled(instance, configure())).catalog!;
+      expect(catalog.discovery.tools).toBe('complete');
+      expect(catalog.tools.map((tool) => tool.name)).toEqual(includeTools);
+      const denied = await instance.invokeTool(
+        runtimeSessionId,
+        invoke(catalog, 'denied', {
+          kind: 'tool_call',
+          name: 'drop',
+          arguments: {},
+        }),
+      );
+      expect(denied.error?.code).toBe('managed_mcp_capability_unavailable');
+      expect(
+        await readFile(path.join(directory, 'calls-1'), 'utf8'),
+      ).not.toContain('tools/call');
+      for (const name of includeTools) {
+        const allowed = await instance.invokeTool(
+          runtimeSessionId,
+          invoke(catalog, 'allowed', {
+            kind: 'tool_call',
+            name,
+            arguments: {},
+          }),
+        );
+        expect(allowed.response).toBeDefined();
+      }
+    },
+  );
 
   it('treats method-not-found catalogs as authoritative empty lists', async () => {
     const definition = stdioDefinition();
@@ -696,6 +1086,99 @@ describe('Managed MCP Runtime', () => {
     expect(methods.filter((method) => method === 'prompts/get')).toHaveLength(
       1,
     );
+  });
+
+  it('allows file history with idle connections while fencing concurrent MCP work', async () => {
+    vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(
+      path.join(directory, 'global'),
+    );
+    const instance = runtime();
+    const catalog = (await settled(instance, configure())).catalog!;
+    let blockLookup: (() => Promise<void>) | undefined;
+    const executor = new ManagedToolExecutor(
+      async () => {
+        await blockLookup?.();
+        return {
+          sessionId: runtimeSessionId,
+          directory,
+          admitsDirectory: () => true,
+          tools: new Map(),
+        };
+      },
+      undefined,
+      instance,
+    );
+    expect(instance.hasHolds(runtimeSessionId)).toBe(true);
+    expect(instance.hasPendingWork(runtimeSessionId)).toBe(false);
+    await expect(
+      executor.controlFileHistory(sessionKey.sessionId, runtimeSessionId, {
+        kind: 'raw-file-history',
+        action: 'bind',
+        state: null,
+      }),
+    ).resolves.toMatchObject({ ownerSessionId: sessionKey.sessionId });
+    expect(executor.hasActiveSession(runtimeSessionId)).toBe(true);
+
+    let entered!: () => void;
+    let resume!: () => void;
+    const waiting = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    blockLookup = () => {
+      entered();
+      return gate;
+    };
+    const history = executor.controlFileHistory(
+      sessionKey.sessionId,
+      runtimeSessionId,
+      {
+        kind: 'raw-file-history',
+        action: 'snapshot',
+      },
+    );
+    await waiting;
+    const input = invoke(catalog, 'history-race', {
+      kind: 'tool_call',
+      name: 'echo',
+      arguments: {},
+    });
+    try {
+      await expect(
+        instance.invokeTool(runtimeSessionId, input),
+      ).rejects.toThrow('managed_mcp_file_history_active');
+    } finally {
+      resume();
+      await history;
+      blockLookup = undefined;
+    }
+    const delayed = instance.invokeTool(
+      runtimeSessionId,
+      invoke(catalog, 'pending-history', {
+        kind: 'tool_call',
+        name: 'delayed',
+        arguments: {},
+      }),
+    );
+    await vi.waitFor(() =>
+      expect(instance.hasPendingWork(runtimeSessionId)).toBe(true),
+    );
+    await expect(
+      executor.controlFileHistory(sessionKey.sessionId, runtimeSessionId, {
+        kind: 'raw-file-history',
+        action: 'snapshot',
+      }),
+    ).rejects.toThrow('File history requires an idle Runtime Session.');
+    await delayed;
+    await expect(
+      executor.controlFileHistory(sessionKey.sessionId, runtimeSessionId, {
+        kind: 'raw-file-history',
+        action: 'snapshot',
+      }),
+    ).resolves.toMatchObject({ snapshots: [] });
+    await executor.close();
   });
 
   it.each([1, 2])(
@@ -1459,4 +1942,440 @@ describe('Managed MCP Runtime', () => {
       events?.end();
     },
   );
+});
+
+it('lists only published pins for its boot Workspace without connecting or exposing recipes', () => {
+  const definition = stdioDefinition();
+  const instance = runtime([
+    definition,
+    { ...definition, tenantId: 'other-tenant', serverId: 'private-tenant' },
+    {
+      ...definition,
+      workspaceId: 'other-workspace',
+      serverId: 'private-workspace',
+    },
+  ]);
+  const published = instance.publishedDefinitions(
+    sessionKey.tenantId,
+    sessionKey.workspaceId,
+  );
+  expect(published).toEqual([
+    {
+      serverId: definition.serverId,
+      serverRevision: definition.serverRevision,
+      definitionDigest: definition.definitionDigest,
+      transport: 'stdio',
+    },
+  ]);
+  expect(JSON.stringify(published)).not.toContain('runtime-only-secret');
+  expect(instance.getDrainInspection()).toEqual({
+    pendingStarts: 0,
+    pendingInvocations: 0,
+    hasActivity: false,
+  });
+  expect(() =>
+    instance.publishedDefinitions('other-tenant', sessionKey.workspaceId),
+  ).toThrow('managed_mcp_scope_conflict');
+  instance.sealAdmission();
+  expect(() =>
+    instance.publishedDefinitions(sessionKey.tenantId, sessionKey.workspaceId),
+  ).toThrow('managed_mcp_closed');
+});
+
+describe('parked connection upkeep', () => {
+  type PingReply = 'alive' | 'expired' | 'unsupported';
+
+  async function remoteDefinition(
+    serverId: string,
+    ping: () => PingReply,
+    methods: string[] = [],
+  ): Promise<ManagedMcpDefinition> {
+    const server = createServer(async (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        id?: string | number;
+        method: string;
+      };
+      if (body.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      methods.push(body.method);
+      if (body.method === 'ping' && ping() === 'expired') {
+        response.writeHead(404).end();
+        return;
+      }
+      const reply =
+        body.method === 'ping' && ping() === 'unsupported'
+          ? { error: { code: -32601, message: 'Not supported' } }
+          : {
+              result:
+                body.method === 'initialize'
+                  ? {
+                      protocolVersion: '2024-11-05',
+                      capabilities: { tools: {} },
+                      serverInfo: { name: 'remote', version: '1' },
+                    }
+                  : body.method === 'tools/list'
+                    ? { tools: [] }
+                    : {},
+            };
+      response
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: body.id, ...reply }));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as { port: number };
+    return {
+      tenantId: sessionKey.tenantId,
+      workspaceId: sessionKey.workspaceId,
+      serverId,
+      serverRevision: 1,
+      definitionDigest,
+      transport: 'streamable-http',
+      url: `http://127.0.0.1:${port}/mcp`,
+    };
+  }
+
+  const discover = (
+    catalog: ManagedMcpCatalog,
+    operationId: string,
+    revalidate = true,
+  ): ManagedMcpControl => ({
+    kind: 'mcp-discover',
+    sessionKey,
+    operationId,
+    serverId: catalog.serverId,
+    serverRevision: catalog.serverRevision,
+    connectionGeneration: catalog.connectionGeneration,
+    ...(revalidate ? { revalidate: true as const } : {}),
+    grant: grant('configuration-1'),
+  });
+
+  it.each(['alive', 'unsupported'] as const)(
+    'keeps a remote connection whose ping answers %s',
+    async (answer) => {
+      const methods: string[] = [];
+      const instance = runtime([
+        await remoteDefinition('fixture', () => answer, methods),
+      ]);
+      const { catalog } = await settled(instance, configure());
+      const view = await settled(instance, discover(catalog!, 'revalidate'));
+      expect(view.catalog?.connectionGeneration).toBe(
+        catalog!.connectionGeneration,
+      );
+      // An Action-parked MCP call resumes only if every input of its model
+      // tool name, catalogRevision included, comes back unchanged (S6b).
+      expect(view.catalog).toEqual(catalog);
+      expect(methods.filter((method) => method === 'ping')).toHaveLength(1);
+    },
+  );
+
+  it('retires a remote connection whose session expired, leaving it releasable', async () => {
+    let answer: PingReply = 'alive';
+    const instance = runtime([await remoteDefinition('fixture', () => answer)]);
+    const { catalog } = await settled(instance, configure());
+    answer = 'expired';
+
+    const view = await settled(instance, discover(catalog!, 'revalidate'));
+    expect(view.error?.code).toBe('managed_mcp_retiring');
+    expect(
+      (await settled(instance, discover(catalog!, 'after', false))).error?.code,
+    ).toBe('managed_mcp_binding_conflict');
+    const release = await settled(instance, {
+      kind: 'mcp-release',
+      sessionKey,
+      operationId: 'release-expired',
+      serverId: 'fixture',
+      serverRevision: 1,
+      connectionGeneration: catalog!.connectionGeneration,
+      grant: grant('configuration-1'),
+    });
+    expect(release.response).toEqual({ released: true });
+  });
+
+  it('does not ping a stdio server or an ordinary discover', async () => {
+    const instance = runtime();
+    const { catalog } = await settled(instance, configure());
+    await settled(instance, discover(catalog!, 'revalidate'));
+    await settled(instance, discover(catalog!, 'plain', false));
+    const methods = await readFile(path.join(directory, 'calls-1'), 'utf8');
+    expect(methods).not.toContain('ping');
+  });
+
+  it('rejects a revalidate flag on any other value', async () => {
+    const instance = runtime();
+    const { catalog } = await settled(instance, configure());
+    await expect(
+      instance.control(runtimeSessionId, {
+        ...discover(catalog!, 'invalid'),
+        revalidate: false,
+      } as unknown as ManagedMcpControl),
+    ).rejects.toThrow('managed_mcp_invalid');
+  });
+
+  it('evicts only another Session idle connection once the quota is reached', async () => {
+    const definitions = await Promise.all(
+      Array.from({ length: 17 }, (_, index) =>
+        remoteDefinition(`remote-${index}`, () => 'alive'),
+      ),
+    );
+    const instance = new ManagedMcpRuntime(
+      { ...sessionKey, workspaceGeneration: '1' },
+      async () => directory,
+      { version: 1, servers: definitions },
+    );
+    runtimes.push(instance);
+    const settle = async (id: string, control: ManagedMcpControl) => {
+      await instance.control(id, control);
+      let view!: ManagedMcpOperationView;
+      await vi.waitFor(async () => {
+        view = await instance.control(id, {
+          kind: 'mcp-status',
+          sessionKey,
+          operationId: 'lookup',
+          targetOperationId: control.operationId,
+        });
+        expect(view.state).not.toBe('running');
+      });
+      return view;
+    };
+    const install = (id: string, index: number, operationId: string) =>
+      settle(id, {
+        ...configure(),
+        serverId: `remote-${index}`,
+        operationId,
+        grant: grant(operationId),
+      });
+    const first = await install('parked', 0, 'parked-0');
+    for (let index = 1; index < 16; index++)
+      await install('parked', index, `parked-${index}`);
+
+    expect((await install('new', 16, 'too-early')).error?.code).toBe(
+      'managed_mcp_connection_quota',
+    );
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 301_000);
+    try {
+      expect((await install('parked', 16, 'own-session')).error?.code).toBe(
+        'managed_mcp_connection_quota',
+      );
+      expect((await install('new', 16, 'evicting')).catalog).toBeDefined();
+      const evicted = await settle('parked', {
+        kind: 'mcp-discover',
+        sessionKey,
+        operationId: 'evicted',
+        serverId: 'remote-0',
+        serverRevision: 1,
+        connectionGeneration: first.catalog!.connectionGeneration,
+        grant: grant('parked-0'),
+      });
+      expect(evicted.error?.code).toBe('managed_mcp_binding_conflict');
+    } finally {
+      vi.restoreAllMocks();
+    }
+  }, 30_000);
+
+  it('applies discoveryTimeoutMs independently of tool-call timeoutMs and preserves server description on catalog', async () => {
+    let initDelayMs = 0;
+    let toolsListDelayMs = 0;
+    let callDelayMs = 0;
+    let toolsListCalls = 0;
+    const server = createServer(async (request, response) => {
+      if (request.method !== 'POST') {
+        response.writeHead(405).end();
+        return;
+      }
+      const chunks: Buffer[] = [];
+      for await (const chunk of request) chunks.push(Buffer.from(chunk));
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as {
+        id?: string | number;
+        method: string;
+      };
+      if (body.id === undefined) {
+        response.writeHead(202).end();
+        return;
+      }
+      if (body.method === 'tools/list') {
+        toolsListCalls += 1;
+      }
+      const delayMs =
+        body.method === 'initialize'
+          ? initDelayMs
+          : body.method === 'tools/list'
+            ? toolsListDelayMs
+            : body.method === 'tools/call'
+              ? callDelayMs
+              : 0;
+      if (delayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+      if (response.destroyed || response.writableEnded) return;
+      const result =
+        body.method === 'initialize'
+          ? {
+              protocolVersion: '2024-11-05',
+              capabilities: { tools: {} },
+              serverInfo: { name: 'browser', version: '1' },
+            }
+          : body.method === 'tools/list'
+            ? {
+                tools: [
+                  {
+                    name: 'navigate',
+                    description: 'Open URL',
+                    inputSchema: { type: 'object' },
+                  },
+                ],
+              }
+            : body.method === 'tools/call'
+              ? { content: [{ type: 'text', text: 'ok' }] }
+              : {};
+      response
+        .writeHead(200, { 'content-type': 'application/json' })
+        .end(JSON.stringify({ jsonrpc: '2.0', id: body.id, result }));
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const { port } = server.address() as { port: number };
+    const baseDef = (
+      serverId: string,
+      overrides: Partial<ManagedMcpDefinition>,
+    ): ManagedMcpDefinition => ({
+      tenantId: sessionKey.tenantId,
+      workspaceId: sessionKey.workspaceId,
+      serverId,
+      serverRevision: 1,
+      definitionDigest,
+      transport: 'streamable-http',
+      url: `http://127.0.0.1:${port}/mcp`,
+      ...overrides,
+    });
+
+    // 1. Slow initialize times out under discoveryTimeoutMs despite large tool timeoutMs.
+    initDelayMs = 400;
+    const initInstance = runtime([
+      baseDef('slow-init', { discoveryTimeoutMs: 100, timeoutMs: 30_000 }),
+    ]);
+    const initView = await settled(initInstance, {
+      ...configure(),
+      serverId: 'slow-init',
+      operationId: 'cfg-init',
+      grant: grant('cfg-init'),
+    });
+    expect(initView.error?.code).toBe('managed_mcp_connection_failed');
+
+    // 2. Slow tools/list times out under discoveryTimeoutMs while preserving catalog description.
+    initDelayMs = 0;
+    toolsListDelayMs = 400;
+    const listInstance = runtime([
+      baseDef('slow-list', {
+        description: 'Browser automation server',
+        discoveryTimeoutMs: 100,
+        timeoutMs: 30_000,
+      }),
+    ]);
+    const listView = await settled(listInstance, {
+      ...configure(),
+      serverId: 'slow-list',
+      operationId: 'cfg-list',
+      grant: grant('cfg-list'),
+    });
+    expect(listView.catalog?.description).toBe('Browser automation server');
+    expect(listView.catalog?.discovery.tools).toBe('failed');
+
+    // 3. Fast discovery + slow tool call (> discoveryTimeoutMs) succeeds under tool timeoutMs.
+    toolsListDelayMs = 0;
+    callDelayMs = 220;
+    const callInstance = runtime([
+      baseDef('fast-discover', {
+        description: 'Browser automation server',
+        discoveryTimeoutMs: 100,
+        timeoutMs: 10_000,
+      }),
+    ]);
+    const callCfg = await settled(callInstance, {
+      ...configure(),
+      serverId: 'fast-discover',
+    });
+    expect(callCfg.catalog?.description).toBe('Browser automation server');
+    expect(callCfg.catalog?.discovery.tools).toBe('complete');
+    const callRes = await callInstance.invokeTool(
+      runtimeSessionId,
+      invoke(callCfg.catalog!, 'call-1', {
+        kind: 'tool_call',
+        name: 'navigate',
+        arguments: {},
+      }),
+    );
+    expect(callRes.state).toBe('settled');
+    expect(callRes.response).toMatchObject({
+      content: [{ type: 'text', text: 'ok' }],
+    });
+
+    // 4. Overlapping mcp-discover refreshes each receive a fresh discovery budget when queued.
+    toolsListCalls = 0;
+    toolsListDelayMs = 350;
+    callDelayMs = 0;
+    const queuedInstance = runtime([
+      baseDef('queued-discover', {
+        description: 'Queued browser server',
+        discoveryTimeoutMs: 600,
+        timeoutMs: 10_000,
+      }),
+    ]);
+    const queuedCfg = await settled(queuedInstance, {
+      ...configure(),
+      serverId: 'queued-discover',
+      operationId: 'cfg-queued',
+      grant: grant('cfg-queued'),
+    });
+    expect(queuedCfg.catalog?.discovery.tools).toBe('complete');
+    const [firstDiscover, secondDiscover] = await Promise.all([
+      settled(queuedInstance, {
+        kind: 'mcp-discover',
+        sessionKey,
+        operationId: 'discover-1',
+        serverId: 'queued-discover',
+        serverRevision: 1,
+        connectionGeneration: queuedCfg.catalog!.connectionGeneration,
+        grant: grant('cfg-queued'),
+      }),
+      settled(queuedInstance, {
+        kind: 'mcp-discover',
+        sessionKey,
+        operationId: 'discover-2',
+        serverId: 'queued-discover',
+        serverRevision: 1,
+        connectionGeneration: queuedCfg.catalog!.connectionGeneration,
+        grant: grant('cfg-queued'),
+      }),
+    ]);
+    expect(firstDiscover.catalog?.discovery.tools).toBe('complete');
+    expect(secondDiscover.catalog?.discovery.tools).toBe('complete');
+    expect(toolsListCalls).toBe(3);
+
+    // 5. Manifest rejects discoveryTimeoutMs below the 100ms daemon floor.
+    const invalidManifest = path.join(directory, 'invalid-discovery.json');
+    await writeFile(
+      invalidManifest,
+      JSON.stringify({
+        version: 1,
+        servers: [baseDef('too-low', { discoveryTimeoutMs: 50 })],
+      }),
+    );
+    expect(() => loadManagedMcpManifest(invalidManifest)).toThrow(
+      'managed_mcp_manifest_invalid',
+    );
+  });
 });
