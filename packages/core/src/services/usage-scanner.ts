@@ -21,6 +21,8 @@ const RUST_USAGE_REPLAY_DEFAULT_MIN_FILES = 16;
 const RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES = 1024 * 1024;
 const RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS = 32;
 const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
+const READLINE_UNICODE_SEPARATORS =
+  Number(process.versions.node.split('.')[0]) >= 26;
 
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
@@ -771,6 +773,9 @@ export async function summarizeUsageTranscriptsWithRust(
   const args = omitExecutionIds
     ? ['summarize-usage', '--files-stdin', '--omit-execution-ids']
     : ['summarize-usage', '--files-stdin'];
+  if (READLINE_UNICODE_SEPARATORS) {
+    args.push('--readline-unicode-separators');
+  }
 
   return new Promise<Map<string, RustUsageFileOutcome> | null>((resolve) => {
     let settled = false;
@@ -1145,6 +1150,9 @@ export async function discoverAndSummarizeUsageWithRust(
   }
   if (options.omitExecutionIds) {
     args.push('--omit-execution-ids');
+  }
+  if (READLINE_UNICODE_SEPARATORS) {
+    args.push('--readline-unicode-separators');
   }
 
   return new Promise<RustUsageDiscoveryResult | null>((resolve) => {

@@ -1,0 +1,158 @@
+# Rust Usage Replay: Fail-safe Fallback Elimination and Chunked Single-file Scans
+
+[English](rust-usage-fallback-chunk-parallel.md) | [简体中文](rust-usage-fallback-chunk-parallel.zh-CN.md)
+
+- **Date:** 2026-12-11
+- **Status:** Implemented; verification results below were measured in this change
+- **Issue:** [#19402](https://github.com/QwenLM/qwen-code/issues/19402)
+- **Scope:** Rust performance slice S8 only (`usage.rs`, its CLI flag, and the usage-scanner parity surface)
+
+## 1. Problem and measured evidence
+
+The 0.29.9 usage dashboard could block the daemon's main thread while replaying large transcripts in JavaScript. The supplied production observation was `GET /usage/dashboard?range=today` at **25,766 ms** with only a `5,069 B` response. The first native scan in this change's isolated worktree read a 35-day window of the real `~/.qwen/projects` corpus and confirmed **62 fallback files / 3,672,250,449 B** among **6,231 scanned files**.
+
+The investigation did not infer causes from the issue title or from substring prevalence. It ran the original binary against each rejecting file, recorded the first rejecting physical line with a read-only diagnostic instrument in a `/tmp` copy of the crate, and then parsed those exact lines using the JavaScript authority. Follow-up scans after each fix exposed later rejecting lines in the same files. The initial distribution was:
+
+| First rejecting shape at the fixed baseline                 | Files | Baseline bytes |
+| ----------------------------------------------------------- | ----: | -------------: |
+| Unrecoverable truncated or malformed rows                   |    24 |  1,200,892,614 |
+| Raw U+2028 / U+2029 in otherwise legal records              |    12 |  1,771,609,480 |
+| Nested `forkedFrom` rejected as ambiguous                   |     1 |    405,277,843 |
+| Physical lines above the former 64 MiB cap                  |     4 |    293,606,620 |
+| Smaller duplicate/escaped-key and deliberate semantic edges |    21 |        863,892 |
+
+The four long-line files included 70.00 MiB parity fixtures. The largest real session (`abfb5860`) was larger than 1 GiB. File-level parallelism could therefore let another file finish while the largest file remained a single-core straggler.
+
+## 2. Goals and non-goals
+
+### Goals
+
+1. Remove common legal replay fallbacks without changing the summary produced by the JavaScript authority.
+2. Keep explicitly different JavaScript semantics fail-closed, rather than returning an approximately equal answer.
+3. Scan files of at least 16 MiB in newline-aligned partitions on Unix, then merge those partitions in file order.
+4. Prove equivalence on malformed records, Unicode boundaries, chunk transitions, execution-ID limits, ordered model/tool names, and the real frozen corpus.
+5. Rebuild every vendored helper required by the binary freshness contract before publishing.
+
+### Non-goals
+
+- No changes to `catalog.rs` (S6), `prune.rs`, `sha256.rs` (S7), or their behavior.
+- No new daemon, resident native worker, or public usage-dashboard schema.
+- No acceptance of all malformed JSON, prototype-sensitive records, non-string execution IDs, JavaScript date-normalization variants, or records without a usable native header. These remain JavaScript recovery cases.
+- No claim that helper-only timings are a benchmark of an unrelated live daemon or of another machine's cache/load conditions.
+
+## 3. Fallback behavior
+
+### 3.1 Fast path first
+
+The existing byte scanner remains the hot path. Slow structural checks happen only for a fork marker, a duplicate/escaped discriminant, a malformed record, or another rejection that needs closer examination.
+
+JSON duplicate discriminants use last-wins behavior. However, a telemetry event is applied only if the raw line contains the exact `"ui_telemetry"` substring. JavaScript's line gate does not count a purely escaped alias such as `"ui\u005ftelemetry"` merely because `JSON.parse` would decode that value. This distinction was discovered by a real dual-track mismatch and is covered by the new parity fixtures.
+
+### 3.2 Host-equivalent physical line boundaries
+
+Node 22 and Node 26 differ: recent readline versions split on raw U+2028/U+2029; older versions retain them in the record. The native helper cannot guess its host's rule. `usage-scanner.ts` therefore supplies `--readline-unicode-separators` when the host Node major is 26 or newer.
+
+- With the flag, the byte dispatcher splits complete physical records on the UTF-8 sequences `E2 80 A8` and `E2 80 A9`, matching Node 26 readline.
+- Without it, those sequences remain inside a JSON string and follow the regular JSON parser, as in Node 22.
+- Both routes share the same timestamp and event accumulators. This is a caller compatibility flag, not a cache or a best-effort version heuristic.
+
+### 3.3 Malformed rows without recovered telemetry
+
+After a fast parse failure, the native scanner mirrors the balanced-object recovery framing used by JavaScript:
+
+- If a raw fork marker and recoverable objects coexist, retain the JS fallback path. Choosing which recovered object belongs to a fork matters to event inclusion.
+- If a recoverable object coexists with the exact telemetry marker, retain the JS fallback path. It would be unsafe to ignore a recovered telemetry event.
+- If no object can be recovered, preserve only the raw-row timestamp effects. For a small trailing row, `lastTsFallback` supplies the end timestamp; for a row above JavaScript's UTF-16 64-KiB parse threshold, mirror `extractLastTopLevelTimestamp`.
+- If a non-telemetry object is recoverable, only its timestamp is needed after a header already exists; no model or tool event is synthesized.
+
+This boundary recovers common torn writes and corrupted lines without treating every malformed line as no telemetry.
+
+The per-line buffer ceiling is now **128 MiB**, sufficient for the measured 70.00 MiB records while retaining a memory bound. An unreadable file, a recovering-but-ambiguous row, a non-finite accumulator, and the documented special cases still return `status:"fallback"` to JavaScript.
+
+### 3.4 Deliberate remaining JavaScript recovery
+
+Only **8 tiny audit fixtures / 10,275 B** remain in the final real-directory native run. They are not ordinary large user transcripts:
+
+| Conservative boundary                                                                               | Files | Reason                                                                                                                                 |
+| --------------------------------------------------------------------------------------------------- | ----: | -------------------------------------------------------------------------------------------------------------------------------------- |
+| Non-string `execution_id`                                                                           |     1 | JavaScript can retain a truthy number in its Set, including at deduplication; silently discarding or stringifying it changes behavior. |
+| `toString` as a model or function name                                                              |     3 | Prototype-sensitive object behavior is retained for JavaScript rather than emulated partially.                                         |
+| Invalid-but-JavaScript-normalized dates, such as a leap day variant, 4-digit fractions, and hour 24 |     3 | The native strict ISO parser is intentionally narrower than `Date.parse`.                                                              |
+| Missing native `cwd` header metadata                                                                |     1 | The native result requires a confident project/header projection rather than inventing one.                                            |
+
+Other fail-closed fixtures, including glued telemetry that needs retained-object filtering, invalid timestamp escapes, and lone UTF-16 surrogates, intentionally remain in the existing test suite.
+
+## 4. Chunked scanning of a single huge transcript
+
+### 4.1 Eligibility and partition layout
+
+On Unix, a file is eligible when `threads > 1` and its opened, regular-file length is at least **16 MiB**. A file gets at most eight partitions and never more than the command's thread count. Every non-first boundary advances to the next `\n`, probing at most **1 MiB**. If no complete line boundary is found, the file uses the original sequential native scanner.
+
+The same open file is used with positional reads (`pread`), so workers never share or seek a single file cursor. Each part has its own read and line scratch buffers, including the 128 MiB line bound. A short read before a planned range ends is an error, not a successful partial result.
+
+If the first partition produces no usable native header, planning falls back to the sequential scan because a later header may be the first valid header recognized by JavaScript. Non-Unix builds retain the sequential implementation.
+
+### 4.2 Ordered merge, not commutative reduction
+
+Partition results are stored by partition index and reduced in that order even when workers finish out of order:
+
+- The true header comes only from partition zero; non-first partitions use a placeholder only to skip redundant header parsing.
+- `has_rows` distinguishes “no retained record in this partition” from “a last record with no timestamp.” A trailing empty partition cannot erase an earlier last timestamp.
+- `lastTsFallback`, first/last event times, and maximum observed time preserve the JavaScript definitions.
+- Counters, token usage, and tool durations are summed and then checked for finite values.
+- Model and tool first-seen order is driven by each partition's `model_order` and `tool_order`, **not** by iteration over a `BTreeMap`. The real A/B test caught and fixed this exact distinction.
+- Post-run events retain partition order and the 20,000-event cap.
+- Execution-ID sets merge precisely at 10,000 IDs; 10,001 marks overflow and uses the existing omission behavior. When IDs are not collected, the sequential event-count limit still applies.
+
+The NDJSON result shape and TS adaptation layer remain unchanged except for the host-readline flag. Cross-file completion order is an existing worker-stream property, not the order used to merge inside one file.
+
+## 5. Verification design
+
+### 5.1 Unit and protocol tests
+
+- `cargo test` includes a real >16 MiB transcript comparing `threads=1` versus `threads=4`, reverse-completed partition results, ordered model/tool names, exact 10,000/10,001 execution-ID behavior, a raw-Unicode and malformed-tail combination, and the bounded boundary-probe negative case.
+- The existing `usage-scanner.test.ts` keeps JavaScript parity while its native expectations distinguish newly supported forms from the intentional fallback forms above.
+- `usage-scanner-fallback-chunks.test.ts`, kept separate from the oversized legacy test file, exercises an >16 MiB chunk-crossing file and a 70 MiB physical line. The >16 MiB and 70 MiB main fixtures require direct `status:"ok"` results, an explicit Unicode/fork recovery boundary must remain `fallback`, and both tests require full JS summary parity with nonempty request/token evidence.
+
+### 5.2 Real-corpus dual-track report
+
+All 62 original fallback files were copied into **read-only frozen fixtures**, `3,675,260,277 B` in total. Both arms ran in independent Node processes with empty replay caches, zero scan-eligibility thresholds, and the same snapshot. The native arm used the actual helper through a transparent `exec` tracing wrapper; the other arm forced JavaScript replay. **0 files** changed size or mtime while being copied, so there were no live-file exemptions in this round.
+
+The final report is an exact deep match of **47 records**, including all fields, model/tool order, supplements, and execution IDs:
+
+- Requests: **53,667**
+- Total tokens: **17,189,247,482**
+- Canonical record-array SHA-256 on both arms: `4ac45e09dd74b95e52d26932ef81ff27dc7ddd0bf579ee307b6a13e6f1911048`
+- Snapshot live-file exemptions: **0**
+
+The same hash was produced before and after enabling chunk-level parallelism. This does not infer parity merely from empty summaries or from lack of a spawn.
+
+### 5.3 Measured A/B results
+
+The isolated snapshot of `abfb5860`, approximately **1.01 GiB**, used the fixed fallback-fix implementation as its sequential arm and the chunk-parallel implementation as its new arm. Commands alternated `A B B A` and then repeated to expose cache-position bias. Every output's SHA-256 and byte length matched.
+
+| Arm           | Four elapsed measurements (s) | Range (s)    |
+| ------------- | ----------------------------- | ------------ |
+| Sequential R4 | 7.902, 8.674, 7.845, 10.218   | 7.845–10.218 |
+| Chunked MT    | 2.660, 2.297, 2.425, 3.383    | 2.297–3.383  |
+
+For the full real 35-day corpus, the order was `base, sequential R4, chunked MT, chunked MT, sequential R4, base`. These are the complete measurements, not selected medians:
+
+| Arm             | First position (s) | Reverse position (s) | Fallback files | Fallback bytes                |
+| --------------- | -----------------: | -------------------: | -------------: | ----------------------------- |
+| 0.29.9 baseline |            239.166 |               43.335 |             62 | 3,713,635,733 / 3,717,147,210 |
+| Sequential R4   |            152.130 |               58.681 |              8 | 10,275                        |
+| Chunked MT      |         **41.608** |           **27.298** |          **8** | **10,275**                    |
+
+The directory was live and appended between these sample times, explaining the different baseline fallback byte counts and some output-byte differences. The first baseline carried a substantial cache/load penalty. The reverse R4 arm also faces work that the baseline avoided by rejecting files early, so its helper-only duration must not be mistaken for the cost of the original JavaScript fallback replay. The intended user-level win is that those 54 large files now remain native; the frozen-corpus parity report proves they retain the same records.
+
+## 6. Acceptance and limits
+
+This change is acceptable when:
+
+- Current real-corpus fallback is the explicitly classified tiny residual rather than hidden zero or empty parity.
+- Rust tests, both TypeScript suites actually executed (no skips), build, typecheck, line-size/test-size gates, formatting, and lint pass.
+- All four vendored helper binaries embed the current production-source digest required by CI; unavailable local cross-linker artifacts are rebuilt by the official artifact workflow, checked before committing, and not substituted with `--ours`.
+- The final parity report still matches after the final source change and binary rebuild.
+
+This document does not claim a fresh end-to-end latency from a new public 4170 daemon request: the resident daemon was deliberately left untouched. Observable usage-dashboard Windows/ARM behavior remains subject to CI and the built helper target; non-Unix production retains the sequential path.
