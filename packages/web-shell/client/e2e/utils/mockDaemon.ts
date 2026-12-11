@@ -1622,11 +1622,13 @@ async function handleDaemonRoute(
     return;
   }
   if (method === 'DELETE' && path === '/workspace/settings') {
+    // The real route resolves each field independently: a body own-property
+    // wins for that field, the query fills the other.
     await json(route, {
-      key: searchParams.get('key') ?? getRecordValue(body, 'key') ?? 'unknown',
+      key: getRecordValue(body, 'key') ?? searchParams.get('key') ?? 'unknown',
       scope:
-        searchParams.get('scope') ??
         getRecordValue(body, 'scope') ??
+        searchParams.get('scope') ??
         'workspace',
       unset: true,
       requiresRestart: false,
@@ -1709,10 +1711,10 @@ async function handleDaemonRoute(
   }
   if (method === 'DELETE' && /^\/workspaces\/[^/]+\/settings\/?$/.test(path)) {
     await json(route, {
-      key: searchParams.get('key') ?? getRecordValue(body, 'key') ?? 'unknown',
+      key: getRecordValue(body, 'key') ?? searchParams.get('key') ?? 'unknown',
       scope:
-        searchParams.get('scope') ??
         getRecordValue(body, 'scope') ??
+        searchParams.get('scope') ??
         'workspace',
       unset: true,
       requiresRestart: false,
