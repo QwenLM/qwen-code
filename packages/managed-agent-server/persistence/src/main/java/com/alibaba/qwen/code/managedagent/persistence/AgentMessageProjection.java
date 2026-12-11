@@ -320,11 +320,10 @@ final class AgentMessageProjection {
 
     List<MaterializationTarget> findMaterializationTargets(int limit) {
         return jdbc.query(
-                "SELECT s.tenant_id, s.session_id FROM ma_session s JOIN ma_event_stream p ON p.tenant_id = s.tenant_id AND p.session_id = s.session_id AND p.stream_kind = 'SESSION' AND p.stream_id = '' WHERE s.session_kind = 'PUBLIC' AND s.retired_at IS NULL AND s.status <> 'DELETED' AND p.is_projection_pending = TRUE ORDER BY p.gmt_modified ASC LIMIT ?",
-                (result, row) ->
-                        new MaterializationTarget(
-                                result.getString("tenant_id"), result.getString("session_id")),
-                limit);
+                "SELECT s.tenant_id, s.session_id FROM ma_session s JOIN ma_event_stream p ON p.tenant_id = s.tenant_id AND p.session_id = s.session_id AND p.stream_kind = 'SESSION' AND p.stream_id = '' WHERE s.session_kind = 'PUBLIC' AND s.retired_at IS NULL AND s.status <> 'DELETED' AND p.is_projection_pending = TRUE AND p.projection_due_at <= ? ORDER BY p.projection_due_at ASC, p.gmt_modified ASC LIMIT ?",
+                (result, row) -> new MaterializationTarget(
+                        result.getString("tenant_id"), result.getString("session_id")),
+                clock.millis(), limit);
     }
 
     MaterializationResult materializeNextBatch(String tenantId,
@@ -415,19 +414,16 @@ final class AgentMessageProjection {
         long nextCovered = events.get(events.size() - 1).sequence();
         long now = clock.millis();
         jdbc.update(
-                "UPDATE ma_event_stream SET covered_sequence = ?, gmt_modified = ?"
+                "UPDATE ma_event_stream SET covered_sequence = ?, projection_due_at = 0, gmt_modified = ?"
                     + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                nextCovered,
-                now,
-                tenantId,
-                sessionId);
+                nextCovered, now, tenantId, sessionId);
         return new MaterializationResult(true, nextCovered);
     }
 
-    void deferMaterializationTarget(String tenantId,
-            String sessionId) {
-        jdbc.update("UPDATE ma_event_stream SET gmt_modified = ? WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                clock.millis(), tenantId, sessionId);
+    void deferMaterializationTarget(String tenantId, String sessionId) {
+        long now = clock.millis();
+        jdbc.update("UPDATE ma_event_stream SET projection_due_at = ?, gmt_modified = ? WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
+                now, now, tenantId, sessionId);
     }
 
     void rebuildTurnText(String tenantId, String sessionId, String turnId, long now) {
