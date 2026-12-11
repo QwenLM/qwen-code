@@ -4,7 +4,7 @@
 
 ## Status and scope
 
-- Implemented. Full TypeScript CI runs the check in `Lint & Static` before installing dependencies. The script test suite also enforces the ratchet in local, release, and nightly runs.
+- Implemented. Full TypeScript CI runs the check in `Lint & Static` after checkout and Node setup, before installing dependencies. Java-only changes skip this check. The script test suite also enforces the ratchet in local, release, and nightly runs.
 - Date: 2026-12-03
 - Scope: production `.ts` and `.tsx` sources under `packages/core/src`, `packages/cli/src`, `packages/web-shell/client`, `packages/acp-bridge/src`, `packages/sdk-typescript/src`, and `packages/channels/*/src`.
 - Baseline: `origin/main` `d4c162f9e1a`.
@@ -57,7 +57,7 @@ Ceilings only ever go **down**. When a pinned file shrinks, lower its ceiling in
 
 ## Verification and acceptance criteria
 
-- An over-limit production file fails `Lint & Static` before dependencies are installed.
+- In full TypeScript CI, an over-limit production file fails `Lint & Static` before dependencies are installed.
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` passes all unit tests (all four rules + filter boundaries + manifest invariants) and the live repository gate.
 - `node scripts/ts-file-size-ratchet.mjs` exits `0` on the clean tree and prints the measured file count (`3,925`) and pinned count (`35`).
 - `npm run lint:ci` and Prettier checks pass with zero warnings.

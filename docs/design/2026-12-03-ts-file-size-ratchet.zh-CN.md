@@ -4,7 +4,7 @@
 
 ## 状态与范围
 
-- 已实现。完整 TypeScript CI 在 `Lint & Static` 中安装依赖前执行检查。本地、发布和夜间运行的脚本测试也会校验行数上限。
+- 已实现。完整 TypeScript CI 在 `Lint & Static` 中检出源码并配置 Node 后、安装依赖前执行检查。仅涉及 Java 的改动会跳过此检查。本地、发布和夜间运行的脚本测试也会校验行数上限。
 - 日期：2026-12-03
 - 范围：`packages/core/src`、`packages/cli/src`、`packages/web-shell/client`、`packages/acp-bridge/src`、`packages/sdk-typescript/src` 以及 `packages/channels/*/src` 下的生产 `.ts` 和 `.tsx` 源码。
 - 基线：`origin/main` `d4c162f9e1a`。
@@ -57,7 +57,7 @@
 
 ## 验证与验收标准
 
-- 生产文件超过行数上限时，`Lint & Static` 会在安装依赖前失败。
+- 在完整 TypeScript CI 中，生产文件超过行数上限时，`Lint & Static` 会在安装依赖前失败。
 - `npx vitest run --config ./scripts/tests/vitest.config.ts scripts/tests/ts-file-size-ratchet.test.js` 全部通过（覆盖四条规则、过滤边界、清单不变量以及真实仓库门禁）。
 - `node scripts/ts-file-size-ratchet.mjs` 在干净树上以 `0` 退出，并输出实际度量文件数（`3,925`）与登记数（`35`）。
 - `npm run lint:ci` 与 Prettier 格式检查零告警通过。
