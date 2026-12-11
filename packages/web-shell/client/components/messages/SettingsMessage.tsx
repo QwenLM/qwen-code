@@ -624,6 +624,15 @@ export function SettingsMessage({
   const hasArrowKeyHistory = arrowKeyHistory !== null;
   const hasNotifications = notifications !== undefined;
   const showInitialLoading = loading && !status;
+  // These section props are fresh JSX/objects on every App render, so the
+  // category shape must depend on their presence only. Depending on the nodes
+  // themselves would rebuild the groups on every live-state poll tick while
+  // Settings is open, re-running the selection and URL-repair effects below.
+  const hasModelManagement = Boolean(modelManagementSectionProps);
+  const hasConnections = Boolean(connections);
+  const hasArchivedSessions = Boolean(archivedSessions);
+  const hasWorkspaceDirectories = Boolean(workspaceDirectoriesSection);
+  const hasDesktopConversations = Boolean(desktopConversationsSection);
   const buildCategories = useCallback(
     (forScope: Scope): SettingsPageCategory[] => {
       const visibleSettings = settings.filter(
@@ -699,7 +708,7 @@ export function SettingsMessage({
           items: [{ type: 'local-control' }],
         });
       }
-      if (modelManagementSectionProps && !showInitialLoading) {
+      if (hasModelManagement && !showInitialLoading) {
         const model = groups.find((group) => group.id === 'Model');
         if (model) model.items.push({ type: 'model-management' });
         else
@@ -709,14 +718,14 @@ export function SettingsMessage({
             items: [{ type: 'model-management' }],
           });
       }
-      if (connections) {
+      if (hasConnections) {
         groups.push({
           id: 'Connections',
           label: formatSettingCategory('Connections', t),
           items: [{ type: 'connections' }],
         });
       }
-      if (archivedSessions) {
+      if (hasArchivedSessions) {
         groups.push({
           id: 'Archived',
           label: formatSettingCategory('Archived', t),
@@ -725,7 +734,7 @@ export function SettingsMessage({
       }
       // Extra directories are a workspace-scope concept; the User tab has no
       // equivalent list to show.
-      if (workspaceDirectoriesSection && forScope === 'workspace') {
+      if (hasWorkspaceDirectories && forScope === 'workspace') {
         groups.push({
           id: 'Workspace',
           label: t('workspaceDirectories.title'),
@@ -734,7 +743,7 @@ export function SettingsMessage({
       }
       // The desktop Conversations root is a shell-level choice, not a daemon
       // workspace/user setting, so it shows under both scope tabs.
-      if (desktopConversationsSection) {
+      if (hasDesktopConversations) {
         groups.push({
           id: 'Desktop',
           label: formatSettingCategory('Desktop', t),
@@ -775,11 +784,11 @@ export function SettingsMessage({
       t,
       hasArrowKeyHistory,
       hasNotifications,
-      modelManagementSectionProps,
-      connections,
-      archivedSessions,
-      workspaceDirectoriesSection,
-      desktopConversationsSection,
+      hasModelManagement,
+      hasConnections,
+      hasArchivedSessions,
+      hasWorkspaceDirectories,
+      hasDesktopConversations,
       presentation,
       showInitialLoading,
     ],
