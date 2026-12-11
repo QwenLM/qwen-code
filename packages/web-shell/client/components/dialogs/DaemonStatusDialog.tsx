@@ -855,8 +855,14 @@ function DaemonStatusDialogInner({
       // One stable DOM slot, promoted visually with CSS `order` while failed.
       // Rendering it in two mutually exclusive slots remounted every unkeyed
       // sibling on a poll flip, so focus, typed input, card expansion and
-      // scroll were all lost.
-      className={connectionFailed ? styles.connectionCardFirst : undefined}
+      // scroll were all lost. Scoped to the Overview grid: `.dialog` is also a
+      // flex column, so an unscoped `order` would hoist this card above the
+      // remote-access settings on the Connections page.
+      className={
+        !connectionsOnly && connectionFailed
+          ? styles.connectionCardFirst
+          : undefined
+      }
     >
       <Row label={t('daemon.connection.target')} value={workspace.baseUrl} />
       <Row

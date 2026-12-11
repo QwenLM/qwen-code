@@ -210,9 +210,12 @@ const usagePrefetch = vi.fn(async () => undefined);
 const workspaceActionsState = {
   loadUsageDashboard: usagePrefetch,
 };
-const workspaceState = {
+const workspaceState: {
+  baseUrl: string;
+  status: 'idle' | 'connecting' | 'connected' | 'error';
+} = {
   baseUrl: 'http://localhost:4170',
-  status: 'connected' as const,
+  status: 'connected',
 };
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -4871,6 +4874,21 @@ describe('DaemonStatusDialog', () => {
       container!.querySelector('[data-daemon-connection-toggle]'),
     ).toBeNull();
     expect(container!.querySelector('#daemon-connection-address')).toBeNull();
+  });
+
+  it('does not hoist the connection card above remote-access settings on error', () => {
+    // `.dialog` is a flex column too, so an unscoped `order: -1` would reorder
+    // the Connections settings page rather than just the Overview grid.
+    workspaceState.status = 'error';
+    try {
+      mountConnections();
+      const card = Array.from(container!.querySelectorAll('section')).find(
+        (s) => s.querySelector('h3')?.textContent === 'Connections',
+      )!;
+      expect(card.className).not.toContain('connectionCardFirst');
+    } finally {
+      workspaceState.status = 'connected';
+    }
   });
 
   it('renders no connection toggle on the Connections settings page', () => {
