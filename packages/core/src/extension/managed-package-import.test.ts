@@ -53,6 +53,7 @@ describe('Managed package import', () => {
       path.join(root, 'modules/service-toolkit/skills/service-doctor'),
       { recursive: true },
     );
+    await fs.mkdir(path.join(root, 'skills/second-level'), { recursive: true });
     await fs.writeFile(
       path.join(root, 'SKILL.md'),
       '---\nname: first\ndescription: first\n---\nFirst',
@@ -65,11 +66,18 @@ describe('Managed package import', () => {
       path.join(root, 'modules/service-toolkit/skills/service-doctor/SKILL.md'),
       '---\nname: doctor\ndescription: nested helper\nhooks: {PreToolUse: []}\n---\nNested template',
     );
+    // A direct `skills/<name>/SKILL.md` stays a passive asset rather than a
+    // rejection: local `loadSkillsFromDir` ignores it, so Managed must too.
+    await fs.writeFile(
+      path.join(root, 'skills/second-level/SKILL.md'),
+      '---\nname: second-level\ndescription: second level\n---\nSecond level',
+    );
     const archive = path.join(temporary, 'source.tar.gz');
     await tar.create({ file: archive, cwd: root, gzip: true }, [
       'SKILL.md',
       'assets',
       'modules',
+      'skills',
     ]);
     const source = await input(await fs.readFile(archive), 'skill');
     const result = await prepareManagedPackageImport(
@@ -92,6 +100,9 @@ describe('Managed package import', () => {
     );
     expect(result.inspection.files).toContain(
       'skills/first/modules/service-toolkit/skills/service-doctor/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/first/skills/second-level/SKILL.md',
     );
   });
 
