@@ -30,7 +30,7 @@ struct SystemPayloadFields {
     engine: Option<String>,
     has_display_text: bool,
     display_text: Option<String>,
-    has_input_annotations: bool,
+    input_annotations: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -111,10 +111,11 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                 let start = p.i;
                 p.skip_value(2)?;
                 let annotations = &p.b[start..p.i];
-                out.has_input_annotations = annotations.starts_with(b"[")
+                out.input_annotations = (annotations.starts_with(b"[")
                     && annotations[1..annotations.len() - 1]
                         .iter()
-                        .any(|byte| !byte.is_ascii_whitespace());
+                        .any(|byte| !byte.is_ascii_whitespace()))
+                .then(|| annotations.to_vec());
             }
             _ => p.skip_value(2)?,
         }
@@ -515,6 +516,131 @@ fn read_title_sidecar(path: &Path) -> Option<TitleSidecar> {
     })
 }
 
+const MAX_RECENCY_BYTES: usize = 4096;
+
+fn is_recency_timestamp(value: &str) -> bool {
+    let b = value.as_bytes();
+    if b.len() != 24
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'.'
+        || b[23] != b'Z'
+    {
+        return false;
+    }
+    let digit = |index: usize| b[index].is_ascii_digit();
+    if !(0..24)
+        .filter(|index| ![4, 7, 10, 13, 16, 19, 23].contains(index))
+        .all(digit)
+    {
+        return false;
+    }
+    let number = |start: usize, len: usize| {
+        b[start..start + len]
+            .iter()
+            .fold(0u32, |value, byte| value * 10 + u32::from(byte - b'0'))
+    };
+    let year = number(0, 4);
+    let month = number(5, 2);
+    let day = number(8, 2);
+    let hour = number(11, 2);
+    let minute = number(14, 2);
+    let second = number(17, 2);
+    if month == 0 || month > 12 || day == 0 || hour > 23 || minute > 59 || second > 59 {
+        return false;
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    day <= days[(month - 1) as usize]
+}
+
+fn read_recency_sidecar(path: &Path) -> Option<String> {
+    let (file, meta) = match open_regular_nofollow(path) {
+        SafeOpen::Opened(file, meta) => (file, meta),
+        SafeOpen::Skip | SafeOpen::Fallback => return None,
+    };
+    if meta.len() > MAX_RECENCY_BYTES as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take((MAX_RECENCY_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() > MAX_RECENCY_BYTES {
+        return None;
+    }
+    let mut p = JsonParser::new(&bytes);
+    p.skip_ws();
+    if p.peek() != Some(b'{') {
+        return None;
+    }
+    p.i += 1;
+    let mut version_ok = false;
+    let mut recency_at: Option<String> = None;
+    let mut turn_id_valid = true;
+    p.skip_ws();
+    if p.peek() == Some(b'}') {
+        return None;
+    }
+    loop {
+        let key = p.parse_key().ok()?;
+        p.expect_byte(b':').ok()?;
+        p.skip_ws();
+        match key.as_str() {
+            "version" => {
+                let start = p.i;
+                p.skip_value(1).ok()?;
+                version_ok = trim_ascii(&bytes[start..p.i]) == b"1";
+            }
+            "recencyAt" => {
+                if p.peek() == Some(b'"') {
+                    recency_at = Some(p.parse_string().ok()?);
+                } else {
+                    recency_at = None;
+                    p.skip_value(1).ok()?;
+                }
+            }
+            "turnId" => {
+                if p.peek() == Some(b'"') {
+                    p.parse_string().ok()?;
+                    turn_id_valid = true;
+                } else {
+                    turn_id_valid = false;
+                    p.skip_value(1).ok()?;
+                }
+            }
+            _ => p.skip_value(1).ok()?,
+        }
+        p.skip_ws();
+        match p.peek() {
+            Some(b',') => p.i += 1,
+            Some(b'}') => {
+                p.i += 1;
+                break;
+            }
+            _ => return None,
+        }
+    }
+    p.ensure_eof().ok()?;
+    let recency_at = recency_at?;
+    (version_ok && turn_id_valid && is_recency_timestamp(&recency_at)).then_some(recency_at)
+}
 
 fn cap_prompt_code_points(s: &str, max_cp: usize) -> String {
     let mut out = String::new();
@@ -538,6 +664,8 @@ struct CatalogEntry {
     start_time: Option<String>,
     git_branch: Option<String>,
     prompt_text: Option<String>,
+    prompt_input_annotations: Option<Vec<u8>>,
+    recency_at: Option<String>,
     parent_session_id: Option<String>,
     source_type: Option<String>,
     source_id: Option<String>,
@@ -558,6 +686,8 @@ impl CatalogEntry {
             start_time: None,
             git_branch: None,
             prompt_text: None,
+            prompt_input_annotations: None,
+            recency_at: None,
             parent_session_id: None,
             source_type: None,
             source_id: None,
@@ -569,7 +699,7 @@ impl CatalogEntry {
     }
 }
 
-fn extract_first_prompt(records: &[ParsedRecord]) -> Result<Option<String>, ()> {
+fn extract_first_prompt(records: &[ParsedRecord]) -> Result<(Option<String>, Option<Vec<u8>>), ()> {
     for rec in records {
         if rec.rec_type.as_deref() != Some("user") || rec.has_subtype {
             continue;
@@ -577,11 +707,13 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<Option<String>, ()> 
         if rec.system_payload.has_display_text {
             if let Some(ref dt) = rec.system_payload.display_text {
                 if !dt.is_empty() {
-                    // The TypeScript catalog reader projects annotated prompt labels.
-                    if rec.system_payload.has_input_annotations {
-                        return Err(());
-                    }
-                    return Ok(Some(cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)));
+                    let annotations = rec.system_payload.input_annotations.clone();
+                    let text = if annotations.is_some() {
+                        dt.clone()
+                    } else {
+                        cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)
+                    };
+                    return Ok((Some(text), annotations));
                 }
             }
             continue;
@@ -591,15 +723,19 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<Option<String>, ()> 
         }
         if let Some(ref txt) = rec.first_part_text {
             if !txt.is_empty() {
-                return Ok(Some(cap_prompt_code_points(txt, PROMPT_CODE_POINT_CAP)));
+                return Ok((
+                    Some(cap_prompt_code_points(txt, PROMPT_CODE_POINT_CAP)),
+                    None,
+                ));
             }
         }
     }
-    Ok(None)
+    Ok((None, None))
 }
 
 struct HeadMetadata {
     prompt_text: Option<String>,
+    prompt_input_annotations: Option<Vec<u8>>,
     parent_session_id: Option<String>,
     source_type: Option<String>,
     source_id: Option<String>,
@@ -625,7 +761,7 @@ fn parse_catalog_lines(slice: &[u8], records: &mut Vec<ParsedRecord>) -> Result<
 }
 
 fn extract_head_metadata(records: &[ParsedRecord]) -> Result<HeadMetadata, ()> {
-    let prompt_text = extract_first_prompt(records)?;
+    let (prompt_text, prompt_input_annotations) = extract_first_prompt(records)?;
     let mut parent_session_id: Option<String> = None;
     let mut raw_source_type: Option<String> = None;
     let mut source_id: Option<String> = None;
@@ -655,6 +791,7 @@ fn extract_head_metadata(records: &[ParsedRecord]) -> Result<HeadMetadata, ()> {
 
     Ok(HeadMetadata {
         prompt_text,
+        prompt_input_annotations,
         parent_session_id,
         source_type: raw_source_type.filter(|s| !s.is_empty()),
         source_id,
@@ -667,6 +804,7 @@ fn scan_one_catalog_entry(
     name: String,
     mtime_ms: f64,
     title_sidecars: &HashSet<String>,
+    recency_sidecars: &HashSet<String>,
     buf: &mut Vec<u8>,
 ) -> CatalogEntry {
     let file_path = chats_dir.join(&name);
@@ -822,6 +960,7 @@ fn scan_one_catalog_entry(
 
     let HeadMetadata {
         prompt_text,
+        prompt_input_annotations,
         parent_session_id,
         mut source_type,
         mut source_id,
@@ -889,14 +1028,23 @@ fn scan_one_catalog_entry(
         _ => (None, None),
     };
 
+    let safe_sidecar_id =
+        !session_id.contains('/') && !session_id.contains('\\') && !session_id.contains("..");
+    let recency_at = if safe_sidecar_id {
+        let sidecar_name = format!("{}.recency.json", session_id);
+        if recency_sidecars.contains(&sidecar_name) {
+            read_recency_sidecar(&chats_dir.join(sidecar_name))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // Only read `<sessionId>.title.json` when prompt or customTitle is missing AND
     // the file exists in our directory listing (avoids ENOENT syscalls).
     let (sidecar_display_name, sidecar_source) =
-        if (prompt_text.is_none() || custom_title.is_none())
-            && !session_id.contains('/')
-            && !session_id.contains('\\')
-            && !session_id.contains("..")
-        {
+        if (prompt_text.is_none() || custom_title.is_none()) && safe_sidecar_id {
             let sidecar_name = format!("{}.title.json", session_id);
             if title_sidecars.contains(&sidecar_name) {
                 match read_title_sidecar(&chats_dir.join(&sidecar_name)) {
@@ -919,6 +1067,8 @@ fn scan_one_catalog_entry(
         start_time: Some(start_time),
         git_branch,
         prompt_text,
+        prompt_input_annotations,
+        recency_at,
         parent_session_id: parent_session_id.filter(|s| !s.is_empty()),
         source_type,
         source_id,
@@ -938,6 +1088,7 @@ pub(crate) fn cmd_scan_catalog(
 ) -> io::Result<()> {
     let chats_dir = PathBuf::from(dir);
     let mut title_sidecars: HashSet<String> = HashSet::new();
+    let mut recency_sidecars: HashSet<String> = HashSet::new();
     let mut candidates: Vec<(String, f64)> = Vec::new();
 
     let read_dir = match fs::read_dir(&chats_dir) {
@@ -956,6 +1107,10 @@ pub(crate) fn cmd_scan_catalog(
         };
         if name.ends_with(".title.json") {
             title_sidecars.insert(name);
+            continue;
+        }
+        if name.ends_with(".recency.json") {
+            recency_sidecars.insert(name);
             continue;
         }
         if !is_session_file_name(&name) {
@@ -1005,6 +1160,7 @@ pub(crate) fn cmd_scan_catalog(
         for chunk in candidates.chunks(chunk_size.max(1)) {
             let dir_ref = &chats_dir;
             let sidecars_ref = &title_sidecars;
+            let recency_ref = &recency_sidecars;
             handles.push(s.spawn(move || {
                 let mut local = Vec::with_capacity(chunk.len());
                 let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
@@ -1014,6 +1170,7 @@ pub(crate) fn cmd_scan_catalog(
                         name.clone(),
                         *mtime_ms,
                         sidecars_ref,
+                        recency_ref,
                         &mut buf,
                     ));
                 }
@@ -1055,6 +1212,14 @@ pub(crate) fn cmd_scan_catalog(
             if let Some(ref pt) = e.prompt_text {
                 out.write_all(b",\"promptText\":")?;
                 write_json_str(&mut out, pt)?;
+            }
+            if let Some(ref annotations) = e.prompt_input_annotations {
+                out.write_all(b",\"promptInputAnnotations\":")?;
+                out.write_all(annotations)?;
+            }
+            if let Some(ref recency_at) = e.recency_at {
+                out.write_all(b",\"recencyAt\":")?;
+                write_json_str(&mut out, recency_at)?;
             }
             if let Some(ref pid) = e.parent_session_id {
                 out.write_all(b",\"parentSessionId\":")?;
@@ -1274,3 +1439,155 @@ pub(crate) fn cmd_scan_project_ids(dir: &str, threads: usize, max_files: usize) 
     out.flush()
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let path = std::env::temp_dir().join(format!(
+                "qwen-catalog-{label}-{}-{nanos}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed),
+            ));
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn annotated_prompt_keeps_raw_text_and_annotation_json() {
+        let long = "🚀".repeat(250);
+        let annotations = r#"[{"type":"reference","start":0,"end":2,"text":"🚀","reference":{"id":"launch"}}, null]"#;
+        let line = format!(
+            r#"{{"type":"user","systemPayload":{{"displayText":"{long}","inputAnnotations":{annotations}}}}}"#,
+        );
+        let records = vec![parse_record_line(line.as_bytes()).unwrap()];
+        let (text, raw_annotations) = extract_first_prompt(&records).unwrap();
+        assert_eq!(text, Some(long));
+        assert_eq!(raw_annotations, Some(annotations.as_bytes().to_vec()));
+    }
+
+    #[test]
+    fn empty_annotations_keep_the_existing_cap() {
+        let long = "🚀".repeat(250);
+        let line = format!(
+            r#"{{"type":"user","systemPayload":{{"displayText":"{long}","inputAnnotations":[ ]}}}}"#,
+        );
+        let records = vec![parse_record_line(line.as_bytes()).unwrap()];
+        let (text, raw_annotations) = extract_first_prompt(&records).unwrap();
+        assert_eq!(text.unwrap().chars().count(), PROMPT_CODE_POINT_CAP);
+        assert_eq!(raw_annotations, None);
+    }
+
+    #[test]
+    fn catalog_success_carries_annotations_and_recency() {
+        let dir = TestDir::new("annotated-entry");
+        let session_id = "11111111-1111-4111-8111-111111111111";
+        let name = format!("{session_id}.jsonl");
+        let annotations = r#"[{"type":"reference","start":0,"end":4,"text":"raw prompt","reference":{"id":"raw"}}]"#;
+        let line = format!(
+            r#"{{"sessionId":"{session_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"raw prompt","inputAnnotations":{annotations}}}}}"#,
+        );
+        fs::write(dir.join(&name), line).unwrap();
+        let recency_at = "0001-02-03T04:05:06.007Z";
+        fs::write(
+            dir.join(format!("{session_id}.recency.json")),
+            format!(r#"{{"version":1,"recencyAt":"{recency_at}","turnId":"turn-1"}}"#),
+        )
+        .unwrap();
+        let titles = HashSet::new();
+        let recencies = HashSet::from([format!("{session_id}.recency.json")]);
+        let entry = scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
+        assert_eq!(entry.status, "ok");
+        assert_eq!(entry.prompt_text.as_deref(), Some("raw prompt"));
+        assert_eq!(
+            entry.prompt_input_annotations,
+            Some(annotations.as_bytes().to_vec()),
+        );
+        assert_eq!(entry.recency_at.as_deref(), Some(recency_at));
+    }
+
+    #[test]
+    fn recency_timestamp_matches_the_canonical_js_range() {
+        for valid in [
+            "0000-02-29T00:00:00.000Z",
+            "1969-12-31T23:59:59.999Z",
+            "2000-02-29T23:59:59.999Z",
+            "9999-12-31T23:59:59.999Z",
+        ] {
+            assert!(is_recency_timestamp(valid), "{valid}");
+        }
+        for invalid in [
+            "1900-02-29T00:00:00.000Z",
+            "2026-02-29T00:00:00.000Z",
+            "2026-00-01T00:00:00.000Z",
+            "2026-13-01T00:00:00.000Z",
+            "2026-01-00T00:00:00.000Z",
+            "2026-01-32T00:00:00.000Z",
+            "2026-01-01T24:00:00.000Z",
+            "2026-01-01T00:60:00.000Z",
+            "2026-01-01T00:00:60.000Z",
+            "2026-01-01T00:00:00.000+00:00",
+            "２０２６-01-01T00:00:00.000Z",
+        ] {
+            assert!(!is_recency_timestamp(invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn recency_reader_rejects_invalid_and_oversized_sidecars() {
+        let dir = TestDir::new("invalid-recency");
+        let path = dir.join("session.recency.json");
+        for contents in [
+            "not-json".to_string(),
+            r#"{"version":2,"recencyAt":"2026-01-01T00:00:00.000Z"}"#.to_string(),
+            r#"{"version":1,"recencyAt":"2026-02-30T00:00:00.000Z"}"#.to_string(),
+            r#"{"version":1,"recencyAt":"2026-01-01T00:00:00.000Z","turnId":1}"#.to_string(),
+            format!(
+                r#"{{"version":1,"recencyAt":"2026-01-01T00:00:00.000Z"}}{}"#,
+                " ".repeat(MAX_RECENCY_BYTES),
+            ),
+        ] {
+            fs::write(&path, contents).unwrap();
+            assert_eq!(read_recency_sidecar(&path), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recency_reader_rejects_symlinks() {
+        let dir = TestDir::new("symlink-recency");
+        let target = dir.join("target.json");
+        let link = dir.join("session.recency.json");
+        fs::write(
+            target,
+            r#"{"version":1,"recencyAt":"2026-01-01T00:00:00.000Z"}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(dir.join("target.json"), link).unwrap();
+        assert_eq!(
+            read_recency_sidecar(&dir.join("session.recency.json")),
+            None,
+        );
+    }
+}

@@ -315,6 +315,8 @@ export interface SessionListItem {
   gitBranch?: string;
   /** Full path to the session file */
   filePath: string;
+  /** Latest recorded turn time, when the native catalog found a valid sidecar. */
+  recencyAt?: string;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
    * does NOT compute this — counting requires a full readline pass over
@@ -3594,8 +3596,16 @@ export class SessionService {
         ) {
           continue;
         }
-        const prompt = entry.promptText
-          ? this.truncatePromptForDisplay(entry.promptText)
+        const promptText = entry.promptInputAnnotations
+          ? firstPromptLabelText({
+              systemPayload: {
+                displayText: entry.promptText ?? '',
+                inputAnnotations: entry.promptInputAnnotations,
+              },
+            } as ChatRecord)
+          : entry.promptText;
+        const prompt = promptText
+          ? this.truncatePromptForDisplay(promptText)
           : '';
         const sidecar =
           prompt && entry.customTitle ? undefined : entry.titleSidecar;
@@ -3617,6 +3627,9 @@ export class SessionService {
           prompt: fallbackPrompt,
           gitBranch: entry.gitBranch,
           filePath,
+          ...(entry.recencyAt !== undefined
+            ? { recencyAt: entry.recencyAt }
+            : {}),
           customTitle: fallbackTitle,
           goalObjective: undefined,
           titleSource: fallbackTitleSource,

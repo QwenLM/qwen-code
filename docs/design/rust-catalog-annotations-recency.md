@@ -1,0 +1,87 @@
+# Rust Catalog Annotation Projection and Recency Metadata
+
+[English](rust-catalog-annotations-recency.md) | [简体中文](rust-catalog-annotations-recency.zh-CN.md)
+
+## Status
+
+Implemented for the S6 performance slice. Validation results are recorded in the pull request; the baseline below is a point-in-time measurement of a live corpus.
+
+## Problem statement
+
+The native `scan-catalog` command rejects an otherwise readable transcript when its first user prompt has `systemPayload.inputAnnotations`. TypeScript then reopens and parses the transcript through the legacy streaming reader solely to derive the same first-prompt label. On the author's live corpus, this affected the largest active sessions and turned a sub-second native scan into a multi-gigabyte TypeScript fallback workload.
+
+The native directory walk also discovers title sidecars but not recency sidecars. Looking for a recency sidecar again from TypeScript repeats filesystem work that the native walk can avoid.
+
+## Current state and measured baseline
+
+- The catalog-specific label policy lives in `firstPromptLabelText`, not in `projectUserTranscriptForDisplay`. It interprets annotation offsets as JavaScript UTF-16 code-unit offsets, filters malformed and built-in composer references, selects reference labels, normalizes whitespace, and is followed by the existing 200-code-point list truncation.
+- Before this change, a native entry with annotations returned `status: "fallback"`. The TypeScript native-entry path therefore bypassed `firstPromptLabelText`; only the replayed JavaScript records reached it.
+- On 2026-12-11, the user's earlier frozen measurement contained 10,084 directory entries, 2,009 session transcripts totaling 20.6 GiB, and 59 annotated fallbacks totaling 4.20 GiB. A fresh scan during implementation observed 10,164 directory entries, 2,024 scannable sessions, and 70 fallbacks totaling 4.355 GiB because the corpus is live.
+
+## Goals
+
+1. Eliminate the annotation-driven native fallback without reopening the transcript in TypeScript.
+2. Produce exactly the same catalog rows as the JavaScript reader, including malformed annotations, Unicode, truncation, titles, filtering, ordering, and existing failure behavior.
+3. Read valid recency sidecars during the same native directory operation and expose an additive optional `recencyAt` field.
+4. Keep the wire and TypeScript shapes backward compatible and leave recency enrichment policy to the separate S1 slice.
+
+## Non-goals
+
+- No changes to transcript display-part projection or `projectUserTranscriptForDisplay`.
+- No changes to `enrichRecencyTimes`, recency writes, recency sorting, or recency invalidation.
+- No changes to pruning, hashing, usage scanning, or the S7/S8 slices.
+- No replacement of the existing streaming reader for other unsupported transcript shapes.
+
+## Considered approaches
+
+### Reimplement annotation projection in Rust
+
+Rejected. Exact equivalence would require duplicating JavaScript UTF-16 offset arithmetic, malformed-annotation tolerance, built-in-kind filtering, label precedence, whitespace normalization, and code-point truncation. A second implementation would create a permanent parity burden for only a small set of annotated entries.
+
+### Return projection inputs and reuse the TypeScript authority
+
+Selected. Rust continues its bounded native parse, retains the raw first-prompt `displayText`, and returns its raw `inputAnnotations` JSON only when annotations are present. TypeScript parses that already-bounded field and calls `firstPromptLabelText` in memory, then applies the existing list truncation. The transcript is not reopened. Entries without annotations keep the current shape and do not pay additional projection work.
+
+This is additive to the native protocol: older JavaScript consumers still see the established fields, while the new consumer uses the optional annotation field. `status: "ok"` means the established native transcript parse succeeded; annotation interpretation remains authoritative in TypeScript.
+
+## Design by layer
+
+### Native catalog
+
+- Remove only the annotation-triggered `Err(())`. Other fallback conditions remain unchanged.
+- Carry raw annotations through the catalog entry without implementing their display semantics in Rust.
+- During the existing `read_dir` pass, remember recency sidecar candidates by session ID. In the existing native worker, open a discovered sidecar with `open_regular_nofollow`, require a regular file no larger than 4096 bytes, parse `version: 1`, and accept only a canonical 24-character ISO timestamp whose round trip is identical. Invalid, oversized, symlink, missing, or unreadable sidecars omit `recencyAt` rather than failing the transcript entry.
+
+### Native TypeScript adapter
+
+- Decode raw annotation JSON as `unknown[]` and expose it only on the native catalog-entry type.
+- Expose optional `recencyAt` alongside existing catalog metadata.
+
+### Session list projection
+
+- For an annotated native entry, invoke `firstPromptLabelText` with an in-memory record containing the raw `displayText` and annotations. For every other entry, preserve the current prompt path.
+- Copy defined `recencyAt` values into `SessionListItem`; omit the property otherwise.
+- Preserve title fallback, source filters, pagination, cursor ordering, retry behavior, and transient-I/O handling.
+
+## Compatibility and failure behavior
+
+The new native output fields and `SessionListItem.recencyAt` are optional. Missing or malformed recency metadata is equivalent to today's absent sidecar. A malformed annotation value that the existing TypeScript helper would ignore does not force a transcript fallback. Failure to open or parse a recency sidecar never invalidates an otherwise valid catalog row.
+
+## Validation plan
+
+1. Run Rust unit tests for annotated prompt carriage, unchanged ordinary prompts, valid recency, malformed JSON, wrong versions, non-canonical timestamps, oversized files, and symlink rejection.
+2. Run focused TypeScript dual-track tests covering multiple and malformed annotations, built-in references, empty labels, Unicode and surrogate pairs, output longer than 200 code points, and optional recency propagation in both archive states.
+3. Rebuild all repository-vendored native binaries required by the existing build pipeline and run its committed-binary freshness checks.
+4. Run `cargo test`, the focused Vitest suites, `npm run build`, `npm run typecheck`, formatting, and lint checks.
+5. Compare native and JavaScript catalog rows on a frozen snapshot of the live 20 GiB-class corpus. Compare every field by session ID, exclude entries whose file identity changes between arms, report that exclusion count, and separately validate `recencyAt` against the sidecar contents. Record native fallback counts and cold/warm wall times before and after.
+
+## Acceptance criteria
+
+- No native catalog fallback is caused by `inputAnnotations`; the real-corpus annotation fallback count becomes zero while unrelated fallback causes retain their behavior.
+- All stable real-corpus rows match the JavaScript path field-for-field, including prompts after annotation projection and truncation.
+- Valid recency sidecars produce canonical `recencyAt` values without extra TypeScript filesystem lookup; invalid and symlink sidecars are ignored.
+- Existing tests and native binary freshness checks pass, and neither S1 nor S7/S8 files are changed.
+
+## Open questions
+
+None. S1 can start consuming `recencyAt` after both slices land without changing this protocol.

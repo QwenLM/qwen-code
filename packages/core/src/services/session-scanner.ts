@@ -283,6 +283,8 @@ export type RustCatalogEntry =
       startTime: string;
       gitBranch?: string;
       promptText?: string;
+      promptInputAnnotations?: unknown[];
+      recencyAt?: string;
       parentSessionId?: string;
       sourceType?: string;
       sourceId?: string;
@@ -810,6 +812,12 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       : {}),
     ...(typeof obj['promptText'] === 'string'
       ? { promptText: obj['promptText'] }
+      : {}),
+    ...(Array.isArray(obj['promptInputAnnotations'])
+      ? { promptInputAnnotations: obj['promptInputAnnotations'] as unknown[] }
+      : {}),
+    ...(typeof obj['recencyAt'] === 'string'
+      ? { recencyAt: obj['recencyAt'] }
       : {}),
     ...(typeof obj['parentSessionId'] === 'string'
       ? { parentSessionId: obj['parentSessionId'] }
