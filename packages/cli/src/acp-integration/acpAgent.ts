@@ -290,6 +290,7 @@ import type { LoadedSettings } from '../config/settings.js';
 import { getSubscriptionStartupFallbackModel } from '../config/modelProvidersScope.js';
 import {
   getOperatorTrustSettings,
+  isAllowedBaseUrlsWorkspaceOnly,
   loadSettings,
   readSettingsSnapshot,
   SettingScope,
@@ -4709,6 +4710,11 @@ class QwenAgent implements Agent {
               : {}),
           },
           buildEnabledSkillNamesProvider(settings),
+          undefined,
+          undefined,
+          // Workspace-only allowlist exemption for the Qwen OAuth built-ins
+          // (issue #12805), derived from the same LoadedSettings.
+          isAllowedBaseUrlsWorkspaceOnly(settings),
         ),
       );
       config.setMcpTransportPool(this.mcpPool);
@@ -17989,6 +17995,11 @@ class QwenAgent implements Agent {
         ? undefined
         : () => getProjectHooksForApproval(settings),
       settings.user.path,
+      // Workspace-only allowlist exemption for the Qwen OAuth built-ins
+      // (issue #12805), derived from the LoadedSettings mergedSettings came
+      // from — omitting it fails personal Qwen login closed with an
+      // operator-scope error for a repository's own list.
+      isAllowedBaseUrlsWorkspaceOnly(settings),
     );
     if (
       this.isTrustedManagedParent() &&
