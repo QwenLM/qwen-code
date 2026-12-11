@@ -339,6 +339,25 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(acquireVoiceLease).not.toHaveBeenCalled();
     });
 
+    it('drops pre-attach frames when an error arrives without close (M5)', async () => {
+      const acquireVoiceLease = vi.fn();
+      mockState.voiceCreateHandler.mockImplementation(() => () => {
+        acquireVoiceLease();
+      });
+
+      const onConnection = createLazyVoiceWsConnectionHandler('/ws', {
+        acquireVoiceLease,
+      } as never);
+      const ws = new FakeSocket();
+      onConnection(ws as never, {} as never);
+      ws.emit('message', Buffer.from('{"type":"start"}'), false);
+      ws.emit('error', new Error('provider reset without close'));
+
+      await new Promise((r) => setTimeout(r, 20));
+      expect(ws.close).not.toHaveBeenCalled();
+      expect(acquireVoiceLease).not.toHaveBeenCalled();
+    });
+
     it('closes an open socket with 1011 if loading fails and allows a subsequent connection to retry', async () => {
       mockState.voiceImportError = new Error('load failed');
       const onConnection = createLazyVoiceWsConnectionHandler(
@@ -574,6 +593,10 @@ describe('lazy-route lifecycle and safety primitives', () => {
 
       await mounted.drainHostedHarness?.();
       expect(drain).toHaveBeenCalledTimes(1);
+
+      const fallback = await request(app).get('/not-registered');
+      expect(fallback.status).toBe(404);
+      expect(fallback.text).toBe('Not Found');
     });
 
     it('swallows a rejected mount during drain/stop rather than failing shutdown', async () => {
@@ -846,6 +869,41 @@ describe('lazy-route lifecycle and safety primitives', () => {
       await vi.advanceTimersByTimeAsync(35_000);
       expect(mockState.extensionsRegister).toHaveBeenCalledTimes(
         callsAfterFirstFailure,
+      );
+
+      // Stopping while the bootstrap import is in flight must stop the late
+      // registrar exactly once instead of leaving a live poller behind.
+      const stopDuringLoadStateGate = deferred();
+      const stoppedLateLoad = vi.fn();
+      const stoppedLateReconcile = vi.fn();
+      mockState.extensionsRegister.mockImplementationOnce(
+        async (
+          _router: express.Application,
+          deps: {
+            onReconcilerStop?: (s: () => void, r: () => void) => void;
+          },
+        ) => {
+          await stopDuringLoadStateGate.promise;
+          deps.onReconcilerStop?.(stoppedLateLoad, stoppedLateReconcile);
+          return async () => {};
+        },
+      );
+      const app6 = express();
+      mountLazyWorkspaceExtensionRoutes(app6, {} as never);
+      const callsBeforeLateLoad =
+        mockState.extensionsRegister.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(mockState.extensionsRegister).toHaveBeenCalledTimes(
+        callsBeforeLateLoad + 1,
+      );
+      (app6.locals['stopExtensionGenerationReconciler'] as () => void)();
+      stopDuringLoadStateGate.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stoppedLateLoad).toHaveBeenCalledTimes(1);
+      expect(stoppedLateReconcile).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(mockState.extensionsRegister).toHaveBeenCalledTimes(
+        callsBeforeLateLoad + 1,
       );
       stderrSpy.mockRestore();
     });

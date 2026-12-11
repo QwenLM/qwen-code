@@ -3141,6 +3141,8 @@ export async function searchWorkspaceSessionsForResponse(
         ? { maxResults: options.maxResults }
         : {}),
       ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+      allowSidecarWrite:
+        readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false,
     });
     const bySessionId = new Map<string, BridgeSessionSummary>();
     // Ghost hits (sessions the client's loaded catalog page doesn't carry)

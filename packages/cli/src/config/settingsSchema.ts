@@ -34,16 +34,8 @@ import { DEFAULT_MAX_SUBAGENT_DEPTH } from '@qwen-code/qwen-code-core/config/sub
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { DEFAULT_STOP_HOOK_BLOCK_CAP } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
 import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
-import {
-  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
-  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-} from '@qwen-code/qwen-code-core/telemetry/constants.js';
-import {
-  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
-  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
-  MAX_WEB_SEARCH_MAX_PER_SESSION,
-  MAX_WEB_SEARCH_TIMEOUT_MS,
-} from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
+import * as telemetryLimits from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import * as webSearchLimits from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
 import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
 import type { CustomTheme } from './custom-theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
@@ -315,7 +307,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             enum: ['continue', 'block'],
           },
           if: hookStringProperty(
-            'A permission rule such as "Bash(git *)" or "Edit(src/**)". The hook runs only for tool calls that a deny rule with the same text would deny. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
+            'A permission rule such as "Bash(git *)" or "Edit(src/**)", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
           ),
         },
       },
@@ -1718,8 +1710,8 @@ const SETTINGS_SCHEMA = {
             'Maximum JavaScript string length for each sensitive native OTel span attribute content payload. Default: 1048576 (1 MiB). Maximum: 104857600 (100 MiB). Set lower if your collector or backend rejects large span attributes.',
           type: 'integer',
           minimum: 1,
-          maximum: SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-          default: DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+          maximum: telemetryLimits.SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+          default: telemetryLimits.DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
         },
         resourceAttributes: {
           description:
@@ -3279,8 +3271,8 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: undefined as number | undefined,
             minimum: 1,
-            maximum: MAX_WEB_SEARCH_TIMEOUT_MS,
-            description: `Total time budget for one web_search call, in milliseconds (default ${DEFAULT_WEB_SEARCH_TIMEOUT_MS}, max ${MAX_WEB_SEARCH_TIMEOUT_MS}; other values fall back to the default). The search agent runs several queries and may open result pages; a search that exceeds the budget returns whatever arrived as a partial result once at least one search call has completed — if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. A per-tool execution cap (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) below this budget fires first and discards the partial result; keep it above timeoutMs. Env override: WEB_SEARCH_TIMEOUT_MS.`,
+            maximum: webSearchLimits.MAX_WEB_SEARCH_TIMEOUT_MS,
+            description: `Total time budget for one web_search call, in milliseconds (default ${webSearchLimits.DEFAULT_WEB_SEARCH_TIMEOUT_MS}, max ${webSearchLimits.MAX_WEB_SEARCH_TIMEOUT_MS}; other values fall back to the default). The search agent runs several queries and may open result pages; a search that exceeds the budget returns whatever arrived as a partial result once at least one search call has completed — if the budget expires before the first search call finishes, the tool reports a timeout error instead, because narration with no executed search is not auditable evidence. A per-tool execution cap (QWEN_CODE_TOOL_EXECUTION_TIMEOUT_MS) below this budget fires first and discards the partial result; keep it above timeoutMs. Env override: WEB_SEARCH_TIMEOUT_MS.`,
             showInDialog: true,
           },
           maxPerSession: {
@@ -3290,8 +3282,8 @@ const SETTINGS_SCHEMA = {
             requiresRestart: true,
             default: undefined as number | undefined,
             minimum: 1,
-            maximum: MAX_WEB_SEARCH_MAX_PER_SESSION,
-            description: `Maximum web_search calls in one session (default ${DEFAULT_WEB_SEARCH_MAX_PER_SESSION}, max ${MAX_WEB_SEARCH_MAX_PER_SESSION}; other values fall back to the default). The count is shared with subagents and resets when the session changes (/clear, /resume, branching). Once it is reached, further searches are skipped and the model is told to continue with what it has gathered. Env override: WEB_SEARCH_MAX_PER_SESSION.`,
+            maximum: webSearchLimits.MAX_WEB_SEARCH_MAX_PER_SESSION,
+            description: `Maximum web_search calls in one session (default ${webSearchLimits.DEFAULT_WEB_SEARCH_MAX_PER_SESSION}, max ${webSearchLimits.MAX_WEB_SEARCH_MAX_PER_SESSION}; other values fall back to the default). The count is shared with subagents and resets when the session changes (/clear, /resume, branching). Once it is reached, further searches are skipped and the model is told to continue with what it has gathered. Env override: WEB_SEARCH_MAX_PER_SESSION.`,
             showInDialog: true,
           },
           allowedHosts: {

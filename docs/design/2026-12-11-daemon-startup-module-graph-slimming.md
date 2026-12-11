@@ -227,8 +227,9 @@ mode eagerly so work polling does not wait for an HTTP hit.
 - **Keep re-exports when extracting constants.** Moving a declaration without
   re-exporting would be a breaking change for every existing consumer, including
   consumers outside this diff.
-- **Do not touch the two parallel batches.** Their files are left alone so the
-  three PRs can land independently.
+- **Keep batch behavior unchanged across upstream merges.** Batches 1-A and 1-B
+  retain their lifecycle and admission behavior; import paths in newly merged
+  files are normalized only as needed to keep the declared closures intact.
 
 ## Constraints
 
@@ -236,10 +237,12 @@ mode eagerly so work polling does not wait for an HTTP hit.
   original measurement merge base (`f6db90d2ba0`), `run-qwen-serve.ts` stood at
   12,329 lines (ceiling 12,343) and `server.ts` stood at 4,986 lines (ceiling
   5,001). After merging batches 1-A and 1-B from `origin/main`, the ceilings
-  stand at 11,878 for `run-qwen-serve.ts`, 5,001 for `server.ts`, and 6,755 for
+  stand at 11,878 for `run-qwen-serve.ts`, 4,962 for `server.ts`, and 6,755 for
   `acp-http/dispatch.ts`; this branch keeps all three under their ceilings
-  (`run-qwen-serve.ts` at 11,746 lines, `server.ts` at 5,000 lines, and
-  `acp-http/dispatch.ts` at 6,753 lines).
+  (`run-qwen-serve.ts` at 11,754 lines, `server.ts` at 4,962 lines, and
+  `acp-http/dispatch.ts` at 6,753 lines). Voice HTTP mounting is co-located with
+  Voice WebSocket mounting in `server/lazy-route.ts`, preserving the same
+  predicate, dependency set, registration order, and usage callbacks.
 - `process-env-guard` still passes: no new direct `process.env` reads were added
   to guarded modules.
 
@@ -318,8 +321,8 @@ base. Re-measuring only the current head after hoisting
 `HOSTED_TURN_RECEIVED_HEADER` into `hosted-harness-contract.ts`, migrating
 `channel-startup.ts` to `@qwen-code/channel-base/sanitize`, and deferring
 `setup-github` / `workspace-voice` in `acp-http/dispatch.ts` gives
-`run-qwen-serve` 1,925.9 KB / 111 files, `core-runtime` 356.6 KB / 28 files, and
-`server` 10,960.0 KB / 378 files — preserving the same slim closure with zero
+`run-qwen-serve` 1,926.4 KB / 111 files, `core-runtime` 356.6 KB / 28 files, and
+`server` 10,972.1 KB / 378 files — preserving the same slim closure with zero
 forbidden dependencies (including zero `undici`, `ChannelBase`, `setup-github`,
 or `workspace-voice`).
 
