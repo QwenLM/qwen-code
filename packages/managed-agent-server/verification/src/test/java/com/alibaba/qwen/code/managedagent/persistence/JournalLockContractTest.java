@@ -393,6 +393,36 @@ class JournalLockContractTest {
     }
 
     @Test
+    void emptyClaimCheckReadsOneStatementWithoutATransaction() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        var request = new AuthorizeLifecycleRequest("workspace", "writer", 1);
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES (?, 'other-session', 'other', 1, 1, 'actor', '[]', 'queued')",
+                TENANT);
+        trace.clear();
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isTrue();
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .singleElement().satisfies(event -> {
+                    assertThat(event.autoCommit()).isTrue();
+                    assertThat(event.sql()).doesNotContain("for update");
+                });
+
+        jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                + " actor_id, input_json, state) VALUES (?, ?, 'message', 1, 1, 'actor', '[]', 'queued')",
+                TENANT, SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("UPDATE ma_user_message SET state = 'claimed' WHERE session_id = ?", SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("UPDATE ma_user_message SET state = 'consumed' WHERE session_id = ?", SESSION);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isTrue();
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ?", TENANT);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+        jdbc.update("DELETE FROM ma_session WHERE tenant_id = ?", TENANT);
+        assertThat(proxy.ordinaryClaimFindsNothing(TENANT, SESSION, TOKEN, request)).isFalse();
+    }
+
+    @Test
     void commitRegistersARootNoWriterRegistered() {
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 0 WHERE tenant_id = ?", TENANT);
@@ -623,6 +653,9 @@ class JournalLockContractTest {
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo(code));
         assertThatThrownBy(() -> store.approvalSelection(TENANT, SESSION, token, request))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(code));
+        assertThatThrownBy(() -> store.ordinaryClaimFindsNothing(TENANT, SESSION, token, request))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo(code));
     }

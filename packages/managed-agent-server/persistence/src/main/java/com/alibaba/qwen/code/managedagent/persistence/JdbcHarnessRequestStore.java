@@ -12,6 +12,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.ArrayList;
@@ -162,6 +163,7 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public boolean hasPendingUnaddressed() {
         return !jdbc.queryForList("SELECT id FROM ma_harness_request WHERE holder_boot_id IS NULL AND state = 'PENDING'"
                 + " AND deadline > " + NOW + " LIMIT 1", Long.class).isEmpty();
@@ -247,6 +249,8 @@ public class JdbcHarnessRequestStore implements HarnessRequestStore {
     }
 
     @Override
+    // The work poll ticks every 50 ms; a single read needs no transaction around it.
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.SUPPORTS)
     public Set<String> findPendingBoots(Collection<String> bootIds, Collection<String> full) {
         if (bootIds.isEmpty()) {
             return Set.of();

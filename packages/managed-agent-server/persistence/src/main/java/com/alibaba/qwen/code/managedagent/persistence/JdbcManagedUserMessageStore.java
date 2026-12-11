@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 @Service
 @Qualifier("managedAgentTransactionManager")
@@ -174,6 +175,13 @@ public class JdbcManagedUserMessageStore
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
         return claimLocked(tenant, session, lockSession(tenant, session), promptId, initialOnly);
+    }
+
+    /** Runs the writer authorization in the claim's transaction, so its Session lock covers the claim. */
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<Message> claimAuthorized(String tenant, String session, Supplier<String> authorizedStatus,
+            String promptId, boolean initialOnly) {
+        return claimWithLockedSession(tenant, session, authorizedStatus.get(), promptId, initialOnly);
     }
 
     @Transactional(propagation = Propagation.MANDATORY)
