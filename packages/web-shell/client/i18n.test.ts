@@ -1575,17 +1575,19 @@ describe('PR attention catalog parity', () => {
     expect(prAttentionStub.PR_ATTENTION_MESSAGES_RU).toEqual({});
     const varsA = {
       count: 42,
+      number: 42,
       author: 'octocat',
       sha: 'abc1234',
       time: '5m ago',
     };
     const varsB = {
       count: 99,
+      number: 43,
       author: 'hubot',
       sha: 'def5678',
       time: '9m ago',
     };
-    const paramNames = ['count', 'author', 'sha', 'time'] as const;
+    const paramNames = ['count', 'number', 'author', 'sha', 'time'] as const;
     let interpolatedKeyCount = 0;
 
     for (const key of PR_ATTENTION_KEYS) {
@@ -1619,8 +1621,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 10 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(10);
+    // Non-vacuity floor: all 14 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(14);
     expect(
       getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
     ).toBe('1 unresolved review thread');

@@ -1489,6 +1489,8 @@ export interface SessionPrActivityInfo {
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
