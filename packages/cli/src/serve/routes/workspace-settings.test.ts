@@ -2160,6 +2160,10 @@ describe('tighten-only workspace writes', () => {
       'tools.workflowNameOnly',
       undefined,
     );
+    // The reply must describe what happened on disk: the override is gone, so
+    // `unset` is the contract field, not a `value` the caller would re-apply.
+    expect(res.body).toMatchObject({ unset: true });
+    expect(res.body).not.toHaveProperty('value');
   });
 
   it('refuses an equal-value write when no workspace override exists to clear', async () => {
@@ -2195,6 +2199,8 @@ describe('tighten-only workspace writes', () => {
       undefined,
       expect.anything(),
     );
+    expect(res.body).toMatchObject({ unset: true });
+    expect(res.body).not.toHaveProperty('value');
   });
 
   it('rejects any workspace write when System scope sets the key', async () => {

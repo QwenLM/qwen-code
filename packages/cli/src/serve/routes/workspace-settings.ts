@@ -1046,7 +1046,7 @@ export function registerWorkspaceSettingsRoutes(
     res.status(200).json({
       key,
       scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+      ...(effectiveMode === 'unset' ? { unset: true } : { value: publicValue }),
       requiresRestart:
         (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
         imageSyncFailed,
@@ -1401,7 +1401,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     res.status(200).json({
       key,
       scope,
-      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+      ...(effectiveMode === 'unset' ? { unset: true } : { value: publicValue }),
       requiresRestart:
         (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
         imageSyncFailed,
