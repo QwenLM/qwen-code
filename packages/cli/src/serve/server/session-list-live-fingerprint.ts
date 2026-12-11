@@ -58,13 +58,15 @@ const LIST_SUMMARY_FIELDS = Object.keys(LIST_SUMMARY_FIELD_SET) as Array<
   keyof BridgeSessionSummary
 >;
 
-function projectListSummary(summary: BridgeSessionSummary): unknown {
+export function projectListSummary(
+  summary: BridgeSessionSummary,
+): BridgeSessionSummary {
   return Object.fromEntries(
     LIST_SUMMARY_FIELDS.filter((field) => field in summary).map((field) => [
       field,
       summary[field],
     ]),
-  );
+  ) as unknown as BridgeSessionSummary;
 }
 
 export function hashLiveSessions(

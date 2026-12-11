@@ -71,6 +71,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
         primary: true,
         trusted: true,
         bridge,
+        env: { effectiveEnv: process.env },
       },
       {
         workspaceId: 'workspace-b',
@@ -79,6 +80,7 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
         primary: false,
         trusted: true,
         bridge,
+        env: { effectiveEnv: process.env },
       },
     ] as unknown as WorkspaceRuntime[];
     const app = express();
@@ -239,6 +241,84 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
       .set('If-None-Match', settledEtag)
       .expect(200);
     expect(single.body.sessions).toHaveLength(1);
+
+    // Full rebuilds by id and by cwd must compute identical canonical ETags.
+    const rebuildByCwd = await post({
+      workspaces: [{ workspace: workspaceA }],
+      options: { size: 20 },
+      includeGroups: true,
+    }).expect(200);
+    const rebuildById = await post({
+      workspaces: [{ workspace: workspaceId }],
+      options: { size: 20 },
+      includeGroups: true,
+    }).expect(200);
+    expect(rebuildByCwd.body.workspaces[0].etag).toBe(
+      rebuildById.body.workspaces[0].etag,
+    );
+    expect(rebuildById.body.workspaces[0].workspace).toBe(workspaceId);
+    expect(rebuildByCwd.body.workspaces[0].workspace).toBe(workspaceA);
+  });
+
+  it('projects undeclared bridge properties off catalog member sessions so wire bytes match the fingerprint', async () => {
+    await writeTranscript(chatsDirA, workspaceA, sessionA, 'projected member');
+    liveSessions = [
+      {
+        sessionId: sessionA,
+        workspaceCwd: workspaceA,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:01:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+        displayName: 'projected title',
+        runtimeRevision: 'v1',
+        internalBookkeeping: 123,
+      } as unknown as BridgeSessionSummary,
+    ];
+    const { post } = makeMultiWorkspaceApp();
+    const first = await post({
+      workspaces: [{ workspace: 'workspace-a' }],
+      options: { size: 20 },
+      includeGroups: true,
+    }).expect(200);
+    const member = first.body.workspaces[0];
+    expect(member.sessions).toHaveLength(1);
+    expect(member.sessions[0].displayName).toBe('projected title');
+    expect(member.sessions[0]).not.toHaveProperty('runtimeRevision');
+    expect(member.sessions[0]).not.toHaveProperty('internalBookkeeping');
+
+    liveSessions = [
+      {
+        ...liveSessions[0]!,
+        runtimeRevision: 'v2',
+      } as unknown as BridgeSessionSummary,
+    ];
+    const second = await post({
+      workspaces: [{ workspace: 'workspace-a', etag: member.etag }],
+      options: { size: 20 },
+      includeGroups: true,
+    }).expect(200);
+    expect(second.body.workspaces[0].notModified).toBe(true);
+    expect(second.body.workspaces[0].etag).toBe(member.etag);
+
+    liveSessions = [
+      {
+        ...liveSessions[0]!,
+        displayName: 'updated title',
+      } as unknown as BridgeSessionSummary,
+    ];
+    const third = await post({
+      workspaces: [{ workspace: 'workspace-a', etag: member.etag }],
+      options: { size: 20 },
+      includeGroups: true,
+    }).expect(200);
+    expect(third.body.workspaces[0].notModified).toBeUndefined();
+    expect(third.body.workspaces[0].sessions[0].displayName).toBe(
+      'updated title',
+    );
+    expect(third.body.workspaces[0].sessions[0]).not.toHaveProperty(
+      'runtimeRevision',
+    );
   });
 
   it('invalidates fast 304 on groups-only writes without touching transcripts and keeps siblings independent', async () => {
@@ -333,5 +413,18 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     expect(wildcard.body.workspaces[0].notModified).toBeUndefined();
     expect(wildcard.body.workspaces[0].sessions).toHaveLength(1);
     expect(wildcard.body.workspaces[0].etag).toBe(etagB);
+
+    // Representation isolation on the same multi-workspace registry with
+    // matching effectiveEnv: includeGroups=false must not reuse the
+    // includeGroups=true validator.
+    const withoutGroups = await post({
+      workspaces: [{ workspace: 'workspace-b', etag: etagB }],
+      options: { size: 20 },
+      includeGroups: false,
+    }).expect(200);
+    expect(withoutGroups.body.workspaces[0].notModified).toBeUndefined();
+    expect(withoutGroups.body.workspaces[0].groups).toBeUndefined();
+    expect(withoutGroups.body.workspaces[0].etag).toMatch(/^W\/"sl-/);
+    expect(withoutGroups.body.workspaces[0].etag).not.toBe(etagB);
   });
 });

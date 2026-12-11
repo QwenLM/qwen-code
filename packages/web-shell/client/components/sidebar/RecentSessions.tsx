@@ -300,7 +300,7 @@ async function readBatchedWorkspacePages(
           }
         }
 
-        const tooLargeStates: BatchWorkspaceState[] = [];
+        const fallbackStates: BatchWorkspaceState[] = [];
         for (const state of chunk) {
           const cacheKey = cacheKeyFor(state);
           let member = bySelector.get(state.cwd) ?? byCwd.get(state.cwd);
@@ -314,6 +314,13 @@ async function readBatchedWorkspacePages(
             const cached = pageCache.get(cacheKey);
             if (cached?.etag === member.etag) {
               member = cached.page;
+            } else if (!cached) {
+              // Protocol violation: notModified arrived for a selector that
+              // never sent an etag. Fall back to single-workspace GET so the
+              // workspace stays visible instead of disappearing.
+              pageCache.delete(cacheKey);
+              fallbackStates.push(state);
+              continue;
             } else {
               pageCache.delete(cacheKey);
               if (conditionalRetries.has(cacheKey)) {
@@ -328,7 +335,7 @@ async function readBatchedWorkspacePages(
           if ('error' in member) {
             if (isBatchMemberTooLargeError(member.error)) {
               pageCache.delete(cacheKey);
-              tooLargeStates.push(state);
+              fallbackStates.push(state);
             } else {
               state.failed = true;
               state.done = true;
@@ -371,7 +378,7 @@ async function readBatchedWorkspacePages(
           }
         }
 
-        await rereadWorkspaces(tooLargeStates);
+        await rereadWorkspaces(fallbackStates);
       }),
     );
     if (badRequestInIteration) {

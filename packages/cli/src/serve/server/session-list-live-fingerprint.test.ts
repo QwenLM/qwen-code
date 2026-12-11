@@ -9,7 +9,10 @@ import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
-import { hashLiveSessions } from './session-list-live-fingerprint.js';
+import {
+  hashLiveSessions,
+  projectListSummary,
+} from './session-list-live-fingerprint.js';
 
 const bridge = {} as AcpSessionBridge;
 
@@ -61,6 +64,31 @@ describe('session list live fingerprint', () => {
     expect(fingerprint([a, b])).toBe(fingerprint([b, a]));
     expect(fingerprint([a, b])).toBe(
       fingerprint([a, b, summary('agent-child', { sourceType: 'agent' })]),
+    );
+  });
+
+  it('changes fingerprint when displayName changes', () => {
+    const before = summary('session-a', { displayName: 'title-one' });
+    const after = summary('session-a', { displayName: 'title-two' });
+    expect(fingerprint([before])).not.toBe(fingerprint([after]));
+  });
+
+  it('projects response rows to the exact declared field set used by the fingerprint', () => {
+    const raw = summary('session-a', {
+      displayName: 'title',
+      runtimeRevision: 'v1',
+      internalBookkeeping: 42,
+    });
+    const projected = projectListSummary(raw);
+    expect(projected.sessionId).toBe('session-a');
+    expect(projected.displayName).toBe('title');
+    expect(projected).not.toHaveProperty('runtimeRevision');
+    expect(projected).not.toHaveProperty('internalBookkeeping');
+    expect(fingerprint([raw])).toBe(fingerprint([projected]));
+    expect(fingerprint([raw])).toBe(
+      fingerprint([
+        summary('session-a', { displayName: 'title', runtimeRevision: 'v2' }),
+      ]),
     );
   });
 });

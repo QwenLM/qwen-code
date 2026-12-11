@@ -600,52 +600,40 @@ describe('recent sessions', () => {
     ]);
   });
 
-  it('retries a notModified member unconditionally when its cached page is missing', async () => {
-    listSessionsCatalog
-      .mockResolvedValueOnce({
-        v: 1,
-        workspaces: [
-          {
-            workspace: '/project',
-            workspaceId: 'p',
-            cwd: '/project',
-            ok: true,
-            status: 304,
-            notModified: true,
-            etag: 'W/"missing-cache"',
-          },
-          {
-            workspace: '/other',
-            workspaceId: 'other',
-            cwd: '/other',
-            sessions: [session('o1', '2026-10-20T11:00:00Z')],
-          },
-        ],
-      })
-      .mockResolvedValueOnce({
-        v: 1,
-        workspaces: [
-          {
-            workspace: '/project',
-            workspaceId: 'p',
-            cwd: '/project',
-            sessions: [session('p1', '2026-10-20T10:00:00Z')],
-          },
-        ],
-      });
+  it('falls back to single-workspace GET when notModified arrives without a cached page', async () => {
+    listSessionsCatalog.mockResolvedValueOnce({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          workspaceId: 'p',
+          cwd: '/project',
+          ok: true,
+          status: 304,
+          notModified: true,
+          etag: 'W/"missing-cache"',
+        },
+        {
+          workspace: '/other',
+          workspaceId: 'other',
+          cwd: '/other',
+          sessions: [session('o1', '2026-10-20T11:00:00Z')],
+        },
+      ],
+    });
+    listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [session('p1', '2026-10-20T10:00:00Z')],
+    });
 
     await render(undefined, false, undefined, undefined, undefined, {
       batchCatalogEnabled: true,
     });
 
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
-    expect(listSessionsCatalog.mock.calls[0]![0].workspaces).toEqual([
-      { workspace: '/project' },
-      { workspace: '/other' },
-    ]);
-    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toEqual([
-      { workspace: '/project' },
-    ]);
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/project',
+      expect.any(Object),
+    );
     expect(buttons().map((button) => button.title)).toEqual([
       'o1 · other',
       'p1 · project',
@@ -746,6 +734,49 @@ describe('recent sessions', () => {
     });
 
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons().map((button) => button.title)).toEqual([
+      'o1 · other',
+      'p1 · project',
+    ]);
+  });
+
+  it('falls back to single-workspace GET when a daemon violates protocol by returning notModified without a sent etag', async () => {
+    listSessionsCatalog.mockResolvedValueOnce({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          workspaceId: 'p',
+          cwd: '/project',
+          ok: true,
+          status: 304,
+          notModified: true,
+          etag: 'W/"unsolicited-304"',
+        },
+        {
+          workspace: '/other',
+          workspaceId: 'other',
+          cwd: '/other',
+          sessions: [session('o1', '2026-10-20T11:00:00Z')],
+        },
+      ],
+    });
+    listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [session('p1', '2026-10-20T10:00:00Z')],
+    });
+
+    await render(undefined, false, undefined, undefined, undefined, {
+      batchCatalogEnabled: true,
+    });
+
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(
+      listSessionsCatalog.mock.calls[0]![0].workspaces[0].etag,
+    ).toBeUndefined();
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/project',
+      expect.any(Object),
+    );
     expect(buttons().map((button) => button.title)).toEqual([
       'o1 · other',
       'p1 · project',

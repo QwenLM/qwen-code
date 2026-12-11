@@ -140,3 +140,16 @@ CI 也复现了继承的生产行数棘轮问题，因为它检查 PR head 而�
 6. 将真实文件系统批量 ETag 测试拆入独立 `session-list-etag.catalog.test.ts` 并补齐纯 groups-only 失效见证（3 条关键守卫均通过变异击杀：`includeGroups` orgStamp、通配符拒绝、降级 watcher 读穿）。
 
 合并 `origin/main`（`95cc58ece57`）后，隔离打包的真实 daemon（20 工作区 × 50 会话 + 真实 PR/artifact/goal/prompt-ledger sidecar，`includeGroups: true`）通过全部 8 项端到端检查：20 工作区热 304 中位 40.66 ms（613,136 B → 5,176 B）、单工作区 304 中位 3.67 ms、id/cwd 跨 selector 共享 304、通配符 `"*"` 拒绝、真实 `POST /workspaces/:ws/session-groups` 纯 groups-only 单工作区失效、4 类 sidecar 各自单工作区精准失效（每次其余 19/19 兄弟工作区保持 304）、表示隔离以及 304/200/404 混合批隔离。
+
+## 第 3 轮 bot 验证闭环与降级 watcher 实测（2026-12-11，main `427c2224cfb`）
+
+沙箱验证第 2 轮与 triage stage 1–3 提出的可办项均已在当前 head 闭环：
+
+- **F1（未声明 bridge 属性进入响应却不参与指纹）：** 导出 `projectListSummary` 并应用于每个 catalog 成员会话（`{ ...projectListSummary(session), workspaceCwd: runtime.workspaceCwd }`）。未声明的 own property 不再进入 catalog 线上字节，使线上字节与快速指纹覆盖完全一致的声明字段集。真实文件系统测试在 live bridge summary 上注入 `runtimeRevision` / `internalBookkeeping`，断言响应中不含这些字段、仅改 `runtimeRevision` 仍返回 304、改 `displayName` 触发重建。
+- **F2（空转的 GET 隔离与缺失的规范化哈希 / displayName 断言）：** `session-list-etag.catalog.test.ts` 的批量 runtime 补齐 `env: { effectiveEnv: process.env }` 使 `worktreeRoot` 与 `createServeApp` GET runtime 一致；新增 id 与 cwd 全量重建 ETag 相等断言、`displayName` 指纹失效测试，以及同一多工作区注册表上的纯 `includeGroups: false` 隔离断言。
+- **未发 `etag` 却收到 `notModified` 的协议违规：** Web Shell 现回退到单工作区 GET（`fallbackStates`），不再让该工作区失败或消失。
+- **live 指纹 getter 边界：** 指纹投影声明的公开字段。可变 bridge getter（`isBridgeSessionRetirementFenced` 及 `activeWorkState` / `pendingPromptCount` 的数据源）可能在公开字段不变时变化；这与现有单工作区快速路径的有界窗口相同（15 s watchdog / live-state 失效），不是新的无界过期类。
+- **多客户端 / 跨源快速记录槽：** `buildFastEtagCacheKey` 按工作区而非 Origin/Host 键控。两个客户端轮询同一工作区共享一个 LRU 槽；最坏情况是互相驱逐 → 完整读取（正确性不受影响）。常见的每工作区单客户端空闲刷新收益成立。
+- **`includeGroups` 使用面：** Web Shell `RecentSessions` 不带 groups 调用 catalog；`includeGroups` 缓存键维度由原生 REST 调用方使用，并由契约与真实文件系统套件钉住。
+- **OpenAPI 稳定性承诺：** `x-qwen-stability: stable` 明确覆盖增量的 `etag` / `notModified` 校验器契约。旧 daemon 不会收到抢先发送的校验器（客户端只发送已学习的 ETag；HTTP 400 清空缓存并无条件重试）。
+- **降级 watcher 读穿成本：** 在 Linux 上强制 `fs.watch` 失败（非 darwin 回退路径），5 工作区 × 50 行，`includeGroups: true`，无条件全量批量：healthy 中位 **39.02 ms**，degraded 中位 **70.95 ms**（+31.93 ms / +81.8%）。该成本仅影响无条件全量重建路径；条件 304 快速路径不重读 sidecar，因此空闲刷新收益（PR 的核心场景）在降级主机上仍然成立。取舍是正确性：watcher 无法保证失效时不提供过期 sidecar 数据。

@@ -43,6 +43,7 @@ import {
 } from '../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
+import { projectListSummary } from '../server/session-list-live-fingerprint.js';
 import {
   captureSessionListEtagBefore,
   checkFastSessionListNotModified,
@@ -427,7 +428,7 @@ export function registerSessionCatalogRoutes(
                   ...page,
                   ...(groups ? { groups } : {}),
                   sessions: page.sessions.map((session) => ({
-                    ...session,
+                    ...projectListSummary(session),
                     workspaceCwd: runtime.workspaceCwd,
                   })),
                 };
