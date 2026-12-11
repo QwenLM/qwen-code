@@ -287,7 +287,9 @@ export async function readAutoMemoryIndexWithStats(
         });
         options.onLegacyNotice(notice);
       }
-      return current;
+      // A peer may have finished the import between `readRoot()` above and this
+      // metadata read, so a miss is re-resolved instead of served stale.
+      return current ?? readRoot();
     }
     const importResult = await importLegacyProjectMemory(
       projectRoot,

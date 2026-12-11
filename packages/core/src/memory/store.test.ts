@@ -30,6 +30,7 @@ import {
   readAutoMemoryIndexWithStats,
 } from './store.js';
 import * as store from './store.js';
+import * as trustedMemoryFilesystem from './trusted-memory-filesystem.js';
 import { Storage } from '../config/storage.js';
 import { getProjectKey, sanitizeCwd } from '../utils/paths.js';
 import { MAX_SCANNED_MEMORY_FILES } from './structured-scan.js';
@@ -1033,5 +1034,40 @@ describe('auto-memory storage scaffold', () => {
     expect(
       await fs.readFile(path.join(current, 'project', 'shared.md'), 'utf-8'),
     ).toContain('Current copy');
+  });
+
+  it('serves the index a peer imported after this read resolved an absent root', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    // A peer already settled the one-time import: its topic, index and the
+    // `meta.json` record are on disk.
+    await seedTopic(path.join(current, 'project'), 'deploy', 'Deploy steps.\n');
+    await fs.writeFile(
+      getAutoMemoryIndexPath(projectRoot, owner),
+      '- [Deploy](project/deploy.md) — deploy steps\n',
+      'utf-8',
+    );
+    const metadata = createDefaultAutoMemoryMetadata();
+    metadata.legacyMemoryImport = 'imported';
+    metadata.legacyMemoryImportedAt = new Date().toISOString();
+    await fs.writeFile(
+      getAutoMemoryMetadataPath(projectRoot),
+      `${JSON.stringify(metadata, null, 2)}\n`,
+      'utf-8',
+    );
+
+    // This reader resolved the root before the peer's import landed, so its own
+    // read found no index. The recorded import must not serve that stale
+    // result: the index exists by the time the decision is made.
+    const resolveTrustedRoot = vi
+      .spyOn(trustedMemoryFilesystem, 'resolveTrustedMemoryRoot')
+      .mockResolvedValueOnce(undefined);
+    try {
+      const read = await readAutoMemoryIndexWithStats(projectRoot, owner);
+      expect(read?.content).toContain('deploy.md');
+    } finally {
+      resolveTrustedRoot.mockRestore();
+    }
   });
 });
