@@ -1394,6 +1394,7 @@ export class BridgeClient implements Client {
   prepareSessionUpdateFrames(
     params: SessionNotification,
     entry?: BridgeClientSessionEntry,
+    source: 'live' | 'replay' = 'live',
   ): PreparedSessionUpdateFrames {
     const executionMeta = params.update._meta;
     const backgroundWorkflowApproval =
@@ -1404,12 +1405,14 @@ export class BridgeClient implements Client {
     const backgroundTurn = backgroundWorkflowApproval
       ? undefined
       : parseBackgroundNotificationTurn(executionMeta?.['backgroundTurn']);
-    const toolPromptId = executionMeta?.['promptId'];
+    const rawPromptId = executionMeta?.['promptId'];
+    const metadataPromptId =
+      typeof rawPromptId === 'string' && rawPromptId.length > 0
+        ? rawPromptId
+        : undefined;
     const explicitToolPromptId =
-      params.update.sessionUpdate === 'tool_call_update' &&
-      typeof toolPromptId === 'string' &&
-      toolPromptId.length > 0
-        ? toolPromptId
+      params.update.sessionUpdate === 'tool_call_update'
+        ? metadataPromptId
         : undefined;
     const promptId = outsideTurn
       ? undefined
@@ -1481,9 +1484,16 @@ export class BridgeClient implements Client {
       typeof originalTs === 'number' && Number.isFinite(originalTs)
         ? originalTs
         : undefined;
+    // Foreground replay carries the admitted id on the user frame, not the
+    // tool result. Remember it for late writes without changing the envelope.
+    const orderTurnId =
+      source === 'replay' &&
+      params.update.sessionUpdate === 'user_message_chunk'
+        ? (metadataPromptId ?? turn.promptId)
+        : turn.promptId;
     const turnOrder =
-      turn.promptId && entry?.artifacts
-        ? entry.artifacts.resolveTurnOrder?.(turn.promptId)
+      orderTurnId && entry?.artifacts
+        ? entry.artifacts.resolveTurnOrder?.(orderTurnId, source)
         : undefined;
     const artifacts = entry?.artifacts
       ? extractSessionUpdateArtifacts(
@@ -1525,6 +1535,7 @@ export class BridgeClient implements Client {
       const prepared = this.prepareSessionUpdateFrames(
         { sessionId: entry.sessionId, update },
         entry,
+        'replay',
       );
       frames.push(...prepared.frames);
       if (options.ingestArtifacts !== false && prepared.artifacts.length > 0) {
@@ -1556,6 +1567,7 @@ export class BridgeClient implements Client {
       const prepared = this.prepareSessionUpdateFrames(
         { sessionId: entry.sessionId, update },
         entry,
+        'replay',
       );
       if (prepared.artifacts.length === 0) continue;
       const ingested = await this.upsertAndPublishArtifactsReady(

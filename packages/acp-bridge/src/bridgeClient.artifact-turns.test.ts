@@ -8,12 +8,14 @@ import { describe, expect, it, vi } from 'vitest';
 import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { stableSessionArtifactId } from '@qwen-code/qwen-code-core';
 import {
   BridgeClient,
   type BridgeClientDeferredArtifactBatch,
 } from './bridgeClient.js';
 import type { MidTurnQueueEntry } from './bridgeTypes.js';
 import { SessionArtifactStore } from './sessionArtifacts.js';
+import { createTranscriptReplayMachine } from './transcript-replay.js';
 
 const noPermissionFlow = () => {
   throw new Error('unexpected permission request');
@@ -154,6 +156,104 @@ describe('BridgeClient artifact turn attribution', () => {
           },
         }),
       );
+    } finally {
+      await fsp.rm(workspace, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps restored attribution when a replayed turn without a surviving attribution writes later', async () => {
+    const workspace = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-bridge-restore-turn-'),
+    );
+    try {
+      const sessionId = 'sess:restore-replay';
+      const artifacts = new SessionArtifactStore({
+        sessionId,
+        workspaceCwd: workspace,
+        persistence: {
+          recordEvent: async () => undefined,
+          recordSnapshot: async () => undefined,
+        },
+      });
+      const dashboard = {
+        title: 'Dashboard',
+        url: 'https://example.com/report',
+      };
+      const entry = {
+        sessionId,
+        events: { publish: vi.fn(), seedReplayEvents: vi.fn() },
+        artifactWorkspaceReady: true,
+        artifacts,
+      };
+      const client = new BridgeClient(
+        ((sid: string) => (sid === sessionId ? entry : undefined)) as never,
+        noPermissionFlow as never,
+        { request: noPermissionFlow } as never,
+        0,
+        Infinity,
+      );
+      const time = '2026-04-01T00:00:00.000Z';
+      await artifacts.restore({
+        v: 2,
+        sessionId,
+        sequence: 1,
+        artifacts: [
+          {
+            ...dashboard,
+            id: stableSessionArtifactId(sessionId, `url:${dashboard.url}`),
+            kind: 'link',
+            storage: 'external_url',
+            source: 'hook',
+            status: 'available',
+            retention: 'restorable',
+            clientRetained: false,
+            createdAt: time,
+            updatedAt: time,
+            turnId: 'newer',
+            revision: 1,
+          },
+        ],
+        tombstonedIds: [],
+        stickyEphemeralIds: [],
+        warnings: [],
+      });
+      const historical = Array.from(
+        createTranscriptReplayMachine().project({
+          uuid: 'historical-user',
+          parentUuid: null,
+          sessionId,
+          timestamp: time,
+          type: 'user',
+          daemonPromptId: 'older',
+          message: { role: 'user', parts: [{ text: 'Build a dashboard' }] },
+        }),
+        ({ update }) => update,
+      );
+      await client.seedSessionUpdates(entry as never, historical, {
+        ingestArtifacts: false,
+      });
+
+      const register = (turnId: string) =>
+        client.extNotification('qwen/notify/session/artifact-event', {
+          sessionId,
+          hookEventName: 'PostToolUse',
+          daemonPromptId: turnId,
+          artifacts: [dashboard],
+        });
+      await register('older');
+      const [late] = (await artifacts.list()).artifacts;
+      expect(late).toMatchObject({
+        turnId: 'newer',
+        revision: 1,
+        turnAttributions: expect.arrayContaining([
+          expect.objectContaining({ turnId: 'older', action: 'referenced' }),
+        ]),
+      });
+      await register('live');
+      expect((await artifacts.list()).artifacts[0]).toMatchObject({
+        turnId: 'live',
+        revision: 1,
+      });
     } finally {
       await fsp.rm(workspace, { recursive: true, force: true });
     }

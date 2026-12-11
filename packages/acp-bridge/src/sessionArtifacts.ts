@@ -327,6 +327,7 @@ export class SessionArtifactStore {
   private consecutiveSnapshotFailures = 0;
   private readonly turnOrderByTurnId = new Map<string, number>();
   private nextTurnOrder = 0;
+  private nextReplayTurnOrder = Number.MIN_SAFE_INTEGER;
   private realWorkspaceCwdPromise?: Promise<string>;
   private operationQueue: Promise<void> = Promise.resolve();
   private readonly tombstonedIds = new Set<string>();
@@ -368,12 +369,15 @@ export class SessionArtifactStore {
     return this.maxArtifacts * 2;
   }
 
-  resolveTurnOrder(turnId: string): number {
+  resolveTurnOrder(turnId: string, source: 'live' | 'replay' = 'live'): number {
     const existing = this.turnOrderByTurnId.get(turnId);
     if (existing !== undefined) {
       return existing;
     }
-    const assigned = ++this.nextTurnOrder;
+    // Replay still needs relative order when rebuilding artifacts without a
+    // snapshot, but cannot outrank restored (zero) or live (positive) turns.
+    const assigned =
+      source === 'replay' ? ++this.nextReplayTurnOrder : ++this.nextTurnOrder;
     this.turnOrderByTurnId.set(turnId, assigned);
     return assigned;
   }
@@ -395,9 +399,6 @@ export class SessionArtifactStore {
     // Snapshot timestamps are write times, not admission order. Restored turns
     // tie at zero so they cannot displace another artifact's persisted latest
     // turn, but admitted live turns (including deferred writes) still can.
-    for (const [turnId, order] of this.turnOrderByTurnId) {
-      if (order === 0) this.turnOrderByTurnId.delete(turnId);
-    }
     for (const artifact of this.artifacts.values()) {
       for (const { turnId } of artifact.turnAttributions ?? []) {
         if (!this.turnOrderByTurnId.has(turnId)) {
@@ -405,7 +406,10 @@ export class SessionArtifactStore {
         }
       }
       if (artifact.turnId) {
-        const order = this.turnOrderByTurnId.get(artifact.turnId) ?? 0;
+        const order = Math.max(
+          this.turnOrderByTurnId.get(artifact.turnId) ?? 0,
+          0,
+        );
         this.turnOrderByTurnId.set(artifact.turnId, order);
         artifact.latestTurnOrder = order;
       }
@@ -3007,9 +3011,9 @@ function hasTurnAttribution(
 
 function normalizeTurnOrder(raw: unknown): number | undefined {
   if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw)) {
     throw new SessionArtifactValidationError(
-      'turnOrder must be a non-negative finite number',
+      'turnOrder must be a safe integer',
       'turnOrder',
     );
   }
