@@ -64,6 +64,7 @@ import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 
 import { SettingScope } from '../../config/settings.js';
 import * as settingsModule from '../../config/settings.js';
+import { handleSlashCommand } from '../../nonInteractiveCliCommands.js';
 import type {
   AgentSideConnection,
   RequestPermissionResponse,
@@ -3924,6 +3925,35 @@ describe('Session', () => {
       ).toEqual([false, false, false, true]);
       expect(sent[3]).not.toContain('stops this turn');
       expect(sent[3]).not.toContain('parameter schema');
+    });
+
+    it('restarts the retry count after clearing the ACP conversation', async () => {
+      const execute = useTool(core.Kind.Edit, 'write_file');
+      for (const id of ['before-clear-1', 'before-clear-2']) {
+        expect(await prompt(cutOff(call(id)))).not.toContain(
+          'RETRY LOOP DETECTED',
+        );
+      }
+      vi.mocked(handleSlashCommand).mockImplementationOnce(
+        async (_query, _abort, _config, _settings, hooks) => {
+          vi.mocked(mockConfig.getSessionId).mockReturnValue('new-session-id');
+          mockChat.setHistory([]);
+          hooks?.startNewSession?.('new-session-id');
+          return { type: 'message', messageType: 'info', content: 'Cleared.' };
+        },
+      );
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: '/clear' }],
+      });
+      const warned: boolean[] = [];
+      for (const id of ['after-clear-1', 'after-clear-2', 'after-clear-3']) {
+        const sent = await prompt(cutOff(call(id)));
+        expect(sent).toContain('truncated due to max_tokens limit');
+        warned.push(sent.includes('RETRY LOOP DETECTED'));
+      }
+      expect(warned).toEqual([false, false, true]);
+      expect(execute).not.toHaveBeenCalled();
     });
 
     it('starts the count again after the model recovers', async () => {

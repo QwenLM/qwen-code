@@ -154,15 +154,20 @@ interface CallState {
   cancelMessage?: string;
 }
 
-const retryCountsBySession = new WeakMap<SessionContext, Map<string, number>>();
+const retryCountsBySession = new WeakMap<
+  SessionContext,
+  { sessionId: string; counts: Map<string, number> }
+>();
 
-/** A session's retry counts, kept so a retry loop spans its batches. */
+/** ACP keeps the same context object when /clear starts a new conversation. */
 function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
-  let counts = retryCountsBySession.get(ctx);
-  if (!counts) {
-    counts = new Map();
-    retryCountsBySession.set(ctx, counts);
+  const sessionId = ctx.config.getSessionId();
+  const current = retryCountsBySession.get(ctx);
+  if (current?.sessionId === sessionId) {
+    return current.counts;
   }
+  const counts = new Map<string, number>();
+  retryCountsBySession.set(ctx, { sessionId, counts });
   return counts;
 }
 
