@@ -100,6 +100,7 @@ Partition results are stored by partition index and reduced in that order even w
 - `has_rows` distinguishes “no retained record in this partition” from “a last record with no timestamp.” A trailing empty partition cannot erase an earlier last timestamp.
 - `lastTsFallback`, first/last event times, and maximum observed time preserve the JavaScript definitions.
 - Counters, token usage, and tool durations are summed and then checked for finite values.
+- f64 addition is not associative, so a partitioned sum is only bit-identical to the sequential/JavaScript left-to-right order while every accumulated input is an integer and the total magnitude stays below 2^53. Each accumulator tracks its raw numeric inputs; if any input is fractional (or the magnitude bound is exceeded), the file is rescanned sequentially instead of merging partial sums. This keeps the exact-parity contract for fractional `duration_ms`/token values that older or hand-written transcripts may carry, and mirrors the ledger path's existing "re-sum sequentially outside the safe-integer range" rule.
 - Model and tool first-seen order is driven by each partition's `model_order` and `tool_order`, **not** by iteration over a `BTreeMap`. The real A/B test caught and fixed this exact distinction.
 - Post-run events retain partition order and the 20,000-event cap.
 - Execution-ID sets merge precisely at 10,000 IDs; 10,001 marks overflow and uses the existing omission behavior. When IDs are not collected, the sequential event-count limit still applies.
@@ -156,3 +157,31 @@ This change is acceptable when:
 - The final parity report still matches after the final source change and binary rebuild.
 
 This document does not claim a fresh end-to-end latency from a new public 4170 daemon request: the resident daemon was deliberately left untouched. Observable usage-dashboard Windows/ARM behavior remains subject to CI and the built helper target; non-Unix production retains the sequential path.
+
+## 7. Review round 2 (2026-12-11)
+
+Sandboxed verification and triage on head `8098ff81726` raised three actionable items. All three are fixed in this round; the round-1 measurements above are unchanged history.
+
+### 7.1 The new chunk test was red on CI's Node major
+
+The chunk/fallback test hard-coded the Node-26 answer (`fallback`) for a row carrying both a nested `forkedFrom` and a raw U+2028. On Node 22 that row is one legal JSON record, so `ok` is correct and the test failed deterministically — it was the single root cause of both red CI jobs (`Linux unit tests (shard 2/2)`: 1 failed / 25,227 passed; `Test (ubuntu-latest, Node 22.x)` is only the aggregating gate). Expectations that depend on the split now derive from the running host.
+
+Measured after the fix: **39/39** on Node 26.12.1 and **39/39** on Node 22.23.4 (the CI major), same two suites.
+
+### 7.2 Chunked merging could drift on fractional inputs
+
+`f64` addition is not associative. With `duration_ms: 0.1` repeated 200 times, the sequential arm and the JavaScript authority both produce `20.000000000000014`, while 2/4/8-partition merges produced `19.99999999999996` / `19.999999999999993` / `20.000000000000004`. Real corpora matched only because the current producer emits integer `Date.now()` differences; the schema does not require integers.
+
+The accumulator now tracks its raw numeric inputs and the merge is used only while every input is integral and the total magnitude stays below 2^53; otherwise the file is rescanned sequentially (still native, still exact). Mutation witness: deleting that guard makes the new fractional fixture fail with exactly the sequential-vs-chunked values above; the source was restored byte-for-byte.
+
+### 7.3 The Node-26 flag path had no CI coverage
+
+Disabling both flag pass-through sites previously survived the suites, because CI runs Node 22 where the flag is off. `setUsageReadlineUnicodeSeparatorsForTesting` now forces either mode on one host, and a committed test asserts both directions through the real helper: split → `fallback` (the fork guard fails closed on the torn row), unsplit → `ok`. Mutation witness: with the pass-through disabled the new test fails (`expected 'ok' to be 'fallback'`) on Node 22, so the previously surviving mutation is now killed.
+
+### 7.4 Review concern about blank trailing pieces — measured, not a divergence
+
+Triage asked whether an empty remainder after a trailing raw U+2028 (or a blank line) advances the JavaScript end timestamp while the native scanner skips it. The JavaScript authority skips blank rows at `usageHistoryService.ts:598` (`if (line.trim().length === 0) continue;`), so it does not advance either. A committed test now pins this on both majors with three fixtures — a closed record ending in a raw separator, a torn record ending in a raw separator, and a trailing blank line — asserting full JS parity plus the exact `endTimestamp` / `lastTsFallback` values.
+
+The duplicated depth-1 fork pre-check was also collapsed into one `fork_row_is_dropped` helper, so the small-row and large-row paths cannot drift apart.
+
+Load-bearing control: running the new test file against the base helper fails **4/4**, so none of these assertions are vacuous.

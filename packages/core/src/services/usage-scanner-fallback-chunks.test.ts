@@ -17,12 +17,18 @@ import {
 } from './usageHistoryService.js';
 import {
   resetUsageScannerForTesting,
+  setUsageReadlineUnicodeSeparatorsForTesting,
   setUsageScannerSpawnForTesting,
   summarizeUsageTranscriptsWithRust,
 } from './usage-scanner.js';
 
 const describeWithBinary =
   resolveSessionScanner() !== undefined ? describe : describe.skip;
+
+// Node 26 readline splits raw U+2028/U+2029; older majors keep them inside the
+// record. Expectations that depend on the split must follow the running host.
+const HOST_SPLITS_UNICODE_LINES =
+  Number(process.versions.node.split('.')[0]) >= 26;
 
 function apiLine(
   sessionId: string,
@@ -213,6 +219,16 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     lines.push(
       `{"sessionId":"${sessionId}","cwd":"${cwd}","timestamp":"2026-12-01T00:00:26.000Z","type":"system","subtype":"ui_telemetry","payload":`,
     );
+    // Final row of a chunked file ends in a raw separator right before the
+    // newline, so the split leaves an empty remainder in the last partition.
+    lines.push(
+      `${JSON.stringify({
+        sessionId,
+        cwd,
+        timestamp: '2026-12-01T00:00:27.000Z',
+        type: 'user',
+      })}\u2028`,
+    );
     const filePath = transcript(sessionId, lines);
     expect(fs.statSync(filePath).size).toBeGreaterThan(16 * 1024 * 1024);
 
@@ -234,7 +250,7 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     ]);
     const records = await expectNativeParity(
       [filePath, nestedSplitPath],
-      [nestedSplitPath],
+      HOST_SPLITS_UNICODE_LINES ? [nestedSplitPath] : [],
     );
     expect(records).toHaveLength(1);
     expect(
@@ -278,5 +294,117 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     expect(records).toHaveLength(1);
     expect(records[0]!.models['m-test']?.requests).toBe(1);
     expect(records[0]!.models['m-test']?.totalTokens).toBe(15);
+  });
+
+  it('keeps the end timestamp when a row ends in a raw separator or a blank line follows', async () => {
+    const cwd = '/repo/trailing-separator';
+    const header = (sessionId: string) =>
+      JSON.stringify({
+        sessionId,
+        cwd,
+        timestamp: '2026-12-01T00:00:00.000Z',
+        type: 'user',
+      });
+
+    const closedSid = '50000000-0000-4000-8000-000000000010';
+    const closedPath = transcript(closedSid, [
+      header(closedSid),
+      apiLine(closedSid, cwd, '2026-12-01T00:00:01.000Z'),
+      `${JSON.stringify({
+        sessionId: closedSid,
+        cwd,
+        timestamp: '2026-12-01T00:00:02.000Z',
+        type: 'user',
+      })}\u2028`,
+    ]);
+
+    const tornSid = '50000000-0000-4000-8000-000000000011';
+    const tornPath = transcript(tornSid, [
+      header(tornSid),
+      apiLine(tornSid, cwd, '2026-12-01T00:00:01.000Z'),
+      `{"sessionId":"${tornSid}","cwd":"${cwd}","timestamp":"2026-12-01T00:00:03.000Z","type":"user","text":"tail\u2028`,
+    ]);
+
+    const blankSid = '50000000-0000-4000-8000-000000000012';
+    const blankPath = transcript(blankSid, [
+      header(blankSid),
+      apiLine(blankSid, cwd, '2026-12-01T00:00:01.000Z'),
+      JSON.stringify({
+        sessionId: blankSid,
+        cwd,
+        timestamp: '2026-12-01T00:00:04.000Z',
+        type: 'user',
+      }),
+      '',
+    ]);
+
+    // A >64 KiB UTF-16 torn tail whose depth-1 colon is space-padded: JS reads
+    // the end timestamp with extractLastTopLevelTimestamp (spaces/tabs allowed
+    // around the colon) while the row timestamp stays the first raw match.
+    const spacedSid = '50000000-0000-4000-8000-000000000014';
+    const spacedPath = transcript(spacedSid, [
+      header(spacedSid),
+      apiLine(spacedSid, cwd, '2026-12-01T00:00:01.000Z'),
+      `{"payload":{"timestamp":"2026-12-01T00:00:05.000Z"},"timestamp" : "2026-12-01T00:00:06.000Z","pad":"${'x'.repeat(70_000)}",}`,
+    ]);
+
+    const filePaths = [closedPath, tornPath, blankPath, spacedPath];
+    await expectNativeParity(filePaths);
+
+    const direct = await summarizeUsageTranscriptsWithRust(
+      filePaths.map((filePath) => ({
+        filePath,
+        size: fs.statSync(filePath).size,
+      })),
+    );
+    const dataOf = (filePath: string) => {
+      const outcome = direct?.get(filePath);
+      if (outcome?.status !== 'ok') {
+        throw new Error(`expected native ok, got ${outcome?.status}`);
+      }
+      return outcome.data;
+    };
+    // JS skips blank rows (`line.trim().length === 0`), so neither the empty
+    // remainder after a split nor a trailing blank line may move the tail.
+    expect(dataOf(closedPath).endTimestamp).toBe('2026-12-01T00:00:02.000Z');
+    expect(dataOf(tornPath).lastTsFallback).toBe('2026-12-01T00:00:03.000Z');
+    expect(dataOf(blankPath).endTimestamp).toBe('2026-12-01T00:00:04.000Z');
+    expect(dataOf(spacedPath).endTimestamp).toBe('2026-12-01T00:00:06.000Z');
+    expect(dataOf(spacedPath).lastTsFallback).toBe('2026-12-01T00:00:05.000Z');
+  });
+
+  it('honors the readline flag in both directions on any host', async () => {
+    const sessionId = '50000000-0000-4000-8000-000000000013';
+    const cwd = '/repo/forced-flag';
+    const filePath = transcript(sessionId, [
+      JSON.stringify({
+        sessionId,
+        cwd,
+        timestamp: '2026-12-01T00:00:00.000Z',
+        type: 'user',
+      }),
+      JSON.stringify({
+        sessionId,
+        cwd,
+        timestamp: '2026-12-01T00:00:01.000Z',
+        type: 'user',
+        nested: { forkedFrom: 'parent-session' },
+        text: 'before\u2028after',
+      }),
+    ]);
+    const candidates = [{ filePath, size: fs.statSync(filePath).size }];
+    try {
+      // Splitting tears the forked row, so the fork guard must fail closed.
+      setUsageReadlineUnicodeSeparatorsForTesting(true);
+      const split = await summarizeUsageTranscriptsWithRust(candidates);
+      expect(split?.get(filePath)?.status).toBe('fallback');
+
+      // Unsplit, the row is one legal JSON record and stays native.
+      setUsageReadlineUnicodeSeparatorsForTesting(false);
+      const whole = await summarizeUsageTranscriptsWithRust(candidates);
+      expect(whole?.get(filePath)?.status).toBe('ok');
+    } finally {
+      setUsageReadlineUnicodeSeparatorsForTesting(undefined);
+    }
   });
 });

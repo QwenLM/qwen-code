@@ -21,7 +21,7 @@ const RUST_USAGE_REPLAY_DEFAULT_MIN_FILES = 16;
 const RUST_USAGE_REPLAY_DEFAULT_MIN_BYTES = 1024 * 1024;
 const RUST_USAGE_DISCOVERY_DEFAULT_MIN_DIRS = 32;
 const RUST_TOKEN_LEDGER_DEFAULT_MIN_BYTES = 256 * 1024;
-const READLINE_UNICODE_SEPARATORS =
+const HOST_READLINE_UNICODE_SEPARATORS =
   Number(process.versions.node.split('.')[0]) >= 26;
 
 const MAX_LEDGER_STDOUT_BYTES = 64 * 1024 * 1024;
@@ -60,10 +60,27 @@ export function setUsageScannerBinaryResolverForTesting(
   resolveBinaryImpl = fn ?? resolveSessionScanner;
 }
 
+let readlineUnicodeSeparatorsOverride: boolean | undefined;
+
+/**
+ * Forces the host readline compatibility flag so both line-boundary modes are
+ * observable on one Node major; `undefined` restores the host-derived rule.
+ */
+export function setUsageReadlineUnicodeSeparatorsForTesting(
+  value: boolean | undefined,
+): void {
+  readlineUnicodeSeparatorsOverride = value;
+}
+
+function usesReadlineUnicodeSeparators(): boolean {
+  return readlineUnicodeSeparatorsOverride ?? HOST_READLINE_UNICODE_SEPARATORS;
+}
+
 export function resetUsageScannerForTesting(): void {
   failedUsageBinaryPaths.clear();
   spawnImpl = spawn;
   resolveBinaryImpl = resolveSessionScanner;
+  readlineUnicodeSeparatorsOverride = undefined;
 }
 
 export function isRustUsageScanDisabled(): boolean {
@@ -773,7 +790,7 @@ export async function summarizeUsageTranscriptsWithRust(
   const args = omitExecutionIds
     ? ['summarize-usage', '--files-stdin', '--omit-execution-ids']
     : ['summarize-usage', '--files-stdin'];
-  if (READLINE_UNICODE_SEPARATORS) {
+  if (usesReadlineUnicodeSeparators()) {
     args.push('--readline-unicode-separators');
   }
 
@@ -1151,7 +1168,7 @@ export async function discoverAndSummarizeUsageWithRust(
   if (options.omitExecutionIds) {
     args.push('--omit-execution-ids');
   }
-  if (READLINE_UNICODE_SEPARATORS) {
+  if (usesReadlineUnicodeSeparators()) {
     args.push('--readline-unicode-separators');
   }
 

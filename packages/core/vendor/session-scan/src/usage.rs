@@ -133,6 +133,22 @@ fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
     ForkCheck::Fallback
 }
 
+/// Applies the depth-1 fork pre-check shared by every row shape. Returns true
+/// when JS drops the row entirely; an ambiguous check must still be a single
+/// well-formed JSON object before the row can stay on the native path.
+fn fork_row_is_dropped(trimmed: &[u8]) -> Result<bool, ()> {
+    match line_fork_check(trimmed) {
+        ForkCheck::Forked => Ok(true),
+        ForkCheck::Fallback => {
+            let mut parser = JsonParser::new(trimmed);
+            parser.skip_value(0)?;
+            parser.ensure_eof()?;
+            Ok(false)
+        }
+        ForkCheck::Clean => Ok(false),
+    }
+}
+
 /// Mirrors JS `extractJsonStringField(line, 'timestamp')`: the FIRST raw
 /// `"timestamp"` substring followed by `:` (spaces/tabs allowed) and a closed
 /// JSON string value, anywhere in the line (depth-blind, exactly like the JS
@@ -259,9 +275,15 @@ fn raw_last_top_level_timestamp(line: &[u8]) -> Option<String> {
                         i: i + b"\"timestamp\"".len(),
                         hit_depth_limit: false,
                     };
+                    // JS skips spaces/tabs (only) on both sides of the colon.
+                    while matches!(parser.peek(), Some(b' ') | Some(b'\t')) {
+                        parser.i += 1;
+                    }
                     if parser.peek() == Some(b':') {
                         parser.i += 1;
-                        parser.skip_ws();
+                        while matches!(parser.peek(), Some(b' ') | Some(b'\t')) {
+                            parser.i += 1;
+                        }
                         if parser.peek() == Some(b'"') {
                             let value_start = parser.i;
                             if parser.skip_string().is_ok() {
@@ -683,6 +705,10 @@ struct FileUsageAccum {
     request_execution_ids: HashSet<String>,
     successful_request_execution_ids: HashSet<String>,
     post_run_api_events: Vec<PostRunApiEvent>,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    float_input_abs: f64,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    float_inputs_fractional: bool,
 }
 
 impl FileUsageAccum {
@@ -693,10 +719,30 @@ impl FileUsageAccum {
         });
     }
 
+    /// Tracks the raw numbers fed into the f64 counters. Adding per-partition
+    /// partial sums is only bit-identical to the sequential (and JavaScript)
+    /// left-to-right order while every input is an integer and the total
+    /// magnitude stays inside the exactly-representable integer range.
+    fn note_float_inputs(&mut self, values: &[f64]) {
+        for v in values {
+            if v.fract() != 0.0 {
+                self.float_inputs_fractional = true;
+            }
+            self.float_input_abs += v.abs();
+        }
+    }
+
+    #[cfg(unix)]
+    fn merge_is_exact(&self) -> bool {
+        !self.float_inputs_fractional && self.float_input_abs < 9_007_199_254_740_992.0
+    }
+
     #[cfg(unix)]
     fn merge_from(&mut self, mut other: FileUsageAccum) -> Result<(), ()> {
         self.has_events |= other.has_events;
         self.has_unreadable_time |= other.has_unreadable_time;
+        self.float_input_abs += other.float_input_abs;
+        self.float_inputs_fractional |= other.float_inputs_fractional;
         if let Some(t) = other.max_observed_time {
             self.observe_time(t);
         }
@@ -1324,6 +1370,7 @@ fn apply_ui_telemetry_event(
             let cached = ev.cached_content_token_count.ok_or(())?;
             let thoughts = ev.thoughts_token_count.ok_or(())?;
             let total = ev.total_token_count.ok_or(())?;
+            accum.note_float_inputs(&[duration_ms, input, output, cached, thoughts, total]);
 
             if let (Some(after), Some(et), Some(eid)) =
                 (after_ms, effective_time, ev.execution_id.as_deref())
@@ -1378,6 +1425,8 @@ fn apply_ui_telemetry_event(
                 return Err(());
             }
             let duration_ms = ev.duration_ms.ok_or(())?;
+            // The same duration feeds both the total and the error latency sum.
+            accum.note_float_inputs(&[duration_ms, duration_ms]);
 
             if let (Some(after), Some(et), Some(eid)) =
                 (after_ms, effective_time, ev.execution_id.as_deref())
@@ -1435,6 +1484,11 @@ fn apply_ui_telemetry_event(
             }
             let duration_ms = ev.duration_ms.ok_or(())?;
             let success = ev.success.ok_or(())?;
+            accum.note_float_inputs(&[
+                duration_ms,
+                ev.model_added_lines.unwrap_or(0.0),
+                ev.model_removed_lines.unwrap_or(0.0),
+            ]);
 
             accum.tool_total_calls += 1.0;
             if success {
@@ -1597,14 +1651,8 @@ fn scan_usage_file_source(
 
         let is_first = header.is_none();
         let parsed = if is_first {
-            match line_fork_check(trimmed) {
-                ForkCheck::Forked => return Ok(true),
-                ForkCheck::Fallback => {
-                    let mut parser = JsonParser::new(trimmed);
-                    parser.skip_value(0)?;
-                    parser.ensure_eof()?;
-                }
-                ForkCheck::Clean => {}
+            if fork_row_is_dropped(trimmed)? {
+                return Ok(true);
             }
             match parse_usage_header_line(trimmed)? {
                 Some(h) => {
@@ -1640,27 +1688,15 @@ fn scan_usage_file_source(
         } else {
             let check_top_forked = if trimmed.len() <= FORK_PARSE_UTF8_BOUND {
                 if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
-                    match line_fork_check(trimmed) {
-                        ForkCheck::Forked => return Ok(true),
-                        ForkCheck::Fallback => {
-                            let mut parser = JsonParser::new(trimmed);
-                            parser.skip_value(0)?;
-                            parser.ensure_eof()?;
-                        }
-                        ForkCheck::Clean => {}
+                    if fork_row_is_dropped(trimmed)? {
+                        return Ok(true);
                     }
                 }
                 false
             } else {
                 if contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7) {
-                    match line_fork_check(trimmed) {
-                        ForkCheck::Forked => return Ok(true),
-                        ForkCheck::Fallback => {
-                            let mut parser = JsonParser::new(trimmed);
-                            parser.skip_value(0)?;
-                            parser.ensure_eof()?;
-                        }
-                        ForkCheck::Clean => {}
+                    if fork_row_is_dropped(trimmed)? {
+                        return Ok(true);
                     }
                 }
                 true
@@ -1698,8 +1734,8 @@ fn scan_usage_file_source(
                             if last_recoverable_json_object(trimmed).is_some()
                                 || contains_bytes_anchored(trimmed, b"\"forkedFrom\"", 7)
                             {
-                        return Err(());
-                    }
+                                return Err(());
+                            }
                             parse_malformed_usage_line(trimmed, None)?
                         }
                     };
@@ -2051,6 +2087,14 @@ fn scan_usage_file_mt_unix(
         }
     });
     if !matches!(results.first(), Some(Some(UsageFileResult::Ok { .. }))) {
+        return None;
+    }
+    // f64 addition is not associative. With fractional or very large inputs the
+    // partitioned sum would drift from the sequential/JavaScript left-to-right
+    // order, so rescan this file sequentially rather than merge partial sums.
+    if results.iter().any(|result| {
+        matches!(result, Some(UsageFileResult::Ok { accum, .. }) if !accum.merge_is_exact())
+    }) {
         return None;
     }
     Some(merge_usage_partitions(
@@ -3508,15 +3552,28 @@ mod tests {
     }
 
     #[test]
-    fn raw_large_tail_timestamp_requires_an_immediate_colon() {
+    fn raw_large_tail_timestamp_matches_js_colon_spacing() {
         let pad = "x".repeat(64 * 1024);
-        let input = format!("{{\"timestamp\" : \"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
-        assert_eq!(raw_last_top_level_timestamp(input.as_bytes()), None);
-        let input = format!("{{\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
-        assert_eq!(
-            raw_last_top_level_timestamp(input.as_bytes()).as_deref(),
-            Some("2026-12-01T10:00:00.000Z")
+        // JS `extractLastTopLevelTimestamp` skips spaces/tabs on both sides of
+        // the colon, so every one of these must capture the depth-1 value.
+        for sep in ["", " ", "\t", " \t "] {
+            let input =
+                format!("{{\"timestamp\"{sep}:\"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
+            assert_eq!(
+                raw_last_top_level_timestamp(input.as_bytes()).as_deref(),
+                Some("2026-12-01T10:00:00.000Z"),
+                "separator {sep:?}"
+            );
+        }
+        // No colon: JS does not capture.
+        let missing =
+            format!("{{\"timestamp\" \"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
+        assert_eq!(raw_last_top_level_timestamp(missing.as_bytes()), None);
+        // Depth-2 only: JS does not capture.
+        let nested = format!(
+            "{{\"payload\":{{\"timestamp\":\"2026-12-01T10:00:00.000Z\"}},\"pad\":\"{pad}\",}}"
         );
+        assert_eq!(raw_last_top_level_timestamp(nested.as_bytes()), None);
     }
 
     fn usage_result_bytes(result: &UsageFileResult) -> Vec<u8> {
@@ -3680,6 +3737,80 @@ mod tests {
             }
             _ => panic!("expected an overflowed merged result"),
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_integral_bounded_float_inputs_are_merge_exact() {
+        let mut accum = FileUsageAccum::default();
+        accum.note_float_inputs(&[10.0, 5.0, 0.0]);
+        assert!(accum.merge_is_exact());
+        accum.note_float_inputs(&[0.1]);
+        assert!(!accum.merge_is_exact());
+
+        let mut huge = FileUsageAccum::default();
+        huge.note_float_inputs(&[9_007_199_254_740_992.0]);
+        assert!(!huge.merge_is_exact());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fractional_durations_scan_sequentially_so_chunks_cannot_drift() {
+        let path = std::env::temp_dir().join(format!(
+            "qwen-usage-fractional-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut text = String::from(
+            "{\"sessionId\":\"s-frac\",\"cwd\":\"/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\",\"type\":\"user\"}\n",
+        );
+        let filler = "x".repeat(90_000);
+        for i in 0..200 {
+            let ts = format!("2026-12-01T10:00:{:02}.000Z", i % 60);
+            text.push_str(&format!(
+                "{{\"sessionId\":\"s-frac\",\"cwd\":\"/p\",\"timestamp\":\"{ts}\",\"type\":\"system\",\"subtype\":\"ui_telemetry\",\"systemPayload\":{{\"uiEvent\":{{\"event.name\":\"qwen-code.api_response\",\"event.timestamp\":\"{ts}\",\"model\":\"m-frac\",\"duration_ms\":0.1,\"input_token_count\":1,\"output_token_count\":1,\"cached_content_token_count\":0,\"thoughts_token_count\":0,\"total_token_count\":2}}}}}}\n"
+            ));
+            text.push_str(&format!(
+                "{{\"timestamp\":\"{ts}\",\"type\":\"user\",\"payload\":\"{filler}\"}}\n"
+            ));
+        }
+        assert!(text.len() as u64 >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        fs::write(&path, text).unwrap();
+        let stop = AtomicBool::new(false);
+        let mut seq_scratch = UsageWorkerScratch::new();
+        let sequential = scan_one_usage_file(
+            0,
+            path.to_str().unwrap(),
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut seq_scratch,
+            false,
+            1,
+        );
+        let mut mt_scratch = UsageWorkerScratch::new();
+        let chunked = scan_one_usage_file(
+            0,
+            path.to_str().unwrap(),
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut mt_scratch,
+            false,
+            4,
+        );
+        fs::remove_file(&path).unwrap();
+        assert_eq!(
+            usage_result_bytes(&sequential),
+            usage_result_bytes(&chunked)
+        );
     }
 
     #[cfg(unix)]
