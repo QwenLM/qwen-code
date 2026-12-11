@@ -198,4 +198,58 @@ describe('checkHookHealth (read-only static)', () => {
     expect(health.status).toBe('broken');
     expect(health.code).toBe('missing_executable');
   });
+
+  it('does not probe inline code passed to an interpreter flag', () => {
+    for (const command of [
+      "bash -c 'echo hi'",
+      "bash -lc 'echo hi'",
+      "node -e 'process.exit(0)'",
+      "python3 -c 'pass'",
+    ]) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
+        status: 'ok',
+      });
+    }
+  });
+
+  it('skips boolean interpreter flags before probing the script', () => {
+    expect(
+      checkHookHealth(
+        { type: 'command', command: `python3 -u ${path.join(dir, 'gone.py')}` },
+        dir,
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_script' });
+    expect(
+      checkHookHealth(
+        { type: 'command', command: `bash -xu ${path.join(dir, 'gone.sh')}` },
+        dir,
+      ),
+    ).toMatchObject({ status: 'broken', code: 'missing_script' });
+    const script = path.join(dir, 'here.py');
+    fs.writeFileSync(script, 'pass\n');
+    expect(
+      checkHookHealth(
+        { type: 'command', command: `python3 -u ${script}` },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      checkHookHealth(
+        { type: 'command', command: `python3 -u "${script}"` },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('stops probing at long or value-taking interpreter flags', () => {
+    for (const command of [
+      `node --inspect ${path.join(dir, 'gone.js')}`,
+      `powershell -File ${path.join(dir, 'gone.ps1')}`,
+      `python3 -W ignore ${path.join(dir, 'gone.py')}`,
+    ]) {
+      expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
+        status: 'ok',
+      });
+    }
+  });
 });

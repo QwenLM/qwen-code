@@ -423,4 +423,48 @@ describe('WorkspaceHooksDialog management', () => {
     expect(focused).not.toBeNull();
     expect(focused?.textContent).toContain('bash broken-cmd.sh');
   });
+
+  it('offers no disable switch for ephemeral session hooks', async () => {
+    await renderDialog(
+      statusWith([
+        {
+          ...brokenProjectHook,
+          source: 'session',
+          hookKey: 'v1:PreToolUse:Bash:session',
+        },
+      ]),
+    );
+    expect(container.textContent).toContain('Script not found');
+    expect(
+      container.querySelector('[role="switch"][aria-label="Disable hook"]'),
+    ).toBeNull();
+    expect(
+      Array.from(container.querySelectorAll('button')).some(
+        (button) => button.textContent?.trim() === 'Disable all broken hooks',
+      ),
+    ).toBe(false);
+  });
+
+  it('bulk-disables only settings-backed broken hooks', async () => {
+    await renderDialog(
+      statusWith([
+        {
+          ...brokenProjectHook,
+          source: 'session',
+          hookKey: 'v1:PreToolUse:Bash:session',
+        },
+        brokenProjectHook,
+      ]),
+    );
+    await act(async () => {
+      findButton('Disable all broken hooks').click();
+    });
+    await vi.waitFor(() => {
+      expect(updateWorkspaceHooksStateQualified).toHaveBeenCalledWith({
+        scope: 'workspace',
+        disable: ['v1:PreToolUse:Bash:broken'],
+      });
+    });
+    expect(updateWorkspaceHooksState).not.toHaveBeenCalled();
+  });
 });

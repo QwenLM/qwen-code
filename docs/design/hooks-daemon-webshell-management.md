@@ -109,7 +109,10 @@ settings entry positionally (see below).
   executable → otherwise `broken / missing_executable`;
 - command, shell form: a Windows-style path on POSIX (or a POSIX path on
   Windows) → `broken / platform_path_mismatch`; a referenced script path that
-  does not exist → `broken / missing_script`;
+  does not exist → `broken / missing_script`. The script probe skips boolean
+  interpreter flags (`python3 -u x.py`) and stops at inline-code, long, or
+  value-taking flags (`bash -c '…'`, `node --inspect x.js`), so those shapes
+  report healthy instead of broken;
 - command timeout at or above the legacy millisecond threshold (core's
   `isLegacyMillisecondHookTimeout`, imported by subpath) →
   `warning / legacy_ms_timeout`;
@@ -200,8 +203,9 @@ sessions, scoped by the admission workspace root like `projectHooksApprove`):
 
 The route then publishes a `settings_changed` workspace event; the Web Shell
 session provider bumps `settingsVersion`, which re-fetches the hooks dialog
-and the overview. User-scope writes reach the current runtime only; sibling
-runtimes converge on their next reload/restart (documented limitation).
+and the overview. A user-scope write additionally reloads and notifies every
+non-primary runtime, each re-deriving its own effective hook maps; a draining
+or dead sibling is logged and does not fail the write.
 
 ### SDK and bridge types
 
@@ -224,7 +228,9 @@ runtimes converge on their next reload/restart (documented limitation).
 
 - top control row: `disableAllHooks` master switch labeled with its effective
   scope; when broken hooks exist, a warning banner with a "disable all broken
-  hooks" button (one batch `disable` call);
+  hooks" button (one batched `disable` call per settings scope; session-source
+  broken hooks are excluded because the persistent list cannot address them,
+  and the button hides when no settings-backed broken hook remains);
 - filter chips: all / broken / disabled / user / project;
 - per-hook card: health badge (`ok` / `warning` / `broken` with the reason
   copy), an enable/disable Switch writing `hooks.disabled` (with a note that
@@ -232,8 +238,10 @@ runtimes converge on their next reload/restart (documented limitation).
   delete button for `user` / `project` entries with an AlertDialog
   confirmation that distinguishes "disable" from "remove from settings.json";
 - user-scope writes go through the primary route, workspace-scope writes
-  through the qualified route for the dialog's workspace; system, extension,
-  and session hooks stay read-only (they are not settings entries);
+  through the qualified route for the dialog's workspace; the disable switch
+  is offered for settings-backed sources (user, project, system, extensions),
+  while session hooks stay read-only because the persistent list does not
+  address ephemeral entries; delete stays limited to user/project entries;
 - an optional focus hint highlights the card matching a hook name/event when
   opened from the statistics dialog.
 
@@ -276,6 +284,9 @@ carries the hooks keys; other locales keep the existing EN fallback.
   preserves entry structure (it maps values in place). A malformed entry the
   registry skips simply never matches a key and cannot be deleted through
   this API (404), which is the safe outcome.
+- The static health probe resolves executables and PATH in the daemon
+  process environment, which can differ from the ACP child's; verdicts are
+  advisory diagnostics, never a guarantee about execution.
 - Before PR 1 lands, the persisted `hooks.disabled` is reflected in the UI by
   the serve overlay but is not yet consumed by the core hook system; live
   execution follows PR 1. The reload call is forward-compatible.

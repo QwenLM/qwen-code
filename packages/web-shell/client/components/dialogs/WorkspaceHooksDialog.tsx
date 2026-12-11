@@ -202,6 +202,13 @@ export function WorkspaceHooksDialog({
     () => hooks.filter((hook) => hook.health?.status === 'broken'),
     [hooks],
   );
+  // The persistent disable list addresses settings hooks only; ephemeral
+  // session entries honor their own switch, so a settings write could never
+  // disable them (hooks-core registry exempts agent-scope entries).
+  const brokenSettingsHooks = useMemo(
+    () => brokenHooks.filter((hook) => hook.source !== 'session'),
+    [brokenHooks],
+  );
   const visibleHooks = useMemo(
     () => hooks.filter((hook) => matchesFilter(hook, filter)),
     [hooks, filter],
@@ -260,10 +267,10 @@ export function WorkspaceHooksDialog({
 
   const disableAllBroken = () =>
     runAction(async () => {
-      const userKeys = brokenHooks
+      const userKeys = brokenSettingsHooks
         .filter((hook) => hook.source === 'user' && hook.hookKey)
         .map((hook) => hook.hookKey!);
-      const workspaceKeys = brokenHooks
+      const workspaceKeys = brokenSettingsHooks
         .filter((hook) => hook.source !== 'user' && hook.hookKey)
         .map((hook) => hook.hookKey!);
       if (userKeys.length > 0) {
@@ -344,15 +351,17 @@ export function WorkspaceHooksDialog({
             <span>
               {t('workspaceHooks.brokenBanner', { count: brokenHooks.length })}
             </span>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void disableAllBroken()}
-            >
-              {t('workspaceHooks.disableAllBroken')}
-            </Button>
+            {brokenSettingsHooks.length > 0 ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void disableAllBroken()}
+              >
+                {t('workspaceHooks.disableAllBroken')}
+              </Button>
+            ) : null}
           </AlertDescription>
         </Alert>
       ) : null}
@@ -487,27 +496,29 @@ export function WorkspaceHooksDialog({
                     </Badge>
                   </div>
                   <div className="flex items-center gap-2">
-                    <Switch
-                      size="sm"
-                      checked={hook.enabled}
-                      disabled={busy || !hook.hookKey}
-                      aria-label={t(
-                        hook.enabled
-                          ? 'workspaceHooks.disable'
-                          : 'workspaceHooks.enable',
-                      )}
-                      title={t('workspaceHooks.reinjectNote')}
-                      onCheckedChange={(next) =>
-                        void runAction(() =>
-                          writeState({
-                            scope: hookWriteScope(hook),
-                            ...(next
-                              ? { enable: [hook.hookKey!] }
-                              : { disable: [hook.hookKey!] }),
-                          }),
-                        )
-                      }
-                    />
+                    {hook.source !== 'session' ? (
+                      <Switch
+                        size="sm"
+                        checked={hook.enabled}
+                        disabled={busy || !hook.hookKey}
+                        aria-label={t(
+                          hook.enabled
+                            ? 'workspaceHooks.disable'
+                            : 'workspaceHooks.enable',
+                        )}
+                        title={t('workspaceHooks.reinjectNote')}
+                        onCheckedChange={(next) =>
+                          void runAction(() =>
+                            writeState({
+                              scope: hookWriteScope(hook),
+                              ...(next
+                                ? { enable: [hook.hookKey!] }
+                                : { disable: [hook.hookKey!] }),
+                            }),
+                          )
+                        }
+                      />
+                    ) : null}
                     {deletable ? (
                       <Button
                         type="button"

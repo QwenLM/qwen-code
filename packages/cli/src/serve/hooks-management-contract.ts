@@ -112,15 +112,32 @@ const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
 // Anchored at the command start: an interpreter name mid-command (e.g.
 // `echo node x.js`) is an argument, not a script invocation, and probing it
 // would flag healthy hooks as broken.
-const INTERPRETER_SCRIPT_RE =
-  /^\s*(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+("[^"]+"|'[^']+'|[^\s;|&]+)/;
+const INTERPRETER_PREFIX_RE =
+  /^\s*(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+/;
+// Short flags that take no value across the interpreters above. Any other
+// flag (inline code like -c/-e, long flags, value-taking flags) stops the
+// probe: guessing which token after it is a script would flag healthy
+// hooks such as `bash -c '…'` as broken. `-e` is deliberately absent: it is
+// errexit for shells but inline code for node/perl/ruby.
+const BOOLEAN_FLAG_RE = /^-[uxnvBEOsS]+$/;
+const COMMAND_TOKEN_RE = /"[^"]*"|'[^']+'|[^\s;|&]+/g;
 
 /** Script paths a shell-form command references, best-effort and read-only. */
 function referencedScripts(command: string): string[] {
   const scripts: string[] = [];
-  const interpreted = INTERPRETER_SCRIPT_RE.exec(command);
-  if (interpreted?.[1]) {
-    scripts.push(interpreted[1].replace(/^["']|["']$/g, ''));
+  const prefix = INTERPRETER_PREFIX_RE.exec(command);
+  if (prefix) {
+    COMMAND_TOKEN_RE.lastIndex = prefix[0].length;
+    let token: RegExpExecArray | null;
+    while ((token = COMMAND_TOKEN_RE.exec(command))) {
+      const unquoted = token[0].replace(/^["']|["']$/g, '');
+      if (unquoted.startsWith('-')) {
+        if (BOOLEAN_FLAG_RE.test(unquoted)) continue;
+        break;
+      }
+      if (unquoted) scripts.push(unquoted);
+      break;
+    }
   }
   const firstToken = command.trim().split(/\s+/)[0] ?? '';
   const unquoted = firstToken.replace(/^["']|["']$/g, '');

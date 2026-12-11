@@ -96,7 +96,9 @@ settings 条目（见下）。
   `broken / missing_executable`；
 - command shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX
   路径）→ `broken / platform_path_mismatch`；引用的脚本路径不存在 →
-  `broken / missing_script`；
+  `broken / missing_script`。脚本探针跳过布尔解释器旗标（`python3 -u x.py`），
+  遇到内联代码、长旗标或带值旗标（`bash -c '…'`、`node --inspect x.js`）即停止
+  探测，这些形态报健康而非失效；
 - command 超时达到遗留毫秒阈值（按子路径导入 core 的
   `isLegacyMillisecondHookTimeout`）→ `warning / legacy_ms_timeout`；
 - 其他类型：`ok`（无静态检查）。
@@ -178,8 +180,9 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
 4. `hookSystem.reload()`。
 
 路由随后发布 `settings_changed` 工作区事件；Web Shell 会话 provider 递增
-`settingsVersion`，触发 hooks 弹窗与总览重新拉取。user 作用域写入仅触达当前
-runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）。
+`settingsVersion`，触发 hooks 弹窗与总览重新拉取。user 作用域写入还会重载并
+通知每个非 primary runtime，各自重新推导生效的 hook 映射；排空或已死的兄弟
+只记日志、不让写入失败。
 
 ### SDK 与 bridge 类型
 
@@ -199,7 +202,9 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
 `WorkspaceHooksDialog` 升级为管理面：
 
 - 顶部控制区：标明生效作用域的 `disableAllHooks` 总开关；存在失效 hook 时
-  显示警告横幅与「一键禁用全部失效 Hooks」按钮（一次批量 `disable` 调用）；
+  显示警告横幅与「一键禁用全部失效 Hooks」按钮（按设置作用域各一次批量
+  `disable` 调用；session 源失效 hook 不在批量范围内——持久列表不作用于临时
+  条目；没有可处置的 settings 来源失效 hook 时按钮隐藏）；
 - 筛选芯片：全部 / 异常 / 已禁用 / User / Project；
 - 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
   `hooks.disabled` 的启用/禁用 Switch（附注说明该列表当前只被记录，待
@@ -207,8 +212,9 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
   `user` / `project` 条目的删除按钮，AlertDialog 二次确认区分「禁用」与
   「从 settings.json 删除」；
 - user 作用域写入走 primary 路由，workspace 作用域写入走该弹窗工作区的
-  qualified 路由；system、extension、session hooks 保持只读（它们不是
-  settings 条目）；
+  qualified 路由；禁用开关面向 settings 来源（user、project、system、
+  extensions），session hooks 保持只读（持久列表不作用于临时条目）；删除仍
+  仅限 user/project 条目；
 - 可选 focus 提示在从统计弹窗打开时高亮匹配 hook 名/事件的卡片。
 
 `HookStatistics` 在弹窗底部增加「管理 Hooks」入口，并在失败执行行提供操作；
@@ -243,6 +249,8 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
 - 解析态键与原始块删除映射假设 env 解析保持条目结构（它按位置映射值）。
   registry 跳过的畸形条目不会匹配任何键，无法经此 API 删除（404），这是安全
   结果。
+- 静态健康探针在 daemon 进程环境里解析可执行文件与 PATH，可能与 ACP 子进程
+  环境不同；结论是 advisory 诊断，不构成对执行的保证。
 - PR 1 落地前，持久化的 `hooks.disabled` 由 serve 覆盖反映到 UI，但 core hook
   系统尚未消费；活会话执行跟随 PR 1。reload 调用向前兼容。
 - 基线提交 `origin/main` 上已存在的 App.tsx 棘轮违规是继承的，非本 PR 引入；
