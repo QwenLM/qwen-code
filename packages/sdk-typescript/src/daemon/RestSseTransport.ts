@@ -220,6 +220,9 @@ export class RestSseTransport implements DaemonTransport {
         opts.onEpoch?.(responseEpoch);
       }
 
+      // A successful legacy handshake lets future subscriptions retry mux
+      // without interrupting an already healthy legacy stream.
+      if (degradedFromMux) this.multiplexer?.resetAvailability();
       opts.onEventStreamReady?.();
       yield* parseSseStream(sseBody, fetchSignal);
     } finally {

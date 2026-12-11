@@ -72,9 +72,10 @@ export interface DaemonTransportSubscribeOptions {
   /** Aborts the subscription cleanly. */
   signal?: AbortSignal;
   /**
-   * Connect-phase timeout in ms. Applied to the initial request →
-   * headers-received phase; the long-lived event body itself is NOT
-   * timed. `0` or `undefined` = no connect timeout.
+   * Time allowed to establish the session event stream. A waiter joining an
+   * in-flight shared connection uses its own timer for that wait rather than
+   * cancelling the shared connection. The long-lived event body is NOT timed.
+   * `0` or `undefined` = no connect timeout.
    */
   connectTimeoutMs?: number;
 }

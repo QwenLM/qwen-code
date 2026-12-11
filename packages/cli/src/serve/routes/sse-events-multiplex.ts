@@ -59,9 +59,9 @@ import {
 export const MUX_STREAM_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
 export const MAX_SUBSCRIPTIONS_PER_MUX_STREAM = 64;
 
-const SUBSCRIPTION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
-const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
-const WRITER_IDLE_FORCE_CLOSE_GRACE_MS = 5_000;
+export const SUBSCRIPTION_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
+export const WRITER_IDLE_FORCE_CLOSE_GRACE_MS = 5_000;
 
 interface ActiveMuxSubscription {
   readonly subscriptionId: string;
@@ -1173,6 +1173,7 @@ export function registerSseMultiplexRoutes(
       if (pending) {
         pending.cancelled = true;
         pending.abort.abort();
+        stream.pendingSubscriptions.delete(subscriptionId);
         res.status(200).json({
           removed: true,
           subscriptionId,

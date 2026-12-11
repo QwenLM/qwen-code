@@ -46,7 +46,6 @@ export class AutoReconnectTransport implements DaemonTransport {
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly preferredType: DaemonTransportType;
   private readonly factory?: TransportFactory;
-  private readonly restSseIdleCloseMs?: number;
   private multiplexEnabled: boolean | undefined;
   private _disposed = false;
 
@@ -62,8 +61,6 @@ export class AutoReconnectTransport implements DaemonTransport {
     preferredType?: DaemonTransportType;
     factory?: TransportFactory;
     initial?: DaemonTransport;
-    /** Idle window before a subscription-less mux stream closes; survives reconnects. */
-    restSseIdleCloseMs?: number;
   }) {
     this.baseUrl = opts.baseUrl;
     this.token = opts.token;
@@ -74,16 +71,11 @@ export class AutoReconnectTransport implements DaemonTransport {
     this.restFetch = this.fetchFn;
     this.preferredType = opts.preferredType ?? 'rest';
     this.factory = opts.factory;
-    this.restSseIdleCloseMs = opts.restSseIdleCloseMs;
     this.inner = opts.initial ?? this.createRestTransport();
   }
 
   private createRestTransport(): RestSseTransport {
-    return new RestSseTransport(this.baseUrl, this.token, this.fetchFn, {
-      ...(this.restSseIdleCloseMs !== undefined
-        ? { idleCloseMs: this.restSseIdleCloseMs }
-        : {}),
-    });
+    return new RestSseTransport(this.baseUrl, this.token, this.fetchFn);
   }
 
   get type(): DaemonTransportType {

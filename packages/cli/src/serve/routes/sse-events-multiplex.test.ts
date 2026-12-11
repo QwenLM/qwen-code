@@ -1032,6 +1032,20 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       },
     );
     expect(res1.status).toBe(200);
+    const frame2 = await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-resume' &&
+        (f['event'] as Record<string, unknown>)['id'] === 2,
+    );
+    expect(
+      (
+        (frame2['event'] as Record<string, unknown>)['data'] as Record<
+          string,
+          unknown
+        >
+      )['seq'],
+    ).toBe(2);
     const frame3 = await mux.waitForFrame(
       (f) =>
         f['type'] === 'mux_event' &&
@@ -1090,7 +1104,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
   it('cancels an in-flight POST subscription when DELETE arrives before attach completes (R1-4)', async () => {
     let releaseSubscribe!: () => void;
     const subscribeGate = new Promise<void>((r) => (releaseSubscribe = r));
-    let subscribeSignal: AbortSignal | undefined;
+    const subscribeSignals: Array<AbortSignal | undefined> = [];
     const bus = new EventBus(64, 16);
     const parentId = '11111111-1111-4111-8111-111111111111';
     const virtualId = createVirtualSubagentSessionId(parentId, 'agent-1');
@@ -1112,7 +1126,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
           _sid: string,
           subOpts: VirtualSubagentSubscribeOptions,
         ) => {
-          subscribeSignal = subOpts.signal;
+          subscribeSignals.push(subOpts.signal);
           await subscribeGate;
           return bus.subscribe({ signal: subOpts.signal });
         },
@@ -1141,7 +1155,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       },
     );
 
-    await waitForCondition(() => subscribeSignal !== undefined);
+    await waitForCondition(() => subscribeSignals.length >= 1);
 
     // Concurrent DELETE arrives while POST is still awaiting attach.
     const delRes = await fetch(
@@ -1156,22 +1170,42 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       removed: true,
       subscriptionId: 'sub-race-cancel',
     });
-    expect(subscribeSignal!.aborted).toBe(true);
+    expect(subscribeSignals[0]?.aborted).toBe(true);
 
-    // Release the slow subscribe; POST must reject with 404 mux_subscription_cancelled
-    // and never register the subscriber or forward events.
+    // Same id is immediately reusable while the cancelled attach still drains.
+    const retryPromise = fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-race-cancel',
+          sessionId: virtualId,
+        }),
+      },
+    );
+
+    await waitForCondition(() => subscribeSignals.length >= 2);
+    expect(subscribeSignals[1]?.aborted).toBe(false);
+
+    // Release both blocked subscribes; only the replacement may attach.
     releaseSubscribe();
-    const postRes = await postPromise;
+    const [postRes, retryRes] = await Promise.all([postPromise, retryPromise]);
     expect(postRes.status).toBe(404);
     expect(((await postRes.json()) as { code: string }).code).toBe(
       'mux_subscription_cancelled',
     );
+    expect(retryRes.status).toBe(200);
 
-    bus.publish({ type: 'message_chunk', data: { leaked: true } });
-    await new Promise((r) => setTimeout(r, 40));
+    bus.publish({ type: 'message_chunk', data: { leaked: false } });
+    await mux.waitForFrame((f) => f['subscriptionId'] === 'sub-race-cancel');
     expect(
-      mux.frames.some((f) => f.data?.['subscriptionId'] === 'sub-race-cancel'),
-    ).toBe(false);
+      mux.frames.filter((f) => f.data?.['subscriptionId'] === 'sub-race-cancel')
+        .length,
+    ).toBe(1);
   });
 
   it('returns 404 mux_subscription_cancelled instead of 500 when openSubscription throws AbortError after mid-attach DELETE', async () => {
@@ -1719,11 +1753,13 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       runtimes: [internal],
       conversationRuntimeActivity: activity,
     });
-    vi.spyOn(registry, 'getManagedEntryByWorkspaceCwd').mockReturnValue({
-      internal: true,
-      state: 'active',
-      current: { runtime: internal },
-    } as never);
+    const internalEntry = vi
+      .spyOn(registry, 'getManagedEntryByWorkspaceCwd')
+      .mockReturnValue({
+        internal: true,
+        state: 'active',
+        current: { runtime: internal },
+      } as never);
 
     const mux = await openMuxStream(baseUrl);
     cleanups.push(mux.close);
@@ -1745,6 +1781,34 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       },
     );
     expect(ok.status).toBe(200);
+    expect(gateRuns).toBe(1);
+
+    for (const state of ['draining', 'removed']) {
+      internalEntry.mockReturnValue({
+        internal: true,
+        state,
+        current: { runtime: internal },
+      } as never);
+      const inactive = await fetch(
+        `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+          },
+          body: JSON.stringify({
+            subscriptionId: `sub-internal-${state}`,
+            sessionId: parentId,
+            workspace: '/work/internal',
+          }),
+        },
+      );
+      expect(inactive.status).toBe(503);
+      expect(((await inactive.json()) as { code: string }).code).toBe(
+        'conversation_runtime_unavailable',
+      );
+    }
     expect(gateRuns).toBe(1);
 
     // Same internal runtime without the activity gate must fail closed.
@@ -2069,6 +2133,26 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       snapshot: undefined,
       hasDiagnostic: true,
     });
+    const withSnapshot = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-opts-snapshot',
+          sessionId: 's-opts',
+          workspace: '/work/primary',
+          snapshot: true,
+        }),
+      },
+    );
+    expect(withSnapshot.status).toBe(200);
+    expect(sess.subscribeCalls.at(-1)).toEqual(
+      expect.objectContaining({ snapshot: true }),
+    );
     // Incremental replay must deliver exactly id 2 (seq 2), never id 1.
     const frame2 = await mux.waitForFrame(
       (f) =>

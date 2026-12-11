@@ -34,6 +34,8 @@ class ControlledMuxServer {
     }
   >();
   stripHeaders = false;
+  /** If set, leaves the mux_ready frame pending after headers are returned. */
+  readyBarrier?: Promise<void>;
   mux404 = false;
   /** When set, every request must carry this bearer token. */
   requireBearer: string | undefined;
@@ -150,14 +152,19 @@ class ControlledMuxServer {
         } else {
           req.signal?.addEventListener('abort', markAborted, { once: true });
         }
-        this.push(streamId, {
+        const readyFrame = {
           v: 1,
           type: 'mux_ready',
           data: {
             streamId: this.readyStreamId ?? streamId,
             streamToken: token,
           },
-        });
+        };
+        if (this.readyBarrier) {
+          void this.readyBarrier.then(() => this.push(streamId, readyFrame));
+        } else {
+          this.push(streamId, readyFrame);
+        }
         const respHeaders: Record<string, string> = {
           'content-type': 'text/event-stream; charset=utf-8',
         };
@@ -438,6 +445,42 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     transport.dispose();
   });
 
+  it('drains buffered events before propagating an iterator error', async () => {
+    const server = new ControlledMuxServer();
+    server.onPostSubscribe = async (_req, parsed, _streamId, pushFrame) => {
+      pushFrame({
+        v: 1,
+        type: 'mux_event',
+        subscriptionId: parsed['subscriptionId'],
+        event: { v: 1, id: 1, type: 'message_chunk', data: { n: 1 } },
+      });
+      pushFrame({
+        v: 1,
+        type: 'mux_subscription_closed',
+        subscriptionId: parsed['subscriptionId'],
+        reason: 'iterator_error',
+        error: 'bridge iterator failed',
+      });
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return undefined;
+    };
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      server.fetch,
+    );
+    transport.setMultiplexEnabled(true);
+
+    const events: DaemonEvent[] = [];
+    await expect(async () => {
+      for await (const event of transport.subscribeEvents('s-iterator-error')) {
+        events.push(event);
+      }
+    }).rejects.toThrow('bridge iterator failed');
+    expect(events.map((event) => event.id)).toEqual([1]);
+    transport.dispose();
+  });
+
   it('retries once on 404 mux_stream_not_found and preserves business HTTP errors without closing stream', async () => {
     const server = new ControlledMuxServer();
     const transport = new RestSseTransport(
@@ -546,13 +589,64 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
       ),
     ).toBe(true);
 
-    // Subsequent subscriptions skip /events/multiplex once marked unavailable.
-    for await (const _ of degradeClient.subscribeEvents('s-degrade-2')) {
-      /* drain */
+    // A successful legacy handshake permits a new mux probe without
+    // interrupting the fallback stream that already delivered successful data.
+    for await (const ev of degradeClient.subscribeEvents('s-degrade-2')) {
+      degradedEvents.push(ev);
     }
+    expect(degradedEvents).toHaveLength(2);
     expect(
       degradeServer.requests.filter((r) => r.url.endsWith('/events/multiplex')),
+    ).toHaveLength(2);
+  });
+
+  it('recovers multiplexing before announcing a legacy handshake', async () => {
+    const server = new ControlledMuxServer();
+    let firstMux = true;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      async (input, init) => {
+        if (
+          firstMux &&
+          new URL(String(input)).pathname === '/events/multiplex'
+        ) {
+          firstMux = false;
+          throw new TypeError('temporary transport blip');
+        }
+        return server.fetch(input, init);
+      },
+      { idleCloseMs: 0 },
+    );
+    transport.setMultiplexEnabled(true);
+
+    const ctrl = new AbortController();
+    const nextCtrl = new AbortController();
+    let nextSubscription: Promise<unknown> | undefined;
+    for await (const _ of transport.subscribeEvents('s-ready-probe', {
+      signal: ctrl.signal,
+      onEventStreamReady: () => {
+        const next = transport.subscribeEvents('s-after-ready-probe', {
+          signal: nextCtrl.signal,
+          onEventStreamReady: () => nextCtrl.abort(),
+        });
+        nextSubscription = next.next().then(() => next.return());
+        ctrl.abort();
+      },
+    })) {
+      /* drain */
+    }
+    await nextSubscription;
+
+    expect(
+      server.requests.filter((r) => r.url.endsWith('/events/multiplex')),
     ).toHaveLength(1);
+    expect(
+      server.requests.some((r) =>
+        r.url.endsWith('/session/s-after-ready-probe/events'),
+      ),
+    ).toBe(false);
+    transport.dispose();
   });
 
   it('fans out disconnect to all subscribers and coalesces their reconnects onto 1 new stream', async () => {
@@ -1244,7 +1338,7 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     transport.dispose();
   });
 
-  it('honors restSseIdleCloseMs through AutoReconnectTransport including after a reconnect replacement (R2-19)', async () => {
+  it('honors the default idle close through AutoReconnectTransport and its replacements (R2-19)', async () => {
     const server = new ControlledMuxServer();
     const initial = new RestSseTransport(
       'http://daemon.local',
@@ -1256,7 +1350,6 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
       baseUrl: 'http://daemon.local',
       fetch: server.fetch,
       initial,
-      restSseIdleCloseMs: 20,
     });
     wrapped.setMultiplexEnabled(true);
 
@@ -1283,10 +1376,14 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
       server.streams.get('00000000-0000-4000-8000-000000000001')!.aborted,
     ).toBe(true);
 
-    // Force a transport replacement; the configured idle window must survive.
+    // A wrapper-created replacement must not clone an external initial override.
     initial.dispose();
     await runOnce('s-idle-2');
     await new Promise((r) => setTimeout(r, 80));
+    expect(
+      server.streams.get('00000000-0000-4000-8000-000000000002')!.aborted,
+    ).toBe(false);
+    await new Promise((r) => setTimeout(r, 1500));
     expect(
       server.streams.get('00000000-0000-4000-8000-000000000002')!.aborted,
     ).toBe(true);
@@ -1329,6 +1426,189 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     expect(
       server.requests.filter((r) => r.url.endsWith('/events/multiplex')),
     ).toHaveLength(2);
+    transport.dispose();
+  });
+
+  it('times out while waiting for mux_ready and falls back to legacy SSE', async () => {
+    const server = new ControlledMuxServer();
+    server.stripHeaders = true;
+    server.readyBarrier = new Promise<void>(() => {});
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      server.fetch,
+    );
+    transport.setMultiplexEnabled(true);
+    const events: DaemonEvent[] = [];
+    for await (const event of transport.subscribeEvents('s-ready-stall', {
+      connectTimeoutMs: 25,
+    })) {
+      events.push(event);
+    }
+    expect(events).toHaveLength(1);
+    expect(
+      server.requests.some((r) =>
+        r.url.endsWith('/session/s-ready-stall/events'),
+      ),
+    ).toBe(true);
+    expect(
+      server.streams.get('00000000-0000-4000-8000-000000000001')!.aborted,
+    ).toBe(true);
+    transport.dispose();
+  });
+
+  it('honors a joining waiter deadline without cancelling the shared connect', async () => {
+    vi.useFakeTimers();
+    const server = new ControlledMuxServer();
+    server.stripHeaders = true;
+    let releaseReady!: () => void;
+    server.readyBarrier = new Promise<void>((resolve) => {
+      releaseReady = resolve;
+    });
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      server.fetch,
+      { idleCloseMs: 0 },
+    );
+    transport.setMultiplexEnabled(true);
+    const ownerCtrl = new AbortController();
+    let ownerReady!: () => void;
+    const ownerReadyP = new Promise<void>((resolve) => {
+      ownerReady = resolve;
+    });
+    try {
+      const ownerTask = (async () => {
+        for await (const _ of transport.subscribeEvents('s-owner', {
+          signal: ownerCtrl.signal,
+          connectTimeoutMs: 100,
+          onEventStreamReady: () => ownerReady(),
+        })) {
+          /* hold */
+        }
+      })();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const joinerReady = vi.fn();
+      const joinerTask = (async () => {
+        for await (const _ of transport.subscribeEvents('s-joiner', {
+          connectTimeoutMs: 20,
+          onEventStreamReady: joinerReady,
+        })) {
+          /* hold */
+        }
+      })().catch((error: unknown) => error as Error);
+      await vi.advanceTimersByTimeAsync(25);
+      expect(await joinerTask).toHaveProperty('name', 'TimeoutError');
+      expect(joinerReady).not.toHaveBeenCalled();
+
+      releaseReady();
+      await ownerReadyP;
+      expect(
+        server.requests.filter((r) => r.url.endsWith('/events/multiplex')),
+      ).toHaveLength(1);
+      expect(
+        server.streams.get('00000000-0000-4000-8000-000000000001')!.aborted,
+      ).toBe(false);
+      ownerCtrl.abort();
+      await ownerTask;
+    } finally {
+      transport.dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips accepted, epoch and ready callbacks after closing during a pending POST', async () => {
+    const server = new ControlledMuxServer();
+    let resolveSubscribe!: (res: Response) => void;
+    let postStarted!: () => void;
+    const postStartedP = new Promise<void>((resolve) => {
+      postStarted = resolve;
+    });
+    server.onPostSubscribe = () => {
+      postStarted();
+      return new Promise<Response>((resolve) => {
+        resolveSubscribe = resolve;
+      });
+    };
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      server.fetch,
+      { idleCloseMs: 0 },
+    );
+    transport.setMultiplexEnabled(true);
+    const accepted = vi.fn();
+    const onEpoch = vi.fn();
+    const ready = vi.fn();
+    const task = (async () => {
+      for await (const _ of transport.subscribeEvents('s-close-post', {
+        onSseStreamAccepted: accepted,
+        onEpoch,
+        onEventStreamReady: ready,
+      })) {
+        /* hold */
+      }
+    })();
+
+    await postStartedP;
+    const transportInternal = transport as unknown as {
+      multiplexer: { closeStream(): void };
+    };
+    await Promise.resolve();
+    transportInternal.multiplexer.closeStream();
+    resolveSubscribe(
+      new Response(JSON.stringify({ eventEpoch: 'epoch-close' }), {
+        headers: { 'content-type': 'application/json' },
+      }),
+    );
+    await task;
+    expect(accepted).not.toHaveBeenCalled();
+    expect(onEpoch).not.toHaveBeenCalled();
+    expect(ready).not.toHaveBeenCalled();
+    transport.dispose();
+  });
+
+  it('keeps the subscription deadline valid through a stream-not-found retry', async () => {
+    const server = new ControlledMuxServer();
+    let firstPost = true;
+    server.onPostSubscribe = () => {
+      if (firstPost) {
+        firstPost = false;
+        return new Response(
+          JSON.stringify({ error: 'Closed', code: 'mux_stream_not_found' }),
+          { status: 404, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return undefined;
+    };
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      server.fetch,
+      { idleCloseMs: 0 },
+    );
+    transport.setMultiplexEnabled(true);
+    const ctrl = new AbortController();
+    let ready!: () => void;
+    const readyP = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const task = (async () => {
+      for await (const _ of transport.subscribeEvents('s-retry-deadline', {
+        signal: ctrl.signal,
+        connectTimeoutMs: 200,
+        onEventStreamReady: () => ready(),
+      })) {
+        /* hold */
+      }
+    })();
+    await readyP;
+    expect(
+      server.requests.filter((r) => r.url.endsWith('/events/multiplex')),
+    ).toHaveLength(2);
+    ctrl.abort();
+    await task;
     transport.dispose();
   });
 
@@ -1433,7 +1713,7 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
   it('uses the mux_ready frame stream id when the header id is invalid, and rejects when neither is valid (R2-23)', async () => {
     const server = new ControlledMuxServer();
     server.stripHeaders = true;
-    server.readyStreamId = 'not-a-valid-id';
+    server.readyStreamId = 'not a valid id';
     const transport = new RestSseTransport(
       'http://daemon.local',
       undefined,
@@ -1446,7 +1726,10 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
       for await (const _ of transport.subscribeEvents('s-bad-ids')) {
         /* empty */
       }
-    }).rejects.toThrow();
+    }).rejects.toThrow('mux_ready missing');
+    expect(
+      server.requests.filter((r) => r.url.endsWith('/events/multiplex')),
+    ).toHaveLength(1);
     transport.dispose();
 
     // Invalid header but valid frame id: the frame id must drive the POST.
@@ -1643,38 +1926,43 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
       configurable: true,
       writable: true,
     });
-    const baseline = getEventListeners(streamSignal, 'abort').length;
+    try {
+      const baseline = getEventListeners(streamSignal, 'abort').length;
 
-    let releasePost!: () => void;
-    const postGate = new Promise<void>((r) => (releasePost = r));
-    server.onPostSubscribe = async () => {
-      await postGate;
-      return undefined;
-    };
-    const gatedCtrl = new AbortController();
-    const gatedTask = (async () => {
-      for await (const _ of transport.subscribeEvents('s-gated', {
-        signal: gatedCtrl.signal,
-      })) {
-        /* drain */
-      }
-    })();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(getEventListeners(streamSignal, 'abort').length).toBe(baseline + 1);
-    releasePost();
-    await new Promise((r) => setTimeout(r, 20));
-    gatedCtrl.abort();
-    await gatedTask;
-    expect(getEventListeners(streamSignal, 'abort').length).toBe(baseline);
+      let releasePost!: () => void;
+      const postGate = new Promise<void>((r) => (releasePost = r));
+      server.onPostSubscribe = async () => {
+        await postGate;
+        return undefined;
+      };
+      const gatedCtrl = new AbortController();
+      const gatedTask = (async () => {
+        for await (const _ of transport.subscribeEvents('s-gated', {
+          signal: gatedCtrl.signal,
+        })) {
+          /* drain */
+        }
+      })();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(getEventListeners(streamSignal, 'abort').length).toBe(
+        baseline + 1,
+      );
+      releasePost();
+      await new Promise((r) => setTimeout(r, 20));
+      gatedCtrl.abort();
+      await gatedTask;
+      expect(getEventListeners(streamSignal, 'abort').length).toBe(baseline);
 
-    anchorCtrl.abort();
-    await anchorTask;
-    transport.dispose();
-    Object.defineProperty(AbortSignal, 'any', {
-      value: originalAny,
-      configurable: true,
-      writable: true,
-    });
+      anchorCtrl.abort();
+      await anchorTask;
+      transport.dispose();
+    } finally {
+      Object.defineProperty(AbortSignal, 'any', {
+        value: originalAny,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 
   it('rejects with DaemonTransportClosedError and aborts the physical stream when disposed mid-connect (R2-29)', async () => {

@@ -17,6 +17,7 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let outerConnection: any;
+let paneConnection: any;
 let sessionsState: any[];
 const PaneSessionContext = React.createContext<string | undefined>(undefined);
 const client = { getStandaloneSession: vi.fn() };
@@ -35,9 +36,8 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   }),
   useSession: () => ({
     connection: {
-      status: 'connected',
+      ...paneConnection,
       sessionId: React.useContext(PaneSessionContext),
-      error: undefined,
     },
   }),
   useSessions: () => ({
@@ -143,6 +143,7 @@ describe('SplitView outer SSE suspension', () => {
         workspaces: [{ id: 'a', cwd: '/wsA', primary: true, trusted: true }],
       },
     };
+    paneConnection = { status: 'connected', error: undefined };
   });
 
   afterEach(() => {
@@ -191,6 +192,22 @@ describe('SplitView outer SSE suspension', () => {
     act(() => root!.unmount());
     root = null;
     expect(suspended).toBe(false);
+  });
+
+  it('resumes the outer stream when the connected outer pane disconnects and reconnects', async () => {
+    render(['s1', 's2']);
+    await flush();
+    expect(suspended).toBe(true);
+
+    paneConnection.status = 'disconnected';
+    rerender(['s1', 's2']);
+    await flush();
+    expect(suspended).toBe(false);
+
+    paneConnection.status = 'connected';
+    rerender(['s1', 's2']);
+    await flush();
+    expect(suspended).toBe(true);
   });
 
   it('resumes the outer stream when the outer pane crashes into its ErrorBoundary', async () => {

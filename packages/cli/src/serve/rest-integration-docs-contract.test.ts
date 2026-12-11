@@ -17,6 +17,12 @@ import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { SERVE_CAPABILITY_REGISTRY } from './capabilities.js';
 import {
+  DEFAULT_HEARTBEAT_INTERVAL_MS,
+  MAX_SUBSCRIPTIONS_PER_MUX_STREAM,
+  SUBSCRIPTION_ID_RE,
+  WRITER_IDLE_FORCE_CLOSE_GRACE_MS,
+} from './routes/sse-events-multiplex.js';
+import {
   RESTORE_LOAD_REQUEST_FIELDS,
   RESTORE_RESUME_REQUEST_FIELDS,
 } from './routes/restore-request-fields.js';
@@ -980,6 +986,20 @@ describe('REST integration documentation contract', () => {
     expect(protocol).toContain(`more than ${MAX_BATCH_WORKSPACES} selectors`);
     expect(protocol).toContain(`longer than ${MAX_SELECTOR_CHARS} characters`);
     expect(protocol).toContain(`exceeding ${MAX_MEMBER_BYTES / 1024} KiB`);
+  });
+
+  it('publishes the runtime-owned multiplex bounds in the protocol prose', () => {
+    const protocol = readFileSync(PROTOCOL, 'utf8');
+    expect(protocol).toContain(SUBSCRIPTION_ID_RE.source);
+    expect(protocol).toContain(
+      `per stream at \`${MAX_SUBSCRIPTIONS_PER_MUX_STREAM}\``,
+    );
+    expect(protocol).toContain(
+      `${DEFAULT_HEARTBEAT_INTERVAL_MS / 1000} s \`: heartbeat\``,
+    );
+    expect(protocol).toContain(
+      `${WRITER_IDLE_FORCE_CLOSE_GRACE_MS / 1000} s forced-close backstop`,
+    );
   });
 
   it('still sees the bulk of the route surface', () => {

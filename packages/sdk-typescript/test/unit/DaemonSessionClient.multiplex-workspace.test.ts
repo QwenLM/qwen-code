@@ -17,7 +17,7 @@ function jsonResponse(status: number, body: unknown): Response {
 }
 
 describe('DaemonSessionClient multiplexed workspace attribution', () => {
-  it('carries workspace on the multiplexed subscription POST for a workspace session and omits it for a standalone session', async () => {
+  it('carries workspace only for workspace sessions, even when standalone metadata has a directory', async () => {
     const encoder = new TextEncoder();
     const posts: Array<Record<string, unknown>> = [];
     const fetchImpl = vi.fn(
@@ -66,7 +66,7 @@ describe('DaemonSessionClient multiplexed workspace attribution', () => {
       },
     ) as unknown as typeof globalThis.fetch;
 
-    for (const workspaceCwd of ['/work/scoped', undefined]) {
+    for (const sourceType of ['workspace', 'standalone'] as const) {
       const client = new DaemonClient({
         baseUrl: 'http://daemon',
         fetch: fetchImpl,
@@ -79,7 +79,10 @@ describe('DaemonSessionClient multiplexed workspace attribution', () => {
         client,
         session: {
           sessionId: 's-mux',
-          ...(workspaceCwd ? { workspaceCwd } : {}),
+          workspaceCwd: '/work/scoped',
+          ...(sourceType === 'standalone'
+            ? { sourceType, context: { kind: 'standalone' as const } }
+            : {}),
           attached: true,
           clientId: 'client-mux',
         },
