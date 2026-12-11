@@ -37,6 +37,7 @@ import {
   getRustPromptTimeScanMinFiles,
   getWarmPromptPrefixCacheStatsForTesting,
   hasRustPromptTimeScanHelper,
+  hasWarmPromptPrefixStateForTesting,
   isMetadataReanchorRecord,
   isPromptTimeSidecarEligibleForFastPath,
   isRustPromptTimeScanDisabled,
@@ -54,6 +55,7 @@ import {
   verifyAndExtendPromptPrefixSha256,
   type PromptScanNode,
   type SessionPromptTimeScanSpawn,
+  type WarmPromptPrefixState,
 } from './session-prompt-time-scanner.js';
 import {
   buildPromptUuidBloom,
@@ -66,7 +68,11 @@ import {
   setSessionScannerExecFileForTesting,
   type SessionScannerExecFile,
 } from './session-scanner.js';
-import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
+import {
+  OpenSslPrefixChunkHasher,
+  PREFIX_CHUNK_SIZE,
+  Sha256Incremental,
+} from './session-transcript-prefix-hash.js';
 import {
   SessionTranscriptPageTooLargeError,
   SessionTranscriptReader,
@@ -2415,3 +2421,135 @@ describeRealHelper(
     });
   },
 );
+
+describe('warm prompt prefix cache bounds', () => {
+  const MAX_ENTRIES = 256;
+  const MAX_BYTES = 8 * 1024 * 1024;
+  const BASE_BYTES = 256;
+
+  const mkState = (ino: number, fullChunks: number): WarmPromptPrefixState => {
+    const totalLength = fullChunks * PREFIX_CHUNK_SIZE;
+    return {
+      dev: 1,
+      ino,
+      snapshotSize: totalLength,
+      chunkState: {
+        chunkSize: PREFIX_CHUNK_SIZE,
+        totalLength,
+        fullChunkHashes: Buffer.alloc(fullChunks * 32),
+        chunkRoot: 'a'.repeat(64),
+        tailMidstate: Sha256Incremental.create().exportMidstate(),
+      },
+    };
+  };
+
+  beforeEach(() => {
+    clearWarmPromptPrefixCache();
+  });
+
+  afterEach(() => {
+    clearWarmPromptPrefixCache();
+  });
+
+  it('evicts the oldest entries once the entry cap is exceeded', () => {
+    for (let i = 0; i < MAX_ENTRIES + 44; i++) {
+      rememberWarmPromptPrefixState(`/repo/s-${i}.jsonl`, mkState(i + 1, 1));
+    }
+    const stats = getWarmPromptPrefixCacheStatsForTesting();
+    expect(stats.entries).toBe(MAX_ENTRIES);
+    expect(stats.bytes).toBe(MAX_ENTRIES * (BASE_BYTES + 32));
+    // The 44 oldest keys are gone; the boundary and newest survive.
+    for (let i = 0; i < 44; i++) {
+      expect(hasWarmPromptPrefixStateForTesting(`/repo/s-${i}.jsonl`)).toBe(
+        false,
+      );
+    }
+    expect(hasWarmPromptPrefixStateForTesting('/repo/s-44.jsonl')).toBe(true);
+    expect(
+      hasWarmPromptPrefixStateForTesting(`/repo/s-${MAX_ENTRIES + 43}.jsonl`),
+    ).toBe(true);
+  });
+
+  it('evicts on the byte cap even while under the entry cap', () => {
+    // 2048 full chunks => 64 KiB + 256 B per entry; seeding 140 entries stays
+    // strictly below the 256-entry cap so every eviction is driven solely by
+    // the 8 MiB byte budget.
+    const perEntry = BASE_BYTES + 2048 * 32;
+    const seeded = 140;
+    expect(seeded).toBeLessThan(MAX_ENTRIES);
+    for (let i = 0; i < seeded; i++) {
+      rememberWarmPromptPrefixState(
+        `/repo/big-${i}.jsonl`,
+        mkState(i + 1, 2048),
+      );
+    }
+    const stats = getWarmPromptPrefixCacheStatsForTesting();
+    expect(stats.bytes).toBeLessThanOrEqual(MAX_BYTES);
+    expect(stats.entries).toBe(Math.floor(MAX_BYTES / perEntry));
+    expect(stats.entries).toBeLessThan(seeded);
+    expect(stats.bytes).toBe(stats.entries * perEntry);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/big-0.jsonl')).toBe(false);
+    expect(
+      hasWarmPromptPrefixStateForTesting(`/repo/big-${seeded - 1}.jsonl`),
+    ).toBe(true);
+  });
+
+  it('accepts an exact-budget state and rejects an oversize state without disturbing entries already cached', () => {
+    const exactBudgetChunks = (MAX_BYTES - BASE_BYTES) / 32;
+    rememberWarmPromptPrefixState(
+      '/repo/exact.jsonl',
+      mkState(1, exactBudgetChunks),
+    );
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: MAX_BYTES,
+    });
+    expect(hasWarmPromptPrefixStateForTesting('/repo/exact.jsonl')).toBe(true);
+
+    clearWarmPromptPrefixCache();
+    rememberWarmPromptPrefixState('/repo/keep.jsonl', mkState(2, 1));
+    rememberWarmPromptPrefixState(
+      '/repo/huge.jsonl',
+      mkState(3, exactBudgetChunks + 1),
+    );
+    // Rejecting up front matters: relying on the eviction loop instead would
+    // insert the oversize state and then evict the whole cache, including the
+    // unrelated entry that was already warm.
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: BASE_BYTES + 32,
+    });
+    expect(hasWarmPromptPrefixStateForTesting('/repo/huge.jsonl')).toBe(false);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/keep.jsonl')).toBe(true);
+  });
+
+  it('does not double-count bytes when re-remembering or clearing a path', () => {
+    rememberWarmPromptPrefixState('/repo/a.jsonl', mkState(1, 1));
+    expect(getWarmPromptPrefixCacheStatsForTesting().bytes).toBe(
+      BASE_BYTES + 32,
+    );
+    // Same path, larger state: replaces rather than accumulates.
+    rememberWarmPromptPrefixState('/repo/a.jsonl', mkState(1, 3));
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: BASE_BYTES + 96,
+    });
+    // Re-remembering also refreshes recency, so a later insert evicts the
+    // other path rather than this one.
+    rememberWarmPromptPrefixState('/repo/b.jsonl', mkState(2, 1));
+    rememberWarmPromptPrefixState('/repo/a.jsonl', mkState(1, 3));
+    // One insert past the cap: exactly one eviction, which must take the
+    // least-recently-used 'b' rather than the refreshed 'a'.
+    for (let i = 0; i < MAX_ENTRIES - 1; i++) {
+      rememberWarmPromptPrefixState(`/repo/f-${i}.jsonl`, mkState(i + 3, 1));
+    }
+    expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(MAX_ENTRIES);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/b.jsonl')).toBe(false);
+    expect(hasWarmPromptPrefixStateForTesting('/repo/a.jsonl')).toBe(true);
+    clearWarmPromptPrefixCache();
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 0,
+      bytes: 0,
+    });
+  });
+});
