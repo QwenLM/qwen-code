@@ -191,7 +191,7 @@ describe('appending a transaction with the bodies the authority parsed', () => {
 
     const [lost, resent, next] = journal.appends.slice(-3);
     expect(resent!.records).toBe(lost!.records);
-    expect(resent!.parsed).toEqual(lost!.parsed);
+    expect(resent!.parsed).toBe(lost!.parsed);
     expect(next!.parsed!.marker.previousCommitDigest).toBe(
       resent!.parsed!.commitDigest,
     );
