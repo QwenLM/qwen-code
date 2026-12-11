@@ -2501,8 +2501,10 @@ function testBootstrapBridgeConfiguration() {
     'allow-install-update',
     'allow-open-download-page',
     'allow-open-logs',
+    'allow-request-turn-notification-authorization',
     'allow-reset-conversations-dir',
     'allow-restart-runtime',
+    'allow-show-turn-notification',
   ]);
 
   // Declaring an app ACL manifest makes every app command opt-in, so one that
@@ -2569,8 +2571,9 @@ function testBootstrapBridgeConfiguration() {
   });
   assert.deepEqual(webShellCapability.windows, ['main']);
   // The daemon-served page reaches the external-URL opener, the zoom
-  // shortcut, and the desktop Conversations-folder setting (#19428). The
-  // workspace, updater, and log commands stay bootstrap-only.
+  // shortcut, the macOS host turn notifications (asking for authorization
+  // and posting one), and the desktop Conversations-folder setting
+  // (#19428). The workspace, updater, and log commands stay bootstrap-only.
   assert.deepEqual(webShellCapability.permissions, [
     'core:window:allow-start-dragging',
     {
@@ -2578,6 +2581,8 @@ function testBootstrapBridgeConfiguration() {
       allow: [{ url: 'http://*' }, { url: 'https://*' }, { url: 'mailto:*' }],
     },
     'allow-change-zoom',
+    'allow-request-turn-notification-authorization',
+    'allow-show-turn-notification',
     'allow-choose-conversations-dir',
     'allow-conversations-dir-state',
     'allow-reset-conversations-dir',
@@ -2586,6 +2591,14 @@ function testBootstrapBridgeConfiguration() {
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
   assert.match(main, /hidden_title\(true\)/);
   assert.match(main, /initialization_script\(MACOS_TITLEBAR_INIT_SCRIPT\)/);
+  // The Web Shell routes turn notifications through the macOS host only when
+  // the host says it is macOS; without this flag it falls back to Web
+  // Notifications, which WKWebView never grants.
+  assert.match(main, /initialization_script\(MACOS_PLATFORM_INIT_SCRIPT\)/);
+  assert.match(
+    main,
+    /const MACOS_PLATFORM_INIT_SCRIPT: &str =\s*"window\.__QWEN_CODE_DESKTOP_PLATFORM__ = 'macos';";/,
+  );
 }
 
 function testZoomHotkeyScript() {

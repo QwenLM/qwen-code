@@ -11,8 +11,10 @@ const COMMANDS: &[&str] = &[
     "install_update",
     "open_download_page",
     "open_logs",
+    "request_turn_notification_authorization",
     "reset_conversations_dir",
     "restart_runtime",
+    "show_turn_notification",
 ];
 
 fn main() {
