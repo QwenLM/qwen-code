@@ -20,8 +20,15 @@ function expectWrappedMetadataLayout(
   row: Rectangle,
   more: Rectangle,
   label: string,
+  title: Rectangle,
 ): void {
   expect(more.height, label).toBeCloseTo(26, 1);
+  // Containment alone passes for a slot stretched across both lines. The
+  // actions belong to line 1, so the button's centre must sit on the title's.
+  expect(
+    Math.abs(more.y + more.height / 2 - (title.y + title.height / 2)),
+    `${label}: More actions must be centred on the title line`,
+  ).toBeLessThanOrEqual(BROWSER_LAYOUT_TOLERANCE_PX);
   for (const box of [...boxes, more]) {
     expect(box.x, label).toBeGreaterThanOrEqual(
       row.x - BROWSER_LAYOUT_TOLERANCE_PX,
@@ -128,12 +135,18 @@ test.describe('Chromium CDP drawer gestures', () => {
       expect(titleBox.width).toBeGreaterThan(150);
       const prButton = row.locator('button[data-web-shell-pr-badge]');
       await expect(prButton).toBeVisible();
-      await prButton.dblclick();
-      await expect(
-        sidebar.getByRole('textbox', { name: /^Rename:/ }),
-      ).toHaveCount(0);
+      // Double-click rename is disabled on touch rows, and the badge only
+      // becomes a button on touch, so a rename assertion here cannot fail —
+      // the badge's dblclick exclusion is witnessed on the fine-pointer anchor
+      // branch in WebShellSidebar.session-pinning.test.tsx instead. What this
+      // spec can pin is that the gesture opens the sheet without navigating to
+      // another session; drawer survival is asserted after Escape below, since
+      // the modal sheet marks the drawer aria-hidden while it is open.
       const sheet = page.locator('[data-web-shell-session-action-sheet]');
+      const hrefBefore = page.url();
+      await prButton.dblclick();
       await expect(sheet).toBeVisible();
+      expect(page.url()).toBe(hrefBefore);
       await sheet.press('Escape');
       await expect(sheet).toHaveCount(0);
       await row
@@ -481,6 +494,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       crowdedRowBox,
       crowdedMoreBox,
       'embedded-crowded-density',
+      scheduledTitleBox,
     );
     // The capsule's right edge is clickable at its centre, not its corners.
     const position = {
@@ -603,6 +617,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       rowBounds,
       moreBounds,
       'embedded-continuation-density',
+      titleBounds,
     );
     await continuationGoal.click({ trial: true });
     await continuationMore.tap();
@@ -672,6 +687,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       loadingOnlyBox,
       loneLoadingMoreBox,
       'embedded-loading-only-density',
+      loadingOnlyTitle,
     );
 
     const statusOnlyTitle = recent
@@ -770,6 +786,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       fitRowBox,
       fitMoreBox,
       'embedded-280-two-line',
+      fitTitleBox,
     );
     expect(fitMoreBox.height).toBeCloseTo(26, 1);
     expect(fitActionBox.y + fitActionBox.height).toBeLessThanOrEqual(
@@ -1019,14 +1036,22 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         .locator('..');
       const pr = candidateRow.locator('button[data-web-shell-pr-badge]');
       const goal = candidateRow.getByTestId('session-goal-marker');
-      if (metadata.statusClass === 'sessionLoading') {
+      // Every dense row merges its running indicator into the left slot, so the
+      // right spinner must be gone on all of them — and a running row must still
+      // carry the left dot, or the merge silently dropped the state entirely.
+      await expect(
+        candidateRow.locator('[class*="sessionLoading"]'),
+      ).toHaveCount(0);
+      if (metadata.state.hasActivePrompt) {
         await expect(
           candidateRow.locator('[data-web-shell-session-running]'),
         ).toBeVisible();
-        await expect(
-          candidateRow.locator('[class*="sessionLoading"]'),
-        ).toHaveCount(0);
       } else {
+        await expect(
+          candidateRow.locator('[data-web-shell-session-running]'),
+        ).toHaveCount(0);
+      }
+      if (metadata.statusClass !== 'sessionLoading') {
         const status = candidateRow.locator(
           `[class*="${metadata.statusClass}"]`,
         );
@@ -1087,6 +1112,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         rowBox,
         moreBox,
         metadata.sessionId,
+        titleBox,
       );
       const actionBox = await candidateRow
         .locator('[class*="sessionActions"]')

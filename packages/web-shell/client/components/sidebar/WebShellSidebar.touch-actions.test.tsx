@@ -1080,7 +1080,7 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     active.sessions = [
       makeSession('plain-branch', {
         displayName: 'Plain branch session',
-        branch: { name: 'feat/plain-branch' },
+        branch: { name: 'feat/plain-branch', baseBranch: 'main' },
       }),
     ];
     active.data = active.sessions;
@@ -1148,6 +1148,71 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
       bgRow!.querySelector('[data-web-shell-session-background-running]'),
     ).not.toBeNull();
     expect(bgRow!.querySelector('[class*="sessionLoading"]')).toBeNull();
+  });
+
+  it('keeps the right spinner when an unread row resumes active work, because the unread dot owns the left slot', async () => {
+    setTouchMedia(true);
+    const session = {
+      sessionId: 'work-unread',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Work unread mobile',
+    };
+    const props = {
+      mobileOpen: true,
+      layout: 'rail' as const,
+      containerWidth: 390,
+    };
+    const row = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+      ).find((r) => r.textContent?.includes('Work unread mobile'));
+
+    // Negative control first: active work without an unread marker keeps the
+    // left dot as the carrier and renders no right spinner.
+    active.sessions = [
+      {
+        ...session,
+        hasActivePrompt: false,
+        activeWorkState: 'active' as const,
+      },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(
+      row()?.querySelector('[data-web-shell-session-active-work]'),
+    ).not.toBeNull();
+    expect(row()?.querySelector('[class*="sessionLoading"]')).toBeNull();
+
+    // Promote the row to unread through a real running->idle transition.
+    active.sessions = [{ ...session, hasActivePrompt: true }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    active.sessions = [
+      {
+        ...session,
+        hasActivePrompt: false,
+        activeWorkState: 'active' as const,
+      },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+
+    const unreadRow = row();
+    expect(unreadRow).toBeDefined();
+    expect(
+      unreadRow!.querySelector('[data-web-shell-session-completed-unread]'),
+    ).not.toBeNull();
+    // The unread dot displaced the active-work dot, so the row would carry no
+    // running cue at all if the right spinner were suppressed too.
+    expect(
+      unreadRow!.querySelector('[data-web-shell-session-active-work]'),
+    ).toBeNull();
+    expect(
+      unreadRow!.querySelector('[class*="sessionLoading"]'),
+    ).not.toBeNull();
   });
 
   it('activates data-narrow on 390px/320px rail drawers with 36px actions, merges running indicators, and puts PR/worktree in a second line', async () => {
@@ -1354,5 +1419,138 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     } finally {
       matchesSpy.mockRestore();
     }
+  });
+
+  it('keeps mouse hover details and the rail-hint gate open on a coarse-pointer docked sidebar', async () => {
+    // Pointer capability alone must not suppress hover surfaces: an iPad with a
+    // trackpad or a Surface in tablet mode reports a coarse primary pointer, and
+    // WorkspaceDetailsTooltip / SessionDetailsTooltip have no sheet equivalent.
+    // The rail arm below witnesses the component gate with :focus-visible
+    // stubbed; the real app does not render that label on keyboard focus on any
+    // pointer type, a pre-existing gap measured on a real daemon and recorded in
+    // the design doc rather than claimed here.
+    setTouchMedia(true);
+    active.sessions = [makeSession('alpha', { displayName: 'Alpha session' })];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: false,
+      layout: 'rail',
+      containerWidth: 1280,
+    });
+    await flushSidebar();
+
+    const row = container.querySelector<HTMLElement>(
+      '[role="button"][tabindex="0"]',
+    )!;
+    await act(async () => {
+      row.dispatchEvent(
+        makePointerEvent('pointerover', { pointerType: 'mouse' }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
+
+    const homeButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const matchesSpy = vi.spyOn(homeButton, 'matches').mockReturnValue(true);
+    try {
+      act(() => {
+        homeButton.focus();
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        'Home',
+      );
+    } finally {
+      matchesSpy.mockRestore();
+    }
+
+    // Negative control: opening the drawer on the same coarse host suppresses
+    // both again, so the two survivals above are caused by the drawer-only gate.
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+    });
+    await flushSidebar();
+    const drawerRow = container.querySelector<HTMLElement>(
+      '[role="button"][tabindex="0"]',
+    )!;
+    await act(async () => {
+      drawerRow.dispatchEvent(
+        makePointerEvent('pointerover', { pointerType: 'mouse' }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-content]'),
+    ).toBeNull();
+    const drawerHome = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const drawerMatches = vi.spyOn(drawerHome, 'matches').mockReturnValue(true);
+    try {
+      act(() => {
+        drawerHome.focus();
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+    } finally {
+      drawerMatches.mockRestore();
+    }
+  });
+
+  it('keeps the PR badge an external anchor when the host config cannot show PR details in the sheet', async () => {
+    // The sheet renders its PR card only under showDetails, so a host that
+    // narrows sessionActions.items to pin/archive must not get a button that
+    // opens a sheet with no way to reach the PR.
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Alpha with PR',
+        prs: [
+          {
+            number: 19802,
+            url: 'https://github.com/o/r/pull/19802',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+      sessionActions: { items: ['pin', 'archive'] },
+    });
+    await flushSidebar();
+
+    expect(
+      container.querySelector('button[data-web-shell-pr-badge]'),
+    ).toBeNull();
+    const anchor = container.querySelector<HTMLAnchorElement>(
+      'a[data-web-shell-pr-badge]',
+    );
+    expect(anchor).not.toBeNull();
+    expect(anchor?.getAttribute('href')).toBe(
+      'https://github.com/o/r/pull/19802',
+    );
+
+    // Positive control: the default item set includes details, so the same
+    // fixture renders the in-app button instead.
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+    });
+    await flushSidebar();
+    expect(
+      container.querySelector('button[data-web-shell-pr-badge]'),
+    ).not.toBeNull();
+    expect(container.querySelector('a[data-web-shell-pr-badge]')).toBeNull();
   });
 });

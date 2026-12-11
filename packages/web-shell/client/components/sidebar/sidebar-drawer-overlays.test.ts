@@ -18,7 +18,9 @@ const escapeEvent = (target: EventTarget) => {
 const touchEvent = (target: EventTarget) => {
   const event = new Event('touchmove', { bubbles: true, cancelable: true });
   Object.defineProperty(event, 'target', { value: target });
-  return event;
+  // jsdom has no TouchEvent constructor; the guard reads only `target` and
+  // `composedPath()`, both of which Event provides.
+  return event as unknown as TouchEvent;
 };
 
 function owners(overrides: Record<string, unknown> = {}) {

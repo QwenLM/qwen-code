@@ -146,4 +146,55 @@ describe('App drawer nested overlay guards', () => {
       host.remove();
     }
   });
+
+  it('keeps Escape for an open submenu portaled into a shadow root while the sidebar stays in the light DOM', async () => {
+    // `shadowDom: { portals: true }` mounts overlays into a shadow root on a
+    // light-DOM host. document.querySelector cannot see inside it, and the
+    // sidebarRoot fallback does not fire because only portals are shadowed.
+    const host = document.createElement('div');
+    host.dataset.webShellShadowHost = 'portals';
+    document.body.appendChild(host);
+    const shadowRoot = host.attachShadow({ mode: 'open' });
+    const portalRoot = document.createElement('div');
+    portalRoot.dataset.webShellPortalRoot = '';
+    shadowRoot.appendChild(portalRoot);
+    const subMenu = document.createElement('div');
+    subMenu.setAttribute('data-slot', 'dropdown-menu-sub-content');
+    subMenu.setAttribute('data-state', 'open');
+    portalRoot.appendChild(subMenu);
+
+    const owners = {
+      sidebarRoot: undefined,
+      pendingApproval: false,
+      artifactFullscreen: false,
+      isWebTerminalTarget: () => false,
+      isEditableTarget: () => false,
+    };
+    const escape = () =>
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+    try {
+      // The light-DOM query is blind to it, so the survival below can only come
+      // from resolving the portal root's own root node.
+      expect(
+        document.querySelector('[data-slot="dropdown-menu-sub-content"]'),
+      ).toBeNull();
+      expect(mobileDrawerKeepsEscape(escape(), owners)).toBe(true);
+
+      // Negative control: a closed submenu is not an owner, so the same fixture
+      // hands Escape back to the drawer.
+      subMenu.setAttribute('data-state', 'closed');
+      expect(mobileDrawerKeepsEscape(escape(), owners)).toBe(false);
+
+      // And with the portal host gone entirely, Escape is the drawer's again.
+      subMenu.setAttribute('data-state', 'open');
+      host.remove();
+      expect(mobileDrawerKeepsEscape(escape(), owners)).toBe(false);
+    } finally {
+      host.remove();
+    }
+  });
 });

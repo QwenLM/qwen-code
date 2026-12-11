@@ -58,6 +58,19 @@ export function mobileDrawerKeepsEscape(
   ) {
     return true;
   }
+  // `shadowDom: { portals: true }` mounts overlays into a shadow root whose host
+  // sits in the light DOM, so document.querySelector cannot see them and the
+  // sidebarRoot fallback does not fire when only portals are shadowed. Default
+  // embeddings have no such host and are already covered by the query above.
+  const portalShadowRoot = document.querySelector(
+    '[data-web-shell-shadow-host="portals"]',
+  )?.shadowRoot;
+  if (
+    portalShadowRoot &&
+    portalShadowRoot.querySelector(MOBILE_DRAWER_OPEN_SUBMENU_SELECTOR) !== null
+  ) {
+    return true;
+  }
   const target = (event.composedPath()[0] ??
     event.target) as HTMLElement | null;
   if (

@@ -190,7 +190,9 @@ async function verifyViewportReadability(
       bubbles: true,
       pointerType: 'mouse',
     });
-    await page.waitForTimeout(300);
+    // The popover's own open delay is 300ms; waiting exactly that long would let
+    // a regression mount just after the assertion. Sit well past it.
+    await page.waitForTimeout(600);
     await expect(
       page.locator('[data-web-shell-session-details-content]'),
     ).toHaveCount(0);
@@ -237,6 +239,16 @@ async function verifyViewportReadability(
           moreRight: mRect.right,
           moreWidth: mRect.width,
           hasLoadingSpinner: Boolean(loading),
+          // Merging the running indicators is only correct while the left slot
+          // still carries the state; asserting the right spinner alone would
+          // pass for a row that lost both.
+          leftCarriers: [
+            'data-web-shell-session-running',
+            'data-web-shell-session-active-work',
+            'data-web-shell-session-background-running',
+            'data-web-shell-session-completed-unread',
+            'data-live-starting-session',
+          ].filter((attr) => row.querySelector(`[${attr}]`) !== null),
         };
       });
     });
@@ -273,6 +285,21 @@ async function verifyViewportReadability(
         expect(row.badgeBelowTitle, `${label}: ${row.titleText}`).toBe(true);
       }
     }
+
+    // The fixture's running row must keep exactly one carrier, on the left.
+    const running = geometry.find((row) =>
+      row.titleText.startsWith('Fix native scanner'),
+    );
+    expect(running, `${label}: running fixture row missing`).toBeDefined();
+    expect(running!.leftCarriers, `${label}: running row carriers`).toEqual([
+      'data-web-shell-session-running',
+    ]);
+    // Two fixture sessions carry PRs, so the badge assertions above must not be
+    // silently skipped for every row.
+    expect(
+      geometry.filter((row) => row.badgeTag !== null).length,
+      `${label}: PR badges rendered`,
+    ).toBeGreaterThanOrEqual(2);
 
     if (label === 'iphone13-390') {
       // Multiselect checkboxes must keep clear spacing from the first title character.

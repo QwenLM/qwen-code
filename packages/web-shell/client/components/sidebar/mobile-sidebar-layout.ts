@@ -7,8 +7,12 @@ export const SIDEBAR_ULTRA_NARROW_HOST_WIDTH = 280;
  * `data-narrow` lives inside that coarse block, so the coarse factor decides it.
  */
 export const MOBILE_DRAWER_WIDTH_RATIO = 0.85;
-/** `.railLayout .homeColumn` pads 12px on each inline side. */
-export const RAIL_COLUMN_HORIZONTAL_PADDING = 24;
+/**
+ * Both layouts pad the session column 12px per inline side: `.sidebar` itself
+ * in the plain layout, and `.railLayout .homeColumn` once `.railLayout` zeroes
+ * the aside's own padding.
+ */
+export const SIDEBAR_COLUMN_HORIZONTAL_PADDING = 24;
 
 export interface EffectiveSidebarColumnOptions {
   containerWidth?: number;
@@ -54,9 +58,7 @@ export function computeEffectiveSidebarColumnWidth({
   const columnWidth = railLayout
     ? Math.max(0, drawerWidth - railWidth)
     : drawerWidth;
-  return mobileOpen && railLayout
-    ? Math.max(0, columnWidth - RAIL_COLUMN_HORIZONTAL_PADDING)
-    : columnWidth;
+  return Math.max(0, columnWidth - SIDEBAR_COLUMN_HORIZONTAL_PADDING);
 }
 
 export function isNarrowSidebarColumn(
@@ -89,23 +91,21 @@ export function matchesFocusVisible(element: Element): boolean {
   }
 }
 
+/**
+ * Sole owner of the rail-hint decision. Pointer capability is deliberately not
+ * an input: a coarse-pointer host with a docked rail still has mouse and
+ * keyboard users, and `pointerType` / `:focus-visible` already separate them
+ * from taps. Only an open drawer suppresses the hint outright.
+ */
 export function shouldShowRailNavigationHint(options: {
   mobileOpen: boolean;
-  isTouchActions: boolean;
   trigger: 'pointer' | 'focus';
   pointerType?: string;
   button: HTMLButtonElement | null;
   suppressed: boolean;
 }): boolean {
-  const {
-    mobileOpen,
-    isTouchActions,
-    trigger,
-    pointerType,
-    button,
-    suppressed,
-  } = options;
-  if (mobileOpen || isTouchActions || !button || suppressed) return false;
+  const { mobileOpen, trigger, pointerType, button, suppressed } = options;
+  if (mobileOpen || !button || suppressed) return false;
   if (trigger === 'pointer') {
     return pointerType !== 'touch';
   }

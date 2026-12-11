@@ -1672,7 +1672,7 @@ export function WebShellSidebar({
   const { isTouchActions, useActionSheet } = useTouchSidebarActions(
     Boolean(mobileOpen),
   );
-  const railHintDisabled = Boolean(mobileOpen) || isTouchActions;
+  const railHintDisabled = Boolean(mobileOpen);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- must re-check every render: the hinted button can unmount while deps stay unchanged
   useEffect(() => {
     if (navigationHint === null) return;
@@ -7434,7 +7434,9 @@ export function WebShellSidebar({
           sessionId={session.sessionId}
           compact
           onActivate={
-            useActionSheet && touchActionSheetAvailable
+            useActionSheet &&
+            touchActionSheetAvailable &&
+            sessionActionItems.has('details')
               ? openRowActionSheet
               : undefined
           }
@@ -9907,6 +9909,8 @@ export function WebShellSidebar({
         }
         data-narrow={isNarrowSidebar ? '' : undefined}
         data-ultra-narrow={isUltraNarrowHost ? '' : undefined}
+        // One attribute carries the drawer-OR-coarse union the CSS needs.
+        data-action-sheet={useActionSheet ? '' : undefined}
         style={sidebarStyle}
       >
         {groupMenu && (
@@ -10347,7 +10351,7 @@ export function WebShellSidebar({
             <nav
               ref={railNavRef}
               onPointerOver={(event) => {
-                if (railHintDisabled || event.pointerType !== 'mouse') return;
+                if (event.pointerType !== 'mouse') return;
                 const button = (event.target as Element).closest('button');
                 const suppressed =
                   moreOpen ||
@@ -10363,7 +10367,6 @@ export function WebShellSidebar({
                 setNavigationHint(
                   shouldShowRailNavigationHint({
                     mobileOpen: Boolean(mobileOpen),
-                    isTouchActions,
                     trigger: 'pointer',
                     pointerType: event.pointerType,
                     button,
@@ -10383,7 +10386,6 @@ export function WebShellSidebar({
                 }
               }}
               onFocusCapture={(event) => {
-                if (railHintDisabled) return;
                 const button = event.target.closest('button');
                 const suppressed =
                   moreOpen ||
@@ -10395,7 +10397,6 @@ export function WebShellSidebar({
                 setNavigationHint(
                   shouldShowRailNavigationHint({
                     mobileOpen: Boolean(mobileOpen),
-                    isTouchActions,
                     trigger: 'focus',
                     button,
                     suppressed,
@@ -12106,7 +12107,6 @@ export function WebShellSidebar({
     <SidebarHoverSuppressionContext.Provider
       value={
         Boolean(mobileOpen) ||
-        useActionSheet ||
         sessionMenuOpen ||
         groupMenu !== null ||
         actionSheetTarget !== null

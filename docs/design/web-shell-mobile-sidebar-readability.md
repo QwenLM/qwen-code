@@ -2,7 +2,7 @@
 
 [English](web-shell-mobile-sidebar-readability.md) | [简体中文](web-shell-mobile-sidebar-readability.zh-CN.md)
 
-**Status:** Implemented & Verified (2026-12-11)
+**Status:** Implemented & Verified (2026-12-12)
 
 ## Problem Statement
 
@@ -11,9 +11,10 @@ exposed eight concrete readability, alignment, and iOS touch defects in the Web
 Shell mobile sidebar drawer:
 
 1. **Title collapse, mid-character clipping, duplicate running indicators, and broken narrow detection.**
-   Inside the `85vw` drawer (`331.5px` on iPhone 13, `272px` on iPhone SE) minus
-   the `56px` navigation rail and `24px` column padding, each session row has
-   only `250.5px` (iPhone 13) or `195px` (iPhone SE) of usable width. Multi-PR
+   Inside the `85vw` drawer (`331.5px` on iPhone 13; iPhone SE's `272px` is
+   raised to the `276px` floor) minus the `56px` navigation rail and `24px`
+   column padding, each session row has only `251.5px` (iPhone 13) or `196px`
+   (iPhone SE) of usable width. Multi-PR
    badges (`103–144px`), the right-side running spinner (`~32px`), and the `⋮`
    trigger (`36px`) squeeze titles down to `10.6px` (`"Fi"`) on iPhone 13 and
    `0px` with `45px` horizontal overflow on iPhone SE. `isNarrowSidebar` checked
@@ -36,11 +37,12 @@ Shell mobile sidebar drawer:
    Mobile `.sessionRow` rules override `.selectionRow`'s `padding-inline-start`
    to `16px` even though `.selectionCircle` occupies `4..22px`, causing `-6px`
    overlap onto the first character.
-5. **10px vertical misalignment of `⋮` (`More actions`) buttons.**
+5. **10px inline-end misalignment of `⋮` (`More actions`) buttons.**
    Desktop `.sessionMetaSlot:not(:has(.sessionLoading, ...))` adds
    `padding-inline-end: 10px` for absolute-positioned hover alignment. Under
    mobile static positioning this shifts plain idle rows' `⋮` button `10px`
-   left relative to running/git rows.
+   toward the start edge relative to running/git rows, so the buttons' right
+   edges no longer line up in a column.
 6. **Desktop `SessionDetailsTooltip` popping into the 58px right backdrop slit.**
    `SidebarHoverSuppressionContext` did not include `mobileOpen` or
    `useActionSheet`, allowing external pointers or synthetic mouse events to
@@ -81,6 +83,12 @@ Shell mobile sidebar drawer:
 - Refactoring `SessionPrBadge` tooltip internal derivation beyond adding the
   optional activation callback and keeping edits minimal around in-flight PR
   `#19922`.
+- **Archived-session rows keep the external PR anchor.** The archived list
+  renders its own inline export / restore / delete controls and has no
+  `SessionActionSheet` model — the sheet's items are built for active, recent
+  and standalone sessions only. Wiring an archived sheet would mean a new item
+  branch on a surface outside these eight defects, so a badge tap there still
+  opens GitHub. Only the active session rows route taps into the sheet.
 
 ## Proposed Solution
 
@@ -95,8 +103,10 @@ Shell mobile sidebar drawer:
     consumer lives. The caller passes the already-resolved custom properties
     (`SIDEBAR_MIN_WIDTH` plus the rail, and `getSidebarMaxWidth()`), so the
     helper introduces no second source of truth for the drawer bounds. It then
-    subtracts `SIDEBAR_RAIL_WIDTH` (`56px`) when `railLayout` is active and the
-    home column's inline padding (`12px` per side, `24px` total).
+    subtracts `SIDEBAR_RAIL_WIDTH` (`56px`) when `railLayout` is active, and the
+    column's inline padding (`12px` per side, `24px` total) in **both** layouts:
+    `.sidebar` itself carries it in the plain layout, and `.railLayout` zeroes
+    the aside's padding and moves it onto `.homeColumn`.
   - `isNarrowSidebar` activates whenever the effective column width is
     `<= 280px`: iPhone SE `320px` (drawer floored to `276px`, column `196px`) and
     iPhone 13 `390px` (drawer `331.5px`, column `251.5px`) qualify, while a
@@ -138,18 +148,39 @@ Shell mobile sidebar drawer:
   instead of `<a href target="_blank">`, preventing accidental navigation and
   iOS Safari link-preview hijacking. Clicking stops propagation and invokes
   `onActivate(event.currentTarget)`.
-- In `WebShellSidebar.tsx`, pass `onActivate={openRowActionSheet}` when
-  `useActionSheet && touchActionSheetAvailable`. Desktop/non-touch callers pass
-  no `onActivate` and keep the external link behavior unchanged.
+- The button branch keeps the anchor's "open in a new tab" gestures: a
+  middle-click (`auxclick` with `button === 1`) and any modified click
+  (Cmd/Ctrl/Shift/Alt) open the PR through the desktop shell opener, falling back
+  to `window.open(url, '_blank', 'noopener,noreferrer')` outside the packaged
+  shell. A plain click opens the sheet.
+- In `WebShellSidebar.tsx`, pass `onActivate={openRowActionSheet}` only when
+  `useActionSheet && touchActionSheetAvailable && sessionActionItems.has('details')`.
+  The sheet renders its PR card under `showDetails`, so a host that narrows
+  `sessionActions.items` to e.g. `['pin', 'archive']` must keep the external
+  anchor rather than get a button that opens a sheet with no way to reach the PR.
+  Desktop/non-touch callers pass no `onActivate` and keep the link unchanged.
 
 ### 3. Disable Rail `navigationHint` in Mobile/Touch and Require `:focus-visible`
 
-- Extract `shouldShowRailNavigationHint()` into `mobile-sidebar-layout.ts`.
-- Suppress `navigationHint` completely when `mobileOpen || isTouchActions`
-  (including clearing stale state in `useLayoutEffect` and gating `Popover`
-  `open`).
-- On desktop `onFocusCapture`, only show the hint when the button matches
+- Extract `shouldShowRailNavigationHint()` into `mobile-sidebar-layout.ts` as the
+  single owner of the decision. Pointer capability is deliberately **not** an
+  input: a coarse-pointer host with a docked rail still has mouse and keyboard
+  users, and `pointerType !== 'touch'` plus `:focus-visible` already separate
+  them from taps. Only an open drawer suppresses the hint outright.
+- `railHintDisabled` is therefore `Boolean(mobileOpen)`, used for clearing stale
+  state and gating the `Popover` surface; the event handlers delegate to the
+  helper instead of repeating the predicate.
+- On `onFocusCapture`, only show the hint when the button matches
   `:focus-visible` (guarded for environments without `:focus-visible` support).
+  **Measured boundary:** in the real app the rail label does not surface on
+  keyboard focus on _either_ pointer type. A three-arm probe on a real daemon
+  (coarse keyboard, coarse pointer, fine-pointer desktop keyboard) showed the
+  predicate deciding `true` with `:focus-visible` matching at event time, while
+  no popover renders — a pre-existing limitation independent of this change.
+  What this change demonstrably restores is the **pointer** path on a coarse
+  docked host: hovering a rail button with a mouse shows its label again, on
+  both Chromium and WebKit. The predicate itself is witnessed by unit tests;
+  the keyboard rendering gap is recorded, not claimed as fixed.
 
 ### 4. Preserve Multiselect Row Padding on Mobile/Touch
 
@@ -161,26 +192,52 @@ Shell mobile sidebar drawer:
 
 ### 5. Align `⋮` (`More actions`) Across All Mobile/Touch Rows
 
-- In `.sidebar.mobileOpen` and `@media (hover: none) and (pointer: coarse)`,
-  explicitly zero `.sessionRow:not(.archivedRow) .sessionMetaSlot`
+- Explicitly zero `.sessionRow:not(.archivedRow) .sessionMetaSlot`
   `padding-inline-end: 0` (outranking the desktop `:not(:has(...))` rule), so
   every row's `⋮` button aligns to the exact same inline-end coordinate.
+- The touch layout constants live in **one** root-level rule set keyed on
+  `.sidebar[data-action-sheet]`, an attribute the component sets from
+  `useActionSheet` — which is exactly `mobileOpen || (pointer: coarse)`. Previously
+  the same declarations were duplicated between a `@media (pointer: coarse)`
+  block and a `.sidebar.mobileOpen` block, where the later copy won by
+  specificity and edits to the coarse copy were dead on the devices that block
+  exists for. The coarse media block now keeps only what is genuinely
+  coarse-specific (the `0.85` drawer clamp, the in-flow action overlay, the
+  `data-narrow` glyph hide and tree indent, and the workspace/group header
+  controls).
 
 ### 6. Suppress Desktop Hover Tooltips in Mobile/Touch Sidebars
 
-- Include `Boolean(mobileOpen) || useActionSheet` in `sidebarHoverSuppressed`
-  provided via `SidebarHoverSuppressionContext.Provider` in
-  `WebShellSidebar.tsx`, suppressing `SessionDetailsTooltip`,
-  `WorkspaceDetailsTooltip`, and `SessionPrBadge` hover popups in mobile
-  drawers and touch mode.
+- Include `Boolean(mobileOpen)` in `sidebarHoverSuppressed` provided via
+  `SidebarHoverSuppressionContext.Provider` in `WebShellSidebar.tsx`, alongside
+  the actually-open competing layers (session menu, group menu, action sheet).
+  This suppresses `SessionDetailsTooltip`, `WorkspaceDetailsTooltip`, and
+  `SessionPrBadge` hover popups while the drawer covers the screen.
+- Pointer capability alone must **not** suppress them: on an iPad with a
+  trackpad or a Surface in tablet mode the primary pointer is coarse for the
+  whole session, and `WorkspaceDetailsTooltip` has no action-sheet equivalent, so
+  keying suppression on `useActionSheet` would make its popover-only content
+  unreachable for mouse and keyboard users. Each tooltip already early-returns
+  on `pointerType === 'touch'`, which is the per-input-modality gate.
+- The row-hover hide rules for `.sessionAttention` / `.sessionContinuation` are
+  scoped to `.sessionMetaSlot` descendants. On two-line rows those pills live in
+  the `.sessionSecondaryMeta` sibling, where the drawer's `opacity: 1` protection
+  cannot reach them; an unscoped descendant hide would erase the only
+  "needs continuation" / "approval needed" cue on a fine-pointer viewport with
+  the drawer open.
 
 ### 7. Deduplicate `primaryItem` and Tighten `SessionActionSheet` PR Card
 
 - In `SessionDetailsTooltip.tsx`, when `isSheet && primaryItem`, pass
-  `{ ...described, items: described.items.filter((item) => item !== primaryItem) }`
-  to `<PrAttentionDetailList />`. `PrAttentionDetailList` already omits empty
+  `{ ...described, items: described.items.filter((item) => item.kind !== primaryItem.kind),
+ariaLabels: described.ariaLabels.filter((label) => label !== primaryItem.label) }`
+  to `<PrAttentionDetailList />`, and build the PR link's sr-only suffix from the
+  same filtered object. Filtering only the visible items would leave the
+  promoted signal re-announced in the adjacent link, so a screen-reader user
+  would still hear it twice. `PrAttentionDetailList` already omits empty
   containers when both `items` and `metaLines` are empty and renders only
-  `metaLines` when no secondary items remain.
+  `metaLines` when no secondary items remain. The popover variant passes
+  `described` through unchanged, so desktop output is identical.
 - Tighten `isSheet` details card padding/gap (`gap-1.5 px-2.5 py-2`) and sheet
   header bottom padding (`pb-1.5`) while preserving `>= 44px` touch button
   targets (`Refresh` and `Merged / closed PRs` toggle).
@@ -194,14 +251,22 @@ Shell mobile sidebar drawer:
   Escape target allowlist, and `preventScroll` `touchmove` allowlist.
 - Also include `[data-slot="dropdown-menu-sub-content"]` in
   `WebShellSidebar.tsx`'s nested-overlay pointer checks.
+- The Escape guard's open-overlay lookup also queries the shadow root of
+  `[data-web-shell-shadow-host="portals"]`. Under `shadowDom: { portals: true }`
+  the overlays mount inside that shadow root while the sidebar stays in the light
+  DOM, so neither `document.querySelector` nor the `sidebarRoot instanceof
+ShadowRoot` fallback can see them. Default embeddings have no such host and are
+  already covered by the document query.
 
 ## Constraints & Risks
 
-- **File-size ratchet:** `WebShellSidebar.tsx` (`12122 / 12124` ceiling) and
-  `App.tsx` (`31377 / 31414` ceiling) must not grow; extracting
+- **File-size ratchet:** measured against `origin/main` at this head,
+  `WebShellSidebar.tsx` is `12118` lines against a `12124` ceiling (net `0` vs
+  main's `12118`, so `6` lines of headroom) and `App.tsx` is `31196` against a
+  `31354` ceiling (net `-42` vs main's `31238`). Extracting
   `mobile-sidebar-layout.ts`, `SessionRowMeta.tsx`, `SelectableSessionRow.tsx`,
-  and `sidebar-drawer-overlays.ts` keeps `App.tsx` at `+0` lines and reduces
-  `WebShellSidebar.tsx` net line count (`-4` lines, `12118` vs `12122`).
+  and `sidebar-drawer-overlays.ts` is what pays for the added behavior without
+  growing either file.
 - **Existing test contracts:** Mobile E2E tests previously asserted desktop-era
   behaviors (e.g., `a[data-web-shell-pr-badge]` in mobile rows, duplicate
   `primaryItem` inside `[data-web-shell-pr-attention-details]`, dual running
@@ -221,20 +286,31 @@ Shell mobile sidebar drawer:
    - `mobile-sidebar-layout.test.ts`: effective column width calculation across
      `320px`, `390px`, `430px`, `260px`, `280px`, `1280px` with/without rail and
      `mobileOpen`; `shouldShowRailNavigationHint()` rules.
-   - `SessionPrBadge.test.tsx`: `onActivate` renders `<button>`, stops
+   - `SessionPrBadge.activation.test.tsx`: `onActivate` renders `<button>`, stops
      propagation, passes trigger element, does not open external URL; omitted
-     `onActivate` preserves `<a href>`.
-   - `SessionDetailsTooltip.test.tsx`: `variant="sheet"` deduplicates
-     `primaryItem` from `<PrAttentionDetailList />` with/without remaining
-     signals and with/without `metaLines`; `variant="tooltip"` unchanged.
+     `onActivate` preserves `<a href>` and does reach the shell opener. Middle-click
+     and each modified click open the PR in a new tab (shell opener, then the
+     `window.open` fallback); a plain click opens the sheet.
+   - `SessionDetailsTooltip.sheet-dedup.test.tsx`: `variant="sheet"` deduplicates
+     `primaryItem` from `<PrAttentionDetailList />` and from the PR link's sr-only
+     suffix, with/without remaining signals and with/without `metaLines`;
+     `variant="popover"` keeps every signal in both places.
    - `WebShellSidebar.touch-actions.test.tsx` & `WebShellSidebar.css.test.ts`:
-     narrow detection on `390px`/`320px` rail drawers, single running indicator,
-     PR badge click opening `SessionActionSheet`, rail `navigationHint`
-     suppressed in mobile/touch and non-`:focus-visible` focus, desktop
-     `SessionDetailsTooltip` suppressed in mobile/touch, CSS rules for ellipsis,
-     multiselect padding, and zeroed `.sessionMetaSlot` `padding-inline-end`.
-   - `AppRuntimeAndPanels.test.tsx`: `[data-slot="dropdown-menu-sub-content"]`
-     allows `touchmove` scrolling and preserves drawer on `Escape`.
+     narrow detection on `390px`/`320px` rail drawers, single running indicator
+     (including an unread row that resumes active work), PR badge click opening
+     `SessionActionSheet`, a restricted `sessionActions.items` keeping the anchor,
+     rail `navigationHint` suppressed in the drawer but alive for mouse and
+     keyboard on a coarse docked host, non-`:focus-visible` focus, desktop
+     `SessionDetailsTooltip` suppressed in the drawer, CSS rules for ellipsis,
+     multiselect padding, zeroed `.sessionMetaSlot` `padding-inline-end`, and the
+     meta-slot scoping of the attention/continuation hover hide.
+   - `WebShellSidebar.rtl.css.test.ts`: logical-property values for the drawer,
+     ultra-narrow and narrow-tree rules, plus a sweep asserting no physical inline
+     property anywhere in the touch layout.
+   - `AppRuntimeAndPanels.drawer-overlays.test.tsx`:
+     `[data-slot="dropdown-menu-sub-content"]` allows `touchmove` scrolling and
+     preserves the drawer on `Escape`, on a real Radix submenu, and when the
+     submenu is portaled into a shadow root.
 2. **Mobile E2E & Dual-Engine Before/After Visual Evidence:**
    - Run Playwright on both `mobile-chromium` and Docker `mobile-webkit` at
      `390×844` (iPhone 13) and `320×568` (iPhone SE).
@@ -281,6 +357,84 @@ restored byte-for-byte). The same round also pins badge-opened sheet focus: an
 E2E assertion now checks that a sheet opened from a PR badge returns focus to
 that badge on Escape, mirroring the More-trigger contract.
 
-Verification at this head: 639 unit tests across 16 files
+Scope of that parity: it restores the glyph on touch rows that are **not**
+narrow. `.sidebar.mobileOpen[data-narrow] .sessionGitIcon { display: none }` still
+applies inside the coarse block, so `390px` and `320px` drawers deliberately hide
+the decoration to give the title its width; the `430px` drawer is the wide case
+where the glyph shows. The witness renders at `430px` for that reason — jsdom
+cannot evaluate the media query or the `data-narrow` cascade, so the narrow hide
+is pinned by the stylesheet assertions instead.
+
+Verification at that round's head: 639 unit tests across 16 files
 (including the new plain-branch glyph case), readability spec 3/3 on Chromium,
 and `git status` clean after the single-file change.
+
+## Round 6 — Review Closure (2026-12-12)
+
+Twelve review findings were closed in this pass. Two were correctness defects in
+the shipped diff:
+
+- **R2-1 (Critical).** The two-line attention/continuation pills moved into
+  `.sessionSecondaryMeta`, but the fine-pointer row-hover hide was an unscoped
+  descendant selector, so hovering a non-running row in a narrowed desktop
+  drawer erased its only status cue. Both hide selectors now require a
+  `.sessionMetaSlot` ancestor. `.sessionGitIcon` and `.sessionLoading` were
+  checked and are unaffected: they render inside the meta slot in both layouts.
+- **R2-2 (Critical).** `onActivate` was supplied whenever a sheet existed, not
+  when the sheet could show PR details, turning the badge into a dead button for
+  hosts that narrow `sessionActions.items`. The condition now also requires
+  `sessionActionItems.has('details')`.
+
+The remaining ten were behavior regressions, deduplication, and test/doc drift:
+hover suppression and the rail hint no longer key on pointer capability (R2-5,
+R2-10); the button badge keeps middle/modified-click (R2-7); the column model
+subtracts the inline padding in both layouts, closing a `330–357px` misclassified
+band (R2-8); the sheet dedup also filters `ariaLabels` (R2-11); the Escape guard
+sees shadow-portaled submenus (R2-12); the fourteen exact duplicate rule pairs
+collapsed into one `[data-action-sheet]` rule set (R2-9); eleven weak assertions
+were tightened (R2-4); and the design/validation statements were corrected in
+both languages (R2-3). Archived rows keep the external anchor, now recorded as an
+explicit scope boundary (R2-6).
+
+Two assertion strengthenings turned out to be structurally impossible rather
+than merely missing, and were resolved by moving the witness instead of weakening
+a check:
+
+- The badge's double-click exclusion cannot be witnessed on a touch row:
+  `isTouchActions` disables double-click rename entirely, and the badge only
+  becomes a button when `useActionSheet` (which equals `isTouchActions`) is true.
+  The mobile spec now pins what it can — the gesture opens the sheet without
+  navigating — and the exclusion stays witnessed on the fine-pointer anchor
+  branch in `WebShellSidebar.session-pinning.test.tsx`, which has a positive
+  control (a title double-click does enter rename).
+- The branch-glyph parity witness must render at `430px`; see the scope note in
+  the Round 3 section.
+
+The `[data-action-sheet]` unification is exactly equivalent to the union it
+replaces: `useActionSheet` is `mobileOpen || matchesTouchMedia`, and
+`matchesTouchMedia` is `(pointer: coarse) || ((hover: none) and (pointer: coarse))`,
+whose second term is a subset of the first. A structural accounting of the
+stylesheet confirmed the only rules removed were the fourteen coarse copies
+(`459 → 445` rules, `1791 → 1747` declarations), with no other declaration block
+lost. A real-browser computed-style A/B across seven viewport/pointer/drawer
+combinations compared 707 values with **0 differences**, including the
+coarse-docked arm no drawer spec reaches; both arms were verified to be serving
+different code before capture.
+
+Verification at this round's head: 13 targeted mutations all KILLED with
+byte-exact restores (four re-verified after their assertions were rewritten to
+satisfy `vitest/valid-expect`); root `typecheck`, the TS file-size ratchet,
+Prettier and ESLint all clean; the test-file size gate reports 0 red / 1 advisory;
+the full web-shell suite is 20166 tests with nine contention misses in three
+files this PR does not touch, all green in isolation; mobile Chromium 8/8 and
+Docker WebKit 7 passed + 1 CDP-only skip; and the zero-mock real-daemon gate is
+4/4 on **both** engines, now including the coarse-docked arm.
+
+One measurement correction is worth recording. An early run of this round used a
+dev server that turned out to belong to another worktree — Playwright's
+`reuseExistingServer` silently adopts whatever answers on the configured port.
+Both A/B arms produced byte-identical captures and a 60s timeout looked like a
+budget problem. Every E2E and A/B result above was re-taken against a server
+whose served module was verified to contain this PR's code, and the speculative
+timeout increase it prompted was reverted once the test measured 37.6s on the
+correct server.

@@ -384,11 +384,17 @@ export function SessionDetailsContent({
           items: described.items.filter(
             (item) => item.kind !== primaryItem.kind,
           ),
+          // The promoted signal is already announced by the callout below, so
+          // the link's sr-only suffix must not repeat it. describePrAttention
+          // pushes the same label string into both lists.
+          ariaLabels: described.ariaLabels.filter(
+            (label) => label !== primaryItem.label,
+          ),
         }
       : described;
     const refreshing = refreshingPrUrls.has(pr.url);
     const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
-    const srSuffix = [stateLabel, ...described.ariaLabels]
+    const srSuffix = [stateLabel, ...detailDescribed.ariaLabels]
       .filter(Boolean)
       .join(' · ');
     return (

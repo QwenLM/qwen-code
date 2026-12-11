@@ -22,7 +22,8 @@ vi.mock('../hooks/useExternalLinkOpener', () => ({
   },
 }));
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT =
+  true;
 
 const pr: DaemonSessionPrInfo = {
   number: 19867,
@@ -109,6 +110,115 @@ describe('SessionPrBadge in-app activation', () => {
       });
       expect(openerState.calls).toEqual([pr.url]);
     } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('keeps middle-click and modified-click opening the PR in a new tab from the button branch', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const onActivate = vi.fn();
+    const openSpy = vi
+      .spyOn(window, 'open')
+      .mockImplementation(() => null as unknown as Window);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge
+              prs={[pr]}
+              sessionId="sess-aux"
+              compact
+              onActivate={onActivate}
+            />
+          </I18nProvider>,
+        );
+      });
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-pr-badge]',
+      )!;
+
+      // Middle-click raises auxclick with no click event at all.
+      act(() => {
+        button.dispatchEvent(
+          new MouseEvent('auxclick', {
+            bubbles: true,
+            cancelable: true,
+            button: 1,
+          }),
+        );
+      });
+      expect(onActivate).not.toHaveBeenCalled();
+      expect(openerState.calls).toEqual([pr.url]);
+
+      // A right-button auxclick is not "open in new tab" and must do nothing.
+      openerState.calls.length = 0;
+      act(() => {
+        button.dispatchEvent(
+          new MouseEvent('auxclick', {
+            bubbles: true,
+            cancelable: true,
+            button: 2,
+          }),
+        );
+      });
+      expect(openerState.calls).toHaveLength(0);
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // Every modifier means "new tab" on a desktop mouse; the sheet must not
+      // swallow the gesture.
+      for (const modifier of ['metaKey', 'ctrlKey', 'shiftKey', 'altKey']) {
+        openerState.calls.length = 0;
+        act(() => {
+          button.dispatchEvent(
+            new MouseEvent('click', {
+              bubbles: true,
+              cancelable: true,
+              [modifier]: true,
+            }),
+          );
+        });
+        expect({ [modifier]: openerState.calls }).toEqual({
+          [modifier]: [pr.url],
+        });
+      }
+      expect(onActivate).not.toHaveBeenCalled();
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // Outside the packaged shell the opener declines, so the browser must
+      // open the tab itself rather than the gesture doing nothing.
+      openerState.handle = false;
+      openerState.calls.length = 0;
+      act(() => {
+        button.dispatchEvent(
+          new MouseEvent('auxclick', {
+            bubbles: true,
+            cancelable: true,
+            button: 1,
+          }),
+        );
+      });
+      expect(openSpy).toHaveBeenCalledWith(
+        pr.url,
+        '_blank',
+        'noopener,noreferrer',
+      );
+
+      // Plain click still opens the sheet and never navigates.
+      openSpy.mockClear();
+      openerState.calls.length = 0;
+      act(() => {
+        button.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(onActivate).toHaveBeenCalledTimes(1);
+      expect(openerState.calls).toHaveLength(0);
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
       act(() => root.unmount());
       container.remove();
     }

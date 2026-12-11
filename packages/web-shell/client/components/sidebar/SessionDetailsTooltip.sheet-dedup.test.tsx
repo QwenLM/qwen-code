@@ -7,7 +7,8 @@ import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
 
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
+(globalThis as unknown as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT =
+  true;
 
 type PrActivity = NonNullable<DaemonSessionPrInfo['activity']>;
 
@@ -80,6 +81,14 @@ describe('SessionDetailsContent sheet primary dedup', () => {
       expect(details!.querySelector('[data-pr-meta]')?.textContent).toContain(
         'Remote head bbbbbbb',
       );
+      // The promoted signal is already announced by the banner, so the link's
+      // sr-only suffix must not repeat it — filtering only the visible items
+      // would leave screen-reader users hearing it twice in adjacent elements.
+      const srSuffix = container.querySelector(
+        'a[href="https://github.com/o/r/pull/19802"] .sr-only',
+      )?.textContent;
+      expect(srSuffix).toContain('Checks pending (1)');
+      expect(srSuffix).not.toContain('CI failing (1)');
 
       // 2. Single signal + metaLines: banner only, zero signal rows below, but
       // the metadata lines are still rendered.
@@ -137,6 +146,13 @@ describe('SessionDetailsContent sheet primary dedup', () => {
       expect(
         container.querySelector(
           '[data-web-shell-pr-attention-details] [data-pr-signal="unresolved_threads"]',
+        )?.textContent,
+      ).toContain('3 unresolved review threads');
+      // Desktop has no banner, so its suffix keeps the signal — the dedup must
+      // not leak into the popover variant.
+      expect(
+        container.querySelector(
+          'a[href="https://github.com/o/r/pull/19802"] .sr-only',
         )?.textContent,
       ).toContain('3 unresolved review threads');
     } finally {

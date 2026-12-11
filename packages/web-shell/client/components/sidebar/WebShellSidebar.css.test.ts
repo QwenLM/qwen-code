@@ -50,6 +50,30 @@ function mediaText(query: RegExp): string {
   return mediaBlocks(query).join('\n');
 }
 
+/**
+ * Declarations of the rule whose selector list contains `selector` verbatim.
+ * Reading a declaration block by selector — rather than spanning the file with
+ * `[\s\S]*?` — keeps an assertion from matching a later, unrelated rule once the
+ * declaration it names is deleted.
+ */
+function declsOf(selector: string): Map<string, string> {
+  const decls = new Map<string, string>();
+  parseOnce().walkRules((rule) => {
+    if (!rule.selectors.some((s) => s.replace(/\s+/g, ' ').trim() === selector))
+      return;
+    rule.walkDecls((decl) => {
+      if (decl.parent === rule) decls.set(decl.prop, decl.value);
+    });
+  });
+  return decls;
+}
+
+// The touch row layout applies to the drawer OR a coarse pointer; one attribute
+// carries that union so the constants have a single owner.
+const ACTION_SHEET = '.sidebar[data-action-sheet]';
+const ROW = '.sessionRow:not(.archivedRow)';
+const WIDE = `${ACTION_SHEET}:not([data-ultra-narrow])`;
+
 const hoverMedia = mediaText(/hover: hover/);
 const nonHoverCss = withoutMedia(/hover: hover/);
 // Coarse-pointer touch media blocks (covers phones, tablets, and Apple Pencil
@@ -135,33 +159,45 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(sidebarCss).toMatch(
       /\.sessionRow\.sessionRowTwoLine\s+\.sessionStatusSlot\s*\{\s*top:\s*20px;/,
     );
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen\[data-ultra-narrow\]\s+\.sessionRow\.sessionRowTwoLine\s+\.sessionStatusSlot\s*\{\s*top:\s*15px;/,
-    );
+    expect(
+      declsOf(
+        `${ACTION_SHEET}[data-ultra-narrow] .sessionRow.sessionRowTwoLine .sessionStatusSlot`,
+      ).get('top'),
+    ).toBe('15px');
     // Ellipsis on mobile/touch overrides desktop min-width: max-content so the
     // inner title span actually shrinks and paints an ellipsis glyph.
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTextInner\s*\{[^}]*display:\s*block;[^}]*min-width:\s*0;[^}]*width:\s*100%;[^}]*text-overflow:\s*ellipsis;/,
-    );
-    expect(touchMedia).toMatch(
-      /\.sidebar\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTextInner\s*\{[^}]*display:\s*block;[^}]*min-width:\s*0;[^}]*width:\s*100%;[^}]*text-overflow:\s*ellipsis;/,
-    );
+    const inner = declsOf(`${ACTION_SHEET} ${ROW} .sessionTextInner`);
+    expect(inner.get('display')).toBe('block');
+    expect(inner.get('min-width')).toBe('0');
+    expect(inner.get('width')).toBe('100%');
+    expect(inner.get('max-width')).toBe('100%');
+    expect(inner.get('overflow')).toBe('hidden');
+    expect(inner.get('text-overflow')).toBe('ellipsis');
+    expect(inner.get('animation')).toBe('none');
     // Selection rows keep >=30px start padding so the 4..22px checkbox never
     // overlaps the first title character.
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen\s+\.sessionRow\.selectionRow\s*\{[^}]*padding-inline-start:\s*32px;/,
-    );
-    expect(touchMedia).toMatch(
-      /\.sidebar\s+\.sessionRow\.selectionRow\s*\{[^}]*padding-inline-start:\s*32px;/,
-    );
+    expect(
+      declsOf(`${ACTION_SHEET} .sessionRow.selectionRow`).get(
+        'padding-inline-start',
+      ),
+    ).toBe('32px');
     // Zeroing end padding on mobile/touch meta slots prevents the desktop 10px
-    // offset from staggering More actions between idle and running rows.
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?padding-inline-end:\s*0;/,
-    );
-    expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?padding-inline-end:\s*0;/,
-    );
+    // offset from staggering More actions between idle and running rows. Both
+    // the resting and the hovered slot must be zeroed, or hovering a row moves
+    // its own More button.
+    for (const suffix of ['', ':hover']) {
+      expect(
+        declsOf(`${WIDE} ${ROW}${suffix} .sessionMetaSlot`).get(
+          'padding-inline-end',
+        ),
+        `slot${suffix}`,
+      ).toBe('0');
+    }
+    expect(
+      declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
+        'padding-inline-end',
+      ),
+    ).toBe('0');
   });
 
   it('hides the busy marker when a background-only row reveals its actions', () => {
@@ -232,12 +268,14 @@ describe('WebShellSidebar session row actions stylesheet', () => {
   it('covers coarse-pointer touch devices and mobile drawers with enlarged touch targets without tripping on fine-pointer hover:none', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
-    expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s*\{[^}]*min-height:\s*40px;[^}]*-webkit-touch-callout:\s*none;/,
-    );
-    expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionActionButton\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/,
-    );
+    const touchRow = declsOf(`${WIDE} ${ROW}`);
+    expect(touchRow.get('min-height')).toBe('40px');
+    expect(touchRow.get('-webkit-touch-callout')).toBe('none');
+    expect(touchRow.get('user-select')).toBe('none');
+    const touchButton = declsOf(`${WIDE} ${ROW} .sessionActionButton`);
+    expect(touchButton.get('width')).toBe('36px');
+    expect(touchButton.get('height')).toBe('36px');
+    expect(touchButton.get('flex')).toBe('0 0 36px');
     expect(touchMedia).toMatch(
       /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;/,
     );
@@ -254,9 +292,31 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     // Focus-within marker-hide rules are scoped to fine hover pointers, and
     // in-flow mobile drawer rows keep trailing status/attention markers visible.
     expect(sidebarCss).not.toMatch(/@media\s+\(hover:\s*hover\)\s*\{/);
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?\.sessionAttention[\s\S]*?opacity:\s*1;/,
-    );
+    const protection: string[] = [];
+    parseOnce().walkRules((rule) => {
+      if (!/\.sidebar\.mobileOpen/.test(rule.selector)) return;
+      if (!rule.selectors.some((s) => s.includes('.sessionAttention'))) return;
+      if (
+        !rule.nodes.some(
+          (n) => n.type === 'decl' && n.prop === 'opacity' && n.value === '1',
+        )
+      )
+        return;
+      protection.push(rule.selector.replace(/\s+/g, ' '));
+    });
+    expect(protection.length).toBeGreaterThan(0);
+    for (const selector of protection) {
+      expect(selector).toContain('.sessionMetaSlot');
+      for (const marker of [
+        'sessionGitIcon',
+        'sessionLoading',
+        'sessionAttention',
+        'sessionContinuation',
+        'sessionSourceIcon',
+      ]) {
+        expect(selector).toContain(marker);
+      }
+    }
     // Long-press scale feedback honors prefers-reduced-motion.
     expect(sidebarCss).toMatch(
       /@media\s+\(prefers-reduced-motion:\s*reduce\)\s*\{\s*\.sessionRow\[data-pressing='true'\]\s*\{[^}]*transform:\s*none;[^}]*transition:\s*none;/,
@@ -310,21 +370,49 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchMedia).toMatch(
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
-    expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*28px;[^}]*min-width:\s*38px;/,
-    );
-    expect(touchMedia).toMatch(
-      /\.sidebar\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,
-    );
+    const toggle = declsOf(`${WIDE} ${ROW} .sessionTreeToggle`);
+    expect(toggle.get('min-height')).toBe('28px');
+    expect(toggle.get('min-width')).toBe('38px');
+    expect(
+      declsOf(`${ACTION_SHEET} ${ROW} .sessionMetaSlot`).get(
+        'padding-inline-end',
+      ),
+    ).toBe('0');
     expect(touchMedia).toMatch(
       /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*42px;/,
     );
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*28px;[^}]*min-width:\s*38px;/,
-    );
-    expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,
-    );
+  });
+
+  it('scopes the row-hover hide of attention and continuation pills to the meta slot', () => {
+    // On two-line rows the pills live in .sessionSecondaryMeta, a sibling of
+    // .sessionMetaSlot. An unscoped descendant hide would erase the only
+    // "needs continuation" / "approval needed" cue when a fine-pointer viewport
+    // hovers a non-running row inside the drawer.
+    const hidden: string[] = [];
+    parseOnce().walkRules((rule) => {
+      if (
+        !rule.nodes.some(
+          (n) => n.type === 'decl' && n.prop === 'opacity' && n.value === '0',
+        )
+      )
+        return;
+      for (const selector of rule.selectors) {
+        if (/\.sessionAttention|\.sessionContinuation/.test(selector))
+          hidden.push(selector.replace(/\s+/g, ' ').trim());
+      }
+    });
+    expect(hidden.length).toBeGreaterThan(0);
+    for (const selector of hidden) {
+      expect({ [selector]: selector.includes('.sessionMetaSlot') }).toEqual({
+        [selector]: true,
+      });
+    }
+    // The two-line pills keep their own sizing, so the line still renders them.
+    for (const marker of ['sessionAttention', 'sessionContinuation']) {
+      expect({
+        [marker]: declsOf(`.sessionSecondaryMeta .${marker}`).get('height'),
+      }).toEqual({ [marker]: '20px' });
+    }
   });
 });
 
@@ -337,9 +425,18 @@ describe('WebShellSidebar more-menu stylesheet', () => {
   });
 
   it('keeps more-menu rows a uniform height with left-aligned, unwrapped labels', () => {
-    expect(sidebarCss).toMatch(
-      /\.moreMenu \.footerButton,\s*\.moreMenu \.collapseButton,[\s\S]*?height:\s*36px;[\s\S]*?text-align:\s*start;/,
-    );
+    for (const selector of [
+      '.moreMenu .footerButton',
+      '.moreMenu .collapseButton',
+    ]) {
+      const decls = declsOf(selector);
+      expect({
+        [selector]: {
+          height: decls.get('height'),
+          textAlign: decls.get('text-align'),
+        },
+      }).toEqual({ [selector]: { height: '36px', textAlign: 'start' } });
+    }
     expect(sidebarCss).toMatch(
       /\.moreMenu \.footerButtonLabel,\s*\.moreMenu \.collapseButton > span\s*\{[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*start;/,
     );

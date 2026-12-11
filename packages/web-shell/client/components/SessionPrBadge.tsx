@@ -698,6 +698,17 @@ export function SessionPrBadge({
     .join(' · ');
   const hasDetails =
     described.items.length > 0 || described.metaLines.length > 0;
+  // The button branch has no href, so middle-click and modified-click open the
+  // PR explicitly. The desktop opener returns false outside the packaged shell,
+  // where the browser must open the tab itself.
+  const openPrInNewTab = () => {
+    const openedByShell = openExternalLink(undefined, primary.url, {
+      onOpened: () => acknowledgePrAttention(sessionId, primary),
+    });
+    if (openedByShell) return;
+    window.open(primary.url, '_blank', 'noopener,noreferrer');
+    acknowledgePrAttention(sessionId, primary);
+  };
   const badgeClassName = compact
     ? `${styles.sessionPrBadge} ${styles.sessionPrBadgeCompact}`
     : styles.sessionPrBadge;
@@ -743,7 +754,23 @@ export function SessionPrBadge({
               {...(tabIndex !== undefined ? { tabIndex } : {})}
               onClick={(event) => {
                 event.stopPropagation();
+                // A desktop mouse in a narrow drawer still means "open in a new
+                // tab" with a modifier held; the button has no href to honor it.
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey
+                ) {
+                  openPrInNewTab();
+                  return;
+                }
                 onActivate(event.currentTarget);
+              }}
+              onAuxClick={(event) => {
+                if (event.button !== 1) return;
+                event.stopPropagation();
+                openPrInNewTab();
               }}
               onDoubleClick={(event) => event.stopPropagation()}
               onKeyDown={(event) => {

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import {
   MOBILE_DRAWER_WIDTH_RATIO,
-  RAIL_COLUMN_HORIZONTAL_PADDING,
+  SIDEBAR_COLUMN_HORIZONTAL_PADDING,
   computeEffectiveSidebarColumnWidth,
   isNarrowSidebarColumn,
   isUltraNarrowSidebarHost,
@@ -10,10 +10,13 @@ import {
 } from './mobile-sidebar-layout';
 
 // The drawer clamps to the resolved CSS custom properties: a 220px floor plus
-// the 56px rail, and the window-scaled cap whose own floor is 420px.
+// the 56px rail, and the window-scaled cap whose own floor is 420px. These are
+// also the stylesheet's own fallback literals, pinned below.
 const RAIL_WIDTH = 56;
-const DRAWER_MIN = 220 + RAIL_WIDTH;
-const DRAWER_MAX = 420;
+const SIDEBAR_MIN_WIDTH = 220;
+const SIDEBAR_MAX_WIDTH_FLOOR = 420;
+const DRAWER_MIN = SIDEBAR_MIN_WIDTH + RAIL_WIDTH;
+const DRAWER_MAX = SIDEBAR_MAX_WIDTH_FLOOR;
 
 function columnWidth(containerWidth: number, mobileOpen = true) {
   return computeEffectiveSidebarColumnWidth({
@@ -37,6 +40,41 @@ function narrow(containerWidth: number, mobileOpen = true) {
   });
 }
 
+/** A plain drawer has no rail, so its floor carries no rail width either. */
+function plainDrawer(containerWidth: number) {
+  return {
+    containerWidth,
+    mobileOpen: true,
+    railLayout: false,
+    railWidth: 0,
+    drawerMinWidth: SIDEBAR_MIN_WIDTH,
+    drawerMaxWidth: DRAWER_MAX,
+  } as const;
+}
+
+/**
+ * Splits a padding shorthand into its top-level components, keeping `calc()`
+ * and `var()` intact. A three-value shorthand is `block-start inline block-end`,
+ * so the inline padding is component 1 — not the last one.
+ */
+function paddingComponents(value: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let current = '';
+  for (const char of value) {
+    if (char === '(') depth++;
+    else if (char === ')') depth--;
+    if (depth === 0 && /\s/.test(char)) {
+      if (current) parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
 describe('mobile-sidebar-layout', () => {
   it('mirrors the stylesheet drawer clamp, including its min-width floor', () => {
     // iPhone 13: 85% of 390 = 331.5 sits above the 276px floor, below the cap.
@@ -48,8 +86,9 @@ describe('mobile-sidebar-layout', () => {
     expect(columnWidth(240)).toBe(240 - RAIL_WIDTH - 24);
     // Wide hosts hit the cap instead of growing without bound.
     expect(columnWidth(1280)).toBe(DRAWER_MAX - RAIL_WIDTH - 24);
-    // Without the drawer, the host width is the sidebar width.
-    expect(columnWidth(1280, false)).toBe(1280 - RAIL_WIDTH);
+    // Without the drawer, the host width is the sidebar width; the docked
+    // column carries the same 24px inline padding as the drawer.
+    expect(columnWidth(1280, false)).toBe(1280 - RAIL_WIDTH - 24);
   });
 
   it('keeps 320/390px phone drawers narrow but not 430px+ drawers', () => {
@@ -61,6 +100,22 @@ describe('mobile-sidebar-layout', () => {
     expect(narrow(430)).toBe(false);
     expect(narrow(500)).toBe(false);
     expect(narrow(1280, false)).toBe(false);
+  });
+
+  it('subtracts the column padding in a plain drawer too, so 330-357px hosts stay narrow', () => {
+    // `.sidebar` itself pads 12px per side when no rail zeroes it, so a 344px
+    // host paints a 268.4px column, not 292.4px.
+    expect(computeEffectiveSidebarColumnWidth(plainDrawer(344))).toBeCloseTo(
+      344 * MOBILE_DRAWER_WIDTH_RATIO - SIDEBAR_COLUMN_HORIZONTAL_PADDING,
+      5,
+    );
+    expect(isNarrowSidebarColumn(plainDrawer(344))).toBe(true);
+    for (let host = 330; host <= 357; host++) {
+      expect(isNarrowSidebarColumn(plainDrawer(host)), `host ${host}`).toBe(
+        true,
+      );
+    }
+    expect(isNarrowSidebarColumn(plainDrawer(358))).toBe(false);
   });
 
   it('reserves ultra-narrow controls for <=280px hosts only', () => {
@@ -97,7 +152,7 @@ describe('mobile-sidebar-layout', () => {
     ).toBeUndefined();
   });
 
-  it('keeps its layout constants in sync with the stylesheet', () => {
+  it('keeps its layout constants in sync with both stylesheet clamps and both padded layouts', () => {
     const css = readFileSync(
       new URL('./WebShellSidebar.module.css', import.meta.url),
       'utf8',
@@ -107,79 +162,115 @@ describe('mobile-sidebar-layout', () => {
         css,
       );
     expect(coarseBlock, 'coarse mobile drawer rule missing').not.toBeNull();
-    const factor = /\*\s*([\d.]+)\)/.exec(coarseBlock![1]);
-    expect(Number(factor?.[1])).toBe(MOBILE_DRAWER_WIDTH_RATIO);
-    expect(coarseBlock![1]).toContain('--web-shell-sidebar-min-width');
-    expect(coarseBlock![1]).toContain('--web-shell-sidebar-max-width');
+    const body = coarseBlock![1];
+    // Both `width` and `min-width` clamp the drawer; reading only the first
+    // would let the min-width factor drift without failing.
+    const clamps = [...body.matchAll(/clamp\(([\s\S]*?)\)\s*;/g)].map((m) =>
+      m[1].replace(/\s+/g, ' '),
+    );
+    expect(clamps.length, 'expected width and min-width clamps').toBe(2);
+    for (const clamp of clamps) {
+      const factor = /\*\s*([\d.]+)\)/.exec(clamp);
+      expect(Number(factor?.[1])).toBe(MOBILE_DRAWER_WIDTH_RATIO);
+      expect(clamp).toContain(
+        `var(--web-shell-sidebar-min-width, ${SIDEBAR_MIN_WIDTH}px)`,
+      );
+      expect(clamp).toContain(
+        `var(--web-shell-sidebar-max-width, ${SIDEBAR_MAX_WIDTH_FLOOR}px)`,
+      );
+      expect(clamp).toContain('100%');
+    }
+    expect(body).toContain('--web-shell-sidebar-container-width');
 
-    const homeColumn = /\.railLayout\s+\.homeColumn\s*\{([\s\S]*?)\}/.exec(css);
-    expect(homeColumn, 'rail home column rule missing').not.toBeNull();
-    const padding = /padding:\s*[^;]*?\b(\d+)px\s*;/m.exec(homeColumn![1]);
-    expect(Number(padding?.[1]) * 2).toBe(RAIL_COLUMN_HORIZONTAL_PADDING);
+    // Both layouts pad the column; `.railLayout` zeroes the aside's own padding
+    // and moves it onto `.homeColumn`.
+    for (const selector of ['.sidebar', '.railLayout .homeColumn']) {
+      const rule = new RegExp(
+        `${selector.replace(/[.]/g, '\\.')}\\s*\\{([\\s\\S]*?)\\}`,
+      ).exec(css);
+      expect(rule, `${selector} rule missing`).not.toBeNull();
+      const padding = /padding:\s*([^;]+);/.exec(rule![1]);
+      expect(padding, `${selector} padding missing`).not.toBeNull();
+      const parts = paddingComponents(padding![1]);
+      expect(parts.length, `${selector} shorthand shape`).toBe(3);
+      expect(Number(parts[1].replace('px', '')) * 2).toBe(
+        SIDEBAR_COLUMN_HORIZONTAL_PADDING,
+      );
+    }
   });
 
-  it('disables rail navigation hints in mobileOpen/touch and requires :focus-visible on desktop focus', () => {
+  it('lets the drawer alone suppress rail hints, keeping mouse and keyboard paths on coarse hosts', () => {
     const matchesSpy = vi.fn(() => true);
     const button = { matches: matchesSpy } as unknown as HTMLButtonElement;
 
-    expect(
-      shouldShowRailNavigationHint({
-        mobileOpen: true,
-        isTouchActions: false,
-        trigger: 'focus',
-        button,
-        suppressed: false,
-      }),
-    ).toBe(false);
+    // An open drawer suppresses both triggers: the hint would pin over the
+    // brand header (defect 3).
+    for (const trigger of ['pointer', 'focus'] as const) {
+      expect(
+        shouldShowRailNavigationHint({
+          mobileOpen: true,
+          trigger,
+          pointerType: 'mouse',
+          button,
+          suppressed: false,
+        }),
+      ).toBe(false);
+    }
 
+    // A coarse-pointer host with a docked rail still has mouse users; pointer
+    // capability is not an input, so the hint survives.
     expect(
       shouldShowRailNavigationHint({
         mobileOpen: false,
-        isTouchActions: true,
-        trigger: 'pointer',
-        pointerType: 'mouse',
-        button,
-        suppressed: false,
-      }),
-    ).toBe(false);
-
-    expect(
-      shouldShowRailNavigationHint({
-        mobileOpen: false,
-        isTouchActions: false,
         trigger: 'pointer',
         pointerType: 'mouse',
         button,
         suppressed: false,
       }),
     ).toBe(true);
-
     expect(
       shouldShowRailNavigationHint({
         mobileOpen: false,
-        isTouchActions: false,
         trigger: 'pointer',
         pointerType: 'touch',
         button,
         suppressed: false,
       }),
     ).toBe(false);
-
+    // The predicate keeps the label for hardware-keyboard focus on the same
+    // coarse host. Whether the popover then renders is a separate, pre-existing
+    // limitation measured on a real daemon; see the design doc.
     expect(
       shouldShowRailNavigationHint({
         mobileOpen: false,
-        isTouchActions: false,
         trigger: 'focus',
         button,
         suppressed: false,
       }),
     ).toBe(true);
+    expect(
+      shouldShowRailNavigationHint({
+        mobileOpen: false,
+        trigger: 'pointer',
+        pointerType: 'mouse',
+        button: null,
+        suppressed: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowRailNavigationHint({
+        mobileOpen: false,
+        trigger: 'pointer',
+        pointerType: 'mouse',
+        button,
+        suppressed: true,
+      }),
+    ).toBe(false);
 
     matchesSpy.mockReturnValue(false);
     expect(
       shouldShowRailNavigationHint({
         mobileOpen: false,
-        isTouchActions: false,
         trigger: 'focus',
         button,
         suppressed: false,
@@ -192,7 +283,6 @@ describe('mobile-sidebar-layout', () => {
     expect(
       shouldShowRailNavigationHint({
         mobileOpen: false,
-        isTouchActions: false,
         trigger: 'focus',
         button,
         suppressed: false,
