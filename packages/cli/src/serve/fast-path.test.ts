@@ -666,26 +666,80 @@ describe('serve fast path argument parsing', () => {
     });
   });
 
-  it('falls back to the full parser for repeatable --workspace values', () => {
-    expect(
-      parseServeFastPathArgs([
-        'serve',
-        '--workspace',
-        '/tmp/primary',
-        '--workspace',
-        '/tmp/secondary',
-      ]),
-    ).toEqual({ kind: 'fallback' });
+  it('accumulates repeatable --workspace values on the fast path in declaration order', () => {
+    const argv = [
+      'serve',
+      '--workspace',
+      '/tmp/primary',
+      '--workspace',
+      '/tmp/secondary',
+      '--workspace=/tmp/tertiary',
+    ];
+    const parsed = parseServeFastPathArgs(argv);
+
+    expect(parsed).toMatchObject({
+      kind: 'serve',
+      options: {
+        workspace: ['/tmp/primary', '/tmp/secondary', '/tmp/tertiary'],
+      },
+    });
+
+    const yargsParsed = buildServeCommandParser().parseSync(argv.slice(1));
+    expect(parsed.kind).toBe('serve');
+    if (parsed.kind === 'serve') {
+      expect(parsed.options.workspace).toEqual(yargsParsed['workspace']);
+    }
   });
 
-  it('falls back to the full parser for empty --workspace values', () => {
-    expect(parseServeFastPathArgs(['serve', '--workspace='])).toEqual({
-      kind: 'fallback',
-    });
-    expect(parseServeFastPathArgs(['serve', '--workspace', ''])).toEqual({
-      kind: 'fallback',
-    });
-  });
+  it.each([
+    [['--workspace', '/tmp/only']],
+    [['--workspace=/tmp/only']],
+    [['--workspace', '/tmp/primary', '--workspace', '/tmp/secondary']],
+    [['--workspace=/tmp/primary', '--workspace=/tmp/secondary']],
+    [
+      [
+        '--workspace',
+        '/tmp/first',
+        '--workspace=/tmp/second',
+        '--workspace',
+        '/tmp/third',
+      ],
+    ],
+  ])(
+    'matches yargs --workspace normalization and primary workspace for %j',
+    (args) => {
+      const fastPathParsed = parseServeFastPathArgs(['serve', ...args]);
+      const yargsParsed = buildServeCommandParser().parseSync(args);
+
+      expect(fastPathParsed.kind).toBe('serve');
+      if (fastPathParsed.kind !== 'serve') return;
+      const fastPathWorkspaces = Array.isArray(fastPathParsed.options.workspace)
+        ? fastPathParsed.options.workspace
+        : [fastPathParsed.options.workspace];
+      expect(fastPathWorkspaces).toEqual(yargsParsed['workspace']);
+      expect(fastPathWorkspaces[0]).toBe(
+        (yargsParsed['workspace'] as string[])[0],
+      );
+    },
+  );
+
+  it.each([
+    [['--workspace=']],
+    [['--workspace', '']],
+    [['--workspace', '   ']],
+    [['--workspace', '/tmp/primary', '--workspace=']],
+    [['--workspace', '/tmp/primary', '--workspace', '']],
+    [['--workspace', '', '--workspace', '/tmp/secondary']],
+    [['--workspace', '/tmp/primary', '--workspace', '   ']],
+    [['--workspace', '/tmp/primary', '--workspace']],
+  ])(
+    'falls back to the full parser for empty or incomplete --workspace values %j',
+    (args) => {
+      expect(parseServeFastPathArgs(['serve', ...args])).toEqual({
+        kind: 'fallback',
+      });
+    },
+  );
 
   it('parses Windows bundled entrypoint argv before serve', () => {
     const parsed = parseServeFastPathArgs([
@@ -3758,5 +3812,236 @@ describe('serve fast path environment bootstrap', () => {
 
     expect(process.env['QWEN_SERVER_TOKEN']).toBeUndefined();
     expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBeUndefined();
+  });
+
+  it('bootstraps primary workspace settings and passes all --workspace values to runQwenServe on the fast path', async () => {
+    delete process.env['FAST_PATH_REFERENCED_TOKEN'];
+    useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-multi-ws-primary-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-multi-ws-secondary-')),
+    );
+    mkdirSync(join(tempWorkspace, '.qwen'));
+    mkdirSync(join(secondaryWorkspace, '.qwen'));
+    writeFileSync(
+      join(tempWorkspace, '.env'),
+      'FAST_PATH_REFERENCED_TOKEN=from-primary-workspace\n',
+    );
+    writeFileSync(
+      join(secondaryWorkspace, '.env'),
+      'FAST_PATH_REFERENCED_TOKEN=from-secondary-workspace\n',
+    );
+    writeFileSync(
+      join(tempWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { fileName: 'PRIMARY.md' } }),
+    );
+    writeFileSync(
+      join(secondaryWorkspace, '.qwen', 'settings.json'),
+      JSON.stringify({ context: { fileName: 'SECONDARY.md' } }),
+    );
+
+    const stopError = new Error('stop after runQwenServe');
+    const runSpy = vi
+      .spyOn(runQwenServeModule, 'runQwenServe')
+      .mockRejectedValueOnce(stopError);
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.spyOn(process, 'exit').mockImplementation((() => {
+      throw stopError;
+    }) as typeof process.exit);
+
+    try {
+      await expect(
+        tryRunServeFastPath([
+          'serve',
+          '--port',
+          '0',
+          '--no-web',
+          '--workspace',
+          tempWorkspace,
+          '--workspace',
+          secondaryWorkspace,
+        ]),
+      ).rejects.toThrow('stop after runQwenServe');
+
+      expect(process.env['FAST_PATH_REFERENCED_TOKEN']).toBe(
+        'from-primary-workspace',
+      );
+      expect(runSpy).toHaveBeenCalledTimes(1);
+      expect(runSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          port: 0,
+          serveWebShell: false,
+          workspace: [tempWorkspace, secondaryWorkspace],
+        }),
+        expect.objectContaining({
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+          bootSettings: expect.objectContaining({
+            context: { fileName: 'PRIMARY.md' },
+          }),
+        }),
+      );
+    } finally {
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
+  });
+
+  // Repeated --workspace is the shape this PR newly routes onto the fast path,
+  // and it takes pre-listen branches (multi-workspace capability gating,
+  // channel workspace grouping) the single-workspace arm never executes.
+  it.each([
+    ['single workspace', false],
+    ['repeated --workspace', true],
+  ])(
+    'does not load core barrel, settings, server, or channel runtime before listen (%s)',
+    async (_label, multiWorkspace) => {
+      const qwenHome = useTempQwenHome();
+      tempWorkspace = realpathSync(
+        mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-guard-')),
+      );
+      const secondaryWorkspace = multiWorkspace
+        ? realpathSync(
+            mkdtempSync(
+              join(os.tmpdir(), 'qws-fast-path-prelisten-guard-second-'),
+            ),
+          )
+        : undefined;
+      const logBaseDir = join(qwenHome, 'debug');
+      const previousExitCode = process.exitCode;
+      const loadedForbidden: string[] = [];
+      const forbiddenModules = [
+        '@qwen-code/qwen-code-core',
+        '../config/settings.js',
+        './server.js',
+        '../commands/channel/runtime.js',
+      ] as const;
+
+      vi.resetModules();
+      for (const specifier of forbiddenModules) {
+        vi.doMock(specifier, () => {
+          loadedForbidden.push(specifier);
+          throw new Error(
+            `Forbidden pre-listen module imported before listen(): ${specifier}`,
+          );
+        });
+      }
+
+      let handle: runQwenServeModule.RunHandle | undefined;
+      try {
+        const { runQwenServe: freshRunQwenServe } = await import(
+          './run-qwen-serve.js'
+        );
+        handle = await freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: secondaryWorkspace
+              ? [tempWorkspace, secondaryWorkspace]
+              : tempWorkspace,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: logBaseDir,
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        );
+        void handle.runtimeReady.catch(() => undefined);
+
+        expect(loadedForbidden).toEqual([]);
+
+        const healthRes = await fetch(`${handle.url}/health`);
+        expect(healthRes.status).toBe(200);
+        expect(await healthRes.json()).toEqual({ status: 'ok' });
+        expect(loadedForbidden).toEqual([]);
+
+        await handle.close();
+        handle = undefined;
+      } finally {
+        if (handle) {
+          await handle.close().catch(() => undefined);
+        }
+        for (const specifier of forbiddenModules) {
+          vi.doUnmock(specifier);
+        }
+        vi.resetModules();
+        process.exitCode = previousExitCode;
+        if (secondaryWorkspace) {
+          rmSync(secondaryWorkspace, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  // A branch only repeated --workspace can reach: the registration-capacity
+  // guard rejects before listen, and must do so without the runtime graph.
+  it('rejects two workspaces over the registration limit before listen without loading the runtime graph', async () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-second-')),
+    );
+    const previousExitCode = process.exitCode;
+    const loadedForbidden: string[] = [];
+    const forbiddenModules = [
+      '@qwen-code/qwen-code-core',
+      '../config/settings.js',
+      './server.js',
+      '../commands/channel/runtime.js',
+    ] as const;
+
+    vi.resetModules();
+    for (const specifier of forbiddenModules) {
+      vi.doMock(specifier, () => {
+        loadedForbidden.push(specifier);
+        throw new Error(
+          `Forbidden pre-listen module imported before listen(): ${specifier}`,
+        );
+      });
+    }
+
+    try {
+      const { runQwenServe: freshRunQwenServe } = await import(
+        './run-qwen-serve.js'
+      );
+      await expect(
+        freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: [tempWorkspace, secondaryWorkspace],
+            maxRegisteredWorkspaces: 1,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: join(qwenHome, 'debug'),
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        ),
+      ).rejects.toThrow(/At most 1 --workspace values may be registered/);
+      expect(loadedForbidden).toEqual([]);
+    } finally {
+      for (const specifier of forbiddenModules) {
+        vi.doUnmock(specifier);
+      }
+      vi.resetModules();
+      process.exitCode = previousExitCode;
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
   });
 });

@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import type { SocketLike } from '../../ui/voice/voice-stream-session.js';
 import { deriveWebSocketBase } from '../../ui/voice/voice-stream-session.js';
-import { escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
+import { escapeAnsiCtrlCodes } from '@qwen-code/serve/support/utils/escape-ansi-ctrl-codes.js';
 import {
   parseProviderUsage,
   type ProviderUsage,
