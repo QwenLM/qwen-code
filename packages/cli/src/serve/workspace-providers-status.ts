@@ -70,6 +70,7 @@ export interface WorkspaceProvidersStatusProviderOptions {
   argv?: Partial<CliGenerationConfigInputs['argv']>;
   env?: Record<string, string | undefined>;
   workspaceTrusted?: boolean;
+  workspaceModelPreferences?: boolean;
 }
 
 export function createWorkspaceProvidersStatusProvider(
@@ -269,6 +270,10 @@ function buildWorkspaceProvidersStatus(
             },
       );
     const settings = loaded.merged;
+    const preferences =
+      loaded.isTrusted && options.workspaceModelPreferences !== false
+        ? settings.model?.preferences
+        : undefined;
     const env = options.env ?? snapshotProcessEnv();
     const selectedAuthType =
       settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);
@@ -419,6 +424,9 @@ function buildWorkspaceProvidersStatus(
       const preferenceKey = model.visionOnly
         ? undefined
         : getModelPreferenceKey(authType, model.id, preferenceBaseUrl);
+      const preference = preferenceKey
+        ? preferences?.[preferenceKey]
+        : undefined;
       const endpointHost =
         preferenceBaseUrl && URL.canParse(preferenceBaseUrl)
           ? new URL(preferenceBaseUrl).host
@@ -428,7 +436,7 @@ function buildWorkspaceProvidersStatus(
         resolveReasoningForModel(undefined, generation),
         settings.model?.reasoningEffort,
         opaqueRoute,
-        undefined,
+        preference?.reasoning,
         model.thinkingStrength,
       );
       const configurationKey = getModelConfigurationKey(
