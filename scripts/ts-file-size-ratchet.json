@@ -7,7 +7,7 @@
     "packages/channels/github/src/GithubAdapter.ts": 8331,
     "packages/channels/qqbot/src/QQChannel.ts": 7130,
     "packages/cli/src/acp-integration/acpAgent.ts": 19613,
-    "packages/cli/src/acp-integration/session/Session.ts": 22001,
+    "packages/cli/src/acp-integration/session/Session.ts": 22002,
     "packages/cli/src/commands/review/compose-review.ts": 10329,
     "packages/cli/src/config/settingsSchema.ts": 5820,
     "packages/cli/src/serve/acp-http/dispatch.ts": 6755,
@@ -34,7 +34,7 @@
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5751,
-    "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12104,
+    "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12100,
     "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7647,
     "packages/web-shell/client/hooks/useComposerCore.ts": 7385
   }

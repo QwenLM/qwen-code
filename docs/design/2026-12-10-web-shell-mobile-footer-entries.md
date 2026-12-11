@@ -321,8 +321,9 @@ is preserved.
 The 12104 line ceiling recorded in §8 belongs to that earlier round's measured
 snapshot. Merging main briefly raised WebShellSidebar to 12105 lines; removing
 the unread `DESKTOP_DEFAULT_FOOTER_ITEMS` re-export brought it back to 12104, and
-the manifest pin is lowered to match — still below main's previous 12124 ceiling
-rather than a new allowance.
+the next main merge (settings/session-tree features) settled it at 12100 with the
+pin lowered to match — still below main's 12124 ceiling rather than a new
+allowance.
 
 Four classifier cases were added: three regression cases failed before the
 fix, while the desktop-mode iPad case is a positive control for preserved

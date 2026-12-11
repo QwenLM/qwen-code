@@ -261,8 +261,8 @@ Firefox、手机硬件或目录授权对话框。
 Android 平台会隐藏 Local files，明确的非 Mac 平台不会保留 Desktop Relay 或发起回环探测，
 而桌面模式的 iPad 行为保持不变。§8 的 12104 行上限属于那一轮的历史测量快照；合并
 main 曾把 WebShellSidebar 短暂抬到 12105 行，删除无消费者的
-`DESKTOP_DEFAULT_FOOTER_ITEMS` 重新导出后又回到 12104 行，manifest pin 随之下调到
-实测值——仍低于 main 此前的 12124 上限，并非新增余量。
+`DESKTOP_DEFAULT_FOOTER_ITEMS` 重新导出后又回到 12104 行，下一次合并 main（设置/会话树
+功能）使其落在 12100 行，pin 随之下调到实测值——仍低于 main 的 12124 上限，并非新增余量。
 
 新增四个分类用例，其中三个回归用例在修复前失败；桌面模式 iPad 则是验证既有行为不变的
 正对照。真实继电器控件用例与 Windows 启动命令用例也都在修复前失败。分别删除两个分类
