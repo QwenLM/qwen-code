@@ -15,6 +15,7 @@ import {
   checkForUpdates,
   checkForUpdatesDetailed,
   classifyUpdateCheckError,
+  describeUpdateCheckFailure,
   fetchGlobalNpmUpdateInfo,
   FETCH_TIMEOUT_MS,
   runGlobalNpm,
@@ -589,6 +590,19 @@ describe('classifyUpdateCheckError', () => {
         new DOMException('The operation was aborted', 'AbortError'),
       ),
     ).toBe('registry');
+  });
+
+  it('reports a silent npm timeout without attributing it to the registry', () => {
+    const error = Object.assign(new Error('Command failed: npm view'), {
+      killed: true,
+      signal: 'SIGTERM',
+      stdout: '',
+      stderr: '',
+    });
+
+    expect(describeUpdateCheckFailure(error, 15_000)).toBe(
+      'npm did not produce output within 15s',
+    );
   });
 
   it('classifies execFile timeouts as timeout', () => {

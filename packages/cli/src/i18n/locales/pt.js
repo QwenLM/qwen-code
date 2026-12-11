@@ -2168,12 +2168,14 @@ export default {
     'Uma nova versão do Qwen Code está disponível! {{current}} → {{latest}}',
   'Qwen Code {{version}} is up to date!':
     'Qwen Code {{version}} está atualizado!',
-  'Failed to check for updates ({{reason}}). Please check your network or registry configuration.':
-    'Falha ao verificar atualizações ({{reason}}). Verifique sua rede ou configuração do registro.',
+  'Failed to check for updates ({{reason}}).':
+    'Falha ao verificar atualizações ({{reason}}).',
   'Update check skipped ({{reason}}) — run /update to retry.':
     'Verificação de atualização ignorada ({{reason}}) — execute /update para tentar novamente.',
-  'registry did not respond within {{seconds}}s':
-    'o registro não respondeu em {{seconds}}s',
+  'update check timed out after {{seconds}}s':
+    'a verificação de atualizações excedeu o tempo limite de {{seconds}} s',
+  'npm did not produce output within {{seconds}}s':
+    'o npm não produziu saída em {{seconds}} s',
   'registry unreachable': 'registro inacessível',
   'registry error': 'erro no registro',
   'Unable to check for updates: {{reason}}':

@@ -59,7 +59,8 @@ export class UpdateCheckTimeoutError extends Error {
   }
 }
 
-export type UpdateCheckFailureReason = 'timeout' | 'offline' | 'registry';
+export type UpdateCheckFailureReason =
+  'npm_timeout' | 'timeout' | 'offline' | 'registry';
 
 const NETWORK_ERROR_CODES = [
   'ENOTFOUND',
@@ -82,14 +83,6 @@ export function classifyUpdateCheckError(
   if (error instanceof UpdateCheckTimeoutError) return 'timeout';
   if (error instanceof Error) {
     if (error.name === 'TimeoutError') return 'timeout';
-    if (
-      'killed' in error &&
-      error.killed === true &&
-      'signal' in error &&
-      error.signal === 'SIGTERM'
-    ) {
-      return 'timeout';
-    }
     const errors = [error];
     if (error.cause instanceof Error) errors.push(error.cause);
     const matchesCode = (code: string) =>
@@ -100,23 +93,37 @@ export function classifyUpdateCheckError(
       );
 
     if (NETWORK_ERROR_CODES.some(matchesCode)) return 'offline';
+    if (
+      'killed' in error &&
+      error.killed === true &&
+      'signal' in error &&
+      error.signal === 'SIGTERM'
+    ) {
+      return 'stdout' in error &&
+        error.stdout === '' &&
+        'stderr' in error &&
+        error.stderr === ''
+        ? 'npm_timeout'
+        : 'timeout';
+    }
   }
   return 'registry';
 }
 
 /**
  * Short human-readable reason for an update-check failure, for embedding in
- * status messages, e.g. "registry did not respond within 5s".
+ * status messages, e.g. "update check timed out after 15s".
  */
 export function describeUpdateCheckFailure(
   error: unknown,
   timeoutMs: number = FETCH_TIMEOUT_MS,
 ): string {
+  const seconds = String(Math.round(timeoutMs / 1000));
   switch (classifyUpdateCheckError(error)) {
+    case 'npm_timeout':
+      return t('npm did not produce output within {{seconds}}s', { seconds });
     case 'timeout':
-      return t('registry did not respond within {{seconds}}s', {
-        seconds: String(Math.round(timeoutMs / 1000)),
-      });
+      return t('update check timed out after {{seconds}}s', { seconds });
     case 'offline':
       return t('registry unreachable');
     default:

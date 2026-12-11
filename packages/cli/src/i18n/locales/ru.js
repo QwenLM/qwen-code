@@ -2169,12 +2169,14 @@ export default {
   'A new version of Qwen Code is available! {{current}} → {{latest}}':
     'Доступна новая версия Qwen Code! {{current}} → {{latest}}',
   'Qwen Code {{version}} is up to date!': 'Qwen Code {{version}} актуален!',
-  'Failed to check for updates ({{reason}}). Please check your network or registry configuration.':
-    'Не удалось проверить обновления ({{reason}}). Проверьте сеть или настройки registry.',
+  'Failed to check for updates ({{reason}}).':
+    'Не удалось проверить обновления ({{reason}}).',
   'Update check skipped ({{reason}}) — run /update to retry.':
     'Проверка обновлений пропущена ({{reason}}) — выполните /update для повторной попытки.',
-  'registry did not respond within {{seconds}}s':
-    'registry не ответил за {{seconds}} с',
+  'update check timed out after {{seconds}}s':
+    'проверка обновлений не завершилась за {{seconds}} с',
+  'npm did not produce output within {{seconds}}s':
+    'npm не выдал никаких данных за {{seconds}} с',
   'registry unreachable': 'registry недоступен',
   'registry error': 'ошибка registry',
   'Unable to check for updates: {{reason}}':
