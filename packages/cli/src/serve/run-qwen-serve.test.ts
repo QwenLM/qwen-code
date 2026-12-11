@@ -7671,7 +7671,13 @@ describe('runQwenServe paired execution engines', () => {
   it.skipIf(process.platform === 'win32')(
     'propagates the daemon logger to every runtime workflow-history reader',
     async () => {
-      tmpDir = await expectWorkflowRuntimeLoggerPropagation({
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-workflow-runtime-log-')),
+      );
+      delete process.env['QWEN_RUNTIME_DIR'];
+      vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
+      await expectWorkflowRuntimeLoggerPropagation({
+        tmpDir,
         bootWorkspaceRuntimes,
         canonicalizeWorkspace,
         trustedFoldersRuntime,

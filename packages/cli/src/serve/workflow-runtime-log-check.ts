@@ -5,7 +5,6 @@
  */
 
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
 import { expect, vi } from 'vitest';
 
@@ -22,10 +21,12 @@ interface RuntimeBridgeOptions {
 /**
  * Focused check extracted from the oversized paired-execution suite: every
  * runtime bridge (primary, secondary, added, scratch) must report its own
- * workflow-directory read failure through the daemon logger. Returns the
- * temporary root so the caller's afterEach can clean it up.
+ * workflow-directory read failure through the daemon logger. The caller owns
+ * the temporary root and the process-env isolation so this module stays free
+ * of process.env access (serve process-env guard).
  */
 export async function expectWorkflowRuntimeLoggerPropagation(deps: {
+  tmpDir: string;
   bootWorkspaceRuntimes: (
     root: string,
     workspaces: { primary: string; secondary: string; added: string },
@@ -35,24 +36,20 @@ export async function expectWorkflowRuntimeLoggerPropagation(deps: {
   trustedFoldersRuntime: typeof import('../config/trustedFolders.js');
   qwenCore: typeof import('@qwen-code/qwen-code-core');
   daemonLoggerModule: typeof import('./daemon-logger.js');
-}): Promise<string> {
+}): Promise<void> {
   const {
+    tmpDir,
     bootWorkspaceRuntimes,
     canonicalizeWorkspace,
     trustedFoldersRuntime,
     qwenCore,
     daemonLoggerModule,
   } = deps;
-  const tmpDir = fs.realpathSync(
-    fs.mkdtempSync(path.join(os.tmpdir(), 'qws-workflow-runtime-log-')),
-  );
   const workspaces = {
     primary: path.join(tmpDir, 'primary'),
     secondary: path.join(tmpDir, 'secondary'),
     added: path.join(tmpDir, 'added'),
   };
-  delete process.env['QWEN_RUNTIME_DIR'];
-  vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
   const storageOf = (dir: string) => `${dir}-sessions`;
   for (const dir of Object.values(workspaces)) {
     fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
@@ -122,5 +119,4 @@ export async function expectWorkflowRuntimeLoggerPropagation(deps: {
       scratchCwd,
     ].map(canonicalizeWorkspace),
   );
-  return tmpDir;
 }

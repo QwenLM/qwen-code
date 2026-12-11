@@ -1335,40 +1335,28 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
       );
       const originalOpen = fs.open.bind(fs);
       const openSpy = vi.spyOn(fs, 'open');
-      const candidates = /^wf_(?:p[0-9a-f]+|new)\.json$/;
-      let candidateCloses = 0;
       let swapped = false;
       try {
+        // Swap deterministically when prune's final verification opens the
+        // runs directory (O_DIRECTORY), after every initial candidate has
+        // already been validated. The identity re-check must then abort the
+        // deletion instead of following the replaced parent.
         openSpy.mockImplementation(async (...args) => {
-          const handle = await originalOpen(...args);
           const file = String(args[0]);
-          if (
-            path.dirname(file) === dir &&
-            candidates.test(path.basename(file))
-          ) {
-            const close = handle.close.bind(handle);
-            handle.close = async () => {
-              await close();
-              candidateCloses += 1;
-              if (candidateCloses === MAX_RETAINED_SNAPSHOTS + 1 && !swapped) {
-                await fs.rename(dir, backupDir);
-                if (asSymlink) {
-                  await fs.symlink(foreignRuns, dir, 'dir');
-                } else {
-                  await fs.rename(foreignRuns, dir);
-                }
-                swapped = true;
-              }
-            };
+          const flags = Number(args[1]);
+          if (file === dir && flags & fsConstants.O_DIRECTORY && !swapped) {
+            await fs.rename(dir, backupDir);
+            if (asSymlink) {
+              await fs.symlink(foreignRuns, dir, 'dir');
+            } else {
+              await fs.rename(foreignRuns, dir);
+            }
+            swapped = true;
           }
-          return handle;
+          return originalOpen(...args);
         });
         await expect(write({ runId: 'wf_new' })).resolves.toBe(true);
         expect(swapped).toBe(true);
-        expect(candidateCloses).toBe(
-          MAX_RETAINED_SNAPSHOTS +
-            (process.platform === 'linux' || asSymlink ? 1 : 2),
-        );
         expect((await fs.lstat(dir)).isSymbolicLink()).toBe(asSymlink);
         await expect(
           fs.readFile(path.join(dir, 'wf_p0.json'), 'utf8'),
@@ -1379,6 +1367,9 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
         await expect(
           fs.access(path.join(backupDir, 'wf_new.json')),
         ).resolves.toBeUndefined();
+        expect(
+          (await fs.readdir(backupDir)).filter((f) => f.endsWith('.json')),
+        ).toHaveLength(MAX_RETAINED_SNAPSHOTS + 1);
       } finally {
         openSpy.mockRestore();
         await fs.rm(foreignRoot, { recursive: true, force: true });
