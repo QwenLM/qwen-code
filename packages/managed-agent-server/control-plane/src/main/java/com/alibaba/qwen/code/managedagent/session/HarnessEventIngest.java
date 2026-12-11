@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.IngestReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
@@ -104,15 +103,10 @@ public class HarnessEventIngest {
                 return true;
             }
         }
-        recorder.flush();
         // Envelopes the Turn filtered out still move its cursor to the end
         // of the batch, so an end marker can prove the journal was drained.
-        if (recorder.acceptedThrough() < request.throughSequence()) {
-            store.recordHarnessEvents(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
-                    request.eventEpoch(), List.of(new HarnessEvent(request.throughSequence(),
-                            request.writerId() + ":" + request.eventEpoch() + ":"
-                                    + request.throughSequence(), null)));
-        }
+        recorder.advanceThrough(request.throughSequence());
+        recorder.flush();
         return false;
     }
 
