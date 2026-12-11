@@ -676,7 +676,7 @@ export class McpClient {
       // Same guard as `updateStatus()`: a late rejection from a doomed
       // in-flight connect (server disabled/removed mid-connect) must not
       // resurrect a cause entry that `removeMCPServerStatus` already dropped.
-      if (!this.isDisconnecting) {
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -841,7 +841,7 @@ export class McpClient {
       // for best-effort discovery; keep the cause retrievable for status
       // consumers (issue #9944). Gated like the status write so a server
       // removed mid-discovery doesn't get an orphan cause entry resurrected.
-      if (!this.isDisconnecting) {
+      if (!this.isDisconnecting && this.publishesMcpStatus) {
         recordMCPServerLastError(this.serverName, getErrorMessage(error));
       }
       throw error;
@@ -851,10 +851,10 @@ export class McpClient {
   /**
    * Disconnects from the MCP server.
    *
-   * The intentional DISCONNECTED status update must reach the global
-   * registry — `getFailedMcpServerNames()` filters on `status !== CONNECTED`
-   * and the Footer's MCP health pill subscribes to the registry. Going
-   * through `updateStatus()` would have it swallowed by the
+   * For a session-scoped client the intentional DISCONNECTED status update
+   * must reach the global registry — `getFailedMcpServerNames()` filters on
+   * `status !== CONNECTED` and the Footer's MCP health pill subscribes to the
+   * registry. Going through `updateStatus()` would have it swallowed by the
    * `isDisconnecting` guard whose only purpose is to suppress LATE writes
    * from a stale `connect()` catch. We therefore write the local field and
    * the global registry directly, then flip `isDisconnecting = true` to
@@ -866,7 +866,9 @@ export class McpClient {
     // `discover()` reading `this.status` would otherwise see the stale
     // CONNECTED value and try to register tools that we're about to drop.
     this.status = MCPServerStatus.DISCONNECTED;
-    updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    if (this.publishesMcpStatus) {
+      updateMCPServerStatus(this.serverName, MCPServerStatus.DISCONNECTED);
+    }
     this.isDisconnecting = true;
     if (this.transport) {
       // Streamable HTTP only: the SDK's `transport.close()` aborts local
@@ -983,6 +985,15 @@ export class McpClient {
     );
   }
 
+  /**
+   * Whether this client publishes into the process-global status map. Clients
+   * owned by an agent-scoped registry do not: that map is keyed by bare server
+   * name, which an agent definition can shadow.
+   */
+  private get publishesMcpStatus(): boolean {
+    return !this.toolRegistry.mcpStatusIsolated;
+  }
+
   private updateStatus(status: MCPServerStatus): void {
     this.status = status;
     // Once disconnect has begun, don't propagate further status changes to
@@ -990,7 +1001,7 @@ export class McpClient {
     // after `disableMcpServer` has already removed the entry would otherwise
     // silently resurrect the server and the Footer's MCP health pill would
     // continue to count it as offline.
-    if (this.isDisconnecting) {
+    if (this.isDisconnecting || !this.publishesMcpStatus) {
       return;
     }
     updateMCPServerStatus(this.serverName, status);

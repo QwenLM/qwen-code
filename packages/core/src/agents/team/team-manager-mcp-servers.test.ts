@@ -19,6 +19,7 @@ import type { FunctionDeclaration } from '@google/genai';
 import { ApprovalMode, Config } from '../../config/config.js';
 import { Storage } from '../../config/storage.js';
 import { SubagentManager } from '../../subagents/subagent-manager.js';
+import { getMCPServerStatus, MCPServerStatus } from '../../tools/mcp-status.js';
 import { InProcessBackend } from '../backends/InProcessBackend.js';
 import { TeamManager } from './TeamManager.js';
 import { formatAgentId } from './teamHelpers.js';
@@ -376,6 +377,11 @@ describe('TeamManager per-agent mcpServers (#18795)', () => {
       serverName: 'session_srv',
     });
 
+    // The MCP status registry is process-global and keyed by bare server name,
+    // so the shadowing teammate's own `session_srv` client shares the leader's
+    // key. Pin the leader's live status across the teammate's whole lifecycle.
+    expect(getMCPServerStatus('session_srv')).toBe(MCPServerStatus.CONNECTED);
+
     // 3. Shadowing teammate: agent's session_srv replaces session's session_srv
     //    for this teammate only; leader registry, prompts, and resources stay intact.
     await teamManager.spawnTeammate({
@@ -417,6 +423,10 @@ describe('TeamManager per-agent mcpServers (#18795)', () => {
     const invocation = leaderSessionTool!.build({});
     const leaderResult = await invocation.execute(new AbortController().signal);
     expect(JSON.stringify(leaderResult.llmContent)).toContain('from-session');
+    // The teammate's teardown disconnected its own `session_srv` client; the
+    // leader's entry must survive it, or `/mcp`, the footer health pill and
+    // `getFailedMcpServerNames()` report a live server as failed.
+    expect(getMCPServerStatus('session_srv')).toBe(MCPServerStatus.CONNECTED);
   }, 30_000);
 
   it('does not forward per-agent mcpServers when readOnly is enforced', async () => {

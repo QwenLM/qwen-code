@@ -677,6 +677,9 @@ async function createPerAgentConfig(
     agentRegistry = override.getToolRegistry();
 
     if (hasAgentMcpServers) {
+      // The status map is the remaining process-global, name-keyed MCP
+      // surface — see ToolRegistry.mcpStatusIsolated.
+      agentRegistry!.mcpStatusIsolated = true;
       const serverNames = Object.keys(mcpServers);
       const results = await Promise.allSettled(
         serverNames.map((name) => agentRegistry!.discoverToolsForServer(name)),

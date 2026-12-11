@@ -239,6 +239,13 @@ const toolReg = () => ({ registerTool: vi.fn() }) as unknown as ToolRegistry;
 const promptReg = () =>
   ({ registerPrompt: vi.fn() }) as unknown as PromptRegistry;
 
+/** A registry marked agent-scoped: its clients skip the shared status map. */
+const agentScopedReg = () =>
+  ({
+    mcpStatusIsolated: true,
+    registerTool: vi.fn(),
+  }) as unknown as ToolRegistry;
+
 /** A workspace with no directories; `watch` adds onDirectoriesChanged. */
 function workspace(watch = true) {
   return {
@@ -2100,6 +2107,35 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       removeMCPServerStatus('discovery-cause-server');
     });
 
+    it('keeps a discovery failure of an agent-scoped client out of the shared registry', async () => {
+      // Same gate as connect()'s catch. A teammate can shadow a session
+      // server of the same name and the registry is keyed by bare name
+      // process-wide, so attributing the teammate's own failure to that key
+      // would report the leader's live server as failed to
+      // `qwen mcp reconnect` and the health surfaces.
+      const name = 'agent-scoped-discovery';
+      updateMCPServerStatus(name, MCPServerStatus.CONNECTED);
+      promptServer([]);
+      mockToolDecls();
+
+      const client = await connectedClient(
+        name,
+        undefined,
+        agentScopedReg(),
+        promptReg(),
+      );
+      await expect(
+        client.discoverAndReturn(cfgWithResources()),
+      ).rejects.toThrow(EMPTY);
+
+      // The client still tracks its own state; the shared entry never moved.
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+      expect(getMCPServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(getMCPServerLastError(name)).toBeUndefined();
+
+      removeMCPServerStatus(name);
+    });
+
     it('keeps a server with only app-visible tools connected', async () => {
       mockAppOnlyMcpServer();
       const client = await connectedClient('app-only-server');
@@ -3582,6 +3618,41 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       expect(getMCPServerLastError('cause-recording-server')).toBeUndefined();
 
       removeMCPServerStatus('cause-recording-server');
+    });
+
+    it('keeps an agent-scoped client out of the shared status registry', async () => {
+      // The teammate side of a shadowed name: its client shares the bare
+      // server key with the leader's live entry, so neither a failed connect
+      // nor teardown may republish that entry.
+      const name = 'agent-scoped-server';
+      updateMCPServerStatus(name, MCPServerStatus.CONNECTED);
+      const cause = 'connect ECONNREFUSED 127.0.0.1:3939';
+      const mockedClient = closableClient(
+        { close: vi.fn().mockResolvedValue(undefined) },
+        { connect: vi.fn().mockRejectedValue(new Error(cause)) },
+      );
+      const client = newClient(
+        name,
+        undefined,
+        agentScopedReg(),
+        undefined,
+        workspace(false),
+      );
+
+      await expect(client.connect()).rejects.toThrow(cause);
+      // The client still tracks its own state; the shared entry never moved.
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+      expect(getMCPServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(getMCPServerLastError(name)).toBeUndefined();
+
+      // Teardown of a healthy agent client leaves the shared entry alone too.
+      mockedClient.connect.mockResolvedValue(undefined);
+      await client.connect();
+      await client.disconnect();
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+      expect(getMCPServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+
+      removeMCPServerStatus(name);
     });
   });
 
