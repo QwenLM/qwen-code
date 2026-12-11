@@ -8,6 +8,9 @@ import {
 const workspaceCwd = '/tmp/pr-decision-e2e/project';
 const sessionId = 'pr-decision-session';
 const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
+// WebKit may report a nominal 44px control edge a few micro-pixels short after
+// rasterisation; tolerate that rounding without lowering the touch target.
+const TOUCH_TARGET_EPS_PX = 0.05;
 
 test('makes a self-contained mobile PR decision and refreshes through daemon @smoke', async ({
   page,
@@ -203,7 +206,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   const refresh = sheet.getByRole('button', { name: 'Refresh PR #17417' });
   const refreshBox = await refresh.boundingBox();
   expect(refreshBox).not.toBeNull();
-  expect(refreshBox!.height).toBeGreaterThanOrEqual(44);
+  expect(refreshBox!.height).toBeGreaterThanOrEqual(44 - TOUCH_TARGET_EPS_PX);
 
   await testInfo.attach(`pr-decision-${testInfo.project.name}-mixed`, {
     body: await sheet.screenshot(),
@@ -370,7 +373,7 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
 
   const toggleBox = await toggle.boundingBox();
   expect(toggleBox).not.toBeNull();
-  expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
+  expect(toggleBox!.height).toBeGreaterThanOrEqual(44 - TOUCH_TARGET_EPS_PX);
 
   const collapsedGeometry = await sheet.evaluate((element) => ({
     viewportWidth: window.innerWidth,
