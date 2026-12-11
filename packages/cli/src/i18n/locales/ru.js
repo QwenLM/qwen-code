@@ -812,8 +812,6 @@ export default {
   'No hook events found.': 'События хуков не найдены.',
   '{{count}} hook configured': '{{count}} хук настроен',
   '{{count}} hooks configured': '{{count}} хуков настроено',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Это меню только для чтения. Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Откройте это меню повторно, чтобы перезагрузить определения хуков.',
   'Hook controls and HTTP security settings require a restart.':
@@ -3097,4 +3095,55 @@ export default {
     'Подсказка: используйте /btw, чтобы задать короткий побочный вопрос, не прерывая текущую работу',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '(Модель попыталась вызвать {{tool}} вместо прямого ответа. Переформулируйте вопрос или задайте его в основном разговоре.)',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
+    'Использование: /hooks [list | doctor | disable <цель|--broken|--all> | enable <цель|--all>]',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" соответствует нескольким хукам: {{candidates}}',
+  'No hook matches "{{target}}".': 'Ни один хук не соответствует "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'Состояние хуков: настроено {{total}}, сломано {{broken}}, предупреждений {{warning}}.',
+  'No hook problems found.': 'Проблем с хуками не найдено.',
+  'Disable: /hooks disable {{key}}': 'Отключить: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Отключить все сломанные хуки: /hooks disable --broken',
+  'All hooks disabled (disableAllHooks: true in user settings).':
+    'Все хуки отключены (disableAllHooks: true в пользовательских настройках).',
+  'No broken hooks found.': 'Сломанных хуков не найдено.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'Отключено сломанных хуков в пользовательских настройках: {{count}}.',
+  'A target is required, or use --broken or --all.':
+    'Требуется цель, либо используйте --broken или --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} добавлен в hooks.disabled в пользовательских настройках.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks установлен в false в пользовательских настройках.',
+  'Another scope still sets disableAllHooks: true.':
+    'Другая область всё ещё задаёт disableAllHooks: true.',
+  'A target is required, or use --all.':
+    'Требуется цель, либо используйте --all.',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    '{{key}} удалён из hooks.disabled в пользовательских настройках.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Всё ещё отключён через hooks.disabled в: {{scopes}}.',
+  'Failed to update hooks: {{error}}': 'Не удалось обновить хуки: {{error}}',
+  'Hook definitions reloaded.': 'Определения хуков перезагружены.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Хуки сохранены, но перезагрузка не удалась: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Хуки сеанса нельзя переключить: они зарегистрированы только для этого сеанса.',
+  'Hook disabled in user settings.':
+    'Хук отключён в пользовательских настройках.',
+  'Hook enabled in user settings.':
+    'Хук включён в пользовательских настройках.',
+  'Failed to toggle hook: {{error}}': 'Не удалось переключить хук: {{error}}',
+  'disabled (hooks.disabled)': 'отключено (hooks.disabled)',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Пробел или d — переключить · Enter — выбрать · Esc — назад',
+  'Health:': 'Состояние:',
+  'Press Space or d to toggle this hook.':
+    'Нажмите пробел или d, чтобы переключить этот хук.',
+  'Space or d to toggle · Esc to go back':
+    'Пробел или d — переключить · Esc — назад',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Чтобы добавить или изменить хуки, отредактируйте settings.json напрямую или спросите Qwen Code.',
 };

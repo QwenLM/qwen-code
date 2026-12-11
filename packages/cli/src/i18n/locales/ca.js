@@ -855,8 +855,6 @@ export default {
   'No hook events found.': "No s'han trobat esdeveniments de hook.",
   '{{count}} hook configured': '{{count}} hook configurat',
   '{{count}} hooks configured': '{{count}} hooks configurats',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Aquest menú és de només lectura. Per afegir o modificar hooks, editeu settings.json directament o demaneu-ho a Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Torneu a obrir aquest menú per recarregar les definicions dels hooks.',
   'Hook controls and HTTP security settings require a restart.':
@@ -2857,4 +2855,55 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     "Els canvis del gestor d'habilitats automàtiques només estan disponibles en espais de treball de confiança. Marca aquesta carpeta com a fiable amb `/trust` i torna-ho a provar.",
   'Kept model as {{model}}': 'Model mantingut com a {{model}}',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
+    'Ús: /hooks [list | doctor | disable <objectiu|--broken|--all> | enable <objectiu|--all>]',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" coincideix amb més d\'un hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'Cap hook coincideix amb "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'Estat dels hooks: {{total}} configurats, {{broken}} trencats, {{warning}} avisos.',
+  'No hook problems found.': "No s'han trobat problemes de hooks.",
+  'Disable: /hooks disable {{key}}': 'Desactiva: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Desactiva tots els hooks trencats: /hooks disable --broken',
+  'All hooks disabled (disableAllHooks: true in user settings).':
+    "Tots els hooks desactivats (disableAllHooks: true a la configuració d'usuari).",
+  'No broken hooks found.': "No s'han trobat hooks trencats.",
+  'Disabled {{count}} broken hook(s) in user settings.':
+    "S'han desactivat {{count}} hooks trencats a la configuració d'usuari.",
+  'A target is required, or use --broken or --all.':
+    'Cal un objectiu, o utilitzeu --broken o --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    "S'ha afegit {{key}} a hooks.disabled a la configuració d'usuari.",
+  'disableAllHooks set to false in user settings.':
+    "disableAllHooks s'ha establert a false a la configuració d'usuari.",
+  'Another scope still sets disableAllHooks: true.':
+    'Un altre àmbit encara estableix disableAllHooks: true.',
+  'A target is required, or use --all.': 'Cal un objectiu, o utilitzeu --all.',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    "S'ha eliminat {{key}} de hooks.disabled a la configuració d'usuari.",
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Encara desactivat per hooks.disabled a: {{scopes}}.',
+  'Failed to update hooks: {{error}}':
+    "No s'han pogut actualitzar els hooks: {{error}}",
+  'Hook definitions reloaded.': 'Definicions de hooks recarregades.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    "Els hooks s'han desat, però la recàrrega ha fallat: {{error}}",
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Els hooks de sessió no es poden commutar: estan registrats només per a aquesta sessió.',
+  'Hook disabled in user settings.':
+    "Hook desactivat a la configuració d'usuari.",
+  'Hook enabled in user settings.': "Hook activat a la configuració d'usuari.",
+  'Failed to toggle hook: {{error}}':
+    "No s'ha pogut commutar el hook: {{error}}",
+  'disabled (hooks.disabled)': 'desactivat (hooks.disabled)',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Espai o d per commutar · Retorn per seleccionar · Esc per tornar',
+  'Health:': 'Estat:',
+  'Press Space or d to toggle this hook.':
+    'Premeu Espai o d per commutar aquest hook.',
+  'Space or d to toggle · Esc to go back':
+    'Espai o d per commutar · Esc per tornar',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Per afegir o modificar hooks, editeu settings.json directament o demaneu-ho a Qwen Code.',
 };

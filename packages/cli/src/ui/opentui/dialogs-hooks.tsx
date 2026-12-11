@@ -64,6 +64,12 @@ import {
 } from '../utils/textUtils.js';
 import { readHooksEnabled } from './dialogs-misc.js';
 import { C } from './theme.js';
+import {
+  computeHookKey,
+  disabledEntryUnion,
+} from '../../config/hook-management.js';
+import { inspectHookHealth } from '../../config/hook-health.js';
+import type { HookHealthStatus } from '../../config/hook-health.js';
 
 const MAX_ROWS = 12;
 const DETAIL_LABEL_WIDTH = 18;
@@ -232,6 +238,39 @@ export function hookStatusText(row: HooksListingRow): string {
     : t('disabled');
 }
 
+/** Static health of one listed row, from the hook it would run. */
+function hookRowHealth(row: HooksListingRow): HookHealthStatus {
+  return inspectHookHealth(row.config);
+}
+
+/** Whether some scope's `hooks.disabled` names this row, by key or by name. */
+function isRowDisabledByList(
+  row: HooksListingRow,
+  disabled: ReadonlySet<string>,
+): boolean {
+  const key = computeHookKey(row.eventName, row.matcher, row.config);
+  return (
+    disabled.has(key) || (row.name !== undefined && disabled.has(row.name))
+  );
+}
+
+function rowDetailExtras(
+  row: HooksListingRow,
+  disabled: ReadonlySet<string>,
+): Array<[label: string, value: string]> {
+  const extras: Array<[string, string]> = [];
+  const health = hookRowHealth(row);
+  if (health.status !== 'ok') {
+    extras.push([t('Health:'), `[${health.status}] ${health.message ?? ''}`]);
+  }
+  if (isRowDisabledByList(row, disabled)) {
+    // The registry's own Status field is already in hookDetailFields; name
+    // the persisted switch by its config key so the two cannot be confused.
+    extras.push(['hooks.disabled:', t('disabled (hooks.disabled)')]);
+  }
+  return extras;
+}
+
 function disabledReasonText(reason: HooksListingDisabledReason): string {
   switch (reason) {
     case 'bareMode':
@@ -311,6 +350,10 @@ export interface OpenTuiHooksDialogProps {
   notice?: string;
   /** The popup region's row budget; every list step windows from it. */
   availableTerminalHeight?: number;
+  /** Persists one hook's switch and reloads; the mount owns the notice. */
+  onToggleHook?: (row: HooksListingRow) => void | Promise<void>;
+  /** Bumped after a toggle so the listing re-reads without losing the step. */
+  refreshToken?: number;
 }
 
 export function OpenTuiHooksDialog({
@@ -319,11 +362,19 @@ export function OpenTuiHooksDialog({
   onClose,
   notice,
   availableTerminalHeight,
+  onToggleHook,
+  refreshToken,
 }: OpenTuiHooksDialogProps) {
-  // A snapshot for the life of the dialog: it remounts on every open.
+  // A snapshot for the life of the dialog, refreshed in place after a toggle.
   const listing = useMemo(
     () => (config ? buildHooksListing(config) : emptyListing(settings)),
-    [config, settings],
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
+    [config, settings, refreshToken],
+  );
+  const disabledEntries = useMemo(
+    () => disabledEntryUnion(settings),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- same invalidation trigger as the listing above
+    [settings, refreshToken],
   );
   const [view, setView] = useState<HooksDialogView>({ step: 'events' });
 
@@ -382,9 +433,7 @@ export function OpenTuiHooksDialog({
   // The events step's read-only note wraps (95 columns at full width), so it
   // is charged by the row, like the notice and the banner.
   const eventsNoteRows = wrappedRows(
-    t(
-      'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.',
-    ),
+    t('To add or modify hooks, edit settings.json directly or ask Qwen Code.'),
     contentWidth,
   );
   // Every chrome text run is measured at the content width instead of
@@ -418,8 +467,10 @@ export function OpenTuiHooksDialog({
     view.step === 'events'
       ? t('Enter to select · Esc to cancel')
       : view.step === 'detail'
-        ? t('Esc to go back')
-        : t('Enter to select · Esc to go back');
+        ? t('Space or d to toggle · Esc to go back')
+        : view.step === 'handlers'
+          ? t('Space or d to toggle · Enter to select · Esc to go back')
+          : t('Enter to select · Esc to go back');
   const listChrome = (measuredRows: number) => ({
     fixed: 7,
     runs: [{ text: footerText, width: contentWidth }],
@@ -513,6 +564,16 @@ export function OpenTuiHooksDialog({
       if (name === 'home') scroll.scrollTo(0);
       if (name === 'end') scroll.scrollTo(scroll.scrollHeight);
     }
+    if (name === 'd' || name === 'space') {
+      const row =
+        view.step === 'handlers'
+          ? handlerRows[handlerSelect.activeIndex]
+          : view.step === 'detail'
+            ? handlerRows[view.index]
+            : undefined;
+      if (row) void onToggleHook?.(row);
+      return;
+    }
     if (name !== 'escape') return;
     const previous = previousHooksDialogView(view);
     if (previous) {
@@ -546,7 +607,7 @@ export function OpenTuiHooksDialog({
       {!bodyLayout.compact ? (
         <text fg={C.dim}>
           {t(
-            'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.',
+            'To add or modify hooks, edit settings.json directly or ask Qwen Code.',
           )}
         </text>
       ) : null}
@@ -695,25 +756,38 @@ export function OpenTuiHooksDialog({
                 ? `${row.hookType} async`
                 : row.hookType;
               const budget = labelBudget(handlerItems.length);
+              const health = hookRowHealth(row);
+              const healthRun =
+                health.status === 'ok' ? '' : `[${health.status}] `;
               const mainRun = clipToWidth(
-                sanitizeTerminalLine(`[${type}] ${row.displayText}`),
+                sanitizeTerminalLine(
+                  `[${type}] ${healthRun}${row.displayText}`,
+                ),
                 budget,
               );
               const sourceRun = clipToWidth(
                 `  · ${formatSourceLabel(row.source)}`,
                 Math.max(0, budget - getCachedStringWidth(mainRun)),
               );
-              const disabledRun = row.enabled
-                ? ''
-                : truncateToWidth(
-                    `  ${t('disabled')}`,
+              const listDisabled = isRowDisabledByList(row, disabledEntries);
+              // The registry's reason wins when it already disables the row;
+              // the persisted switch is shown only for a row it still runs.
+              const disabledLabel = !row.enabled
+                ? t('disabled')
+                : listDisabled
+                  ? t('disabled (hooks.disabled)')
+                  : '';
+              const disabledRun = disabledLabel
+                ? truncateToWidth(
+                    `  ${disabledLabel}`,
                     Math.max(
                       0,
                       budget -
                         getCachedStringWidth(mainRun) -
                         getCachedStringWidth(sourceRun),
                     ),
-                  );
+                  )
+                : '';
               return (
                 <box flexDirection="row">
                   <text fg={context.titleColor}>{mainRun}</text>
@@ -752,7 +826,10 @@ export function OpenTuiHooksDialog({
             bold
           />
         ) : null}
-        {hookDetailFields(row).map(([label, value]) => (
+        {[
+          ...hookDetailFields(row),
+          ...rowDetailExtras(row, disabledEntries),
+        ].map(([label, value]) => (
           <box
             key={label}
             flexDirection={stacked ? 'column' : 'row'}
@@ -766,6 +843,13 @@ export function OpenTuiHooksDialog({
             <DetailText value={value} width={valueWidth} />
           </box>
         ))}
+        <box marginTop={1}>
+          <DetailText
+            value={t('Press Space or d to toggle this hook.')}
+            width={scrollContentWidth}
+            dim
+          />
+        </box>
         <box marginTop={1}>
           <DetailText
             value={t(

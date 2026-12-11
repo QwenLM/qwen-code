@@ -128,6 +128,10 @@ import {
 import { OpentuiRewindSelector, type RestoreOption } from './session-rewind.js';
 import type { RewindTurn } from './session-rewind-model.js';
 import { OpenTuiHooksDialog } from './dialogs-hooks.js';
+import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { HooksConfigSource } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { computeHookKey } from '../../config/hook-management.js';
+import { toggleHookFromDialog } from '../components/hooks/hook-toggle.js';
 
 export interface OpenTuiDialogMountProps {
   request: OpenTuiDialogRequest;
@@ -361,6 +365,17 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
     setHelpTabState(next);
   };
   const [helpScroll, setHelpScroll] = useState(0);
+  const [hooksNotice, setHooksNotice] = useState<string | null>(null);
+  const [hooksVersion, setHooksVersion] = useState(0);
+  const toggleHookInDialog = async (row: HooksListingRow) => {
+    const notice = await toggleHookFromDialog(config, settings, {
+      key: computeHookKey(row.eventName, row.matcher, row.config),
+      ...(row.name !== undefined ? { name: row.name } : {}),
+      session: row.source === HooksConfigSource.Session,
+    });
+    setHooksVersion((version) => version + 1);
+    setHooksNotice(notice);
+  };
   const dialogWidth = dialogAreaWidth(dimensions.width);
   const helpBodyRows = computeHelpBodyRows(props.availableTerminalHeight);
   const helpWindowRows = helpCommandWindowRows(helpBodyRows);
@@ -661,15 +676,18 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
           config={config}
           settings={settings}
           availableTerminalHeight={props.availableTerminalHeight}
+          refreshToken={hooksVersion}
+          onToggleHook={toggleHookInDialog}
           notice={
-            config?.getHookSystem()
+            hooksNotice ??
+            (config?.getHookSystem()
               ? [
                   t('Reopen this menu to reload hook definitions.'),
                   t(
                     'Hook controls and HTTP security settings require a restart.',
                   ),
                 ].join('\n')
-              : undefined
+              : undefined)
           }
           onClose={onClose}
         />

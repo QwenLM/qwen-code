@@ -783,8 +783,6 @@ export default {
   'No hook events found.': 'Keine Hook-Ereignisse gefunden.',
   '{{count}} hook configured': '{{count}} Hook konfiguriert',
   '{{count}} hooks configured': '{{count}} Hooks konfiguriert',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'Dieses Menü ist schreibgeschützt. Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
   'Reopen this menu to reload hook definitions.':
     'Öffnen Sie dieses Menü erneut, um Hook-Definitionen neu zu laden.',
   'Hook controls and HTTP security settings require a restart.':
@@ -2336,4 +2334,57 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     'Änderungen durch den Auto-Skill-Kurator sind nur in vertrauenswürdigen Arbeitsbereichen verfügbar. Stufen Sie diesen Ordner mit `/trust` als vertrauenswürdig ein und versuchen Sie es erneut.',
   'Kept model as {{model}}': 'Modell als {{model}} beibehalten',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
+    'Verwendung: /hooks [list | doctor | disable <Ziel|--broken|--all> | enable <Ziel|--all>]',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" passt zu mehr als einem Hook: {{candidates}}',
+  'No hook matches "{{target}}".': 'Kein Hook passt zu "{{target}}".',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'Hook-Zustand: {{total}} konfiguriert, {{broken}} defekt, {{warning}} Warnung.',
+  'No hook problems found.': 'Keine Hook-Probleme gefunden.',
+  'Disable: /hooks disable {{key}}': 'Deaktivieren: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    'Alle defekten Hooks deaktivieren: /hooks disable --broken',
+  'All hooks disabled (disableAllHooks: true in user settings).':
+    'Alle Hooks deaktiviert (disableAllHooks: true in den Benutzereinstellungen).',
+  'No broken hooks found.': 'Keine defekten Hooks gefunden.',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '{{count}} defekte Hooks in den Benutzereinstellungen deaktiviert.',
+  'A target is required, or use --broken or --all.':
+    'Ein Ziel ist erforderlich, oder verwenden Sie --broken oder --all.',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} zu hooks.disabled in den Benutzereinstellungen hinzugefügt.',
+  'disableAllHooks set to false in user settings.':
+    'disableAllHooks in den Benutzereinstellungen auf false gesetzt.',
+  'Another scope still sets disableAllHooks: true.':
+    'Ein anderer Geltungsbereich setzt weiterhin disableAllHooks: true.',
+  'A target is required, or use --all.':
+    'Ein Ziel ist erforderlich, oder verwenden Sie --all.',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    '{{key}} aus hooks.disabled in den Benutzereinstellungen entfernt.',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    'Weiterhin deaktiviert durch hooks.disabled in: {{scopes}}.',
+  'Failed to update hooks: {{error}}':
+    'Hooks konnten nicht aktualisiert werden: {{error}}',
+  'Hook definitions reloaded.': 'Hook-Definitionen neu geladen.',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hooks wurden gespeichert, aber das Neuladen ist fehlgeschlagen: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'Sitzungs-Hooks können nicht umgeschaltet werden: Sie sind nur für diese Sitzung registriert.',
+  'Hook disabled in user settings.':
+    'Hook in den Benutzereinstellungen deaktiviert.',
+  'Hook enabled in user settings.':
+    'Hook in den Benutzereinstellungen aktiviert.',
+  'Failed to toggle hook: {{error}}':
+    'Hook konnte nicht umgeschaltet werden: {{error}}',
+  'disabled (hooks.disabled)': 'deaktiviert (hooks.disabled)',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Leertaste oder d zum Umschalten · Enter zum Auswählen · Esc zum Zurückgehen',
+  'Health:': 'Zustand:',
+  'Press Space or d to toggle this hook.':
+    'Drücken Sie die Leertaste oder d, um diesen Hook umzuschalten.',
+  'Space or d to toggle · Esc to go back':
+    'Leertaste oder d zum Umschalten · Esc zum Zurückgehen',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'Um Hooks hinzuzufügen oder zu ändern, bearbeiten Sie settings.json direkt oder fragen Sie Qwen Code.',
 };

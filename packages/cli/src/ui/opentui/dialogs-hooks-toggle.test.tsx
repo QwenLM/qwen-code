@@ -1,0 +1,283 @@
+/** @jsxImportSource @opentui/react */
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * OpenTUI /hooks health markers and toggle keys. The native renderer is faked
+ * exactly as in dialogs-hooks.test.tsx: box/text render as div/span and every
+ * useKeyboard consumer receives each key.
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { render, screen } from '@testing-library/react';
+
+const mocks = vi.hoisted(() => {
+  const state = {
+    keyboardHandlers: [] as Array<(key: unknown) => void>,
+    width: 100,
+  };
+  async function buildJsxRuntime() {
+    const React = await import('react');
+    const jsx = (
+      type: unknown,
+      props: { children?: unknown; key?: React.Key } | null,
+      key?: React.Key,
+    ) => {
+      const config = key === undefined ? props : { ...props, key };
+      const children = (config?.children ?? null) as React.ReactNode;
+      if (type === 'box' || type === 'text' || type === 'scrollbox') {
+        return React.createElement(
+          type === 'text' ? 'span' : 'div',
+          key === undefined ? null : { key },
+          children,
+        );
+      }
+      return React.createElement(
+        type as React.ElementType,
+        config as Record<string, unknown>,
+        children,
+      );
+    };
+    return { jsx, jsxs: jsx, jsxDEV: jsx, Fragment: React.Fragment };
+  }
+  return { state, buildJsxRuntime };
+});
+
+vi.mock('@opentui/core', () => ({
+  SyntaxStyle: { fromStyles: () => ({}) },
+  MouseButton: { LEFT: 0 },
+}));
+
+vi.mock('@opentui/react', async () => {
+  const React = await import('react');
+  return {
+    useAppContext: (
+      await import('../../test-utils/opentui-catalog.js')
+    ).catalogAppContext(mocks.state.keyboardHandlers),
+    useKeyboard: (handler: (key: unknown) => void) => {
+      const ref = React.useRef(handler);
+      ref.current = handler;
+      React.useEffect(() => {
+        const fn = (key: unknown) => ref.current(key);
+        mocks.state.keyboardHandlers.push(fn);
+        return () => {
+          const index = mocks.state.keyboardHandlers.indexOf(fn);
+          if (index >= 0) mocks.state.keyboardHandlers.splice(index, 1);
+        };
+      }, []);
+    },
+    useRenderer: () => ({
+      addInputHandler: () => {},
+      removeInputHandler: () => {},
+    }),
+    useTerminalDimensions: () => ({ width: mocks.state.width, height: 40 }),
+  };
+});
+
+vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
+vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
+vi.mock('./theme.js', () => ({
+  C: new Proxy({}, { get: () => '#ffffff' }),
+}));
+
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  HookEventName,
+  HookType,
+  HooksConfigSource,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import { loadSettings } from '../../config/settings.js';
+import type { LoadedSettings } from '../../config/settings.js';
+import { computeHookKey } from '../../config/hook-management.js';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+  type HookSettingsFixture,
+} from '../../test-utils/hook-settings-fixture.js';
+import { OpenTuiHooksDialog } from './dialogs-hooks.js';
+import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+
+const BROKEN_COMMAND = '/Users/dev/.local/bin/notify';
+
+function baseKeyEvent(overrides: Record<string, unknown>) {
+  return {
+    name: '',
+    sequence: '',
+    ctrl: false,
+    meta: false,
+    shift: false,
+    option: false,
+    super: false,
+    hyper: false,
+    eventType: 'press',
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    ...overrides,
+  };
+}
+
+async function press(name: string): Promise<void> {
+  await act(async () => {
+    for (const handler of [...mocks.state.keyboardHandlers]) {
+      handler(baseKeyEvent({ name, sequence: name }));
+    }
+  });
+}
+
+function configWith(commands: string[]): Config {
+  const hookSystem = {
+    getAllHooks: () =>
+      commands.map((command) => ({
+        source: HooksConfigSource.User,
+        enabled: true,
+        eventName: HookEventName.PreToolUse,
+        config: { type: HookType.Command, command },
+      })),
+    getSessionHooksManager: () => ({ getAllSessionHooks: () => [] }),
+  };
+  return {
+    getHookSystem: () => hookSystem,
+    getDisableAllHooks: () => false,
+    isSafeMode: () => false,
+    getBareMode: () => false,
+    getSessionId: () => 'session-1',
+    isTrustedFolder: () => true,
+    isExplicitlyTrustedFolder: () => true,
+    getSystemHooks: () => undefined,
+    getUserHooks: () => undefined,
+    getProjectHooks: () => undefined,
+    getTrustWithheldProjectHooks: () => undefined,
+    getExtensions: () => [],
+  } as unknown as Config;
+}
+
+describe('OpenTuiHooksDialog health and toggle', () => {
+  let fixture: HookSettingsFixture;
+  let settings: LoadedSettings;
+
+  beforeEach(() => {
+    mocks.state.keyboardHandlers.length = 0;
+    mocks.state.width = 100;
+    fixture = createHookSettingsFixture('hooks-opentui-');
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  });
+
+  async function openHandlers() {
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND, 'echo healthy'])}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={vi.fn()}
+      />,
+    );
+    await press('return');
+    await press('return');
+  }
+
+  it('marks a broken hook in the handler list', async () => {
+    await openHandlers();
+    expect(screen.getByText(/broken/)).toBeTruthy();
+    expect(screen.getByText(/Space or d to toggle/)).toBeTruthy();
+  });
+
+  it('calls onToggleHook with the selected row on d', async () => {
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND])}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    await press('d');
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    const row = onToggleHook.mock.calls[0]![0] as HooksListingRow;
+    expect(row.displayText).toBe(BROKEN_COMMAND);
+  });
+
+  it('calls onToggleHook from the detail step on space', async () => {
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND])}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    await press('return');
+    expect(screen.getByText('Hook details')).toBeTruthy();
+    expect(screen.getByText(/Health:/)).toBeTruthy();
+    await press('space');
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows the persisted disabled marker and detail status', async () => {
+    const key = computeHookKey(
+      'PreToolUse',
+      undefined,
+      commandHook(BROKEN_COMMAND) as never,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook(BROKEN_COMMAND)]),
+        disabled: [key],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND])}
+        settings={settings}
+        onClose={vi.fn()}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
+    await press('return');
+    expect(screen.getByText('disabled (hooks.disabled)')).toBeTruthy();
+  });
+
+  it('leaves Escape walking back without toggling', async () => {
+    const onToggleHook = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith([BROKEN_COMMAND])}
+        settings={settings}
+        onClose={onClose}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    await press('escape');
+    expect(screen.getByText('PreToolUse - Matchers')).toBeTruthy();
+    expect(onToggleHook).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});

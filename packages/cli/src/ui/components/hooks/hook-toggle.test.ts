@@ -1,0 +1,116 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { loadSettings } from '../../../config/settings.js';
+import type { LoadedSettings } from '../../../config/settings.js';
+import { computeHookKey } from '../../../config/hook-management.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+  type HookSettingsFixture,
+} from '../../../test-utils/hook-settings-fixture.js';
+import { toggleHookFromDialog } from './hook-toggle.js';
+
+const disabledOf = (settings: Record<string, unknown>): unknown =>
+  (settings['hooks'] as Record<string, unknown> | undefined)?.['disabled'];
+
+describe('toggleHookFromDialog', () => {
+  let fixture: HookSettingsFixture;
+  let settings: LoadedSettings;
+  let reload: ReturnType<typeof vi.fn>;
+  let key: string;
+
+  beforeEach(() => {
+    fixture = createHookSettingsFixture('hook-toggle-');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo user', { name: 'named' })]),
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    key = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo user') as unknown as HookConfig,
+    );
+    reload = vi.fn().mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  });
+
+  const config = () =>
+    ({
+      getHookSystem: () => ({ reload }),
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      getTopTierMcpServers: () => undefined,
+      isProjectHooksApprovalGated: () => false,
+      setHooksFromSettings: vi.fn(),
+    }) as unknown as Config;
+
+  it('disables into the user scope and reloads', async () => {
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('Hook disabled in user settings.');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    expect(reload).toHaveBeenCalledTimes(1);
+  });
+
+  it('enables again and clears the name form', async () => {
+    await toggleHookFromDialog(config(), settings, { key, name: 'named' });
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      name: 'named',
+    });
+    expect(notice).toBe('Hook enabled in user settings.');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('refuses a session hook without writing or reloading', async () => {
+    const notice = await toggleHookFromDialog(config(), settings, {
+      key,
+      session: true,
+    });
+    expect(notice).toContain('Session hooks cannot be toggled');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
+  it('keeps the write when the reload throws', async () => {
+    reload.mockRejectedValue(new Error('reload failed'));
+    const notice = await toggleHookFromDialog(config(), settings, { key });
+    expect(notice).toContain('Failed to toggle hook');
+    expect(notice).toContain('reload failed');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
+  it('reports a system settings reload error returned rather than thrown', async () => {
+    // An unreadable administrator file makes the reload return an Error
+    // instead of throwing; the toggle must still surface it.
+    fs.writeFileSync(path.join(fixture.root, 'system.json'), '{ not json');
+    const notice = await toggleHookFromDialog(config(), settings, { key });
+    expect(notice).toContain('System settings could not be read');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
+  it('still persists without a config to reload', async () => {
+    const notice = await toggleHookFromDialog(undefined, settings, { key });
+    expect(notice).toBe('Hook disabled in user settings.');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+});

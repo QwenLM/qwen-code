@@ -1174,8 +1174,6 @@ export default {
   'No hook events found.': '未找到 Hook 事件。',
   '{{count}} hook configured': '{{count}} 个 Hook 已配置',
   '{{count}} hooks configured': '{{count}} 个 Hook 已配置',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    '此菜单为只读。要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
   'Reopen this menu to reload hook definitions.':
     '重新打开此菜单可重新加载 Hook 定义。',
   'Hook controls and HTTP security settings require a restart.':
@@ -2924,4 +2922,50 @@ export default {
     '提示：用 /btw 顺带问一个旁路问题，不打断当前工作',
   '(The model tried to call {{tool}} instead of answering directly. Try rephrasing or ask in the main conversation.)':
     '（模型试图调用 {{tool}}，而没有直接回答。请换个问法，或在主对话中提问。）',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
+    '用法：/hooks [list | doctor | disable <目标|--broken|--all> | enable <目标|--all>]',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" 匹配到多个 Hook：{{candidates}}',
+  'No hook matches "{{target}}".': '没有 Hook 匹配 "{{target}}"。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'Hook 健康状态：已配置 {{total}} 个，失效 {{broken}} 个，告警 {{warning}} 个。',
+  'No hook problems found.': '未发现 Hook 问题。',
+  'Disable: /hooks disable {{key}}': '禁用：/hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '禁用所有失效 Hook：/hooks disable --broken',
+  'All hooks disabled (disableAllHooks: true in user settings).':
+    '所有 Hook 已禁用（用户设置中 disableAllHooks: true）。',
+  'No broken hooks found.': '未发现失效的 Hook。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    '已在用户设置中禁用 {{count}} 个失效 Hook。',
+  'A target is required, or use --broken or --all.':
+    '需要指定目标，或使用 --broken 或 --all。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '已将 {{key}} 加入用户设置的 hooks.disabled。',
+  'disableAllHooks set to false in user settings.':
+    '已在用户设置中将 disableAllHooks 设为 false。',
+  'Another scope still sets disableAllHooks: true.':
+    '另一个作用域仍设置了 disableAllHooks: true。',
+  'A target is required, or use --all.': '需要指定目标，或使用 --all。',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    '已从用户设置的 hooks.disabled 中移除 {{key}}。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '仍被以下作用域的 hooks.disabled 禁用：{{scopes}}。',
+  'Failed to update hooks: {{error}}': '更新 Hook 失败：{{error}}',
+  'Hook definitions reloaded.': 'Hook 定义已重新加载。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'Hook 已保存，但重新加载失败：{{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    '会话 Hook 无法切换：它们仅为本会话注册。',
+  'Hook disabled in user settings.': '已在用户设置中禁用该 Hook。',
+  'Hook enabled in user settings.': '已在用户设置中启用该 Hook。',
+  'Failed to toggle hook: {{error}}': '切换 Hook 失败：{{error}}',
+  'disabled (hooks.disabled)': '已禁用（hooks.disabled）',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    '空格或 d 切换 · Enter 选择 · Esc 返回',
+  'Health:': '健康：',
+  'Press Space or d to toggle this hook.': '按空格或 d 切换此 Hook。',
+  'Space or d to toggle · Esc to go back': '空格或 d 切换 · Esc 返回',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    '要添加或修改 Hook，请直接编辑 settings.json 或询问 Qwen Code。',
 };

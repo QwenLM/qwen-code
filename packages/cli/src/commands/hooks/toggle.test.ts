@@ -1,0 +1,189 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MockInstance } from 'vitest';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+  type HookSettingsFixture,
+} from '../../test-utils/hook-settings-fixture.js';
+import { computeHookKey } from '../../config/hook-management.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { handleDisable, handleEnable } from './toggle.js';
+
+const state = vi.hoisted(() => ({
+  workspace: '',
+  out: [] as string[],
+  err: [] as string[],
+}));
+
+vi.mock('../../config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../config/settings.js')>();
+  return {
+    ...actual,
+    loadSettings: () =>
+      actual.loadSettings(state.workspace, {
+        skipLoadEnvironment: true,
+        workspaceTrusted: true,
+      }),
+  };
+});
+
+vi.mock('../../utils/stdioHelpers.js', () => ({
+  writeStdoutLine: (line: string) => {
+    state.out.push(line);
+  },
+  writeStderrLine: (line: string) => {
+    state.err.push(line);
+  },
+}));
+
+const keyOf = (command: string, event = 'PreToolUse', matcher?: string) =>
+  computeHookKey(event, matcher, commandHook(command) as unknown as HookConfig);
+
+const disabledOf = (scope: Record<string, unknown>): unknown =>
+  (scope['hooks'] as Record<string, unknown> | undefined)?.['disabled'];
+
+describe('qwen hooks disable/enable', () => {
+  let fixture: HookSettingsFixture;
+  let exit: MockInstance<typeof process.exit>;
+
+  beforeEach(() => {
+    state.out = [];
+    state.err = [];
+    fixture = createHookSettingsFixture('hooks-toggle-');
+    state.workspace = fixture.workspace;
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook('/Users/dev/.local/bin/notify'),
+        commandHook(`bash ${fixture.root}/absent.sh`),
+        commandHook('echo healthy', { name: 'healthy' }),
+      ]),
+      model: { name: 'keep-me' },
+    });
+    exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
+      throw new Error(`exit:${code ?? 0}`);
+    }) as never);
+  });
+
+  afterEach(() => {
+    exit.mockRestore();
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  });
+
+  it('adds an exact key and leaves the rest of the file alone', () => {
+    const key = keyOf('echo healthy');
+    handleDisable({ target: key });
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    expect(fixture.readUser()['model']).toEqual({ name: 'keep-me' });
+    expect(
+      (
+        (fixture.readUser()['hooks'] as Record<string, unknown>)[
+          'PreToolUse'
+        ] as Array<Record<string, unknown>>
+      )[0]!['hooks'],
+    ).toHaveLength(3);
+    expect(state.out.join('\n')).toContain(key);
+  });
+
+  it('resolves a unique key prefix and a name', () => {
+    const key = keyOf('echo healthy');
+    // All but the last digest character: short enough to be a prefix, long
+    // enough that no sibling key can share it.
+    handleDisable({ target: key.slice(0, -1) });
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+    handleEnable({ target: 'healthy' });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('refuses an ambiguous target without writing', () => {
+    const before = fixture.readUser();
+    expect(() => handleDisable({ target: 'v1:PreToolUse:*:' })).toThrow(
+      'exit:1',
+    );
+    expect(state.err.join('\n')).toContain('matches more than one hook');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it('refuses an unknown target without writing', () => {
+    const before = fixture.readUser();
+    expect(() => handleDisable({ target: 'no-such-hook' })).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain('no hook matches');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it('requires a target or a flag', () => {
+    expect(() => handleDisable({})).toThrow('exit:1');
+    expect(() => handleEnable({})).toThrow('exit:1');
+  });
+
+  it('--broken disables every broken hook and no healthy one', () => {
+    handleDisable({ broken: true });
+    const disabled = disabledOf(fixture.readUser()) as string[];
+    expect(disabled).toEqual([
+      keyOf('/Users/dev/.local/bin/notify'),
+      keyOf(`bash ${fixture.root}/absent.sh`),
+    ]);
+    expect(disabled).not.toContain(keyOf('echo healthy'));
+    expect(state.out.join('\n')).toContain('Disabled 2 broken hook(s)');
+  });
+
+  it('--broken with no broken hooks writes nothing', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo ok')]) });
+    const before = fixture.readUser();
+    handleDisable({ broken: true });
+    expect(state.out.join('\n')).toContain('No broken hooks found.');
+    expect(fixture.readUser()).toEqual(before);
+  });
+
+  it('deduplicates a repeated disable and preserves injected entries', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [commandHook('echo healthy')]),
+        disabled: ['external-entry'],
+      },
+    });
+    const key = keyOf('echo healthy');
+    handleDisable({ target: key });
+    handleDisable({ target: key });
+    expect(disabledOf(fixture.readUser())).toEqual(['external-entry', key]);
+  });
+
+  it('--all sets disableAllHooks and enable --all clears it', () => {
+    handleDisable({ all: true });
+    expect(fixture.readUser()['disableAllHooks']).toBe(true);
+    handleEnable({ all: true });
+    expect(fixture.readUser()['disableAllHooks']).toBe(false);
+  });
+
+  it('honours --scope workspace', () => {
+    const key = keyOf('echo healthy');
+    handleDisable({ target: key, scope: 'workspace' });
+    expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
+
+  it('enable removes the name form too and reports a surviving union', () => {
+    const key = keyOf('echo healthy');
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [
+          commandHook('echo healthy', { name: 'healthy' }),
+        ]),
+        disabled: [key, 'healthy'],
+      },
+    });
+    fixture.writeWorkspace({ hooks: { disabled: [key] } });
+    handleEnable({ target: key });
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(state.out.join('\n')).toContain('Still disabled by hooks.disabled');
+    expect(state.out.join('\n')).toContain('workspace');
+  });
+});

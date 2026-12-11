@@ -1,0 +1,390 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { loadSettings, SettingScope } from './settings.js';
+import {
+  addDisabledEntry,
+  collectManagedHooks,
+  computeHookKey,
+  dedupeEntries,
+  removeDisabledEntries,
+  removeHookFromSettings,
+  resolveHookTarget,
+  scopesStillDisabling,
+  toggleHookDisabled,
+  writeDisabledEntries,
+} from './hook-management.js';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+  type HookSettingsFixture,
+} from '../test-utils/hook-settings-fixture.js';
+
+const settingsOf = (fixture: HookSettingsFixture) =>
+  loadSettings(fixture.workspace, {
+    skipLoadEnvironment: true,
+    workspaceTrusted: true,
+  });
+
+describe('computeHookKey', () => {
+  it('uses the v1 event matcher digest format', () => {
+    const key = computeHookKey(
+      'PreToolUse',
+      'Bash',
+      commandHook('echo hi') as unknown as HookConfig,
+    );
+    expect(key).toMatch(/^v1:PreToolUse:Bash:[0-9a-f]{16}$/);
+  });
+
+  it('defaults a missing or empty matcher to a star', () => {
+    const config = commandHook('echo hi') as unknown as HookConfig;
+    expect(computeHookKey('Stop', undefined, config)).toBe(
+      computeHookKey('Stop', '', config),
+    );
+    expect(computeHookKey('Stop', undefined, config)).toContain(':Stop:*:');
+  });
+
+  it('is stable across display-only fields', () => {
+    const base = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo hi') as unknown as HookConfig,
+    );
+    const renamed = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo hi', {
+        name: 'other',
+        description: 'other',
+        statusMessage: 'other',
+      }) as unknown as HookConfig,
+    );
+    expect(renamed).toBe(base);
+  });
+
+  it('separates exec form from shell form and different args', () => {
+    const shell = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo hi') as unknown as HookConfig,
+    );
+    const exec = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo', { args: ['hi'] }) as unknown as HookConfig,
+    );
+    const otherArgs = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo', { args: ['bye'] }) as unknown as HookConfig,
+    );
+    expect(new Set([shell, exec, otherArgs]).size).toBe(3);
+  });
+
+  it('keys http, prompt and function hooks by their literal', () => {
+    const http = computeHookKey('Stop', undefined, {
+      type: HookType.Http,
+      url: 'https://example.invalid/a',
+    } as HookConfig);
+    const otherHttp = computeHookKey('Stop', undefined, {
+      type: HookType.Http,
+      url: 'https://example.invalid/b',
+    } as HookConfig);
+    const prompt = computeHookKey('Stop', undefined, {
+      type: HookType.Prompt,
+      prompt: 'check',
+    } as HookConfig);
+    const fn = computeHookKey('Stop', undefined, {
+      type: HookType.Function,
+      id: 'fn-1',
+    } as HookConfig);
+    const fnByName = computeHookKey('Stop', undefined, {
+      type: HookType.Function,
+      name: 'fn-1',
+    } as HookConfig);
+    expect(http).not.toBe(otherHttp);
+    expect(prompt).toMatch(/^v1:Stop:\*:[0-9a-f]{16}$/);
+    expect(fn).toBe(fnByName);
+  });
+});
+
+describe('hook management with real settings files', () => {
+  let fixture: HookSettingsFixture;
+
+  beforeEach(() => {
+    fixture = createHookSettingsFixture();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  });
+
+  it('lists hooks from the user and workspace scopes with their state', () => {
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [commandHook('echo user')], 'Bash'),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo project')]),
+    });
+    const { hooks, disableAllHooks } = collectManagedHooks(settingsOf(fixture));
+    expect(hooks).toHaveLength(2);
+    expect(disableAllHooks).toBe(false);
+    const user = hooks.find((hook) => hook.scope === SettingScope.User);
+    expect(user).toMatchObject({
+      eventName: 'PreToolUse',
+      matcher: 'Bash',
+      disabled: false,
+    });
+    expect(user?.key).toMatch(/^v1:PreToolUse:Bash:/);
+    expect(
+      hooks.find((hook) => hook.scope === SettingScope.Workspace)?.key,
+    ).toMatch(/^v1:Stop:\*:/);
+  });
+
+  it('skips malformed definitions and non-event keys', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo ok')]),
+        notifications: [{ hooks: [commandHook('echo ignored')] }],
+        NotAnEvent: [{ hooks: [commandHook('echo ignored')] }],
+        PreToolUse: [
+          { hooks: [{ type: 'command' }] },
+          { hooks: [commandHook('echo valid')] },
+          { hooks: [{ type: 'command', command: 'echo bad', args: 'nope' }] },
+          { nope: true },
+        ],
+      },
+    });
+    const { hooks } = collectManagedHooks(settingsOf(fixture));
+    expect(hooks.map((hook) => hook.displayText)).toEqual([
+      'echo ok',
+      'echo valid',
+    ]);
+  });
+
+  it('unions disabled entries across scopes and matches by name', () => {
+    const key = computeHookKey(
+      'Stop',
+      undefined,
+      commandHook('echo user') as unknown as HookConfig,
+    );
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [
+          commandHook('echo user'),
+          commandHook('echo named', { name: 'named-hook' }),
+        ]),
+        disabled: ['named-hook'],
+      },
+    });
+    fixture.writeWorkspace({ hooks: { disabled: [key] } });
+    const { hooks } = collectManagedHooks(settingsOf(fixture));
+    expect(hooks.every((hook) => hook.disabled)).toBe(true);
+  });
+
+  it('resolves an exact key, a unique prefix and a unique name', () => {
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo one', { name: 'first' }),
+        commandHook('echo two', { name: 'second' }),
+      ]),
+    });
+    const { hooks } = collectManagedHooks(settingsOf(fixture));
+    const [one, two] = hooks;
+    expect(resolveHookTarget(hooks, one!.key)).toMatchObject({
+      ok: true,
+      hook: { key: one!.key },
+    });
+    expect(resolveHookTarget(hooks, one!.key.slice(0, -1))).toMatchObject({
+      ok: true,
+      hook: { key: one!.key },
+    });
+    expect(resolveHookTarget(hooks, 'second')).toMatchObject({
+      ok: true,
+      hook: { key: two!.key },
+    });
+  });
+
+  it('refuses an ambiguous prefix and an ambiguous name', () => {
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo one', { name: 'same' }),
+        commandHook('echo two', { name: 'same' }),
+      ]),
+    });
+    const { hooks } = collectManagedHooks(settingsOf(fixture));
+    // Both keys share the event and matcher prefix; only the digest differs.
+    const sharedPrefix = 'v1:Stop:*:';
+    expect(hooks.every((hook) => hook.key.startsWith(sharedPrefix))).toBe(true);
+    expect(resolveHookTarget(hooks, sharedPrefix)).toMatchObject({
+      ok: false,
+      reason: 'ambiguous',
+    });
+    expect(resolveHookTarget(hooks, 'same')).toMatchObject({
+      ok: false,
+      reason: 'ambiguous',
+    });
+    expect(resolveHookTarget(hooks, 'absent')).toMatchObject({
+      ok: false,
+      reason: 'not-found',
+    });
+  });
+
+  it('lets an exact key win when two scopes define the same hook', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo same')]) });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo same')]),
+    });
+    const { hooks } = collectManagedHooks(settingsOf(fixture));
+    expect(hooks).toHaveLength(2);
+    expect(hooks[0]!.key).toBe(hooks[1]!.key);
+    expect(resolveHookTarget(hooks, hooks[0]!.key)).toMatchObject({ ok: true });
+  });
+
+  it('deduplicates entries preserving first-seen order', () => {
+    expect(dedupeEntries(['b', 'a', 'b'])).toEqual(['b', 'a']);
+    expect(addDisabledEntry(['a'], 'a')).toEqual(['a']);
+    expect(addDisabledEntry(['a'], 'b')).toEqual(['a', 'b']);
+    expect(removeDisabledEntries(['a', 'b', 'c'], ['b'])).toEqual(['a', 'c']);
+  });
+
+  it('keeps externally injected entries and removes the key when empty', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo user')]),
+        disabled: ['external-entry'],
+      },
+    });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    writeDisabledEntries(
+      settings,
+      SettingScope.User,
+      addDisabledEntry(['external-entry'], hooks[0]!.key),
+    );
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['external-entry', hooks[0]!.key]);
+    writeDisabledEntries(settings, SettingScope.User, []);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
+  });
+
+  it('toggles into the user scope and clears the name form on enable', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo user', { name: 'named' })]),
+        disabled: ['named'],
+      },
+    });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    const hook = hooks[0]!;
+    expect(hook.disabled).toBe(true);
+    expect(toggleHookDisabled(settings, { key: hook.key, name: 'named' })).toBe(
+      false,
+    );
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toBeUndefined();
+    expect(toggleHookDisabled(settings, { key: hook.key, name: 'named' })).toBe(
+      true,
+    );
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual([hook.key]);
+  });
+
+  it('reports the scopes that still disable a hook after an enable', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    const hook = hooks[0]!;
+    writeDisabledEntries(settings, SettingScope.User, [hook.key]);
+    writeDisabledEntries(settings, SettingScope.Workspace, [hook.key]);
+    writeDisabledEntries(settings, SettingScope.User, []);
+    expect(scopesStillDisabling(settings, hook)).toEqual([
+      SettingScope.Workspace,
+    ]);
+  });
+
+  it('removes one hook and keeps its sibling and unrelated keys', () => {
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo keep'),
+        commandHook('echo drop'),
+      ]),
+      model: { name: 'keep-me' },
+    });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    removeHookFromSettings(settings, hooks[1]!);
+    const raw = fixture.readUser();
+    expect(raw['model']).toEqual({ name: 'keep-me' });
+    expect(
+      (
+        (raw['hooks'] as Record<string, unknown>)['Stop'] as Array<
+          Record<string, unknown>
+        >
+      )[0]!['hooks'],
+    ).toEqual([commandHook('echo keep')]);
+  });
+
+  it('drops the definition and the event key when they empty', () => {
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [commandHook('echo only')]),
+        ...hookBlock('PreToolUse', [commandHook('echo other')]),
+      },
+    });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    removeHookFromSettings(
+      settings,
+      hooks.find((hook) => hook.eventName === 'Stop')!,
+    );
+    const rawHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(rawHooks['Stop']).toBeUndefined();
+    expect(rawHooks['PreToolUse']).toBeDefined();
+  });
+
+  it('refuses to remove a system hook', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+    const settings = settingsOf(fixture);
+    const { hooks } = collectManagedHooks(settings);
+    expect(() =>
+      removeHookFromSettings(settings, {
+        ...hooks[0]!,
+        scope: SettingScope.System,
+      }),
+    ).toThrow(/administrator-owned/);
+  });
+
+  it('never writes an expanded environment value back to the file', () => {
+    vi.stubEnv('HOOK_MGMT_TOKEN', 'resolved-secret');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo ${HOOK_MGMT_TOKEN}'),
+        commandHook('echo drop'),
+      ]),
+    });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const { hooks } = collectManagedHooks(settings);
+    expect(hooks[0]!.displayText).toContain('resolved-secret');
+    removeHookFromSettings(settings, hooks[1]!);
+    const rawHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
+    expect(JSON.stringify(rawHooks)).toContain('${HOOK_MGMT_TOKEN}');
+    expect(JSON.stringify(rawHooks)).not.toContain('resolved-secret');
+  });
+});

@@ -1,0 +1,124 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  commandHook,
+  createHookSettingsFixture,
+  hookBlock,
+  type HookSettingsFixture,
+} from '../../test-utils/hook-settings-fixture.js';
+import { handleDoctor } from './doctor.js';
+
+const state = vi.hoisted(() => ({
+  workspace: '',
+  out: [] as string[],
+  err: [] as string[],
+}));
+
+vi.mock('../../config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../config/settings.js')>();
+  return {
+    ...actual,
+    loadSettings: () =>
+      actual.loadSettings(state.workspace, {
+        skipLoadEnvironment: true,
+        workspaceTrusted: true,
+      }),
+  };
+});
+
+vi.mock('../../utils/stdioHelpers.js', () => ({
+  writeStdoutLine: (line: string) => {
+    state.out.push(line);
+  },
+  writeStderrLine: (line: string) => {
+    state.err.push(line);
+  },
+}));
+
+describe('qwen hooks doctor', () => {
+  let fixture: HookSettingsFixture;
+
+  beforeEach(() => {
+    state.out = [];
+    state.err = [];
+    fixture = createHookSettingsFixture('hooks-doctor-');
+    state.workspace = fixture.workspace;
+    fixture.writeUser({
+      hooks: hookBlock('PreToolUse', [
+        commandHook('/Users/dev/.local/bin/notify'),
+        commandHook(`bash ${fixture.root}/absent.sh`),
+        commandHook('echo ok', { timeout: 60000 }),
+      ]),
+    });
+    fixture.writeWorkspace({
+      hooks: hookBlock('Stop', [commandHook('echo ws')]),
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  });
+
+  it('summarizes counts and names every finding', () => {
+    handleDoctor({});
+    const text = state.out.join('\n');
+    expect(text).toContain('4 configured, 2 broken, 1 warning');
+    expect(text).toContain('[broken]');
+    expect(text).toContain('[warning]');
+    expect(text).toContain('absent.sh');
+  });
+
+  it('prints a pasteable disable command for each broken hook', () => {
+    handleDoctor({});
+    const suggestions = state.out.filter((line) =>
+      line.trimStart().startsWith('disable: qwen hooks disable v1:'),
+    );
+    expect(suggestions).toHaveLength(2);
+    expect(state.out.join('\n')).toContain(
+      'Disable every broken hook: qwen hooks disable --broken',
+    );
+  });
+
+  it('emits one JSON report that keeps exit status 0 with findings', () => {
+    const exit = vi
+      .spyOn(process, 'exit')
+      .mockImplementation((() => undefined) as never);
+    handleDoctor({ json: true });
+    expect(exit).not.toHaveBeenCalled();
+    expect(state.out).toHaveLength(1);
+    const report = JSON.parse(state.out[0]!);
+    expect(report).toMatchObject({
+      total: 4,
+      broken: 2,
+      warning: 1,
+      disableAllHooks: false,
+    });
+    expect(report.findings).toHaveLength(3);
+    const broken = report.findings.filter(
+      (finding: { health: { status: string } }) =>
+        finding.health.status === 'broken',
+    );
+    expect(broken).toHaveLength(2);
+    for (const finding of broken) {
+      expect(finding.disableCommand).toBe(
+        `qwen hooks disable ${finding.hookKey}`,
+      );
+    }
+    exit.mockRestore();
+  });
+
+  it('reports a healthy configuration', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo ok')]) });
+    fixture.writeWorkspace({});
+    handleDoctor({});
+    expect(state.out.join('\n')).toContain('1 configured, 0 broken, 0 warning');
+    expect(state.out.join('\n')).toContain('No problems found.');
+  });
+});

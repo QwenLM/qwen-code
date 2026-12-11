@@ -565,8 +565,6 @@ export default {
   'No hook events found.': 'フックイベントが見つかりません。',
   '{{count}} hook configured': '{{count}} 件のフックが設定されています',
   '{{count}} hooks configured': '{{count}} 件のフックが設定されています',
-  'This menu is read-only. To add or modify hooks, edit settings.json directly or ask Qwen Code.':
-    'このメニューは読み取り専用です。フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
   'Reopen this menu to reload hook definitions.':
     'このメニューを再度開くと、フック定義を再読み込みできます。',
   'Hook controls and HTTP security settings require a restart.':
@@ -2190,4 +2188,55 @@ export default {
   'Auto-skill curator changes are only available in trusted workspaces. Trust this folder via `/trust` and try again.':
     '自動スキル管理による変更は信頼済みのワークスペースでのみ利用できます。`/trust` でこのフォルダーを信頼してから、もう一度お試しください。',
   'Kept model as {{model}}': 'モデルは {{model}} のままです',
+  'Usage: /hooks [list | doctor | disable <target|--broken|--all> | enable <target|--all>]':
+    '使い方: /hooks [list | doctor | disable <ターゲット|--broken|--all> | enable <ターゲット|--all>]',
+  '"{{target}}" matches more than one hook: {{candidates}}':
+    '"{{target}}" は複数のフックに一致します: {{candidates}}',
+  'No hook matches "{{target}}".':
+    '"{{target}}" に一致するフックはありません。',
+  'Hooks health: {{total}} configured, {{broken}} broken, {{warning}} warning.':
+    'フックの状態: 設定済み {{total}} 件、破損 {{broken}} 件、警告 {{warning}} 件。',
+  'No hook problems found.': 'フックの問題は見つかりませんでした。',
+  'Disable: /hooks disable {{key}}': '無効化: /hooks disable {{key}}',
+  'Disable every broken hook: /hooks disable --broken':
+    '破損したフックをすべて無効化: /hooks disable --broken',
+  'All hooks disabled (disableAllHooks: true in user settings).':
+    'すべてのフックを無効化しました（ユーザー設定の disableAllHooks: true）。',
+  'No broken hooks found.': '破損したフックは見つかりませんでした。',
+  'Disabled {{count}} broken hook(s) in user settings.':
+    'ユーザー設定で {{count}} 件の破損フックを無効化しました。',
+  'A target is required, or use --broken or --all.':
+    'ターゲットを指定するか、--broken または --all を使用してください。',
+  'Added {{key}} to hooks.disabled in user settings.':
+    '{{key}} をユーザー設定の hooks.disabled に追加しました。',
+  'disableAllHooks set to false in user settings.':
+    'ユーザー設定の disableAllHooks を false に設定しました。',
+  'Another scope still sets disableAllHooks: true.':
+    '別のスコープが引き続き disableAllHooks: true を設定しています。',
+  'A target is required, or use --all.':
+    'ターゲットを指定するか、--all を使用してください。',
+  'Removed {{key}} from hooks.disabled in user settings.':
+    '{{key}} をユーザー設定の hooks.disabled から削除しました。',
+  'Still disabled by hooks.disabled in: {{scopes}}.':
+    '次のスコープの hooks.disabled によって引き続き無効です: {{scopes}}。',
+  'Failed to update hooks: {{error}}': 'フックの更新に失敗しました: {{error}}',
+  'Hook definitions reloaded.': 'フック定義を再読み込みしました。',
+  'Hooks were saved, but reloading failed: {{error}}':
+    'フックは保存されましたが、再読み込みに失敗しました: {{error}}',
+  'Session hooks cannot be toggled: they are registered for this session only.':
+    'セッションフックは切り替えできません: このセッション用にのみ登録されています。',
+  'Hook disabled in user settings.': 'ユーザー設定でフックを無効化しました。',
+  'Hook enabled in user settings.': 'ユーザー設定でフックを有効化しました。',
+  'Failed to toggle hook: {{error}}':
+    'フックの切り替えに失敗しました: {{error}}',
+  'disabled (hooks.disabled)': '無効（hooks.disabled）',
+  'Space or d to toggle · Enter to select · Esc to go back':
+    'Space または d で切り替え · Enter で選択 · Esc で戻る',
+  'Health:': '状態:',
+  'Press Space or d to toggle this hook.':
+    'Space または d を押してこのフックを切り替えます。',
+  'Space or d to toggle · Esc to go back':
+    'Space または d で切り替え · Esc で戻る',
+  'To add or modify hooks, edit settings.json directly or ask Qwen Code.':
+    'フックを追加または変更するには、settings.json を直接編集するか、Qwen Code に尋ねてください。',
 };

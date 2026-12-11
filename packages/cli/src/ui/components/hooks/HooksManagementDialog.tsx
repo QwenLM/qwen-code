@@ -27,6 +27,7 @@ import {
 import type {
   HooksManagementDialogProps,
   HookEventDisplayInfo,
+  HookConfigDisplayInfo,
 } from './types.js';
 import { HOOKS_MANAGEMENT_STEPS } from './types.js';
 import { addConfigToMatcherGroup, getAllConfigs } from './matcherGrouping.js';
@@ -42,6 +43,12 @@ import {
   supportsMatchers,
 } from './constants.js';
 import { t } from '../../../i18n/index.js';
+import {
+  computeHookKey,
+  disabledEntryUnion,
+} from '../../../config/hook-management.js';
+import { inspectHookHealth } from '../../../config/hook-health.js';
+import { toggleHookFromDialog } from './hook-toggle.js';
 
 const debugLogger = createDebugLogger('HOOKS_DIALOG');
 
@@ -149,6 +156,8 @@ export function HooksManagementDialog({
   const [hooks, setHooks] = useState<HookEventDisplayInfo[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [refreshToken, setRefreshToken] = useState(0);
+  const [toggleNotice, setToggleNotice] = useState<string | null>(null);
 
   const currentStep =
     navigationStack[navigationStack.length - 1] ||
@@ -178,6 +187,11 @@ export function HooksManagementDialog({
         if (key.name === 'escape') {
           onClose();
         }
+        return;
+      }
+
+      if ((key.name === 'd' || key.name === 'space') && toggleTarget !== null) {
+        void handleToggleSelected();
         return;
       }
 
@@ -301,12 +315,33 @@ export function HooksManagementDialog({
     ).settings;
 
     const sourceDisplayMap = getTranslatedSourceDisplayMap();
+    const disabledEntries = disabledEntryUnion(settings);
 
     const result: HookEventDisplayInfo[] = [];
 
     for (const eventName of DISPLAY_HOOK_EVENTS) {
       const hookInfo = createEmptyHookEventInfo(eventName);
       const groupByMatcher = supportsMatchers(eventName);
+
+      // Key, health and persisted switch for one row, shared by every source
+      // below so a hook reads the same wherever it is defined.
+      const identity = (
+        matcher: string | undefined,
+        hookConfig: HookConfig,
+      ): Pick<
+        HookConfigDisplayInfo,
+        'hookKey' | 'health' | 'disabledByList'
+      > => {
+        const hookKey = computeHookKey(eventName, matcher, hookConfig);
+        return {
+          hookKey,
+          health: inspectHookHealth(hookConfig),
+          disabledByList:
+            disabledEntries.has(hookKey) ||
+            (hookConfig.name !== undefined &&
+              disabledEntries.has(hookConfig.name)),
+        };
+      };
 
       const userSettingsRecord = userSettings as Record<string, unknown>;
       const userHooksRaw = userSettingsRecord?.['hooks'];
@@ -323,6 +358,7 @@ export function HooksManagementDialog({
                 source: HooksConfigSource.User,
                 sourceDisplay: sourceDisplayMap[HooksConfigSource.User],
                 enabled: true,
+                ...identity(def.matcher, hookConfig),
               },
               groupByMatcher,
             );
@@ -357,6 +393,7 @@ export function HooksManagementDialog({
                   !config.isProjectHooksPendingApproval() &&
                   config.getProjectHooks() !== undefined,
                 rejected: config.isProjectHooksRejected(),
+                ...identity(def.matcher, hookConfig),
               },
               groupByMatcher,
             );
@@ -382,6 +419,7 @@ export function HooksManagementDialog({
                       sourceDisplay: extension.displayName ?? extension.name,
                       sourcePath: extension.path,
                       enabled: true,
+                      ...identity(def.matcher, hookConfig),
                     },
                     groupByMatcher,
                   );
@@ -414,6 +452,10 @@ export function HooksManagementDialog({
                 source: HooksConfigSource.Session,
                 sourceDisplay: t('Session (temporary)'),
                 enabled: true,
+                ...identity(
+                  sessionHook.matcher,
+                  sessionHook.config as HookConfig,
+                ),
               },
               groupByMatcher,
             );
@@ -425,7 +467,8 @@ export function HooksManagementDialog({
     }
 
     return result;
-  }, [config, settings]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken is an invalidation trigger: a toggle wrote the settings in place, so the rows must be re-read without a new settings identity
+  }, [config, settings, refreshToken]);
 
   useEffect(() => {
     let cancelled = false;
@@ -486,6 +529,43 @@ export function HooksManagementDialog({
     }
     return null;
   }, [selectedHook, selectedMatcher, selectedConfigIndex]);
+
+  /** The single hook the current step has selected, when it has one. */
+  const toggleTarget = useMemo((): HookConfigDisplayInfo | null => {
+    if (!selectedHook) return null;
+    if (currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_CONFIG_DETAIL) {
+      return selectedConfig;
+    }
+    if (currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_MATCHER_DETAIL) {
+      return selectedMatcher?.configs[matcherSelectedIndex] ?? null;
+    }
+    if (
+      currentStep === HOOKS_MANAGEMENT_STEPS.HOOK_DETAIL &&
+      !supportsMatchers(selectedHook.event)
+    ) {
+      return getAllConfigs(selectedHook)[detailSelectedIndex] ?? null;
+    }
+    return null;
+  }, [
+    currentStep,
+    selectedHook,
+    selectedMatcher,
+    selectedConfig,
+    matcherSelectedIndex,
+    detailSelectedIndex,
+  ]);
+
+  const handleToggleSelected = useCallback(async () => {
+    const target = toggleTarget;
+    if (!target?.hookKey) return;
+    const notice = await toggleHookFromDialog(config, settings, {
+      key: target.hookKey,
+      ...(target.config.name !== undefined ? { name: target.config.name } : {}),
+      session: target.source === HooksConfigSource.Session,
+    });
+    setRefreshToken((prev) => prev + 1);
+    setToggleNotice(notice);
+  }, [toggleTarget, settings, config]);
 
   const configuredHooksCount = useMemo(
     () =>
@@ -607,6 +687,11 @@ export function HooksManagementDialog({
         }
       >
         {renderContent()}
+        {toggleNotice ? (
+          <Box marginTop={1} paddingX={1}>
+            <Text color={theme.text.secondary}>{toggleNotice}</Text>
+          </Box>
+        ) : null}
       </DialogSizeProvider>
     </Box>
   );
