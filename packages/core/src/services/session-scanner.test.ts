@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
@@ -15,11 +15,40 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SessionService } from './sessionService.js';
 import {
+  resetPrCommandScannerForTesting,
+  scanPrCommandsWithRust,
+  setPrCommandScannerSpawnForTesting,
+  type PrCommandScannerSpawn,
+} from './pr-command-scanner.js';
+import {
+  resetSessionArtifactScannerForTesting,
+  scanSessionArtifactsBatchWithRust,
+  setSessionArtifactScanSpawnForTesting,
+  type SessionArtifactScanSpawn,
+} from './session-artifact-scanner.js';
+import {
+  resetSessionSearchScannerForTesting,
+  searchSessionsWithRust,
+  setSessionSearchSpawnForTesting,
+  type SessionSearchSpawn,
+} from './session-search-scanner.js';
+import { admitSessionScan } from './session-scan-gate.js';
+import {
+  aggregateTokenUsageMonthWithRust,
+  discoverAndSummarizeUsageWithRust,
+  resetUsageScannerForTesting,
+  setUsageScannerSpawnForTesting,
+  summarizeUsageTranscriptsWithRust,
+  type UsageScannerSpawn,
+} from './usage-scanner.js';
+import {
   forEachPrunedTranscriptLine,
   getRustSessionScanMinFiles,
   getRustTranscriptIndexMinBytes,
+  inspectSessionScannerHealth,
   isRustSessionScanDisabled,
   isRustTranscriptIndexDisabled,
+  recordSessionScannerOutcome,
   resetSessionScannerCacheForTesting,
   resolveSessionScanner,
   RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES,
@@ -29,6 +58,7 @@ import {
   sessionScannerPath,
   setSessionScannerExecFileForTesting,
   setSessionScannerSpawnForTesting,
+  verifyTranscriptPrefixWithRust,
   type SessionScannerExecFile,
   type SessionScannerSpawn,
 } from './session-scanner.js';
@@ -36,6 +66,34 @@ import {
   sessionTitleSidecarPath,
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
+
+const scannerLoggerMocks = vi.hoisted(() => ({
+  debug: vi.fn(),
+  warn: vi.fn(),
+}));
+
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      if (tag !== 'SESSION_SCANNER') return logger;
+      return {
+        ...logger,
+        debug: (...args: unknown[]) => {
+          scannerLoggerMocks.debug(...args);
+          logger.debug(...args);
+        },
+        warn: (...args: unknown[]) => {
+          scannerLoggerMocks.warn(...args);
+          logger.warn(...args);
+        },
+      };
+    },
+  };
+});
 
 const hasLocalScanner = resolveSessionScanner() !== undefined;
 
@@ -52,6 +110,9 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('linux', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-linux[/\\]qwen-session-scan$/,
     );
+    expect(sessionScannerPath('linux', 'riscv64')).toMatch(
+      /vendor[/\\]session-scan[/\\]riscv64-linux[/\\]qwen-session-scan$/,
+    );
     expect(sessionScannerPath('darwin', 'arm64')).toMatch(
       /vendor[/\\]session-scan[/\\]arm64-darwin[/\\]qwen-session-scan$/,
     );
@@ -61,18 +122,35 @@ describe('session-scanner helper resolution', () => {
     expect(sessionScannerPath('freebsd', 'x64')).toBeUndefined();
   });
 
-  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, and arm64-darwin', () => {
-    for (const [arch, machine] of [
-      ['x64', 62],
-      ['arm64', 183],
+  it('ships valid executable prebuilt helpers for x64-linux, arm64-linux, riscv64-linux, and arm64-darwin', () => {
+    const hasElf64PtInterp = (binary: Buffer): boolean => {
+      if (binary.length < 64) return false;
+      const phoff = Number(binary.readBigUInt64LE(32));
+      const phentsize = binary.readUInt16LE(54);
+      const phnum = binary.readUInt16LE(56);
+      for (let i = 0; i < phnum; i += 1) {
+        const offset = phoff + i * phentsize;
+        if (offset + 4 <= binary.length && binary.readUInt32LE(offset) === 3) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    for (const [arch, machine, expectStatic] of [
+      ['x64', 62, false],
+      ['arm64', 183, false],
+      ['riscv64', 243, true],
     ] as const) {
       const linuxBinary = sessionScannerPath('linux', arch);
       expect(linuxBinary).toBeDefined();
-      const linuxHeader = fs.readFileSync(linuxBinary!).subarray(0, 20);
+      const binaryBytes = fs.readFileSync(linuxBinary!);
+      const linuxHeader = binaryBytes.subarray(0, 20);
       expect([...linuxHeader.subarray(0, 4)]).toEqual([0x7f, 0x45, 0x4c, 0x46]);
       expect(linuxHeader[4]).toBe(2);
       expect(linuxHeader[5]).toBe(1);
       expect(linuxHeader.readUInt16LE(18)).toBe(machine);
+      expect(hasElf64PtInterp(binaryBytes)).toBe(!expectStatic);
       if (process.platform !== 'win32') {
         expect(fs.statSync(linuxBinary!).mode & 0o111).not.toBe(0);
       }
@@ -118,31 +196,134 @@ describe('session-scanner helper resolution', () => {
     ).toBeUndefined();
   });
 
-  it('pins Linux x86_64 and aarch64 O_NOFOLLOW literals in session-scan source', () => {
+  it('reports native session-scan health for available, missing, disabled, and unsupported states', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '/nonexistent/qwen-session-scan');
+    const missing = inspectSessionScannerHealth();
+    expect(missing.available).toBe(false);
+    expect(missing.disabled).toBe(false);
+    expect(missing.expectedPath).toBe('/nonexistent/qwen-session-scan');
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+    const disabled = inspectSessionScannerHealth();
+    expect(disabled.available).toBe(false);
+    expect(disabled.disabled).toBe(true);
+    // The opt-out returns before resolving the install layout, so it reports
+    // only an explicit override, never a probed default path.
+    expect(disabled.expectedPath).toBe('/nonexistent/qwen-session-scan');
+    expect(disabled.resolvedPath).toBeUndefined();
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    expect(inspectSessionScannerHealth().expectedPath).toBeUndefined();
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    const unsupported = inspectSessionScannerHealth('freebsd', 'x64');
+    expect(unsupported).toEqual({
+      available: false,
+      disabled: false,
+      sessionScanShipped: false,
+    });
+    for (const [plat, arch] of [
+      ['win32', 'x64'],
+      ['darwin', 'x64'],
+    ] as const) {
+      const noPrebuilt = inspectSessionScannerHealth(plat, arch);
+      expect(noPrebuilt).toMatchObject({
+        disabled: false,
+        sessionScanShipped: false,
+      });
+      expect(noPrebuilt.expectedPackage).toBeUndefined();
+      expect(noPrebuilt.expectedPath).toBeUndefined();
+    }
+
+    if (hasLocalScanner) {
+      const available = inspectSessionScannerHealth();
+      expect(available.available).toBe(true);
+      expect(available.disabled).toBe(false);
+      expect(available.sessionScanShipped).toBe(true);
+      expect(available.resolvedPath).toBeDefined();
+    }
+  });
+
+  it('names every shipping target as shipped with its platform package', () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+    // Mirrors scripts/release-packages.mjs requiredTools; the set-equality
+    // guard lives in scripts/tests/session-scan-prebuilt-targets.test.js.
+    for (const [plat, arch, pkg] of [
+      ['linux', 'x64', '@qwen-code/native-linux-x64'],
+      ['linux', 'arm64', '@qwen-code/native-linux-arm64'],
+      ['linux', 'riscv64', '@qwen-code/native-linux-riscv64'],
+      ['darwin', 'arm64', '@qwen-code/native-darwin-arm64'],
+    ] as const) {
+      const health = inspectSessionScannerHealth(plat, arch);
+      expect(health.sessionScanShipped).toBe(true);
+      expect(health.expectedPackage).toBe(pkg);
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not chmod a deliberately non-executable override during a health probe',
+    () => {
+      const dir = fs.mkdtempSync(path.join(tmpdir(), 'scan-health-mode-'));
+      try {
+        const override = path.join(dir, 'qwen-session-scan');
+        fs.writeFileSync(override, '#!/bin/sh\nexit 0\n');
+        fs.chmodSync(override, 0o600);
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+        vi.stubEnv('QWEN_SESSION_SCAN_BIN', override);
+
+        const health = inspectSessionScannerHealth();
+
+        // The probe reports the candidate without granting execute bits;
+        // an execution failure later marks it through failedBinaryPaths.
+        expect(health.expectedPath).toBe(override);
+        expect(health.available).toBe(true);
+        expect(fs.statSync(override).mode & 0o777).toBe(0o600);
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('pins Linux x86_64, aarch64, and riscv64 O_NOFOLLOW literals in session-scan source', () => {
     const rsPath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
-      '../../vendor/session-scan/src/qwen-session-scan.rs',
+      '../../vendor/session-scan/src/platform.rs',
     );
     const source = fs.readFileSync(rsPath, 'utf8');
     expect(source).toMatch(
-      /target_arch = "x86_64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
+      /target_arch = "x86_64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
     );
     expect(source).toMatch(
-      /target_arch = "aarch64"[\s\S]*?const OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+      /target_arch = "aarch64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x8000|0o100000) \| (?:0x800|0o4000);/,
+    );
+    expect(source).toMatch(
+      /target_arch = "riscv64"\)\)\]\r?\nconst OPEN_SAFE_FLAGS: i32 = (?:0x20000|0o400000) \| (?:0x800|0o4000);/,
     );
   });
 
   it.skipIf(!hasLocalScanner)(
-    'stamps the local helper binary with the exact sha256 of qwen-session-scan.rs',
+    'stamps the local helper binary with the exact sha256 of the session-scan Cargo source tree',
     () => {
       const binary = resolveSessionScanner()!;
-      const rsPath = path.resolve(
+      const crateDir = path.resolve(
         path.dirname(fileURLToPath(import.meta.url)),
-        '../../vendor/session-scan/src/qwen-session-scan.rs',
+        '../../vendor/session-scan',
       );
-      const expectedSha = createHash('sha256')
-        .update(fs.readFileSync(rsPath))
-        .digest('hex');
+      // Ask the build script rather than re-deriving the recipe here: it owns
+      // the framing and the exclusion of trailing test modules, and a second
+      // copy is exactly how the two would drift apart.
+      const repoRoot = path.resolve(crateDir, '../../../..');
+      const expectedSha = execFileSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/build_session_scan.mjs'),
+          '--print-source-sha256',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ).trim();
+      expect(expectedSha).toMatch(/^[0-9a-f]{64}$/);
       const stampedSha = execFileSync(binary, ['--source-sha256'], {
         encoding: 'utf8',
       }).trim();
@@ -233,6 +414,3443 @@ describe('session-scanner helper resolution', () => {
       }
     },
   );
+
+  it('cools down after repeated timeout/SIGTERM kills, prevents probe stampede, and recovers after cooldown', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-cooldown-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T06:00:00.000Z'));
+    try {
+      const okStdout = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      type Mode = 'sigterm' | 'ok' | 'pending-ok';
+      let mode: Mode = 'sigterm';
+      let calls = 0;
+      let finishPending: (() => void) | undefined;
+
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        calls += 1;
+        if (mode === 'sigterm') {
+          const err = Object.assign(new Error('Command timed out'), {
+            killed: true,
+            signal: 'SIGTERM',
+            code: null,
+          });
+          cb(err, '');
+        } else if (mode === 'ok') {
+          cb(null, okStdout);
+        } else {
+          finishPending = () => {
+            if (opts?.signal?.aborted) {
+              cb(
+                Object.assign(new Error('aborted'), {
+                  killed: true,
+                  signal: 'SIGTERM',
+                  code: 'ABORT_ERR',
+                }),
+                '',
+              );
+              return;
+            }
+            cb(null, okStdout);
+          };
+        }
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // 1st transient failure does not arm cooldown; a following success resets count.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(1);
+      mode = 'ok';
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(2);
+
+      // Two consecutive SIGTERM failures arm the 60s cooldown.
+      mode = 'sigterm';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // Calls during cooldown short-circuit without spawning the helper.
+      vi.advanceTimersByTime(30_000);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // Caller-aborted signals still reject during cooldown.
+      const aborted = new AbortController();
+      const abortReason = new Error('aborted-during-cooldown');
+      aborted.abort(abortReason);
+      await expect(
+        scanCatalogWithRust(dir, { binaryPath: bin, signal: aborted.signal }),
+      ).rejects.toBe(abortReason);
+      expect(calls).toBe(4);
+
+      // After cooldown expires, one probe runs; if it fails again, cooldown re-arms immediately.
+      vi.advanceTimersByTime(30_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+
+      // The re-armed cooldown is the second ladder step (120s), not another 60s.
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+
+      vi.advanceTimersByTime(60_001);
+      mode = 'pending-ok';
+      // Recovery runs in the background: the triggering caller gets its fallback
+      // immediately and keeps no claim on the probe.
+      const probeAbort = new AbortController();
+      const triggeringCaller = await scanCatalogWithRust(dir, {
+        binaryPath: bin,
+        signal: probeAbort.signal,
+      });
+      expect(triggeringCaller).toBeUndefined();
+      expect(calls).toBe(6);
+
+      // Cancelling that caller must neither cancel the probe nor free its slot,
+      // so a concurrent caller still short-circuits (no stampede).
+      probeAbort.abort(new Error('probe-caller-cancelled'));
+      const concurrentDuringProbe = await scanCatalogWithRust(dir, {
+        binaryPath: bin,
+      });
+      expect(concurrentDuringProbe).toBeUndefined();
+      expect(calls).toBe(6);
+
+      // The probe settles on its own and clears the cooldown completely.
+      finishPending?.();
+      mode = 'ok';
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(7);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('cools down on repeated ENOBUFS/maxBuffer failures while SessionService falls back seamlessly to JS', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-enobufs-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const service = new SessionService(dir, {
+      runtimeBaseDir: path.join(dir, '.qwen'),
+    });
+    const sessionId = '44444444-4444-4444-8444-444444444401';
+    const transcript = service.getSessionTranscriptPath(sessionId);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(
+      transcript,
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-07T06:00:00.000Z',
+        type: 'user',
+        cwd: dir,
+        message: { role: 'user', parts: [{ text: 'ENOBUFS fallback check' }] },
+      }) + '\n',
+    );
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+
+    let calls = 0;
+    const errorCodes = ['ENOBUFS', 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'];
+    const fakeExecFile = ((
+      _file: string,
+      _args: readonly string[],
+      _opts: unknown,
+      cb: (error: Error | null, stdout: string) => void,
+    ) => {
+      const code = errorCodes[calls] ?? 'ENOBUFS';
+      calls += 1;
+      const err = Object.assign(new Error(`stdout overflow: ${code}`), {
+        code,
+      });
+      cb(err, '');
+      return undefined as never;
+    }) as unknown as SessionScannerExecFile;
+
+    setSessionScannerExecFileForTesting(fakeExecFile);
+    try {
+      const first = await service.listSessions({ forCatalog: true });
+      const second = await service.listSessions({ forCatalog: true });
+      const third = await service.listSessions({ forCatalog: true });
+
+      expect(calls).toBe(2);
+      for (const res of [first, second, third]) {
+        expect(res.items).toHaveLength(1);
+        expect(res.items[0]).toMatchObject({
+          sessionId,
+          prompt: 'ENOBUFS fallback check',
+        });
+      }
+    } finally {
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not arm transient cooldown on caller-initiated AbortSignal cancellations', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-abort-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    let calls = 0;
+    const fakeExecFile = ((
+      _file: string,
+      _args: readonly string[],
+      opts: { signal?: AbortSignal },
+      cb: (error: Error | null, stdout: string) => void,
+    ) => {
+      calls += 1;
+      if (opts?.signal) {
+        const onAbort = () => {
+          const err = Object.assign(new Error('aborted'), {
+            killed: true,
+            signal: 'SIGTERM',
+            code: 'ABORT_ERR',
+          });
+          cb(err, '');
+        };
+        opts.signal.addEventListener('abort', onAbort, { once: true });
+      } else {
+        cb(null, JSON.stringify({ version: 1, truncated: false, entries: [] }));
+      }
+      return undefined as never;
+    }) as unknown as SessionScannerExecFile;
+
+    setSessionScannerExecFileForTesting(fakeExecFile);
+    try {
+      for (let i = 0; i < 3; i++) {
+        const ac = new AbortController();
+        const reason = new Error(`cancel-${i}`);
+        const p = scanCatalogWithRust(dir, {
+          binaryPath: bin,
+          signal: ac.signal,
+        });
+        ac.abort(reason);
+        await expect(p).rejects.toBe(reason);
+      }
+      expect(calls).toBe(3);
+      // Next un-aborted call must still run the helper (no cooldown armed).
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(4);
+    } finally {
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('isolates transient cooldown by (binary, subcommand, targetDir) and keeps permanent-error prefix cleanup exact (R1-1, R2-2)', async () => {
+    const rootDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-iso-'));
+    const dirA = path.join(rootDir, 'chats-a');
+    const dirB = path.join(rootDir, 'chats-b');
+    fs.mkdirSync(dirA);
+    fs.mkdirSync(dirB);
+    // binA is a literal path prefix of binB so permanent-error cleanup on binA
+    // also verifies the NUL separator prevents deleting binB's cooldown.
+    const binA = path.join(rootDir, 'qwen-session-scan');
+    const binB = path.join(rootDir, 'qwen-session-scan-b');
+    fs.writeFileSync(binA, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(binB, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T07:00:00.000Z'));
+    try {
+      const okCatalog = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      const okProjectIds = JSON.stringify({ version: 1, entries: [] });
+      const spawnsByTarget: string[] = [];
+      let failBinB = false;
+      let permanentFailBinA = false;
+      const realBinA = fs.realpathSync(binA);
+      const realBinB = fs.realpathSync(binB);
+
+      const fakeExecFile = ((
+        file: string,
+        args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        const sub = args[0] ?? '';
+        const target = args[1] ?? '';
+        spawnsByTarget.push(
+          `${path.basename(file)}:${sub}:${path.basename(target)}`,
+        );
+        if (file === realBinA && permanentFailBinA) {
+          cb(Object.assign(new Error('not found'), { code: 127 }), '');
+          return undefined as never;
+        }
+        if (
+          sub === 'scan-catalog' &&
+          target === dirA &&
+          (file === realBinA || (file === realBinB && failBinB))
+        ) {
+          cb(
+            Object.assign(new Error('timeout'), {
+              killed: true,
+              signal: 'SIGTERM',
+              code: null,
+            }),
+            '',
+          );
+          return undefined as never;
+        }
+        cb(null, sub === 'scan-project-ids' ? okProjectIds : okCatalog);
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // 1st failure on (binA, scan-catalog, dirA), then sibling successes on
+      // dirB & scan-project-ids: neither may reset dirA's streak.
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binA }),
+      ).toBeUndefined();
+      expect(await scanCatalogWithRust(dirB, { binaryPath: binA })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(await scanProjectIdsWithRust(dirA, { binaryPath: binA })).toEqual(
+        [],
+      );
+
+      // 2nd failure on (binA, scan-catalog, dirA) arms cooldown for binA/dirA.
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binA }),
+      ).toBeUndefined();
+
+      // Sibling directory (dirB), sibling subcommand (scan-project-ids), AND a
+      // sibling helper binary (binB) on the exact same dirA must still spawn
+      // and succeed without erasing binA's cooldown (R2-2).
+      expect(await scanCatalogWithRust(dirB, { binaryPath: binA })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(await scanProjectIdsWithRust(dirA, { binaryPath: binA })).toEqual(
+        [],
+      );
+      const beforeBinB = spawnsByTarget.length;
+      expect(await scanCatalogWithRust(dirA, { binaryPath: binB })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(spawnsByTarget.slice(beforeBinB)).toEqual([
+        'qwen-session-scan-b:scan-catalog:chats-a',
+      ]);
+
+      const spawnsBeforeCooldownHit = spawnsByTarget.length;
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binA }),
+      ).toBeUndefined();
+      expect(spawnsByTarget).toHaveLength(spawnsBeforeCooldownHit);
+
+      // Arm cooldown on (binB, scan-catalog, dirA), then hit a permanent exit
+      // 127 on binA (whose path is a prefix of binB): binA's prefix cleanup
+      // must NOT delete binB's armed cooldown.
+      failBinB = true;
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      permanentFailBinA = true;
+      expect(
+        await scanCatalogWithRust(dirB, { binaryPath: binA }),
+      ).toBeUndefined();
+
+      const beforeBinBCheck = spawnsByTarget.length;
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(spawnsByTarget).toHaveLength(beforeBinBCheck);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('prevents stale in-flight completions from erasing a newly-armed cooldown or clobbering a live probe', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-interleave-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T07:10:00.000Z'));
+    try {
+      const okStdout = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      const pending: Array<(error: Error | null, stdout: string) => void> = [];
+
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        pending.push(cb);
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // Case A: Call 1 starts before cooldown; Calls 2 & 3 fail transiently and
+      // arm cooldown; then stale Call 1 completes successfully -> cooldown must stay armed.
+      const staleOk = scanCatalogWithRust(dir, { binaryPath: bin });
+      const fail1 = scanCatalogWithRust(dir, { binaryPath: bin });
+      const fail2 = scanCatalogWithRust(dir, { binaryPath: bin });
+      const staleFail = scanCatalogWithRust(dir, { binaryPath: bin });
+      expect(pending).toHaveLength(4);
+
+      const sigtermErr = () =>
+        Object.assign(new Error('timeout'), {
+          killed: true,
+          signal: 'SIGTERM',
+          code: null,
+        });
+      pending[1](sigtermErr(), '');
+      pending[2](sigtermErr(), '');
+      expect(await fail1).toBeUndefined();
+      expect(await fail2).toBeUndefined();
+
+      // Stale Call 1 now succeeds — must NOT erase the newly-armed cooldown.
+      pending[0](null, okStdout);
+      expect(await staleOk).toEqual({ truncated: false, entries: [] });
+
+      // Call during cooldown must still short-circuit without spawning.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(pending).toHaveLength(4);
+
+      // Case B: Cooldown expires, Probe 5 claims the probe slot; stale Call 4
+      // finishes with a transient failure while Probe 5 is in-flight -> must NOT
+      // clobber Probe 5's probeOwner or allow a 2nd concurrent probe.
+      vi.advanceTimersByTime(60_001);
+      const probe5 = scanCatalogWithRust(dir, { binaryPath: bin });
+      expect(pending).toHaveLength(5);
+
+      pending[3](sigtermErr(), '');
+      expect(await staleFail).toBeUndefined();
+
+      // Another concurrent caller while Probe 5 is still active must short-circuit.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(pending).toHaveLength(5);
+
+      // The caller that triggered the recovery probe gets its fallback at once;
+      // the probe settles the cooldown in the background.
+      expect(await probe5).toBeUndefined();
+      // Probe 5 succeeds -> clears cooldown so subsequent calls spawn normally.
+      pending[4](null, okStdout);
+
+      const afterRecovery = scanCatalogWithRust(dir, { binaryPath: bin });
+      expect(pending).toHaveLength(6);
+      pending[5](null, okStdout);
+      expect(await afterRecovery).toEqual({ truncated: false, entries: [] });
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('releases the probe slot on synchronous execFile throw (R1-3) and re-arms cooldown on unclassified probe exit (R1-5)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-edges-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T07:20:00.000Z'));
+    try {
+      const okStdout = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      type Mode = 'sigterm' | 'sync-throw' | 'exit-1' | 'ok';
+      let mode: Mode = 'sigterm';
+      let calls = 0;
+      const syncErr = new Error('sync-exec-throw');
+
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        calls += 1;
+        if (mode === 'sync-throw') {
+          throw syncErr;
+        }
+        if (mode === 'sigterm') {
+          cb(
+            Object.assign(new Error('timeout'), {
+              killed: true,
+              signal: 'SIGTERM',
+              code: null,
+            }),
+            '',
+          );
+        } else if (mode === 'exit-1') {
+          cb(
+            Object.assign(new Error('exit 1'), {
+              killed: false,
+              signal: null,
+              code: 1,
+            }),
+            '',
+          );
+        } else {
+          cb(null, okStdout);
+        }
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // Arm cooldown via 2 consecutive SIGTERM failures.
+      scannerLoggerMocks.debug.mockClear();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(2);
+
+      // R1-3: Cooldown expires; probe throws synchronously -> rejects AND
+      // releases probeOwner so the very next call can probe immediately.
+      vi.advanceTimersByTime(60_001);
+      mode = 'sync-throw';
+      await expect(scanCatalogWithRust(dir, { binaryPath: bin })).rejects.toBe(
+        syncErr,
+      );
+      expect(calls).toBe(3);
+
+      // R1-5: Next call claims the probe and exits with unclassified code 1 ->
+      // must immediately re-arm cooldown so later calls do not spawn per request.
+      mode = 'exit-1';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // An unclassified probe failure climbs the ladder like any other repeated
+      // failure: the next window is 120s, so +60s must still short-circuit.
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // After that longer window expires, a healthy background probe recovers
+      // the native path: the triggering caller still gets the fallback.
+      vi.advanceTimersByTime(60_000);
+      mode = 'ok';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(calls).toBe(6);
+
+      // R2-3: All four state transitions emit scoped debug logs with subcommand and targetDir.
+      const resolvedDir = path.resolve(dir);
+      const debugLines = scannerLoggerMocks.debug.mock.calls.map((c) =>
+        String(c[0] ?? ''),
+      );
+      expect(
+        debugLines.some(
+          (l) =>
+            l.includes('cooldown armed') &&
+            l.includes(`scan-catalog ${resolvedDir}`),
+        ),
+      ).toBe(true);
+      expect(
+        debugLines.some(
+          (l) =>
+            l.includes('cooldown re-armed') &&
+            l.includes(`scan-catalog ${resolvedDir}`),
+        ),
+      ).toBe(true);
+      expect(
+        debugLines.some(
+          (l) =>
+            l.includes('cooldown short-circuit') &&
+            l.includes(`scan-catalog ${resolvedDir}`),
+        ),
+      ).toBe(true);
+      expect(
+        debugLines.some(
+          (l) =>
+            l.includes('cooldown cleared') &&
+            l.includes(`scan-catalog ${resolvedDir}`),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('prefers evicting un-armed single-failure entries over armed cooldowns at the 256-entry bound and enforces the cap (R2-1)', async () => {
+    const rootDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-cap-'));
+    const bin = path.join(rootDir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T07:30:00.000Z'));
+    try {
+      let spawns = 0;
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        spawns += 1;
+        cb(
+          Object.assign(new Error('timeout'), {
+            killed: true,
+            signal: 'SIGTERM',
+            code: null,
+          }),
+          '',
+        );
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // Part A (R2-1): Arm cooldown on dirA, then insert 255 un-armed 1-failure
+      // directories plus 1 more to trigger eviction -> dirA's armed cooldown
+      // must survive and continue short-circuiting with 0 spawns.
+      const dirA = path.join(rootDir, 'armed-a');
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: bin }),
+      ).toBeUndefined();
+      for (let i = 0; i < 256; i++) {
+        expect(
+          await scanCatalogWithRust(path.join(rootDir, `single-${i}`), {
+            binaryPath: bin,
+          }),
+        ).toBeUndefined();
+      }
+      const spawnsBeforeDirACheck = spawns;
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(spawns).toBe(spawnsBeforeDirACheck);
+
+      // Part B (256-entry cap): Reset and fill 256 directories with ARMED
+      // cooldowns, then arm a 257th -> the oldest armed entry (armed-0) is
+      // evicted to enforce the 256-entry bound, so armed-0 spawns again.
+      resetSessionScannerCacheForTesting();
+      setSessionScannerExecFileForTesting(fakeExecFile);
+      spawns = 0;
+      for (let i = 0; i < 257; i++) {
+        const d = path.join(rootDir, `armed-${i}`);
+        expect(
+          await scanCatalogWithRust(d, { binaryPath: bin }),
+        ).toBeUndefined();
+        expect(
+          await scanCatalogWithRust(d, { binaryPath: bin }),
+        ).toBeUndefined();
+      }
+      const spawnsBeforeOldestCheck = spawns;
+      expect(
+        await scanCatalogWithRust(path.join(rootDir, 'armed-0'), {
+          binaryPath: bin,
+        }),
+      ).toBeUndefined();
+      expect(spawns).toBe(spawnsBeforeOldestCheck + 1);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('permanently retires a binary after consecutive empty-stdout SIGKILL exits, flips health unavailable, and keeps SessionService on JS past 60s', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-sigkill-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const service = new SessionService(dir, {
+      runtimeBaseDir: path.join(dir, '.qwen'),
+    });
+    const sessionId = '55555555-5555-4555-8555-555555555501';
+    const transcript = service.getSessionTranscriptPath(sessionId);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(
+      transcript,
+      JSON.stringify({
+        uuid: 'u1',
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-09T06:00:00.000Z',
+        type: 'user',
+        cwd: dir,
+        message: { role: 'user', parts: [{ text: 'SIGKILL fallback check' }] },
+      }) + '\n',
+    );
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+    vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T06:00:00.000Z'));
+    try {
+      for (const killedFlag of [false, true]) {
+        resetSessionScannerCacheForTesting();
+        scannerLoggerMocks.warn.mockClear();
+
+        let calls = 0;
+        const fakeExecFile = ((
+          _file: string,
+          _args: readonly string[],
+          _opts: unknown,
+          cb: (error: Error | null, stdout: string) => void,
+        ) => {
+          calls += 1;
+          const err = Object.assign(new Error('killed by SIGKILL'), {
+            killed: killedFlag,
+            signal: 'SIGKILL',
+            code: null,
+          });
+          cb(err, '');
+          return undefined as never;
+        }) as unknown as SessionScannerExecFile;
+
+        setSessionScannerExecFileForTesting(fakeExecFile);
+
+        // 1st empty-stdout SIGKILL falls back to JS but does not retire yet.
+        const first = await service.listSessions({ forCatalog: true });
+        expect(calls).toBe(1);
+        expect(first.items).toHaveLength(1);
+        expect(first.items[0]).toMatchObject({
+          sessionId,
+          prompt: 'SIGKILL fallback check',
+        });
+        const firstHealth = inspectSessionScannerHealth();
+        expect(firstHealth.available).toBe(true);
+        expect(firstHealth.retired).toBeUndefined();
+        expect(firstHealth.retiredReason).toBeUndefined();
+        expect(resolveSessionScanner(bin)).toBeDefined();
+
+        // 2nd consecutive empty-stdout SIGKILL retires the binary permanently.
+        const second = await service.listSessions({ forCatalog: true });
+        expect(calls).toBe(2);
+        expect(second.items).toHaveLength(1);
+        const retiredHealth = inspectSessionScannerHealth();
+        expect(retiredHealth).toMatchObject({
+          available: false,
+          disabled: false,
+          retired: true,
+          retiredReason:
+            '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+        });
+        expect(retiredHealth.retiredReason).not.toContain(dir);
+        expect(resolveSessionScanner(bin)).toBeUndefined();
+        expect(
+          scannerLoggerMocks.warn.mock.calls.some((c) =>
+            String(c[0] ?? '').includes('2 consecutive empty-stdout SIGKILL'),
+          ),
+        ).toBe(true);
+
+        // Subsequent calls immediately and well past the 60s cooldown window
+        // (including scan-project-ids used by recovery) must never spawn again.
+        const third = await service.listSessions({ forCatalog: true });
+        expect(third.items).toHaveLength(1);
+        vi.advanceTimersByTime(120_000);
+        const fourth = await service.listSessions({ forCatalog: true });
+        expect(fourth.items).toHaveLength(1);
+        expect(
+          await scanProjectIdsWithRust(path.dirname(transcript)),
+        ).toBeUndefined();
+        expect(calls).toBe(2);
+      }
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retires per binary across workspaces/subcommands on consecutive empty-stdout SIGKILL without affecting sibling binaries', async () => {
+    const rootDir = fs.mkdtempSync(
+      path.join(tmpdir(), 'qwen-scan-sigkill-iso-'),
+    );
+    const dirA = path.join(rootDir, 'chats-a');
+    const dirB = path.join(rootDir, 'chats-b');
+    fs.mkdirSync(dirA);
+    fs.mkdirSync(dirB);
+    const binA = path.join(rootDir, 'qwen-session-scan');
+    const binB = path.join(rootDir, 'qwen-session-scan-b');
+    fs.writeFileSync(binA, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(binB, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T06:10:00.000Z'));
+    try {
+      const okCatalog = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      const realBinA = fs.realpathSync(binA);
+      const realBinB = fs.realpathSync(binB);
+      let binACalls = 0;
+      let binBCalls = 0;
+      let binBMode: 'ok' | 'sigterm' | 'sigkill' = 'sigkill';
+
+      const fakeExecFile = ((
+        file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        if (file === realBinA) {
+          binACalls += 1;
+          cb(
+            Object.assign(new Error('killed'), {
+              killed: false,
+              signal: 'SIGKILL',
+              code: null,
+            }),
+            '',
+          );
+          return undefined as never;
+        }
+        binBCalls += 1;
+        if (file === realBinB && binBMode === 'sigkill') {
+          cb(
+            Object.assign(new Error('killed'), {
+              killed: false,
+              signal: 'SIGKILL',
+              code: null,
+            }),
+            '',
+          );
+          return undefined as never;
+        }
+        if (file === realBinB && binBMode === 'sigterm') {
+          cb(
+            Object.assign(new Error('timeout'), {
+              killed: true,
+              signal: 'SIGTERM',
+              code: null,
+            }),
+            '',
+          );
+          return undefined as never;
+        }
+        cb(null, okCatalog);
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // Interleaved 1st SIGKILL on binA followed by 1st SIGKILL on binB must
+      // NOT combine across binaries (each binary tracks its own streak).
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binA }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dirB, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(binA)).toBeDefined();
+      expect(resolveSessionScanner(binB)).toBeDefined();
+
+      // A healthy run on binB must NOT reset binA's SIGKILL streak.
+      binBMode = 'ok';
+      expect(await scanCatalogWithRust(dirB, { binaryPath: binB })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+
+      // Arm transient cooldown on binB so we also verify retiring binA (a
+      // literal path prefix of binB) does not clear binB's cooldown.
+      binBMode = 'sigterm';
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(binBCalls).toBe(4);
+
+      // 2nd SIGKILL on binA (different subcommand & workspace) retires binA
+      // permanently without affecting binB.
+      expect(
+        await scanProjectIdsWithRust(dirB, { binaryPath: binA }),
+      ).toBeUndefined();
+      expect(binACalls).toBe(2);
+      expect(resolveSessionScanner(binA)).toBeUndefined();
+      expect(resolveSessionScanner(binB)).toBeDefined();
+
+      // binB's armed cooldown must survive retiring binA (even though binA is a
+      // literal path prefix of binB): calling binB during cooldown short-circuits.
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(binBCalls).toBe(4);
+
+      // binA never spawns again, even after 60s+.
+      vi.advanceTimersByTime(120_000);
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binA }),
+      ).toBeUndefined();
+      expect(binACalls).toBe(2);
+
+      // binB recovers once its cooldown expires: the recovery attempt runs in
+      // the background, so the next call is the one that uses the native path.
+      binBMode = 'ok';
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(binBCalls).toBe(5);
+      expect(await scanCatalogWithRust(dirA, { binaryPath: binB })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(binBCalls).toBe(6);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not retire on non-consecutive SIGKILL, partial-stdout SIGKILL, SIGTERM timeouts, or caller AbortSignal', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-sigkill-neg-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T06:20:00.000Z'));
+    try {
+      const okCatalog = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      type Outcome =
+        | 'sigkill-empty'
+        | 'sigkill-partial'
+        | 'sigterm'
+        | 'ok'
+        | 'abort-sigkill';
+      const queue: Outcome[] = [
+        // 1) One-off SIGKILL followed by healthy run resets streak.
+        'sigkill-empty',
+        'ok',
+        'sigkill-empty',
+        'ok',
+        // 2) SIGKILL interrupted by SIGTERM resets SIGKILL streak (arms cooldown, not retirement).
+        'sigkill-empty',
+        'sigterm',
+        // Post-cooldown probe hits 1 SIGKILL (re-arms cooldown), then next probe recovers.
+        'sigkill-empty',
+        'ok',
+        // 3) Partial-stdout SIGKILL interrupts an empty-stdout SIGKILL streak,
+        // arms transient cooldown without retiring, and recovers after 60s.
+        'sigkill-empty',
+        'sigkill-partial',
+        'sigkill-empty',
+        'ok',
+      ];
+      let calls = 0;
+
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        calls += 1;
+        const next = queue.shift() ?? 'ok';
+        if (next === 'abort-sigkill' && opts?.signal) {
+          opts.signal.addEventListener(
+            'abort',
+            () => {
+              cb(
+                Object.assign(new Error('aborted'), {
+                  killed: true,
+                  signal: 'SIGKILL',
+                  code: 'ABORT_ERR',
+                }),
+                '',
+              );
+            },
+            { once: true },
+          );
+          return undefined as never;
+        }
+        if (next === 'sigkill-empty') {
+          cb(
+            Object.assign(new Error('killed'), {
+              killed: false,
+              signal: 'SIGKILL',
+              code: null,
+            }),
+            '',
+          );
+        } else if (next === 'sigkill-partial') {
+          cb(
+            Object.assign(new Error('killed mid-stream'), {
+              killed: false,
+              signal: 'SIGKILL',
+              code: null,
+            }),
+            '{"version":1,"entries":[',
+          );
+        } else if (next === 'sigterm') {
+          cb(
+            Object.assign(new Error('timeout'), {
+              killed: true,
+              signal: 'SIGTERM',
+              code: null,
+            }),
+            '',
+          );
+        } else {
+          cb(null, okCatalog);
+        }
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // 1) SIGKILL -> ok -> SIGKILL -> ok: never retired.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(resolveSessionScanner(bin)).toBeDefined();
+
+      // 2) SIGKILL -> SIGTERM arms 60s cooldown without retiring; post-cooldown
+      // single SIGKILL re-arms cooldown cleanly (releases probeOwner), then recovers.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      const callsDuringCooldown = calls;
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsDuringCooldown);
+
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      // Cooldown must be re-armed after the failed SIGKILL probe.
+      const callsAfterProbe = calls;
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsAfterProbe);
+
+      // Empty-output SIGKILL re-arms the flat 60s base cooldown (not 120s) so
+      // a subsequent real kill still lands inside the 5-minute retirement window.
+      vi.advanceTimersByTime(59_999);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsAfterProbe);
+      vi.advanceTimersByTime(1);
+      // Recovery runs in the background and clears the cooldown, so this caller
+      // still gets the fallback.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsAfterProbe + 1);
+      // The native path really returns data again. Feed one extra healthy
+      // outcome at the head of the queue so this direct assertion does not
+      // consume the next section's scripted outcomes.
+      queue.unshift('ok');
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+
+      // 3) Empty-stdout SIGKILL -> partial-stdout SIGKILL resets the streak and
+      // arms 60s cooldown without retiring; post-cooldown single empty-stdout
+      // SIGKILL still does not retire, then recovers cleanly.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      const callsDuringPartialCooldown = calls;
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsDuringPartialCooldown);
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      // Empty-output SIGKILL re-arms flat 60s base cooldown; recovery is backgrounded.
+      const callsAfterPartialProbe = calls;
+      vi.advanceTimersByTime(59_999);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsAfterPartialProbe);
+      vi.advanceTimersByTime(1);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(callsAfterPartialProbe + 1);
+      // Direct proof the native path is back, without eating section 4's queue.
+      queue.unshift('ok');
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+
+      // 4) Repeated caller AbortSignal cancellations carrying SIGKILL never retire.
+      queue.push('abort-sigkill', 'abort-sigkill', 'ok');
+      for (let i = 0; i < 2; i++) {
+        const ac = new AbortController();
+        const reason = new Error(`cancel-${i}`);
+        const p = scanCatalogWithRust(dir, {
+          binaryPath: bin,
+          signal: ac.signal,
+        });
+        ac.abort(reason);
+        await expect(p).rejects.toBe(reason);
+      }
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('retires binary on consecutive empty-stdout SIGKILL in verifyTranscriptPrefixWithRust and forEachPrunedTranscriptLine, but not on internal timeout or partial stdout', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-sigkill-other-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const fakeSha = 'a'.repeat(64);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    try {
+      // 1) verifyTranscriptPrefixWithRust: 1 SIGKILL + non-SIGKILL/ok resets,
+      // caller AbortSignal never counts, and 2 consecutive empty SIGKILLs retire.
+      let verifyCalls = 0;
+      const verifyModes: Array<
+        'sigkill' | 'sigkill-partial' | 'abort-sigkill' | 'ok'
+      > = [
+        'sigkill',
+        'sigkill-partial',
+        'sigkill',
+        'abort-sigkill',
+        'ok',
+        'sigkill',
+        'sigkill',
+      ];
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        verifyCalls += 1;
+        const mode = verifyModes.shift() ?? 'sigkill';
+        if (mode === 'abort-sigkill' && opts?.signal) {
+          opts.signal.addEventListener(
+            'abort',
+            () => {
+              cb(
+                Object.assign(new Error('aborted'), {
+                  killed: true,
+                  signal: 'SIGKILL',
+                  code: 'ABORT_ERR',
+                }),
+                '',
+              );
+            },
+            { once: true },
+          );
+          return undefined as never;
+        }
+        if (mode === 'ok') {
+          cb(null, JSON.stringify({ version: 1, matched: true }));
+        } else if (mode === 'sigkill-partial') {
+          cb(
+            Object.assign(new Error('killed'), {
+              killed: false,
+              signal: 'SIGKILL',
+              code: null,
+            }),
+            '{"version":1,',
+          );
+        } else {
+          cb(
+            Object.assign(new Error('killed'), {
+              killed: false,
+              signal: 'SIGKILL',
+              code: null,
+            }),
+            '',
+          );
+        }
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      // SIGKILL -> partial-stdout SIGKILL -> SIGKILL: streak reset, still available.
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // Caller AbortSignal carrying SIGKILL rejects and does not retire.
+      const verifyAbort = new AbortController();
+      const verifyAbortReason = new Error('verify-cancelled');
+      const abortedVerify = verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+        prefixSize: 64,
+        expectedSha256: fakeSha,
+        signal: verifyAbort.signal,
+      });
+      verifyAbort.abort(verifyAbortReason);
+      await expect(abortedVerify).rejects.toBe(verifyAbortReason);
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // Healthy run clears streak; next 2 consecutive empty SIGKILLs retire.
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toEqual({ matched: true });
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(verifyCalls).toBe(7);
+      expect(resolveSessionScanner()).toBeUndefined();
+      // 8th call does not spawn.
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(verifyCalls).toBe(7);
+
+      // 2) forEachPrunedTranscriptLine: internal timeout SIGKILL and partial-stdout SIGKILL
+      // do not retire and break an external-SIGKILL streak; 2 consecutive zero-stdout external SIGKILLs retire.
+      resetSessionScannerCacheForTesting();
+      let pruneCalls = 0;
+      let internalKillSigkills = 0;
+      const pruneModes: Array<
+        'timeout-sigkill' | 'partial-sigkill' | 'external-sigkill'
+      > = [
+        'external-sigkill',
+        'timeout-sigkill',
+        'external-sigkill',
+        'partial-sigkill',
+        'external-sigkill',
+        'external-sigkill',
+      ];
+      setSessionScannerSpawnForTesting((() => {
+        pruneCalls += 1;
+        const mode = pruneModes.shift() ?? 'external-sigkill';
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: (sig?: string) => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.unref = () => {};
+        proc.kill = (sig?: string) => {
+          if (sig === 'SIGKILL') {
+            internalKillSigkills += 1;
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          }
+          return true;
+        };
+        if (mode === 'partial-sigkill') {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              `${JSON.stringify({ version: 1, bytesRead: 10, endsWithNewline: true })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+        } else if (mode === 'external-sigkill') {
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+        }
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      // external-sigkill -> timeout-sigkill -> external-sigkill -> partial-sigkill
+      // must each reset the streak and NOT retire the binary. Pass short idleTimeoutMs
+      // only to the timeout-sigkill iteration so CI jitter cannot turn external-sigkill
+      // into a timeout.
+      for (let i = 0; i < 4; i++) {
+        expect(
+          await forEachPrunedTranscriptLine(
+            '/tmp/t.jsonl',
+            {
+              startOffset: 0,
+              endOffset: 100,
+              maxLineBytes: 1024,
+              ...(i === 1 ? { idleTimeoutMs: 20, maxTimeoutMs: 1_000 } : {}),
+            },
+            () => {},
+          ),
+        ).toBeUndefined();
+        expect(resolveSessionScanner()).toBeDefined();
+      }
+      expect(internalKillSigkills).toBe(1);
+
+      // Two consecutive zero-stdout external SIGKILLs retire the binary permanently.
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 100,
+            maxLineBytes: 1024,
+          },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 100,
+            maxLineBytes: 1024,
+          },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(pruneCalls).toBe(6);
+      expect(resolveSessionScanner()).toBeUndefined();
+
+      // 7th call short-circuits without spawning.
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 100,
+            maxLineBytes: 1024,
+          },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(pruneCalls).toBe(6);
+
+      // 3) Concurrent in-flight calls that finish with SIGKILL/SIGTERM after
+      // another call already retired the binary stay idempotent (single warn, no throw).
+      resetSessionScannerCacheForTesting();
+      scannerLoggerMocks.warn.mockClear();
+      const pendingCbs: Array<(error: Error | null, stdout: string) => void> =
+        [];
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        pendingCbs.push(cb);
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      const p1 = scanCatalogWithRust(dir, { binaryPath: bin });
+      const p2 = scanCatalogWithRust(dir, { binaryPath: bin });
+      const p3 = scanCatalogWithRust(dir, { binaryPath: bin });
+      expect(pendingCbs).toHaveLength(3);
+
+      const sigkillErr = () =>
+        Object.assign(new Error('killed'), {
+          killed: false,
+          signal: 'SIGKILL',
+          code: null,
+        });
+      pendingCbs[0]!(sigkillErr(), '');
+      pendingCbs[1]!(sigkillErr(), '');
+      pendingCbs[2]!(
+        Object.assign(new Error('timeout'), {
+          killed: true,
+          signal: 'SIGTERM',
+          code: null,
+        }),
+        '',
+      );
+      expect(await Promise.all([p1, p2, p3])).toEqual([
+        undefined,
+        undefined,
+        undefined,
+      ]);
+      expect(resolveSessionScanner(bin)).toBeUndefined();
+      const retireWarnings = scannerLoggerMocks.warn.mock.calls.filter((c) =>
+        String(c[0] ?? '').includes('Retiring Rust session-scan helper'),
+      );
+      expect(retireWarnings).toHaveLength(1);
+    } finally {
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resets SIGKILL streak on prune callbackError, clean exit racing AbortSignal, line-too-large, non-permanent spawnError, and healthy prune (R1-1, R1-2, R1-7, M6)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-sigkill-reset-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const fakeSha = 'b'.repeat(64);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    try {
+      const makePruneProc = (
+        kind:
+          | 'external-sigkill'
+          | 'healthy'
+          | 'line-too-large'
+          | 'emfile-spawn'
+          | 'clean-with-abort',
+        onAbortTrigger?: () => void,
+      ) => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: (sig?: string) => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.unref = () => {};
+        proc.kill = () => true;
+
+        queueMicrotask(() => {
+          if (kind === 'external-sigkill') {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          } else if (kind === 'healthy') {
+            proc.stdout.write(
+              `${JSON.stringify({ version: 1, bytesRead: 20, endsWithNewline: true })}\n0\t10\t{"ok":1}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          } else if (kind === 'line-too-large') {
+            proc.stderr.write(
+              `${JSON.stringify({ code: 'line_too_large', measuredBytes: 2048 })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 3, null);
+          } else if (kind === 'emfile-spawn') {
+            proc.stdout.end();
+            proc.stderr.end();
+            const err = Object.assign(new Error('EMFILE'), { code: 'EMFILE' });
+            proc.emit('error', err);
+            proc.emit('close', null, null);
+          } else if (kind === 'clean-with-abort') {
+            proc.stdout.write(
+              `${JSON.stringify({ version: 1, bytesRead: 10, endsWithNewline: true })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+            onAbortTrigger?.();
+          }
+        });
+        return proc;
+      };
+
+      // R1-1: external-sigkill -> prune whose onLine callback throws -> external-sigkill must NOT retire.
+      const r1Modes: Array<'external-sigkill' | 'healthy'> = [
+        'external-sigkill',
+        'healthy',
+        'external-sigkill',
+      ];
+      setSessionScannerSpawnForTesting((() =>
+        makePruneProc(r1Modes.shift()!)) as unknown as SessionScannerSpawn);
+
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      const cbErr = new Error('consumer-boom');
+      await expect(
+        forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {
+            throw cbErr;
+          },
+        ),
+      ).rejects.toBe(cbErr);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(inspectSessionScannerHealth().available).toBe(true);
+
+      // M6: external-sigkill -> healthy prune -> external-sigkill must NOT retire.
+      resetSessionScannerCacheForTesting();
+      const m6Modes: Array<'external-sigkill' | 'healthy'> = [
+        'external-sigkill',
+        'healthy',
+        'external-sigkill',
+      ];
+      setSessionScannerSpawnForTesting((() =>
+        makePruneProc(m6Modes.shift()!)) as unknown as SessionScannerSpawn);
+
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toEqual({ bytesRead: 20, endsWithNewline: true });
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // R1-7a: external-sigkill -> EXIT_CODE_LINE_TOO_LARGE -> external-sigkill must NOT retire.
+      resetSessionScannerCacheForTesting();
+      scannerLoggerMocks.warn.mockClear();
+      const ltlModes: Array<'external-sigkill' | 'line-too-large'> = [
+        'external-sigkill',
+        'line-too-large',
+        'external-sigkill',
+      ];
+      setSessionScannerSpawnForTesting((() =>
+        makePruneProc(ltlModes.shift()!)) as unknown as SessionScannerSpawn);
+
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      await expect(
+        forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).rejects.toThrow(RustTranscriptLineTooLargeError);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(scannerLoggerMocks.warn).not.toHaveBeenCalled();
+
+      // R1-7b: external-sigkill -> non-permanent spawnError (EMFILE) -> external-sigkill must NOT retire.
+      resetSessionScannerCacheForTesting();
+      scannerLoggerMocks.warn.mockClear();
+      const emfileModes: Array<'external-sigkill' | 'emfile-spawn'> = [
+        'external-sigkill',
+        'emfile-spawn',
+        'external-sigkill',
+      ];
+      setSessionScannerSpawnForTesting((() =>
+        makePruneProc(emfileModes.shift()!)) as unknown as SessionScannerSpawn);
+
+      for (let i = 0; i < 3; i++) {
+        expect(
+          await forEachPrunedTranscriptLine(
+            '/tmp/t.jsonl',
+            { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+            () => {},
+          ),
+        ).toBeUndefined();
+      }
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(scannerLoggerMocks.warn).not.toHaveBeenCalled();
+
+      // R1-2a: verifyTranscriptPrefixWithRust abort racing a clean exit rejects
+      // with signal.reason (abort-beats-success ordering) AND resets the SIGKILL streak.
+      resetSessionScannerCacheForTesting();
+      const verifySeq: Array<'sigkill' | 'clean-after-abort'> = [
+        'sigkill',
+        'clean-after-abort',
+        'sigkill',
+      ];
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        const mode = verifySeq.shift()!;
+        if (mode === 'clean-after-abort') {
+          opts.signal?.addEventListener(
+            'abort',
+            () => {
+              cb(null, JSON.stringify({ version: 1, matched: true }));
+            },
+            { once: true },
+          );
+          return undefined as never;
+        }
+        cb(
+          Object.assign(new Error('killed'), {
+            killed: false,
+            signal: 'SIGKILL',
+            code: null,
+          }),
+          '',
+        );
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      const verifyAc = new AbortController();
+      const verifyReason = new Error('abort-won-clean-exit');
+      const verifyP = verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+        prefixSize: 64,
+        expectedSha256: fakeSha,
+        signal: verifyAc.signal,
+      });
+      verifyAc.abort(verifyReason);
+      await expect(verifyP).rejects.toBe(verifyReason);
+      expect(
+        await verifyTranscriptPrefixWithRust('/tmp/a.jsonl', {
+          prefixSize: 64,
+          expectedSha256: fakeSha,
+        }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // R1-2b: runSessionScanner abort racing a clean exit rejects AND resets streak.
+      resetSessionScannerCacheForTesting();
+      const catalogSeq: Array<'sigkill' | 'clean-after-abort'> = [
+        'sigkill',
+        'clean-after-abort',
+        'sigkill',
+      ];
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        opts: { signal?: AbortSignal },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        const mode = catalogSeq.shift()!;
+        if (mode === 'clean-after-abort') {
+          opts.signal?.addEventListener(
+            'abort',
+            () => {
+              cb(
+                null,
+                JSON.stringify({ version: 1, truncated: false, entries: [] }),
+              );
+            },
+            { once: true },
+          );
+          return undefined as never;
+        }
+        cb(
+          Object.assign(new Error('killed'), {
+            killed: false,
+            signal: 'SIGKILL',
+            code: null,
+          }),
+          '',
+        );
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      const catAc = new AbortController();
+      const catReason = new Error('catalog-abort-clean');
+      const catP = scanCatalogWithRust(dir, {
+        binaryPath: bin,
+        signal: catAc.signal,
+      });
+      catAc.abort(catReason);
+      await expect(catP).rejects.toBe(catReason);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+
+      // R1-2c: forEachPrunedTranscriptLine abort racing a clean close(0, null) resets streak.
+      resetSessionScannerCacheForTesting();
+      const pruneAc = new AbortController();
+      const pruneReason = new Error('prune-abort-clean');
+      const pruneAbortSeq: Array<'external-sigkill' | 'clean-with-abort'> = [
+        'external-sigkill',
+        'clean-with-abort',
+        'external-sigkill',
+      ];
+      setSessionScannerSpawnForTesting((() =>
+        makePruneProc(pruneAbortSeq.shift()!, () =>
+          pruneAc.abort(pruneReason),
+        )) as unknown as SessionScannerSpawn);
+
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      await expect(
+        forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          {
+            startOffset: 0,
+            endOffset: 100,
+            maxLineBytes: 1024,
+            signal: pruneAc.signal,
+          },
+          () => {},
+        ),
+      ).rejects.toBe(pruneReason);
+      expect(
+        await forEachPrunedTranscriptLine(
+          '/tmp/t.jsonl',
+          { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+          () => {},
+        ),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+    } finally {
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('expires SIGKILL streak past 5m window, enforces 256-entry bound, shares outcomes with sibling scanners, and deduplicates concurrent direct retirements (R1-3, R1-6)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-sigkill-r13-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const transcript = path.join(dir, 'session.jsonl');
+    fs.writeFileSync(transcript, '{}\n');
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_PR_COMMAND_SCAN', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T07:00:00.000Z'));
+    try {
+      // 1) Time window: two empty-stdout SIGKILLs separated by > 5m do NOT retire.
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        cb(
+          Object.assign(new Error('killed'), {
+            killed: false,
+            signal: 'SIGKILL',
+            code: null,
+          }),
+          '',
+        );
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      vi.advanceTimersByTime(5 * 60_000 + 1);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+
+      // 2) Sibling scanner outcome sharing: a healthy scan-pr-commands run between
+      // two catalog SIGKILLs resets the streak; 2 consecutive empty-stdout SIGKILLs
+      // inside scan-pr-commands retire the shared binary globally.
+      resetSessionScannerCacheForTesting();
+      resetPrCommandScannerForTesting();
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        cb(
+          Object.assign(new Error('killed'), {
+            killed: false,
+            signal: 'SIGKILL',
+            code: null,
+          }),
+          '',
+        );
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      const prModes: Array<'healthy' | 'sigkill-empty'> = [
+        'healthy',
+        'sigkill-empty',
+        'sigkill-empty',
+      ];
+      setPrCommandScannerSpawnForTesting((() => {
+        const mode = prModes.shift()!;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          if (mode === 'healthy') {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+                `${JSON.stringify({ type: 'file', idx: 0, status: 'skip' })}\n` +
+                `${JSON.stringify({ type: 'done' })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          } else {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          }
+        });
+        return proc;
+      }) as unknown as PrCommandScannerSpawn);
+
+      // Catalog SIGKILL #1 -> healthy sibling scan-pr-commands -> Catalog SIGKILL #2: not retired.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      const prOk = await scanPrCommandsWithRust([transcript]);
+      expect(prOk?.get(transcript)).toEqual({ status: 'skip' });
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+
+      // Now 2 consecutive empty-stdout SIGKILLs in scan-pr-commands retire the shared binary.
+      // Clear streak first via healthy outcome, then trigger 2 sibling SIGKILLs.
+      recordSessionScannerOutcome(fs.realpathSync(bin), 'healthy');
+      expect(await scanPrCommandsWithRust([transcript])).toBeNull();
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      expect(await scanPrCommandsWithRust([transcript])).toBeNull();
+      expect(resolveSessionScanner(bin)).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (scan-pr-commands)',
+      });
+
+      // 3) 256-entry cap: inserting 256 newer binaries evicts the oldest entry.
+      resetSessionScannerCacheForTesting();
+      expect(recordSessionScannerOutcome('/fake/bin-0', 'sigkill-empty')).toBe(
+        false,
+      );
+      for (let i = 1; i <= 256; i++) {
+        expect(
+          recordSessionScannerOutcome(`/fake/bin-${i}`, 'sigkill-empty'),
+        ).toBe(false);
+      }
+      // /fake/bin-0 was evicted at the 256-entry cap, so one more SIGKILL starts at 1 (not 2).
+      expect(recordSessionScannerOutcome('/fake/bin-0', 'sigkill-empty')).toBe(
+        false,
+      );
+
+      // 4) R1-6: Two concurrent forEachPrunedTranscriptLine permanent exit-127
+      // completions directly call retireSessionScannerBinary twice; the guard
+      // inside retireSessionScannerBinary must emit exactly one warning.
+      resetSessionScannerCacheForTesting();
+      scannerLoggerMocks.warn.mockClear();
+      const closeProcs: Array<() => void> = [];
+      setSessionScannerSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+          unref: () => void;
+        };
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        proc.unref = () => {};
+        closeProcs.push(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 127, null);
+        });
+        return proc;
+      }) as unknown as SessionScannerSpawn);
+
+      const prune1 = forEachPrunedTranscriptLine(
+        '/tmp/t.jsonl',
+        { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+        () => {},
+      );
+      const prune2 = forEachPrunedTranscriptLine(
+        '/tmp/t.jsonl',
+        { startOffset: 0, endOffset: 100, maxLineBytes: 1024 },
+        () => {},
+      );
+      expect(closeProcs).toHaveLength(2);
+      closeProcs[0]!();
+      closeProcs[1]!();
+      expect(await Promise.all([prune1, prune2])).toEqual([
+        undefined,
+        undefined,
+      ]);
+      expect(resolveSessionScanner()).toBeUndefined();
+      const directRetireWarnings = scannerLoggerMocks.warn.mock.calls.filter(
+        (c) => String(c[0] ?? '').includes('Retiring Rust session-scan helper'),
+      );
+      expect(directRetireWarnings).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      resetPrCommandScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps inactivity watchdog SIGKILL safe on sync-close children and shares SIGKILL retirement across search, artifact, and usage sibling scanners', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-siblings-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const transcript = path.join(dir, 'session.jsonl');
+    fs.writeFileSync(transcript, '{}\n');
+    const realBin = fs.realpathSync(bin);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_PR_COMMAND_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_ARTIFACT_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_FILES', '1');
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', '1');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    const makeMockProc = (
+      behavior:
+        | { kind: 'sigkill-empty' }
+        | { kind: 'healthy'; stdout: string }
+        | { kind: 'watchdog-sync-close' },
+    ) => {
+      const proc = new EventEmitter() as EventEmitter & {
+        stdin: PassThrough;
+        stdout: PassThrough;
+        stderr: PassThrough;
+        kill: (sig?: string) => boolean;
+      };
+      proc.stdin = new PassThrough();
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = (sig?: string) => {
+        if (behavior.kind === 'watchdog-sync-close' && sig === 'SIGKILL') {
+          // Emit close synchronously inside kill('SIGKILL') to verify onTimeout
+          // ran first and marked timedOut/settled before close ran.
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGKILL');
+        }
+        return true;
+      };
+      if (behavior.kind === 'sigkill-empty') {
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGKILL');
+        });
+      } else if (behavior.kind === 'healthy') {
+        queueMicrotask(() => {
+          proc.stdout.write(behavior.stdout);
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 0, null);
+        });
+      }
+      return proc;
+    };
+
+    try {
+      // 1) Watchdog firing on a sync-close child must NOT misclassify internal
+      // SIGKILL as external sigkill-empty; instead it resets the streak.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-09T07:30:00.000Z'));
+      resetSessionScannerCacheForTesting();
+      resetPrCommandScannerForTesting();
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      setPrCommandScannerSpawnForTesting((() =>
+        makeMockProc({
+          kind: 'watchdog-sync-close',
+        })) as unknown as PrCommandScannerSpawn);
+      const watchdogPromise = scanPrCommandsWithRust([transcript]);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await watchdogPromise).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+      // One more external SIGKILL must still be count 1 (streak was reset by timeout).
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(resolveSessionScanner()).toBeDefined();
+      vi.useRealTimers();
+
+      // 2) searchSessionsWithRust: healthy resets streak; 2 empty SIGKILLs retire globally.
+      resetSessionScannerCacheForTesting();
+      resetSessionSearchScannerForTesting();
+      const searchQueue = [
+        {
+          kind: 'healthy' as const,
+          stdout:
+            `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+            `${JSON.stringify({ type: 'done' })}\n`,
+        },
+        { kind: 'sigkill-empty' as const },
+        { kind: 'sigkill-empty' as const },
+      ];
+      setSessionSearchSpawnForTesting((() =>
+        makeMockProc(searchQueue.shift()!)) as unknown as SessionSearchSpawn);
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(
+        await searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        }),
+      ).toEqual([]);
+      // Healthy search reset the streak, so 1st SIGKILL does not retire yet.
+      expect(
+        await searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+      // 2nd consecutive empty-stdout SIGKILL retires globally.
+      expect(
+        await searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (search-sessions)',
+      });
+
+      // 3) scanSessionArtifactsBatchWithRust: healthy resets; 2 empty SIGKILLs retire globally.
+      resetSessionScannerCacheForTesting();
+      resetSessionArtifactScannerForTesting();
+      const artQueue = [
+        {
+          kind: 'healthy' as const,
+          stdout:
+            `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+            `${JSON.stringify({ type: 'result', key: 'k1', status: 'empty' })}\n` +
+            `${JSON.stringify({ type: 'done' })}\n`,
+        },
+        { kind: 'sigkill-empty' as const },
+        { kind: 'sigkill-empty' as const },
+      ];
+      setSessionArtifactScanSpawnForTesting((() =>
+        makeMockProc(
+          artQueue.shift()!,
+        )) as unknown as SessionArtifactScanSpawn);
+      const artTargets = [
+        {
+          key: 'k1',
+          filePath: transcript,
+          expectedSessionId: '55555555-5555-4555-8555-555555555501',
+          expectedSize: 3,
+        },
+      ];
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(
+        (await scanSessionArtifactsBatchWithRust(artTargets))?.get('k1'),
+      ).toEqual({ key: 'k1', status: 'empty' });
+      expect(
+        await scanSessionArtifactsBatchWithRust(artTargets),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(
+        await scanSessionArtifactsBatchWithRust(artTargets),
+      ).toBeUndefined();
+      expect(resolveSessionScanner()).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (scan-artifacts)',
+      });
+
+      // 4) usage-scanner: summarizeUsageTranscriptsWithRust & aggregateTokenUsageMonthWithRust.
+      resetSessionScannerCacheForTesting();
+      resetUsageScannerForTesting();
+      const usageQueue = [
+        {
+          kind: 'healthy' as const,
+          stdout:
+            `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+            `${JSON.stringify({ type: 'file', idx: 0, status: 'empty' })}\n` +
+            `${JSON.stringify({ type: 'done' })}\n`,
+        },
+        { kind: 'sigkill-empty' as const },
+        { kind: 'sigkill-empty' as const },
+      ];
+      setUsageScannerSpawnForTesting((() =>
+        makeMockProc(usageQueue.shift()!)) as unknown as UsageScannerSpawn);
+      const usageCandidates = [{ filePath: transcript, size: 3 }];
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(
+        (await summarizeUsageTranscriptsWithRust(usageCandidates))?.get(
+          transcript,
+        ),
+      ).toEqual({ status: 'empty' });
+      expect(
+        await summarizeUsageTranscriptsWithRust(usageCandidates),
+      ).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(
+        await summarizeUsageTranscriptsWithRust(usageCandidates),
+      ).toBeNull();
+      expect(resolveSessionScanner()).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (summarize-usage)',
+      });
+
+      resetSessionScannerCacheForTesting();
+      resetUsageScannerForTesting();
+      const ledgerQueue = [
+        {
+          kind: 'healthy' as const,
+          stdout: JSON.stringify({
+            version: 1,
+            status: 'ok',
+            dropped: 0,
+            validCount: 0,
+            incompleteEvidence: false,
+            days: [],
+            executionRecords: [],
+            latestDay: null,
+            latestDayRecords: null,
+          }),
+        },
+        { kind: 'sigkill-empty' as const },
+        { kind: 'sigkill-empty' as const },
+      ];
+      setUsageScannerSpawnForTesting((() =>
+        makeMockProc(ledgerQueue.shift()!)) as unknown as UsageScannerSpawn);
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(
+        await aggregateTokenUsageMonthWithRust(transcript, '2026-12-01', 128),
+      ).toMatchObject({ validCount: 0 });
+      expect(
+        await aggregateTokenUsageMonthWithRust(transcript, '2026-12-01', 128),
+      ).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(
+        await aggregateTokenUsageMonthWithRust(transcript, '2026-12-01', 128),
+      ).toBeNull();
+      expect(resolveSessionScanner()).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (aggregate-token-ledger)',
+      });
+    } finally {
+      vi.useRealTimers();
+      resetPrCommandScannerForTesting();
+      resetSessionSearchScannerForTesting();
+      resetSessionArtifactScannerForTesting();
+      resetUsageScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resets streak on search mid-I/O abort after clean close(0,null), survives symlink target removal, and guards partial-stdout SIGKILL + internal timeouts across all sibling scanners (R2-1, R2-3, R2-4, R2-5)', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-r2-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const transcript = path.join(dir, 'session.jsonl');
+    fs.writeFileSync(transcript, '{}\n');
+    const realBin = fs.realpathSync(bin);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_PR_COMMAND_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_ARTIFACT_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_FILES', '1');
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', '1');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    try {
+      // R2-5: Retirement indexed by pre-realpath candidate survives symlink target removal.
+      resetSessionScannerCacheForTesting();
+      const linkPath = path.join(dir, 'helper-link');
+      fs.symlinkSync(realBin, linkPath);
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', linkPath);
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(true);
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+      });
+      // Remove the real target file so realpathSync(linkPath) would throw.
+      fs.rmSync(realBin);
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+      });
+      // Restore for subsequent subtests.
+      fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+      // R2-1: Search mid-I/O abort after helper already emitted done and close(0,null)
+      // must reset the streak in the catch path; an onAbort-only exit (no close) must NOT reset.
+      resetSessionScannerCacheForTesting();
+      resetSessionSearchScannerForTesting();
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+
+      const searchAc = new AbortController();
+      const searchReason = new Error('search-mid-io-abort');
+      setSessionSearchSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.write(
+            `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+              `${JSON.stringify({ type: 'fallback', name: 'session.jsonl' })}\n` +
+              `${JSON.stringify({ type: 'done' })}\n`,
+          );
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', 0, null);
+          searchAc.abort(searchReason);
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+
+      await expect(
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+          signal: searchAc.signal,
+        }),
+      ).rejects.toBe(searchReason);
+      // Clean exit racing abort reset the streak, so next sigkill must NOT retire.
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // R2-3: Partial-stdout SIGKILL on each of the 4 sibling scanners resets / does not retire.
+      const partialCases: Array<{
+        name: string;
+        setup: () => void;
+        run: () => Promise<unknown>;
+      }> = [
+        {
+          name: 'search-sessions',
+          setup: () => {
+            resetSessionSearchScannerForTesting();
+            setSessionSearchSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              queueMicrotask(() => {
+                proc.stdout.write(
+                  `${JSON.stringify({ type: 'header', version: 1 })}\n`,
+                );
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', null, 'SIGKILL');
+              });
+              return proc;
+            }) as unknown as SessionSearchSpawn);
+          },
+          run: () =>
+            searchSessionsWithRust({
+              chatsDir: dir,
+              lowerQuery: 'needle',
+              maxFiles: 10,
+              maxResults: 10,
+              belongsToProject: async () => true,
+            }),
+        },
+        {
+          name: 'scan-artifacts',
+          setup: () => {
+            resetSessionArtifactScannerForTesting();
+            setSessionArtifactScanSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              queueMicrotask(() => {
+                proc.stdout.write(
+                  `${JSON.stringify({ type: 'header', version: 1 })}\n`,
+                );
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', null, 'SIGKILL');
+              });
+              return proc;
+            }) as unknown as SessionArtifactScanSpawn);
+          },
+          run: () =>
+            scanSessionArtifactsBatchWithRust([
+              {
+                key: 'k1',
+                filePath: transcript,
+                expectedSessionId: '55555555-5555-4555-8555-555555555501',
+                expectedSize: 3,
+              },
+            ]),
+        },
+        {
+          name: 'summarize-usage',
+          setup: () => {
+            resetUsageScannerForTesting();
+            setUsageScannerSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              queueMicrotask(() => {
+                proc.stdout.write(
+                  `${JSON.stringify({ type: 'header', version: 1 })}\n`,
+                );
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', null, 'SIGKILL');
+              });
+              return proc;
+            }) as unknown as UsageScannerSpawn);
+          },
+          run: () =>
+            summarizeUsageTranscriptsWithRust([
+              { filePath: transcript, size: 3 },
+            ]),
+        },
+        {
+          name: 'scan-pr-commands',
+          setup: () => {
+            resetPrCommandScannerForTesting();
+            setPrCommandScannerSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              queueMicrotask(() => {
+                proc.stdout.write(
+                  `${JSON.stringify({ type: 'header', version: 1 })}\n`,
+                );
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', null, 'SIGKILL');
+              });
+              return proc;
+            }) as unknown as PrCommandScannerSpawn);
+          },
+          run: () => scanPrCommandsWithRust([transcript]),
+        },
+      ];
+
+      for (const tc of partialCases) {
+        resetSessionScannerCacheForTesting();
+        tc.setup();
+        expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(
+          false,
+        );
+        await tc.run(); // partial-stdout SIGKILL -> healthy reset
+        expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(
+          false,
+        );
+        expect(resolveSessionScanner()).toBeDefined();
+      }
+
+      // R2-4: Internal timeout / protocol abort interleaved between two external SIGKILLs
+      // must reset the streak for each sibling scanner.
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-09T08:00:00.000Z'));
+      const timeoutCases: Array<{
+        name: string;
+        setup: () => void;
+        run: () => Promise<unknown>;
+      }> = [
+        {
+          name: 'search-sessions timeout',
+          setup: () => {
+            resetSessionSearchScannerForTesting();
+            setSessionSearchSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              // Never emits stdout -> inactivity watchdog fires.
+              return proc;
+            }) as unknown as SessionSearchSpawn);
+          },
+          run: () =>
+            searchSessionsWithRust({
+              chatsDir: dir,
+              lowerQuery: 'needle',
+              maxFiles: 10,
+              maxResults: 10,
+              belongsToProject: async () => true,
+            }),
+        },
+        {
+          name: 'scan-artifacts protocol abort',
+          setup: () => {
+            resetSessionArtifactScannerForTesting();
+            setSessionArtifactScanSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              queueMicrotask(() => {
+                proc.stdout.write('{"type":"junk"}\n');
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', null, 'SIGKILL');
+              });
+              return proc;
+            }) as unknown as SessionArtifactScanSpawn);
+          },
+          run: () =>
+            scanSessionArtifactsBatchWithRust([
+              {
+                key: 'k1',
+                filePath: transcript,
+                expectedSessionId: '55555555-5555-4555-8555-555555555501',
+                expectedSize: 3,
+              },
+            ]),
+        },
+        {
+          name: 'summarize-usage watchdog',
+          setup: () => {
+            resetUsageScannerForTesting();
+            setUsageScannerSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              return proc;
+            }) as unknown as UsageScannerSpawn);
+          },
+          run: () =>
+            summarizeUsageTranscriptsWithRust([
+              { filePath: transcript, size: 3 },
+            ]),
+        },
+        {
+          name: 'scan-pr-commands protocol abort',
+          setup: () => {
+            resetPrCommandScannerForTesting();
+            setPrCommandScannerSpawnForTesting((() => {
+              const proc = new EventEmitter() as EventEmitter & {
+                stdin: PassThrough;
+                stdout: PassThrough;
+                stderr: PassThrough;
+                kill: () => boolean;
+              };
+              proc.stdin = new PassThrough();
+              proc.stdout = new PassThrough();
+              proc.stderr = new PassThrough();
+              proc.kill = () => true;
+              queueMicrotask(() => {
+                proc.stdout.write('{"type":"junk"}\n');
+                proc.stdout.end();
+                proc.stderr.end();
+                proc.emit('close', null, 'SIGKILL');
+              });
+              return proc;
+            }) as unknown as PrCommandScannerSpawn);
+          },
+          run: () => scanPrCommandsWithRust([transcript]),
+        },
+      ];
+
+      for (const tc of timeoutCases) {
+        resetSessionScannerCacheForTesting();
+        tc.setup();
+        expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(
+          false,
+        );
+        const p = tc.run();
+        await vi.advanceTimersByTimeAsync(30_001);
+        await p;
+        expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(
+          false,
+        );
+        expect(resolveSessionScanner()).toBeDefined();
+      }
+    } finally {
+      vi.useRealTimers();
+      resetPrCommandScannerForTesting();
+      resetSessionSearchScannerForTesting();
+      resetSessionArtifactScannerForTesting();
+      resetUsageScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates session content search: fallback during cooldown, background recovery, then native again', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-search-gate-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T09:00:00.000Z'));
+    try {
+      resetSessionScannerCacheForTesting();
+      resetSessionSearchScannerForTesting();
+
+      let spawns = 0;
+      let mode: 'sigterm' | 'healthy' = 'sigterm';
+      setSessionSearchSpawnForTesting((() => {
+        spawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          if (mode === 'healthy') {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+                `${JSON.stringify({ type: 'done' })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          } else {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGTERM');
+          }
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      // Two transient failures arm the cooldown.
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // Inside the cooldown a search must not spawn the helper at all.
+      vi.advanceTimersByTime(59_999);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // At expiry the recovery attempt runs detached: the caller still gets the
+      // fallback, and the attempt is what re-enables the native path.
+      vi.advanceTimersByTime(1);
+      mode = 'healthy';
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // Let the detached probe finish streaming before asserting recovery.
+      await vi.advanceTimersByTimeAsync(1);
+
+      // The probe settled healthy, so the next search uses the native path.
+      expect(await search()).toEqual([]);
+      expect(spawns).toBe(4);
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies search failures and clears the gate when the search binary retires', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-search-classify-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T10:00:00.000Z'));
+
+    try {
+      let spawns = 0;
+      let mode: 'junk' | 'sigterm' | 'exit127' = 'junk';
+      const install = () => {
+        resetSessionScannerCacheForTesting();
+        resetSessionSearchScannerForTesting();
+        spawns = 0;
+        setSessionSearchSpawnForTesting((() => {
+          spawns += 1;
+          const proc = new EventEmitter() as EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+          };
+          proc.stdin = new PassThrough();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => {
+            if (mode === 'junk') {
+              proc.stdout.write('{"type":"nonsense"}\n');
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            } else if (mode === 'sigterm') {
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', null, 'SIGTERM');
+            } else {
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', 127, null);
+            }
+          });
+          return proc;
+        }) as unknown as SessionSearchSpawn);
+      };
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      // A protocol-invalid stream is unclassified: it must NOT arm a cooldown,
+      // so every call still reaches the helper.
+      install();
+      mode = 'junk';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // Signal exits are transient: two arm a cooldown that blocks the third.
+      install();
+      mode = 'sigterm';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // A failed background probe re-arms at the next rung (120s), not the first.
+      vi.advanceTimersByTime(60_000);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+      // Let detached probe #3 finish settling before advancing through rung 2.
+      await vi.advanceTimersByTimeAsync(1);
+      vi.advanceTimersByTime(119_998);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+      vi.advanceTimersByTime(2);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(4);
+      // Drain detached probe #4 before resetting for the next sub-section.
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Retiring the search binary clears only search-sessions gate entries,
+      // preserving an armed scan-catalog cooldown on the same binary.
+      install();
+      const realBin = fs.realpathSync(bin);
+      mode = 'sigterm';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+      vi.advanceTimersByTime(60_000);
+
+      const cat1 = admitSessionScan(realBin, 'scan-catalog', dir);
+      cat1!.settle('transient');
+      const cat2 = admitSessionScan(realBin, 'scan-catalog', dir);
+      cat2!.settle('transient');
+      expect(admitSessionScan(realBin, 'scan-catalog', dir)).toBeUndefined();
+
+      mode = 'exit127';
+      expect(await search()).toBeUndefined();
+      // The probe is detached; let it reach retirement before asserting.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(admitSessionScan(realBin, 'search-sessions', dir)).toBeDefined();
+      expect(admitSessionScan(realBin, 'scan-catalog', dir)).toBeUndefined();
+
+      // Global retirement via 2x empty-stdout SIGKILL in searchSessionsWithRust
+      // must not re-arm an orphan gate entry when settle() runs afterward.
+      install();
+      setSessionSearchSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGKILL');
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeUndefined();
+      const afterGlobalRetire = admitSessionScan(
+        realBin,
+        'search-sessions',
+        dir,
+      );
+      expect(afterGlobalRetire).toBeDefined();
+      // If settle() had written a 1-failure orphan entry after global
+      // retirement, one more transient settle would arm cooldown immediately.
+      afterGlobalRetire!.settle('transient');
+      expect(admitSessionScan(realBin, 'search-sessions', dir)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('unrefs detached recovery probes, self-settles stuck probes at 30s with SIGKILL escalation, and does not falsely retire on internal timeout', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-probe-stuck-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const realBin = fs.realpathSync(bin);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T10:00:00.000Z'));
+    try {
+      const okStdout = JSON.stringify({
+        version: 1,
+        truncated: false,
+        entries: [],
+      });
+      type Mode =
+        | 'sigterm'
+        | 'stuck-ignore-sigterm'
+        | 'slow-obey-sigterm'
+        | 'ok';
+      let mode: Mode = 'sigterm';
+      let spawns = 0;
+      const recordedTimeouts: Array<number | undefined> = [];
+      const unrefCounts: Array<{
+        child: number;
+        stdin: number;
+        stdout: number;
+        stderr: number;
+      }> = [];
+      const childKillLogs: Array<Array<NodeJS.Signals | number | undefined>> =
+        [];
+      const pendingCallbacks: Array<
+        (error: Error | null, stdout: string) => void
+      > = [];
+
+      const fakeExecFile = ((
+        _file: string,
+        _args: readonly string[],
+        opts: { timeout?: number },
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        spawns += 1;
+        recordedTimeouts.push(opts?.timeout);
+        const counts = { child: 0, stdin: 0, stdout: 0, stderr: 0 };
+        unrefCounts.push(counts);
+        const signals: Array<NodeJS.Signals | number | undefined> = [];
+        childKillLogs.push(signals);
+
+        if (mode === 'sigterm') {
+          cb(
+            Object.assign(new Error('Command timed out'), {
+              killed: true,
+              signal: 'SIGTERM',
+              code: null,
+            }),
+            '',
+          );
+          return undefined as never;
+        }
+        if (mode === 'ok') {
+          cb(null, okStdout);
+          return undefined as never;
+        }
+
+        const currentMode = mode;
+        const proc = new EventEmitter() as EventEmitter & {
+          killed: boolean;
+          exitCode: number | null;
+          signalCode: NodeJS.Signals | null;
+          unref: () => void;
+          stdin: { unref: () => void };
+          stdout: { unref: () => void };
+          stderr: { unref: () => void };
+          kill: (sig?: NodeJS.Signals | number) => boolean;
+        };
+        proc.killed = currentMode === 'stuck-ignore-sigterm';
+        proc.exitCode = null;
+        proc.signalCode = null;
+        proc.unref = () => {
+          counts.child += 1;
+        };
+        proc.stdin = {
+          unref: () => {
+            counts.stdin += 1;
+          },
+        };
+        proc.stdout = {
+          unref: () => {
+            counts.stdout += 1;
+          },
+        };
+        proc.stderr = {
+          unref: () => {
+            counts.stderr += 1;
+          },
+        };
+        proc.kill = (sig?: NodeJS.Signals | number) => {
+          signals.push(sig);
+          proc.killed = true;
+          if (currentMode === 'slow-obey-sigterm' && sig === 'SIGTERM') {
+            proc.signalCode = 'SIGTERM';
+            proc.emit('exit', null, 'SIGTERM');
+            proc.emit('close', null, 'SIGTERM');
+          }
+          return true;
+        };
+        pendingCallbacks.push(cb);
+        return proc as never;
+      }) as unknown as SessionScannerExecFile;
+
+      setSessionScannerExecFileForTesting(fakeExecFile);
+
+      // Two foreground SIGTERM failures arm the 60s cooldown; foreground calls
+      // keep execFile's built-in 30s timeout and do not unref.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(recordedTimeouts).toEqual([30_000, 30_000]);
+
+      // 1) Cooldown expires; detached probe ignores SIGTERM and never invokes cb.
+      vi.advanceTimersByTime(60_000);
+      mode = 'stuck-ignore-sigterm';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(spawns).toBe(3);
+      // Background probe must NOT pass built-in timeout (referenced timer) and
+      // must unref child + stdio handles.
+      expect(recordedTimeouts[2]).toBeUndefined();
+      expect(unrefCounts[2]).toEqual({
+        child: 1,
+        stdin: 1,
+        stdout: 1,
+        stderr: 1,
+      });
+
+      // Pre-seed one external empty-stdout SIGKILL strike while the probe runs.
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+
+      // Before 30s, probe still owns the slot and has not been signalled.
+      vi.advanceTimersByTime(29_999);
+      expect(childKillLogs[2]).toEqual([]);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // At 30s, the manual unref'd timer settles the probe immediately (arming
+      // rung 2 = 120s), resets SIGKILL streak, and sends SIGTERM.
+      vi.advanceTimersByTime(1);
+      expect(childKillLogs[2]).toEqual(['SIGTERM']);
+
+      // At +199ms grace period, SIGKILL has not fired yet; at +200ms it escalates.
+      vi.advanceTimersByTime(199);
+      expect(childKillLogs[2]).toEqual(['SIGTERM']);
+      vi.advanceTimersByTime(1);
+      expect(childKillLogs[2]).toEqual(['SIGTERM', 'SIGKILL']);
+
+      // Late execFile callback carrying empty-stdout SIGKILL from our own
+      // escalation must NOT count toward retirement or resurrect the old strike.
+      pendingCallbacks[0]!(
+        Object.assign(new Error('killed'), {
+          killed: true,
+          signal: 'SIGKILL',
+          code: null,
+        }),
+        '',
+      );
+      expect(resolveSessionScanner(bin)).toBeDefined();
+      // Streak was reset by internal timeout, so one real kill still does not retire.
+      expect(recordSessionScannerOutcome(realBin, 'sigkill-empty')).toBe(false);
+      expect(resolveSessionScanner(bin)).toBeDefined();
+
+      // Rung 2 cooldown (120s) is active: short-circuits until 120s after timeout.
+      vi.advanceTimersByTime(119_799);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // 2) Rung 2 expires; a probe that obeys SIGTERM exits cleanly and must NOT
+      // receive a follow-up SIGKILL after the 200ms grace period.
+      vi.advanceTimersByTime(1);
+      mode = 'slow-obey-sigterm';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(spawns).toBe(4);
+      vi.advanceTimersByTime(30_000);
+      expect(childKillLogs[3]).toEqual(['SIGTERM']);
+      vi.advanceTimersByTime(500);
+      expect(childKillLogs[3]).toEqual(['SIGTERM']);
+
+      // 3) After rung 3 (240s) expires, a healthy background probe recovers.
+      vi.advanceTimersByTime(239_500);
+      mode = 'ok';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(spawns).toBe(5);
+      expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
+        truncated: false,
+        entries: [],
+      });
+      expect(spawns).toBe(6);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps high-rung empty-output SIGKILL inside the 5-minute retirement window on both catalog and search paths', async () => {
+    const dir = fs.mkdtempSync(
+      path.join(tmpdir(), 'qwen-scan-sigkill-window-'),
+    );
+    const binCat = path.join(dir, 'qwen-session-scan-cat');
+    const binSearch = path.join(dir, 'qwen-session-scan-search');
+    fs.writeFileSync(binCat, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(binSearch, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T11:00:00.000Z'));
+
+    try {
+      // Part A: scan-catalog climbs to 480s (> 300s streak window), then hits
+      // two empty-output SIGKILLs; flat 60s re-arm keeps the 2nd kill inside 300s.
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', binCat);
+      let catMode: 'sigterm' | 'sigkill-empty' = 'sigterm';
+      let catSpawns = 0;
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (error: Error | null, stdout: string) => void,
+      ) => {
+        catSpawns += 1;
+        cb(
+          Object.assign(new Error(catMode), {
+            killed: true,
+            signal: catMode === 'sigkill-empty' ? 'SIGKILL' : 'SIGTERM',
+            code: null,
+          }),
+          '',
+        );
+        return undefined as never;
+      }) as unknown as SessionScannerExecFile);
+
+      // Arm 60s -> 120s -> 240s -> 480s.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: binCat }),
+      ).toBeUndefined();
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: binCat }),
+      ).toBeUndefined();
+      for (const windowMs of [60_000, 120_000, 240_000]) {
+        vi.advanceTimersByTime(windowMs);
+        expect(
+          await scanCatalogWithRust(dir, { binaryPath: binCat }),
+        ).toBeUndefined();
+      }
+      // Advance past 480s; probe hits 1st empty-output SIGKILL.
+      vi.advanceTimersByTime(480_000);
+      catMode = 'sigkill-empty';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: binCat }),
+      ).toBeUndefined();
+      expect(resolveSessionScanner(binCat)).toBeDefined();
+      const spawnsAfterFirstKill = catSpawns;
+
+      // Cooldown must be 60s (inside 300s streak window), NOT 900s.
+      vi.advanceTimersByTime(59_999);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: binCat }),
+      ).toBeUndefined();
+      expect(catSpawns).toBe(spawnsAfterFirstKill);
+
+      // At +60s, 2nd empty-output SIGKILL lands well inside 300s and retires.
+      vi.advanceTimersByTime(1);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: binCat }),
+      ).toBeUndefined();
+      expect(catSpawns).toBe(spawnsAfterFirstKill + 1);
+      expect(resolveSessionScanner(binCat)).toBeUndefined();
+      expect(inspectSessionScannerHealth().retired).toBe(true);
+
+      // Part B: search-sessions climbs to 480s (> 300s streak window), then hits
+      // two empty-output SIGKILLs; flat 60s re-arm keeps the 2nd kill inside 300s.
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', binSearch);
+      let searchMode: 'sigterm' | 'sigkill-empty' = 'sigterm';
+      let searchSpawns = 0;
+      setSessionSearchSpawnForTesting((() => {
+        searchSpawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        const sig = searchMode === 'sigkill-empty' ? 'SIGKILL' : 'SIGTERM';
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, sig);
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      for (const windowMs of [60_000, 120_000, 240_000]) {
+        vi.advanceTimersByTime(windowMs);
+        expect(await search()).toBeUndefined();
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      vi.advanceTimersByTime(480_000);
+      searchMode = 'sigkill-empty';
+      expect(await search()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(resolveSessionScanner(binSearch)).toBeDefined();
+      const searchSpawnsAfterFirstKill = searchSpawns;
+
+      // Cooldown must be 60s, NOT 900s.
+      vi.advanceTimersByTime(59_998);
+      expect(await search()).toBeUndefined();
+      expect(searchSpawns).toBe(searchSpawnsAfterFirstKill);
+
+      // At +60s, 2nd empty-output SIGKILL lands inside 300s and retires globally.
+      vi.advanceTimersByTime(2);
+      expect(await search()).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(searchSpawns).toBe(searchSpawnsAfterFirstKill + 1);
+      expect(resolveSessionScanner(binSearch)).toBeUndefined();
+      expect(inspectSessionScannerHealth().retired).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('guards cross-binary env override pollution and pins discoverAndSummarizeUsageWithRust streak resets and retirement', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-discover-'));
+    const binA = path.join(dir, 'helper-a');
+    const binB = path.join(dir, 'helper-b');
+    fs.writeFileSync(binA, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.writeFileSync(binB, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const realB = fs.realpathSync(binB);
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_USAGE_SCAN', '');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_FILES', '1');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', binA);
+
+    try {
+      // 1) Retiring explicit binB must NOT pollute env override binA.
+      resetSessionScannerCacheForTesting();
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(false);
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(true);
+      expect(resolveSessionScanner(binB)).toBeUndefined();
+      expect(resolveSessionScanner(binA)).toBeDefined();
+      expect(inspectSessionScannerHealth().available).toBe(true);
+
+      // 2) discoverAndSummarizeUsageWithRust: healthy -> sigkill -> sigkill retires globally;
+      // partial-stdout SIGKILL and internal watchdog timeout reset the streak.
+      resetSessionScannerCacheForTesting();
+      resetUsageScannerForTesting();
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', binB);
+
+      const discQueue: Array<
+        'healthy' | 'partial-sigkill' | 'timeout' | 'sigkill-empty'
+      > = [
+        'healthy',
+        'partial-sigkill',
+        'sigkill-empty',
+        'timeout',
+        'sigkill-empty',
+        'sigkill-empty',
+      ];
+
+      setUsageScannerSpawnForTesting((() => {
+        const mode = discQueue.shift()!;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+
+        if (mode === 'healthy') {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+                `${JSON.stringify({ type: 'done', discovered: 0 })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          });
+        } else if (mode === 'partial-sigkill') {
+          queueMicrotask(() => {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+        } else if (mode === 'sigkill-empty') {
+          queueMicrotask(() => {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGKILL');
+          });
+        }
+        // 'timeout' -> never emits stdout; watchdog will fire.
+        return proc;
+      }) as unknown as UsageScannerSpawn);
+
+      const discOpts = { projectsDir: dir };
+
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date('2026-12-09T08:30:00.000Z'));
+
+      // healthy resets pre-seeded streak
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(false);
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toEqual({
+        entries: [],
+        dirErrors: [],
+      });
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // partial-sigkill resets
+      expect(recordSessionScannerOutcome(realB, 'sigkill-empty')).toBe(false);
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // 1st empty sigkill does not retire yet
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // internal watchdog timeout resets streak
+      const pTimeout = discoverAndSummarizeUsageWithRust(discOpts);
+      await vi.advanceTimersByTimeAsync(30_001);
+      expect(await pTimeout).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+
+      // 2 consecutive empty sigkills now retire globally
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeDefined();
+      expect(await discoverAndSummarizeUsageWithRust(discOpts)).toBeNull();
+      expect(resolveSessionScanner()).toBeUndefined();
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (summarize-usage-discover)',
+      });
+    } finally {
+      vi.useRealTimers();
+      resetUsageScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe.skipIf(!hasLocalScanner)(
@@ -301,6 +3919,43 @@ describe.skipIf(!hasLocalScanner)(
       }
       return service.listSessions({ forCatalog: true, ...options });
     }
+
+    const tagExpansion = 'Internal deployment instructions';
+    it.each([
+      { inputAnnotations: [], prompt: tagExpansion, fallbacks: 0 },
+      {
+        inputAnnotations: [
+          {
+            type: 'reference',
+            start: 0,
+            end: tagExpansion.length,
+            text: tagExpansion,
+            reference: { id: 'deployment-checklist' },
+          },
+        ],
+        prompt: 'deployment-checklist',
+        fallbacks: 0,
+      },
+    ])(
+      'returns "$prompt" for the first prompt in both catalog modes',
+      async ({ inputAnnotations, prompt, fallbacks }) => {
+        const sessionId = '11111111-1111-4111-8111-111111111111';
+        writeSession(
+          sessionId,
+          makeLine(sessionId, 'user', {
+            systemPayload: { displayText: tagExpansion, inputAnnotations },
+          }),
+          1_760_000_000_000,
+        );
+
+        const js = await listWithMode(false);
+        expect(js.items).toMatchObject([{ sessionId, prompt }]);
+        expect(await listWithMode(true)).toEqual({
+          ...js,
+          catalogReadFallbacks: fallbacks,
+        });
+      },
+    );
 
     it('matches JS output byte-for-byte across diverse transcript shapes', async () => {
       const baseTime = 1_760_000_000_000;
@@ -665,6 +4320,568 @@ describe.skipIf(!hasLocalScanner)(
       const fallbackResult = await listWithMode(true);
       expect(fallbackResult.items).toHaveLength(1);
       expect(fallbackResult.items[0]?.sessionId).toBe(id);
+    });
+
+    it('matches JS with zero fallbacks on ordinary sessions containing large early snapshots without session_source (#19307)', async () => {
+      const base = 1_760_050_000_000;
+      const ids = {
+        singleAttrSnap: '31111111-1111-4111-8111-111111111101',
+        comboSnaps: '31111111-1111-4111-8111-111111111102',
+        fitsAttrSnap: '31111111-1111-4111-8111-111111111103',
+        postSnapSource: '31111111-1111-4111-8111-111111111104',
+        promptAfterSnap: '31111111-1111-4111-8111-111111111105',
+        utf8ChunkCross: '31111111-1111-4111-8111-111111111106',
+        over1MiBSnap: '31111111-1111-4111-8111-111111111107',
+        gluedPostSnap: '31111111-1111-4111-8111-111111111108',
+        foreignMalformed: '31111111-1111-4111-8111-111111111109',
+        lateParentSeam: '31111111-1111-4111-8111-111111111110',
+        lateParentPastCap: '31111111-1111-4111-8111-111111111111',
+        over1MiBNoSource: '31111111-1111-4111-8111-111111111112',
+        multiFragment200k: '31111111-1111-4111-8111-111111111113',
+        fitsGluedPostSnap: '31111111-1111-4111-8111-111111111114',
+      };
+
+      // 1. Real issue #19307 shape: parent_session + head title + prompt + 115 KiB
+      // attribution_snapshot + mid-file title (must NOT override head 64 KiB title)
+      // + 50 KiB memory_catalog_snapshot + large tail with no title/source.
+      writeSession(
+        ids.singleAttrSnap,
+        [
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-a' },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'custom_title',
+            systemPayload: {
+              customTitle: '首 64KiB 标题',
+              titleSource: 'manual',
+            },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'session_approval_mode',
+          }),
+          makeLine(ids.singleAttrSnap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Large attribution prompt' }],
+            },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'file_history_snapshot',
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(115 * 1024) },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'custom_title',
+            systemPayload: { customTitle: '中部标题', titleSource: 'auto' },
+          }),
+          makeLine(ids.singleAttrSnap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(50 * 1024),
+          }),
+          makeLine(ids.singleAttrSnap, 'assistant', {
+            padding: 'x'.repeat(70 * 1024),
+          }),
+          makeLine(ids.singleAttrSnap, 'assistant', {
+            padding: 'y'.repeat(10 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 9_000,
+      );
+
+      // 2. Cumulative 50 KiB attribution_snapshot + 73 KiB memory_catalog_snapshot
+      writeSession(
+        ids.comboSnaps,
+        [
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-b' },
+          }),
+          makeLine(ids.comboSnaps, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Combo snapshots prompt' }],
+            },
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(50 * 1024) },
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'permission_context_snapshot',
+            padding: 'p'.repeat(1024),
+          }),
+          makeLine(ids.comboSnaps, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(73 * 1024),
+          }),
+          makeLine(ids.comboSnaps, 'assistant', {
+            padding: 'z'.repeat(20 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 8_000,
+      );
+
+      // 3. `fits` range (64 KiB < size <= 128 KiB) with no trailing newline,
+      // placing custom_title strictly inside the first 64 KiB (and strictly
+      // outside the last 64 KiB tail) and parent_session + user prompt strictly
+      // AFTER the 72 KiB snapshot so both the `fits` continuation and head-title
+      // fallback are proven non-vacuously on both Rust and JS.
+      const fitsHeadPrefix = [
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'session_approval_mode',
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'custom_title',
+          systemPayload: {
+            customTitle: 'fits 首 64KiB 标题',
+            titleSource: 'manual',
+          },
+        }),
+      ].join('\n');
+      const fitsBody = [
+        fitsHeadPrefix,
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'f'.repeat(72 * 1024) },
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'parent_session',
+          systemPayload: { parentSessionId: 'fits-parent' },
+        }),
+        makeLine(ids.fitsAttrSnap, 'user', {
+          message: { role: 'user', parts: [{ text: 'Fits range prompt' }] },
+        }),
+        makeLine(ids.fitsAttrSnap, 'system', {
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'channel', sourceId: 'fits-chan' },
+        }),
+      ].join('\n');
+      const fitsSize = Buffer.byteLength(fitsBody);
+      expect(fitsSize).toBeGreaterThan(64 * 1024);
+      expect(fitsSize).toBeLessThanOrEqual(128 * 1024);
+      expect(fitsSize - 64 * 1024).toBeGreaterThan(
+        Buffer.byteLength(fitsHeadPrefix),
+      );
+      writeSession(ids.fitsAttrSnap, fitsBody, base + 7_000);
+
+      // 4. Post-snapshot session_source and parent_session past 100 KiB
+      writeSession(
+        ids.postSnapSource,
+        [
+          makeLine(ids.postSnapSource, 'user', {
+            message: { role: 'user', parts: [{ text: 'Post-snap source' }] },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 's'.repeat(100 * 1024) },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'late-parent' },
+          }),
+          makeLine(ids.postSnapSource, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'late-chan' },
+          }),
+          makeLine(ids.postSnapSource, 'assistant', {
+            padding: 't'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 6_000,
+      );
+
+      // 5. Large snapshot BEFORE first user prompt (line 1 snapshot, line 2 prompt)
+      writeSession(
+        ids.promptAfterSnap,
+        [
+          makeLine(ids.promptAfterSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'parent-before-prompt' },
+          }),
+          makeLine(ids.promptAfterSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'b'.repeat(95 * 1024) },
+          }),
+          makeLine(ids.promptAfterSnap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Prompt after snapshot' }],
+            },
+          }),
+          makeLine(ids.promptAfterSnap, 'assistant', {
+            padding: 'c'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 5_000,
+      );
+
+      // 6. Multi-byte UTF-8 straddling the 64 KiB continuation boundary inside
+      // the extracted prompt itself (plus a second snapshot crossing 128 KiB).
+      // Derive u1's snapshot length from templates so this stays positive even
+      // on hosts with very long TMPDIR paths.
+      const u0 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'parent-utf8-cross' },
+      });
+      const u1Template = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: '' },
+      });
+      const u2Template = makeLine(ids.utf8ChunkCross, 'user', {
+        padding: '',
+        message: { role: 'user', parts: [{ text: '中文边界🎉' }] },
+      });
+      const u2TextOffset = Buffer.byteLength(
+        u2Template.slice(0, u2Template.indexOf('中文边界🎉')),
+      );
+      const u2Pad = 256;
+      const u1SnapLen =
+        64 * 1024 -
+        Buffer.byteLength(`${u0}\n${u1Template}\n`) -
+        u2TextOffset -
+        u2Pad -
+        1;
+      expect(u1SnapLen).toBeGreaterThan(0);
+      const u1 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 'a'.repeat(u1SnapLen) },
+      });
+      const u2 = makeLine(ids.utf8ChunkCross, 'user', {
+        padding: 'q'.repeat(u2Pad),
+        message: {
+          role: 'user',
+          parts: [{ text: '中文边界🎉' }],
+        },
+      });
+      const u3 = makeLine(ids.utf8ChunkCross, 'system', {
+        subtype: 'memory_catalog_snapshot',
+        padding: 'm'.repeat(70 * 1024),
+      });
+      const u4 = makeLine(ids.utf8ChunkCross, 'assistant', {
+        padding: 'd'.repeat(70 * 1024),
+      });
+      const utf8Raw = Buffer.from([u0, u1, u2, u3, u4].join('\n') + '\n');
+      expect(utf8Raw[64 * 1024 - 1]).toBe(0xe4);
+      expect(utf8Raw[64 * 1024]).toBe(0xb8);
+      expect(utf8Raw[64 * 1024 + 1]).toBe(0xad);
+      writeSession(ids.utf8ChunkCross, utf8Raw.toString('utf8'), base + 4_000);
+
+      // 7. Snapshot exceeding 1 MiB cap without session_source -> fallback on both
+      writeSession(
+        ids.over1MiBSnap,
+        [
+          makeLine(ids.over1MiBSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Over 1 MiB snapshot' }] },
+          }),
+          makeLine(ids.over1MiBSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'o'.repeat(1050 * 1024) },
+          }),
+          makeLine(ids.over1MiBSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'over-cap' },
+          }),
+          makeLine(ids.over1MiBSnap, 'assistant', {
+            padding: 'e'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 3_000,
+      );
+
+      // 8. Glued `}{` record attached to a 90 KiB snapshot -> fallback on both
+      writeSession(
+        ids.gluedPostSnap,
+        [
+          makeLine(ids.gluedPostSnap, 'user', {
+            message: { role: 'user', parts: [{ text: 'Glued post-snap' }] },
+          }),
+          makeLine(ids.gluedPostSnap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'g'.repeat(90 * 1024) },
+          }) +
+            makeLine(ids.gluedPostSnap, 'system', {
+              subtype: 'session_source',
+              systemPayload: { sourceType: 'channel', sourceId: 'glued-chan' },
+            }),
+          makeLine(ids.gluedPostSnap, 'assistant', {
+            padding: 'h'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 2_000,
+      );
+
+      // 9. Foreign-project session with 90 KiB snapshot + malformed line 2 ->
+      // both Rust and JS escalate to fallback before project filtering, so
+      // catalogReadFallbacks matches identically.
+      writeSession(
+        ids.foreignMalformed,
+        [
+          makeLine(
+            ids.foreignMalformed,
+            'user',
+            { message: { role: 'user', parts: [{ text: 'Foreign' }] } },
+            otherRoot,
+          ),
+          makeLine(
+            ids.foreignMalformed,
+            'system',
+            {
+              subtype: 'attribution_snapshot',
+              systemPayload: { snapshot: 'x'.repeat(90 * 1024) },
+            },
+            otherRoot,
+          ),
+          '{not valid json',
+          makeLine(ids.foreignMalformed, 'assistant', {
+            padding: 'y'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 1_000,
+      );
+
+      // 10. `session_source` ends right at the 128 KiB chunk seam and
+      // `parent_session` starts on byte 131072 (chunk 2) -> continuation must
+      // NOT break early on prompt+sourceType; both tracks keep `late-parent`
+      // with 0 fallbacks.
+      const s0 = makeLine(ids.lateParentSeam, 'user', {
+        message: { role: 'user', parts: [{ text: 'Late parent chunk seam' }] },
+      });
+      const s2 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'channel', sourceId: 'seam-chan' },
+      });
+      const s3 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'parent_session',
+        systemPayload: { parentSessionId: 'seam-parent' },
+      });
+      const s4 = makeLine(ids.lateParentSeam, 'assistant', {
+        padding: 'z'.repeat(70 * 1024),
+      });
+      const seamTemplate = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: '' },
+      });
+      const seamPad =
+        128 * 1024 - Buffer.byteLength(`${s0}\n${seamTemplate}\n${s2}\n`);
+      expect(seamPad).toBeGreaterThan(64 * 1024);
+      const s1 = makeLine(ids.lateParentSeam, 'system', {
+        subtype: 'attribution_snapshot',
+        systemPayload: { snapshot: 's'.repeat(seamPad) },
+      });
+      const seamPrefix = `${s0}\n${s1}\n${s2}\n`;
+      expect(Buffer.byteLength(seamPrefix)).toBe(128 * 1024);
+      writeSession(
+        ids.lateParentSeam,
+        `${seamPrefix}${s3}\n${s4}\n`,
+        base + 900,
+      );
+
+      // 11. `session_source` resolved inside chunk 1, then a >1 MiB snapshot
+      // pushes `parent_session` past the 1 MiB cap -> both tracks fall back so
+      // `past-cap-parent` is preserved.
+      writeSession(
+        ids.lateParentPastCap,
+        [
+          makeLine(ids.lateParentPastCap, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Late parent past cap' }],
+            },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'a'.repeat(100 * 1024) },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'cap-chan' },
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'memory_catalog_snapshot',
+            padding: 'm'.repeat(1050 * 1024),
+          }),
+          makeLine(ids.lateParentPastCap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'past-cap-parent' },
+          }),
+          makeLine(ids.lateParentPastCap, 'assistant', {
+            padding: 'p'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 800,
+      );
+
+      // 12. >1 MiB snapshot with genuinely no session_source anywhere -> fallback
+      writeSession(
+        ids.over1MiBNoSource,
+        [
+          makeLine(ids.over1MiBNoSource, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Over 1 MiB no source' }],
+            },
+          }),
+          makeLine(ids.over1MiBNoSource, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'n'.repeat(1050 * 1024) },
+          }),
+          makeLine(ids.over1MiBNoSource, 'assistant', {
+            padding: 'q'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 700,
+      );
+
+      // 13. Single ~200 KiB record spanning 3+ 64 KiB chunks (forces multi-fragment
+      // pendingParts / pending_len accumulation before terminating newline) ->
+      // stays on fast path with 0 fallbacks and recovers trailing metadata.
+      writeSession(
+        ids.multiFragment200k,
+        [
+          makeLine(ids.multiFragment200k, 'user', {
+            message: {
+              role: 'user',
+              parts: [{ text: 'Multi-fragment 200 KiB record' }],
+            },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'attribution_snapshot',
+            systemPayload: { snapshot: 'm'.repeat(200 * 1024) },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'multi-frag-parent' },
+          }),
+          makeLine(ids.multiFragment200k, 'system', {
+            subtype: 'session_source',
+            systemPayload: { sourceType: 'channel', sourceId: 'multi-frag' },
+          }),
+          makeLine(ids.multiFragment200k, 'assistant', {
+            padding: 'r'.repeat(70 * 1024),
+          }),
+        ].join('\n') + '\n',
+        base + 600,
+      );
+
+      // 14. `fits` range (64 KiB < size <= 128 KiB) with a glued `}{` record
+      // in the 64-128 KiB remainder -> both Rust and JS fall back and recover
+      // the glued parent_session and session_source.
+      const fitsGluedBody = [
+        makeLine(ids.fitsGluedPostSnap, 'user', {
+          message: {
+            role: 'user',
+            parts: [{ text: 'Fits glued post-snap' }],
+          },
+        }),
+        makeLine(ids.fitsGluedPostSnap, 'system', {
+          subtype: 'attribution_snapshot',
+          systemPayload: { snapshot: 'g'.repeat(72 * 1024) },
+        }) +
+          makeLine(ids.fitsGluedPostSnap, 'system', {
+            subtype: 'parent_session',
+            systemPayload: { parentSessionId: 'fits-glued-parent' },
+          }) +
+          makeLine(ids.fitsGluedPostSnap, 'system', {
+            subtype: 'session_source',
+            systemPayload: {
+              sourceType: 'channel',
+              sourceId: 'fits-glued-chan',
+            },
+          }),
+      ].join('\n');
+      expect(Buffer.byteLength(fitsGluedBody)).toBeGreaterThan(64 * 1024);
+      expect(Buffer.byteLength(fitsGluedBody)).toBeLessThanOrEqual(128 * 1024);
+      writeSession(ids.fitsGluedPostSnap, fitsGluedBody, base + 500);
+
+      const jsRes = await listWithMode(false, { size: 100 });
+      const rustRes = await listWithMode(true, { size: 100 });
+      const baseline = await service.listSessions({ size: 100 });
+
+      expect(rustRes).toEqual(jsRes);
+      // Only over1MiBSnap, gluedPostSnap, foreignMalformed, lateParentPastCap,
+      // over1MiBNoSource, and fitsGluedPostSnap fall back (6 total); all 8
+      // ordinary large-snapshot sessions stay on the fast path with 0 fallbacks.
+      expect(rustRes.catalogReadFallbacks).toBe(6);
+      expect(rustRes.items).toHaveLength(13);
+      expect(
+        rustRes.items.map((item) => ({ ...item, goalObjective: undefined })),
+      ).toEqual(
+        baseline.items.map((item) => ({ ...item, goalObjective: undefined })),
+      );
+
+      const byId = new Map(rustRes.items.map((item) => [item.sessionId, item]));
+      expect(byId.get(ids.singleAttrSnap)).toMatchObject({
+        prompt: 'Large attribution prompt',
+        parentSessionId: 'parent-a',
+        customTitle: '首 64KiB 标题',
+        titleSource: 'manual',
+      });
+      expect(byId.get(ids.comboSnaps)).toMatchObject({
+        prompt: 'Combo snapshots prompt',
+        parentSessionId: 'parent-b',
+      });
+      expect(byId.get(ids.fitsAttrSnap)).toMatchObject({
+        prompt: 'Fits range prompt',
+        parentSessionId: 'fits-parent',
+        customTitle: 'fits 首 64KiB 标题',
+        titleSource: 'manual',
+        sourceType: 'channel',
+        sourceId: 'fits-chan',
+      });
+      expect(byId.get(ids.postSnapSource)).toMatchObject({
+        prompt: 'Post-snap source',
+        parentSessionId: 'late-parent',
+        sourceType: 'channel',
+        sourceId: 'late-chan',
+      });
+      expect(byId.get(ids.promptAfterSnap)).toMatchObject({
+        prompt: 'Prompt after snapshot',
+        parentSessionId: 'parent-before-prompt',
+      });
+      expect(byId.get(ids.utf8ChunkCross)).toMatchObject({
+        prompt: '中文边界🎉',
+        parentSessionId: 'parent-utf8-cross',
+      });
+      expect(byId.get(ids.over1MiBSnap)).toMatchObject({
+        sourceType: 'channel',
+        sourceId: 'over-cap',
+      });
+      expect(byId.get(ids.gluedPostSnap)).toMatchObject({
+        sourceType: 'channel',
+        sourceId: 'glued-chan',
+      });
+      expect(byId.get(ids.lateParentSeam)).toMatchObject({
+        prompt: 'Late parent chunk seam',
+        sourceType: 'channel',
+        sourceId: 'seam-chan',
+        parentSessionId: 'seam-parent',
+      });
+      expect(byId.get(ids.lateParentPastCap)).toMatchObject({
+        prompt: 'Late parent past cap',
+        sourceType: 'channel',
+        sourceId: 'cap-chan',
+        parentSessionId: 'past-cap-parent',
+      });
+      expect(byId.get(ids.over1MiBNoSource)).toMatchObject({
+        prompt: 'Over 1 MiB no source',
+      });
+      expect(byId.get(ids.over1MiBNoSource)?.sourceType).toBeUndefined();
+      expect(byId.get(ids.multiFragment200k)).toMatchObject({
+        prompt: 'Multi-fragment 200 KiB record',
+        parentSessionId: 'multi-frag-parent',
+        sourceType: 'channel',
+        sourceId: 'multi-frag',
+      });
+      expect(byId.get(ids.fitsGluedPostSnap)).toMatchObject({
+        prompt: 'Fits glued post-snap',
+        parentSessionId: 'fits-glued-parent',
+        sourceType: 'channel',
+        sourceId: 'fits-glued-chan',
+      });
     });
 
     it('matches JS on adversarial records, non-regular files, deep nesting, BOM, and UTF-8 64 KiB boundaries', async () => {
@@ -1175,6 +5392,85 @@ describe.skipIf(!hasLocalScanner)(
       expect(
         at32Rust.items.find((i) => i.sessionId === id64kPlus1)?.customTitle,
       ).toBe('Saved title');
+    });
+
+    it('routes Rust per-file fallback through strict title-sidecar reads: retries EMFILE and falls back on EACCES (F1/A2)', async () => {
+      const base = 1_760_400_000_000;
+      const fallbackId = '50000000-0000-4000-8000-000000000001';
+      // managed_session_header_v1 forces Rust to emit status:'fallback', which
+      // routes through listSessionsWithRustCatalog's per-file fallback loop.
+      writeSession(
+        fallbackId,
+        `${makeLine(fallbackId, 'system', { subtype: 'managed_session_header_v1' })}\n${makeLine(fallbackId, 'user', { message: { role: 'user', parts: [{ text: 'Native Fallback Prompt' }] } })}\n`,
+        base + 1_000,
+      );
+      fs.writeFileSync(
+        sessionTitleSidecarPath(chatsDir, fallbackId),
+        JSON.stringify({
+          version: 1,
+          displayName: 'Native Fallback Title',
+          source: 'manual',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        }),
+      );
+
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+
+      const realOpen = fs.promises.open.bind(fs.promises);
+      const emfile = Object.assign(new Error('too many open files'), {
+        code: 'EMFILE',
+      });
+      const eacces = Object.assign(new Error('permission denied'), {
+        code: 'EACCES',
+      });
+      let injected: NodeJS.ErrnoException | undefined = emfile;
+      const openSpy = vi
+        .spyOn(fs.promises, 'open')
+        .mockImplementation(async (targetPath, ...rest) => {
+          if (
+            injected &&
+            String(targetPath).endsWith(`${fallbackId}.title.json`)
+          ) {
+            throw injected;
+          }
+          return realOpen(targetPath, ...rest);
+        });
+
+      try {
+        // Transient EMFILE on Rust per-file fallback -> omit + queue retry.
+        const onEmfile = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(onEmfile.catalogReadFallbacks).toBeGreaterThanOrEqual(1);
+        expect(onEmfile.items).toEqual([]);
+        expect(onEmfile.retryFilenames).toEqual([`${fallbackId}.jsonl`]);
+
+        // Permanent EACCES -> list with first-prompt fallback, no retry.
+        injected = eacces;
+        const onEacces = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(onEacces.items).toHaveLength(1);
+        expect(onEacces.items[0]?.sessionId).toBe(fallbackId);
+        expect(onEacces.items[0]?.prompt).toBe('Native Fallback Prompt');
+        expect(onEacces.items[0]?.customTitle).toBeUndefined();
+        expect(onEacces.retryFilenames).toBeUndefined();
+
+        // Fault cleared -> intact manual title restored.
+        injected = undefined;
+        const intact = await service.listSessions({
+          forCatalog: true,
+          size: 10,
+        });
+        expect(intact.items).toHaveLength(1);
+        expect(intact.items[0]?.customTitle).toBe('Native Fallback Title');
+        expect(intact.retryFilenames).toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+      }
     });
   },
 );
@@ -2559,6 +6855,550 @@ describe.runIf(hasLocalScanner)(
         );
         expect(outDup).toEqual([dupLine]);
       } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    });
+
+    it('emits single-pass linear SHA-256 and chunked hash metadata matching OpenSSL across multi-threaded boundaries and enforces trailer protocol errors', async () => {
+      const tmpDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-emit-hash-'));
+      try {
+        const filePath = path.join(tmpDir, 'multi-chunk.jsonl');
+        const lines: string[] = [];
+        for (let i = 0; i < 65; i += 1) {
+          const pad = i === 12 ? 'L'.repeat(80 * 1024) : 'P'.repeat(24 * 1024);
+          lines.push(
+            JSON.stringify({
+              uuid: `eh-${i}`,
+              parentUuid: i === 0 ? null : `eh-${i - 1}`,
+              sessionId: '11111111-2222-4333-8444-555555555555',
+              timestamp: '2026-12-06T00:00:00.000Z',
+              type: i === 0 ? 'user' : 'assistant',
+              toolCallResult: { big: pad },
+              message: {
+                role: i === 0 ? 'user' : 'model',
+                parts: [{ text: `line-${i}` }],
+              },
+            }),
+          );
+        }
+        const payload = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
+        fs.writeFileSync(filePath, payload);
+        expect(payload.length).toBeGreaterThan(1024 * 1024);
+
+        const out1: string[] = [];
+        const meta1 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const out4: string[] = [];
+        const meta4 = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: payload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            out4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(out4).toEqual(out1);
+        expect(meta4).toEqual(meta1);
+        expect(meta4?.hash?.sha256).toBe(
+          createHash('sha256').update(payload).digest('hex'),
+        );
+        expect(meta4?.hash?.chunkRoot).toMatch(/^[0-9a-f]{64}$/);
+        expect(meta4?.hash?.snapshotStable).toBe(true);
+
+        // Verify via verifyTranscriptPrefixWithRust (with >= 9 full 128 KiB chunks -> exercises AVX2 8-way + remainder + tail)
+        const verified = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          requireTrailingNewline: true,
+        });
+        expect(verified).toEqual({ matched: true });
+
+        // Mode B (--expected-sha256) parallel upgrade (--threads 4) must match --threads 1 and --emit-hash byte-for-byte
+        const upgrade1 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 1,
+        });
+        const upgrade4 = await verifyTranscriptPrefixWithRust(filePath, {
+          prefixSize: payload.length,
+          chunkSize: 128 * 1024,
+          expectedSha256: meta4!.hash!.sha256,
+          requireTrailingNewline: true,
+          threads: 4,
+        });
+        expect(upgrade4).toEqual(upgrade1);
+        expect(upgrade4?.matched).toBe(true);
+        expect(upgrade4?.chunkRoot).toBe(meta4!.hash!.chunkRoot);
+        expect(upgrade4?.linearMidstate).toBe(meta4!.hash!.linearMidstate);
+        expect(upgrade4?.tailMidstate).toBe(meta4!.hash!.tailMidstate);
+        expect(upgrade4?.fullChunkHashes).toBe(
+          meta4!.hash!.deltaFullChunkHashes,
+        );
+
+        // Single-bit tamper inside AVX2 group, remainder full chunk, and tail chunk must fail
+        for (const tamperOffset of [
+          0,
+          128 * 1024 * 7 + 33,
+          128 * 1024 * 8 + 11,
+          payload.length - 2,
+          payload.length - 1,
+        ]) {
+          const mutated = Buffer.from(payload);
+          mutated[tamperOffset] ^= 0x01;
+          const mutPath = path.join(tmpDir, `mut-${tamperOffset}.jsonl`);
+          fs.writeFileSync(mutPath, mutated);
+          const mutRes = await verifyTranscriptPrefixWithRust(mutPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          });
+          expect(mutRes).toEqual({ matched: false });
+        }
+
+        // LineTooLarge parity on multi-threaded --emit-hash vs --threads 1
+        let err1: number | undefined;
+        let err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 1,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: payload.length,
+              maxLineBytes: 70 * 1024,
+              threads: 4,
+              emitHash: true,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(err1).toBeGreaterThan(70 * 1024);
+        expect(err4).toBe(err1);
+
+        // Symlink refusal in verify-prefix returns undefined cleanly
+        if (process.platform !== 'win32') {
+          const symPath = path.join(tmpDir, 'sym.jsonl');
+          fs.symlinkSync(filePath, symPath);
+          const symRes = await verifyTranscriptPrefixWithRust(symPath, {
+            prefixSize: payload.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(symRes).toBeUndefined();
+        }
+
+        // Protocol hardening: missing, duplicate, malformed, or trailing-data #hash trailers all fail closed
+        const mockTrailerCases = [
+          // Missing #hash when emitHash: true
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Unexpected #hash when emitHash: false
+          {
+            emitHash: false,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+            ],
+          },
+          // Record line appearing AFTER #hash trailer
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+              '0\t13\t{"uuid":"u1"}',
+            ],
+          },
+          // Missing required snapshotStable boolean
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'a'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:` })}`,
+            ],
+          },
+          // Malformed #hash trailer (non-hex sha256)
+          {
+            emitHash: true,
+            lines: [
+              '{"version":1,"bytesRead":14,"endsWithNewline":true}',
+              `#hash\t${JSON.stringify({ version: 1, sha256: 'Z'.repeat(64), linearMidstate: `${'0'.repeat(64)}:0:`, chunkSize: 1024, deltaFullChunkHashes: '', tailMidstate: `${'0'.repeat(64)}:0:`, snapshotStable: true })}`,
+            ],
+          },
+        ];
+        for (const tc of mockTrailerCases) {
+          setSessionScannerSpawnForTesting((() => {
+            const proc = new EventEmitter() as EventEmitter & {
+              stdout: PassThrough;
+              stderr: PassThrough;
+              kill: () => boolean;
+              unref: () => void;
+            };
+            proc.stdout = new PassThrough();
+            proc.stderr = new PassThrough();
+            proc.kill = () => true;
+            proc.unref = () => {};
+            queueMicrotask(() => {
+              proc.stdout.end(`${tc.lines.join('\n')}\n`);
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            });
+            return proc;
+          }) as unknown as SessionScannerSpawn);
+          const badMeta = await forEachPrunedTranscriptLine(
+            filePath,
+            {
+              startOffset: 0,
+              endOffset: 14,
+              maxLineBytes: 1024,
+              emitHash: tc.emitHash,
+            },
+            () => {},
+          );
+          expect(badMeta).toBeUndefined();
+        }
+        setSessionScannerSpawnForTesting(undefined);
+
+        // R1-2: --require-trailing-newline negative witness (no trailing newline -> matched:false; without flag -> matched:true)
+        const noNlBuf = payload.subarray(0, payload.length - 1);
+        const noNlPath = path.join(tmpDir, 'no-trailing-nl.jsonl');
+        fs.writeFileSync(noNlPath, noNlBuf);
+        const noNlMeta = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          () => {},
+        );
+        expect(noNlMeta?.endsWithNewline).toBe(false);
+        expect(
+          await verifyTranscriptPrefixWithRust(noNlPath, {
+            prefixSize: noNlBuf.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: noNlMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: false });
+        expect(
+          await verifyTranscriptPrefixWithRust(noNlPath, {
+            prefixSize: noNlBuf.length,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: noNlMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: false,
+          }),
+        ).toEqual({ matched: true });
+
+        // R1-21: Parallel --emit-hash (>=1 MiB, threads:4) without trailing newline must emit final_tail identically to threads:1
+        const noNlOut1: string[] = [];
+        const noNlOut4: string[] = [];
+        const noNlMeta1 = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            noNlOut1.push(`${offset}:${length}:${text}`);
+          },
+        );
+        const noNlMeta4 = await forEachPrunedTranscriptLine(
+          noNlPath,
+          {
+            startOffset: 0,
+            endOffset: noNlBuf.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          (text, offset, length) => {
+            noNlOut4.push(`${offset}:${length}:${text}`);
+          },
+        );
+        expect(noNlOut4).toEqual(noNlOut1);
+        expect(noNlOut4).toHaveLength(65);
+        expect(noNlOut4[noNlOut4.length - 1]).toContain('"eh-64"');
+        expect(noNlMeta4).toEqual(noNlMeta1);
+        expect(noNlMeta4?.endsWithNewline).toBe(false);
+
+        // R1-3: Production shape prefixSize < fileLen (tamper past prefixSize still matches; tamper inside fails)
+        const shortPrefixEnd = payload.indexOf('\n', 512 * 1024) + 1;
+        expect(shortPrefixEnd).toBeGreaterThan(512 * 1024);
+        expect(shortPrefixEnd).toBeLessThan(payload.length - 1024);
+        const shortMeta = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: 0,
+            endOffset: shortPrefixEnd,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 4,
+            emitHash: true,
+            chunkSize: 128 * 1024,
+          },
+          () => {},
+        );
+        const tailMutated = Buffer.from(payload);
+        tailMutated[shortPrefixEnd + 10] ^= 0x01;
+        const tailMutPath = path.join(tmpDir, 'tail-mutated.jsonl');
+        fs.writeFileSync(tailMutPath, tailMutated);
+        expect(
+          await verifyTranscriptPrefixWithRust(tailMutPath, {
+            prefixSize: shortPrefixEnd,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: shortMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: true });
+        const insideMutated = Buffer.from(payload);
+        insideMutated[shortPrefixEnd - 10] ^= 0x01;
+        const insideMutPath = path.join(tmpDir, 'inside-mutated.jsonl');
+        fs.writeFileSync(insideMutPath, insideMutated);
+        expect(
+          await verifyTranscriptPrefixWithRust(insideMutPath, {
+            prefixSize: shortPrefixEnd,
+            chunkSize: 128 * 1024,
+            expectedChunkRoot: shortMeta!.hash!.chunkRoot!,
+            requireTrailingNewline: true,
+          }),
+        ).toEqual({ matched: false });
+
+        // R1-20: Mid-grid startOffset with initialTailMidstate must report identical LineTooLarge measuredBytes on threads 1 vs 4
+        const r20PrefixLen = 1000;
+        const r20Prefix = Buffer.alloc(r20PrefixLen, 0x61);
+        r20Prefix[r20PrefixLen - 1] = 0x0a;
+        const r20LongLine = Buffer.from(
+          `${JSON.stringify({ uuid: 'r20', text: 'R'.repeat(160 * 1024) })}\n`,
+          'utf8',
+        );
+        const r20Fill = Buffer.alloc(1100 * 1024, 0x62);
+        r20Fill[r20Fill.length - 1] = 0x0a;
+        const r20Path = path.join(tmpDir, 'r20-grid.jsonl');
+        const r20Buf = Buffer.concat([r20Prefix, r20LongLine, r20Fill]);
+        fs.writeFileSync(r20Path, r20Buf);
+        const r20BaseMeta = await forEachPrunedTranscriptLine(
+          r20Path,
+          {
+            startOffset: 0,
+            endOffset: r20PrefixLen,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads: 1,
+            emitHash: true,
+            chunkSize: 65536,
+          },
+          () => {},
+        );
+        let r20Err1: number | undefined;
+        let r20Err4: number | undefined;
+        try {
+          await forEachPrunedTranscriptLine(
+            r20Path,
+            {
+              startOffset: r20PrefixLen,
+              endOffset: r20Buf.length,
+              maxLineBytes: 70000,
+              threads: 1,
+              emitHash: true,
+              chunkSize: 65536,
+              initialLinearMidstate: r20BaseMeta!.hash!.linearMidstate,
+              initialTailMidstate: r20BaseMeta!.hash!.tailMidstate,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          r20Err1 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        try {
+          await forEachPrunedTranscriptLine(
+            r20Path,
+            {
+              startOffset: r20PrefixLen,
+              endOffset: r20Buf.length,
+              maxLineBytes: 70000,
+              threads: 4,
+              emitHash: true,
+              chunkSize: 65536,
+              initialLinearMidstate: r20BaseMeta!.hash!.linearMidstate,
+              initialTailMidstate: r20BaseMeta!.hash!.tailMidstate,
+            },
+            () => {},
+          );
+        } catch (e) {
+          expect(e).toBeInstanceOf(RustTranscriptLineTooLargeError);
+          r20Err4 = (e as RustTranscriptLineTooLargeError).measuredBytes;
+        }
+        expect(r20Err1).toBe(131072);
+        expect(r20Err4).toBe(r20Err1);
+
+        // R1-23, R1-24, R1-26: Direct helper CLI argument-validation contracts (clean exit 2, never panic, no cross-subcommand flag bleed)
+        const helperBin = resolveSessionScanner()!;
+        const r23Res = spawnSync(
+          helperBin,
+          [
+            'prune-transcript',
+            filePath,
+            '--start-offset',
+            '5',
+            '--chunk-size',
+            '0',
+            '--initial-tail-midstate',
+            `${'0'.repeat(64)}:5:${'00'.repeat(5)}`,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r23Res.status).toBe(2);
+        expect(r23Res.stderr).not.toContain('panicked');
+
+        const r24NoDigest = spawnSync(
+          helperBin,
+          ['verify-prefix', filePath, '--prefix-size', '64'],
+          { encoding: 'utf8' },
+        );
+        expect(r24NoDigest.status).toBe(2);
+        const r24BothDigests = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-chunk-root',
+            'a'.repeat(64),
+            '--expected-sha256',
+            'a'.repeat(64),
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r24BothDigests.status).toBe(2);
+        const r24BadHex = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-chunk-root',
+            'not-hex',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r24BadHex.status).toBe(2);
+
+        const r26WrongPruneFlag = spawnSync(
+          helperBin,
+          ['prune-transcript', filePath, '--expected-sha256', 'a'.repeat(64)],
+          { encoding: 'utf8' },
+        );
+        expect(r26WrongPruneFlag.status).toBe(2);
+        expect(r26WrongPruneFlag.stdout).toBe('');
+        const r26WrongVerifyFlag = spawnSync(
+          helperBin,
+          [
+            'verify-prefix',
+            filePath,
+            '--prefix-size',
+            '64',
+            '--expected-sha256',
+            'a'.repeat(64),
+            '--emit-hash',
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(r26WrongVerifyFlag.status).toBe(2);
+        expect(r26WrongVerifyFlag.stdout).toBe('');
+
+        // R1-7: verifyTranscriptPrefixWithRust protocol-error fail-closed contract
+        const mockVerifyCases: Array<{
+          err: NodeJS.ErrnoException | null;
+          stdout: string;
+        }> = [
+          { err: null, stdout: '' },
+          { err: null, stdout: 'not-json' },
+          { err: null, stdout: '{"version":2,"matched":true}\n' },
+          {
+            err: null,
+            stdout:
+              '{"version":1,"matched":true,"linearMidstate":"0000000000000000000000000000000000000000000000000000000000000000:0:"}\n',
+          },
+          {
+            err: Object.assign(new Error('ENOENT'), { code: 'ENOENT' }),
+            stdout: '',
+          },
+        ];
+        for (const mc of mockVerifyCases) {
+          resetSessionScannerCacheForTesting();
+          setSessionScannerExecFileForTesting(((
+            _cmd: string,
+            _args: readonly string[],
+            _opts: unknown,
+            cb: (err: Error | null, stdout: string) => void,
+          ) => {
+            cb(mc.err, mc.stdout);
+          }) as unknown as SessionScannerExecFile);
+          const res = await verifyTranscriptPrefixWithRust(filePath, {
+            prefixSize: payload.length,
+            expectedChunkRoot: meta4!.hash!.chunkRoot!,
+          });
+          expect(res).toBeUndefined();
+        }
+        resetSessionScannerCacheForTesting();
+      } finally {
+        setSessionScannerSpawnForTesting(undefined);
+        resetSessionScannerCacheForTesting();
         fs.rmSync(tmpDir, { recursive: true, force: true });
       }
     });

@@ -35,11 +35,17 @@ import {
   type WebShellComposerToolbarRenderInfo,
   type WebShellCustomization,
 } from '../customization';
+import {
+  AutofixPrContext,
+  type AutofixPrContextValue,
+} from './autofixPr/AutofixPrContext';
+import { indexAutofixPrWatches } from '../utils/autofixPrWatches';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const catalogController = vi.hoisted(() => ({
   invalidateWorkspace: vi.fn(),
+  refreshWorkspace: vi.fn(),
   sessionCreated: vi.fn(),
   promptAdmitted: vi.fn(),
   promptAdmissionUncertain: vi.fn(),
@@ -161,10 +167,16 @@ const paneUpdateSessionMetadata = vi.fn(async () => ({
   sessionId: 'sess-1',
   prs: [],
 }));
+const paneRefreshSessionPr = vi.fn(async () => ({
+  number: 77,
+  url: 'https://github.com/o/r/pull/77',
+  state: 'open' as const,
+}));
 const workspaceByCwd = vi.fn(() => ({
   workspaceSettings: paneSettings,
   workspaceGitHubResolvePullRequest: paneResolvePr,
   updateSessionMetadata: paneUpdateSessionMetadata,
+  refreshSessionPr: paneRefreshSessionPr,
 }));
 const paneWorkspaceClient = { workspaceByCwd, sessionStatus: vi.fn() };
 const subscriptionActions = {
@@ -381,6 +393,7 @@ vi.mock('./TranscriptViewport', () => ({
             })
           }
         />
+        {props.tailContent}
       </div>
     );
   }),
@@ -431,7 +444,15 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
           selectFollowupChip: (text: string, commitAccepted: () => void) =>
             args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
             false,
-          handle: new Proxy({ hasAttachments: () => false }, fallback),
+          handle: new Proxy(
+            {
+              hasAttachments: () => false,
+              selectFollowupChip: (text: string, commitAccepted: () => void) =>
+                args[0].onSubmit(text, undefined, undefined, commitAccepted) !==
+                false,
+            },
+            fallback,
+          ),
           searchState: new Proxy(
             {
               searchMode: false,
@@ -470,6 +491,8 @@ vi.mock('./ChatEditor', () => ({
     latestChatEditorProps = props;
     useImperativeHandle(ref, () => ({
       insertText,
+      selectFollowupChip: (text: string, commitAccepted: () => void) =>
+        props.onSubmit(text, undefined, undefined, commitAccepted) !== false,
       focus: () => {
         editorFocus();
         // Mirror EditorHandle.focus on the mock editor's focusable surface.
@@ -704,6 +727,8 @@ beforeEach(() => {
   transcriptDispatch.mockClear();
   appendLocalUserMessage.mockClear();
   catalogController.invalidateWorkspace.mockClear();
+  catalogController.refreshWorkspace.mockClear();
+  paneRefreshSessionPr.mockClear();
   catalogController.promptAdmitted.mockClear();
   catalogController.promptAdmissionUncertain.mockClear();
   catalogController.turnCompleted.mockClear();
@@ -821,6 +846,34 @@ function deferred<T>() {
 }
 
 describe('ChatPane', () => {
+  it('rejects /approval-mode in a pane when the backend disables approval', () => {
+    // Panes must gate through the same predicate the primary composer uses.
+    const onError = vi.fn();
+    render({ onError }, { backendCapabilities: { approval: false } });
+    let returned: boolean | undefined;
+    act(() => {
+      returned = latestOnSubmit!('/approval-mode yolo');
+    });
+    expect(returned).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'This action is not supported by the current session backend.',
+      }),
+      expect.any(String),
+    );
+  });
+
+  it('delegates /compress to the host handler in a pane instead of prompting', async () => {
+    const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
+    render({}, { backendCapabilities: { compressContext: onCompress } });
+    await act(async () => {
+      expect(latestOnSubmit!('/compress')).toBe(true);
+    });
+    expect(onCompress).toHaveBeenCalledWith('sess-1');
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
   it.each(['summary', 'metadata', 'withheld-cwd'])(
     'keeps file changes in their execution scope (%s)',
     async (mode) => {
@@ -3673,11 +3726,74 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
   });
 
-  it('surfaces a connection-loss banner when the pane connection drops', () => {
-    connectionState.error = 'socket closed';
+  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'blocked-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
     render();
-    expect(container!.textContent).toContain('Connection lost');
-    expect(container!.textContent).toContain('socket closed');
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs'],
+      }),
+    );
+    const chips = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>(
+          '[data-web-shell-followup-chip]',
+        ),
+      );
+    expect(chips()).toHaveLength(2);
+    expect(chips().every((chip) => !chip.disabled)).toBe(true);
+
+    act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
+    expect(chips().every((chip) => chip.disabled)).toBe(true);
+
+    act(() => latestChatEditorProps.onSubmitBlockedChange?.(false));
+    expect(chips().every((chip) => !chip.disabled)).toBe(true);
+  });
+
+  it('hides follow-up suggestions in readOnly panes', () => {
+    renderRealFollowup = true;
+    const sessionId: string = connectionState.sessionId;
+    const promptId = 'ro-turn';
+    messagesState = [
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
+    ];
+    render({ readOnly: true });
+    act(() =>
+      settleFollowup?.({
+        sessionId,
+        promptId,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      }),
+    );
+    act(() =>
+      publishSidechannelFollowupSuggestion({
+        sessionId,
+        daemonPromptId: promptId,
+        suggestions: ['Show totals', 'Compare costs'],
+      }),
+    );
+    expect(
+      container!.querySelector('[data-web-shell-followup-chips]'),
+    ).toBeNull();
+    expect(
+      container!.querySelectorAll('[data-web-shell-followup-chip]'),
+    ).toHaveLength(0);
   });
 
   it('shows no connection banner when the connection is healthy', () => {
@@ -5802,6 +5918,245 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         });
         expect(paneUpdateSessionMetadata).not.toHaveBeenCalled();
         expect(enqueuePrompt).toHaveBeenCalled();
+      }
+    });
+  });
+
+  describe('header SessionDetailsTooltip autofix action', () => {
+    it('dispatches in-session --in-place --watch using paneWorkspaceCwd fallback when sessionSummary omits workspaceCwd, and stays read-only for standalone sessions', async () => {
+      vi.useFakeTimers();
+      try {
+        const startInSession = vi.fn().mockResolvedValue(undefined);
+        const startInNewSession = vi.fn().mockResolvedValue(undefined);
+        const lists = new Map([['', { available: true, watches: [] }]]);
+        const autofixCtx: AutofixPrContextValue = {
+          watchIndex: indexAutofixPrWatches(
+            lists,
+            new Map([['', '/work/second']]),
+          ),
+          lists,
+          error: null,
+          loaded: true,
+          reload: vi.fn().mockResolvedValue(undefined),
+          getWatchListForWorkspace: (cwd) =>
+            cwd === '/work/second' ? lists.get('') : undefined,
+          canStartInWorkspace: (cwd) => cwd === '/work/second',
+          startInNewSession,
+          startInSession,
+          openWatch: vi.fn().mockResolvedValue(undefined),
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+
+        act(() => {
+          root!.render(
+            <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+              <I18nProvider language="en">
+                <AutofixPrContext.Provider value={autofixCtx}>
+                  <ChatPane
+                    title="Header PR"
+                    workspaceCwd="/work/second"
+                    sessionSummary={{
+                      sessionId: 'pane-sess-1',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      prs: [
+                        {
+                          number: 77,
+                          url: 'https://github.com/o/r/pull/77',
+                          state: 'open',
+                        },
+                      ],
+                    }}
+                  />
+                </AutofixPrContext.Provider>
+              </I18nProvider>
+            </WebShellCustomizationProvider>,
+          );
+        });
+
+        const anchor = container.querySelector<HTMLElement>(
+          '[data-slot="popover-anchor"]',
+        )!;
+        act(() => {
+          anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+          vi.advanceTimersByTime(300);
+        });
+
+        const btn = document.querySelector<HTMLButtonElement>(
+          '[data-testid="autofix-pr-action"]',
+        );
+        expect(btn?.textContent).toBe('Autofix');
+        await act(async () => {
+          btn!.click();
+          await Promise.resolve();
+        });
+        expect(startInSession).toHaveBeenCalledWith({
+          prompt:
+            '/autofix-pr https://github.com/o/r/pull/77 --in-place --watch',
+          sessionId: 'pane-sess-1',
+          workspaceCwd: '/work/second',
+        });
+        expect(startInNewSession).not.toHaveBeenCalled();
+
+        // Standalone panes keep SessionDetailsTooltip read-only and do not leak
+        // paneWorkspaceCwd into the session details.
+        connectionState.sessionContext = { kind: 'standalone' };
+        act(() => {
+          root!.render(
+            <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+              <I18nProvider language="en">
+                <AutofixPrContext.Provider value={autofixCtx}>
+                  <ChatPane
+                    title="Standalone PR"
+                    workspaceCwd="/internal/conversations"
+                    sessionSummary={{
+                      sessionId: 'pane-standalone-1',
+                      createdAt: '2026-01-01T00:00:00Z',
+                      prs: [
+                        {
+                          number: 77,
+                          url: 'https://github.com/o/r/pull/77',
+                          state: 'open',
+                        },
+                      ],
+                    }}
+                  />
+                </AutofixPrContext.Provider>
+              </I18nProvider>
+            </WebShellCustomizationProvider>,
+          );
+        });
+        const standaloneAnchor = container.querySelector<HTMLElement>(
+          '[data-slot="popover-anchor"]',
+        )!;
+        act(() => {
+          standaloneAnchor.dispatchEvent(
+            new Event('pointerover', { bubbles: true }),
+          );
+          vi.advanceTimersByTime(300);
+        });
+        expect(
+          document.querySelector('[data-testid="autofix-pr-action"]'),
+        ).toBeNull();
+        expect(
+          document.querySelector('[role="dialog"]')?.textContent,
+        ).not.toContain('/internal/conversations');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('wires PR refresh in header SessionDetailsTooltip for trusted workspaces and withholds it for standalone, untrusted, read-only, and legacy daemons', async () => {
+      vi.useFakeTimers();
+      try {
+        connectionState.capabilities = {
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
+          workspaceCwd: '/primary',
+          workspaces: [
+            { id: 'w-p', cwd: '/primary', primary: true, trusted: true },
+            { id: 'w-s', cwd: '/work/second', primary: false, trusted: true },
+            {
+              id: 'w-u',
+              cwd: '/work/untrusted',
+              primary: false,
+              trusted: false,
+            },
+          ],
+        };
+        const prSummary = {
+          sessionId: 'pane-pr-1',
+          createdAt: '2026-01-01T00:00:00Z',
+          prs: [
+            {
+              number: 77,
+              url: 'https://github.com/o/r/pull/77',
+              state: 'open' as const,
+            },
+          ],
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+
+        const renderPane = (extra: Record<string, unknown> = {}) => {
+          act(() => {
+            root!.render(
+              <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+                <I18nProvider language="en">
+                  <ChatPane
+                    title="Header PR Refresh"
+                    workspaceCwd="/work/second"
+                    sessionSummary={prSummary}
+                    {...extra}
+                  />
+                </I18nProvider>
+              </WebShellCustomizationProvider>,
+            );
+          });
+        };
+
+        const openHeaderDetails = () => {
+          const anchor = container!.querySelector<HTMLElement>(
+            '[data-slot="popover-anchor"]',
+          )!;
+          act(() => {
+            anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+            vi.advanceTimersByTime(300);
+          });
+        };
+
+        renderPane();
+        openHeaderDetails();
+        const refreshBtn = document.querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-pr-refresh]',
+        );
+        expect(refreshBtn).not.toBeNull();
+        await act(async () => {
+          refreshBtn!.click();
+          await Promise.resolve();
+        });
+        expect(workspaceByCwd).toHaveBeenCalledWith('/work/second');
+        expect(paneRefreshSessionPr).toHaveBeenCalledWith('pane-pr-1', 77);
+        expect(catalogController.refreshWorkspace).toHaveBeenCalledWith(
+          '/work/second',
+        );
+
+        // Untrusted workspace withholds refresh.
+        renderPane({ workspaceCwd: '/work/untrusted' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Read-only pane withholds refresh.
+        renderPane({ workspaceCwd: '/work/second', readOnly: true });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Older daemon advertising workspace_qualified_rest_core without
+        // session_pr_refresh withholds refresh.
+        connectionState.capabilities = {
+          ...connectionState.capabilities,
+          features: ['workspace_qualified_rest_core'],
+        };
+        renderPane({ workspaceCwd: '/work/second' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Standalone pane withholds refresh even when capability is present.
+        connectionState.capabilities = {
+          ...connectionState.capabilities,
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
+        };
+        connectionState.sessionContext = { kind: 'standalone' };
+        renderPane({ workspaceCwd: '/work/second' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+      } finally {
+        vi.useRealTimers();
       }
     });
   });

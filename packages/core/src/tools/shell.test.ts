@@ -82,6 +82,7 @@ import {
   type ShellToolParams,
 } from './shell.js';
 import { detectBlockedSleepPattern } from './shell.js';
+import { ToolNames } from './tool-names.js';
 import { upsertSessionPrs } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
@@ -360,6 +361,7 @@ describe('ShellTool', () => {
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
       getDebugMode: vi.fn().mockReturnValue(false),
       isRecordArtifactEnabled: vi.fn().mockReturnValue(true),
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
@@ -2387,6 +2389,32 @@ describe('ShellTool', () => {
       expect(overCapError).not.toContain('add a trailing comment like');
     });
 
+    it('should omit the Monitor suggestion when Monitor is disabled', async () => {
+      (mockConfig.getDisabledTools as Mock).mockReturnValue(
+        new Set([ToolNames.MONITOR]),
+      );
+
+      const standaloneError = validate('sleep 30');
+      expect(standaloneError).toContain('is_background: true');
+      expect(standaloneError).not.toContain('Monitor');
+
+      const overCapError = validate(
+        'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+      );
+      expect(overCapError).toContain('is_background: true');
+      expect(overCapError).not.toContain('Monitor');
+    });
+
+    it('should suggest Monitor when Monitor is available', async () => {
+      expect(validate('sleep 30')).toContain('use the Monitor tool');
+
+      expect(
+        validate(
+          'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+        ),
+      ).toContain('or Monitor');
+    });
+
     it('should allow sleep with a valid intentional sleep comment', async () => {
       expect(
         validate('sleep 5 # intentional-sleep: wait for MCP rate limit reset'),
@@ -3516,6 +3544,35 @@ describe('ShellTool', () => {
       expect(result.interruptedBeforeCompletion).toBeUndefined();
     });
 
+    it('identifies a rewritten command that started before cancellation', async () => {
+      const command = 'npm run check';
+      const invocation = build(command) as ShellToolInvocation;
+      const result = await settle(
+        invocation.execute(
+          mockAbortSignal,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          { originalCommand: 'npm test' },
+        ),
+        { output: 'start', exitCode: null, signal: 15, aborted: true },
+      );
+
+      expectText(
+        result.llmContent,
+        [
+          `Executed Command: ${JSON.stringify(command)}`,
+          'Command was cancelled by user before it could complete.',
+          'Below is the output before it was cancelled:\nstart',
+        ],
+        ['npm test'],
+      );
+      expect(result.interruptedBeforeCompletion).toBe(true);
+    });
+
     it('preserves shell wrapper environment and flags during foreground execution', async () => {
       const command = `FOO=bar bash -e -c 'echo "$FOO"; false; echo bad'`;
       await runFg(command);
@@ -3614,7 +3671,6 @@ describe('ShellTool', () => {
 
       expect(result.llmContent).toBe(
         [
-          'Command: node probe.cjs',
           'Directory: (root)',
           'Output (stdout and stderr combined): EXPECTED_FAILURE',
           'Execution Error: (none)',
@@ -3622,6 +3678,32 @@ describe('ShellTool', () => {
           'Signal: (none)',
           'Process Group PGID: 12345',
         ].join('\n'),
+      );
+      expect(result.error?.message).toBe(result.llmContent);
+    });
+
+    it('does not spend the output budget on a long foreground command', async () => {
+      const command = `node probe.cjs ${'x'.repeat(1000)}`;
+      setExplicitThreshold(250);
+      const result = await runFg(command, { output: 'short output' });
+
+      expectText(
+        result.llmContent,
+        ['Output (stdout and stderr combined): short output', 'Exit Code: 0'],
+        [command, 'truncated'],
+      );
+      expect(result.persistedOutputFiles).toBeUndefined();
+      expect(shellResultText(result.returnDisplay)).toBe('short output');
+    });
+
+    it('keeps the command in the debug display only', async () => {
+      vi.mocked(mockConfig.getDebugMode).mockReturnValue(true);
+      const command = 'pwd';
+      const result = await runFg(command, { output: 'probe output' });
+
+      expect(result.llmContent).not.toContain(command);
+      expect(shellResultText(result.returnDisplay)).toBe(
+        `Command: ${command}\n${result.llmContent}`,
       );
     });
 

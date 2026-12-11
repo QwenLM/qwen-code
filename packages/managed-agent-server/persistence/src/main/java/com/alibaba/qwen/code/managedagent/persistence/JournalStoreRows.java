@@ -71,7 +71,8 @@ final class JournalStoreRows {
                         result.getObject("activation_event_epoch", Long.class),
                         result.getObject("activation_expires_at", Long.class),
                         result.getObject("activation_head_revision", Long.class),
-                        result.getObject("wake_seal_revision", Long.class));
+                        result.getObject("wake_seal_revision", Long.class),
+                        result.getString("operation_id"), result.getString("head_kind"), result.getString("phase"));
         this.transactionMapper = (result, row) -> transactionRow(result);
         this.resourceMapper = (result, row) -> resourceRow(result);
     }
@@ -232,10 +233,10 @@ final class JournalStoreRows {
         };
     }
 
-    /** A committed resource of this transaction's Session, verified. */
-    StoredResource storedResource(String tenantId,
-            String workspaceId, String sessionId, String resourceId) {
-        ResourceRow resource = findResource(tenantId, sessionId, resourceId, LockMode.NONE);
+    /** A committed resource of this transaction's Session, verified: {@code held} (locked or inserted by it), else read. */
+    StoredResource storedResource(String tenantId, String workspaceId,
+            String sessionId, String resourceId, ResourceRow held) {
+        ResourceRow resource = held != null ? held : findResource(tenantId, sessionId, resourceId, LockMode.NONE);
         if (resource == null) {
             // The identity hash used to find a row whose tenant column was later
             // moved, and requireResourceScope refused it as a foreign Session.
@@ -312,12 +313,20 @@ final class JournalStoreRows {
     }
 
     private HeadRow findHeadWithRootLocked(String tenantId, String sessionId) {
-        var heads = jdbc.query(
-                "SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns() + " FROM ma_session_head WHERE tenant_id = ? AND"
-                        + " harness_session_id = ? AND head_kind = 'MANAGED_SESSION' FOR UPDATE",
-                headMapper,
-                tenantId, sessionId);
+        HeadRow head = lockHead(tenantId, sessionId);
         ToolPublicationRetentionStore.requireLive(jdbc, tenantId, sessionId);
+        return head;
+    }
+
+    HeadRow lockHead(String tenantId, String sessionId) {
+        return lockHead(tenantId, sessionId, true);
+    }
+
+    HeadRow lockHead(String tenantId, String sessionId, boolean managedOnly) {
+        var heads = jdbc.query("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
+                + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
+                + (managedOnly ? " AND head_kind = 'MANAGED_SESSION'" : "") + " FOR UPDATE",
+                headMapper, tenantId, sessionId);
         return heads.isEmpty() ? null : heads.getFirst();
     }
 
@@ -327,11 +336,6 @@ final class JournalStoreRows {
             throw sessionNotFound();
         }
         return head;
-    }
-
-    HeadRow requireHeartbeatHead(String tenantId, String sessionId) {
-        // Preserve the standalone ordinary heartbeat's head-only locking contract.
-        return requireHeadWithRootLocked(tenantId, sessionId);
     }
 
     HeadRow requireHeadForUpdate(String tenantId, String sessionId) {
@@ -785,7 +789,8 @@ final class JournalStoreRows {
             String writerId, Timestamp writerLeaseUntil, String leaseTokenHash, long journalRevision, long committedSequence,
             String lastCommitDigest, long activationEpoch, String latestCheckpointResourceId, long compactedThroughRevision,
             long packedThroughRevision, String recoveryStatus, String recoveryDetailCode, String activationId, String activationPhase,
-            Long activationEventEpoch, Long activationExpiresAt, Long activationHeadRevision, Long wakeSealRevision) {
+            Long activationEventEpoch, Long activationExpiresAt, Long activationHeadRevision, Long wakeSealRevision,
+            String operationId, String headKind, String phase) {
     }
 
     record TransactionRow(String workspaceId, long journalRevision,

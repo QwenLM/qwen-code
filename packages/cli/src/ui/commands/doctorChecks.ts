@@ -70,6 +70,13 @@ async function checkNpmVersion(): Promise<DoctorCheckResult> {
       };
     }
     if (probe.errorCode && probe.errorCode !== 'ENOENT') {
+      const failureParts = [probe.errorCode];
+      if (probe.exitCode !== undefined) {
+        failureParts.push(`exit ${probe.exitCode}`);
+      }
+      const failureCode = probe.stderr
+        ? `${failureParts.join(', ')}: ${probe.stderr}`
+        : failureParts.join(', ');
       return {
         category: t('System'),
         name: t('npm version'),
@@ -77,7 +84,7 @@ async function checkNpmVersion(): Promise<DoctorCheckResult> {
         message: t('probe failed'),
         detail: t(
           'Failed to probe npm version ({{code}}). Some features may not work.',
-          { code: probe.errorCode },
+          { code: failureCode },
         ),
       };
     }

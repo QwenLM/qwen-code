@@ -33,7 +33,11 @@ import {
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { SessionDetailsContent } from './SessionDetailsTooltip';
+import {
+  SessionDetailsContent,
+  type SessionDetailsContentProps,
+  type SessionDetailsParentInfo,
+} from './SessionDetailsTooltip';
 import styles from './WebShellSidebar.module.css';
 
 export type SessionActionSheetItemId =
@@ -91,7 +95,10 @@ export interface SessionActionSheetProps {
   completedUnread: boolean;
   statusLabel?: string;
   workspaceLabel?: string;
+  parentSession?: SessionDetailsParentInfo;
+  childSessionCount?: number;
   readOnly?: boolean;
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -178,7 +185,10 @@ export function SessionActionSheet({
   completedUnread,
   statusLabel,
   workspaceLabel,
+  parentSession,
+  childSessionCount,
   readOnly = false,
+  onRefreshPr,
   showDetails,
   actions,
   groupPicker,
@@ -367,7 +377,10 @@ export function SessionActionSheet({
                   completedUnread={completedUnread}
                   statusLabel={statusLabel}
                   workspaceLabel={workspaceLabel}
+                  parentSession={parentSession}
+                  childSessionCount={childSessionCount}
                   readOnly={readOnly}
+                  onRefreshPr={onRefreshPr}
                   variant="sheet"
                   resetSignal={open}
                   onActionTriggered={() => handleOpenChange(false)}

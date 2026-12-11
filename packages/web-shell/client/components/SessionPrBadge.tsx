@@ -13,11 +13,16 @@ import {
 } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  CircleCheckIcon,
+  CircleDotDashedIcon,
   CircleXIcon,
   Clock3Icon,
   FileDiffIcon,
   GitCommitHorizontalIcon,
+  GitCompareArrowsIcon,
   MessageSquareDotIcon,
+  MessageSquareWarningIcon,
+  ShieldAlertIcon,
   TriangleAlertIcon,
   UserCheckIcon,
 } from 'lucide-react';
@@ -72,9 +77,14 @@ type Translate = ReturnType<typeof useI18n>['t'];
 export type PrAttentionSignalKind =
   | 'conflict'
   | 'ci'
+  | 'ci_pending'
+  | 'unresolved_threads'
   | 'changes_requested'
+  | 'ready_to_merge'
   | 'approved'
   | 'review_required'
+  | 'behind'
+  | 'merge_blocked'
   | 'comment'
   | 'remote';
 
@@ -99,12 +109,40 @@ export interface DescribedPrAttention {
   metaLines: string[];
 }
 
+const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
+  'conflict',
+  'ci',
+  'changes_requested',
+  'unresolved_threads',
+  'behind',
+  'merge_blocked',
+  'ci_pending',
+  'review_required',
+  'ready_to_merge',
+  'approved',
+];
+
+export function selectPrimaryPrAttentionItem(
+  described: DescribedPrAttention,
+): PrAttentionDetailItem | undefined {
+  for (const kind of PRIMARY_ATTENTION_PRIORITY) {
+    const item = described.items.find((candidate) => candidate.kind === kind);
+    if (item) return item;
+  }
+  return undefined;
+}
+
 const SIGNAL_ICONS: Record<PrAttentionSignalKind, typeof CircleXIcon> = {
   conflict: TriangleAlertIcon,
   ci: CircleXIcon,
+  ci_pending: CircleDotDashedIcon,
+  unresolved_threads: MessageSquareWarningIcon,
   changes_requested: FileDiffIcon,
+  ready_to_merge: CircleCheckIcon,
   approved: UserCheckIcon,
   review_required: Clock3Icon,
+  behind: GitCompareArrowsIcon,
+  merge_blocked: ShieldAlertIcon,
   comment: MessageSquareDotIcon,
   remote: GitCommitHorizontalIcon,
 };
@@ -121,7 +159,10 @@ export function hasVisiblePrAttention(attention: PrAttentionState): boolean {
   return (
     attention.hasConflict ||
     attention.hasFailingCi ||
+    attention.hasPendingCi ||
+    attention.unresolvedReviewThreadsCount > 0 ||
     attention.reviewDecision === 'changes_requested' ||
+    attention.isMergeReady ||
     attention.reviewDecision === 'approved' ||
     attention.hasNewComment ||
     attention.hasRemoteUpdate
@@ -133,13 +174,11 @@ export function describePrAttention(
   t: Translate,
 ): DescribedPrAttention {
   const reviewLabel =
-    attention.reviewDecision === 'approved'
-      ? t('sidebar.sessionPrApproved')
-      : attention.reviewDecision === 'changes_requested'
-        ? t('sidebar.sessionPrChangesRequested')
-        : attention.reviewDecision === 'review_required'
-          ? t('sidebar.sessionPrReviewRequired')
-          : undefined;
+    attention.reviewDecision === 'changes_requested'
+      ? t('sidebar.sessionPrChangesRequested')
+      : attention.reviewDecision === 'review_required'
+        ? t('sidebar.sessionPrReviewRequired')
+        : undefined;
   const ariaLabels: string[] = [];
   const detailLines: string[] = [];
   const items: PrAttentionDetailItem[] = [];
@@ -174,24 +213,116 @@ export function describePrAttention(
       ...(checksSummary ? { detail: checksSummary } : {}),
     });
   }
-  if (
-    attention.reviewDecision === 'approved' ||
-    attention.reviewDecision === 'changes_requested'
-  ) {
-    ariaLabels.push(reviewLabel!);
+  if (attention.hasPendingCi || attention.pendingChecksCount > 0) {
+    const ciTitle =
+      attention.pendingChecksCount > 0
+        ? t('sidebar.sessionPrCiPendingCount', {
+            count: attention.pendingChecksCount,
+          })
+        : t('sidebar.sessionPrCiPending');
+    ariaLabels.push(ciTitle);
+    const omittedChecks =
+      attention.pendingChecksCount - attention.pendingChecks.length;
+    const checksSummary =
+      attention.pendingChecks.length > 0
+        ? omittedChecks > 0
+          ? `${attention.pendingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
+          : attention.pendingChecks.join(', ')
+        : '';
+    detailLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
+    items.push({
+      kind: 'ci_pending',
+      tone: 'muted',
+      label: ciTitle,
+      ...(checksSummary ? { detail: checksSummary } : {}),
+    });
   }
-  if (reviewLabel && attention.reviewDecision) {
+  if (attention.unresolvedReviewThreadsCount > 0) {
+    const threadsLabel = attention.unresolvedReviewThreadsTruncated
+      ? t('sidebar.sessionPrUnresolvedThreadsOverflow', {
+          count: attention.unresolvedReviewThreadsCount,
+        })
+      : t('sidebar.sessionPrUnresolvedThreads', {
+          count: attention.unresolvedReviewThreadsCount,
+        });
+    ariaLabels.push(threadsLabel);
+    detailLines.push(threadsLabel);
+    items.push({
+      kind: 'unresolved_threads',
+      tone: 'warning',
+      label: threadsLabel,
+    });
+  }
+  if (attention.reviewDecision === 'changes_requested' && reviewLabel) {
+    ariaLabels.push(reviewLabel);
     detailLines.push(reviewLabel);
     items.push({
-      kind: attention.reviewDecision,
-      tone:
-        attention.reviewDecision === 'approved'
-          ? 'success'
-          : attention.reviewDecision === 'changes_requested'
-            ? 'warning'
-            : 'muted',
+      kind: 'changes_requested',
+      tone: 'warning',
       label: reviewLabel,
     });
+  }
+  if (attention.isMergeReady) {
+    const readyLabel = t('sidebar.sessionPrReadyToMerge');
+    ariaLabels.push(readyLabel);
+    detailLines.push(readyLabel);
+    items.push({ kind: 'ready_to_merge', tone: 'success', label: readyLabel });
+  }
+  // `approvedBy` is already gated on the decision by `derivePrAttention`:
+  // names alone open this row for a partial approval (`review_required`),
+  // never next to `changes_requested`.
+  if (
+    attention.reviewDecision === 'approved' ||
+    attention.approvedBy.length > 0
+  ) {
+    const approvedTitle =
+      attention.approvedByCount > 1
+        ? t('sidebar.sessionPrApprovedCount', {
+            count: attention.approvedByCount,
+          })
+        : t('sidebar.sessionPrApproved');
+    const omittedApprovers =
+      attention.approvedByCount - attention.approvedBy.length;
+    const formattedApprovers = attention.approvedBy
+      .map((login) => `@${login}`)
+      .join(', ');
+    const approversSummary =
+      formattedApprovers.length > 0
+        ? omittedApprovers > 0
+          ? `${formattedApprovers} (${t('sidebar.sessionPrApprovedMore', { count: omittedApprovers })})`
+          : formattedApprovers
+        : '';
+    const approvedLine = approversSummary
+      ? `${approvedTitle}: ${approversSummary}`
+      : approvedTitle;
+    if (attention.reviewDecision === 'approved' && !attention.isMergeReady) {
+      ariaLabels.push(approvedLine);
+    }
+    detailLines.push(approvedLine);
+    items.push({
+      kind: 'approved',
+      tone: 'success',
+      label: approvedTitle,
+      ...(approversSummary ? { detail: approversSummary } : {}),
+    });
+  }
+  if (attention.reviewDecision === 'review_required' && reviewLabel) {
+    detailLines.push(reviewLabel);
+    items.push({
+      kind: 'review_required',
+      tone: 'muted',
+      label: reviewLabel,
+    });
+  }
+  if (attention.isBehind) {
+    const behindLabel = t('sidebar.sessionPrBehindBase');
+    detailLines.push(behindLabel);
+    items.push({ kind: 'behind', tone: 'muted', label: behindLabel });
+  }
+  if (attention.isMergeBlocked) {
+    const blockedLabel = t('sidebar.sessionPrMergeBlocked');
+    detailLines.push(blockedLabel);
+    items.push({ kind: 'merge_blocked', tone: 'muted', label: blockedLabel });
   }
   if (attention.hasNewComment) {
     const commentTime = attention.latestComment?.createdAt
@@ -222,6 +353,13 @@ export function describePrAttention(
     ariaLabels.push(remoteLine);
     detailLines.push(remoteLine);
     items.push({ kind: 'remote', tone: 'info', label: remoteLine });
+  }
+  if (attention.headSha && !attention.hasRemoteUpdate) {
+    const headLine = t('sidebar.sessionPrRemoteUpdateSha', {
+      sha: attention.headSha.slice(0, 7),
+    });
+    detailLines.push(headLine);
+    metaLines.push(headLine);
   }
   if (attention.observedAt) {
     const syncedTime =
@@ -254,6 +392,28 @@ export function describePrAttention(
   };
 }
 
+export function PrAttentionSignalRow({
+  item,
+}: {
+  item: PrAttentionDetailItem;
+}) {
+  const Icon = SIGNAL_ICONS[item.kind];
+  return (
+    <div className={styles.attentionDetailRow} data-pr-signal={item.kind}>
+      <Icon
+        className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
+        aria-hidden="true"
+      />
+      <span className={styles.attentionDetailText}>
+        <span className={styles.attentionDetailLabel}>{item.label}</span>
+        {item.detail ? (
+          <span className={styles.attentionDetailSub}>{item.detail}</span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 export function PrAttentionDetailList({
   described,
   className,
@@ -273,27 +433,9 @@ export function PrAttentionDetailList({
       }
       data-web-shell-pr-attention-details=""
     >
-      {described.items.map((item) => {
-        const Icon = SIGNAL_ICONS[item.kind];
-        return (
-          <div
-            key={item.kind}
-            className={styles.attentionDetailRow}
-            data-pr-signal={item.kind}
-          >
-            <Icon
-              className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
-              aria-hidden="true"
-            />
-            <span className={styles.attentionDetailText}>
-              <span className={styles.attentionDetailLabel}>{item.label}</span>
-              {item.detail ? (
-                <span className={styles.attentionDetailSub}>{item.detail}</span>
-              ) : null}
-            </span>
-          </div>
-        );
-      })}
+      {described.items.map((item) => (
+        <PrAttentionSignalRow key={item.kind} item={item} />
+      ))}
       {described.metaLines.length > 0 ? (
         <div className={styles.attentionMetaList} data-pr-meta="">
           {described.metaLines.map((line) => (
@@ -315,7 +457,10 @@ export function PrAttentionSignals({
   if (!hasVisiblePrAttention(attention)) return null;
   const ConflictIcon = SIGNAL_ICONS.conflict;
   const CiIcon = SIGNAL_ICONS.ci;
+  const CiPendingIcon = SIGNAL_ICONS.ci_pending;
+  const UnresolvedThreadsIcon = SIGNAL_ICONS.unresolved_threads;
   const ChangesRequestedIcon = SIGNAL_ICONS.changes_requested;
+  const ReadyToMergeIcon = SIGNAL_ICONS.ready_to_merge;
   const ApprovedIcon = SIGNAL_ICONS.approved;
   const CommentIcon = SIGNAL_ICONS.comment;
   const RemoteIcon = SIGNAL_ICONS.remote;
@@ -344,6 +489,28 @@ export function PrAttentionSignals({
             : null}
         </span>
       ) : null}
+      {!attention.hasFailingCi && attention.hasPendingCi ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionMuted}`}
+          data-pr-signal="ci_pending"
+        >
+          <CiPendingIcon />
+          {attention.pendingChecksCount > 0
+            ? attention.pendingChecksCount
+            : null}
+        </span>
+      ) : null}
+      {attention.unresolvedReviewThreadsCount > 0 ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionWarning}`}
+          data-pr-signal="unresolved_threads"
+        >
+          <UnresolvedThreadsIcon />
+          {attention.unresolvedReviewThreadsTruncated
+            ? `${attention.unresolvedReviewThreadsCount}+`
+            : attention.unresolvedReviewThreadsCount}
+        </span>
+      ) : null}
       {attention.reviewDecision === 'changes_requested' ? (
         <span
           className={`${styles.attentionItem} ${styles.attentionWarning}`}
@@ -352,7 +519,15 @@ export function PrAttentionSignals({
           <ChangesRequestedIcon />
         </span>
       ) : null}
-      {attention.reviewDecision === 'approved' ? (
+      {attention.isMergeReady ? (
+        <span
+          className={`${styles.attentionItem} ${styles.attentionSuccess}`}
+          data-pr-signal="ready_to_merge"
+        >
+          <ReadyToMergeIcon />
+        </span>
+      ) : null}
+      {!attention.isMergeReady && attention.reviewDecision === 'approved' ? (
         <span
           className={`${styles.attentionItem} ${styles.attentionSuccess}`}
           data-pr-signal="approved"
@@ -388,15 +563,48 @@ export function PrAttentionSignals({
  * the same set.
  */
 export function openableSessionPrs(
-  prs: DaemonSessionPrInfo[],
+  prs: readonly DaemonSessionPrInfo[],
 ): DaemonSessionPrInfo[] {
   return prs.filter((pr) => isExternalOpenUrl(pr.url));
 }
 
+export function isTerminalSessionPr(
+  pr: Pick<DaemonSessionPrInfo, 'state'>,
+): boolean {
+  return pr.state === 'merged' || pr.state === 'closed';
+}
+
+export function partitionSessionPrsForDisplay(
+  prs: readonly DaemonSessionPrInfo[],
+): { active: DaemonSessionPrInfo[]; terminal: DaemonSessionPrInfo[] } {
+  const openable = openableSessionPrs(prs);
+  const active: DaemonSessionPrInfo[] = [];
+  const terminal: DaemonSessionPrInfo[] = [];
+  for (let i = openable.length - 1; i >= 0; i -= 1) {
+    const pr = openable[i]!;
+    if (isTerminalSessionPr(pr)) {
+      terminal.push(pr);
+    } else {
+      active.push(pr);
+    }
+  }
+  return { active, terminal };
+}
+
+export function orderSessionPrsForDisplay(
+  prs: readonly DaemonSessionPrInfo[],
+): DaemonSessionPrInfo[] {
+  const { active, terminal } = partitionSessionPrsForDisplay(prs);
+  return [...active, ...terminal];
+}
+
+const TOOLTIP_MAX_INDIVIDUAL_TERMINAL_PRS = 2;
+
 /**
  * The `#N (+M)` pull-request badge shared by the sidebar session row, the
- * session overview card, and the picker dialogs. Renders the latest bound
- * PR with an overflow count and opens it through the desktop-aware
+ * session overview card, and the picker dialogs. Renders the latest active
+ * bound PR (falling back to the latest terminal PR when all are merged or
+ * closed) with an overflow count and opens it through the desktop-aware
  * external-link opener.
  */
 export function SessionPrBadge({
@@ -420,28 +628,38 @@ export function SessionPrBadge({
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
-  const openable = openableSessionPrs(prs);
-  const latest =
-    openable.length > 0 ? openable[openable.length - 1] : undefined;
+  const { active, terminal } = partitionSessionPrsForDisplay(prs);
+  const ordered = [...active, ...terminal];
+  const primary = ordered[0];
   useEffect(() => {
-    // Baseline every bound openable PR at list render time so non-latest PRs
+    // Baseline every bound openable PR at list render time so non-primary PRs
     // also detect later comments before the details popover is first opened.
     for (const entry of openableSessionPrs(prs)) {
       ensurePrAttentionBaseline(sessionId, entry);
     }
   }, [sessionId, prs]);
-  if (!latest) return null;
-  const multiple = openable.length > 1;
+  if (!primary) return null;
+  const multiple = ordered.length > 1;
+  const otherPrs = ordered.slice(1);
+  const otherActivePrs = active.length > 0 ? active.slice(1) : [];
+  const otherTerminalPrs = active.length > 0 ? terminal : terminal.slice(1);
+  const showTerminalIndividually =
+    otherTerminalPrs.length <= TOOLTIP_MAX_INDIVIDUAL_TERMINAL_PRS;
+  const listedOtherPrs = showTerminalIndividually ? otherPrs : otherActivePrs;
+  const collapsedOtherTerminalCount = showTerminalIndividually
+    ? 0
+    : otherTerminalPrs.length;
   const label = multiple
     ? t('sidebar.sessionPrMultiple', {
-        number: latest.number,
-        count: openable.length,
+        number: primary.number,
+        count: ordered.length,
       })
-    : t('sidebar.sessionPr', { number: latest.number });
-  const stateSuffix = sessionPrStateLabel(t, latest.state);
+    : t('sidebar.sessionPr', { number: primary.number });
+  const attention = derivePrAttention(sessionId, primary);
+  const stateSuffix = sessionPrStateLabel(t, primary.state, attention.isDraft);
   const watchStatus =
-    autofixPr && isPrOpenForAutofix(latest.state)
-      ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, openable)
+    autofixPr && isPrOpenForAutofix(primary.state)
+      ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, ordered)
       : null;
   const watchLabel = watchStatus
     ? watchStatus.status === 'needsHuman'
@@ -461,7 +679,6 @@ export function SessionPrBadge({
         ? styles.watchDotFixing
         : styles.watchDotAttention
     : undefined;
-  const attention = derivePrAttention(sessionId, latest);
   const described = describePrAttention(attention, t);
   const ariaParts = [
     label,
@@ -498,7 +715,7 @@ export function SessionPrBadge({
                 : styles.sessionPrBadge
             }
             data-web-shell-pr-badge=""
-            href={latest.url}
+            href={primary.url}
             target="_blank"
             rel="noreferrer"
             aria-label={ariaParts.join(' · ')}
@@ -508,17 +725,17 @@ export function SessionPrBadge({
               // Acknowledge only once the PR is actually opened: the desktop opener
               // is async and can fail (it toasts), and clearing the badge on a
               // failed open would lose the signal with no way to get it back.
-              const openedByShell = openExternalLink(event, latest.url, {
-                onOpened: () => acknowledgePrAttention(sessionId, latest),
+              const openedByShell = openExternalLink(event, primary.url, {
+                onOpened: () => acknowledgePrAttention(sessionId, primary),
               });
-              if (!openedByShell) acknowledgePrAttention(sessionId, latest);
+              if (!openedByShell) acknowledgePrAttention(sessionId, primary);
             }}
             onAuxClick={(event) => {
               // Middle-click / "open link in new tab" opens the PR without a click
               // event, so it acknowledges too.
               if (event.button !== 1) return;
               event.stopPropagation();
-              acknowledgePrAttention(sessionId, latest);
+              acknowledgePrAttention(sessionId, primary);
             }}
             onDoubleClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => {
@@ -529,8 +746,12 @@ export function SessionPrBadge({
               if (event.key === 'Enter') event.stopPropagation();
             }}
           >
-            <SessionPrStateIcon state={latest.state} />#{latest.number}
-            {multiple ? ` +${openable.length - 1}` : ''}
+            <SessionPrStateIcon
+              state={primary.state}
+              isDraft={attention.isDraft}
+            />
+            #{primary.number}
+            {multiple ? ` +${ordered.length - 1}` : ''}
             {watchStatus && (
               <span
                 className={`${styles.watchDot} ${dotClass}`}
@@ -556,16 +777,85 @@ export function SessionPrBadge({
             data-web-shell-pr-badge-tooltip=""
           >
             <div className={styles.prTooltipHeader}>
-              <SessionPrStateIcon state={latest.state} />
+              <SessionPrStateIcon
+                state={primary.state}
+                isDraft={attention.isDraft}
+              />
               <span className={styles.prTooltipTitle}>{tooltipHeading}</span>
             </div>
             {!multiple ? (
-              <div className={styles.prTooltipUrl}>{latest.url}</div>
+              <div className={styles.prTooltipUrl}>{primary.url}</div>
             ) : null}
             {hasDetails ? (
               <>
                 <div className={styles.prTooltipDivider} />
                 <PrAttentionDetailList described={described} />
+              </>
+            ) : null}
+            {otherPrs.length > 0 ? (
+              <>
+                <div className={styles.prTooltipDivider} />
+                <div
+                  className={styles.prTooltipOtherSection}
+                  data-web-shell-pr-badge-other-prs=""
+                >
+                  <div className={styles.prTooltipOtherHeading}>
+                    {t('sidebar.sessionPrOtherHeading')}
+                  </div>
+                  {listedOtherPrs.map((entry, index) => {
+                    const entryAttention = derivePrAttention(sessionId, entry);
+                    const entryDescribed = describePrAttention(
+                      entryAttention,
+                      t,
+                    );
+                    const entrySignal =
+                      selectPrimaryPrAttentionItem(entryDescribed) ??
+                      entryDescribed.items[0];
+                    const entryStateLabel = sessionPrStateLabel(
+                      t,
+                      entry.state,
+                      entryAttention.isDraft,
+                    );
+                    const entryStatusLabel =
+                      entrySignal?.label ?? entryStateLabel;
+                    return (
+                      <div
+                        key={`${index}-${entry.number}`}
+                        className={styles.prTooltipOtherRow}
+                        data-web-shell-pr-badge-other-pr={entry.number}
+                      >
+                        <SessionPrStateIcon
+                          state={entry.state}
+                          isDraft={entryAttention.isDraft}
+                        />
+                        <span className={styles.prTooltipOtherNumber}>
+                          #{entry.number}
+                        </span>
+                        {entryStatusLabel ? (
+                          <span
+                            className={`${styles.prTooltipOtherStatus} ${
+                              entrySignal
+                                ? TONE_CLASS[entrySignal.tone]
+                                : styles.attentionMuted
+                            }`}
+                          >
+                            {entryStatusLabel}
+                          </span>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                  {collapsedOtherTerminalCount > 0 ? (
+                    <div
+                      className={styles.prTooltipOtherSummary}
+                      data-web-shell-pr-badge-other-terminal-summary=""
+                    >
+                      {t('sidebar.sessionPrCompletedCount', {
+                        count: collapsedOtherTerminalCount,
+                      })}
+                    </div>
+                  ) : null}
+                </div>
               </>
             ) : null}
           </div>

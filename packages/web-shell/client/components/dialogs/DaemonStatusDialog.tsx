@@ -4,10 +4,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
-  type ReactNode,
+  type PointerEvent,
 } from 'react';
 import { StandaloneContext } from '../../config/standalone';
 import {
@@ -18,7 +19,6 @@ import {
   type DaemonSlowRouteSummary,
   type DaemonStatusReport,
   type DaemonStatusReportLevel,
-  type DaemonStatusReportSection,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   getAllowedDaemonOrigin,
@@ -46,7 +46,13 @@ import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { MachineText } from '../ui/machine-text';
-import { SvgLineChart, type ChartSeries } from './SvgLineChart';
+import {
+  SvgLineChart,
+  formatTimeSpan,
+  useOutsideTapDismiss,
+  type ChartInteractionMode,
+  type ChartSeries,
+} from './SvgLineChart';
 import { UsageDashboardTab } from './UsageDashboardTab';
 import {
   formatOverloadDiagnosticsText,
@@ -54,6 +60,29 @@ import {
   resolveOverloadReasonCopy,
   type DaemonOverloadCopy,
 } from './daemon-overload-copy';
+import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
+import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
+import {
+  channelWorkerState,
+  formatBytes,
+  formatCount,
+  formatDurationMs,
+  formatPercent,
+  formatUptime,
+} from './daemon-status-format';
+import {
+  ChannelWorkersCard,
+  MemoryPressureCard,
+  NativeScannerRow,
+  StaticConfigCollapsibleSection,
+  StreamOccupancyBreakdown,
+  WorkspacesCard,
+} from './DaemonStatusOverviewSections';
+import {
+  DaemonStatusDiagnosticsDetail,
+  LogsAndStartupCard,
+} from './DaemonStatusDiagnosticsDetail';
+import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
 
@@ -83,12 +112,16 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'connection_capacity_high',
   'pending_permissions',
   'acp_channel_down',
+  'acp_channel_quarantined',
   'rate_limit_hits',
   'channel_worker_exited',
   'channel_worker_partial_connect',
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'daemon_disk_low',
+  'daemon_disk_critical',
+  'native_scanner_unavailable',
 ]);
 
 // The dashboard splits into tabs once it carries live charts: monitoring
@@ -110,314 +143,365 @@ const CONNECTION_STATUS_KEYS = {
   error: 'daemon.connection.status.error',
 } as const;
 
-function formatUptime(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
-  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
-
-function formatDurationMs(ms: number): string {
-  ms = Math.max(0, ms); // clamp clock-skew negatives to a "0ms" contract
-  if (ms >= 60_000) return formatUptime(ms);
-  if (ms >= 1000) return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`;
-  return `${ms}ms`;
-}
-
-function formatBytes(bytes: number): string {
-  // Adaptive unit: sub-MB windows (idle-pipe keep-alive traffic) would read a
-  // misleading "0.0 MB", so drop to KB/B and show a nonzero value. RSS/heap are
-  // always ≥ 1 MB, so those charts stay in MB/GB unchanged.
-  const kb = bytes / 1024;
-  if (kb < 1) return `${Math.round(bytes)} B`;
-  const mb = kb / 1024;
-  if (mb < 1) return `${kb.toFixed(kb < 10 ? 1 : 0)} KB`;
-  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
-}
-
-// Compact counts for chart peaks/current values: thousands collapse to "12.3k"
-// so token burn and request counts stay legible in the narrow legend.
-function formatCount(value: number): string {
-  const n = Math.round(value);
-  if (n >= 10_000) {
-    return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k`;
-  }
-  return n.toLocaleString();
-}
-
-function formatPercent(value: number): string {
-  return `${value.toFixed(value >= 100 || value === 0 ? 0 : 1)}%`;
-}
-
-function channelWorkerState(
-  worker: DaemonStatusReport['runtime']['channelWorker'],
-): string {
-  if (worker.exitCode != null) {
-    return `${worker.state} (exit ${worker.exitCode})`;
-  }
-  if (worker.signal) return `${worker.state} (${worker.signal})`;
-  return worker.state;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-interface WorkspaceProblemCell {
-  label: string;
-  status: 'warning' | 'error';
-  message?: string;
-}
-
-// A section's status is the worst of its individual checks, but the summary
-// chips only carry counts — so a "warning preflight" reads as opaque. Pull the
-// individual warning/error entries out of the raw section data so the dashboard
-// can say *what* is wrong (e.g. "auth: No auth method configured"). Section
-// payloads differ but consistently carry status cells under these keys.
-const SECTION_CELL_KEYS = [
-  'cells',
-  'servers',
-  'errors',
-  'skills',
-  'tools',
-  'providers',
-  'hooks',
-  'extensions',
-  'budgets',
-] as const;
-
-function extractProblemCells(data: unknown): WorkspaceProblemCell[] {
-  if (!isRecord(data)) return [];
-  const problems: WorkspaceProblemCell[] = [];
-  for (const key of SECTION_CELL_KEYS) {
-    const arr = data[key];
-    if (!Array.isArray(arr)) continue;
-    for (const item of arr) {
-      if (!isRecord(item)) continue;
-      const status = item['status'];
-      if (status !== 'warning' && status !== 'error') continue;
-      const label = String(
-        item['kind'] ?? item['name'] ?? item['serverName'] ?? key,
-      );
-      const message =
-        typeof item['error'] === 'string'
-          ? item['error']
-          : typeof item['hint'] === 'string'
-            ? item['hint']
-            : undefined;
-      problems.push({ label, status, message });
-    }
-  }
-  return problems;
-}
-
-function levelClass(
-  level: DaemonStatusReportLevel | 'unavailable',
-): string | undefined {
-  switch (level) {
-    case 'ok':
-      return styles.levelOk;
-    case 'warning':
-      return styles.levelWarning;
-    case 'error':
-      return styles.levelError;
-    default:
-      return styles.levelUnavailable;
-  }
-}
-
-function Row({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <div className={styles.row}>
-      <span className={styles.rowLabel}>{label}</span>
-      <span className={styles.rowValue}>{value}</span>
-    </div>
-  );
-}
-
-// Self-documenting metric: an ⓘ affordance next to a chart title whose hover /
-// focus reveals a plain-language explanation (what it measures, its unit, and
-// what's normal). The button's `aria-label` carries the text to assistive tech,
-// so the visual bubble is `aria-hidden` to avoid a double read. Purpose: cut the
-// "what does this mean / why two 'errors'?" support questions the dense metrics
-// tab otherwise generates.
-function InfoHint({ text }: { text: string }) {
-  return (
-    <span className={styles.infoHint}>
-      <button type="button" className={styles.infoHintButton} aria-label={text}>
-        <span aria-hidden="true">ⓘ</span>
-      </button>
-      <span aria-hidden="true" className={styles.infoHintTip}>
-        {text}
-      </span>
-    </span>
-  );
-}
-
-function Card({
-  title,
-  help,
-  children,
-}: {
-  title: string;
-  help?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className={styles.card}>
-      {/* Keep the ⓘ a SIBLING of the heading, not a child: the accessible-name
-          algorithm folds a descendant button's `aria-label` (the whole help
-          sentence) into the heading name, so a nested hint would make screen
-          readers announce "Model API health Each failed attempt = 1 error…"
-          in the heading rotor. The flex header preserves the visual inline
-          layout. Cards without help keep the bare heading. */}
-      {help ? (
-        <div className={styles.cardHeader}>
-          <h3 className={styles.cardTitle}>{title}</h3>
-          <InfoHint text={help} />
-        </div>
-      ) : (
-        <h3 className={styles.cardTitle}>{title}</h3>
-      )}
-      {children}
-    </section>
-  );
-}
-
-function WorkspaceSectionRow({
-  name,
-  section,
-}: {
-  name: string;
-  section: DaemonStatusReportSection;
-}) {
-  const { t } = useI18n();
-  const summaryEntries = Object.entries(section.summary ?? {});
-  const problemCells = extractProblemCells(section.data);
-  return (
-    <div className={styles.workspaceRow}>
-      <div className={styles.workspaceRowHead}>
-        <span className={`${styles.badge} ${levelClass(section.status)}`}>
-          {t(`daemon.level.${section.status}`)}
-        </span>
-        <span className={styles.workspaceName}>{name}</span>
-        <span className={styles.workspaceDuration}>
-          {formatDurationMs(section.durationMs)}
-        </span>
-      </div>
-      {section.error && (
-        <div className={styles.workspaceError}>{section.error.message}</div>
-      )}
-      {/* Name the individual checks that pushed this section to warning/error,
-          so the badge is self-explanatory. */}
-      {problemCells.map((cell, index) => (
-        <div key={`${cell.label}-${index}`} className={styles.workspaceCell}>
-          <span className={`${styles.badge} ${levelClass(cell.status)}`}>
-            {t(`daemon.level.${cell.status}`)}
-          </span>
-          <span className={styles.workspaceCellLabel}>{cell.label}</span>
-          {cell.message && (
-            <span className={styles.workspaceCellMessage}>{cell.message}</span>
-          )}
-        </div>
-      ))}
-      {summaryEntries.length > 0 && (
-        <div className={styles.workspaceSummary}>
-          {summaryEntries.map(([key, value]) => (
-            <span key={key} className={styles.summaryChip}>
-              {key}: {value === null ? t('common.na') : String(value)}
-            </span>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
-
-function FullDetail({ report }: { report: DaemonStatusReport }) {
-  const { t } = useI18n();
-  const full = report.full;
-  if (!full) return null;
-  const workspaceEntries = Object.entries(full.workspace).sort(([a], [b]) =>
-    a.localeCompare(b),
-  );
-  return (
-    <>
-      <Card title={t('daemon.full.sessions.title')}>
-        {full.sessions.length === 0 ? (
-          <div className={styles.empty}>{t('daemon.full.sessions.empty')}</div>
-        ) : (
-          full.sessions.map((session) => (
-            <div key={session.sessionId} className={styles.sessionRow}>
-              <div className={styles.sessionName}>
-                {session.displayName || session.sessionId}
-              </div>
-              <div className={styles.sessionMeta}>
-                <span>
-                  {t('common.clients', { count: session.clientCount })}
-                </span>
-                <span>
-                  {t('daemon.full.session.pendingPrompts', {
-                    count: session.pendingPromptCount,
-                  })}
-                </span>
-                <span>
-                  {t('daemon.full.session.pendingPermissions', {
-                    count: session.pendingPermissionCount,
-                  })}
-                </span>
-                {session.hasActivePrompt && (
-                  <span className={styles.activePrompt}>
-                    {t('daemon.full.session.prompting')}
-                  </span>
-                )}
-              </div>
-            </div>
-          ))
-        )}
-      </Card>
-      <Card title={t('daemon.full.workspace.title')}>
-        {workspaceEntries.length === 0 ? (
-          <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
-        ) : (
-          workspaceEntries.map(([name, section]) => (
-            <WorkspaceSectionRow key={name} name={name} section={section} />
-          ))
-        )}
-      </Card>
-      <Card title={t('daemon.full.auth.title')}>
-        <Row
-          label={t('daemon.full.auth.providers')}
-          value={
-            full.auth.supportedDeviceFlowProviders.join(', ') ||
-            t('daemon.none')
-          }
-        />
-        <Row
-          label={t('daemon.full.auth.pending')}
-          value={full.auth.pendingDeviceFlowCount}
-        />
-        <Row
-          label={t('daemon.full.acp.title')}
-          value={full.acpConnections.length}
-        />
-      </Card>
-    </>
-  );
-}
-
 // Bottleneck-analysis dashboard: the daemon samples load, throughput, latency,
 // resource pressure, and token burn into one time-bucketed series, so these
 // charts share an x-axis. Lining up "N tasks running at once" (concurrency)
 // against event-loop lag, queue wait, memory, and API latency shows *where* a
 // busy daemon is actually stalling.
+interface MetricsChartSelection {
+  index: number;
+  sourceId: string;
+  mode: ChartInteractionMode;
+  timestamp?: number;
+}
+
 function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
   const { t } = useI18n();
+  const [selection, setSelection] = useState<MetricsChartSelection | null>(
+    null,
+  );
+  const syncBarRef = useRef<HTMLDivElement>(null);
+  const barHadFocusRef = useRef(false);
+  const focusTimerRef = useRef<number | null>(null);
+  const resolvedIndex = (() => {
+    if (!selection || series.length === 0) return null;
+    if (selection.mode === 'pin' && selection.timestamp !== undefined) {
+      if (
+        selection.index < series.length &&
+        series[selection.index]?.t === selection.timestamp
+      ) {
+        return selection.index;
+      }
+      const matched = series.findIndex((b) => b.t === selection.timestamp);
+      return matched >= 0 ? matched : null;
+    }
+    return Math.min(selection.index, series.length - 1);
+  })();
+  const isPinned = selection?.mode === 'pin' && resolvedIndex !== null;
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const clearSelection = useCallback(() => {
+    const activeEl = document.activeElement;
+    // Track focus via `barHadFocusRef` as well as `document.activeElement` so
+    // rolling-poll eviction — which unmounts Clear during render before the
+    // cleanup effect runs — still hands keyboard focus to the surviving bar.
+    const restoreToBar =
+      barHadFocusRef.current ||
+      Boolean(
+        activeEl instanceof Node && syncBarRef.current?.contains(activeEl),
+      );
+    barHadFocusRef.current = false;
+    setSelection(null);
+    if (restoreToBar) {
+      // The Clear button unmounts with the pin, and Chromium resets focus to
+      // <body> only after the activating task finishes, so hand focus to the
+      // surviving bar on the next task whenever focus lived inside the bar
+      // (Clear click, Escape, or eviction) without stealing focus on an
+      // outside tap.
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        syncBarRef.current?.focus();
+      }, 0);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selection && resolvedIndex === null) {
+      clearSelection();
+    }
+  }, [selection, resolvedIndex, clearSelection]);
+
+  // Dismiss a touch-pinned crosshair on an outside tap/click or Escape, while
+  // letting the user scroll vertically through all 12 charts without losing the
+  // locked timestamp.
+  useOutsideTapDismiss(
+    isPinned,
+    (target) =>
+      target instanceof Element &&
+      // Keep the comparison bar and chart help triggers/popovers inside the
+      // interactive surface so tapping Clear or checking a chart's ⓘ info
+      // popover does not drop the pinned crosshair before its click runs.
+      Boolean(
+        target.closest(
+          '[data-chart-interactive],[data-metrics-sync-bar],[data-info-hint-trigger],[data-info-hint-popover]',
+        ),
+      ),
+    clearSelection,
+  );
+
+  // Memoize per-chart series arrays and bucket timestamps on `[series, t]` so
+  // bucket-crossing hover sweeps keep stable identities and hit SvgLineChart's
+  // path and timeRange memos across all 12 charts instead of rebuilding ~26
+  // SVG paths on every crossing.
+  const { times, firstTime, lastTime, windowSpan, charts } = useMemo(() => {
+    if (series.length === 0) {
+      return {
+        times: [] as number[],
+        firstTime: undefined as number | undefined,
+        lastTime: undefined as number | undefined,
+        windowSpan: '',
+        charts: [] as Array<{
+          titleKey: string;
+          helpKey: string;
+          format: (v: number) => string;
+          lines: ChartSeries[];
+        }>,
+      };
+    }
+    const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
+      series.map(pick);
+    // Bucket timestamps drive the hover tooltip, x-axis ticks, and sync bar.
+    const nextTimes = series.map((b) => b.t);
+    const nextFirst = nextTimes[0];
+    const nextLast = nextTimes[nextTimes.length - 1];
+    const nextSpan =
+      nextTimes.length > 1 && nextFirst !== undefined && nextLast !== undefined
+        ? formatTimeSpan(nextLast - nextFirst)
+        : '';
+    return {
+      times: nextTimes,
+      firstTime: nextFirst,
+      lastTime: nextLast,
+      windowSpan: nextSpan,
+      charts: [
+        {
+          titleKey: 'daemon.charts.concurrency',
+          helpKey: 'daemon.charts.concurrency.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.activePrompts'),
+              values: col((b) => b.activePrompts),
+              color: 'var(--primary)',
+            },
+            {
+              label: t('daemon.charts.queuedPrompts'),
+              values: col((b) => b.queuedPrompts),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.activeSessions'),
+              values: col((b) => b.activeSessions),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.requests',
+          helpKey: 'daemon.charts.requests.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.reqTotal'),
+              values: col((b) => b.requests),
+              color: 'var(--success-color)',
+            },
+            {
+              label: t('daemon.charts.reqErrors'),
+              values: col((b) => b.errors),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.reqRejected'),
+              values: col((b) => b.rateLimitRejected),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.apiLatency',
+          helpKey: 'daemon.charts.apiLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: 'p50',
+              values: col((b) => b.latencyP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.latencyP95Ms),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.llmLatency',
+          helpKey: 'daemon.charts.llmLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: 'p50',
+              values: col((b) => b.llmApiP50Ms),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'p95',
+              values: col((b) => b.llmApiP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        // Model API health: provider-side errors vs. the automatic retries that
+        // absorb them. `?? 0` guards a report from a daemon predating these
+        // fields (older daemon, newer web shell) so the chart reads clean zero
+        // rather than gapping.
+        {
+          titleKey: 'daemon.charts.apiHealth',
+          helpKey: 'daemon.charts.apiHealth.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.apiErrors'),
+              values: col((b) => b.llmApiErrors ?? 0),
+              color: 'var(--error-color)',
+            },
+            {
+              label: t('daemon.charts.apiRetries'),
+              values: col((b) => b.llmApiRetries ?? 0),
+              color: 'var(--warning-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.promptLatency',
+          helpKey: 'daemon.charts.promptLatency.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: t('daemon.charts.queueWait'),
+              values: col((b) => b.promptQueueWaitP95Ms),
+              color: 'var(--warning-color)',
+            },
+            {
+              label: t('daemon.charts.promptDuration'),
+              values: col((b) => b.promptDurationP95Ms),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.eventLoop',
+          helpKey: 'daemon.charts.eventLoop.help',
+          format: formatDurationMs,
+          lines: [
+            {
+              label: t('daemon.charts.eventLoopLag'),
+              values: col((b) => b.eventLoopLagP99Ms),
+              color: 'var(--error-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.cpu',
+          helpKey: 'daemon.charts.cpu.help',
+          format: formatPercent,
+          lines: [
+            {
+              label: t('daemon.charts.cpuDaemon'),
+              values: col((b) => b.cpuPercent),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.cpuChild'),
+              values: col((b) => b.childCpuPercent),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.memory',
+          helpKey: 'daemon.charts.memory.help',
+          format: formatBytes,
+          lines: [
+            {
+              label: t('daemon.charts.rssDaemon'),
+              values: col((b) => b.rssBytes),
+              color: 'var(--muted-foreground)',
+            },
+            {
+              label: t('daemon.charts.heap'),
+              values: col((b) => b.heapUsedBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.rssChild'),
+              values: col((b) => b.childRssBytes),
+              color: 'var(--primary)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.pipe',
+          helpKey: 'daemon.charts.pipe.help',
+          format: formatBytes,
+          lines: [
+            {
+              label: t('daemon.charts.pipeIn'),
+              values: col((b) => b.pipeInBytes),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.pipeOut'),
+              values: col((b) => b.pipeOutBytes),
+              color: 'var(--success-color)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.connections',
+          helpKey: 'daemon.charts.connections.help',
+          format: formatCount,
+          lines: [
+            {
+              label: 'SSE',
+              values: col((b) => b.sseConnections),
+              color: 'var(--primary)',
+            },
+            {
+              label: 'WS',
+              values: col((b) => b.wsConnections),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: 'ACP',
+              values: col((b) => b.acpConnections),
+              color: 'var(--muted-foreground)',
+            },
+          ],
+        },
+        {
+          titleKey: 'daemon.charts.tokens',
+          helpKey: 'daemon.charts.tokens.help',
+          format: formatCount,
+          lines: [
+            {
+              label: t('daemon.charts.tokensIn'),
+              values: col((b) => b.tokensIn),
+              color: 'var(--agent-blue-400)',
+            },
+            {
+              label: t('daemon.charts.tokensOut'),
+              values: col((b) => b.tokensOut),
+              color: 'var(--success-color)',
+            },
+          ],
+        },
+      ],
+    };
+  }, [series, t]);
+
   if (series.length === 0) {
     return (
       <Card title={t('daemon.charts.title')}>
@@ -425,251 +509,149 @@ function MetricsCharts({ series }: { series: DaemonMetricsSeriesBucket[] }) {
       </Card>
     );
   }
-  const col = (pick: (b: DaemonMetricsSeriesBucket) => number): number[] =>
-    series.map(pick);
-  // Bucket timestamps drive the hover tooltip's time header.
-  const times = series.map((b) => b.t);
-  const chart = (
-    titleKey: string,
-    format: (v: number) => string,
-    lines: ChartSeries[],
-    helpKey: string,
-  ): ReactNode => (
-    <Card title={t(titleKey)} help={t(helpKey)}>
-      <SvgLineChart
-        series={lines}
-        timestamps={times}
-        format={format}
-        ariaLabel={t(titleKey)}
-        peakLabel={t('daemon.charts.peak')}
-      />
-    </Card>
-  );
+  const activeTimestamp =
+    resolvedIndex !== null ? series[resolvedIndex]?.t : undefined;
+
+  const handleChartActiveChange = (
+    chartId: string,
+    index: number | null,
+    mode: ChartInteractionMode = 'hover',
+  ) => {
+    if (index === null) {
+      if (mode === 'pin') {
+        clearSelection();
+        return;
+      }
+      setSelection((prev) => {
+        if (!prev) return null;
+        if (prev.mode === 'pin' || prev.sourceId !== chartId) {
+          return prev;
+        }
+        return null;
+      });
+      return;
+    }
+    const nextTimestamp = series[index]?.t;
+    setSelection((prev) => {
+      // Keep the previous object when nothing observable changed so a hover
+      // sweep does not re-render (and re-path) all 12 charts, while comparing
+      // bucket timestamps so a rolling poll shifting the pinned bucket never
+      // swallows a tap on the new bucket now occupying `prev.index`.
+      if (
+        prev &&
+        prev.index === index &&
+        prev.mode === mode &&
+        prev.sourceId === chartId &&
+        prev.timestamp === nextTimestamp
+      ) {
+        return prev;
+      }
+      return { index, sourceId: chartId, mode, timestamp: nextTimestamp };
+    });
+  };
+
+  // Leaving the whole grid ends a hover comparison; a touch pin survives so the
+  // user can keep scrolling the locked timestamp across charts.
+  const handleGridPointerLeave = (e: PointerEvent<HTMLDivElement>): void => {
+    // Moving between charts keeps the pointer inside the grid: the browser
+    // reports the next chart as `relatedTarget`, so only a real exit clears.
+    const next = e.relatedTarget;
+    if (next instanceof Node && e.currentTarget.contains(next)) return;
+    setSelection((prev) => (prev && prev.mode !== 'pin' ? null : prev));
+  };
+
   return (
-    <div className={`${styles.grid} ${styles.chartsGrid}`}>
-      {chart(
-        'daemon.charts.concurrency',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.activePrompts'),
-            values: col((b) => b.activePrompts),
-            color: 'var(--primary)',
-          },
-          {
-            label: t('daemon.charts.queuedPrompts'),
-            values: col((b) => b.queuedPrompts),
-            color: 'var(--warning-color)',
-          },
-          {
-            label: t('daemon.charts.activeSessions'),
-            values: col((b) => b.activeSessions),
-            color: 'var(--muted-foreground)',
-          },
-        ],
-        'daemon.charts.concurrency.help',
-      )}
-      {chart(
-        'daemon.charts.requests',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.reqTotal'),
-            values: col((b) => b.requests),
-            color: 'var(--success-color)',
-          },
-          {
-            label: t('daemon.charts.reqErrors'),
-            values: col((b) => b.errors),
-            color: 'var(--error-color)',
-          },
-          {
-            label: t('daemon.charts.reqRejected'),
-            values: col((b) => b.rateLimitRejected),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.requests.help',
-      )}
-      {chart(
-        'daemon.charts.apiLatency',
-        formatDurationMs,
-        [
-          {
-            label: 'p50',
-            values: col((b) => b.latencyP50Ms),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'p95',
-            values: col((b) => b.latencyP95Ms),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.apiLatency.help',
-      )}
-      {chart(
-        'daemon.charts.llmLatency',
-        formatDurationMs,
-        [
-          {
-            label: 'p50',
-            values: col((b) => b.llmApiP50Ms),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'p95',
-            values: col((b) => b.llmApiP95Ms),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.llmLatency.help',
-      )}
-      {/* Model API health: provider-side errors vs. the automatic retries that
-          absorb them. `?? 0` guards a report from a daemon predating these
-          fields (older daemon, newer web shell) so the chart reads clean zero
-          rather than gapping. */}
-      {chart(
-        'daemon.charts.apiHealth',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.apiErrors'),
-            values: col((b) => b.llmApiErrors ?? 0),
-            color: 'var(--error-color)',
-          },
-          {
-            label: t('daemon.charts.apiRetries'),
-            values: col((b) => b.llmApiRetries ?? 0),
-            color: 'var(--warning-color)',
-          },
-        ],
-        'daemon.charts.apiHealth.help',
-      )}
-      {chart(
-        'daemon.charts.promptLatency',
-        formatDurationMs,
-        [
-          {
-            label: t('daemon.charts.queueWait'),
-            values: col((b) => b.promptQueueWaitP95Ms),
-            color: 'var(--warning-color)',
-          },
-          {
-            label: t('daemon.charts.promptDuration'),
-            values: col((b) => b.promptDurationP95Ms),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.promptLatency.help',
-      )}
-      {chart(
-        'daemon.charts.eventLoop',
-        formatDurationMs,
-        [
-          {
-            label: t('daemon.charts.eventLoopLag'),
-            values: col((b) => b.eventLoopLagP99Ms),
-            color: 'var(--error-color)',
-          },
-        ],
-        'daemon.charts.eventLoop.help',
-      )}
-      {chart(
-        'daemon.charts.cpu',
-        formatPercent,
-        [
-          {
-            label: t('daemon.charts.cpuDaemon'),
-            values: col((b) => b.cpuPercent),
-            color: 'var(--muted-foreground)',
-          },
-          {
-            label: t('daemon.charts.cpuChild'),
-            values: col((b) => b.childCpuPercent),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.cpu.help',
-      )}
-      {chart(
-        'daemon.charts.memory',
-        formatBytes,
-        [
-          {
-            label: t('daemon.charts.rssDaemon'),
-            values: col((b) => b.rssBytes),
-            color: 'var(--muted-foreground)',
-          },
-          {
-            label: t('daemon.charts.heap'),
-            values: col((b) => b.heapUsedBytes),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.rssChild'),
-            values: col((b) => b.childRssBytes),
-            color: 'var(--primary)',
-          },
-        ],
-        'daemon.charts.memory.help',
-      )}
-      {chart(
-        'daemon.charts.pipe',
-        formatBytes,
-        [
-          {
-            label: t('daemon.charts.pipeIn'),
-            values: col((b) => b.pipeInBytes),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.pipeOut'),
-            values: col((b) => b.pipeOutBytes),
-            color: 'var(--success-color)',
-          },
-        ],
-        'daemon.charts.pipe.help',
-      )}
-      {chart(
-        'daemon.charts.connections',
-        formatCount,
-        [
-          {
-            label: 'SSE',
-            values: col((b) => b.sseConnections),
-            color: 'var(--primary)',
-          },
-          {
-            label: 'WS',
-            values: col((b) => b.wsConnections),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: 'ACP',
-            values: col((b) => b.acpConnections),
-            color: 'var(--muted-foreground)',
-          },
-        ],
-        'daemon.charts.connections.help',
-      )}
-      {chart(
-        'daemon.charts.tokens',
-        formatCount,
-        [
-          {
-            label: t('daemon.charts.tokensIn'),
-            values: col((b) => b.tokensIn),
-            color: 'var(--agent-blue-400)',
-          },
-          {
-            label: t('daemon.charts.tokensOut'),
-            values: col((b) => b.tokensOut),
-            color: 'var(--success-color)',
-          },
-        ],
-        'daemon.charts.tokens.help',
-      )}
+    <div
+      className={styles.metricsChartsWrap}
+      onPointerLeave={handleGridPointerLeave}
+    >
+      <div
+        ref={syncBarRef}
+        tabIndex={-1}
+        className={`${styles.metricsSyncBar} ${
+          resolvedIndex !== null ? styles.metricsSyncBarActive : ''
+        }`}
+        role="region"
+        aria-label={t('daemon.charts.syncBarLabel')}
+        data-metrics-sync-bar=""
+        data-chart-sticky-header=""
+        data-sync-mode={
+          isPinned ? 'pinned' : resolvedIndex !== null ? 'comparing' : 'live'
+        }
+        onFocusCapture={() => {
+          barHadFocusRef.current = true;
+        }}
+        onBlurCapture={(e) => {
+          if (
+            !(
+              e.relatedTarget instanceof Node &&
+              e.currentTarget.contains(e.relatedTarget)
+            )
+          ) {
+            barHadFocusRef.current = false;
+          }
+        }}
+      >
+        {resolvedIndex !== null && activeTimestamp !== undefined ? (
+          <>
+            <span className={styles.metricsSyncBadge}>
+              {isPinned
+                ? t('daemon.charts.syncPinned')
+                : t('daemon.charts.syncComparing')}
+            </span>
+            <span className={styles.metricsSyncTime}>
+              {new Date(activeTimestamp).toLocaleTimeString()}
+            </span>
+            {isPinned && (
+              <button
+                type="button"
+                className={styles.metricsSyncClear}
+                data-metrics-sync-clear=""
+                onClick={clearSelection}
+              >
+                {t('daemon.charts.syncClear')}
+              </button>
+            )}
+          </>
+        ) : (
+          <>
+            <span className={styles.metricsSyncLiveBadge}>
+              {t('daemon.charts.syncLive')}
+            </span>
+            {firstTime !== undefined && lastTime !== undefined && (
+              <span className={styles.metricsSyncRange}>
+                {times.length > 1
+                  ? `${new Date(firstTime).toLocaleTimeString()} – ${new Date(
+                      lastTime,
+                    ).toLocaleTimeString()}${windowSpan ? ` (${windowSpan})` : ''}`
+                  : new Date(firstTime).toLocaleTimeString()}
+              </span>
+            )}
+            <span className={styles.metricsSyncHint}>
+              {t('daemon.charts.syncHint')}
+            </span>
+          </>
+        )}
+      </div>
+      <div className={`${styles.grid} ${styles.chartsGrid}`}>
+        {charts.map((c) => (
+          <Card key={c.titleKey} title={t(c.titleKey)} help={t(c.helpKey)}>
+            <SvgLineChart
+              series={c.lines}
+              timestamps={times}
+              format={c.format}
+              ariaLabel={t(c.titleKey)}
+              peakLabel={t('daemon.charts.peak')}
+              syncedIndex={resolvedIndex}
+              syncedPinned={isPinned}
+              showTooltip={selection?.sourceId === c.titleKey}
+              onActiveIndexChange={(idx, mode) =>
+                handleChartActiveChange(c.titleKey, idx, mode)
+              }
+            />
+          </Card>
+        ))}
+      </div>
     </div>
   );
 }
@@ -912,6 +894,7 @@ function DaemonStatusDialogInner({
   tabRequestKey = 0,
   overloadHint,
   overloadHintSource,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -920,6 +903,7 @@ function DaemonStatusDialogInner({
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onOpenDaemonSettings?: () => void;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -932,6 +916,7 @@ function DaemonStatusDialogInner({
   const [connectionToken, setConnectionToken] = useState('');
   const [connectionError, setConnectionError] = useState('');
   const [connectBusy, setConnectBusy] = useState(false);
+  const [connectionExpanded, setConnectionExpanded] = useState(connectionsOnly);
   const [savedConnections, setSavedConnections] = useState(
     readRemoteConnections,
   );
@@ -970,6 +955,7 @@ function DaemonStatusDialogInner({
   // the tab order) + Arrow/Home/End moving focus and selection across the
   // tablist, so keyboard-only users can switch tabs without tabbing through all
   // the panel content in between.
+  const tabListRef = useRef<HTMLDivElement>(null);
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const handleTabKeyDown = (
     e: KeyboardEvent<HTMLButtonElement>,
@@ -1045,6 +1031,37 @@ function DaemonStatusDialogInner({
   const availability = useDaemonAvailability();
   const unavailable = availability !== 'available';
 
+  // The strip scrolls horizontally with its scrollbar hidden, so a selected tab
+  // outside the viewport is unreachable by mouse and invisible on a
+  // programmatic open (whose first commit renders the loading state before the
+  // tablist mounts) or after a narrow resize. Adjust only `strip.scrollLeft`
+  // (never `scrollIntoView`, which would jump the panel's vertical scroller
+  // back to the top when resizing down among the charts) and never call
+  // `focus()` (roving-tabindex focus belongs to `selectTabAndFocus`).
+  const hasTablist = !connectionsOnly && Boolean(report);
+  const scrollActiveTabIntoView = useCallback((tab: DaemonTab) => {
+    const strip = tabListRef.current;
+    const index = DAEMON_TABS.findIndex((item) => item.id === tab);
+    const button = tabRefs.current[index];
+    if (!strip || !button || strip.scrollWidth <= strip.clientWidth) return;
+    const sr = strip.getBoundingClientRect();
+    const br = button.getBoundingClientRect();
+    if (br.left < sr.left) {
+      strip.scrollLeft += br.left - sr.left;
+    } else if (br.right > sr.right) {
+      strip.scrollLeft += br.right - sr.right;
+    }
+  }, []);
+  useEffect(() => {
+    if (!hasTablist) return;
+    scrollActiveTabIntoView(activeTab);
+    const strip = tabListRef.current;
+    if (!strip || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => scrollActiveTabIntoView(activeTab));
+    ro.observe(strip);
+    return () => ro.disconnect();
+  }, [activeTab, hasTablist, scrollActiveTabIntoView]);
+
   // Warm the usage aggregate in the background as soon as the dialog opens so
   // the first click on the Usage tab doesn't pay the cold transcript-replay
   // latency. Fire-and-forget: the daemon route coalesces this with the tab's
@@ -1078,6 +1095,16 @@ function DaemonStatusDialogInner({
       : report
         ? Boolean(summary.error && summary.report)
         : Boolean(error));
+  // Latch, never derive: a force-open condition (outage, failed poll, typed
+  // error) opens the switcher and it STAYS open when the condition clears.
+  // Deriving visibility from `connectionFailed` alone unmounted the form on the
+  // recovery edge mid-entry, dropping focus and leaving an armed probe whose
+  // late response could still navigate. Only Hide closes it.
+  const forceConnectionOpen =
+    connectionsOnly || connectionFailed || Boolean(connectionError);
+  useEffect(() => {
+    if (forceConnectionOpen) setConnectionExpanded(true);
+  }, [forceConnectionOpen]);
   const savedConnectionList = savedConnections.length > 0 && (
     <div
       role="group"
@@ -1113,8 +1140,22 @@ function DaemonStatusDialogInner({
       ))}
     </div>
   );
+  const showConnectionControls = forceConnectionOpen || connectionExpanded;
   const connectionCard = (
-    <Card title={t('daemon.connection.title')}>
+    <Card
+      title={t('daemon.connection.title')}
+      // One stable DOM slot, promoted visually with CSS `order` while failed.
+      // Rendering it in two mutually exclusive slots remounted every unkeyed
+      // sibling on a poll flip, so focus, typed input, card expansion and
+      // scroll were all lost. Scoped to the Overview grid: `.dialog` is also a
+      // flex column, so an unscoped `order` would hoist this card above the
+      // remote-access settings on the Connections page.
+      className={
+        !connectionsOnly && connectionFailed
+          ? styles.connectionCardFirst
+          : undefined
+      }
+    >
       <Row label={t('daemon.connection.target')} value={workspace.baseUrl} />
       <Row
         label={t('daemon.connection.state')}
@@ -1124,183 +1165,228 @@ function DaemonStatusDialogInner({
             : t(CONNECTION_STATUS_KEYS[workspace.status])
         }
       />
-      {standalone && savedConnectionList}
-      {standalone && (
-        <form
-          className="mt-3 flex flex-col gap-2"
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            const daemonOrigin = getAllowedDaemonOrigin(
-              connectionAddress.trim(),
-            );
-            if (!daemonOrigin) {
-              setConnectionError(t('daemon.connection.invalid'));
-              return;
-            }
-            if (isDaemonMixedContent(daemonOrigin)) {
-              retireConnectionProbe();
-              setConnectionError(t('daemon.connection.mixedContent'));
-              return;
-            }
-            const token =
-              connectionToken.trim() || getDaemonToken(daemonOrigin);
-            // A changed target keeps the write-then-navigate switch
-            // (the boot gate probes there; a not-yet-allowed origin
-            // would be CSP-blocked from here anyway). On the current
-            // target the typed token would overwrite the stored
-            // credential before the page reloads, so probe it first —
-            // a non-success response must not destroy the working token.
-            if (daemonOrigin !== workspace.baseUrl) {
-              const switched = onAddConnection(daemonOrigin, token);
-              // A switch the credential cannot ride along on is refused rather
-              // than landing the shell on the new target unauthenticated.
-              setConnectionError(
-                switched === false
-                  ? t('daemon.connection.switchUnavailable')
-                  : '',
-              );
-              return;
-            }
-            setConnectBusy(true);
-            const controller = new AbortController();
-            probeControllerRef.current = controller;
-            const timeout = window.setTimeout(() => controller.abort(), 10_000);
-            probeTimerRef.current = timeout;
-            // Retiring nulls the ref synchronously, so this check runs
-            // before the microtask callbacks below can act on a submit
-            // the operator has already abandoned. The 10s self-abort
-            // leaves the ref pointing at this controller, so it still
-            // reports "the daemon did not answer".
-            const owned = (): boolean =>
-              probeControllerRef.current === controller;
-            void createDaemonRestRequest(
-              daemonOrigin,
-              token,
-              undefined,
-              true,
-            )('/capabilities', {
-              headers: token ? { Authorization: `Bearer ${token}` } : {},
-              signal: controller.signal,
-            })
-              .then((response) => {
-                if (!owned()) return;
-                if (!response.ok) {
-                  setConnectionError(
-                    response.status === 401
-                      ? t('daemon.connection.authFailed')
-                      : response.status === 403
-                        ? t('daemon.connection.policyBlocked')
-                        : t('daemon.connection.notReady'),
-                  );
-                  return;
-                }
-                rememberRemoteConnection(daemonOrigin);
-                setSavedConnections(readRemoteConnections());
-                if (connectionsOnly) {
-                  setConnectionAddress('');
-                  setConnectionToken('');
-                  setConnectionError('');
-                  return;
-                }
-                const changed = onChangeTarget(daemonOrigin, token);
-                setConnectionError(
-                  changed === false
-                    ? t('daemon.connection.reloadUnavailable')
-                    : '',
-                );
-              })
-              .catch(() => {
-                if (!owned()) return;
-                // Fetch hides CORS failures behind the same error as network
-                // failures. Preserve the credential and offer both checks.
-                setConnectionError(t('daemon.connection.unreachable'));
-              })
-              .finally(() => {
-                window.clearTimeout(timeout);
-                // Only release the ref if it still names this attempt: a
-                // newer probe may already own it.
-                if (probeTimerRef.current === timeout) {
-                  probeTimerRef.current = null;
-                }
-                if (!owned()) return;
-                probeControllerRef.current = null;
-                setConnectBusy(false);
-              });
-          }}
-        >
-          <Label
-            htmlFor="daemon-connection-address"
-            className="text-[13px] font-normal text-muted-foreground"
-          >
-            {t('daemon.connection.address')}
-          </Label>
-          <Input
-            id="daemon-connection-address"
-            type="url"
-            inputMode="url"
-            autoComplete="url"
-            aria-invalid={connectionError ? true : undefined}
-            aria-describedby={
-              connectionError ? 'daemon-connection-address-error' : undefined
-            }
-            value={connectionAddress}
-            onChange={(event) => {
-              // Editing the address abandons the submit that armed the
-              // probe: a late response must not switch to (and reload
-              // onto) a target the operator has already typed over.
-              retireConnectionProbe();
-              setConnectionAddress(event.target.value);
-              setConnectionToken('');
-              setConnectionError('');
-            }}
-          />
-          {connectionError && (
-            <p
-              id="daemon-connection-address-error"
-              role="alert"
-              className="text-xs text-destructive"
-            >
-              {connectionError}
-            </p>
-          )}
-          <Label
-            htmlFor="daemon-connection-token"
-            className="text-[13px] font-normal text-muted-foreground"
-          >
-            {t('daemon.connection.token')}
-          </Label>
-          <Input
-            id="daemon-connection-token"
-            type="password"
-            autoComplete="off"
-            value={connectionToken}
-            onChange={(event) => setConnectionToken(event.target.value)}
-          />
+      {standalone && !connectionsOnly && !connectionFailed && (
+        <div className={styles.connectionToggleRow}>
           <Button
-            type="submit"
+            type="button"
             variant="outline"
             size="sm"
-            className="mt-1 w-full"
-            disabled={connectBusy}
+            aria-expanded={showConnectionControls}
+            aria-controls={
+              showConnectionControls ? 'daemon-connection-controls' : undefined
+            }
+            data-daemon-connection-toggle=""
+            onClick={() => {
+              if (showConnectionControls) {
+                retireConnectionProbe();
+                setConnectionError('');
+                setConnectionExpanded(false);
+              } else {
+                setConnectionExpanded(true);
+              }
+            }}
           >
-            {connectBusy
-              ? t(
-                  connectionsOnly
-                    ? 'daemon.connection.status.adding'
-                    : 'daemon.connection.status.connecting',
-                )
-              : t(
-                  connectionsOnly
-                    ? 'daemon.connection.add'
-                    : 'daemon.connection.connect',
-                )}
+            {showConnectionControls
+              ? t('daemon.connection.hide')
+              : t('daemon.connection.change')}
           </Button>
-          <DaemonConnectionHelp
-            language={language}
-            expanded={Boolean(connectionError)}
-          />
-        </form>
+        </div>
+      )}
+      {standalone && showConnectionControls && (
+        <div id="daemon-connection-controls">
+          {savedConnectionList}
+          <form
+            className="mt-3 flex flex-col gap-2"
+            noValidate
+            onSubmit={(event) => {
+              event.preventDefault();
+              const daemonOrigin = getAllowedDaemonOrigin(
+                connectionAddress.trim(),
+              );
+              if (!daemonOrigin) {
+                setConnectionError(t('daemon.connection.invalid'));
+                return;
+              }
+              if (isDaemonMixedContent(daemonOrigin)) {
+                retireConnectionProbe();
+                setConnectionError(t('daemon.connection.mixedContent'));
+                return;
+              }
+              const token =
+                connectionToken.trim() || getDaemonToken(daemonOrigin);
+              // A changed target keeps the write-then-navigate switch
+              // (the boot gate probes there; a not-yet-allowed origin
+              // would be CSP-blocked from here anyway). On the current
+              // target the typed token would overwrite the stored
+              // credential before the page reloads, so probe it first —
+              // a non-success response must not destroy the working token.
+              if (daemonOrigin !== workspace.baseUrl) {
+                const switched = onAddConnection(daemonOrigin, token);
+                // A switch the credential cannot ride along on is refused rather
+                // than landing the shell on the new target unauthenticated.
+                setConnectionError(
+                  switched === false
+                    ? t('daemon.connection.switchUnavailable')
+                    : '',
+                );
+                return;
+              }
+              setConnectBusy(true);
+              const controller = new AbortController();
+              probeControllerRef.current = controller;
+              const timeout = window.setTimeout(
+                () => controller.abort(),
+                10_000,
+              );
+              probeTimerRef.current = timeout;
+              // Retiring nulls the ref synchronously, so this check runs
+              // before the microtask callbacks below can act on a submit
+              // the operator has already abandoned. The 10s self-abort
+              // leaves the ref pointing at this controller, so it still
+              // reports "the daemon did not answer".
+              const owned = (): boolean =>
+                probeControllerRef.current === controller;
+              void createDaemonRestRequest(
+                daemonOrigin,
+                token,
+                undefined,
+                true,
+              )('/capabilities', {
+                headers: token ? { Authorization: `Bearer ${token}` } : {},
+                signal: controller.signal,
+              })
+                .then((response) => {
+                  if (!owned()) return;
+                  if (!response.ok) {
+                    setConnectionError(
+                      response.status === 401
+                        ? t('daemon.connection.authFailed')
+                        : response.status === 403
+                          ? t('daemon.connection.policyBlocked')
+                          : t('daemon.connection.notReady'),
+                    );
+                    return;
+                  }
+                  rememberRemoteConnection(daemonOrigin);
+                  setSavedConnections(readRemoteConnections());
+                  if (connectionsOnly) {
+                    setConnectionAddress('');
+                    setConnectionToken('');
+                    setConnectionError('');
+                    return;
+                  }
+                  const changed = onChangeTarget(daemonOrigin, token);
+                  setConnectionError(
+                    changed === false
+                      ? t('daemon.connection.reloadUnavailable')
+                      : '',
+                  );
+                })
+                .catch(() => {
+                  if (!owned()) return;
+                  // Fetch hides CORS failures behind the same error as network
+                  // failures. Preserve the credential and offer both checks.
+                  setConnectionError(t('daemon.connection.unreachable'));
+                })
+                .finally(() => {
+                  window.clearTimeout(timeout);
+                  // Only release the ref if it still names this attempt: a
+                  // newer probe may already own it.
+                  if (probeTimerRef.current === timeout) {
+                    probeTimerRef.current = null;
+                  }
+                  if (!owned()) return;
+                  probeControllerRef.current = null;
+                  setConnectBusy(false);
+                });
+            }}
+          >
+            <Label
+              htmlFor="daemon-connection-address"
+              className="text-[13px] font-normal text-muted-foreground"
+            >
+              {t('daemon.connection.address')}
+            </Label>
+            <Input
+              id="daemon-connection-address"
+              type="url"
+              inputMode="url"
+              autoComplete="url"
+              aria-invalid={connectionError ? true : undefined}
+              aria-describedby={
+                connectionError ? 'daemon-connection-address-error' : undefined
+              }
+              value={connectionAddress}
+              onChange={(event) => {
+                // Editing the address abandons the submit that armed the
+                // probe: a late response must not switch to (and reload
+                // onto) a target the operator has already typed over.
+                retireConnectionProbe();
+                setConnectionAddress(event.target.value);
+                setConnectionToken('');
+                setConnectionError('');
+              }}
+            />
+            {connectionError && (
+              <p
+                id="daemon-connection-address-error"
+                role="alert"
+                className="text-xs text-destructive"
+              >
+                {connectionError}
+              </p>
+            )}
+            <Label
+              htmlFor="daemon-connection-token"
+              className="text-[13px] font-normal text-muted-foreground"
+            >
+              {t('daemon.connection.token')}
+            </Label>
+            <Input
+              id="daemon-connection-token"
+              type="password"
+              autoComplete="off"
+              value={connectionToken}
+              onChange={(event) => setConnectionToken(event.target.value)}
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="sm"
+              className="mt-1 w-full"
+              disabled={connectBusy}
+            >
+              {connectBusy
+                ? t(
+                    connectionsOnly
+                      ? 'daemon.connection.status.adding'
+                      : 'daemon.connection.status.connecting',
+                  )
+                : t(
+                    connectionsOnly
+                      ? 'daemon.connection.add'
+                      : 'daemon.connection.connect',
+                  )}
+            </Button>
+            <DaemonConnectionHelp
+              language={language}
+              expanded={Boolean(connectionError)}
+            />
+          </form>
+        </div>
+      )}
+      {onOpenDaemonSettings && (
+        <div className="mt-3 border-t border-border pt-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full max-md:min-h-10"
+            onClick={onOpenDaemonSettings}
+          >
+            {t('settings.localControl.openInSettings')}
+          </Button>
+        </div>
       )}
     </Card>
   );
@@ -1361,8 +1447,16 @@ function DaemonStatusDialogInner({
       (!summaryStrictlyFresher && Boolean(summary.error)));
   const overloadReport = fullFresherThanSummary ? fullReport : report;
   const liveLoadAdmission = overloadReport.runtime.loadAdmission;
+  const liveDiskSpace = overloadReport.runtime.diskSpace;
+  const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
+  const showDiskSpaceCard = Boolean(
+    liveDiskSpace?.enabled &&
+      (liveDiskSpace.level === 'warning' || liveDiskSpace.level === 'critical'),
+  );
+  const isDiskIssueCode = (code: string) =>
+    code === 'daemon_disk_low' || code === 'daemon_disk_critical';
   const rollupTs = Date.parse(rollupReport.generatedAt);
   const overloadSourceAtLeastAsFreshAsRollup =
     overloadReport === rollupReport ||
@@ -1373,19 +1467,33 @@ function DaemonStatusDialogInner({
     liveLoadAdmission?.overloaded === false &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
-  // Suppress the duplicate raw English `system_overloaded` issue row whenever
-  // either recovery made it stale or the localized OverloadDiagnosticsCard
-  // already accounts for it directly above (R2-13). When the fresher summary
-  // report (`overloadReport !== rollupReport`) reports live non-overload issues
-  // (e.g. `acp_channel_down`, `pending_permissions`), take its rows in place of
-  // the rollup's re-derived ones while preserving full-only issues from
-  // `rollupReport` so recovery never produces a false OK all-clear (R4-1/R6-3).
-  const baseDisplayedIssues =
-    hadStaleOverloadIssue || showOverloadCard
-      ? rollupReport.issues.filter(
-          (issue) => issue.code !== 'system_overloaded',
-        )
-      : rollupReport.issues;
+  const hadStaleDiskIssue =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.level === 'ok' &&
+    overloadSourceAtLeastAsFreshAsRollup &&
+    rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
+  // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
+  // rows whenever either recovery made them stale or their localized diagnostic
+  // cards already account for them directly above (R2-13). When the fresher
+  // summary report (`overloadReport !== rollupReport`) reports live runtime
+  // issues (e.g. `acp_channel_down`, `pending_permissions`), take its rows in
+  // place of the rollup's re-derived ones while preserving full-only issues
+  // from `rollupReport` so recovery never produces a false OK all-clear.
+  const baseDisplayedIssues = rollupReport.issues.filter((issue) => {
+    if (
+      (hadStaleOverloadIssue || showOverloadCard) &&
+      issue.code === 'system_overloaded'
+    ) {
+      return false;
+    }
+    if (
+      (hadStaleDiskIssue || showDiskSpaceCard) &&
+      isDiskIssueCode(issue.code)
+    ) {
+      return false;
+    }
+    return true;
+  });
   const displayedIssues = (() => {
     // An empty fresher summary means every runtime issue resolved, so the
     // replacement still has to run — returning the rollup rows here would
@@ -1398,33 +1506,38 @@ function DaemonStatusDialogInner({
         (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
       ),
       ...overloadReport.issues.filter(
-        (issue) => issue.code !== 'system_overloaded',
+        (issue) =>
+          issue.code !== 'system_overloaded' &&
+          !(showDiskSpaceCard && isDiskIssueCode(issue.code)),
       ),
     ];
   })();
-  // Combine full-report status with live overload/hint transitions and any
+  const liveDiskCritical = Boolean(
+    liveDiskSpace?.enabled && liveDiskSpace.level === 'critical',
+  );
+  // Combine full-report status with live overload/hint/disk transitions and any
   // live issues reported by the fresher summary so the toolbar badge never
-  // contradicts the diagnostics card, issues list, or Load admission row
-  // (R1-2 / R2-1 / R2-6 / R4-1).
-  // A fresher summary supersedes the cached full rollup: the badge follows the
-  // rows actually displayed (live runtime rows plus retained full-only ones)
-  // and the active overload/hint, so a recovered error stops showing Error
-  // while a retained full-only error still holds it there (R9-2).
+  // contradicts the diagnostics cards, issues list, or runtime rows.
   const effectiveStatus: DaemonStatusReportLevel =
     overloadReport !== rollupReport
-      ? displayedIssues.some((issue) => issue.severity === 'error') ||
+      ? liveDiskCritical ||
+        displayedIssues.some((issue) => issue.severity === 'error') ||
         overloadReport.status === 'error'
         ? 'error'
         : showOverloadCard ||
+            showDiskSpaceCard ||
             displayedIssues.some((issue) => issue.severity === 'warning')
           ? 'warning'
           : 'ok'
-      : rollupReport.status === 'error'
+      : liveDiskCritical ||
+          displayedIssues.some((issue) => issue.severity === 'error') ||
+          (rollupReport.status === 'error' && !hadStaleDiskIssue)
         ? 'error'
-        : showOverloadCard
+        : showOverloadCard ||
+            showDiskSpaceCard ||
+            displayedIssues.some((issue) => issue.severity === 'warning')
           ? 'warning'
-          : rollupReport.status === 'warning' &&
-              hadStaleOverloadIssue &&
+          : (hadStaleOverloadIssue || hadStaleDiskIssue) &&
               displayedIssues.length === 0
             ? 'ok'
             : rollupReport.status;
@@ -1486,6 +1599,14 @@ function DaemonStatusDialogInner({
         />
       )}
 
+      {showDiskSpaceCard && liveDiskSpace && (
+        <DiskSpaceDiagnosticsCard
+          diskSpace={liveDiskSpace}
+          language={language}
+          copy={diskCopy}
+        />
+      )}
+
       {displayedIssues.length > 0 && (
         <Card title={t('daemon.issues.title')}>
           {displayedIssues.map((issue, index) => (
@@ -1508,6 +1629,7 @@ function DaemonStatusDialogInner({
       )}
 
       <div
+        ref={tabListRef}
         className={styles.tabs}
         role="tablist"
         aria-label={t('daemon.title')}
@@ -1541,275 +1663,230 @@ function DaemonStatusDialogInner({
           id="daemon-tabpanel-overview"
           aria-labelledby="daemon-tab-overview"
           tabIndex={0}
-          className={styles.grid}
+          className={styles.overviewPanel}
         >
-          {connectionCard}
-          <Card title={t('daemon.overview.title')}>
-            {daemon.qwenCodeVersion && (
+          <div className={styles.grid}>
+            <Card title={t('daemon.runtime.title')}>
+              {/* The counters below read as plausible zeros while the daemon
+                runtime is still coming up or has failed; call that out so they
+                are not mistaken for a healthy idle daemon. */}
+              {runtime.error ? (
+                <div className={styles.workspaceError}>
+                  {t('daemon.runtime.startFailed')}: {runtime.error}
+                </div>
+              ) : runtime.loading ? (
+                <div className={styles.empty}>
+                  {t('daemon.runtime.startingUp')}
+                </div>
+              ) : null}
               <Row
-                label={t('daemon.overview.version')}
-                value={daemon.qwenCodeVersion}
+                label={t('daemon.runtime.activeSessions')}
+                value={runtime.sessions.active}
               />
-            )}
-            <Row label={t('daemon.overview.pid')} value={daemon.pid} />
-            <Row label={t('daemon.overview.mode')} value={daemon.mode} />
-            <Row
-              label={t('daemon.overview.uptime')}
-              value={formatUptime(daemon.uptimeMs)}
-            />
-            {/* The workspace path is long; give it its own full-width row and
-              keep it to a single line — front-truncated so the meaningful tail
-              (…/parent/workspace) stays visible, full path on hover. */}
-            <div className={styles.pathRow}>
-              <span className={styles.rowLabel}>
-                {t('daemon.overview.workspace')}
-              </span>
-              <span
-                className={styles.pathValue}
-                title={daemon.workspaceCwd}
-                // Front-truncate (ellipsis at the start) via CSS `direction:rtl`
-                // so the meaningful tail stays visible; `bdi` keeps the path's
-                // own characters in logical order despite the rtl context.
-              >
-                <bdi>{daemon.workspaceCwd}</bdi>
-              </span>
-            </div>
-          </Card>
-
-          <Card title={t('daemon.runtime.title')}>
-            {/* The counters below read as plausible zeros while the daemon
-              runtime is still coming up or has failed; call that out so they
-              are not mistaken for a healthy idle daemon. */}
-            {runtime.error ? (
-              <div className={styles.workspaceError}>
-                {t('daemon.runtime.startFailed')}: {runtime.error}
-              </div>
-            ) : runtime.loading ? (
-              <div className={styles.empty}>
-                {t('daemon.runtime.startingUp')}
-              </div>
-            ) : null}
-            <Row
-              label={t('daemon.runtime.activeSessions')}
-              value={runtime.sessions.active}
-            />
-            {/* Activity counters (daemons predating this omit the sub-object). */}
-            {runtime.activity && (
-              <>
+              {/* Activity counters (daemons predating this omit the sub-object). */}
+              {runtime.activity && (
+                <>
+                  <Row
+                    label={t('daemon.runtime.activePrompts')}
+                    value={runtime.activity.activePrompts}
+                  />
+                  <Row
+                    label={t('daemon.runtime.idle')}
+                    value={
+                      runtime.activity.idleSinceMs === null
+                        ? t('daemon.runtime.noActivity')
+                        : formatDurationMs(runtime.activity.idleSinceMs)
+                    }
+                  />
+                </>
+              )}
+              <Row
+                label={t('daemon.runtime.pendingPermissions')}
+                value={runtime.permissions.pending}
+              />
+              <Row
+                label={t('daemon.runtime.permissionPolicy')}
+                value={runtime.permissions.policy}
+              />
+              <Row
+                label={t('daemon.runtime.channel')}
+                value={
+                  runtime.channel.live
+                    ? t('daemon.runtime.channelLive')
+                    : t('daemon.runtime.channelDown')
+                }
+              />
+              {/* Surface why a channel worker is unhealthy instead of leaving the
+                operator with a bare "down" — these fields are already fetched.
+                When multi-workspace channelWorkers are reported, render them in
+                their own per-workspace card instead of duplicating primary only. */}
+              {!(runtime.channelWorkers && runtime.channelWorkers.length > 0) &&
+                runtime.channelWorker.enabled && (
+                  <>
+                    <Row
+                      label={t('daemon.runtime.channelWorker')}
+                      value={channelWorkerState(runtime.channelWorker)}
+                    />
+                    {runtime.channelWorker.channels.length > 0 && (
+                      <div className={styles.row}>
+                        <span className={styles.rowLabel}>
+                          {t('daemon.runtime.channelWorkerChannels')}
+                        </span>
+                        <span className={styles.wrapRowValue}>
+                          {runtime.channelWorker.channels.join(', ')}
+                        </span>
+                      </div>
+                    )}
+                    {runtime.channelWorker.error && (
+                      <div className={styles.workspaceError}>
+                        {runtime.channelWorker.error}
+                      </div>
+                    )}
+                    {(runtime.channelWorker.restartCount ?? 0) > 0 && (
+                      <Row
+                        label={t('daemon.runtime.channelWorkerRestarts')}
+                        value={runtime.channelWorker.restartCount}
+                      />
+                    )}
+                  </>
+                )}
+              <NativeScannerRow nativeScanner={runtime.nativeScanner} />
+              {runtime.memory === undefined && !limits.memory && (
                 <Row
-                  label={t('daemon.runtime.activePrompts')}
-                  value={runtime.activity.activePrompts}
+                  label={t('daemon.runtime.memory')}
+                  value={`${formatBytes(runtime.process.rss)} / ${formatBytes(
+                    runtime.process.heapUsed,
+                  )}`}
                 />
+              )}
+              {liveLoadAdmission && (
                 <Row
-                  label={t('daemon.runtime.idle')}
+                  label={overloadCopy.runtimeRowLabel}
                   value={
-                    runtime.activity.idleSinceMs === null
-                      ? t('daemon.runtime.noActivity')
-                      : formatDurationMs(runtime.activity.idleSinceMs)
+                    !liveLoadAdmission.enabled
+                      ? overloadCopy.stateDisabled
+                      : liveLoadAdmission.overloaded
+                        ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
+                        : showOverloadCard
+                          ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                          : liveLoadAdmission.sampledAtMs === 0
+                            ? overloadCopy.stateSampling
+                            : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
                   }
                 />
-              </>
-            )}
-            <Row
-              label={t('daemon.runtime.pendingPermissions')}
-              value={runtime.permissions.pending}
-            />
-            <Row
-              label={t('daemon.runtime.permissionPolicy')}
-              value={runtime.permissions.policy}
-            />
-            <Row
-              label={t('daemon.runtime.channel')}
-              value={
-                runtime.channel.live
-                  ? t('daemon.runtime.channelLive')
-                  : t('daemon.runtime.channelDown')
-              }
-            />
-            {/* Surface why a channel worker is unhealthy instead of leaving the
-              operator with a bare "down" — these fields are already fetched. */}
-            {runtime.channelWorker.enabled && (
-              <>
+              )}
+              {liveDiskSpace && (
                 <Row
-                  label={t('daemon.runtime.channelWorker')}
-                  value={channelWorkerState(runtime.channelWorker)}
+                  label={diskCopy.runtimeLabel}
+                  value={formatDiskRuntimeValue(liveDiskSpace, language)}
                 />
-                {runtime.channelWorker.error && (
-                  <div className={styles.workspaceError}>
-                    {runtime.channelWorker.error}
-                  </div>
-                )}
-                {(runtime.channelWorker.restartCount ?? 0) > 0 && (
+              )}
+            </Card>
+
+            <MemoryPressureCard
+              processMemory={runtime.process}
+              runtimeMemory={runtime.memory}
+              memoryLimits={limits.memory}
+            />
+
+            <Card title={t('daemon.transport.title')}>
+              <Row
+                label={t('daemon.transport.restSse')}
+                value={runtime.transport.restSseActive}
+              />
+              {/* The admission cap pairs with the aggregate stream occupancy
+                  (every surface, issue #17554), not with the REST-only counter
+                  above. Daemons predating the cap omit the field entirely;
+                  daemons with the cap but no occupancy breakdown show the cap
+                  alone. */}
+              {limits.maxSseConnections !== undefined && (
+                <Row
+                  label={t('daemon.transport.sseAdmission')}
+                  value={
+                    runtime.transport.streamOccupancy
+                      ? `${runtime.transport.streamOccupancy.total} / ${limitValue(limits.maxSseConnections)}`
+                      : limitValue(limits.maxSseConnections)
+                  }
+                />
+              )}
+              <StreamOccupancyBreakdown
+                streamOccupancy={runtime.transport.streamOccupancy}
+                perListenerCaps={limits.maxSseConnectionsPerListener}
+              />
+              {acp.enabled ? (
+                <>
                   <Row
-                    label={t('daemon.runtime.channelWorkerRestarts')}
-                    value={runtime.channelWorker.restartCount}
+                    label={t('daemon.transport.acpConnections')}
+                    value={acp.connections}
                   />
-                )}
-              </>
-            )}
-            <Row
-              label={t('daemon.runtime.memory')}
-              value={`${formatBytes(runtime.process.rss)} / ${formatBytes(
-                runtime.process.heapUsed,
-              )}`}
-            />
-            {liveLoadAdmission && (
+                  <Row
+                    label={t('daemon.transport.acpStreams')}
+                    value={`${acp.sessionStreams} / ${acp.sseStreams} / ${acp.wsStreams}`}
+                  />
+                  <Row
+                    label={t('daemon.transport.pendingRequests')}
+                    value={acp.pendingClientRequests}
+                  />
+                </>
+              ) : (
+                <div className={styles.empty}>
+                  {t('daemon.transport.acpDisabled')}
+                </div>
+              )}
               <Row
-                label={overloadCopy.runtimeRowLabel}
+                label={t('daemon.transport.rateLimitRejected')}
                 value={
-                  !liveLoadAdmission.enabled
-                    ? overloadCopy.stateDisabled
-                    : liveLoadAdmission.overloaded
-                      ? `${overloadCopy.stateOverloaded}${liveLoadAdmission.reason ? ` (${liveLoadAdmission.reason})` : ''}`
-                      : showOverloadCard
-                        ? `${overloadHintSource === 'poll' ? overloadCopy.statePaused : overloadCopy.stateRecovering} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
-                        : liveLoadAdmission.sampledAtMs === 0
-                          ? overloadCopy.stateSampling
-                          : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
+                  runtime.rateLimit.enabled
+                    ? rateRejected
+                    : t('common.disabled')
                 }
               />
-            )}
-          </Card>
+            </Card>
 
-          <Card title={t('daemon.transport.title')}>
-            <Row
-              label={t('daemon.transport.restSse')}
-              value={runtime.transport.restSseActive}
-            />
-            {/* The admission cap pairs with the aggregate stream occupancy
-                (every surface, issue #17554), not with the REST-only counter
-                above. Daemons predating the cap omit the field entirely;
-                daemons with the cap but no occupancy breakdown show the cap
-                alone. */}
-            {limits.maxSseConnections !== undefined && (
+            <Card title={t('daemon.overview.title')}>
+              {daemon.qwenCodeVersion && (
+                <Row
+                  label={t('daemon.overview.version')}
+                  value={daemon.qwenCodeVersion}
+                />
+              )}
+              <Row label={t('daemon.overview.pid')} value={daemon.pid} />
+              <Row label={t('daemon.overview.mode')} value={daemon.mode} />
               <Row
-                label={t('daemon.transport.sseAdmission')}
-                value={
-                  runtime.transport.streamOccupancy
-                    ? `${runtime.transport.streamOccupancy.total} / ${limitValue(limits.maxSseConnections)}`
-                    : limitValue(limits.maxSseConnections)
-                }
+                label={t('daemon.overview.uptime')}
+                value={formatUptime(daemon.uptimeMs)}
               />
-            )}
-            {acp.enabled ? (
-              <>
-                <Row
-                  label={t('daemon.transport.acpConnections')}
-                  value={acp.connections}
-                />
-                <Row
-                  label={t('daemon.transport.acpStreams')}
-                  value={`${acp.sessionStreams} / ${acp.sseStreams} / ${acp.wsStreams}`}
-                />
-                <Row
-                  label={t('daemon.transport.pendingRequests')}
-                  value={acp.pendingClientRequests}
-                />
-              </>
-            ) : (
-              <div className={styles.empty}>
-                {t('daemon.transport.acpDisabled')}
+              {/* The workspace path is long; give it its own full-width row and
+                keep it to a single line — front-truncated so the meaningful tail
+                (…/parent/workspace) stays visible, full path on hover. */}
+              <div className={styles.pathRow}>
+                <span className={styles.rowLabel}>
+                  {t('daemon.overview.workspace')}
+                </span>
+                <span
+                  className={styles.pathValue}
+                  title={daemon.workspaceCwd}
+                  // Front-truncate (ellipsis at the start) via CSS `direction:rtl`
+                  // so the meaningful tail stays visible; `bdi` keeps the path's
+                  // own characters in logical order despite the rtl context.
+                >
+                  <bdi>{daemon.workspaceCwd}</bdi>
+                </span>
               </div>
-            )}
-            <Row
-              label={t('daemon.transport.rateLimitRejected')}
-              value={
-                runtime.rateLimit.enabled ? rateRejected : t('common.disabled')
-              }
-            />
-          </Card>
+            </Card>
 
-          <Card title={t('daemon.security.title')}>
-            <Row
-              label={t('daemon.security.token')}
-              value={
-                security.tokenConfigured
-                  ? t('daemon.security.configured')
-                  : t('daemon.security.notConfigured')
-              }
-            />
-            <Row
-              label={t('daemon.security.requireAuth')}
-              value={
-                security.requireAuth
-                  ? t('common.enabled')
-                  : t('common.disabled')
-              }
-            />
-            <Row
-              label={t('daemon.security.loopback')}
-              value={
-                security.loopbackBind
-                  ? t('common.enabled')
-                  : t('common.disabled')
-              }
-            />
-            <Row
-              label={t('daemon.security.allowOrigin')}
-              value={security.allowOriginMode}
-            />
-            <Row
-              label={t('daemon.security.shell')}
-              value={
-                security.sessionShellCommandEnabled
-                  ? t('common.enabled')
-                  : t('common.disabled')
-              }
-            />
-          </Card>
+            <WorkspacesCard workspaces={report.workspaces} />
 
-          <Card title={t('daemon.limits.title')}>
-            <Row
-              label={t('daemon.limits.maxSessions')}
-              value={limitValue(limits.maxSessions)}
-            />
-            <Row
-              label={t('daemon.limits.maxPendingPrompts')}
-              value={limitValue(limits.maxPendingPromptsPerSession)}
-            />
-            <Row
-              label={t('daemon.limits.maxConnections')}
-              value={limitValue(limits.listenerMaxConnections)}
-            />
-            <Row
-              label={t('daemon.limits.eventRing')}
-              value={limits.eventRingSize}
-            />
-            <Row
-              label={t('daemon.limits.promptDeadline')}
-              value={
-                limits.promptDeadlineMs === null
-                  ? t('daemon.limits.unlimited')
-                  : formatDurationMs(limits.promptDeadlineMs)
-              }
-            />
-            <Row
-              label={t('daemon.limits.sessionIdle')}
-              value={formatDurationMs(limits.sessionIdleTimeoutMs)}
-            />
-          </Card>
+            <ChannelWorkersCard workers={runtime.channelWorkers} />
 
-          <Card
-            title={
-              capabilities.features.length
-                ? t('daemon.capabilities.titleCount', {
-                    count: capabilities.features.length,
-                  })
-                : t('daemon.capabilities.title')
-            }
-          >
-            {capabilities.features.length === 0 ? (
-              <span className={styles.empty}>{t('daemon.none')}</span>
-            ) : (
-              <div className={styles.featureChips}>
-                {[...capabilities.features].sort().map((feature) => (
-                  <span key={feature} className={styles.featureChip}>
-                    {feature}
-                  </span>
-                ))}
-              </div>
-            )}
-          </Card>
+            {connectionCard}
+          </div>
+
+          <StaticConfigCollapsibleSection
+            security={security}
+            limits={limits}
+            capabilities={capabilities}
+          />
         </div>
       )}
 
@@ -1879,19 +1956,30 @@ function DaemonStatusDialogInner({
               <div className={styles.empty}>{t('daemon.details.failed')}</div>
             }
           >
-            {fullReport?.full ? (
-              <FullDetail report={fullReport} />
-            ) : full.loading ? (
-              <div className={styles.empty}>{t('daemon.details.loading')}</div>
-            ) : full.error ? (
-              <div className={styles.empty}>
-                {t('daemon.details.failed')}: {full.error.message}
-              </div>
-            ) : (
-              // Fetch resolved but the daemon omitted the `full` section — don't
-              // hang on the loading placeholder forever.
-              <div className={styles.empty}>{t('daemon.details.failed')}</div>
-            )}
+            <div className={styles.diagnosticsPanel}>
+              {/* Outside the full-only gate on purpose: `logHealth`/`logMode`
+                  ship in the summary, and a degraded daemon is exactly when the
+                  detail=full fetch times out. Gating this card on `full` left
+                  the operator at "Failed to load diagnostics" after the summary
+                  issue told them to inspect full status. Full-only rows keep
+                  their own undefined guards. */}
+              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              {fullReport?.full ? (
+                <DaemonStatusDiagnosticsDetail report={fullReport} />
+              ) : full.loading ? (
+                <div className={styles.empty}>
+                  {t('daemon.details.loading')}
+                </div>
+              ) : full.error ? (
+                <div className={styles.empty}>
+                  {t('daemon.details.failed')}: {full.error.message}
+                </div>
+              ) : (
+                // Fetch resolved but the daemon omitted the `full` section —
+                // don't hang on the loading placeholder forever.
+                <div className={styles.empty}>{t('daemon.details.failed')}</div>
+              )}
+            </div>
           </ErrorBoundary>
         </div>
       )}
@@ -1911,12 +1999,14 @@ export function DaemonStatusDialog({
   tabRequestKey,
   overloadHint,
   overloadHintSource,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onOpenDaemonSettings?: () => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1936,6 +2026,7 @@ export function DaemonStatusDialog({
         tabRequestKey={tabRequestKey}
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
+        onOpenDaemonSettings={onOpenDaemonSettings}
       />
     </ErrorBoundary>
   );
@@ -1944,9 +2035,11 @@ export function DaemonStatusDialog({
 export function DaemonConnectionsSettings({
   onChangeTarget = navigateToDaemon,
   onAddConnection = startRemoteConnectionAdd,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
+  onOpenDaemonSettings?: () => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -1962,6 +2055,7 @@ export function DaemonConnectionsSettings({
         connectionsOnly
         onChangeTarget={onChangeTarget}
         onAddConnection={onAddConnection}
+        onOpenDaemonSettings={onOpenDaemonSettings}
       />
     </ErrorBoundary>
   );

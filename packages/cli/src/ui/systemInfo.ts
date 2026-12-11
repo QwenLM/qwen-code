@@ -6,13 +6,15 @@
 
 import { formatExecutionSandbox } from './utils/execution-sandbox-display.js';
 import process from 'node:process';
-import fs from 'node:fs';
 import os from 'node:os';
-import path from 'node:path';
-import { execFile } from 'node:child_process';
+import {
+  getGitVersion as getGitVersionFromServe,
+  getNpmVersion as getNpmVersionFromServe,
+  probeNpmVersion as probeNpmVersionFromServe,
+  type NpmVersionProbeResult,
+} from '@qwen-code/serve/support/utils/version-probes.js';
 import type { CommandContext } from './commands/types.js';
 import { getCliVersion } from '../utils/version.js';
-import { WINDOWS_NPM_CLI_SEGMENTS } from '../utils/installationInfo.js';
 import { formatAuxModelSelectorForDisplay } from '../utils/aux-model-selector.js';
 import {
   IdeClient,
@@ -78,204 +80,22 @@ export interface ExtendedSystemInfo extends SystemInfo {
   agentLoop?: string;
 }
 
-// `execFile` (not the shell-spawning `exec`) so a hostile binary on PATH
-// can't inject shell metacharacters. The timeout protects the daemon's
-// event loop from a hung `git` / `npm` (NFS stall, Gatekeeper prompt,
-// broken install) — `execSync` would have blocked indefinitely.
-const VERSION_PROBE_TIMEOUT_MS = 5_000;
+export type { NpmVersionProbeResult };
 
-/** Outcome of a version probe; `errorCode` is set when the failure carried one. */
-interface ProbeResult {
-  version: string;
-  errorCode?: string;
-}
-
-/**
- * Classifies an `execFile` failure. String `err.code` values (`ENOENT`,
- * `EINVAL`, ...) pass through. A timeout surfaces as `code: null` with
- * `killed: true`, mapped to `ETIMEDOUT`; a non-zero exit carries a numeric
- * `code`, mapped to `EEXIT`.
- */
-function getErrnoCode(err: unknown): string | undefined {
-  if (typeof err !== 'object' || err === null) {
-    return undefined;
-  }
-  const { code, killed } = err as { code?: unknown; killed?: unknown };
-  if (typeof code === 'string') {
-    return code;
-  }
-  if (killed === true) {
-    return 'ETIMEDOUT';
-  }
-  return typeof code === 'number' ? 'EEXIT' : undefined;
-}
-
-/**
- * Run a tiny `<binary> <args>` probe (default `--version`) with a hard
- * timeout. Resolves `{ version }` with stdout trimmed, or
- * `{ version: 'unknown', errorCode }` on any failure (including timeout and
- * synchronous throws), with `errorCode` present when the failure carried one.
- * Helper kept inline (rather than `const probeVersion = promisify(execFile)`)
- * so a `vi.mock('node:child_process', { execFile: vi.fn() })` test can
- * override each call individually — the promisified value would otherwise
- * capture the original `execFile` reference at module load.
- */
-function probeVersion(
-  binary: string,
-  args: readonly string[] = ['--version'],
-  timeoutMs: number = VERSION_PROBE_TIMEOUT_MS,
-): Promise<ProbeResult> {
-  return new Promise<ProbeResult>((resolve) => {
-    const fail = (err: unknown, how: string) => {
-      const errorCode = getErrnoCode(err);
-      debugLogger.debug(
-        `Version probe ${how} for ${binary} ${args.join(' ')}: ${errorCode ?? (err instanceof Error ? err.message : String(err))}`,
-      );
-      resolve({ version: 'unknown', errorCode });
-    };
-    try {
-      execFile(
-        binary,
-        args,
-        { timeout: timeoutMs, encoding: 'utf-8' },
-        (err, stdout) => {
-          if (err) {
-            fail(err, 'failed');
-            return;
-          }
-          const trimmed = typeof stdout === 'string' ? stdout.trim() : '';
-          resolve({ version: trimmed || 'unknown' });
-        },
-      );
-    } catch (err) {
-      fail(err, 'threw synchronously');
-    }
-  });
-}
-
-/**
- * On Windows, standard Node.js distributions ship `npm.cmd` / `npm.ps1`
- * instead of `npm.exe`, so shell-less `execFile('npm', ...)` fails with
- * `ENOENT` (libuv only appends `.exe`), while `execFile('npm.cmd', ...)`
- * throws `EINVAL` since CVE-2024-27980 and `shell: true` triggers `DEP0190`.
- * Resolve `npm-cli.js` directly so we can probe it with `process.execPath`
- * without invoking a shell.
- *
- * Resolution order:
- * 1. `npm_execpath` (non-heuristic: names the exact npm that launched us,
- *    guarded to `npm-cli.js` and distinct from our own entrypoint).
- * 2. All case-variants of `PATH` (intentionally ahead of the `execPath`
- *    sibling so `/doctor` reports the npm a user's shell resolves).
- * 3. Sibling of `process.execPath` using shared `WINDOWS_NPM_CLI_SEGMENTS`.
- */
-function resolveWindowsNpmCliPath(): string | null {
-  const npmExecPath = process.env['npm_execpath'];
-  const currentEntrypoint = process.argv[1]
-    ? path.resolve(process.argv[1])
-    : null;
-  if (
-    npmExecPath &&
-    /(?:^|[/\\])npm-cli\.js$/i.test(npmExecPath) &&
-    path.resolve(npmExecPath) !== currentEntrypoint &&
-    fs.existsSync(npmExecPath)
-  ) {
-    debugLogger.debug(
-      `Resolved Windows npm-cli.js from npm_execpath: ${npmExecPath}`,
-    );
-    return npmExecPath;
-  }
-
-  for (const [key, pathEntry] of Object.entries(process.env)) {
-    if (key.toLowerCase() !== 'path' || !pathEntry) {
-      continue;
-    }
-    for (const rawDir of pathEntry.split(';')) {
-      const dir = rawDir.trim().replace(/^"(.*)"$/, '$1');
-      if (!dir) {
-        continue;
-      }
-      if (fs.existsSync(path.join(dir, 'npm.cmd'))) {
-        const candidate = path.join(dir, ...WINDOWS_NPM_CLI_SEGMENTS);
-        if (fs.existsSync(candidate)) {
-          debugLogger.debug(
-            `Resolved Windows npm-cli.js from ${key}: ${candidate}`,
-          );
-          return candidate;
-        }
-      }
-    }
-  }
-
-  const execSibling = path.join(
-    path.dirname(process.execPath),
-    ...WINDOWS_NPM_CLI_SEGMENTS,
-  );
-  if (fs.existsSync(execSibling)) {
-    debugLogger.debug(
-      `Resolved Windows npm-cli.js alongside process.execPath: ${execSibling}`,
-    );
-    return execSibling;
-  }
-
-  debugLogger.debug('Resolved Windows npm-cli.js: <not found>');
-  return null;
-}
-
-export interface NpmVersionProbeResult extends ProbeResult {
-  resolutionFailed?: boolean;
-}
-
-/**
- * Probes the NPM version and returns structured failure diagnostics so callers
- * like `/doctor` can distinguish not-found (`ENOENT`), timeout (`ETIMEDOUT`),
- * Windows `npm-cli.js` resolution failure, and other probe errors.
- */
+// Local delegating wrappers (not `export { … } from …`) so that
+// `vi.mock('../systemInfo.js')` still auto-mocks these bindings: a re-export
+// is not a local definition, so the existing `doctorChecks` mock would stop
+// intercepting the version probes.
 export async function probeNpmVersion(): Promise<NpmVersionProbeResult> {
-  const startedAt = Date.now();
-  const direct = await probeVersion('npm');
-  if (
-    direct.version !== 'unknown' ||
-    process.platform !== 'win32' ||
-    (direct.errorCode !== 'ENOENT' && direct.errorCode !== 'EINVAL')
-  ) {
-    return direct;
-  }
-  const remainingTimeoutMs =
-    VERSION_PROBE_TIMEOUT_MS - (Date.now() - startedAt);
-  if (remainingTimeoutMs <= 0) {
-    return { version: 'unknown', errorCode: 'ETIMEDOUT' };
-  }
-  const npmCliPath = resolveWindowsNpmCliPath();
-  if (!npmCliPath) {
-    return {
-      version: 'unknown',
-      errorCode: direct.errorCode,
-      resolutionFailed: true,
-    };
-  }
-  return probeVersion(
-    process.execPath,
-    [npmCliPath, '--version'],
-    remainingTimeoutMs,
-  );
+  return probeNpmVersionFromServe();
 }
 
-/**
- * Gets the NPM version, handling cases where npm might not be available.
- * Returns 'unknown' if npm command fails, is not found, or exceeds the
- * version-probe timeout.
- */
-export async function getNpmVersion(): Promise<string> {
-  return (await probeNpmVersion()).version;
-}
-
-/**
- * Gets the Git version, handling cases where git might not be available.
- * Returns 'unknown' if git command fails, is not found, or exceeds the
- * version-probe timeout.
- */
 export async function getGitVersion(): Promise<string> {
-  return (await probeVersion('git')).version;
+  return getGitVersionFromServe();
+}
+
+export async function getNpmVersion(): Promise<string> {
+  return getNpmVersionFromServe();
 }
 
 /**

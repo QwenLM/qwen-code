@@ -10,7 +10,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
 import { promisify } from 'node:util';
+import { WINDOWS_NPM_CLI_SEGMENTS } from '@qwen-code/serve/support/utils/version-probes.js';
 import { getNpmNodePath } from './npm-runtime.js';
+
+export { WINDOWS_NPM_CLI_SEGMENTS };
 
 export enum PackageManager {
   NPM = 'npm',
@@ -24,13 +27,6 @@ export enum PackageManager {
   NPX = 'npx',
   UNKNOWN = 'unknown',
 }
-
-export const WINDOWS_NPM_CLI_SEGMENTS = [
-  'node_modules',
-  'npm',
-  'bin',
-  'npm-cli.js',
-] as const;
 
 export function getNpmCliPath(
   nodePath = getNpmNodePath(),

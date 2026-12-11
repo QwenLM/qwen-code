@@ -49,6 +49,7 @@ jobs:
       contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
     permissions:
       contents: 'read'
+      issues: 'read'
       pull-requests: 'read'
       statuses: 'write'
     uses: './.github/workflows/approval-gate.yml'
@@ -2212,7 +2213,7 @@ jobs:
           files="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}/files" --paginate --jq '.[].filename')"
           # Only drive the app for PRs that touch a user-facing/TUI surface;
           # otherwise a real-user test has nothing to exercise (e.g. CI-only PRs).
-          if printf '%s\n' "$files" | grep -qE 'packages/cli/src/ui/|packages/cli/.*\.tsx$|windowTitle|packages/web-shell/client/'; then
+          if printf '%s\n' "$files" | grep -qE 'packages/cli/src/ui/|packages/cli/.*\.tsx$|windowTitle|packages/web-shell/client/|packages/serve/src/support/utils/escape-ansi-ctrl-codes'; then
             echo "decision=run" >> "$GITHUB_OUTPUT"
           else
             echo "::notice::PR #${PR_NUMBER} touches no TUI surface; tmux testing is not applicable."
@@ -3244,7 +3245,7 @@ jobs:
     # Cost of the raise, stated so it is a decision and not a surprise: a
     # verify run now occupies one ECS slot for up to ~6.8h instead of 3.7h.
     timeout-minutes: 405
-    # Dedicated verify pool (hz14-hz16, 60 slots). Its runners carry EXACTLY
+    # Dedicated verify pool (hz14/hz16, 30 slots). Its runners carry EXACTLY
     # ONE label, `ecs-verify-pr`: the default self-hosted/Linux/X64 set is not
     # on them, so the four-label form the triage and tmux jobs use would match
     # nothing and queue forever. The single-label form is also the strictly

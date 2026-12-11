@@ -178,6 +178,8 @@ export const MOD_GUEST_FACTORY = String.raw`
       session: {
         cwd: () => invoke('session.cwd', {}),
         id: () => invoke('session.id', {}),
+        identity: () => invoke('session.identity', {}),
+        messages: (args = {}) => invoke('session.messages', args),
         model: () => invoke('session.model', {}),
         root: () => invoke('session.root', {}),
         surface: () => invoke('session.surface', {}),

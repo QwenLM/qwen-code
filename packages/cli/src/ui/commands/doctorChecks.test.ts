@@ -151,6 +151,8 @@ describe('runDoctorChecks', () => {
     vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
       version: 'unknown',
       errorCode: 'EEXIT',
+      exitCode: 1,
+      stderr: 'npm: could not determine executable to run',
     });
     const eexitRes = (await runDoctorChecks(mockContext)).find(
       (r) => r.name === 'npm version',
@@ -158,6 +160,21 @@ describe('runDoctorChecks', () => {
     expect(eexitRes.status).toBe('warn');
     expect(eexitRes.message).toBe('probe failed');
     expect(eexitRes.detail).toContain('EEXIT');
+    expect(eexitRes.detail).toContain('exit 1');
+    expect(eexitRes.detail).toContain(
+      'npm: could not determine executable to run',
+    );
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
+      errorCode: 'ESIGNAL',
+    });
+    const signalRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(signalRes.status).toBe('warn');
+    expect(signalRes.message).toBe('probe failed');
+    expect(signalRes.detail).toContain('ESIGNAL');
   });
 
   it('should fail auth check when auth is not configured', async () => {
