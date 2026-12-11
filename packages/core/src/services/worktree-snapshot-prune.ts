@@ -264,24 +264,31 @@ export async function pruneWorktreeSnapshots(
   const removedSessions = new Set<string>();
   const kept: SnapshotGroup[] = [];
 
-  const removeGroup = async (group: SnapshotGroup): Promise<boolean> => {
-    let anyRemoved = false;
+  const removeGroup = async (group: SnapshotGroup): Promise<number> => {
+    let groupFreedBytes = 0;
+    let groupUnlinked = 0;
+    let allRemoved = true;
     for (const file of group.files) {
       try {
         await fs.unlink(file.filePath);
         removedFiles += 1;
+        groupUnlinked += 1;
         freedBytes += file.size;
-        anyRemoved = true;
-      } catch {
-        // Ignore ENOENT / transient unlink errors.
+        groupFreedBytes += file.size;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          allRemoved = false;
+        }
       }
     }
-    if (anyRemoved) {
+    if (groupUnlinked > 0) {
       removedGroups += 1;
+    }
+    if (allRemoved) {
       removedGroupSet.add(group);
       removedSessions.add(group.sessionId);
     }
-    return anyRemoved;
+    return groupFreedBytes;
   };
 
   // Phase 1: age-based pruning (respecting grace window).
@@ -323,8 +330,9 @@ export async function pruneWorktreeSnapshots(
         });
       for (const group of eligible) {
         if (totalBytes <= maxTotalBytes) break;
-        if (await removeGroup(group)) {
-          totalBytes -= group.totalBytes;
+        const freed = await removeGroup(group);
+        if (freed > 0) {
+          totalBytes -= freed;
         }
       }
     }
