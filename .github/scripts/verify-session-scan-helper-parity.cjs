@@ -19,56 +19,15 @@ const runHelper = (bin, args, opts = {}) =>
   execPrefix
     ? execFileSync(execPrefix, [bin, ...args], opts)
     : execFileSync(bin, args, opts);
-const crateDir = 'packages/core/vendor/session-scan';
-const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
-const srcFiles = ['Cargo.toml', 'Cargo.lock'];
-for (const manifest of srcFiles) {
-  const mst = fs.lstatSync(path.join(crateDir, manifest));
-  assert.equal(
-    mst.isSymbolicLink() || !mst.isFile(),
-    false,
-    `non-regular manifest ${manifest}`,
-  );
-}
-const srcRoot = path.join(crateDir, 'src');
-const srcRootSt = fs.lstatSync(srcRoot);
-assert.equal(
-  srcRootSt.isSymbolicLink() || !srcRootSt.isDirectory(),
-  false,
-  'src/ must be a regular directory',
-);
-const walkSrc = (absDir, relDir) => {
-  for (const entry of fs.readdirSync(absDir).sort(cmp)) {
-    const absPath = path.join(absDir, entry);
-    const relPath = `${relDir}/${entry}`;
-    const st = fs.lstatSync(absPath);
-    assert.equal(
-      st.isSymbolicLink(),
-      false,
-      `symlink not allowed in ${relPath}`,
-    );
-    if (st.isDirectory()) walkSrc(absPath, relPath);
-    else if (st.isFile() && entry.endsWith('.rs')) srcFiles.push(relPath);
-  }
-};
-walkSrc(srcRoot, 'src');
-srcFiles.sort(cmp);
-assert.ok(srcFiles.includes('src/main.rs'), 'missing src/main.rs');
-assert.ok(
-  srcFiles.filter((f) => f.endsWith('.rs')).length > 1,
-  'expected modular Rust sources',
-);
-const shaHash = crypto.createHash('sha256');
-for (const relPath of srcFiles) {
-  const content = fs.readFileSync(path.join(crateDir, relPath));
-  shaHash.update(relPath, 'utf8');
-  shaHash.update('\0');
-  shaHash.update(String(content.byteLength), 'utf8');
-  shaHash.update('\0');
-  shaHash.update(content);
-  shaHash.update('\0');
-}
-const expectedSha = shaHash.digest('hex');
+// Ask the build script for the digest instead of re-deriving it: it owns the
+// framing, the fail-closed source-tree guards and the exclusion of trailing
+// test modules. A second copy here is how that exclusion would drift.
+const expectedSha = execFileSync(
+  process.execPath,
+  ['scripts/build_session_scan.mjs', '--print-source-sha256'],
+  { encoding: 'utf8', timeout: helperTimeout },
+).trim();
+assert.match(expectedSha, /^[0-9a-f]{64}$/, 'build script printed no digest');
 
 const rebuiltSha = runHelper(rebuilt, ['--source-sha256'], {
   encoding: 'utf8',

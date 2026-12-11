@@ -526,10 +526,7 @@ import {
   resolveSessionReferences,
   SessionReferenceScope,
 } from '../../runtime/session-references.js';
-import {
-  startSharedLoopRound,
-  type SharedLoopRound,
-} from '../../ui/hooks/shared-loop-round.js';
+import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
@@ -621,6 +618,7 @@ import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
   runAcpToolBatch,
+  startAcpSharedLoopRound,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import {
@@ -9139,25 +9137,13 @@ export class Session implements SessionContext {
           debugLogger.debug(
             `round in its own runAgentLoop call (prompt ${request.promptId})`,
           );
-          const loop = startSharedLoopRound(
-            this.config.getLlmClient(),
+          const loop = startAcpSharedLoopRound({
+            config: this.config,
             request,
-            {
-              config: this.config,
-              signal: roundSignal,
-              // Cancellation intent must settle before ACP decides whether an
-              // interrupted question batch belongs in the durable transcript.
-              deferRecording:
-                this.config.getRestoreAskUserQuestion?.() === true,
-              useEventBus:
-                this.config.isEventBusAgentLoopEnabled?.('acp') === true,
-              // The next prompt waits for this one, so a cancelled batch's
-              // tools must stop first; a Managed session waits for its Runtime.
-              waitForCancelledToolBatch:
-                this.config.getSessionExecutionEngine?.() !== 'managed',
-              onModelEvent: host.onModelEvent!,
-            },
-          );
+            signal: roundSignal,
+            hasModToolHooks: this.mods?.hasToolHooks === true,
+            onModelEvent: host.onModelEvent!,
+          });
           round.onLoop(loop);
           return loop.model;
         }

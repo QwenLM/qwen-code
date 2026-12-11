@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Part, PartListUnion } from '@google/genai';
+import type { Content, Part, PartListUnion } from '@google/genai';
 import { codeModeFields } from '@qwen-code/qwen-code-core/code-mode/tool-call-runtime.js';
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
@@ -41,6 +41,11 @@ import {
 const debugLogger = createDebugLogger('SESSION_REFERENCES');
 const MAX_REFERENCES = 16;
 export const READ_SESSION_TOOL_NAME = 'read_session';
+const READ_SESSION_CODE_MODE = `tools.${READ_SESSION_TOOL_NAME} via exec`;
+const REFERENCE_OPEN = '<qwen:session-references>';
+const REFERENCE_CLOSE = '</qwen:session-references>';
+const REFERENCE_INSTRUCTION =
+  'with the session_id to read a referenced session before relying on its history.';
 
 export type SessionReference = { session_id: string; title?: string };
 
@@ -263,20 +268,47 @@ export function createSessionReferencePart(
 ): Part {
   const tool =
     config.getToolMode?.() === ToolMode.CodeModeOnly
-      ? 'tools.read_session via exec'
+      ? READ_SESSION_CODE_MODE
       : READ_SESSION_TOOL_NAME;
   const part = {
     text: [
-      '<qwen:session-references>',
-      `Use ${tool} with the session_id to read a referenced session before relying on its history.`,
+      REFERENCE_OPEN,
+      `Use ${tool} ${REFERENCE_INSTRUCTION}`,
       escapeJsonTagCharacters(
         JSON.stringify(references.map(({ session_id }) => ({ session_id }))),
       ),
-      '</qwen:session-references>',
+      REFERENCE_CLOSE,
     ].join('\n'),
   };
   referenceParts.set(part, references);
   return part;
+}
+
+export function expireSessionReferencesInHistory(history: Content[]): boolean {
+  let changed = false;
+  for (const message of history) {
+    if (message.role !== 'user') continue;
+    for (const part of message.parts ?? []) {
+      if (!part.text?.startsWith(REFERENCE_OPEN + '\n')) continue;
+      const [, instruction, ids, close, extra] = part.text.split('\n');
+      if (
+        close !== REFERENCE_CLOSE ||
+        extra !== undefined ||
+        !ids?.startsWith('[{"session_id":') ||
+        (instruction !==
+          `Use ${READ_SESSION_TOOL_NAME} ${REFERENCE_INSTRUCTION}` &&
+          instruction !==
+            `Use ${READ_SESSION_CODE_MODE} ${REFERENCE_INSTRUCTION}`)
+      ) {
+        continue;
+      }
+      part.text =
+        'These session references expired. Ask the user to mention them again if their history is needed.\n' +
+        ids;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 export class SessionReferenceScope {

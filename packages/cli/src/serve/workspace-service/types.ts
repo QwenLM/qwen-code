@@ -94,6 +94,7 @@ export interface WorkspaceRequestContext {
 export type QueryWorkspaceStatusFn = <T>(
   method: string,
   idle: () => T,
+  params?: Record<string, unknown>,
 ) => Promise<T>;
 
 /**
@@ -604,6 +605,7 @@ export interface DaemonWorkspaceServiceDeps {
    * instead of querying the ACP child.
    */
   workspaceProvidersStatusProvider?: WorkspaceProvidersStatusProvider;
+  workspaceModelPreferences?: boolean;
 
   /**
    * Daemon-local skill enumeration. Used as a fallback for

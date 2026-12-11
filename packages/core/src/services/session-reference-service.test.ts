@@ -175,22 +175,40 @@ describe('SessionReferenceService', () => {
     expect(res.text).toContain('[tool: grep — ok]');
   });
 
-  it('caps escaped UTF-8 output and retains the newest text and cursor', async () => {
-    const { res } = await resolveS1(
-      [
-        user('old turn'),
-        assistant(modelText('<大🙂'.repeat(6_000) + ' latest')),
-      ],
-      'older-page',
-    );
-    expect(Buffer.byteLength(res.text)).toBeLessThanOrEqual(8_000);
-    expect(res.truncated).toBe(true);
-    expect(JSON.parse(res.text)).toMatchObject({
-      excerpt: expect.stringContaining('latest'),
-      next_cursor: 'older-page',
-      truncated: true,
+  it('fits escaped UTF-8 and returns every character before advancing to older records', async () => {
+    const longReply = '<大🙂'.repeat(6_000) + ' latest';
+    const readSessionReferencePage = vi.fn().mockResolvedValue({
+      records: [user('old turn'), assistant(modelText(longReply))],
+      getCurrentCursor: () => 'current-page',
+      nextCursor: 'older-page',
     });
-    expect(res.text).not.toContain('old turn');
+    const service = new SessionReferenceService({ readSessionReferencePage });
+    const signal = new AbortController().signal;
+    const excerpts: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 20; i++) {
+      const page = await service.readPage('s1', cursor, signal);
+      expect(Buffer.byteLength(page.text)).toBeLessThanOrEqual(8_000);
+      const result = JSON.parse(page.text);
+      expect(result.next_cursor).toBe(page.nextCursor);
+      expect(result.truncated).toBe(page.truncated);
+      excerpts.push(result.excerpt);
+      cursor = page.nextCursor;
+      if (cursor === 'older-page') {
+        expect(page.truncated).toBe(false);
+        break;
+      }
+      expect(page.truncated).toBe(true);
+      expect(cursor).toMatch(/^current-page\.[1-9]\d*$/);
+    }
+    expect(excerpts[0]).toContain('latest');
+    expect(cursor).toBe('older-page');
+    expect(excerpts.reverse().join('')).toBe(
+      `User: old turn\nAssistant: ${longReply}`,
+    );
+    expect(readSessionReferencePage.mock.calls.slice(1)).toEqual(
+      excerpts.slice(1).map(() => ['s1', 'current-page', signal]),
+    );
   });
 
   it('returns a valid empty page for records with no visible text', async () => {

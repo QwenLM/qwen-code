@@ -23,6 +23,11 @@ import {
 } from './session-scanner.js';
 import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
+  extractCreationMetadataFromRecords,
+  extractSessionSourceFromTail,
+  type SessionCreationMetadata,
+} from './session-creation-metadata.js';
+import {
   readSessionReferenceHead,
   readSessionReferencePageRecords,
 } from './session-reference-service.js';
@@ -62,6 +67,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
+import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -91,8 +97,6 @@ import {
 import type {
   ChatRecord,
   CustomTitleRecordPayload,
-  FileHistorySnapshotRecordPayload,
-  MicrocompactionRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
@@ -135,10 +139,14 @@ import {
   isRestorablePersistedArtifact,
   type PersistedSessionArtifact,
   rebuildSessionArtifactSnapshot,
-  remapSessionArtifactPayloadForFork,
   selectActiveSideArtifactRecordUuids,
   type RebuiltSessionArtifactSnapshot,
 } from './session-artifact-persistence.js';
+import {
+  remapForkPromptId,
+  remapSnapshotPromptId,
+  remapSystemPayloadForFork,
+} from './session-fork-record-remap.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
   readDeletedTelemetryIds,
@@ -354,12 +362,6 @@ export interface SessionListItem {
 }
 
 export type SessionArchiveState = 'active' | 'archived';
-
-interface SessionCreationMetadata {
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-}
 
 export type SessionLocation = SessionArchiveState | 'conflict' | undefined;
 
@@ -2079,6 +2081,7 @@ export class SessionService {
           );
         }
       }
+      removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
     }
   }
 
@@ -2610,53 +2613,6 @@ export class SessionService {
     return managed ?? readSessionTitleInfoFromFileSync(filePath, tailBuffer);
   }
 
-  /**
-   * Extracts the `parent_session` record's `parentSessionId` from records
-   * ALREADY read for the listing (the first {@link MAX_PROMPT_SCAN_LINES}), or
-   * undefined when the session has no parent. The record is written once right
-   * after the sub-session is created — before any prompt — so it is reliably
-   * within that window. No extra file open, unlike the title (which re-anchors
-   * at EOF and needs its own tail-then-head scan).
-   */
-  private extractCreationMetadataFromRecords(
-    records: ChatRecord[],
-  ): SessionCreationMetadata {
-    let parentSessionId: string | undefined;
-    let sourceType: string | undefined;
-    let sourceId: string | undefined;
-    for (const record of records) {
-      if (record.type === 'system' && record.subtype === 'parent_session') {
-        const payload = record.systemPayload as
-          | { parentSessionId?: unknown }
-          | undefined;
-        if (
-          parentSessionId === undefined &&
-          typeof payload?.parentSessionId === 'string'
-        ) {
-          parentSessionId = payload.parentSessionId;
-        }
-      }
-      if (record.type === 'system' && record.subtype === 'session_source') {
-        const payload = record.systemPayload as
-          | { sourceType?: unknown; sourceId?: unknown }
-          | undefined;
-        if (
-          sourceType === undefined &&
-          typeof payload?.sourceType === 'string'
-        ) {
-          sourceType = payload.sourceType;
-          sourceId =
-            typeof payload.sourceId === 'string' ? payload.sourceId : undefined;
-        }
-      }
-    }
-    return {
-      ...(parentSessionId ? { parentSessionId } : {}),
-      ...(sourceType ? { sourceType } : {}),
-      ...(sourceId !== undefined ? { sourceId } : {}),
-    };
-  }
-
   private extractCreationMetadataFromFile(
     filePath: string,
     records: ChatRecord[],
@@ -2665,7 +2621,7 @@ export class SessionService {
     catalogTailSource?: CatalogTranscriptMetadata['source'],
     verifiedFile?: { fd: number; size: number },
   ): SessionCreationMetadata {
-    const metadata = this.extractCreationMetadataFromRecords(records);
+    const metadata = extractCreationMetadataFromRecords(records);
     if (metadata.sourceType !== undefined) return metadata;
 
     const tailSource =
@@ -2715,7 +2671,7 @@ export class SessionService {
         firstSegmentIsPartial = peek[0] !== 0x0a;
       }
 
-      return this.extractSessionSourceFromTail(
+      return extractSessionSourceFromTail(
         buffer.toString('utf8', 0, bytesRead),
         firstSegmentIsPartial,
       );
@@ -2730,38 +2686,6 @@ export class SessionService {
         }
       }
     }
-  }
-
-  private extractSessionSourceFromTail(
-    tail: string,
-    firstSegmentIsPartial: boolean,
-  ): { sourceType?: string; sourceId?: string } {
-    const lines = tail.split('\n');
-    const start = firstSegmentIsPartial ? 1 : 0;
-    for (let i = lines.length - 1; i >= start; i--) {
-      const trimmed = lines[i].trim();
-      if (!trimmed) continue;
-      let record: ChatRecord;
-      try {
-        record = JSON.parse(trimmed) as ChatRecord;
-      } catch {
-        continue;
-      }
-      if (record.type !== 'system' || record.subtype !== 'session_source') {
-        continue;
-      }
-      const payload = record.systemPayload as
-        | { sourceType?: unknown; sourceId?: unknown }
-        | undefined;
-      if (typeof payload?.sourceType !== 'string') continue;
-      return {
-        sourceType: payload.sourceType,
-        ...(typeof payload.sourceId === 'string'
-          ? { sourceId: payload.sourceId }
-          : {}),
-      };
-    }
-    return {};
   }
 
   /**
@@ -2998,9 +2922,7 @@ export class SessionService {
   private hasSufficientCatalogHead(records: ChatRecord[]): boolean {
     if (records.length === 0) return false;
     if (!this.extractFirstPromptFromRecords(records)) return false;
-    return (
-      this.extractCreationMetadataFromRecords(records).sourceType !== undefined
-    );
+    return extractCreationMetadataFromRecords(records).sourceType !== undefined;
   }
 
   private async readCatalogTranscript(
@@ -3064,7 +2986,7 @@ export class SessionService {
       }
 
       const tail = buffer.toString('utf8', tailOffset, tailEnd);
-      const source = this.extractCreationMetadataFromRecords(records);
+      const source = extractCreationMetadataFromRecords(records);
       if (
         source.sourceType === undefined &&
         (!headComplete ||
@@ -3076,7 +2998,7 @@ export class SessionService {
       ) {
         Object.assign(
           source,
-          this.extractSessionSourceFromTail(
+          extractSessionSourceFromTail(
             tail,
             tailOffset > 0 && buffer[tailOffset - 1] !== 0x0a,
           ),
@@ -6855,9 +6777,12 @@ export class SessionService {
       const firstRecord = records[0];
 
       if (
+        typeof firstRecord.sessionId !== 'string' ||
+        typeof firstRecord.cwd !== 'string' ||
         !(await this.sessionBelongsToCurrentProject(
           firstRecord.sessionId,
           firstRecord.cwd,
+          reference?.signal,
         ))
       ) {
         continue;
@@ -7034,169 +6959,6 @@ export class SessionService {
       return true;
     }
   }
-}
-
-function remapForkPromptId(
-  promptId: string,
-  sourceSessionId: string,
-  newSessionId: string,
-): string {
-  const sourcePrefix = `${sourceSessionId}########`;
-  if (!promptId.startsWith(sourcePrefix)) {
-    return promptId;
-  }
-  return `${newSessionId}########${promptId.slice(sourcePrefix.length)}`;
-}
-
-function remapSnapshotPromptId(
-  snapshot: FileHistorySnapshot,
-  sourceSessionId: string,
-  newSessionId: string,
-): FileHistorySnapshot {
-  return {
-    ...snapshot,
-    promptId: remapForkPromptId(
-      snapshot.promptId,
-      sourceSessionId,
-      newSessionId,
-    ),
-  };
-}
-
-function remapFileHistorySnapshotPayload(
-  payload: ChatRecord['systemPayload'],
-  sourceSessionId: string,
-  newSessionId: string,
-): ChatRecord['systemPayload'] {
-  const filePayload = payload as FileHistorySnapshotRecordPayload | undefined;
-  if (!Array.isArray(filePayload?.snapshots)) return payload;
-
-  try {
-    const snapshots = deserializeSnapshots(filePayload.snapshots).map(
-      (snapshot) =>
-        serializeSnapshot(
-          remapSnapshotPromptId(snapshot, sourceSessionId, newSessionId),
-        ),
-    );
-    return { snapshots };
-  } catch {
-    return payload;
-  }
-}
-
-function remapSystemPayloadForFork(
-  record: ChatRecord,
-  sourceSessionId: string,
-  newSessionId: string,
-  remappedArtifactIds: Map<string, string>,
-): ChatRecord['systemPayload'] {
-  if (record.type !== 'system') return record.systemPayload;
-  const remapPromptId = (promptId: string) =>
-    remapForkPromptId(promptId, sourceSessionId, newSessionId);
-  if (record.subtype === 'chat_compression') {
-    const payload = record.systemPayload as
-      | { promptIds?: Array<string | null> }
-      | undefined;
-    if (!Array.isArray(payload?.promptIds)) return record.systemPayload;
-    return {
-      ...(payload ?? {}),
-      promptIds: payload.promptIds.map((promptId) =>
-        typeof promptId === 'string' ? remapPromptId(promptId) : promptId,
-      ),
-    } as ChatRecord['systemPayload'];
-  }
-  if (record.subtype === 'microcompaction') {
-    const payload = record.systemPayload as
-      | MicrocompactionRecordPayload
-      | undefined;
-    if (!Array.isArray(payload?.edits)) return record.systemPayload;
-    return {
-      edits: payload.edits.map((edit) =>
-        typeof edit?.promptId === 'string'
-          ? { ...edit, promptId: remapPromptId(edit.promptId) }
-          : edit,
-      ),
-    };
-  }
-  if (record.subtype === 'file_history_snapshot') {
-    return remapFileHistorySnapshotPayload(
-      record.systemPayload,
-      sourceSessionId,
-      newSessionId,
-    );
-  }
-  if (record.subtype === 'ui_telemetry') {
-    let payload = record.systemPayload as
-      | { uiEvent?: Record<string, unknown>; rootAgentPromptId?: string }
-      | undefined;
-    if (typeof payload?.rootAgentPromptId === 'string') {
-      payload = {
-        ...payload,
-        rootAgentPromptId: remapPromptId(payload.rootAgentPromptId),
-      };
-    }
-    if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
-      const event = payload!.uiEvent!;
-      return {
-        ...payload,
-        uiEvent: {
-          ...event,
-          sessionId: newSessionId,
-          ...(event['event.name'] === 'request_lifecycle' ||
-          event['event.name'] === 'hook_lifecycle'
-            ? {
-                promptId:
-                  typeof event['promptId'] === 'string' &&
-                  event['promptId'].startsWith(`${sourceSessionId}#`)
-                    ? `${newSessionId}${event['promptId'].slice(sourceSessionId.length)}`
-                    : event['promptId'],
-              }
-            : {}),
-        },
-      } as unknown as ChatRecord['systemPayload'];
-    }
-    const promptId = payload?.uiEvent?.['prompt_id'];
-    const sourcePrefix = `${sourceSessionId}#`;
-    const remapEventPrompt =
-      typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
-    const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
-      | { promptId?: unknown }
-      | undefined;
-    if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
-      return {
-        ...(payload ?? {}),
-        uiEvent: {
-          ...payload?.uiEvent,
-          ...(remapEventPrompt
-            ? {
-                prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
-              }
-            : {}),
-          ...(typeof adjustment?.promptId === 'string'
-            ? {
-                tool_api_overlap_adjustment: {
-                  ...adjustment,
-                  promptId: remapPromptId(adjustment.promptId),
-                },
-              }
-            : {}),
-        },
-      } as unknown as ChatRecord['systemPayload'];
-    }
-    return payload as ChatRecord['systemPayload'];
-  }
-  if (
-    record.subtype === 'session_artifact_event' ||
-    record.subtype === 'session_artifact_snapshot'
-  ) {
-    return remapSessionArtifactPayloadForFork(
-      record.systemPayload,
-      sourceSessionId,
-      newSessionId,
-      remappedArtifactIds,
-    ) as ChatRecord['systemPayload'];
-  }
-  return record.systemPayload;
 }
 
 /**

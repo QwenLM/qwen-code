@@ -105,7 +105,10 @@ import type {
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
 import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-import { startSharedLoopRound } from './shared-loop-round.js';
+import {
+  startInkSharedLoopRound,
+  type SharedLoopRound,
+} from './shared-loop-round.js';
 import type { InteractiveToolCall } from '../../services/interactive-mod-tool-scheduler.js';
 import { createInkToolExecutor } from './ink-tool-executor.js';
 import { type Part, type PartListUnion, FinishReason } from '@google/genai';
@@ -471,7 +474,7 @@ interface SharedToolBatch {
   responded: Set<string>;
   releaseReplayReservations: () => void;
   /** The round's loop call, whose batch waits for this one. */
-  loop: ReturnType<typeof startSharedLoopRound>;
+  loop: SharedLoopRound;
 }
 
 /** A shared tool batch's results, for `handleCompletedTools`. */
@@ -544,7 +547,7 @@ interface SharedModelRound {
   client: LlmClient;
   round: AgentLoopRound;
   signal: AbortSignal;
-  loop?: ReturnType<typeof startSharedLoopRound>;
+  loop?: SharedLoopRound;
 }
 
 /** Ends a shared model round from inside its event callback. */
@@ -3700,19 +3703,15 @@ export const useLlmStream = (
       flushBufferedStreamEventsRef.current.add(flushBufferedStreamEvents);
       dualOutput?.startAssistantMessage();
       try {
-        const useEventBus = config.isEventBusAgentLoopEnabled?.('ink') === true;
         debugLogger.debug(
           `[processLlmStreamEvents] model round on the shared agent loop (prompt ${source.round.promptId})`,
         );
-        source.loop = startSharedLoopRound(source.client, source.round, {
+        source.loop = startInkSharedLoopRound({
+          client: source.client,
+          round: source.round,
           config,
           signal: source.signal,
-          // The batch's tools run under the turn's signal, as the
-          // scheduler's do.
           toolSignal: signal,
-          // The TUI records only the results it sends, in its own session.
-          deferRecording: true,
-          useEventBus,
           onModelEvent: (event) => {
             const ended = handleStreamEvent(event);
             if (ended) throw new StreamProcessingEnded(ended);

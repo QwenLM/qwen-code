@@ -9,6 +9,8 @@ import type { ChatRecord } from './chatRecordingService.js';
 import type { SessionService } from './sessionService.js';
 import {
   encodeSessionTranscriptCursor,
+  getSessionTranscriptMaxLineBytes,
+  InvalidSessionTranscriptCursorError,
   SessionTranscriptPageTooLargeError,
   type SessionTranscriptReader,
 } from './session-transcript-reader.js';
@@ -16,9 +18,13 @@ import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
   readCatalogHeadWindow,
 } from './session-scanner.js';
-import { openRegularTranscriptFileWithStat } from './session-transcript-prefix-hash.js';
+import {
+  createBorrowedHandleReadStream,
+  openRegularTranscriptFileWithStat,
+} from './session-transcript-prefix-hash.js';
 import { isManagedFirstRecord } from '../utils/sessionStorageUtils.js';
 import { escapeJsonTagCharacters } from '../utils/formatters.js';
+import { readLinesWithIntegrity } from '../utils/jsonl-utils.js';
 import { projectUserTranscriptForDisplay } from '../utils/transcript-records.js';
 
 const MAX_RESULT_BYTES = 8_000;
@@ -56,8 +62,28 @@ export async function readSessionReferenceHead<T>(
       () => true,
       signal,
     );
-    if (head.status !== 'ok') return undefined;
-    return select(head.records, { fd: handle.fd, size: stats.size });
+    if (head.status === 'empty') return undefined;
+    const records =
+      head.status === 'ok'
+        ? head.records
+        : (
+            await readLinesWithIntegrity<ChatRecord>(filePath, maxLines, {
+              signal,
+              stream: createBorrowedHandleReadStream(
+                handle,
+                Math.min(
+                  stats.size,
+                  getSessionTranscriptMaxLineBytes() +
+                    CATALOG_HEAD_WINDOW_BUF_SIZE,
+                ),
+              ),
+            })
+          ).records.slice(0, maxLines);
+    const first = records[0];
+    if (!first || typeof first !== 'object' || isManagedFirstRecord(first)) {
+      return undefined;
+    }
+    return select(records, { fd: handle.fd, size: stats.size });
   } finally {
     await handle.close();
   }
@@ -70,12 +96,17 @@ export async function readSessionReferencePageRecords(
   cursor: string | undefined,
   signal: AbortSignal,
   isWorkspaceOwner: (cwd: string) => Promise<boolean>,
-): Promise<{ records: ChatRecord[]; nextCursor?: string }> {
+): Promise<{
+  records: ChatRecord[];
+  getCurrentCursor: () => string;
+  nextCursor?: string;
+}> {
   const page = await reader.readPage(sessionId, {
     ...(cursor === undefined ? { direction: 'backward' } : { cursor }),
     limit: 20,
     maxBytes: 256 * 1024,
     signal,
+    includeCurrentCursor: true,
     validateFirstRecord: (record) =>
       !isManagedFirstRecord(record) &&
       typeof record.sessionId === 'string' &&
@@ -85,6 +116,8 @@ export async function readSessionReferencePageRecords(
   });
   return {
     records: page.records,
+    getCurrentCursor: () =>
+      encodeSessionTranscriptCursor(page.currentCursorState!, projectRoot),
     ...(page.nextCursorState && {
       nextCursor: encodeSessionTranscriptCursor(
         page.nextCursorState,
@@ -92,6 +125,14 @@ export async function readSessionReferencePageRecords(
       ),
     }),
   };
+}
+
+function splitsSurrogatePair(text: string, offset: number): boolean {
+  const before = text.charCodeAt(offset - 1);
+  const after = text.charCodeAt(offset);
+  return (
+    before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff
+  );
 }
 
 export class SessionReferenceService {
@@ -107,10 +148,19 @@ export class SessionReferenceService {
     cursor: string | undefined,
     signal: AbortSignal,
   ): Promise<{ text: string; truncated: boolean; nextCursor?: string }> {
-    const { records, nextCursor } =
+    // The suffix selects how much text remains in the same signed page.
+    const [pageCursor, offset, extra] = cursor?.split('.') ?? [];
+    if (
+      (cursor && cursor.length > MAX_SESSION_REFERENCE_CURSOR_LENGTH) ||
+      (offset !== undefined && (!/^[1-9]\d*$/.test(offset) || !pageCursor)) ||
+      extra !== undefined
+    ) {
+      throw new InvalidSessionTranscriptCursorError();
+    }
+    const { records, getCurrentCursor, nextCursor } =
       await this.sessionService.readSessionReferencePage(
         sessionId,
-        cursor,
+        pageCursor,
         signal,
       );
     if (nextCursor && nextCursor.length > MAX_SESSION_REFERENCE_CURSOR_LENGTH) {
@@ -121,39 +171,66 @@ export class SessionReferenceService {
       );
     }
     const excerpt = this.recordsToLines(records).join('\n');
-    const serialize = (text: string, truncated: boolean) =>
+    const end = offset === undefined ? excerpt.length : Number(offset);
+    if (
+      !Number.isSafeInteger(end) ||
+      end > excerpt.length ||
+      splitsSurrogatePair(excerpt, end)
+    ) {
+      throw new InvalidSessionTranscriptCursorError();
+    }
+    const serialize = (
+      text: string,
+      cursor: string | undefined,
+      truncated: boolean,
+    ) =>
       escapeJsonTagCharacters(
         JSON.stringify({
-          instruction: REFERENCE_NOTICE,
+          instruction: truncated
+            ? REFERENCE_NOTICE +
+              ' The excerpt may start mid-message. Use next_cursor for earlier text.'
+            : REFERENCE_NOTICE,
           excerpt: text,
-          next_cursor: nextCursor,
+          next_cursor: cursor,
           truncated,
         }),
       );
-    if (excerpt.length <= MAX_RESULT_BYTES) {
-      const text = serialize(excerpt, false);
+    if (end <= MAX_RESULT_BYTES) {
+      const text = serialize(excerpt.slice(0, end), nextCursor, false);
       if (Buffer.byteLength(text) <= MAX_RESULT_BYTES) {
         return { text, truncated: false, nextCursor };
       }
     }
 
-    // Fit the newest text using the size of the escaped JSON. Keep the cursor
-    // intact even when the page contains one message larger than the budget.
-    const tail = Array.from(excerpt.slice(-MAX_RESULT_BYTES));
+    let start = Math.max(1, end - MAX_RESULT_BYTES);
+    if (splitsSurrogatePair(excerpt, start)) start++;
+    const tail = Array.from(excerpt.slice(start, end));
     let low = 0;
     let high = tail.length;
-    let text = serialize('', true);
+    const currentCursor = getCurrentCursor();
+    let continuation = `${currentCursor}.${end}`;
+    if (continuation.length > MAX_SESSION_REFERENCE_CURSOR_LENGTH) {
+      throw new SessionTranscriptPageTooLargeError(
+        sessionId,
+        continuation.length,
+        MAX_SESSION_REFERENCE_CURSOR_LENGTH,
+      );
+    }
+    let text = serialize('', continuation, true);
     while (low < high) {
       const length = Math.ceil((low + high) / 2);
-      const candidate = serialize(tail.slice(-length).join(''), true);
+      const suffix = tail.slice(-length).join('');
+      const cursor = `${currentCursor}.${end - suffix.length}`;
+      const candidate = serialize(suffix, cursor, true);
       if (Buffer.byteLength(candidate) <= MAX_RESULT_BYTES) {
         text = candidate;
+        continuation = cursor;
         low = length;
       } else {
         high = length - 1;
       }
     }
-    return { text, truncated: true, nextCursor };
+    return { text, truncated: true, nextCursor: continuation };
   }
 
   private recordsToLines(records: ChatRecord[]): string[] {

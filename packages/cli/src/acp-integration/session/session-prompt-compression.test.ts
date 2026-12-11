@@ -26,6 +26,7 @@ import {
   firstSentMessage,
   textParts,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -55,6 +56,7 @@ describe('Session', () => {
   describe('prompt', () => {
     describe('auto-compress', () => {
       it('runs automatic compression before sending an ACP prompt', async () => {
+        pinLegacyLoop();
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValue(createEmptyStream());
@@ -81,6 +83,7 @@ describe('Session', () => {
       });
 
       it('uses the current chat after automatic compression replaces it', async () => {
+        pinLegacyLoop();
         const compressedChat = {
           sendMessageStream: vi.fn().mockResolvedValue(createEmptyStream()),
           addHistory: vi.fn(),
@@ -124,6 +127,7 @@ describe('Session', () => {
       });
 
       it('emits an ACP-visible update when automatic compression succeeds', async () => {
+        pinLegacyLoop();
         mockLlmClient.tryCompressChat.mockResolvedValueOnce({
           originalTokenCount: 1200,
           newTokenCount: 450,
@@ -153,6 +157,7 @@ describe('Session', () => {
       });
 
       it('labels the notice as screenshot-triggered when triggerReason is image_overflow', async () => {
+        pinLegacyLoop();
         mockLlmClient.tryCompressChat.mockResolvedValueOnce({
           originalTokenCount: 1200,
           newTokenCount: 450,
@@ -183,6 +188,7 @@ describe('Session', () => {
       });
 
       it('marks estimated compression counts in the ACP notice (#9309)', async () => {
+        pinLegacyLoop();
         mockLlmClient.tryCompressChat.mockResolvedValueOnce({
           originalTokenCount: 26600,
           newTokenCount: 14500,
@@ -214,6 +220,7 @@ describe('Session', () => {
       });
 
       it('continues sending when automatic compression fails', async () => {
+        pinLegacyLoop();
         mockLlmClient.tryCompressChat.mockRejectedValueOnce(
           new Error('compression rate limited'),
         );
@@ -248,6 +255,7 @@ describe('Session', () => {
       });
 
       it('does not use global UI telemetry when compression fails before local token counts exist', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         vi.spyOn(
           core.uiTelemetryService,
@@ -281,6 +289,7 @@ describe('Session', () => {
       });
 
       it('does not drop a route-B send using a stale route-A token count after a model switch (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         // ACP model switches keep the same LlmChat instance, so only the
         // route identity changes — the chat-instance reset in the session's
@@ -326,6 +335,7 @@ describe('Session', () => {
       });
 
       it('still intercepts a same-route send whose recorded count exceeds the session token limit (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         // The route never changes, so the route-scoped cache must keep the
         // recorded count and let the gate trip exactly as it did before #9529.
@@ -367,6 +377,7 @@ describe('Session', () => {
       });
 
       it('does not drop a returning route send on a stale count after in-send compression rewrote the history (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-a';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -458,6 +469,7 @@ describe('Session', () => {
       });
 
       it('does not drop a send using another route token count (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-a';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -488,6 +500,7 @@ describe('Session', () => {
       });
 
       it('does not drop a runtime-scoped override using the active route count (#9529)', async () => {
+        pinLegacyLoop();
         const resolveForModel = setupVisionRouteOverrideMocks(mockConfig);
 
         mockLlmClient.tryCompressChat
@@ -548,6 +561,7 @@ describe('Session', () => {
       });
 
       it('records an override send usage under the override route so the next same-override send trips the gate (#9529)', async () => {
+        pinLegacyLoop();
         // Full-turn vision selector: an image turn is sent under the \0 exact
         // route override — a different route than the active one, driven
         // through fullTurnModelOverride, which Session.prompt consumes.
@@ -603,6 +617,7 @@ describe('Session', () => {
       });
 
       it('records a Stop-hook continuation usage under the continuation request route so the next same-route send trips the gate (#9529)', async () => {
+        pinLegacyLoop();
         setupVisionRouteOverrideMocks(mockConfig);
         // The Stop hook blocks the first end-turn so the over-limit usage
         // arrives on the continuation send inside #runStopContinuation; the
@@ -725,6 +740,7 @@ describe('Session', () => {
       });
 
       it('retains a returning route token count after an A-B-A switch (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-a';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -769,6 +785,7 @@ describe('Session', () => {
       });
 
       it('records a cron tick usage under the request route even if the route switches mid-stream (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-a';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -823,6 +840,7 @@ describe('Session', () => {
       });
 
       it('records a background-notification usage under the request route even if the route switches mid-stream (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-a';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -882,6 +900,7 @@ describe('Session', () => {
       });
 
       it('evicts the oldest route count once the retained-route budget is exhausted (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-0';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -954,6 +973,7 @@ describe('Session', () => {
       });
 
       it('returns cancelled when automatic compression is aborted', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat.mockImplementation(
           async (_promptId: string, _force: boolean, signal: AbortSignal) =>
@@ -1093,6 +1113,7 @@ describe('Session', () => {
       });
 
       it('surfaces an automatic compression AbortError without an aborted signal', async () => {
+        pinLegacyLoop();
         const error = new Error('compression transport aborted unexpectedly');
         error.name = 'AbortError';
         mockLlmClient.tryCompressChat.mockRejectedValueOnce(error);
@@ -1111,6 +1132,7 @@ describe('Session', () => {
       });
 
       it('uses compression token info instead of global UI telemetry for the session limit', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         vi.spyOn(
           core.uiTelemetryService,
@@ -1134,6 +1156,7 @@ describe('Session', () => {
       });
 
       it('falls back to the previous prompt token count when compression returns zero token info', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat.mockResolvedValue({
           originalTokenCount: 0,
@@ -1159,6 +1182,7 @@ describe('Session', () => {
       });
 
       it('does not gate on the pre-compression count when compressed token info is zero', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat
           .mockResolvedValueOnce({
@@ -1195,6 +1219,7 @@ describe('Session', () => {
       });
 
       it('records prompt token count instead of total token count for later session-limit checks', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat
           .mockResolvedValueOnce({
@@ -1237,6 +1262,7 @@ describe('Session', () => {
       });
 
       it('resets session-local route counts when the active chat instance changes', async () => {
+        pinLegacyLoop();
         const clearedChat = {
           sendMessageStream: vi.fn().mockResolvedValue(createEmptyStream()),
           addHistory: vi.fn(),
@@ -1320,6 +1346,7 @@ describe('Session', () => {
       });
 
       it('stops before sending when the compressed prompt exceeds the session token limit', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat.mockResolvedValueOnce({
           originalTokenCount: 1200,
@@ -1367,6 +1394,7 @@ describe('Session', () => {
       });
 
       it('stops without throwing when the token-limit diagnostic fails', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         mockLlmClient.tryCompressChat.mockResolvedValueOnce({
           originalTokenCount: 101,
@@ -1393,6 +1421,7 @@ describe('Session', () => {
       });
 
       it('also runs automatic compression before tool response follow-up sends', async () => {
+        pinLegacyLoop();
         const executeSpy = vi.fn().mockResolvedValue({
           llmContent: 'file contents',
           returnDisplay: 'file contents',
@@ -1456,6 +1485,7 @@ describe('Session', () => {
       });
 
       it.each([false, true])('keeps mid-turn input (stop=%s)', async (stop) => {
+        pinLegacyLoop();
         const text = '  please also check @session:Prior  ';
         const referenceId = '1933f6ea-19cb-4dd7-a676-3d40f5786825';
         const references = [{ session_id: referenceId, title: 'Prior' }];
@@ -3992,6 +4022,7 @@ describe('Session', () => {
       });
 
       it('records input annotations for a deferred custom advisor command', async () => {
+        pinLegacyLoop();
         vi.mocked(
           nonInteractiveCliCommands.handleSlashCommand,
         ).mockResolvedValueOnce({
@@ -4054,6 +4085,7 @@ describe('Session', () => {
       ])(
         'keeps attachments when a %s expands into a model prompt',
         async (_, kind) => {
+          pinLegacyLoop();
           vi.mocked(
             nonInteractiveCliCommands.handleSlashCommand,
           ).mockResolvedValueOnce({
@@ -4091,6 +4123,7 @@ describe('Session', () => {
       );
 
       it('does not forward attachments from built-in commands', async () => {
+        pinLegacyLoop();
         vi.mocked(
           nonInteractiveCliCommands.handleSlashCommand,
         ).mockResolvedValueOnce({
@@ -4187,6 +4220,7 @@ describe('Session', () => {
       });
 
       it('tags the stacked-skill overflow notice for channel replies', async () => {
+        pinLegacyLoop();
         const notice =
           'Only the first 5 skills were loaded. Additional /skill tokens were treated as prompt text.';
         vi.mocked(

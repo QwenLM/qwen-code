@@ -1214,6 +1214,8 @@ async function* runLivePromptEvents(
                   config,
                   duplicates: roundDuplicates,
                   useEventBus,
+                  streamingToolDispatch:
+                    !getInteractiveModSession(config)?.hasToolHooks,
                   beforeBatch: () => {
                     if (sendOptions.type === SendMessageType.Retry)
                       admitRetriedResults(client, roundDuplicates, nextPrompt);
