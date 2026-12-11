@@ -12,7 +12,7 @@
 
 先支持本地 Workspace 中处于活跃、空闲状态的共享公开根会话。接收人必须已具备该 Workspace 的 `OPERATOR` 或 `OWNER`。当前 owner 才能发起移交，只有旧数据缺少 owner 时才回退到记录的 creator。两者都查不到的会话不可移交。移交保留原 Session ID、Workspace 绑定和 creator 记录，Workspace 角色由现有授权机制管理。
 
-首版排除子会话、已有子会话的根会话、`owner-only` 会话、绑定个人记忆或定时执行的会话，使用前台 Shell 工具配置的会话，以及外部和 SSH Workspace。移交前检查排队输入、准备中或运行中的侧查询、未完成的审批或操作，以及仍保留的运行时。现有存储无法证明安全边界时，应在交付前进一步缩小支持范围。首版入口是 Managed Agent 公共 HTTP API，WebShell UI 和 ACP 入口可独立推进。
+首版排除子会话、已有子会话的根会话、`owner-only` 会话、绑定个人记忆或定时执行的会话、已有固定指令的会话、使用前台 Shell 工具配置的会话，以及外部和 SSH Workspace。移交前检查排队输入、准备中或运行中的侧查询、未完成的审批或操作，以及仍保留的运行时。现有存储无法证明安全边界时，应在交付前进一步缩小支持范围。首版入口是 Managed Agent 公共 HTTP API，WebShell UI 和 ACP 入口可独立推进。
 
 已就绪的会话工作树在同一事务中随会话一起移交。尚未移除且不处于就绪态的工作树会阻止会话移交。清理工作树仍须满足现有 Git 安全检查，且会话已结束、新 owner 具备当前有效的 Workspace 写权限。
 

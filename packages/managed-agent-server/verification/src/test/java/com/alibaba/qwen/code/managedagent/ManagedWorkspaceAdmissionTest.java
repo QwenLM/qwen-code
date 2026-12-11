@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.Attachment;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -20,6 +21,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStor
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.session.HarnessCoordinator;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
@@ -89,6 +91,9 @@ class ManagedWorkspaceAdmissionTest {
 
     @Autowired
     private ManagedAgentStore store;
+
+    @Autowired
+    private ManagedSessionStore sessionStore;
 
     @Autowired
     private ManagedAgentService service;
@@ -2608,6 +2613,43 @@ class ManagedWorkspaceAdmissionTest {
         }
 
         assertHandoverRefusedWithoutMutation(tenant, session, expectedCode);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "ACTIVE, READY, false",
+        "SEALED, RECOVERY_BLOCKED, false",
+        "SEALED, READY, true"
+    })
+    void handoverRequiresSealedReadyJournal(String state, String recoveryStatus, boolean allowed) {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id, harness_session_id,"
+                + " head_kind, state, recovery_status, writer_generation, journal_revision, committed_sequence,"
+                + " activation_epoch, gmt_create, gmt_modified)"
+                + " VALUES (?, 'ws-a', ?, ?, 'MANAGED_SESSION', ?, ?, 1, 0, 0, 0, 1, 1)",
+                tenant, session, session, state, recoveryStatus);
+
+        if (allowed) {
+            service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+            assertThat(registry.isSessionOwner(tenant, "operator2", session)).isTrue();
+        } else {
+            assertHandoverRefusedWithoutMutation(tenant, session, "session_context_busy");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {InstructionTexts.USER_KIND, InstructionTexts.WORKSPACE_KIND})
+    void handoverRefusesPinnedInstructions(String kind) {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        sessionStore.publishSessionInstructions(tenant, "ws-a", session, kind, "Keep this instruction pinned.");
+
+        assertHandoverRefusedWithoutMutation(tenant, session, "handover_unsupported");
     }
 
     @ParameterizedTest

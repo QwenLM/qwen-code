@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.CommandRecord;
@@ -88,6 +89,13 @@ final class WorkspaceSessionHandover {
             throw new ManagedAgentException(409, "session_context_busy",
                     "The Session worktree must be ready before handover.");
         }
+        // Either instruction resource freezes both layers for subsequent Harness creates.
+        if (!owner.equals(recipientActorId) && !jdbc.queryForList("SELECT 1 FROM ma_resource"
+                + " WHERE tenant_id = ? AND session_id = ? AND kind IN (?, ?) LIMIT 1 FOR UPDATE",
+                tenantId, sessionId, InstructionTexts.WORKSPACE_KIND, InstructionTexts.USER_KIND).isEmpty()) {
+            throw new ManagedAgentException(409, "handover_unsupported",
+                    "Sessions with pinned instructions do not support ownership handover.");
+        }
 
         long now = storeRows.lifecycleDatabaseTime();
         sessionCommands.insertCommand(tenantId, operation, scopedKey, requestDigest, sessionId,
@@ -138,7 +146,8 @@ final class WorkspaceSessionHandover {
                 || !jdbc.queryForList("SELECT 1 FROM ma_side_query WHERE tenant_id = ? AND session_id = ?"
                         + " AND state IN ('preparing', 'running') LIMIT 1 FOR UPDATE", tenantId, sessionId).isEmpty()
                 || !jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND session_id = ?"
-                        + " AND head_kind = 'MANAGED_SESSION' AND (state <> 'ACTIVE' OR recovery_status <> 'READY') FOR UPDATE",
+                        + " AND head_kind = 'MANAGED_SESSION'"
+                        + " AND (COALESCE(state, '') <> 'SEALED' OR COALESCE(recovery_status, '') <> 'READY') FOR UPDATE",
                         tenantId, sessionId).isEmpty()) {
             throw new ManagedAgentException(409, "session_context_busy", "The Session must be idle before handover.");
         }

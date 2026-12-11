@@ -217,6 +217,7 @@ class HostedPublicWorkspaceIT {
     private boolean approvals;
     private boolean shell;
     private String parkedShellOutcome;
+    private boolean handoverIdleRelease;
     private String parkingSlice;
     private HostedLifecycleRelay parkingStore;
     private Process parkingReplica;
@@ -3999,6 +4000,7 @@ class HostedPublicWorkspaceIT {
     @EnabledOnOs(OS.LINUX)
     @Timeout(180)
     void transferredSessionRunsFileToolsAfterTheOriginalOwnersGrantIsRevoked() throws Exception {
+        handoverIdleRelease = true;
         var roots = boot();
         Path workspace = roots.getFirst();
         Files.createDirectory(workspace.resolve("child2"));
@@ -4008,10 +4010,16 @@ class HostedPublicWorkspaceIT {
                 "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
                 "handover-create", "actor", 202).path("id").asText();
         awaitTurn(session, null, "child", workspace);
+        // Worker release and the Hosted Harness journal seal happen independently.
         await().atMost(Duration.ofSeconds(35)).untilAsserted(() ->
                 assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session"
                         + " WHERE tenant_id = ? AND harness_session_id = ? AND session_state <> 'RELEASED'",
                         Integer.class, tenant, session)).isZero());
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() ->
+                assertThat(jdbc.queryForMap("SELECT state, recovery_status, activation_phase FROM ma_session_head"
+                        + " WHERE tenant_id = ? AND session_id = ? AND head_kind = 'MANAGED_SESSION'", tenant, session))
+                        .containsEntry("state", "SEALED").containsEntry("recovery_status", "READY")
+                        .containsEntry("activation_phase", "released"));
 
         String route = "/v1/agents/sessions/" + session;
         var handover = Map.of("recipientActorId", "operator2");
@@ -4882,7 +4890,7 @@ class HostedPublicWorkspaceIT {
                 ? "http://127.0.0.1:" + storeRelay.getAddress().getPort()
                 : parkingStore != null ? parkingStore.uri().toString()
                 : "http://127.0.0.1:" + port);
-        if (parkedShellOutcome != null || pullQuestion) {
+        if (parkedShellOutcome != null || pullQuestion || handoverIdleRelease) {
             environment.put("QWEN_E2E_IDLE_SUSPEND_MS", successor || rolling ? "60000" : "3000");
         }
         if (shellLifecycleV2 || confined) {
