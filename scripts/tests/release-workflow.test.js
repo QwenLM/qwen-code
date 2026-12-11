@@ -646,7 +646,7 @@ describe('release workflow', () => {
         // The tarball gate rides this checkout too: run from the selected
         // ref's own `scripts/`, it is missing on any ref that predates it.
         'sparse-checkout':
-          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
+          '/.github/scripts\n/.github/workflows/audio-capture-prebuilds.yml\n/scripts/assert-release-version.mjs\n/scripts/check-release-tarball-exec-bits.mjs\n/scripts/macos-codesign-check.mjs\n/scripts/publish-export-renderer-oss.js\n/scripts/release-script-utils.js\n/scripts/upload-aliyun-oss-assets.js\n/scripts/release-packages.mjs\n/scripts/workspaces.js\n/package.json\n/packages/*/package.json\n/packages/channels/*/package.json\n/integrations/*/package.json',
         'sparse-checkout-cone-mode': false,
         path: '.release-workflow',
       });
@@ -806,7 +806,10 @@ describe('release workflow', () => {
     // below, which is the rule that actually keeps logic out of the YAML.
     // The optional ECS build handoff adds artifact routing;
     // fingerprinting, source validation, and packing remain in scripts.
-    expect(workflow.split('\n').length).toBeLessThan(1160);
+    // macOS native helper signing (#19692) adds the reusable-workflow call
+    // with explicit secret mapping and two anchored artifact handoff steps;
+    // signing, notarization, and Mach-O verification live in scripts.
+    expect(workflow.split('\n').length).toBeLessThan(1230);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -6320,6 +6323,19 @@ describe('release artifact handoff', () => {
       expectedPublish: false,
     },
     {
+      name: 'failed macOS native helpers',
+      macosHelpers: 'failure',
+      expectedBuild: false,
+      expectedPublish: false,
+    },
+    {
+      name: 'skip tests cannot bypass macOS helper signing failure',
+      macosHelpers: 'failure',
+      skip: 'true',
+      expectedBuild: false,
+      expectedPublish: false,
+    },
+    {
       name: 'failed handoff',
       build: 'failure',
       expectedBuild: true,
@@ -6347,6 +6363,7 @@ describe('release artifact handoff', () => {
       integration_none: { result: 'success' },
       integration_docker: { result: 'success' },
       audio_capture_prebuilds: { result: scenario.audio ?? 'success' },
+      macos_native_helpers: { result: scenario.macosHelpers ?? 'success' },
       build_release: { result: scenario.build ?? 'success' },
     };
     const github = {
@@ -6374,6 +6391,7 @@ describe('release artifact handoff', () => {
     expect(releaseYaml.jobs.build_release.needs).toEqual([
       'prepare',
       'audio_capture_prebuilds',
+      'macos_native_helpers',
     ]);
     const publish = releaseYaml.jobs.publish;
     expect(publish.needs).toContain('build_release');
@@ -6408,8 +6426,12 @@ describe('release artifact handoff', () => {
     );
   });
 
-  it('reports audio and handoff failures, including when publishing is skipped', () => {
-    for (const dependency of ['audio_capture_prebuilds', 'build_release']) {
+  it('reports audio, macOS helper signing, and handoff failures, including when publishing is skipped', () => {
+    for (const dependency of [
+      'audio_capture_prebuilds',
+      'macos_native_helpers',
+      'build_release',
+    ]) {
       expect(releaseYaml.jobs.notify_failure.needs).toContain(dependency);
       expect(releaseYaml.jobs.notify_failure.if).toContain(
         `needs.${dependency}.result == 'failure'`,
@@ -6420,6 +6442,9 @@ describe('release artifact handoff', () => {
     }
     expect(releaseStepScript).toContain(
       'audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}',
+    );
+    expect(releaseStepScript).toContain(
+      'macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}',
     );
     expect(releaseStepScript).toContain(
       'build_release:${BUILD_RELEASE_RESULT}',

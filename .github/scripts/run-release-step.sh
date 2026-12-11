@@ -359,6 +359,12 @@ case "${step}" in
     node .release-workflow/scripts/check-release-tarball-exec-bits.mjs dist
     ;;
 
+  apply-macos-helpers)
+    node "$(dirname "$0")/../../scripts/macos-codesign-check.mjs" apply \
+      --signed-dir "${MACOS_HELPERS_DIR:?}" \
+      --vendor-dir 'packages/core/vendor'
+    ;;
+
   build-archives)
     preview_args=""
     if [[ "${OPENTUI_PREVIEW_RELEASE_ENABLED}" == "true" ]]; then
@@ -368,6 +374,9 @@ case "${step}" in
     ;;
 
   publish-packages)
+    if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
+      node "$(dirname "$0")/../../scripts/check-release-tarball-exec-bits.mjs" dist
+    fi
     native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids dist/package.json --verify-dir dist-native)"
     package_names="$(node "$(dirname "$0")/../../scripts/release-packages.mjs")"
     publish_args=(--access public "--tag=${NPM_TAG}" --no-git-checks --provenance)
@@ -394,6 +403,10 @@ case "${step}" in
       preview_args="--include-opentui-preview"
     fi
     npm run verify:installation-release -- --dir dist/standalone ${preview_args}
+    if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
+      node "$(dirname "$0")/../../scripts/macos-codesign-check.mjs" verify-standalone \
+        --dir 'dist/standalone'
+    fi
     ;;
 
   label-release-prs)
@@ -502,6 +515,7 @@ case "${step}" in
         "integration_none:${INTEGRATION_NONE_RESULT}" \
         "integration_docker:${INTEGRATION_DOCKER_RESULT}" \
         "audio_capture_prebuilds:${AUDIO_PREBUILDS_RESULT}" \
+        "macos_native_helpers:${MACOS_NATIVE_HELPERS_RESULT}" \
         "build_release:${BUILD_RELEASE_RESULT}" \
         "publish:${PUBLISH_RESULT}"; do
         name="${job%%:*}"
