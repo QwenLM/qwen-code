@@ -5,7 +5,6 @@
  */
 
 import type { AuthType, ProviderSetupInputs } from '@qwen-code/qwen-code-core';
-import type { ChannelWebhookConfigRuntime } from './deferred-channel-webhook-auth.js';
 import type { ServeAuthProviderInstallRequest, ServeOptions } from './types.js';
 
 export type CoreRuntime = typeof import('./core-runtime.js');
@@ -44,26 +43,6 @@ export function loadSettingsRuntimeModules(): Promise<{
     trustedFolders,
   }));
   return settingsRuntimePromise;
-}
-
-let channelWebhookConfigRuntimePromise:
-  | Promise<ChannelWebhookConfigRuntime>
-  | undefined;
-
-export function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
-  channelWebhookConfigRuntimePromise ??= Promise.all([
-    import('../commands/channel/runtime.js'),
-    import('../commands/channel/config-utils.js'),
-  ])
-    .then(([channelRuntime, configUtils]) => ({
-      loadChannelsConfig: channelRuntime.loadChannelsConfig,
-      parseChannelWebhookConfig: configUtils.parseChannelWebhookConfig,
-    }))
-    .catch((err: unknown) => {
-      channelWebhookConfigRuntimePromise = undefined;
-      throw err;
-    });
-  return channelWebhookConfigRuntimePromise;
 }
 
 function normalizeInstallModelIds(

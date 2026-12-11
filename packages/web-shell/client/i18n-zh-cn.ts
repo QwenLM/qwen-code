@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1791,7 +1792,7 @@ export const ZH: Messages = {
   'daemon.runtime.channelDown': '离线',
   'daemon.runtime.startingUp': '运行时启动中...',
   'daemon.runtime.startFailed': '运行时启动失败',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '消息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重启次数',
   'daemon.runtime.memory': '内存 (RSS / 堆)',
   'daemon.transport.title': '传输',
@@ -2031,9 +2032,16 @@ export const ZH: Messages = {
   'editor.connectionDisconnected': '连接已中断，请在恢复后重试。',
   'editor.sessionLoading': '会话正在加载，请稍后再发送。',
   'editor.processing': '处理中。新消息会进入队列。',
-  'editor.searchHint': 'ctrl+r 下一条 · tab 采纳 · enter 发送 · esc 取消',
+  'editor.searchHint': '↑/↓ 选择 · tab 填入 · enter 发送 · esc 取消',
   'editor.searchLabel': '历史搜索：',
   'editor.searchPlaceholder': '输入以搜索…',
+  'editor.historySection.pinned': '置顶',
+  'editor.historySection.frequent': '常用',
+  'editor.historySection.recent': '最近',
+  'editor.historyPin': '置顶',
+  'editor.historyUnpin': '取消置顶',
+  'editor.historySend': '立即发送',
+  'editor.historyDelete': '从历史中移除',
   'editor.newSessionSuggestionTitle': '这条消息看起来像新话题',
   'editor.newSessionSuggestionStart': '在新会话发送',
   'editor.btwSuggestionTitle': '这条消息看起来像顺带一问',
@@ -5388,4 +5396,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...DAEMON_STATUS_MESSAGES_ZH,
 };

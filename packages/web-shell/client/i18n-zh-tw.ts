@@ -12,6 +12,8 @@
 // The transcript build stubs this module. Exported HTML therefore falls back
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
+import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+
 type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -1661,7 +1663,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.channelDown': '離線',
   'daemon.runtime.startingUp': '執行時啟動中...',
   'daemon.runtime.startFailed': '執行時啟動失敗',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '訊息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重啟次數',
   'daemon.runtime.memory': '記憶體 (RSS / 堆)',
   'daemon.transport.title': '傳輸',
@@ -1901,9 +1903,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'editor.connectionDisconnected': '連線已中斷，請在恢復後重試。',
   'editor.sessionLoading': '會話正在載入，請稍後再傳送。',
   'editor.processing': '處理中。新訊息會進入佇列。',
-  'editor.searchHint': 'ctrl+r 下一條 · tab 採納 · enter 傳送 · esc 取消',
+  'editor.searchHint': '↑/↓ 選擇 · tab 填入 · enter 傳送 · esc 取消',
   'editor.searchLabel': '歷史搜尋：',
   'editor.searchPlaceholder': '輸入以搜尋…',
+  'editor.historySection.pinned': '置頂',
+  'editor.historySection.frequent': '常用',
+  'editor.historySection.recent': '最近',
+  'editor.historyPin': '置頂',
+  'editor.historyUnpin': '取消置頂',
+  'editor.historySend': '立即傳送',
+  'editor.historyDelete': '從歷史中移除',
   'editor.newSessionSuggestionTitle': '這條訊息看起來像新話題',
   'editor.newSessionSuggestionStart': '在新會話傳送',
   'editor.btwSuggestionTitle': '這條訊息看起來像順帶一問',
@@ -6467,7 +6476,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
   'settings.label.experimental.unifiedAgentLoop': '統一 Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    '讓會話執行在共享的 agent loop 上。未設定時，所有入口都執行在共享 loop 上：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 對下一條輸入的預測）和 Hosted Harness（它的模型輪執行在共享 loop 上，同時保留其 journal 化工具派發）。設為 `true` 時相同，設為 `false` 時 OpenTUI、speculation 和 Hosted Harness 用各自的 loop。headless 會話、ACP 會話、Ink TUI 和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `opentui,hosted=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓會話執行在共享的 agent loop 上。未設定時，所有入口都執行在共享 loop 上：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 對下一條輸入的預測）和 Hosted Harness（它的模型輪執行在共享 loop 上，同時保留其 journal 化工具派發）。設為 `true` 時相同，設為 `false` 時 speculation 和 Hosted Harness 用各自的 loop。headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `speculation,hosted=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
     '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理執行在核心上。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這五個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
@@ -6917,4 +6926,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.identifiers': '識別符號',
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
+  ...DAEMON_STATUS_MESSAGES_ZH_TW,
 };
