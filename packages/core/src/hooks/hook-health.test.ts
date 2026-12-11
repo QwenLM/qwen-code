@@ -237,6 +237,20 @@ describe('inspectHookHealth', () => {
         command({ command: 'python3', args: ['-c', 'pass', missing] }),
       ),
     ).toEqual({ status: 'ok' });
+    // These flags do not contain the shell's `c`, so they specifically pin the
+    // explicit inline-code early return rather than generic '-c' handling.
+    expect(
+      inspectHookHealth(command({ command: `node -e ${missing}` })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command({ command: `node --eval ${missing}` })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command({ command: `node -p ${missing}` })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command({ command: `python3 -m ${missing}` })),
+    ).toEqual({ status: 'ok' });
   });
 
   it('probes executables after env assignments or shell command separators', () => {

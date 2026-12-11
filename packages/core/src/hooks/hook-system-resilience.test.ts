@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from '../config/config.js';
@@ -162,6 +162,55 @@ describe('HookSystem resilience wiring', () => {
 
     system.setHookEnabled(unnamedStableKey, true);
     expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(false);
+  });
+
+  it('re-enabling named and unnamed async hooks clears the dedup notice too', async () => {
+    for (const hookName of ['named-recovery', undefined]) {
+      const marker = join(tmpRoot(), `recovery-${hookName ?? 'unnamed'}.log`);
+      const asyncBroken: CommandHookConfig = {
+        type: HookType.Command,
+        command: `echo ran >> "${marker}"; exit 127`,
+        async: true,
+        ...(hookName ? { name: hookName } : {}),
+      };
+      const { system } = await makeSystem({
+        userHooks: { [HookEventName.PreToolUse]: [{ hooks: [asyncBroken] }] },
+      });
+      const breaker = system.getHookCircuitBreaker();
+      const key = getCircuitBreakerKey(asyncBroken, HookEventName.PreToolUse);
+      await system.firePreToolUseEvent(
+        'Bash',
+        {},
+        `recovery-before-${hookName ?? 'unnamed'}`,
+        PermissionMode.Default,
+      );
+      await vi.waitFor(
+        () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+        { timeout: 15000, interval: 25 },
+      );
+      expect(breaker.isMuted(key, asyncBroken)).toBe(true);
+      expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
+
+      const identifier =
+        hookName ?? computeHookKey(asyncBroken, HookEventName.PreToolUse);
+      system.setHookEnabled(identifier, true);
+      expect(breaker.isMuted(key, asyncBroken)).toBe(false);
+
+      // Both named and unnamed hooks must report a fresh failure notice on the
+      // next invocation after recovery, not stay silently deduplicated.
+      await system.firePreToolUseEvent(
+        'Bash',
+        {},
+        `recovery-after-${hookName ?? 'unnamed'}`,
+        PermissionMode.Default,
+      );
+      await vi.waitFor(
+        () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+        { timeout: 15000, interval: 25 },
+      );
+      expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
+      expect(readFileSync(marker, 'utf8').trim().split('\n')).toHaveLength(2);
+    }
   });
 
   it('auto-muted hooks emit no progress events or outputs on subsequent fires', async () => {

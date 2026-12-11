@@ -343,3 +343,41 @@ describe('registerSkillHooks — the trust gate travels with the entry', () => {
     });
   });
 });
+
+describe('registerSkillHooks — narrow session manager compatibility', () => {
+  it('dedupes through getHooksForEvent when getAllSessionHooks is absent', () => {
+    const registered: unknown[] = [];
+    // Mirrors the skill-utils invocation contract: getAllSessionHooks is absent.
+    const narrow = {
+      addSessionHook: (
+        sid: string,
+        event: HookEventName,
+        matcher: string,
+        config: HookConfig,
+        options: { skillRoot?: string },
+      ) => {
+        registered.push({
+          hookId: `hook-${registered.length + 1}`,
+          eventName: event,
+          matcher,
+          config,
+          skillRoot: options.skillRoot,
+        });
+      },
+      getHooksForEvent: () => registered,
+    } as unknown as SessionHooksManager;
+    const skill: SkillConfig = {
+      name: 'narrow-skill',
+      description: 'narrow',
+      level: 'user',
+      filePath: '/skills/narrow/SKILL.md',
+      skillRoot: '/skills/narrow',
+      body: '',
+      hooks: preToolUse('Bash', command('echo narrow')),
+    };
+
+    expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(1);
+    expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(0);
+    expect(registered).toHaveLength(1);
+  });
+});

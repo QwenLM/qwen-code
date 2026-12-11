@@ -20,7 +20,6 @@ import {
 import { hookIfProblem } from './hook-if-condition.js';
 import {
   collectDisabledHookEntries,
-  computeHookKey,
   isHookDisabledByList,
   matchesHookIdentifier,
 } from './hook-key.js';
@@ -309,26 +308,36 @@ export class HookRegistry {
    * never a raw command string or URL.
    */
   setHookEnabled(hookNameOrKey: string, enabled: boolean): void {
-    const updated = this.entries.filter((entry) => {
-      if (
-        matchesHookIdentifier(
-          entry.config,
-          entry.eventName,
-          entry.matcher,
-          hookNameOrKey,
-        )
-      ) {
-        entry.enabled = enabled;
-        return true;
-      }
-      return false;
-    });
+    const matched = this.entries.filter((entry) =>
+      matchesHookIdentifier(
+        entry.config,
+        entry.eventName,
+        entry.matcher,
+        hookNameOrKey,
+      ),
+    );
+    const persistent = enabled
+      ? matched.filter((entry) => this.persistentlyDisabledEntries.has(entry))
+      : [];
+    // Persisted settings outrank the in-memory switch in both directions,
+    // not just during reload: enabling requires removing the settings entry.
+    if (persistent.length > 0) {
+      debugLogger.warn(
+        `Refusing to enable ${persistent.length} persistently disabled hook(s) matching "${hookNameOrKey}"; remove their hooks.disabled entries or set enabled:true in settings, then reload.`,
+      );
+    }
+    const updated = matched.filter(
+      (entry) => !(enabled && this.persistentlyDisabledEntries.has(entry)),
+    );
+    for (const entry of updated) {
+      entry.enabled = enabled;
+    }
 
     if (updated.length > 0) {
       debugLogger.info(
         `${enabled ? 'Enabled' : 'Disabled'} ${updated.length} hook(s) matching "${hookNameOrKey}"`,
       );
-    } else {
+    } else if (persistent.length === 0) {
       debugLogger.warn(
         `No hooks found matching "${hookNameOrKey}" to ${enabled ? 'enable' : 'disable'}. ` +
           'Identify a hook by its "name" or its stable hookKey (v1:<event>:<matcher>:<hash>).',
@@ -361,7 +370,9 @@ export class HookRegistry {
       entry.agentScope ?? null,
       entry.config.name
         ? `name:${entry.config.name}`
-        : `key:${computeHookKey(entry.config, entry.eventName, entry.matcher)}`,
+        : // Keep full invocation identity here so two if-variants that alias
+          // the shared v1 disable key still own separate reload snapshots.
+          `key:${getHookKey(entry.config, entry.eventName)}`,
       entry.matcher ?? null,
       entry.sequential ?? null,
     ]);

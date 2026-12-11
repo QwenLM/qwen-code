@@ -734,7 +734,7 @@ export default {
   'disabled (folder not trusted)': '已禁用（資料夾未受信任）',
   'disabled (turned off for this session)': '已禁用（本工作階段中已關閉）',
   'disabled (auto-muted after repeated failures)':
-    '已停用（連續失敗後本工作階段自動靜音）',
+    '已禁用（連續失敗後本工作階段自動靜音）',
   'View Details': '查看詳情',
   'Update failed:': '更新失敗：',
   'Updating {{name}}...': '正在更新 {{name}}...',

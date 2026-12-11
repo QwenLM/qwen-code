@@ -153,13 +153,14 @@ describe('HookRegistry persistent disable', () => {
     expect(registry.getAllHooks()[0].enabled).toBe(true);
   });
 
-  it('a reload cannot re-enable a persistently disabled hook', async () => {
+  it('refuses an in-memory enable of a persistently disabled hook, including on reload', async () => {
     const registry = makeRegistry({
       userHooks: block([command('notify')], undefined, ['notify']),
     });
     await registry.initialize();
     registry.setHookEnabled('notify', true);
-    expect(registry.getAllHooks()[0].enabled).toBe(true);
+    // Settings remain authoritative in memory as well as across reload.
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
     await registry.reloadConfiguredHooks();
     expect(registry.getAllHooks()[0].enabled).toBe(false);
   });
@@ -242,6 +243,33 @@ describe('HookRegistry persistent disable', () => {
     ]);
 
     registry.setHookEnabled(healthyKey, true);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it('keeps if-variant unnamed snapshot keys independent when the first sibling is disabled in memory', async () => {
+    const first: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'echo shared',
+      if: 'Bash(echo first*)',
+    };
+    const second: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'echo shared',
+      if: 'Bash(echo second*)',
+    };
+    const registry = makeRegistry({ userHooks: block([first, second]) });
+    await registry.initialize();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      true,
+      true,
+    ]);
+    // An in-memory disable of the first sibling must not leak into or vanish
+    // behind the second sibling's snapshot, even though both share a v1 key.
+    registry.getAllHooks()[0].enabled = false;
     await registry.reloadConfiguredHooks();
     expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
       false,

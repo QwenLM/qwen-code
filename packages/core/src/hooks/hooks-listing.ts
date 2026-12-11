@@ -56,7 +56,10 @@ export interface HooksListingRow {
    * a persistent `hooks.disabled` entry uses to address this hook.
    */
   hookKey: string;
-  /** Read-only local diagnosis; never executes the hook. */
+  /**
+   * Read-only local diagnosis; never executes the hook. Omitted when the
+   * listing's `includeHealth` predicate opts this hook out.
+   */
   health?: HookHealthStatus;
   /** Set when the session circuit breaker auto-muted this hook. */
   muteMessage?: string;
@@ -140,7 +143,16 @@ export type HooksListingConfig = Pick<
   | 'getTrustWithheldProjectHooks'
   | 'getExtensions'
 > &
-  Partial<Pick<Config, 'getWithheldProjectHooks' | 'isProjectHooksRejected'>>;
+  Partial<
+    Pick<Config, 'getWithheldProjectHooks' | 'isProjectHooksRejected'>
+  > & {
+    /**
+     * Optional predicate for opting into synchronous local health probes. When
+     * absent every row is probed (default). Management UIs should return true
+     * only for an expanded row, avoiding network-filesystem stalls per row.
+     */
+    includeHealth?: (config: HookConfig) => boolean;
+  };
 
 const PROMPT_DISPLAY_LIMIT = 50;
 
@@ -209,6 +221,8 @@ export interface HooksListingGates {
   safeMode: boolean;
   allDisabled: boolean;
   trustedFolder: boolean;
+  /** See HooksListingConfig.includeHealth; omitted means probe every row. */
+  includeHealth?: (config: HookConfig) => boolean;
 }
 
 /**
@@ -262,7 +276,9 @@ function toRow(
   return {
     eventName: placement.eventName,
     hookKey: computeHookKey(config, placement.eventName, placement.matcher),
-    health: inspectHookHealth(config),
+    ...((gates.includeHealth?.(config) ?? true)
+      ? { health: inspectHookHealth(config) }
+      : {}),
     ...(placement.muteMessage !== undefined
       ? { muteMessage: placement.muteMessage }
       : {}),
@@ -479,6 +495,7 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
     safeMode: listing.safeMode,
     allDisabled: listing.allDisabled,
     trustedFolder: config.isTrustedFolder(),
+    includeHealth: config.includeHealth,
   };
   const hookSystem = config.getHookSystem();
   if (!hookSystem) {

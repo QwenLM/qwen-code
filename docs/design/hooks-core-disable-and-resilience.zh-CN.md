@@ -167,7 +167,9 @@ interface HookHealthStatus {
   会触发 `HookSystem.reload()` 重置熔断器与异步去重签名；`autoMuted` 文案直接
   指向重载 hooks，不承诺 PR 2 / PR 3 才落地的交互按钮。编程接口方面，
   `HookSystem.setHookEnabled(nameOrKey, true)` 同时接受 `name` 与稳定
-  `hookKey`，更新内存启用态并清除匹配条目的静音与去重签名。
+  `hookKey`，更新内存启用态并清除匹配条目的静音与去重签名。对于设置里
+  持久禁用的 hook，启用会被拒绝并告警：必须移除设置项再 reload，不再经内存
+  路径暂时越过设置、与 reload 的权威关系相矛盾。
 
 ### disableAllHooks 实时切换
 
@@ -192,7 +194,9 @@ interface HookHealthStatus {
 
 ### Listing 表面
 
-`buildHooksListing` 为每行计算 `hookKey` 与 `health`，在纯设置路径上消费持久
+`buildHooksListing` 为每行计算 `hookKey`，并为探测到的行生成只读 `health`
+诊断。可选的 `includeHealth(config)` 谓词允许管理 UI 仅在展开某行时才进行同步路径
+探测，而不是每次构建列表都探测所有路径（在网络文件系统上尤其重要）。在纯设置路径上消费持久
 列表与单条 `enabled`，对 session 行读取不过滤的
 `getAllSessionHooks(sessionId)` 使 `enabled: false` 条目保持以
 `registryDisabled` 可见，并把被熔断器静音的条目标记为
@@ -234,7 +238,9 @@ i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其�
   独立报告首次失败。
 - 仅 `if` 条件不同的两条 hook 共享同一个 `v1` `computeHookKey`（按上文
   canonical JSON 契约），按键禁用会同时禁用两行。后续 UI（PR 2 / PR 3）如需
-  对仅 `if` 不同的变体逐行独立开关，应记录此行为或引入 `v2` 键。
+  对仅 `if` 不同的变体逐行独立开关，应记录此行为或引入 `v2` 键。内存 reload
+  快照键采用无名条目的完整调用身份（`getHookKey`），因此这些变体在 reload
+  时不会相互覆盖或丢失内存启用态。
 - 静音按设计是会话级的；重启后的会话会重试该 hook。
 - 在 `sequential: true` 组内禁用某条 hook 会跳过它对下游 hook 的输入改写；这
   与遵从用户显式关闭开关一致，且 `onFailure: 'block'` 的安全 hook 绝不会被
@@ -275,8 +281,8 @@ i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其�
 - `disableAllHooks` 编辑在运行中的会话生效；受限模式绝不能被 setter 解锁。
 - 缺失脚本的异步 hook 报告退出码、在模型上下文中只出现一次、并在会话内自动
   静音；同样失败的阻塞 hook 继续运行并继续阻塞。
-- 每个 listing 行携带 `hookKey` 与 `health`；损坏的 macOS 路径 hook 无需执行
-  即被诊断。
+- 每个 listing 行携带 `hookKey`；被探测的行携带可选 `health`，UI 可在展开
+  行时按需启用。损坏的 macOS 路径 hook 无需执行即被诊断。
 
 ## 开放问题 / 后续
 

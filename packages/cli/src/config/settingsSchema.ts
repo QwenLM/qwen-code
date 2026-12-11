@@ -9,6 +9,10 @@ import {
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import {
+  DISABLE_ALL_HOOKS_SETTING,
+  DISABLED_HOOKS_SETTING,
+} from './hook-settings.js';
 import type {
   MCPServerConfig,
   BugCommandSettings,
@@ -272,10 +276,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             type: 'string',
             description: 'An optional description of what the hook does.',
           },
-          enabled: {
-            type: 'boolean',
-            description: 'Whether this hook executes. Default true.',
-          },
+          enabled: { type: 'boolean' },
           timeout: {
             type: 'number',
             description:
@@ -4255,16 +4256,7 @@ const SETTINGS_SCHEMA = {
     },
   },
 
-  disableAllHooks: {
-    type: 'boolean',
-    label: 'Disable All Hooks',
-    category: 'Advanced',
-    requiresRestart: false,
-    default: false,
-    description:
-      'Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled). Changes take effect in running sessions without a restart; bare mode, safe mode and policy-locked sessions always keep hooks off.',
-    showInDialog: false,
-  },
+  disableAllHooks: DISABLE_ALL_HOOKS_SETTING,
 
   enableDelegatedPromptHooks: {
     type: 'boolean',
@@ -4305,22 +4297,7 @@ const SETTINGS_SCHEMA = {
       'Hook event configurations for extending CLI behavior at various lifecycle points.',
     showInDialog: false,
     properties: {
-      disabled: {
-        type: 'array',
-        label: 'Disabled Hooks',
-        category: 'Advanced',
-        requiresRestart: false,
-        default: undefined as string[] | undefined,
-        description:
-          'Hooks to keep configured but switched off. Each entry matches ' +
-          'either a stable hook key (v1:<Event>:<matcher>:<hash>, shown by ' +
-          'hook listings) or a hook\'s non-empty "name". UNION-merged across ' +
-          'settings scopes — a lower scope cannot re-enable a hook a higher ' +
-          'scope disabled. Applies on the next hooks reload or session start.',
-        showInDialog: false,
-        mergeStrategy: MergeStrategy.UNION,
-        items: { type: 'string' },
-      },
+      disabled: DISABLED_HOOKS_SETTING,
       UserPromptSubmit: {
         type: 'array',
         label: 'Before Agent Hooks',

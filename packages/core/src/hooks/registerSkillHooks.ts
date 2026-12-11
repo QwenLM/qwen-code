@@ -18,8 +18,8 @@ import type { SessionHooksManager } from './sessionHooksManager.js';
 import type { SkillHooksSettings, SkillConfig } from '../skills/types.js';
 import {
   HookType,
+  HookEventName,
   onFailureNoEffectReason,
-  type HookEventName,
   type HookConfig,
   type HookPhase,
   type CommandHookConfig,
@@ -81,16 +81,21 @@ export function registerSkillHooks(
         // its session hooks, so without this dedup every unload/reload cycle
         // would push a duplicate entry and the hook would fire once per cycle.
         // Read the unfiltered list so a hook declared with `enabled: false` is
-        // not duplicated on reload either.
-        const alreadyRegistered = sessionHooksManager
-          .getAllSessionHooks(sessionId)
-          .some(
-            (entry) =>
-              entry.eventName === eventName &&
-              entry.matcher === matcherPattern &&
-              entry.skillRoot === skill.skillRoot &&
-              getSkillHookConfigKey(entry.config, eventName) === configKey,
-          );
+        // not duplicated on reload either. The skill invocation contract only
+        // promises getHooksForEvent, so support its narrower managers too.
+        const registeredHooks =
+          typeof sessionHooksManager.getAllSessionHooks === 'function'
+            ? sessionHooksManager.getAllSessionHooks(sessionId)
+            : Object.values(HookEventName).flatMap((event) =>
+                sessionHooksManager.getHooksForEvent(sessionId, event),
+              );
+        const alreadyRegistered = registeredHooks.some(
+          (entry) =>
+            entry.eventName === eventName &&
+            entry.matcher === matcherPattern &&
+            entry.skillRoot === skill.skillRoot &&
+            getSkillHookConfigKey(entry.config, eventName) === configKey,
+        );
         if (alreadyRegistered) {
           debugLogger.debug(
             `Hook for ${eventName} with matcher '${matcherPattern}' from skill '${skill.name}' already registered; skipping duplicate`,

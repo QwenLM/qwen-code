@@ -203,6 +203,7 @@ export class HookSystem {
       const asyncRegistry = this.hookRunner.getAsyncRegistry?.();
       for (const entry of this.hookRegistry.getAllHooks()) {
         if (
+          entry.enabled &&
           matchesHookIdentifier(
             entry.config,
             entry.eventName,

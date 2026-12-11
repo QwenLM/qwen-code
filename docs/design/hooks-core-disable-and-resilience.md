@@ -197,6 +197,9 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   PR 2 / PR 3. Programmatically, `HookSystem.setHookEnabled(nameOrKey, true)`
   accepts either a hook's `name` or its stable `hookKey`, updates in-memory
   `entry.enabled`, and clears the matching entry's mute and dedup signature.
+  Enabling a hook persistently disabled by settings is refused with a warning
+  in both directions (the settings entry has to be removed and hooks reloaded),
+  rather than temporarily overriding those settings and contradicting reload.
 
 ### Live disableAllHooks toggle
 
@@ -225,8 +228,11 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
 
 ### Listing surface
 
-`buildHooksListing` computes `hookKey` and `health` for every row, consumes the
-persistent list and per-hook `enabled` on the settings-only path, reads
+`buildHooksListing` computes `hookKey` for every row and a read-only `health`
+diagnosis on each probed row. The optional `includeHealth(config)` predicate
+lets management UIs opt in per expanded row instead of synchronously probing
+every path on every listing build (important on network-backed filesystems).
+It consumes the persistent list and per-hook `enabled` on the settings-only path, reads
 unfiltered `getAllSessionHooks(sessionId)` so `enabled: false` session rows
 remain visible as `registryDisabled`, and marks breaker-muted entries
 `enabled: false, disabledReason: 'autoMuted'` with the breaker's message.
@@ -284,6 +290,9 @@ fall back to English.
   `computeHookKey` (per the canonical-JSON contract above), so disabling that
   key disables both rows. Follow-up UIs (PR 2 / PR 3) should document this or
   introduce a `v2` key if independent toggling of `if`-variants is required.
+  The in-memory reload snapshot key uses the full invocation identity
+  (`getHookKey`) for unnamed entries, so these variants do not lose or swap
+  their in-memory enabled state on reload.
 - Muting is session-scoped by design; a restarted session retries the hook.
 - Disabling a hook that participates in a `sequential: true` group skips its
   input rewrite for downstream hooks in that group. This is consistent with
@@ -329,7 +338,8 @@ fall back to English.
 - A missing-script async hook reports its exit code, appears once in the model
   context, and is auto-muted for the session; a blocking hook with the same
   failure keeps running and blocking.
-- Every listing row carries `hookKey` and `health`; broken macOS-path hooks are
+- Every listing row carries `hookKey`; probed rows carry optional `health`,
+  which UIs can opt into per expanded row. Broken macOS-path hooks are
   diagnosed without execution.
 
 ## Open questions / follow-ups

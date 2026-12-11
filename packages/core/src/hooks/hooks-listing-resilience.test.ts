@@ -60,6 +60,7 @@ function makeConfig(options: {
   breaker?: HookCircuitBreaker;
   disableAll?: boolean;
   noSystem?: boolean;
+  includeHealth?: (config: CommandHookConfig) => boolean;
   userHooks?: Record<string, unknown>;
 }): HooksListingConfig {
   const session = options.session ?? new SessionHooksManager();
@@ -83,6 +84,7 @@ function makeConfig(options: {
     getProjectHooks: () => undefined,
     getTrustWithheldProjectHooks: () => undefined,
     getExtensions: () => [],
+    includeHealth: options.includeHealth,
   } as unknown as HooksListingConfig;
 }
 
@@ -111,6 +113,29 @@ describe('buildHooksListing resilience fields', () => {
     );
     expect(listing.rows[0].health?.status).toBe('broken');
     expect(listing.rows[0].health?.code).toBe('missing_script');
+  });
+
+  it('supports an opt-in health predicate for lazy per-row probes', () => {
+    const missing = join(tmpRoot(), 'network-missing.sh');
+    const broken: CommandHookConfig = {
+      type: HookType.Command,
+      command: `bash ${missing}`,
+    };
+    const off = buildHooksListing(
+      makeConfig({
+        entries: [entry({ config: broken })],
+        includeHealth: () => false,
+      }),
+    );
+    // Opted out: no health property and no need to evaluate the broken path.
+    expect('health' in off.rows[0]).toBe(false);
+    const on = buildHooksListing(
+      makeConfig({
+        entries: [entry({ config: broken })],
+        includeHealth: (config) => config.command.includes(missing),
+      }),
+    );
+    expect(on.rows[0].health?.code).toBe('missing_script');
   });
 
   it('an auto-muted entry is disabled with reason autoMuted and a message', () => {
