@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  sanitizeInputHistoryItem,
-  type InputHistoryItem,
-} from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { sanitizeInputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
