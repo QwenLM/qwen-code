@@ -1059,6 +1059,9 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsListContainerRef: null as {
+        current: HTMLElement | null;
+      } | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -1138,6 +1141,7 @@ const {
         }) => Promise<boolean | void> | boolean | void;
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+        hostLiveStateWorkspaceCwds?: readonly string[];
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1255,6 +1259,11 @@ const {
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
         onOpenGoals?: () => void;
+        onOpenSessionInChat?: (
+          sessionId: string,
+          workspaceCwd?: string,
+        ) => void;
+        toolbarActions?: unknown;
         showSessionDetails?: boolean;
         includeOtherWorkspaces?: boolean;
         workspaceCwd?: string;
@@ -2730,24 +2739,31 @@ vi.mock('../session-catalog/session-catalog-store', async (importOriginal) => {
   };
 });
 
-vi.mock('../session-catalog/session-catalog-hooks', () => ({
-  useSessionCatalogController: () => sessionCatalogController,
-  useSessionActivePromptState: () => ({
-    hasActivePrompt: testState.sessionHasActivePrompt,
-    authoritative: true,
-  }),
-  useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
-  useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
-  // The Workspaces overview panel's per-row session counts; inert here.
-  useSessionCatalogQuery: () => ({
-    page: undefined,
-    sessions: [],
-    truncated: false,
-    loading: false,
-    stale: false,
-    reload: vi.fn(),
-  }),
-}));
+vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../session-catalog/session-catalog-hooks')
+    >();
+  return {
+    useWorkspaceLiveStateCoverage: actual.useWorkspaceLiveStateCoverage,
+    useSessionCatalogController: () => sessionCatalogController,
+    useSessionActivePromptState: () => ({
+      hasActivePrompt: testState.sessionHasActivePrompt,
+      authoritative: true,
+    }),
+    useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
+    useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
+    // The Workspaces overview panel's per-row session counts; inert here.
+    useSessionCatalogQuery: () => ({
+      page: undefined,
+      sessions: [],
+      truncated: false,
+      loading: false,
+      stale: false,
+      reload: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('../components/dialogs/AddWorkspaceDialog', async () => {
   const React = await import('react');
@@ -2783,6 +2799,7 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
+      listContainerRef?: { current: HTMLElement | null };
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
@@ -2790,6 +2807,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsListContainerRef =
+        props.listContainerRef ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -2943,6 +2962,7 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
       }) => Promise<boolean | void> | boolean | void;
       manageLiveState?: boolean;
       onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+      hostLiveStateWorkspaceCwds?: readonly string[];
     }) => {
       testState.latestSessionOverviewProps = props;
       return React.createElement('div', {
@@ -2992,6 +3012,8 @@ vi.doMock('../components/SplitView', async () => {
   return {
     SplitView: (props: {
       onExit?: () => void;
+      onOpenSessionInChat?: (sessionId: string, workspaceCwd?: string) => void;
+      toolbarActions?: unknown;
       sessionIds?: string[];
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
@@ -3294,6 +3316,13 @@ vi.doMock('../components/SplitView', async () => {
           { 'data-testid': 'split-has-header-actions' },
           props.renderPaneHeaderActions ? 'yes' : 'no',
         ),
+        props.toolbarActions
+          ? React.createElement(
+              'div',
+              { 'data-testid': 'split-toolbar-actions' },
+              props.toolbarActions,
+            )
+          : null,
         // Surface the pane header actions so tests can drive them like a real
         // pane header would (the default action opens the token usage panel).
         props.renderPaneHeaderActions
@@ -4286,6 +4315,7 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.latestQuoteToComposer = undefined;
   testState.latestAskInSideTask = undefined;

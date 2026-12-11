@@ -1558,11 +1558,17 @@ describe('useComposerCore history and drafts', () => {
     expect(latest!.searchState.searchMatches).toEqual([]);
   });
 
-  it('keeps submitted slash commands out of desktop history search matches', async () => {
+  it('hides unpinned bare slash commands on desktop while retaining parameterized and pinned slash commands', async () => {
     const workspaceCwd = '/workspace/desktop-slash-filter';
     localStorage.setItem(
       getPromptHistoryStorageKey(workspaceCwd),
-      JSON.stringify(['/theme dark', 'plain prompt']),
+      JSON.stringify(['/help', '/clear', '/theme dark', 'plain prompt']),
+    );
+    localStorage.setItem(
+      `${getPromptHistoryStorageKey(workspaceCwd)}:meta`,
+      JSON.stringify({
+        '/clear': { count: 1, lastUsedAt: 1000, pinned: true, pinnedAt: 1000 },
+      }),
     );
     await mount({
       sessionId: 'session-desktop-slash',
@@ -1570,10 +1576,113 @@ describe('useComposerCore history and drafts', () => {
     });
 
     act(() => latest!.searchState.openHistorySearch());
-    // The desktop panel hides slash entries because the slash completion
-    // menu re-offers them; only the touch backend lists them (pinned by the
-    // mobile suite).
-    expect(latest!.searchState.searchMatches).toEqual(['plain prompt']);
+    // Bare unpinned slash commands like `/help` stay hidden because the slash
+    // menu re-offers them; parameterized commands (`/theme dark`) and pinned
+    // slash entries (`/clear`) remain searchable on desktop.
+    expect(latest!.searchState.searchMatches).toEqual([
+      '/clear',
+      'plain prompt',
+      '/theme dark',
+    ]);
+  });
+
+  it('navigates history search with ArrowDown/ArrowUp, supports multi-token queries, and updates on pin/delete', async () => {
+    const workspaceCwd = '/workspace/search-controls';
+    localStorage.setItem(
+      getPromptHistoryStorageKey(workspaceCwd),
+      JSON.stringify([
+        '处理 CI 报错和评论',
+        'check build output',
+        'summarize changes',
+      ]),
+    );
+    await mount({
+      sessionId: 'session-search-controls',
+      atWorkspaceCwd: workspaceCwd,
+    });
+
+    act(() => latest!.searchState.openHistorySearch());
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      'check build output',
+      '处理 CI 报错和评论',
+    ]);
+    expect(latest!.searchState.searchActiveIndex).toBe(0);
+
+    const makeKeyEvent = (key: string) =>
+      ({
+        key,
+        ctrlKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowDown')),
+    );
+    expect(latest!.searchState.searchActiveIndex).toBe(1);
+    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
+    expect(latest!.searchState.searchActiveIndex).toBe(0);
+    act(() => latest!.searchState.handleSearchKeyDown(makeKeyEvent('ArrowUp')));
+    expect(latest!.searchState.searchActiveIndex).toBe(2);
+
+    // Multi-token search matches across non-contiguous tokens.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: 'ci 评论' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
+
+    // Clear query, pin an older item -> moves into pinned section at top.
+    act(() =>
+      latest!.searchState.handleSearchInput({
+        target: { value: '' },
+        nativeEvent: { isComposing: false },
+      } as unknown as React.ChangeEvent<HTMLInputElement>),
+    );
+    act(() =>
+      latest!.searchState.toggleHistoryPin!('处理 CI 报错和评论', true),
+    );
+    expect(latest!.searchState.searchMatches[0]).toBe('处理 CI 报错和评论');
+    expect(latest!.searchState.searchItems?.[0]?.section).toBe('pinned');
+
+    // Delete removes the entry immediately.
+    act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
+    // Keyboard Alt+P pins the active row and Alt+Delete removes it.
+    const makeAltKeyEvent = (key: string) =>
+      ({
+        key,
+        altKey: true,
+        ctrlKey: false,
+        metaKey: false,
+        nativeEvent: { isComposing: false },
+        preventDefault: vi.fn(),
+      }) as unknown as React.KeyboardEvent<HTMLInputElement>;
+
+    // Unpinning the active pinned row demotes it below `summarize changes`, so
+    // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchMatches).toEqual([
+      'summarize changes',
+      '处理 CI 报错和评论',
+    ]);
+    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
+      false,
+    );
+    act(() => latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('p')));
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({
+        text: 'summarize changes',
+        pinned: true,
+      }),
+    });
+    act(() =>
+      latest!.searchState.handleSearchKeyDown(makeAltKeyEvent('Delete')),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['处理 CI 报错和评论']);
   });
 
   it('keeps the stored draft when a history panel recall is followed by a session switch', async () => {

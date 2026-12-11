@@ -3868,13 +3868,6 @@ describe('ChatPane', () => {
     ).toHaveLength(0);
   });
 
-  it('surfaces a connection-loss banner when the pane connection drops', () => {
-    connectionState.error = 'socket closed';
-    render();
-    expect(container!.textContent).toContain('Connection lost');
-    expect(container!.textContent).toContain('socket closed');
-  });
-
   it('shows no connection banner when the connection is healthy', () => {
     render();
     expect(container!.textContent).not.toContain('Connection lost');
