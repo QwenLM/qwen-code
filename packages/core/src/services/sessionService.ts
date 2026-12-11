@@ -16,6 +16,7 @@ import {
 } from './session-transcript-prefix-hash.js';
 import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
+  catalogPromptText,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
   scanCatalogWithRust,
@@ -315,6 +316,7 @@ export interface SessionListItem {
   gitBranch?: string;
   /** Full path to the session file */
   filePath: string;
+  recencyAt?: string;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
    * does NOT compute this — counting requires a full readline pass over
@@ -3594,9 +3596,7 @@ export class SessionService {
         ) {
           continue;
         }
-        const prompt = entry.promptText
-          ? this.truncatePromptForDisplay(entry.promptText)
-          : '';
+        const prompt = this.truncatePromptForDisplay(catalogPromptText(entry));
         const sidecar =
           prompt && entry.customTitle ? undefined : entry.titleSidecar;
         const fallbackPrompt =
@@ -3617,6 +3617,9 @@ export class SessionService {
           prompt: fallbackPrompt,
           gitBranch: entry.gitBranch,
           filePath,
+          ...(entry.recencyAt !== undefined
+            ? { recencyAt: entry.recencyAt }
+            : {}),
           customTitle: fallbackTitle,
           goalObjective: undefined,
           titleSource: fallbackTitleSource,
