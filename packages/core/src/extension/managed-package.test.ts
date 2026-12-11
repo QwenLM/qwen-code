@@ -582,4 +582,26 @@ describe('Managed raw package compiler', () => {
       },
     ]);
   });
+
+  it('registers a skills root manifest instead of its direct child manifests', async () => {
+    await file(
+      'skills/SKILL.md',
+      '---\nname: root-skill\ndescription: Root skill\n---\nRoot body.',
+    );
+    await file(
+      'skills/child-skill/SKILL.md',
+      '---\nname: child-skill\ndescription: Child skill\n---\nChild body.',
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    expect(compiled.contributions.skills).toEqual([
+      {
+        name: 'fixture:root-skill',
+        description: 'Root skill',
+        body: 'Root body.',
+        assetDirectory: 'skills',
+        model_invocable: true,
+        user_invocable: true,
+      },
+    ]);
+  });
 });

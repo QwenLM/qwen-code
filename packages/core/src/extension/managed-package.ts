@@ -393,6 +393,10 @@ function selectedSkillFiles(
       if (root.endsWith('/SKILL.md')) selected.add(root);
       continue;
     }
+    // A root with its own SKILL.md is one Skill directory, so the manifests
+    // below it are passive assets; only a root without one is a container of
+    // direct child Skills. Both shapes look the same on disk, so the root
+    // manifest deliberately wins over direct children.
     const direct = `${root}/SKILL.md`;
     if (fileSet.has(direct)) {
       selected.add(direct);
