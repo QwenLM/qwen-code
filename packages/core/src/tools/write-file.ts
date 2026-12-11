@@ -710,6 +710,7 @@ class WriteFileToolInvocation extends BaseToolInvocation<
         ...(artifact ? { artifacts: [artifact] } : {}),
       };
     } catch (error) {
+      if (abortSignal.aborted && error === abortSignal.reason) throw error;
       return this.writeFailure(error);
     }
   }

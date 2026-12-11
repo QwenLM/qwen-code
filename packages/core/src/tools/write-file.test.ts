@@ -842,6 +842,20 @@ describe('WriteFileTool', () => {
       expect(fs.existsSync(path.dirname(filePath))).toBe(false);
     });
 
+    it('rejects with the abort reason when the write itself is aborted', async () => {
+      const filePath = p('aborted_write.txt');
+      const controller = new AbortController();
+      const reason = new Error('aborted during the write');
+      vi.spyOn(fsService, 'writeTextFile').mockImplementationOnce(async () => {
+        controller.abort(reason);
+        throw reason;
+      });
+
+      await expect(
+        build(filePath, 'new content').execute(controller.signal),
+      ).rejects.toBe(reason);
+    });
+
     it('should overwrite an existing file and return diff', async () => {
       const initialContent = 'Initial content for execute.';
       const proposedContent = 'Proposed overwrite for execute.';
