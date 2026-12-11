@@ -37,10 +37,11 @@ import { updateTask } from '../agents/team/tasks.js';
 
 // ─── Mock Storage ──────────────────────────────────────────
 
-vi.mock('../config/storage.js', () => {
+vi.mock('../config/storage.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../config/storage.js')>();
   let mockDir = '/tmp/test';
   return {
-    QWEN_DIR: '.qwen',
+    ...actual,
     Storage: {
       getGlobalQwenDir: () => mockDir,
     },
