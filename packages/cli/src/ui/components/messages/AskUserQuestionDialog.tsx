@@ -5,8 +5,8 @@
  */
 
 import type React from 'react';
-import { useRef, useState } from 'react';
-import { Box, Text } from 'ink';
+import { useContext, useRef, useState } from 'react';
+import { Box, Text, type DOMElement } from 'ink';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type {
   ToolAskUserQuestionConfirmationDetails,
@@ -15,6 +15,10 @@ import type {
 import { theme } from '../../semantic-colors.js';
 import { useKeypress } from '../../hooks/useKeypress.js';
 import { keyMatchers, Command } from '../../keyMatchers.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import { useVirtualViewport } from '../../contexts/VirtualViewportContext.js';
+import { useMouseTrackingEnabled } from '../../hooks/use-mouse-tracking-enabled.js';
+import { RowMouseController } from '../shared/RowMouseController.js';
 import { TextInput } from '../shared/TextInput.js';
 import {
   getCachedStringWidth,
@@ -142,6 +146,18 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   const [customInputChecked, setCustomInputChecked] = useState<
     Record<number, boolean>
   >({});
+
+  const settings = useContext(SettingsContext);
+  const mouseTrackingEnabled = useMouseTrackingEnabled();
+  const mouseEnabled =
+    useVirtualViewport(settings?.merged.ui?.useTerminalBuffer) &&
+    mouseTrackingEnabled;
+  const tabsContainerRef = useRef<DOMElement | null>(null);
+  const tabRefs = useRef<Array<DOMElement | null>>([]);
+  const optionsContainerRef = useRef<DOMElement | null>(null);
+  const optionRefs = useRef<Array<DOMElement | null>>([]);
+  const submitOptionsContainerRef = useRef<DOMElement | null>(null);
+  const submitOptionRefs = useRef<Array<DOMElement | null>>([]);
 
   const hasMultipleQuestions = confirmationDetails.questions.length > 1;
   const totalTabs = hasMultipleQuestions
@@ -306,6 +322,73 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
     selectAndAdvance(trimmedValue, true);
   };
 
+  const toggleMultiSelectOption = (index: number) => {
+    if (
+      !currentQuestion ||
+      index < 0 ||
+      index >= currentQuestion.options.length
+    )
+      return;
+    const option = currentQuestion.options[index];
+    if (!option) return;
+    const current = multiSelectedOptions[currentQuestionIndex] ?? [];
+    const isChecked = current.includes(option.label);
+    const updated = isChecked
+      ? current.filter((l) => l !== option.label)
+      : [...current, option.label];
+    setMultiSelectedOptions((prev) => ({
+      ...prev,
+      [currentQuestionIndex]: updated,
+    }));
+  };
+
+  const handleSelectTab = (tabIndex: number) => {
+    if (tabIndex < 0 || tabIndex >= totalTabs) return;
+    setCurrentQuestionIndex(tabIndex);
+    setSelectedIndex(0);
+  };
+
+  const handleHoverOption = (index: number) => {
+    if (
+      isCustomInputSelected ||
+      !currentQuestion ||
+      index < 0 ||
+      index >= currentQuestion.options.length
+    ) {
+      return;
+    }
+    setSelectedIndex(index);
+  };
+
+  const handleClickOption = (index: number) => {
+    if (!currentQuestion || index < 0 || index >= totalOptions) return;
+    setSelectedIndex(index);
+    if (index === currentQuestion.options.length) {
+      return;
+    }
+    if (isMultiSelect) {
+      toggleMultiSelectOption(index);
+      return;
+    }
+    const option = currentQuestion.options[index];
+    if (option) {
+      selectAndAdvance(option.label);
+    }
+  };
+
+  const handleClickSubmitOption = (index: number) => {
+    setSelectedIndex(index);
+    if (index === 0) {
+      void handleSubmit();
+    } else if (index === 1) {
+      void onConfirm(ToolConfirmationOutcome.Cancel);
+    }
+  };
+
+  tabRefs.current.length = hasMultipleQuestions ? totalTabs : 0;
+  optionRefs.current.length = isSubmitTab ? 0 : totalOptions;
+  submitOptionRefs.current.length = isSubmitTab ? 2 : 0;
+
   // Handle navigation and selection
   useKeypress(
     (key) => {
@@ -388,20 +471,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
 
       // Space to toggle multi-select
       if (key.name === 'space' && isMultiSelect && currentQuestion) {
-        if (selectedIndex < currentQuestion.options.length) {
-          const option = currentQuestion.options[selectedIndex];
-          if (option) {
-            const current = multiSelectedOptions[currentQuestionIndex] ?? [];
-            const isChecked = current.includes(option.label);
-            const updated = isChecked
-              ? current.filter((l) => l !== option.label)
-              : [...current, option.label];
-            setMultiSelectedOptions((prev) => ({
-              ...prev,
-              [currentQuestionIndex]: updated,
-            }));
-          }
-        }
+        toggleMultiSelectOption(selectedIndex);
         return;
       }
 
@@ -452,12 +522,38 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   if (isSubmitTab) {
     return (
       <Box flexDirection="column" padding={1}>
+        {mouseEnabled && isFocused && hasMultipleQuestions && (
+          <RowMouseController
+            containerRef={tabsContainerRef}
+            itemRefs={tabRefs}
+            hitMode="rect"
+            onSelectIndex={handleSelectTab}
+          />
+        )}
+        {mouseEnabled && isFocused && (
+          <RowMouseController
+            containerRef={submitOptionsContainerRef}
+            itemRefs={submitOptionRefs}
+            onHoverIndex={setSelectedIndex}
+            onSelectIndex={handleClickSubmitOption}
+          />
+        )}
         {/* Tabs */}
-        <Box marginBottom={1} flexDirection="row" gap={1}>
+        <Box
+          ref={tabsContainerRef}
+          marginBottom={1}
+          flexDirection="row"
+          gap={1}
+        >
           {confirmationDetails.questions.map((q, idx) => {
             const isAnswered = getAnswerForQuestion(idx) !== undefined;
             return (
-              <Box key={idx}>
+              <Box
+                key={idx}
+                ref={(node) => {
+                  tabRefs.current[idx] = node;
+                }}
+              >
                 <Text dimColor>
                   {'  '}
                   {truncateToWidth(q.header, headerCap)}
@@ -466,7 +562,11 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
               </Box>
             );
           })}
-          <Box>
+          <Box
+            ref={(node) => {
+              tabRefs.current[confirmationDetails.questions.length] = node;
+            }}
+          >
             <Text color={theme.text.accent} bold>
               ▸ {t('Submit')}
             </Text>
@@ -498,8 +598,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
         </Box>
 
         {/* Submit/Cancel options */}
-        <Box flexDirection="column">
-          <Box>
+        <Box ref={submitOptionsContainerRef} flexDirection="column">
+          <Box
+            ref={(node) => {
+              submitOptionRefs.current[0] = node;
+            }}
+          >
             <Text
               color={
                 selectedIndex === 0 ? theme.text.accent : theme.text.primary
@@ -509,7 +613,11 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
               {selectedIndex === 0 ? '❯ ' : '  '}1. {t('Submit answers')}
             </Text>
           </Box>
-          <Box>
+          <Box
+            ref={(node) => {
+              submitOptionRefs.current[1] = node;
+            }}
+          >
             <Text
               color={
                 selectedIndex === 1 ? theme.text.accent : theme.text.primary
@@ -533,13 +641,39 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
   // Question tab
   return (
     <Box flexDirection="column" padding={1}>
+      {mouseEnabled && isFocused && hasMultipleQuestions && (
+        <RowMouseController
+          containerRef={tabsContainerRef}
+          itemRefs={tabRefs}
+          hitMode="rect"
+          onSelectIndex={handleSelectTab}
+        />
+      )}
+      {mouseEnabled && isFocused && (
+        <RowMouseController
+          containerRef={optionsContainerRef}
+          itemRefs={optionRefs}
+          onHoverIndex={handleHoverOption}
+          onSelectIndex={handleClickOption}
+        />
+      )}
       {/* Tabs for multiple questions */}
       {hasMultipleQuestions && (
-        <Box marginBottom={1} flexDirection="row" gap={1}>
+        <Box
+          ref={tabsContainerRef}
+          marginBottom={1}
+          flexDirection="row"
+          gap={1}
+        >
           {confirmationDetails.questions.map((q, idx) => {
             const isAnswered = getAnswerForQuestion(idx) !== undefined;
             return (
-              <Box key={idx}>
+              <Box
+                key={idx}
+                ref={(node) => {
+                  tabRefs.current[idx] = node;
+                }}
+              >
                 <Text
                   color={
                     idx === currentQuestionIndex
@@ -556,7 +690,11 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
               </Box>
             );
           })}
-          <Box>
+          <Box
+            ref={(node) => {
+              tabRefs.current[confirmationDetails.questions.length] = node;
+            }}
+          >
             <Text dimColor> {t('Submit')}</Text>
           </Box>
         </Box>
@@ -575,7 +713,7 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
       </Box>
 
       {/* Options */}
-      <Box flexDirection="column" marginBottom={1}>
+      <Box ref={optionsContainerRef} flexDirection="column" marginBottom={1}>
         {currentQuestion!.options.map((opt, index) => {
           const isSelected = selectedIndex === index;
           const isMultiChecked =
@@ -593,7 +731,13 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
           const prefixWidth =
             2 + (isMultiSelect ? 4 : 0) + String(index + 1).length + 2;
           return (
-            <Box key={index} flexDirection="column">
+            <Box
+              key={index}
+              flexDirection="column"
+              ref={(node) => {
+                optionRefs.current[index] = node;
+              }}
+            >
               <Box>
                 <Text
                   color={isHighlighted ? theme.text.accent : theme.text.primary}
@@ -616,7 +760,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
         })}
 
         {/* Type something option/input */}
-        <Box flexDirection="column">
+        <Box
+          flexDirection="column"
+          ref={(node) => {
+            optionRefs.current[currentQuestion!.options.length] = node;
+          }}
+        >
           {isCustomInputSelected ? (
             // Inline TextInput replaces the option text
             <Box>

@@ -1,0 +1,379 @@
+/**
+ * @license
+ * Copyright 2026 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act } from 'react';
+import { render } from 'ink-testing-library';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  ToolConfirmationOutcome,
+  type ToolAskUserQuestionConfirmationDetails,
+} from '@qwen-code/qwen-code-core/tools/tools.js';
+import { LoadedSettings } from '../../../config/settings.js';
+import { ContextMenuProvider } from '../../context-menu/ContextMenuContext.js';
+import { KeypressProvider } from '../../contexts/KeypressContext.js';
+import { SettingsContext } from '../../contexts/SettingsContext.js';
+import { VirtualViewportContext } from '../../contexts/VirtualViewportContext.js';
+import { AskUserQuestionDialog } from './AskUserQuestionDialog.js';
+
+function makeSettings(ui: {
+  useTerminalBuffer?: boolean;
+  mouseTracking?: boolean;
+}): LoadedSettings {
+  const user = { ui };
+  return new LoadedSettings(
+    { path: '', settings: {}, originalSettings: {} },
+    { path: '', settings: {}, originalSettings: {} },
+    { path: '', settings: user, originalSettings: user },
+    { path: '', settings: {}, originalSettings: {} },
+    true,
+    new Set(),
+  );
+}
+
+function enableTty(
+  result: ReturnType<typeof render>,
+): (col: number, row: number, event?: 'click' | 'move') => Promise<void> {
+  Object.defineProperty(result.stdout, 'isTTY', {
+    value: true,
+    configurable: true,
+  });
+  Object.defineProperty(result.stdin, 'isRawModeSupported', {
+    value: true,
+    configurable: true,
+  });
+
+  return async (
+    col: number,
+    row: number,
+    event: 'click' | 'move' = 'click',
+  ) => {
+    await act(async () => {
+      if (event === 'move') {
+        result.stdin.write(`\x1b[<35;${col};${row}M`);
+      } else {
+        result.stdin.write(`\x1b[<0;${col};${row}M`);
+        result.stdin.write(`\x1b[<0;${col};${row}m`);
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+  };
+}
+
+// eslint-disable-next-line no-control-regex
+const ANSI_RE = /\x1b\[[0-9;?]*[A-Za-z]/g;
+
+function lastRenderedFrame(result: ReturnType<typeof render>): string {
+  for (let i = result.frames.length - 1; i >= 0; i--) {
+    const plain = (result.frames[i] ?? '').replace(ANSI_RE, '');
+    if (plain.trim().length > 0) {
+      return plain;
+    }
+  }
+  return '';
+}
+
+function findTextPosition(
+  frame: string,
+  text: string,
+): { col: number; row: number } {
+  const lines = frame.split('\n');
+  for (let i = 0; i < lines.length; i++) {
+    const idx = lines[i]!.indexOf(text);
+    if (idx !== -1) {
+      return { col: idx + 1, row: i + 1 };
+    }
+  }
+  throw new Error(`Could not find "${text}" in frame:\n${frame}`);
+}
+
+describe('AskUserQuestionDialog mouse interactions', () => {
+  it('toggles multi-select checkboxes, switches tabs, and submits via mouse clicks', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'Scope',
+          question: 'Which areas should change?',
+          multiSelect: true,
+          options: [
+            { label: 'Frontend', description: 'UI components' },
+            { label: 'Backend', description: 'API routes' },
+          ],
+        },
+        {
+          header: 'Priority',
+          question: 'How urgent is this?',
+          multiSelect: false,
+          options: [
+            { label: 'High', description: 'Do now' },
+            { label: 'Low', description: 'Later' },
+          ],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Hover and click second multi-select option
+    const backendPos = findTextPosition(lastRenderedFrame(result), 'Backend');
+    await sendMouse(backendPos.col, backendPos.row, 'move');
+    expect(lastRenderedFrame(result)).toContain('❯ [ ] 2. Backend');
+
+    await sendMouse(backendPos.col, backendPos.row, 'click');
+    expect(lastRenderedFrame(result)).toContain('❯ [✓] 2. Backend');
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Click first option too — both stay checked
+    const frontendPos = findTextPosition(lastRenderedFrame(result), 'Frontend');
+    await sendMouse(frontendPos.col, frontendPos.row, 'click');
+    expect(lastRenderedFrame(result)).toContain('❯ [✓] 1. Frontend');
+    expect(lastRenderedFrame(result)).toContain('[✓] 2. Backend');
+
+    // Clicking Frontend again untoggles it
+    await sendMouse(frontendPos.col, frontendPos.row, 'click');
+    expect(lastRenderedFrame(result)).toContain('❯ [ ] 1. Frontend');
+    expect(lastRenderedFrame(result)).toContain('[✓] 2. Backend');
+
+    // Click the Priority tab
+    const priorityTab = findTextPosition(lastRenderedFrame(result), 'Priority');
+    await sendMouse(priorityTab.col, priorityTab.row, 'click');
+    expect(lastRenderedFrame(result)).toContain('How urgent is this?');
+
+    // Click single-select option "High" -> selects and advances to Submit tab
+    const highPos = findTextPosition(lastRenderedFrame(result), 'High');
+    await sendMouse(highPos.col, highPos.row, 'click');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(lastRenderedFrame(result)).toContain(
+      'Ready to submit your answers?',
+    );
+
+    // Click "1. Submit answers" on the Submit tab
+    const submitRow = findTextPosition(
+      lastRenderedFrame(result),
+      'Submit answers',
+    );
+    await sendMouse(submitRow.col, submitRow.row, 'click');
+
+    expect(onConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      {
+        answers: { '0': 'Backend', '1': 'High' },
+      },
+    );
+
+    result.unmount();
+  });
+
+  it('allows clicking Submit tab directly and clicking Cancel on the Submit tab', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick one',
+          multiSelect: true,
+          options: [{ label: 'Alpha', description: '' }],
+        },
+        {
+          header: 'Second',
+          question: 'Pick two',
+          multiSelect: false,
+          options: [{ label: 'Beta', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const submitTab = findTextPosition(lastRenderedFrame(result), 'Submit');
+    await sendMouse(submitTab.col, submitTab.row, 'click');
+    expect(lastRenderedFrame(result)).toContain(
+      'Ready to submit your answers?',
+    );
+
+    const cancelRow = findTextPosition(lastRenderedFrame(result), '2. Cancel');
+    await sendMouse(cancelRow.col, cancelRow.row, 'click');
+    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel);
+
+    result.unmount();
+  });
+
+  it('selects single-question radio option on click and guards custom input against hover focus theft', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Question',
+      questions: [
+        {
+          header: 'Choice',
+          question: 'Pick an option',
+          multiSelect: false,
+          options: [
+            { label: 'Option A', description: 'First choice' },
+            { label: 'Option B', description: 'Second choice' },
+          ],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Hovering "Type something..." does not steal focus to TextInput
+    const customPos = findTextPosition(
+      lastRenderedFrame(result),
+      'Type something...',
+    );
+    await sendMouse(customPos.col, customPos.row, 'move');
+    expect(lastRenderedFrame(result)).toContain('❯ 1. Option A');
+
+    // Clicking "Type something..." focuses TextInput
+    await sendMouse(customPos.col, customPos.row, 'click');
+    expect(lastRenderedFrame(result)).not.toContain('❯ 1. Option A');
+
+    // Hovering Option A while typing does not yank focus away from TextInput
+    const optAPos = findTextPosition(lastRenderedFrame(result), 'Option A');
+    await sendMouse(optAPos.col, optAPos.row, 'move');
+    expect(lastRenderedFrame(result)).not.toContain('❯ 1. Option A');
+
+    // Clicking Option B explicitly selects and submits it
+    const optBPos = findTextPosition(lastRenderedFrame(result), 'Option B');
+    await sendMouse(optBPos.col, optBPos.row, 'click');
+    expect(onConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      {
+        answers: { '0': 'Option B' },
+      },
+    );
+
+    result.unmount();
+  });
+
+  it('ignores mouse clicks when mouse tracking is disabled', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Question',
+      questions: [
+        {
+          header: 'Choice',
+          question: 'Pick an option',
+          multiSelect: false,
+          options: [{ label: 'Option A', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: false })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const optAPos = findTextPosition(lastRenderedFrame(result), 'Option A');
+    await sendMouse(optAPos.col, optAPos.row, 'click');
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    result.unmount();
+  });
+});
