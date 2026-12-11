@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   loadSplitLayoutMode,
   saveSplitLayoutMode,
@@ -331,22 +331,31 @@ export function useSplitLayout(
   const lastContainerWidthRef = useRef<number | null>(null);
   const previousPaneIdsRef = useRef<readonly string[]>(paneIds);
 
-  const weights = useMemo(() => {
-    const reconciled = reconcilePaneWeights(paneIds, rawWeights);
+  const weights = useMemo(
+    () => reconcilePaneWeights(paneIds, rawWeights),
+    [paneIds, rawWeights],
+  );
+
+  useEffect(() => {
     const previous = previousPaneIdsRef.current;
     previousPaneIdsRef.current = paneIds;
     const membershipChanged =
       paneIds.length !== previous.length ||
       paneIds.some((id) => !previous.includes(id));
-    if (!membershipChanged) return reconciled;
+    if (!membershipChanged) return;
     const width = lastContainerWidthRef.current;
-    if (width === null) return reconciled;
-    return enforcePaneWidthFloor({
-      paneIds,
-      weights: reconciled,
-      containerWidth: width,
-    });
-  }, [paneIds, rawWeights]);
+    if (width === null) return;
+    // Persist the correction: only flooring inside the render-time memo would
+    // let the next keyboard resize (or a fresh same-set ids array) renormalize
+    // the stale raw record and put the pane back under the CSS clamp.
+    setRawWeights((current) =>
+      enforcePaneWidthFloor({
+        paneIds,
+        weights: current,
+        containerWidth: width,
+      }),
+    );
+  }, [paneIds]);
 
   const paneIdsRef = useRef(paneIds);
   paneIdsRef.current = paneIds;
@@ -418,15 +427,14 @@ export function useSplitLayout(
           : paneIdsRef.current.length * SPLIT_MIN_PANE_WIDTH_PX;
       const deltaPx =
         direction * Math.max(24, effectiveWidth * SPLIT_KEYBOARD_RESIZE_RATIO);
-      setRawWeights((current) =>
-        resizeAdjacentPanes({
-          paneIds: paneIdsRef.current,
-          weights: current,
-          leftIndex,
-          deltaPx,
-          containerWidth: effectiveWidth,
-        }),
-      );
+      const next = resizeAdjacentPanes({
+        paneIds: paneIdsRef.current,
+        weights: weightsRef.current,
+        leftIndex,
+        deltaPx,
+        containerWidth: effectiveWidth,
+      });
+      setRawWeights(next);
     },
     [],
   );
@@ -438,15 +446,14 @@ export function useSplitLayout(
         Number.isFinite(containerWidth) && containerWidth > 0
           ? containerWidth
           : paneIdsRef.current.length * SPLIT_MIN_PANE_WIDTH_PX;
-      setRawWeights((current) =>
-        resizePairToExtreme({
-          paneIds: paneIdsRef.current,
-          weights: current,
-          leftIndex,
-          extreme,
-          containerWidth: effectiveWidth,
-        }),
-      );
+      const next = resizePairToExtreme({
+        paneIds: paneIdsRef.current,
+        weights: weightsRef.current,
+        leftIndex,
+        extreme,
+        containerWidth: effectiveWidth,
+      });
+      setRawWeights(next);
     },
     [],
   );

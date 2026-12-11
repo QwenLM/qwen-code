@@ -133,6 +133,10 @@ Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭�
 - **窗格集合变化时重套下限**：仅按比例归一化会在增删窗格后把一个此前已拖到 300px 下限的窗格重新分到 CSS `min-width: 300px` 钳制线以下，而 `aria-valuenow` 仍报告旧模型。`enforcePaneWidthFloor` 复用拖拽路径的 `minBound` 推导并从上超下限的窗格按比例补回缺口，宽度取最近一次 resize/nudge/jump 实测；未测得宽度或整行无法满足下限时退回等宽。重置用例先给第三栏加偏移，pair-local reset 无法满足该断言。
 - **断言真正承重**：transcript stub 对齐改为比较导出键集且逐值为空对象；待输入区域在 test id 之外保留 `role="status"` 选择器；分割线补两次后续 pointermove 累计位移；真实 ChatPane 手柄派发 `dragstart`/`dragend`；键盘微调补负方向用例。
 
+### 3.9 后续重调时的下限持久化
+
+上一版只在渲染期 `weights` memo 中调用 `enforcePaneWidthFloor`，没有持久化修正结果；随后另一根分割线的键盘微调、Home/End 极值跳转或同集合重渲染，会让权重回落到陈旧 raw，模型与 CSS 钳制再次背离。现改为由 `paneIds` 驱动的 effect 持久化修正后的权重，并让键盘微调与极值跳从 `weightsRef.current` 出发，与指针路径一致。永久用例覆盖「加窗格 → 动另一根分割线 → 同集合重挂」，删除持久化的负向变异已命中。若一对窗格已达下限，合法保留原比例仍然正确，不应与历史性的跌破下限混为一谈。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 验证。

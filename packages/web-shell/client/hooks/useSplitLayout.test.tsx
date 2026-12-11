@@ -311,6 +311,54 @@ describe('useSplitLayout hook', () => {
     }
   });
 
+  it('persists the floor after add, another-divider keyboard resize, and same-set rerender', () => {
+    const hook = mountHook(['s1', 's2']);
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', 1180));
+    hook.rerender(['s1', 's2', 's3']);
+    const afterAdd = { ...hook.latest().weights };
+
+    // A later keyboard action on the other divider must start from the just
+    // floored record, not from raw weights captured before the add.
+    act(() => hook.latest().nudgeDivider(1, 1, 1180));
+    const afterOtherKeyDown = hook.latest().weights;
+    for (const id of ['s1', 's2', 's3']) {
+      expect(Number.isFinite(afterOtherKeyDown[id])).toBe(true);
+      expect((afterOtherKeyDown[id]! / 3) * 1180).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+
+    // An adjustable pair must still move, independently of any pair that is
+    // already floor-bound and legitimately preserves its ratio.
+    act(() => hook.latest().nudgeDivider(0, -1, 1180));
+    const afterAdjustableNudge = hook.latest().weights;
+    expect(afterAdjustableNudge.s1).toBeLessThan(afterAdd.s1);
+    for (const id of ['s1', 's2', 's3']) {
+      expect((afterAdjustableNudge[id]! / 3) * 1180).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+
+    for (const extreme of ['min', 'max'] as const) {
+      hook.rerender(['s1', 's2', 's3']);
+      act(() => hook.latest().jumpDividerExtreme(0, extreme, 1180));
+      const afterExtreme = hook.latest().weights;
+      for (const id of ['s1', 's2', 's3']) {
+        expect(Number.isFinite(afterExtreme[id])).toBe(true);
+        expect((afterExtreme[id]! / 3) * 1180).toBeGreaterThanOrEqual(
+          SPLIT_MIN_PANE_WIDTH_PX,
+        );
+      }
+    }
+
+    hook.rerender(['s1', 's2', 's3']);
+    for (const id of ['s1', 's2', 's3']) {
+      expect((hook.latest().weights[id]! / 3) * 1180).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+  });
+
   it('narrows the left pane on a negative keyboard nudge direction', () => {
     const hook = mountHook(['s1', 's2', 's3']);
     act(() => hook.latest().nudgeDivider(0, 1, 1220));
