@@ -624,7 +624,7 @@ describe('handleSessionTitleSuggest', () => {
         controllers: new Map(),
         getLiveSession: () => undefined,
         runWithPinnedRuntimeBaseDir: async (cwd, fn) =>
-          Storage.runWithRuntimeBaseDir(qwenHome, cwd, fn),
+          Storage.runWithRuntimeBaseDir(qwenHome, cwd, () => fn(null)),
         createSessionService: (cwd) => new SessionService(cwd),
         statFile: async (filePath) => {
           const before = await stat(filePath);
