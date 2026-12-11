@@ -1349,7 +1349,14 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
             if (asSymlink) {
               await fs.symlink(foreignRuns, dir, 'dir');
             } else {
-              await fs.rename(foreignRuns, dir);
+              // A fresh real directory (different inode). copyFile is used
+              // instead of rename because CI's TMPDIR and the project dir can
+              // sit on different filesystems (rename would throw EXDEV).
+              await fs.mkdir(dir);
+              await fs.copyFile(
+                path.join(foreignRuns, 'wf_p0.json'),
+                path.join(dir, 'wf_p0.json'),
+              );
             }
             swapped = true;
           }
