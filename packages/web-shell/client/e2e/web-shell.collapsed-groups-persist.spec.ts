@@ -76,13 +76,15 @@ test('keeps long session details inside a constrained WebShell @smoke', async ({
   const scenario = createOrganizedScenario(longTitle);
   const daemon = await installScenario(page, scenario, testInfo);
 
-  await page.setViewportSize({ width: 700, height: 500 });
+  // Hover details belong to the docked sidebar: inside the mobile drawer the
+  // Action Sheet owns row details, so this containment invariant is exercised
+  // on a docked shell that is constrained by height and sidebar width instead.
+  await page.setViewportSize({ width: 1000, height: 500 });
   await gotoSession(page, scenario, daemon);
 
   const webShellRoot = page.locator(
     '[data-web-shell-root]:not([data-web-shell-gate])',
   );
-  await page.getByRole('button', { name: 'Toggle menu' }).click();
   const sessionTitle = webShellRoot.getByText(longTitle, { exact: true });
   await expect(sessionTitle).toBeVisible();
 
@@ -102,8 +104,8 @@ test('keeps long session details inside a constrained WebShell @smoke', async ({
   await expectDetailsInsideRoot(webShellRoot, details);
 
   for (const size of [
-    { width: 620, height: 400 },
-    { width: 520, height: 320 },
+    { width: 900, height: 400 },
+    { width: 820, height: 320 },
   ]) {
     await page.setViewportSize(size);
     // Close the details popover before re-hovering: at constrained sizes it
