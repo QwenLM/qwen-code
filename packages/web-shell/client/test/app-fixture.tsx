@@ -909,6 +909,10 @@ const {
     suggestWorkspacePaths: vi.fn(),
     pickWorkspaceDirectory: vi.fn(),
     listScheduledTasks: vi.fn(),
+    fetchScheduledTaskWakeups: vi.fn().mockResolvedValue({
+      wakeups: [],
+      skipped: 0,
+    }),
     listAutofixPrWatches: vi.fn().mockResolvedValue({
       available: true,
       watches: [],
@@ -4513,6 +4517,11 @@ beforeEach(() => {
   mockWorkspaceActions.pickWorkspaceDirectory.mockReset();
   mockWorkspaceActions.listScheduledTasks.mockReset();
   mockWorkspaceActions.listScheduledTasks.mockResolvedValue([]);
+  mockWorkspaceActions.fetchScheduledTaskWakeups.mockReset();
+  mockWorkspaceActions.fetchScheduledTaskWakeups.mockResolvedValue({
+    wakeups: [],
+    skipped: 0,
+  });
   mockWorkspaceActions.updateScheduledTask.mockReset();
   mockWorkspaceActions.deleteScheduledTask.mockReset();
   mockWorkspaceActions.runScheduledTask.mockReset();
@@ -4609,6 +4618,18 @@ const worktreeDefaultSetting = (
   type: 'boolean',
   label: 'Default Worktree For New Web Shell Sessions',
   category: 'Advanced',
+  requiresRestart: false,
+  default: true,
+  values: { effective },
+});
+
+const experimentalCronSetting = (
+  effective: boolean,
+): DaemonSettingDescriptor => ({
+  key: 'experimental.cron',
+  type: 'boolean',
+  label: 'Cron',
+  category: 'Experimental',
   requiresRestart: false,
   default: true,
   values: { effective },
@@ -4740,6 +4761,7 @@ export {
   makePlanPermissionBlock,
   mockRuntimeStopChoice,
   worktreeDefaultSetting,
+  experimentalCronSetting,
   openComposerSkills,
   mockDetailsChildActive,
   armVoiceWorkspacePicker,

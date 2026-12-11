@@ -77,6 +77,7 @@ import {
   SystemOverloadedError,
 } from '@qwen-code/acp-bridge/bridgeErrors';
 import type {
+  AcpSessionBridge,
   BridgeClientRequestContext,
   CloseSessionOpts,
 } from '@qwen-code/acp-bridge';
@@ -208,6 +209,13 @@ export interface ScheduledTaskTarget {
   workspaceCwd: string;
   runtimeBaseDir?: string;
   bridge?: ScheduledTasksSessionBridge;
+  /**
+   * Live bridge for reading sessions' pending loop wakeups. Unlike `bridge`
+   * (gated on resident task-session management), this is set whenever the
+   * workspace runtime has an ACP child, so wakeups stay visible with
+   * task-session management off.
+   */
+  wakeupsBridge?: AcpSessionBridge;
   cleanupSession?: (sessionId: string) => Promise<unknown>;
   assertGenerationOpen?: () => void;
   activity?: ConversationRuntimeActivityGate;
@@ -848,6 +856,16 @@ interface ScheduledTaskView {
   gateStatus: CronGateStatus | null;
 }
 
+/** On-the-wire shape of a session's pending loop wakeup. Session-only state
+ * (never persisted); `prompt` is truncated to 200 chars on the session side. */
+export interface ScheduledTaskWakeupView {
+  sessionId: string;
+  fireAtMs: number;
+  createdAt: number;
+  prompt: string;
+  todoWorkChainId?: string;
+}
+
 const GATE_REQUIRES_RECURRING_MESSAGE =
   'A gate needs a recurring task: a one-shot whose gate prints nothing would be consumed with nothing delivered';
 
@@ -943,6 +961,134 @@ export function registerScheduledTaskDelivery(
     recurring: task.recurring,
     lastFiredAt: task.lastFiredAt ?? undefined,
   });
+}
+
+/**
+ * Aggregates the pending loop wakeups of the workspace's live sessions for
+ * the `GET /scheduled-tasks` response. Wakeups are session-only state, so a
+ * session that dies mid-aggregation is skipped (the route still answers 200
+ * with the rest), and a bridge-less target (unbound embedding, or no live
+ * runtime) simply reports none.
+ *
+ * Legacy runtimes only: a Hosted/Managed self-paced loop commits its wakeup
+ * as a Session journal input (HostedLoopSession.arm) that this read does not
+ * see, and the hosted-harness profile's path gate rejects this route anyway
+ * — Hosted wakeup visibility is out of scope for this PR.
+ */
+/**
+ * Sessions whose wakeup status could not be read, per `${workspaceCwd}\u0000${sessionId}`.
+ * The route is polled every ~30 s per open client, so a permanently wedged
+ * ACP child must not earn a daemon-log line on every poll — each session gets
+ * one first-occurrence line, and the per-poll count rides in the response
+ * (`wakeupsSkipped`) instead.
+ */
+const loopWakeupSkipWarned = new Set<string>();
+
+/** Test hook: the daemon process keeps the first-occurrence state above for
+ * its whole lifetime; tests get a clean slate per harness. */
+export function resetLoopWakeupSkipWarningsForTesting(): void {
+  loopWakeupSkipWarned.clear();
+}
+
+function skipWarningKey(workspaceCwd: string, id: string): string {
+  return `${workspaceCwd}\u0000${id}`;
+}
+
+function noteLoopWakeupSkips(
+  workspaceCwd: string,
+  failedSessionIds: string[],
+): void {
+  const fresh = failedSessionIds.filter(
+    (sessionId) =>
+      !loopWakeupSkipWarned.has(skipWarningKey(workspaceCwd, sessionId)),
+  );
+  for (const sessionId of fresh) {
+    loopWakeupSkipWarned.add(skipWarningKey(workspaceCwd, sessionId));
+    writeStderrLine(
+      `qwen serve: GET scheduled-tasks: wakeup status unreadable for session '${sessionId}' (further skips of this session are not logged)`,
+    );
+  }
+}
+
+/** Route-level deadline for the wakeup aggregation. The chunks are awaited
+ * in sequence, so a permanently wedged ACP child would otherwise hold a
+ * legacy both-halves GET — whose tasks half is a millisecond cron-file read —
+ * for its full per-call timeout, multiplied by `ceil(N/8)`. Abandoned
+ * sessions are reported through `wakeupsSkipped` like any unreadable one. */
+const LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS = 8_000;
+
+/** Test hook: the production deadline is fixed below the bridge's 10 s
+ * per-call timeout; tests shrink it so a wedged read expires in real time
+ * instead of faking the clock around the route's HTTP round-trip. */
+let loopWakeupsAggregationDeadlineMs = LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS;
+export function setLoopWakeupsAggregationDeadlineForTesting(
+  ms: number | undefined,
+): void {
+  loopWakeupsAggregationDeadlineMs =
+    ms === undefined ? LOOP_WAKEUPS_AGGREGATION_DEADLINE_MS : ms;
+}
+
+async function collectLoopWakeups(
+  bridge: AcpSessionBridge | undefined,
+  workspaceCwd: string,
+): Promise<{ wakeups: ScheduledTaskWakeupView[]; skipped: number }> {
+  if (!bridge) return { wakeups: [], skipped: 0 };
+  const summaries = bridge.listWorkspaceSessions(workspaceCwd);
+  const wakeups: ScheduledTaskWakeupView[] = [];
+  const skippedSessions: string[] = [];
+  const deadlineAt = Date.now() + loopWakeupsAggregationDeadlineMs;
+  for (let i = 0; i < summaries.length; i += 8) {
+    const chunk = summaries.slice(i, i + 8);
+    // Bound each call by the remaining deadline, not the chunk: a wedged
+    // sibling then loses only itself, and the chunk's allSettled still
+    // resolves with every result that did come back. The per-call bound
+    // also makes the serial loop self-bounded, so there is no outer
+    // deadline to race against it — an outer timer registered before
+    // later chunks' per-call timers would win on same-instant firing and
+    // discard siblings that settled in the same tick.
+    const settled = await Promise.allSettled(
+      chunk.map((summary) =>
+        Promise.race([
+          bridge.getSessionWakeupStatus(summary.sessionId),
+          new Promise<null>((resolve) => {
+            const remaining = Math.max(deadlineAt - Date.now(), 0);
+            const timer = setTimeout(() => resolve(null), remaining);
+            timer.unref?.();
+          }),
+        ]),
+      ),
+    );
+    settled.forEach((result, idx) => {
+      const sessionId = chunk[idx].sessionId;
+      if (result.status === 'rejected') {
+        skippedSessions.push(sessionId);
+        return;
+      }
+      const status = result.value;
+      // A per-call deadline timeout resolves to null: the read never
+      // completed, so the session counts as unread.
+      if (status === null) {
+        skippedSessions.push(sessionId);
+        return;
+      }
+      // A session that reads cleanly again gets a fresh first-occurrence
+      // line if it breaks again later.
+      loopWakeupSkipWarned.delete(skipWarningKey(workspaceCwd, sessionId));
+      const pending = status.pendingWakeup;
+      if (pending === null) return;
+      wakeups.push({
+        sessionId,
+        fireAtMs: pending.fireAtMs,
+        createdAt: pending.createdAt,
+        prompt: pending.prompt,
+        ...(pending.todoWorkChainId
+          ? { todoWorkChainId: pending.todoWorkChainId }
+          : {}),
+      });
+    });
+  }
+  noteLoopWakeupSkips(workspaceCwd, skippedSessions);
+  return { wakeups, skipped: skippedSessions.length };
 }
 
 // Same validation cron_create runs: parseCron rejects malformed syntax,
@@ -1118,29 +1264,99 @@ function registerScheduledTaskCrudRoutes(
     };
 
   // ── List ──────────────────────────────────────────────────────────
+  // `?view=tasks` / `?view=wakeups` serve one half only, so each reader pays
+  // for its own half: the ~30 s wakeup poll never touches the cron file, the
+  // dialog open never round-trips the ACP child. No param keeps the legacy
+  // both-halves shape. With `?view=…` the halves fail independently — a
+  // corrupt tasks file erases only the tasks half, and an aggregation fault
+  // degrades to wakeups: [] with a daemon line that names the aggregation.
+  // The legacy request still answers 500 when the tasks file is corrupt
+  // (the tasks read returns before the aggregation runs); a wedged child
+  // bounds the legacy response through the aggregation deadline.
   app.get(
     base,
-    withTarget(async (_req, res, target) => {
-      try {
-        const tasks = await runWithScheduledTaskTarget(target, () =>
-          readCronTasks(target.workspaceCwd),
-        );
-        if (!requireOpenGeneration(target, res)) return;
-        res.status(200).json({ v: 1, tasks: tasks.map(toView) });
-      } catch (err) {
-        if (sendActivityGateError(res, err)) return;
-        // A malformed/corrupt file throws (fix-or-delete contract) rather than
-        // reading as empty — surface it instead of hiding the user's tasks
-        // behind a silent [].
-        writeStderrLine(
-          `qwen serve: GET ${base} failed: ${err instanceof Error ? err.message : String(err)}`,
-        );
-        res.status(500).json({
-          error:
-            'Failed to read scheduled tasks (the tasks file may be corrupt)',
-          code: 'scheduled_tasks_read_failed',
+    withTarget(async (req, res, target) => {
+      const rawView = req.query['view'];
+      let view: 'tasks' | 'wakeups' | 'both';
+      if (rawView === undefined || rawView === null) {
+        view = 'both';
+      } else if (rawView === 'tasks' || rawView === 'wakeups') {
+        view = rawView;
+      } else {
+        res.status(400).json({
+          error: '`view` must be "tasks" or "wakeups"',
+          code: 'invalid_view',
         });
+        return;
       }
+
+      let tasks: DurableCronTask[] | undefined;
+      if (view !== 'wakeups') {
+        try {
+          tasks = await runWithScheduledTaskTarget(target, () =>
+            readCronTasks(target.workspaceCwd),
+          );
+        } catch (err) {
+          if (sendActivityGateError(res, err)) return;
+          // A malformed/corrupt file throws (fix-or-delete contract) rather
+          // than reading as empty — surface it instead of hiding the user's
+          // tasks behind a silent [].
+          writeStderrLine(
+            `qwen serve: GET ${base} failed to read the tasks file: ${err instanceof Error ? err.message : String(err)}`,
+          );
+          res.status(500).json({
+            error:
+              'Failed to read scheduled tasks (the tasks file may be corrupt)',
+            code: 'scheduled_tasks_read_failed',
+          });
+          return;
+        }
+      }
+      if (!requireOpenGeneration(target, res)) return;
+
+      const body: Record<string, unknown> = { v: 1 };
+      if (view !== 'wakeups') {
+        body['tasks'] = tasks!.map(toView);
+      }
+      if (view !== 'tasks') {
+        let aggregation: {
+          wakeups: ScheduledTaskWakeupView[];
+          skipped: number;
+        };
+        try {
+          aggregation = await collectLoopWakeups(
+            target.wakeupsBridge,
+            target.workspaceCwd,
+          );
+        } catch (err) {
+          if (sendActivityGateError(res, err)) return;
+          // An aggregation fault must not masquerade as a corrupt tasks file:
+          // the poller degrades to an empty wakeup list, and the daemon log
+          // names the aggregation (the list read also fails, so it is logged
+          // once per workspace here, not per poll).
+          if (
+            !loopWakeupSkipWarned.has(
+              skipWarningKey(target.workspaceCwd, 'aggregation'),
+            )
+          ) {
+            loopWakeupSkipWarned.add(
+              skipWarningKey(target.workspaceCwd, 'aggregation'),
+            );
+            writeStderrLine(
+              `qwen serve: GET ${base} wakeup aggregation failed: ${err instanceof Error ? err.message : String(err)}`,
+            );
+          }
+          aggregation = { wakeups: [], skipped: 0 };
+        }
+        // The aggregation round-trips to the ACP child — the generation may
+        // have closed while it was in flight.
+        if (!requireOpenGeneration(target, res)) return;
+        body['wakeups'] = aggregation.wakeups;
+        if (aggregation.skipped > 0) {
+          body['wakeupsSkipped'] = aggregation.skipped;
+        }
+      }
+      res.status(200).json(body);
     }),
   );
 
@@ -2538,6 +2754,9 @@ export function registerScheduledTasksRoutes(
         // bound task must always have something to keep it resident + rehydrate
         // it — the same gate the qualified surface enforces below.
         bridge: bridge === undefined ? undefined : (runtime?.bridge ?? bridge),
+        // Not gated on task-session management: wakeups are visible whenever
+        // the runtime has a live ACP child.
+        wakeupsBridge: runtime?.bridge,
         ...(runtime?.generationGuard
           ? {
               assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
@@ -2624,6 +2843,8 @@ export function registerWorkspaceQualifiedScheduledTasksRoutes(
         // Mirror the primary surface: only bind a session when management is on,
         // so a bound task always has something to keep it resident + rehydrate it.
         bridge: manageScheduledTaskSessions ? runtime.bridge : undefined,
+        // Not gated on task-session management, same as the primary surface.
+        wakeupsBridge: runtime.bridge,
         ...(runtime.generationGuard
           ? {
               assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),

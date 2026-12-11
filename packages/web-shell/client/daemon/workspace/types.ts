@@ -428,6 +428,21 @@ export interface DaemonScheduledTask {
   workspaceCwd?: string;
 }
 
+/** A session's pending loop wakeup (`/loop`), aggregated by the daemon into
+ * `GET /scheduled-tasks`. Session-only state: lost when the session ends.
+ * `prompt` is truncated to its first 200 characters on the session side. */
+export interface DaemonLoopWakeup {
+  sessionId: string;
+  fireAtMs: number;
+  createdAt: number;
+  prompt: string;
+  /** The registered workspace this wakeup belongs to, tagged client-side by
+   * `useLoopWakeups` after the per-workspace fetch. Absent (single-workspace)
+   * means the primary workspace — the same convention as
+   * {@link DaemonScheduledTask.workspaceId}. The daemon never sends it. */
+  workspaceId?: string;
+}
+
 export interface DaemonCreateScheduledTaskRequest {
   cron: string;
   prompt: string;
@@ -866,6 +881,16 @@ export interface DaemonWorkspaceActions
   // every trusted workspace and threads each task's `workspaceId` back into the
   // mutations.
   listScheduledTasks(workspaceId?: string): Promise<DaemonScheduledTask[]>;
+  /** The pending loop wakeups (`/loop`) of the workspace's live sessions,
+   * aggregated by the daemon into the same `GET /scheduled-tasks` payload.
+   * An older daemon without the `wakeups` field yields `[]`. `skipped`
+   * counts the sessions whose wakeup status the daemon could not read
+   * (`wakeupsSkipped`): > 0 means the list is partial, not that the skipped
+   * sessions have no wakeup. */
+  fetchScheduledTaskWakeups(workspaceId?: string): Promise<{
+    wakeups: DaemonLoopWakeup[];
+    skipped: number;
+  }>;
   createScheduledTask(
     req: DaemonCreateScheduledTaskRequest,
     workspaceId?: string,

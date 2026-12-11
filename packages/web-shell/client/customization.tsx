@@ -202,6 +202,7 @@ export type WebShellChatHeaderItem =
   | 'environment'
   | 'rightPanel'
   | 'scheduledTasks'
+  | 'loopWakeup'
   | 'artifacts'
   | 'tokenUsage'
   | 'contextUsage';
@@ -295,6 +296,11 @@ export interface ChatHeaderRenderInfo {
   scheduledTaskNextRunAt?: number | null;
   /** Opens this session's scheduled-tasks section when the host includes it. */
   onOpenScheduledTasks?: () => void;
+  /**
+   * Fire time of the session's pending one-shot loop wakeup, when the host
+   * includes the `loopWakeup` header item; undefined when none is armed.
+   */
+  loopNextTickAt?: number;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
 }

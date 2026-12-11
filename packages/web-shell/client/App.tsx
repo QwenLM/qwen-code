@@ -440,6 +440,7 @@ import {
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
+import { loopWakeupFanoutIds, useLoopWakeups } from './hooks/useLoopWakeups';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import {
   clearSplitSessions,
@@ -2058,6 +2059,7 @@ const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
   'environment',
   'rightPanel',
   'scheduledTasks',
+  'loopWakeup',
   'artifacts',
 ];
 const DEFAULT_RIGHT_PANEL_ITEMS: readonly WebShellRightPanelItem[] = [
@@ -4134,6 +4136,7 @@ export function App({
   const rightPanelHeaderItemVisible = chatHeaderItems.includes('rightPanel');
   const scheduledTasksHeaderItemVisible =
     chatHeaderItems.includes('scheduledTasks');
+  const loopWakeupHeaderItemVisible = chatHeaderItems.includes('loopWakeup');
   const artifactsHeaderItemVisible = chatHeaderItems.includes('artifacts');
   const tokenUsageHeaderItemVisible = chatHeaderItems.includes('tokenUsage');
   const contextUsageHeaderItemVisible =
@@ -16771,6 +16774,43 @@ export function App({
     modelActionTokenRef.current += 1;
     setModelActionBusy(false);
   }, [logicalSessionKey]);
+  // Pending one-shot loop wakeups (session-only). Single source for the
+  // scheduled-tasks page section, the sidebar badge and the open-session
+  // header chip. Gated on `experimental.cron` (the same switch as the loop
+  // tool, daemon-defaulted on), resolved before the first poll, and failing
+  // closed on a settings error.
+  const loopWakeupsEnabled =
+    !workspaceSettingsState.error &&
+    workspaceSettingsState.status !== undefined &&
+    workspaceSettings.find((setting) => setting.key === 'experimental.cron')
+      ?.values.effective !== false;
+  const loopWakeupWorkspaceIds = useMemo(
+    () =>
+      lockedWorkspaceCapability
+        ? [
+            // A locked shell polls the locked workspace only (primary lock
+            // through the `undefined` convention, like the sibling
+            // autofixPrOperableWorkspaces memo): the lock confines the UI, so
+            // the fan-out must not read workspaces the lock hides.
+            lockedWorkspaceCapability.primary
+              ? undefined
+              : lockedWorkspaceCapability.id,
+          ]
+        : loopWakeupFanoutIds(ordinaryWorkspaces, trustedLiveWorkspaces),
+    [ordinaryWorkspaces, trustedLiveWorkspaces, lockedWorkspaceCapability],
+  );
+  const { wakeups: loopWakeups, skipped: loopWakeupSkipped } = useLoopWakeups(
+    loopWakeupsEnabled,
+    loopWakeupWorkspaceIds,
+  );
+  // Wakeup rows are keyed by session id; the only name the App knows without
+  // an extra fetch is the open session's — everything else falls back to the
+  // id's first characters in the dialog.
+  const loopWakeupSessionNames = useMemo(() => {
+    const summary = currentSessionSummary;
+    if (!summary?.displayName) return undefined;
+    return new Map([[summary.sessionId, summary.displayName]]);
+  }, [currentSessionSummary]);
   const availableApprovalModes = useApprovalModes(
     activeWorkspaceCwd,
     allowedApprovalModes,
@@ -28004,6 +28044,7 @@ export function App({
                     closeMobileDrawer();
                     openScheduledTasks();
                   }}
+                  loopWakeups={loopWakeups}
                   onOpenWorkflows={() => {
                     closeMobileDrawer();
                     openWorkflows();
@@ -28436,6 +28477,10 @@ export function App({
                           connection.sessionId
                             ? openEnvironmentScheduledTasks
                             : undefined,
+                        loopNextTickAt:
+                          loopWakeupHeaderItemVisible && connection.sessionId
+                            ? loopWakeups.get(connection.sessionId)?.fireAtMs
+                            : undefined,
                         onOpenLocalControlSettings:
                           showMobileAccess && workspaceContextActive
                             ? handleOpenLocalControlSettings
@@ -28451,6 +28496,11 @@ export function App({
                             hostOrigin={focusedHostOrigin}
                           />
                         ) : undefined
+                      }
+                      loopNextTickAt={
+                        loopWakeupHeaderItemVisible && connection.sessionId
+                          ? loopWakeups.get(connection.sessionId)?.fireAtMs
+                          : undefined
                       }
                       content={
                         titleHeaderItemVisible && !isChatEmptyState
@@ -29260,6 +29310,13 @@ export function App({
                         'workspace_channel_observed_contacts',
                       )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
+                      loopWakeups={loopWakeups}
+                      loopWakeupSkipped={loopWakeupSkipped}
+                      loopWakeupSessionNames={loopWakeupSessionNames}
+                      // The fan-out polls these like any other workspace; the
+                      // page must show (and, in the aggregate view, badge)
+                      // their wakeups or they surface only in the sidebar.
+                      liveWorkspaces={trustedLiveWorkspaces}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}
                       overloadDetail={overloadDetail}
                       onOverloadRefused={() => {

@@ -37,6 +37,7 @@ import {
   useConnection,
   useWorkspace,
   useWorkspaceActions,
+  type DaemonLoopWakeup,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
@@ -49,6 +50,7 @@ import {
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
+import { useSharedNow } from '../../hooks/useSharedNow';
 import {
   HouseIcon,
   CheckIcon,
@@ -65,6 +67,7 @@ import {
   ActivityIcon,
   CalendarClockIcon,
   EyeIcon,
+  TimerIcon,
   GitPullRequestIcon,
   RotateCwIcon,
   WrenchIcon,
@@ -132,7 +135,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '../ui/popover';
-import { formatDateTime } from '../../utils/formatDateTime';
+import { formatClockTime, formatDateTime } from '../../utils/formatDateTime';
 import {
   BindSessionPrDialog,
   type BindSessionPrPayload,
@@ -787,6 +790,9 @@ interface WebShellSidebarProps {
   onOpenManagedSessions?: () => void;
   onOpenDaemonStatus: () => void;
   onOpenScheduledTasks: () => void;
+  /** Pending loop wakeups by session id (one shared poll owned by the App).
+   * A row whose session has a not-yet-fired wakeup shows a timer marker. */
+  loopWakeups?: Map<string, DaemonLoopWakeup>;
   /** Opens the PR watches page; absent when the daemon does not list
    * `/autofix-pr` watches (`autofix_pr_watches`). */
   onOpenPrWatches?: () => void;
@@ -1503,6 +1509,7 @@ export function WebShellSidebar({
   onOpenManagedSessions,
   onOpenDaemonStatus,
   onOpenScheduledTasks,
+  loopWakeups,
   onOpenPrWatches,
   onOpenWorkflows,
   onOpenGoals,
@@ -1564,6 +1571,16 @@ export function WebShellSidebar({
   onStandaloneNotice,
   onSelectCustomItem,
 }: WebShellSidebarProps) {
+  // The loop-wakeup markers share the sidebar's 1 Hz tick, active while the
+  // page holds any wakeup (R1-7): a fired marker retires within one second,
+  // on the same schedule as the dialog rows and the header chip. The
+  // subscription is gated on the map's presence, not on a fresh Date.now():
+  // a wakeup firing between ticks must still receive the next tick to retire
+  // its marker — a Date.now()-based gate would unsubscribe the only clock at
+  // exactly that moment and leave the marker with a frozen countdown.
+  const loopWakeupNow = useSharedNow(
+    loopWakeups !== undefined && loopWakeups.size > 0,
+  );
   const [moreOpen, setMoreOpen] = useState(false);
   const [homePreviewOpen, setHomePreviewOpen] = useState(false);
   const homeTriggerRef = useRef<HTMLButtonElement>(null);
@@ -6958,6 +6975,22 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
+      const loopWakeupAt = loopWakeups?.get(session.sessionId)?.fireAtMs;
+      const loopWakeupLabel =
+        loopWakeupAt !== undefined && loopWakeupAt > loopWakeupNow
+          ? t('sidebar.loopWakeup', {
+              time: formatClockTime(loopWakeupAt, loopWakeupNow),
+            })
+          : undefined;
+      const loopWakeupMarker = loopWakeupLabel ? (
+        <span
+          className={styles.sessionSourceIcon}
+          data-web-shell-loop-wakeup
+          title={loopWakeupLabel}
+        >
+          <TimerIcon aria-label={loopWakeupLabel} />
+        </span>
+      ) : null;
       const prBadge = (
         <SessionPrBadge
           prs={session.prs ?? []}
@@ -7090,6 +7123,7 @@ export function WebShellSidebar({
               {prBadge}
               {goalMarker}
               {scheduledTaskMarker}
+              {loopWakeupMarker}
               {gitIcon && (
                 <span className={styles.sessionGitIcon}>{gitIcon}</span>
               )}
@@ -7622,6 +7656,7 @@ export function WebShellSidebar({
                 }
               >
                 {scheduledTaskMarker}
+                {loopWakeupMarker}
                 {attention && (
                   <span
                     className={cx(
@@ -8062,6 +8097,8 @@ export function WebShellSidebar({
       buildAutofixMenuActions,
       language,
       t,
+      loopWakeups,
+      loopWakeupNow,
     ],
   );
 

@@ -794,6 +794,7 @@ export const RU_PART5: Record<
     `${ruPlural(v?.count, 'Задача', 'Задачи', 'Задач')} по расписанию (${v?.count ?? 0})`,
   'chatHeader.scheduledTasksPaused': (v) =>
     `${ruPlural(v?.count, 'Задача', 'Задачи', 'Задач')} по расписанию (${v?.count ?? 0}, приостановлено)`,
+  'chatHeader.loopNextTick': (v) => `Цикл · следующий запуск ${v?.time ?? ''}`,
   'environment.scheduledTasks': 'Задачи по расписанию',
   'environment.scheduledTasks.scopeDurable': 'Постоянная',
   'environment.scheduledTasks.scopeSession': 'Только текущая сессия',
