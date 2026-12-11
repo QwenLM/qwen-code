@@ -21,7 +21,9 @@ import {
   type SessionScannerSpawn,
 } from './session-scanner.js';
 import {
+  buildPrefixChunkStateFromRustHash,
   PrefixChunkAccumulator,
+  serializeSha256Midstate,
   tryRunRustTranscriptIndexPass,
 } from './session-transcript-prefix-hash.js';
 
@@ -412,4 +414,134 @@ describe('compact-turn native protocol', () => {
       ).rejects.toThrow(/invalid compact-turn batch/);
     },
   );
+
+  it('matches full-file chunkRoot across non-aligned multi-chunk incremental compact scans on 1 and 4 threads', async () => {
+    if (!resolveSessionScanner()) return;
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-compact-incr-'));
+    try {
+      const filePath = path.join(dir, 'incr.jsonl');
+      const chunkSize = 128 * 1024;
+      const pad = 'p'.repeat(24 * 1024);
+      const baseLines = Array.from({ length: 14 }, (_, i) =>
+        JSON.stringify({
+          uuid: `b-${i}`,
+          parentUuid: i === 0 ? null : `b-${i - 1}`,
+          sessionId: '11111111-2222-4333-8444-555555555555',
+          timestamp: '2026-12-11T00:00:00.000Z',
+          type: i === 0 ? 'user' : 'tool_result',
+          toolCallResult: { pad },
+          ...(i === 0
+            ? { message: { role: 'user', parts: [{ text: 'base prompt' }] } }
+            : {}),
+        }),
+      );
+      const basePayload = `${baseLines.join('\n')}\n`;
+      const baseLen = Buffer.byteLength(basePayload, 'utf8');
+      expect(baseLen % chunkSize).not.toBe(0);
+
+      const deltaLines = Array.from({ length: 60 }, (_, i) =>
+        JSON.stringify({
+          uuid: `d-${i}`,
+          parentUuid: i === 0 ? 'b-13' : `d-${i - 1}`,
+          sessionId: '11111111-2222-4333-8444-555555555555',
+          timestamp: '2026-12-11T00:01:00.000Z',
+          type: i % 10 === 0 ? 'user' : 'tool_result',
+          toolCallResult: { pad: i === 25 ? 'q'.repeat(90 * 1024) : pad },
+          ...(i % 10 === 0
+            ? {
+                message: {
+                  role: 'user',
+                  parts: [{ text: `delta prompt ${i}` }],
+                },
+              }
+            : {}),
+        }),
+      );
+      const fullPayload = Buffer.from(
+        basePayload + `${deltaLines.join('\n')}\n`,
+        'utf8',
+      );
+      expect(fullPayload.length - baseLen).toBeGreaterThan(1024 * 1024);
+      fs.writeFileSync(filePath, fullPayload);
+
+      const fullMeta = await forEachPrunedTranscriptLine(
+        filePath,
+        {
+          startOffset: 0,
+          endOffset: fullPayload.length,
+          maxLineBytes: 32 * 1024 * 1024,
+          threads: 4,
+          emitHash: true,
+          chunkOnly: true,
+          compactTurnProjection: true,
+          chunkSize,
+        },
+        () => {},
+      );
+      expect(fullMeta?.hash?.chunkRoot).toBeDefined();
+
+      const baseMeta = await forEachPrunedTranscriptLine(
+        filePath,
+        {
+          startOffset: 0,
+          endOffset: baseLen,
+          maxLineBytes: 32 * 1024 * 1024,
+          threads: 1,
+          emitHash: true,
+          chunkOnly: true,
+          compactTurnProjection: true,
+          chunkSize,
+        },
+        () => {},
+      );
+      expect(baseMeta?.hash).toBeDefined();
+      const baseChunkState = buildPrefixChunkStateFromRustHash(
+        baseMeta!.hash!,
+        undefined,
+        baseLen,
+      );
+      expect(baseChunkState).toBeDefined();
+
+      const tailSpec = serializeSha256Midstate(baseChunkState!.tailMidstate);
+      let firstRecords: CompactEntry[] = [];
+      let firstHash: RustPrunedTranscriptMeta['hash'];
+      for (const threads of [1, 4]) {
+        const records: CompactEntry[] = [];
+        const deltaMeta = await forEachPrunedTranscriptLine(
+          filePath,
+          {
+            startOffset: baseLen,
+            endOffset: fullPayload.length,
+            maxLineBytes: 32 * 1024 * 1024,
+            threads,
+            emitHash: true,
+            chunkOnly: true,
+            compactTurnProjection: true,
+            chunkSize,
+            initialTailMidstate: tailSpec,
+          },
+          (text) => {
+            records.push(...parseCompactBatch(text));
+          },
+        );
+        expect(deltaMeta?.hash?.linearOmitted).toBe(true);
+        const merged = buildPrefixChunkStateFromRustHash(
+          deltaMeta!.hash!,
+          baseChunkState,
+          fullPayload.length,
+        );
+        expect(merged?.chunkRoot).toBe(fullMeta?.hash?.chunkRoot);
+        if (threads === 1) {
+          firstRecords = records;
+          firstHash = deltaMeta?.hash;
+        } else {
+          expect(records).toEqual(firstRecords);
+          expect(deltaMeta?.hash).toEqual(firstHash);
+        }
+      }
+      expect(firstRecords).toHaveLength(60);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
