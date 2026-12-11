@@ -83,9 +83,7 @@ function nextSubId(): string {
 }
 
 function unref(t: ReturnType<typeof setTimeout>): void {
-  if (typeof t === 'object' && t && 'unref' in t) {
-    (t as { unref: () => void }).unref();
-  }
+  (t as { unref?: () => void }).unref?.();
 }
 
 export function startConnectTimer(
