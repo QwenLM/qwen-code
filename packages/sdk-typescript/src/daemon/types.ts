@@ -25,9 +25,15 @@ import type {
   DaemonExtensionDetails,
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type {
+  DaemonStatusChannelSnapshot,
+  DaemonStatusReportIssue,
+} from './status-report-types.js';
+export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonSessionPrInfo } from './session-pr-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -36,6 +42,14 @@ export type {
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
 } from './pending-interaction-types.js';
+export type {
+  DaemonSessionIssueInfo,
+  DaemonSessionPrActivity,
+  DaemonSessionPrCommentActivity,
+  DaemonSessionPrInfo,
+  DaemonSessionPrMergeStateStatus,
+  DaemonSessionPrReviewDecision,
+} from './session-pr-types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -938,15 +952,6 @@ export type DaemonLogIssue =
   | 'write_failed'
   | 'lease_compromised';
 
-/** One triage finding surfaced by the daemon status rollup. */
-export interface DaemonStatusReportIssue {
-  code: string;
-  severity: 'warning' | 'error';
-  message: string;
-  /** Status section the issue was derived from (e.g. `workspace.mcp`). */
-  section?: string;
-}
-
 /**
  * One independently-degraded workspace diagnostics section in a
  * `detail=full` status report (`full.workspace.<name>`). `data` is the raw
@@ -1279,7 +1284,7 @@ export interface DaemonStatusReport {
       };
     };
     diskSpace?: DaemonDiskSpaceSnapshot;
-    channel: { live: boolean };
+    channel: DaemonStatusChannelSnapshot;
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
     channelWorker: DaemonChannelWorkerSnapshot;
@@ -1591,73 +1596,6 @@ export interface DaemonBranchInfo {
    * carry the start commit durably on `worktree.baseCommit` instead.
    */
   baseCommit?: string;
-}
-
-export interface DaemonSessionPrCommentActivity {
-  id: string;
-  createdAt: string;
-  author?: string;
-}
-
-export type DaemonSessionPrReviewDecision =
-  | 'approved'
-  | 'changes_requested'
-  | 'review_required';
-
-export type DaemonSessionPrMergeStateStatus =
-  | 'behind'
-  | 'blocked'
-  | 'clean'
-  | 'dirty'
-  | 'draft'
-  | 'has_hooks'
-  | 'unknown'
-  | 'unstable';
-
-export interface DaemonSessionPrActivity {
-  observedAt: string;
-  commentsObservedAt?: string;
-  headSha?: string;
-  isDraft?: boolean;
-  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
-  mergeStateStatus?: DaemonSessionPrMergeStateStatus;
-  checks?: 'none' | 'passing' | 'failing' | 'pending';
-  failingChecks?: string[];
-  failingChecksTotal?: number;
-  pendingChecks?: string[];
-  pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
-  latestComment?: DaemonSessionPrCommentActivity;
-  unresolvedReviewThreads?: number;
-  unresolvedReviewThreadsTruncated?: true;
-}
-
-/** GitHub pull request bound to a session (e.g. created from the Web Shell Git dialog). */
-export interface DaemonSessionPrInfo {
-  number: number;
-  url: string;
-  /** Snapshot of the PR's state at last bind/refresh; optional. */
-  state?: 'open' | 'merged' | 'closed';
-  /** Daemon-derived activity; absent until a full GitHub view succeeds. */
-  activity?: DaemonSessionPrActivity;
-  /**
-   * Binding provenance: `create`/`worktree` are the session's own delivery
-   * units; `review` is a PR merely mentioned in a review/verify command and is
-   * not this session's work. Absent on bindings persisted before provenance.
-   */
-  source?: 'create' | 'worktree' | 'review';
-  /**
-   * Issues the PR closes (its GitHub closing references), derived by the
-   * daemon's refresh sweep; absent until the first sweep after binding.
-   */
-  issues?: DaemonSessionIssueInfo[];
-}
-
-export interface DaemonSessionIssueInfo {
-  number: number;
-  url: string;
-  /** Snapshot of the issue's state at last refresh; optional. */
-  state?: 'open' | 'completed' | 'not_planned';
 }
 
 export interface DaemonBackgroundTurn {
@@ -6668,7 +6606,13 @@ export interface ExtensionArchiveInstallRequest {
 
 export type ExtensionInitialActivation =
   | { scope: 'user' }
-  | { scope: 'workspace'; workspaceId: string };
+  | { scope: 'workspace'; workspaceId: string; versioned?: false }
+  | {
+      scope: 'workspace';
+      workspaceId: string;
+      versioned: true;
+      declarationOwned?: boolean;
+    };
 
 export interface ExtensionManagementInstallRequest
   extends ExtensionInstallRequest {
@@ -6719,6 +6663,8 @@ export interface WorkspaceExtensionProjection {
   trusted: boolean;
   desiredGeneration: number;
   appliedGeneration: number;
+  desiredManifestRevision: string | null;
+  appliedManifestRevision: string | null;
   extensions: WorkspaceExtensionProjectionEntry[];
 }
 
@@ -6772,6 +6718,9 @@ export interface ExtensionOperationResult {
   source?: string;
   name?: string;
   version?: string;
+  extensionId?: string;
+  versionKey?: string;
+  versionSlot?: string;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   refreshed?: number;

@@ -332,46 +332,54 @@ export class SessionCatalogStore {
 
   /**
    * Reads a session summary the catalog already holds, scheduling nothing.
-   * Ranks pages by last server/metadata commit sequence first: a retained page
-   * is last-known-good even when its latest refresh failed, so neither an
-   * in-flight `stale` mark nor a retained `error` may demote a fresher commit.
-   * Health and `updatedAt` only break ties within the same commit sequence.
+   * Prefers `preferredWorkspaceCwd` and falls back across cached workspaces so
+   * cross-workspace parent lookups resolve without extra fetches. Within each
+   * bucket, pages rank by last server/metadata commit sequence first: a
+   * retained page is last-known-good even when its latest refresh failed, so
+   * neither an in-flight `stale` mark nor a retained `error` may demote a
+   * fresher commit. Health and `updatedAt` only break ties within the same
+   * commit sequence.
    */
   peekSessionSummary(
     sessionId: string,
-    workspaceCwd: string | undefined,
+    preferredWorkspaceCwd?: string,
   ): DaemonSessionSummary | undefined {
-    if (!workspaceCwd) return undefined;
-    let summary: DaemonSessionSummary | undefined;
-    let bestHealthy = false;
-    let bestCommitSeq = -1;
-    let updatedAt = -Infinity;
+    interface Ranked {
+      summary: DaemonSessionSummary;
+      healthy: boolean;
+      commitSeq: number;
+      updatedAt: number;
+    }
+    let preferred: Ranked | undefined;
+    let fallback: Ranked | undefined;
+    const outranks = (candidate: Ranked, best: Ranked | undefined): boolean =>
+      !best ||
+      candidate.commitSeq > best.commitSeq ||
+      (candidate.commitSeq === best.commitSeq &&
+        (candidate.healthy !== best.healthy
+          ? candidate.healthy
+          : candidate.updatedAt >= best.updatedAt));
     for (const entry of this.entries.values()) {
-      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      const entryCwd = entry.query.workspaceCwd;
       const candidate = entry.snapshot.page?.sessions.find(
         (session) =>
           session.sessionId === sessionId &&
-          (!session.workspaceCwd || session.workspaceCwd === workspaceCwd),
+          (!session.workspaceCwd || session.workspaceCwd === entryCwd),
       );
       if (!candidate) continue;
-      const candidateHealthy = entry.snapshot.error === undefined;
-      const candidateCommitSeq = entry.lastCommittedSeq ?? 0;
-      const candidateUpdatedAt = entry.snapshot.updatedAt ?? 0;
-      const better =
-        !summary ||
-        candidateCommitSeq > bestCommitSeq ||
-        (candidateCommitSeq === bestCommitSeq &&
-          (candidateHealthy !== bestHealthy
-            ? candidateHealthy
-            : candidateUpdatedAt >= updatedAt));
-      if (better) {
-        summary = candidate;
-        bestHealthy = candidateHealthy;
-        bestCommitSeq = candidateCommitSeq;
-        updatedAt = candidateUpdatedAt;
+      const ranked: Ranked = {
+        summary: candidate,
+        healthy: entry.snapshot.error === undefined,
+        commitSeq: entry.lastCommittedSeq ?? 0,
+        updatedAt: entry.snapshot.updatedAt ?? 0,
+      };
+      if (preferredWorkspaceCwd && entryCwd === preferredWorkspaceCwd) {
+        if (outranks(ranked, preferred)) preferred = ranked;
+      } else if (outranks(ranked, fallback)) {
+        fallback = ranked;
       }
     }
-    return summary;
+    return (preferred ?? fallback)?.summary;
   }
 
   subscribeWorkspacePages(
@@ -1966,16 +1974,16 @@ export function peekSessionCatalogDisplayName(
   );
 }
 
-/** Sync read of a cached session summary; see `SessionCatalogStore.peekSessionSummary`. */
+/** Sync read of a cached session summary across workspaces; see `SessionCatalogStore.peekSessionSummary`. */
 export function peekSessionCatalogSummary(
   client: DaemonClient,
   sessionId: string | undefined,
-  workspaceCwd: string | undefined,
+  preferredWorkspaceCwd?: string,
 ): DaemonSessionSummary | undefined {
   if (!sessionId) return undefined;
   return getSessionCatalogStore(client).peekSessionSummary(
     sessionId,
-    workspaceCwd,
+    preferredWorkspaceCwd,
   );
 }
 
