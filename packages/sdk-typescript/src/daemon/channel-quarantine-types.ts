@@ -4,6 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+/** One triage finding surfaced by the daemon status rollup. */
+export interface DaemonStatusReportIssue {
+  code: string;
+  severity: 'warning' | 'error';
+  message: string;
+  /** Status section the issue was derived from (e.g. `workspace.mcp`). */
+  section?: string;
+}
+
 /**
  * Wire projection of a quarantined ACP channel in `/daemon/status`.
  * `reason` and `executionEngine` are widened to `string` per the SDK convention
@@ -19,3 +28,9 @@ export interface DaemonStatusQuarantinedChannel {
   exitUnverified: boolean;
   executionEngine?: string;
 }
+
+export type DaemonStatusChannelSnapshot = {
+  live: boolean;
+  quarantinedCount?: number;
+  quarantined?: DaemonStatusQuarantinedChannel[];
+};
