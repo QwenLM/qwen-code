@@ -4257,6 +4257,216 @@ describe('App session callbacks', () => {
     },
   );
 
+  it('dismisses a settled btw answer with Escape on the focused pane title', async () => {
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw keep this answer';
+    await clickSubmit(container);
+    await flush();
+    testState.prompt = '';
+    expect(testState.latestBtwMessageProps?.isPending).toBe(false);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const title = container.querySelector<HTMLElement>(
+      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    );
+    expect(title).not.toBeNull();
+    act(() => {
+      title!.focus();
+    });
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => title!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(btw()).toBeNull();
+  });
+
+  it('cancels a pending btw with Ctrl+C on the focused pane title', async () => {
+    const hold = deferred<void>();
+    let signal: AbortSignal | undefined;
+    mockSessionActions.btwSessionStream.mockImplementationOnce(async function* (
+      _question?: unknown,
+      opts?: { signal?: AbortSignal },
+    ) {
+      signal = opts?.signal;
+      yield {
+        v: 1,
+        type: 'answer',
+        requestId: 'btw-request',
+        answer: 'Working on it',
+      } as const;
+      await hold.promise;
+    });
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw slow answer';
+    await clickSubmit(container);
+    await flush();
+    expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const title = container.querySelector<HTMLElement>(
+      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    );
+    expect(title).not.toBeNull();
+    act(() => {
+      title!.focus();
+    });
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => title!.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(btw()).toBeNull();
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it('lets the inline rename input keep a space with a settled btw answer', async () => {
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw keep this answer';
+    await clickSubmit(container);
+    await flush();
+    testState.prompt = '';
+    expect(testState.latestBtwMessageProps?.isPending).toBe(false);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const title = container.querySelector<HTMLElement>(
+      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    );
+    expect(title).not.toBeNull();
+    await act(async () => {
+      title!.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, detail: 1 }),
+      );
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      '[data-web-shell-pane-title-input]',
+    );
+    expect(input).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'Project ');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const space = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => input!.dispatchEvent(space));
+    expect(space.defaultPrevented).toBe(false);
+    expect(input.value).toBe('Project ');
+    expect(btw()).not.toBeNull();
+  });
+
+  it('lets Enter on the pane title open the rename with a settled btw answer', async () => {
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw keep this answer';
+    await clickSubmit(container);
+    await flush();
+    testState.prompt = '';
+    expect(testState.latestBtwMessageProps?.isPending).toBe(false);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const title = container.querySelector<HTMLElement>(
+      '[data-testid="chat-context-header"] [data-web-shell-pane-title]',
+    );
+    expect(title).not.toBeNull();
+    act(() => {
+      title!.focus();
+    });
+    act(() =>
+      title!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+    const input = container.querySelector<HTMLInputElement>(
+      '[data-web-shell-pane-title-input]',
+    );
+    expect(input).not.toBeNull();
+    expect(btw()).not.toBeNull();
+  });
+
+  it('dismisses a settled btw answer with Escape from another editable target', async () => {
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw keep this answer';
+    await clickSubmit(container);
+    await flush();
+    testState.prompt = '';
+    expect(testState.latestBtwMessageProps?.isPending).toBe(false);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const field = document.createElement('input');
+    container.append(field);
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => field.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(btw()).toBeNull();
+  });
+
+  it('cancels a pending btw with Ctrl+C from another editable target', async () => {
+    const hold = deferred<void>();
+    let signal: AbortSignal | undefined;
+    mockSessionActions.btwSessionStream.mockImplementationOnce(async function* (
+      _question?: unknown,
+      opts?: { signal?: AbortSignal },
+    ) {
+      signal = opts?.signal;
+      yield {
+        v: 1,
+        type: 'answer',
+        requestId: 'btw-request',
+        answer: 'Working on it',
+      } as const;
+      await hold.promise;
+    });
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/btw slow answer';
+    await clickSubmit(container);
+    await flush();
+    expect(testState.latestBtwMessageProps?.isPending).toBe(true);
+    const btw = () => container.querySelector('[class*="btwPanel"]');
+    expect(btw()).not.toBeNull();
+
+    const field = document.createElement('input');
+    container.append(field);
+    const event = new KeyboardEvent('keydown', {
+      key: 'c',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => field.dispatchEvent(event));
+    expect(event.defaultPrevented).toBe(true);
+    expect(btw()).toBeNull();
+    expect(signal?.aborted).toBe(true);
+  });
+
   it('settles visible recap after a same-id attachment replacement', async () => {
     const recap = deferred<{ sessionId: string; recap: string | null }>();
     mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
