@@ -911,6 +911,9 @@ describe('gitCheckout with a dirty working tree', () => {
 
   it('a failed stash checkout restores the changes', async () => {
     const dir = dirtyCheckoutFixture();
+    git(dir, 'add', 'a.txt');
+    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
+    write(dir, { 'a.txt': 'later edit\n' });
 
     const failure = await checkoutFails(
       dir,
@@ -922,7 +925,8 @@ describe('gitCheckout with a dirty working tree', () => {
     expect(failure.message).toContain('your local changes were restored');
     expect(failure.message).not.toContain('could not be restored');
     expect(failure.stashSha).toBeUndefined();
-    expect(read(dir, 'a.txt')).toBe('local edit\n');
+    expect(git(dir, 'rev-parse', ':a.txt')).toBe(stagedBlob);
+    expect(read(dir, 'a.txt')).toBe('later edit\n');
     expect(currentBranch(dir)).toBe('master');
     expect(stashList(dir)).toHaveLength(0);
   });
@@ -2881,6 +2885,29 @@ describe('gitPull with a dirty working tree', () => {
     expect(stashList(dir)).toEqual([]);
   });
 
+  it('keeps the original index in the stash when upstream changes nearby context', async () => {
+    const dir = makeRepo();
+    const base = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n';
+    commitFile(dir, 'a.txt', base);
+    const remote = addRemote(dir, 'origin', '-u', 'origin', 'HEAD');
+    const upstream = base.replace('two', 'upstream');
+    const upstreamHead = advanceRemote(remote, 'a.txt', upstream);
+    write(dir, { 'a.txt': base.replace('four', 'staged') });
+    git(dir, 'add', 'a.txt');
+    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
+
+    const result = await pullOk(dir, { stash: true });
+
+    expect(headSha(dir)).toBe(upstreamHead);
+    expect(result.stashRestoreConflict).toBe(true);
+    expect(result.stashSha).toBe(git(dir, 'rev-parse', 'refs/stash').trim());
+    expect(git(dir, 'rev-parse', `${result.stashSha}^2:a.txt`)).toBe(
+      stagedBlob,
+    );
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    expect(read(dir, 'a.txt')).toBe(upstream);
+  });
+
   it('stash pull with nothing to stash is a plain pull', async () => {
     const { dir } = upstreamAhead();
 
@@ -2926,6 +2953,9 @@ describe('gitPull with a dirty working tree', () => {
     const { dir } = conflictingUpstream();
     commitFile(dir, 'd.txt', 'd\n');
     const headBefore = headSha(dir);
+    write(dir, { 'd.txt': 'staged d\n' });
+    git(dir, 'add', 'd.txt');
+    const stagedBlob = git(dir, 'rev-parse', ':d.txt');
     write(dir, { 'd.txt': 'dirty d\n', 'c.txt': 'untracked\n' });
 
     const failure = await pullFails(dir, { stash: true }, 'pull_failed');
@@ -2935,6 +2965,7 @@ describe('gitPull with a dirty working tree', () => {
     expect(headSha(dir)).toBe(headBefore);
     expect(has(dir, '.git/MERGE_HEAD')).toBe(false);
     expect(read(dir, 'a.txt')).toBe('local commit\n');
+    expect(git(dir, 'rev-parse', ':d.txt')).toBe(stagedBlob);
     expect(read(dir, 'd.txt')).toBe('dirty d\n');
     expect(read(dir, 'c.txt')).toBe('untracked\n');
     expect(stashList(dir)).toEqual([]);

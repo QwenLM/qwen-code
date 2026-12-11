@@ -99,7 +99,8 @@ If upstream changes a nearby line in the staged patch’s context, Git can
 refuse to replay the index before writing any conflict markers. After a
 successful pull, this returns `stashRestoreConflict: true` and `stashSha`.
 The entry stays in the stash list for manual recovery. There is no automatic
-retry without `--index`, since it would lose the staged/unstaged distinction.
+retry without `--index`: even when a plain apply cleanly merges those
+same edits, it restores them as unstaged.
 Use `git show '<sha>^2:<path>'` to read a file as originally staged.
 
 A plain pull — no option — runs the exact git invocation it always has;
@@ -166,7 +167,9 @@ dismissed by any competing action that actually runs (checkout, push, a
 valid new-branch submit). A success with `stashRestoreConflict` renders
 as a warning naming the stash entry (`stashSha`) that holds the changes;
 that warning survives the reopen reset, since the pull may settle while
-the popover is closed and it is the only signal the user gets. A
+the popover is closed. While the picker remains mounted, later pull results
+in the same workspace, worktree and session appear alongside the recovery
+SHA. Dismissing the notice only hides it. A newer restore failure replaces it. A
 `force_unsupported` refusal keeps the panel up with the daemon's
 explanation in place of the blocked line, because the tree is still
 dirty and stashing is still available. Every other refusal —

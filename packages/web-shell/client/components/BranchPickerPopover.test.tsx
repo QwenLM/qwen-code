@@ -1081,6 +1081,45 @@ describe('BranchPickerPopover actions', () => {
     expect(footerText()).toContain('dcda4a53ed65');
   });
 
+  it('keeps the recovery SHA alongside a successful retry until dismissed', async () => {
+    const sha = 'dcda4a53ed6526ecc6c4cda837d665140a2baff1';
+    workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
+    workspaceGitPull.mockResolvedValueOnce({
+      success: true,
+      output: 'Updating 1..2',
+      stashRestoreConflict: true,
+      stashSha: sha,
+    });
+    workspaceGitPull.mockResolvedValue({
+      success: true,
+      output: 'Already up to date.',
+    });
+    mountWithBranches();
+    await flush();
+    clickButton('Update Project');
+    await flush();
+    clickButton('Stash Changes and Update');
+    await flush();
+    expect(footerText()).toContain(sha.slice(0, 12));
+
+    clickButton('Update Project');
+    await flush();
+    expect(footerText()).toContain('Already up to date.');
+    expect(footerText()).toContain(sha.slice(0, 12));
+
+    mount({ gitCwd: '/other-worktree' });
+    await flush();
+    expect(footerText()).not.toContain(sha.slice(0, 12));
+    mount();
+    await flush();
+    clickButton('Dismiss');
+    await flush();
+    clickButton('Update Project');
+    await flush();
+    expect(footerText()).toContain('Already up to date.');
+    expect(footerText()).not.toContain(sha.slice(0, 12));
+  });
+
   it('keeps a kept-entry notice, as a warning, across a reopen', async () => {
     workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
     workspaceGitPull.mockResolvedValueOnce({

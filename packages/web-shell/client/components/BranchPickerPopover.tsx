@@ -481,6 +481,11 @@ export function BranchPickerPopover({
   const [statusType, setStatusType] = useState<
     'info' | 'error' | 'success' | 'warning'
   >('info');
+  const [pullRecovery, setPullRecovery] = useState<{
+    scopeKey: string;
+    sha: string;
+  } | null>(null);
+  const recovery = pullRecovery?.scopeKey === scopeKey ? pullRecovery : null;
   const [search, setSearch] = useState(restoredOnMount?.search ?? '');
   const [newBranchMode, setNewBranchMode] = useState(
     restoredOnMount?.newBranchMode ?? false,
@@ -1089,12 +1094,7 @@ export function BranchPickerPopover({
         // its own action is in flight; it only closes once the pull settles.
         clearPullPanel();
         if (result.stashRestoreConflict) {
-          showStatus(
-            t('branchPicker.pullStashConflict', {
-              sha: result.stashSha ?? '',
-            }),
-            'warning',
-          );
+          setPullRecovery({ scopeKey, sha: result.stashSha ?? '' });
         } else if (result.stashKept) {
           // A kept or displaced stash entry: the output is the only record
           // of where it went, so render it sticky like the conflict case.
@@ -1133,6 +1133,7 @@ export function BranchPickerPopover({
     },
     [
       ws,
+      scopeKey,
       busyAction,
       gitCwd,
       gitSessionId,
@@ -1236,8 +1237,9 @@ export function BranchPickerPopover({
       const snapshot = remotesStickySnapshotRef.current;
       remotesStickySnapshotRef.current = null;
       if (snapshot) showStatus(snapshot, 'warning');
+      else if (recovery) setStatusMsg(null);
     }
-  }, [busyAction, showStatus]);
+  }, [busyAction, recovery, showStatus]);
 
   useEffect(() => {
     if (view !== 'branches' || !pendingManageFocusRef.current) return;
@@ -2300,6 +2302,18 @@ export function BranchPickerPopover({
               {statusMsg}
             </div>
           )
+        )}
+        {view === 'branches' && !pullBlocked && recovery && (
+          <div className={`${styles.statusBar} ${styles.statusBarWarning}`}>
+            {t('branchPicker.pullStashConflict', { sha: recovery.sha })}{' '}
+            <button
+              type="button"
+              className={styles.pullBlockedButton}
+              onClick={() => setPullRecovery(null)}
+            >
+              {t('toast.dismissShort')}
+            </button>
+          </div>
         )}
       </PopoverContent>
     </Popover>

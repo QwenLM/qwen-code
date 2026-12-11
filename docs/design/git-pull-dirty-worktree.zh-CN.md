@@ -76,7 +76,7 @@ git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽
 空白设置仅对这次命令生效，即使仓库设置了 `apply.whitespace=fix`，也会保留原始暂存字节。
 上游即使只改了暂存补丁上下文中的相邻行，Git 也可能在写入冲突标记之前拒绝恢复暂存区。
 若 pull 已成功，响应会包含 `stashRestoreConflict: true` 和 `stashSha`，并保留 stash 条目供手动恢复。
-省略 `--index` 重试会丢失已暂存与未暂存修改的区别，因此不会自动重试。
+即使省略 `--index` 可以干净地合并同一组修改，原先暂存的修改也会变成未暂存，因此不会自动重试。
 可用 `git show '<sha>^2:<path>'` 读取文件原先暂存的内容。
 
 裸 pull——不带选项——执行与以往完全相同的 git 调用；它的 `output`
@@ -129,7 +129,9 @@ git 报告为已 drop 的 SHA——git 没有按身份寻址的 drop——若槽
 每次重开时重置，并被任何实际执行的竞争动作（checkout、push、有效的
 新建分支提交）关闭。带 `stashRestoreConflict` 的成功渲染为警告，点名
 持有修改的 stash 条目（`stashSha`）；该警告跨重开重置幸存，因为 pull
-可能在弹层关闭期间落定，而它是用户得到的唯一信号。`force_unsupported`
+可能在弹层关闭期间完成。只要选择器仍挂载，在同一工作区、工作树和会话内，
+后续 pull 的结果就会与恢复用的 SHA 一起显示。关闭提示只影响显示。
+新的恢复失败会替换这条提示。`force_unsupported`
 拒绝让面板保持升起、用 daemon 的解释替换被阻塞的那一行，因为树仍然
 脏、stash 仍然可用。其余每种拒绝——`pull_failed`、`diverged`、
 `operation_in_progress`——渲染 daemon 的 `message`（携带 git 自己的
