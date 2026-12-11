@@ -539,6 +539,64 @@ describe('InProcessBackend', () => {
     expect(registries.size).toBe(0);
   });
 
+  it('cleanup releases monitor routing for an agent whose round outlives the cap', async () => {
+    // `abort()` only settles status when no round is in flight, so a round
+    // still running when cleanup() gives up on its 3 s cap settles after
+    // `agents` was cleared — the spawn-time watcher's same-id respawn guard
+    // then skips releaseAgentResources, and cleanup itself is the only path
+    // left to drop the monitors and notification callback of a dead id.
+    const config = mockConfig();
+    const monitorRegistry = {
+      setAgentNotificationCallback: vi.fn(),
+      cancelRunningForOwner: vi.fn(),
+    };
+    config.getMonitorRegistry.mockReturnValue(monitorRegistry);
+    config.createToolRegistry = vi
+      .fn()
+      .mockImplementation(() => Promise.resolve(createMockToolRegistry()));
+    const localBackend = new InProcessBackend(config as never);
+    await localBackend.init();
+
+    let releaseRound!: () => void;
+    const heldRound = new Promise<void>((resolve) => {
+      releaseRound = resolve;
+    });
+    runReasoningLoopMock.mockImplementationOnce(() =>
+      heldRound.then(() => ({
+        text: 'Done',
+        terminateMode: null,
+        turnsUsed: 1,
+      })),
+    );
+
+    await localBackend.spawnAgent(createSpawnConfig('agent-1'));
+    // Anchors the precondition: routing really was registered at spawn, so
+    // the release asserted below cannot pass by nothing ever being routed.
+    expect(monitorRegistry.setAgentNotificationCallback).toHaveBeenCalledWith(
+      'agent-1',
+      expect.any(Function),
+    );
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const cleaning = localBackend.cleanup();
+      await vi.advanceTimersByTimeAsync(3000);
+      await cleaning;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(monitorRegistry.cancelRunningForOwner).toHaveBeenCalledWith(
+      'agent-1',
+      { notify: false },
+    );
+    expect(
+      monitorRegistry.setAgentNotificationCallback,
+    ).toHaveBeenLastCalledWith('agent-1', undefined);
+
+    releaseRound();
+  });
+
   it('should stop all agents', async () => {
     const { localBackend, registries, r1, r2 } = await twoWithOwnRegistries();
 

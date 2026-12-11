@@ -343,6 +343,15 @@ export class InProcessBackend implements Backend {
     }
     this.agentApprovalCleanups.clear();
 
+    // A round settling after the cap above finds its id gone from `agents`, so
+    // the watcher's same-id respawn guard skips releaseAgentResources; this is
+    // the only path left that drops a dead id's monitor routing.
+    const monitorRegistry = this.runtimeContext.getMonitorRegistry();
+    for (const agentId of this.agents.keys()) {
+      monitorRegistry.cancelRunningForOwner(agentId, { notify: false });
+      monitorRegistry.setAgentNotificationCallback(agentId, undefined);
+    }
+
     this.agents.clear();
     this.agentContentGenerators.clear();
     this.agentContentGeneratorErrors.clear();
