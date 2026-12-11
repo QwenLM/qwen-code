@@ -70,6 +70,7 @@ import {
   parseHostedRecoveryResource,
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
+import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   parseManagedStatisticsEnvelope,
@@ -107,6 +108,7 @@ import {
   type ManagedSessionJournalLine,
   type ManagedSessionJournalScan,
   type ManagedSessionJournalStore,
+  type ManagedSessionParsedTransaction,
   type ManagedSessionResourceStore,
   type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
@@ -829,9 +831,12 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.lookupTransaction(operation, commandId);
   }
 
-  async appendTransaction(records: readonly unknown[]): Promise<void> {
+  async appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void> {
     try {
-      await this.client.appendTransaction(records);
+      await this.client.appendTransaction(records, parsed);
     } catch (error) {
       if (
         !(error instanceof ManagedSessionCommitRejectedError) &&
@@ -1761,7 +1766,7 @@ class ManagedSessionStoreHttpClient {
       );
     }
     this.baseUrl = parsed.toString().replace(/\/$/, '');
-    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.fetchFn = options.fetchFn ?? managedSessionStoreFetch;
   }
 
   async acquireWriter(): Promise<void> {
@@ -2456,7 +2461,10 @@ class ManagedSessionStoreHttpClient {
     return snapshot;
   }
 
-  async appendTransaction(records: readonly unknown[]): Promise<void> {
+  async appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void> {
     if (this.pendingAppend !== undefined) await this.settleAppend();
     try {
       await this.ensureWriter();
@@ -2485,7 +2493,7 @@ class ManagedSessionStoreHttpClient {
       publicationId,
       commitBody,
       needsVersionTwo,
-    } = await this.commitBody(records, grant);
+    } = await this.commitBody(records, grant, parsed);
     let committed: unknown;
     // One contention budget shared by the whole commit: the guard retries
     // inside json() and publicationRequest() stop at this deadline and each
@@ -2783,14 +2791,27 @@ class ManagedSessionStoreHttpClient {
     this.scheduleRenewal();
   }
 
-  private async commitBody(records: readonly unknown[], grant: WriterGrant) {
+  private async commitBody(
+    records: readonly unknown[],
+    grant: WriterGrant,
+    parsed?: ManagedSessionParsedTransaction,
+  ) {
     const recordBytes = encodeRecords(records);
-    const descriptor = describeTransaction(
-      records,
-      recordBytes,
-      grant.activationEpoch,
-      this.sessionKey,
-    );
+    const descriptor =
+      parsed === undefined
+        ? describeTransaction(
+            records,
+            recordBytes,
+            grant.activationEpoch,
+            this.sessionKey,
+          )
+        : describeParsedTransaction(
+            records,
+            parsed,
+            recordBytes,
+            grant.activationEpoch,
+            this.sessionKey,
+          );
     if (descriptor.previousCommitDigest !== grant.lastCommitDigest) {
       throw new ManagedSessionRecordError(
         'the transaction does not extend the HTTP journal head.',
@@ -4162,6 +4183,58 @@ export function describeTransaction(
   return describeRecords(
     records,
     RAW_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+/**
+ * `describeTransaction` over records the authority built around bodies it had
+ * already parsed. The records are plain JSON, so only their size and depth
+ * are checked, and each body must be the very object the authority parsed.
+ */
+export function describeParsedTransaction(
+  records: readonly unknown[],
+  parsed: ManagedSessionParsedTransaction,
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
+  for (
+    let start = 0, end = bytes.indexOf(0x0a);
+    end !== -1;
+    start = end + 1, end = bytes.indexOf(0x0a, start)
+  ) {
+    if (end - start > MANAGED_SESSION_LIMITS.maxEventBytes) {
+      throw new ManagedSessionRecordError(
+        `record exceeds ${MANAGED_SESSION_LIMITS.maxEventBytes} UTF-8 bytes.`,
+      );
+    }
+  }
+  const events = new Set<unknown>(parsed.events);
+  const unparsed = () =>
+    new ManagedSessionRecordError(
+      'a transaction record does not carry the body the authority parsed.',
+    );
+  return describeRecords(
+    records,
+    {
+      envelope: (record, label) => {
+        assertRecordDepth(record);
+        return asRecord(record, label);
+      },
+      header: RAW_TRANSACTION_RECORDS.header,
+      event: (_, record) => {
+        if (!events.has(record['managedSession'])) throw unparsed();
+        return record['managedSession'] as ManagedSessionEvent;
+      },
+      marker: (_, record) => {
+        if (record['managedSession'] !== parsed.marker) throw unparsed();
+        return parsed.marker;
+      },
+      commitDigest: () => parsed.commitDigest,
+    },
     bytes,
     currentActivationEpoch,
     expectedSessionKey,

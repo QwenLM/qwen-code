@@ -1129,6 +1129,7 @@ const {
         }) => Promise<boolean | void> | boolean | void;
         manageLiveState?: boolean;
         onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+        hostLiveStateWorkspaceCwds?: readonly string[];
       } | null,
       latestPluginManagerProps: null as React.ComponentProps<
         typeof import('../components/plugins/PluginManagerPage').PluginManagerPage
@@ -1246,6 +1247,11 @@ const {
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
         onOpenGoals?: () => void;
+        onOpenSessionInChat?: (
+          sessionId: string,
+          workspaceCwd?: string,
+        ) => void;
+        toolbarActions?: unknown;
         showSessionDetails?: boolean;
         includeOtherWorkspaces?: boolean;
         workspaceCwd?: string;
@@ -2710,24 +2716,31 @@ vi.mock('../session-catalog/session-catalog-store', async (importOriginal) => {
   };
 });
 
-vi.mock('../session-catalog/session-catalog-hooks', () => ({
-  useSessionCatalogController: () => sessionCatalogController,
-  useSessionActivePromptState: () => ({
-    hasActivePrompt: testState.sessionHasActivePrompt,
-    authoritative: true,
-  }),
-  useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
-  useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
-  // The Workspaces overview panel's per-row session counts; inert here.
-  useSessionCatalogQuery: () => ({
-    page: undefined,
-    sessions: [],
-    truncated: false,
-    loading: false,
-    stale: false,
-    reload: vi.fn(),
-  }),
-}));
+vi.mock('../session-catalog/session-catalog-hooks', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('../session-catalog/session-catalog-hooks')
+    >();
+  return {
+    useWorkspaceLiveStateCoverage: actual.useWorkspaceLiveStateCoverage,
+    useSessionCatalogController: () => sessionCatalogController,
+    useSessionActivePromptState: () => ({
+      hasActivePrompt: testState.sessionHasActivePrompt,
+      authoritative: true,
+    }),
+    useDaemonSessionActivityBridge: mockUseDaemonSessionActivityBridge,
+    useDaemonActivePromptBridge: mockUseDaemonActivePromptBridge,
+    // The Workspaces overview panel's per-row session counts; inert here.
+    useSessionCatalogQuery: () => ({
+      page: undefined,
+      sessions: [],
+      truncated: false,
+      loading: false,
+      stale: false,
+      reload: vi.fn(),
+    }),
+  };
+});
 
 vi.mock('../components/dialogs/AddWorkspaceDialog', async () => {
   const React = await import('react');
@@ -2926,6 +2939,7 @@ vi.doMock('../components/SessionOverviewPanel', async () => {
       }) => Promise<boolean | void> | boolean | void;
       manageLiveState?: boolean;
       onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+      hostLiveStateWorkspaceCwds?: readonly string[];
     }) => {
       testState.latestSessionOverviewProps = props;
       return React.createElement('div', {
@@ -2975,6 +2989,8 @@ vi.doMock('../components/SplitView', async () => {
   return {
     SplitView: (props: {
       onExit?: () => void;
+      onOpenSessionInChat?: (sessionId: string, workspaceCwd?: string) => void;
+      toolbarActions?: unknown;
       sessionIds?: string[];
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
@@ -3277,6 +3293,13 @@ vi.doMock('../components/SplitView', async () => {
           { 'data-testid': 'split-has-header-actions' },
           props.renderPaneHeaderActions ? 'yes' : 'no',
         ),
+        props.toolbarActions
+          ? React.createElement(
+              'div',
+              { 'data-testid': 'split-toolbar-actions' },
+              props.toolbarActions,
+            )
+          : null,
         // Surface the pane header actions so tests can drive them like a real
         // pane header would (the default action opens the token usage panel).
         props.renderPaneHeaderActions

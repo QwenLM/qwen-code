@@ -892,10 +892,20 @@ function testDesktopReleaseSigningWorkflow() {
     /<key>com\.apple\.security\.cs\.allow-jit<\/key>\s*<true\/>/,
     'the bundled Node.js runtime must keep its JIT entitlement',
   );
+  assert.match(
+    nodeEntitlements,
+    /<key>com\.apple\.security\.cs\.allow-unsigned-executable-memory<\/key>\s*<true\/>/,
+    'the bundled Node.js runtime must allow unsigned executable memory for V8 on Intel macOS',
+  );
   assert.doesNotMatch(
     nodeEntitlements,
     /com\.apple\.security\.device\.audio-input/,
     'Node.js must not receive microphone access',
+  );
+  assert.doesNotMatch(
+    nodeEntitlements,
+    /com\.apple\.security\.get-task-allow/,
+    'Node.js must not carry get-task-allow in notarized releases',
   );
   assert.match(
     workflow,
@@ -911,6 +921,16 @@ function testDesktopReleaseSigningWorkflow() {
     workflow,
     /Print :com\.apple\.security\.device\.audio-input/,
     'the macOS signature check must keep verifying the audio-input entitlement',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-jit/,
+    'the macOS signature check must verify allow-jit on the packaged Node.js binary',
+  );
+  assert.match(
+    workflow,
+    /Print :com\.apple\.security\.cs\.allow-unsigned-executable-memory/,
+    'the macOS signature check must verify allow-unsigned-executable-memory on the packaged Node.js binary',
   );
   assert.match(
     workflow,

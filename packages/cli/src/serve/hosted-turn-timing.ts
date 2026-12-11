@@ -7,6 +7,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
 import type { ManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
+import { managedSessionStoreFetch } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-store-fetch.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 
@@ -169,7 +170,7 @@ export function timedHostedJournalStore(
 /** Adds the Session Store calls of the current Turn or open to its line. */
 export const hostedTurnStoreFetch: typeof fetch = async (input, init) => {
   const timing = current.getStore();
-  if (!timing || timing.done) return fetch(input, init);
+  if (!timing || timing.done) return managedSessionStoreFetch(input, init);
   const at = Date.now() - timing.receivedAt;
   const entry: HostedTiming['store'][number] = {
     call: `${init?.method ?? 'GET'} ${new URL(String(input)).pathname.replace(/^.*\/sessions\/[^/]+/u, '')}`,
@@ -177,7 +178,7 @@ export const hostedTurnStoreFetch: typeof fetch = async (input, init) => {
   };
   timing.store.push(entry);
   try {
-    return await fetch(input, init);
+    return await managedSessionStoreFetch(input, init);
   } finally {
     entry.ms = Date.now() - timing.receivedAt - at;
   }
