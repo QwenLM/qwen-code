@@ -132,7 +132,8 @@ public final class ManagedSessionStoreModels {
         return switch (kind) {
             // Instructions may legitimately be empty; the publisher writes
             // whatever the definition carries, including no bytes at all.
-            case "managed-agent-instructions" -> MAX_AGENT_INSTRUCTIONS_BYTES;
+            case "managed-agent-instructions", "managed-workspace-instructions", "managed-user-instructions" ->
+                    MAX_AGENT_INSTRUCTIONS_BYTES;
             case "managed-agent-skills" -> MAX_AGENT_SKILLS_BYTES;
             default -> null;
         };

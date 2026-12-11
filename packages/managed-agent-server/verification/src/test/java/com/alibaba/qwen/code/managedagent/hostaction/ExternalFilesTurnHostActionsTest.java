@@ -466,7 +466,7 @@ class ExternalFilesTurnHostActionsTest {
                 new ExternalStorageIdentity("provider", tenant + "-" + workspaceId, 1),
                 new StorageAlias(workspaceId, "/aliases/" + tenant + "/" + workspaceId, "/worker/workspace"));
         registrations.registerExternalStorage(tenant, "reg-" + workspaceId, registration);
-        materializations.materialize(tenant, workspaceId, "External WS", actorId, "mat-" + workspaceId);
+        materializations.materialize(tenant, workspaceId, "External WS", actorId, "mat-" + workspaceId, null);
     }
 
     private static RuntimeWarmer disabledWarmer() {

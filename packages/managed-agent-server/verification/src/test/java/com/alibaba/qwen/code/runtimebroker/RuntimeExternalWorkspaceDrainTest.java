@@ -353,7 +353,7 @@ class RuntimeExternalWorkspaceDrainTest {
                 new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
         byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "owner");
         new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "owner", "materialize");
+                .materialize("tenant", "workspace", "Name", "owner", "materialize", null);
         for (String id : List.of("s1", "s2")) {
             jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                     + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
@@ -667,7 +667,7 @@ class RuntimeExternalWorkspaceDrainTest {
                 new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
         byte[] actorKey = com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.actorKey("tenant", "owner");
         new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                .materialize("tenant", "workspace", "Name", "owner", "materialize");
+                .materialize("tenant", "workspace", "Name", "owner", "materialize", null);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, gmt_create, gmt_modified, workspace_id,"
                 + " workspace_generation, workspace_storage_id, cwd_relative, context_config_ref, context_revision,"
                 + " workspace_config_ref, workspace_policy_ref, tool_profile, creator_actor_key)"
@@ -1282,7 +1282,7 @@ class RuntimeExternalWorkspaceDrainTest {
                             new ExternalStorageRegistration.ExternalStorageIdentity("provider", "physical", 1),
                             new ExternalStorageRegistration.StorageAlias("workspace", "/alias/workspace", "/workspace")));
             new ExternalWorkspaceMaterializationStore(jdbc, manager)
-                    .materialize("tenant", "workspace", "Name", "actor", "materialize");
+                    .materialize("tenant", "workspace", "Name", "actor", "materialize", null);
             insertSession("harness");
             service = newService();
         }

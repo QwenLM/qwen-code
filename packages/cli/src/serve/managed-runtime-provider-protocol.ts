@@ -46,36 +46,17 @@ export const MANAGED_RUNTIME_PROVIDER_ROUTE = Object.freeze({
   cacheControl: 'no-store',
 } as const);
 
-/**
- * The project instruction files a Hosted turn reads from the Session's
- * working directory, in prompt order.
- */
-export const MANAGED_WORKSPACE_CONTEXT_FILES = [
-  'QWEN.md',
-  'AGENTS.md',
-] as const;
-
-/**
- * Each file's text is capped in characters so the whole result stays under
- * the 1 MiB control limit even when every character JSON-escapes to six bytes.
- */
-export const MANAGED_WORKSPACE_CONTEXT_FILE_CHARS = 64 * 1024;
 export const MANAGED_DELIVERABLE_MAX_CHUNK_BYTES = 512 * 1024;
 export const MANAGED_DELIVERABLE_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 
-export interface ManagedWorkspaceContextFile {
-  name: (typeof MANAGED_WORKSPACE_CONTEXT_FILES)[number];
-  text: string;
-}
-
-export interface DeliverableFileChunkOperation {
+export type DeliverableFileChunkOperation = {
   readonly kind: 'deliverable-file-chunk';
   readonly path: string;
   readonly offset: number;
   readonly maxBytes: number;
   readonly maxTotalBytes: number;
   readonly expectedFingerprint?: string;
-}
+};
 
 export type DeliverableFileChunkResult =
   | {
@@ -113,8 +94,8 @@ export interface ManagedRuntimeProviderSession {
 
 export type ManagedRuntimeProviderControl =
   | RawFileHistoryOperation
+  | { kind: 'manifest' | 'history' }
   | DeliverableFileChunkOperation
-  | { kind: 'manifest' | 'history' | 'workspace-context' }
   | { kind: 'begin-turn'; identity: ManagedToolCallIdentity }
   | {
       kind: 'prepare';
@@ -286,7 +267,6 @@ export function parseManagedRuntimeProviderOperation(
     case 'release':
     case 'manifest':
     case 'history':
-    case 'workspace-context':
       keys(op, ['kind']);
       break;
     case 'deliverable-file-chunk': {
@@ -496,29 +476,6 @@ export function parseManagedRuntimeProviderResult(
           'Invalid Hosted file history rewind outcome.',
         );
       break;
-    }
-    case 'workspace-context': {
-      keys(result, ['files']);
-      if (!Array.isArray(result['files']))
-        throw new ManagedRuntimeProviderProtocolError();
-      let next = 0;
-      for (const entry of result['files']) {
-        const file = object(entry);
-        keys(file, ['name', 'text']);
-        const index = MANAGED_WORKSPACE_CONTEXT_FILES.indexOf(
-          file['name'] as ManagedWorkspaceContextFile['name'],
-        );
-        if (
-          index < next ||
-          typeof file['text'] !== 'string' ||
-          file['text'].length > MANAGED_WORKSPACE_CONTEXT_FILE_CHARS
-        )
-          throw new ManagedRuntimeProviderProtocolError(
-            'Invalid Workspace context result.',
-          );
-        next = index + 1;
-      }
-      return result['files'] as ManagedWorkspaceContextFile[];
     }
     case 'deliverable-file-chunk': {
       const status = result['status'];

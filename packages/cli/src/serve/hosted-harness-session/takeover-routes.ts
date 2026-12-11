@@ -71,7 +71,6 @@ import {
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -498,15 +497,7 @@ export function registerHostedTakeoverRoutes({
               parentUuid = message.uuid;
               return message.uuid;
             };
-            const workspaceContext: HostedWorkspaceContextSlot = {
-              read: () => session.workspaceContext,
-              write: (context) => {
-                session.workspaceContext = context;
-              },
-              invalidate: () => {
-                session.workspaceContext = undefined;
-              },
-            };
+            const workspaceContext = { read: () => session.workspaceContext };
             const turnHostActions = await readHostedTurnHostActions(
               session.managed,
               promptId,
@@ -563,7 +554,6 @@ export function registerHostedTakeoverRoutes({
                   : undefined,
                 profile: session.toolProfile,
                 foregroundOnly: session.foregroundOnly,
-                context: workspaceContext,
                 deliverables: session.stores?.deliverables,
                 childRuns: session.childRuns,
                 monitors: session.monitors,
@@ -890,6 +880,7 @@ export function registerHostedTakeoverRoutes({
                   session.agentDefinition,
                   session.managed.resources,
                 ),
+                userInstructions: session.userInstructions,
                 skills: session.skills,
                 toolTurn,
                 resumeFromToolResults: resumeParts,

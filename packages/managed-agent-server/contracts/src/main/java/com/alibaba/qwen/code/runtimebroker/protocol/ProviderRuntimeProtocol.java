@@ -87,7 +87,7 @@ public final class ProviderRuntimeProtocol {
                     default -> throw invalid();
                 }
             }
-            case "manifest", "history", "workspace-context" -> required = Set.of("kind");
+            case "manifest", "history" -> required = Set.of("kind");
             case "deliverable-file-chunk" -> {
                 required = Set.of("kind", "path", "offset", "maxBytes", "maxTotalBytes");
                 optional = Set.of("expectedFingerprint");

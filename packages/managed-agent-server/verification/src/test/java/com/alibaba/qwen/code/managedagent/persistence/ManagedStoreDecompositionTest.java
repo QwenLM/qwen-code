@@ -185,7 +185,7 @@ class ManagedStoreDecompositionTest {
                 blockRecovery/4::REQUIRED:DEFAULT:false commit/4::REQUIRED:READ_COMMITTED:false commit/5::REQUIRED:READ_COMMITTED:false
                 restore/4::REQUIRED:DEFAULT:true transactions/6::REQUIRED:DEFAULT:true recentTransactions/7::REQUIRED:READ_COMMITTED:true
                 commandTransaction/7::REQUIRED:READ_COMMITTED:true hasPristineInitialJournal/3::NOT_SUPPORTED:DEFAULT:true readResource/5:-
-                readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false
+                readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false publishSessionInstructions/5::REQUIRED:READ_COMMITTED:false
                 publishAgentSkills/4::REQUIRED:READ_COMMITTED:false publishInheritedExtensionResource/4::REQUIRED:READ_COMMITTED:false publishToolResult/4::REQUIRED:READ_COMMITTED:false
                 publishToolResult/5::REQUIRED:READ_COMMITTED:false toolResultLimit/1:-
                 hasLiveWriter/2::REQUIRED:DEFAULT:false authenticateEventIngest/7:-

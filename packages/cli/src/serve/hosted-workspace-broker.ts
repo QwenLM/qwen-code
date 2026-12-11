@@ -13,7 +13,6 @@ import {
   parseManagedRuntimeProviderResult,
   type DeliverableFileChunkOperation,
   type DeliverableFileChunkResult,
-  type ManagedWorkspaceContextFile,
 } from './managed-runtime-provider-protocol.js';
 import type {
   RawFileHistoryOperation,
@@ -338,19 +337,6 @@ export class HostedWorkspaceBroker {
       ...this.identity,
       turnKind: 'bootstrap',
     });
-  }
-
-  /** The Session's project instruction files, read outside the execution ledger. */
-  async workspaceContext(): Promise<ManagedWorkspaceContextFile[]> {
-    const operation = { kind: 'workspace-context' } as const;
-    const response = await this.request(
-      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
-      { operation },
-    );
-    return parseManagedRuntimeProviderResult(operation, response['result'], {
-      ...this.identity,
-      turnKind: 'bootstrap',
-    }) as ManagedWorkspaceContextFile[];
   }
 
   /** Reads one bounded chunk of a Workspace deliverable file outside the execution ledger. */

@@ -2490,7 +2490,7 @@ class ManagedWorkspaceAdmissionTest {
         registrations.registerExternalStorage(tenant, "register", new ExternalStorageRegistration(
                 new ExternalStorageRegistration.ExternalStorageIdentity("provider", tenant, 1),
                 new ExternalStorageRegistration.StorageAlias("shared", "/aliases/" + tenant, "/worker/shared", "workspace")));
-        workspaces.materialize(tenant, "shared", "Shared", "owner", "prepare");
+        workspaces.materialize(tenant, "shared", "Shared", "owner", "prepare", null);
         mvc.perform(post("/v1/agents/sessions")
                         .header(TenantContextFilter.HEADER, tenant).header("Idempotency-Key", "create")
                         .principal(actor(tenant, "owner")).contentType(MediaType.APPLICATION_JSON)

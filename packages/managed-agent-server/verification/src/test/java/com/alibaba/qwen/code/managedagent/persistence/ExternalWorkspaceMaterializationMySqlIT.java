@@ -36,8 +36,8 @@ class ExternalWorkspaceMaterializationMySqlIT extends ExternalWorkspaceMateriali
         registrations.registerExternalStorage("tenant", "storage:healthy",
                 new ExternalStorageRegistration(new ExternalStorageIdentity("provider", "tenant-healthy", 1),
                         new StorageAlias("healthy", "/aliases/healthy", "/worker/healthy")));
-        store.materialize("tenant", "workspace", "Workspace", "owner-user", "workspace:workspace");
-        store.materialize("tenant", "healthy", "Healthy", "other-owner", "workspace:healthy");
+        store.materialize("tenant", "workspace", "Workspace", "owner-user", "workspace:workspace", null);
+        store.materialize("tenant", "healthy", "Healthy", "other-owner", "workspace:healthy", null);
 
         var workspace = store.findByPhysicalKey("tenant", "provider", "tenant-workspace");
         var healthy = store.findByPhysicalKey("tenant", "provider", "tenant-healthy");

@@ -220,8 +220,10 @@ export interface HostedSession {
   cleanupRetry?: Promise<void>;
   recoveryCleanupOnly?: boolean;
   lifecycleProtocolVersion?: 1 | 2;
-  /** Fetched Workspace instructions; undefined until the first fetch. */
+  /** The Workspace instructions the Session pinned at creation; '' when none. */
   workspaceContext?: string;
+  /** The user instructions the Session pinned at creation, if any. */
+  userInstructions?: string;
   monitorWake?: HostedMonitorWakeScheduler;
   /** The shared aftermath of a wake turn that died inside its attempt:
    * settles its run, its parked Runtime executions and the consume write,

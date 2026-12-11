@@ -316,8 +316,6 @@ export class ManagedRuntimeProviderWorker {
     identity: ManagedRuntimeProviderSession,
     operation: ManagedRuntimeProviderOperation,
   ): Promise<unknown> {
-    if (operation.kind === 'workspace-context')
-      return this.executor.readWorkspaceContext(identity.runtimeSessionId);
     if (operation.kind === 'deliverable-file-chunk')
       return this.executor.readDeliverableFileChunk(
         identity.runtimeSessionId,
@@ -720,12 +718,9 @@ export function registerManagedRuntimeProviderRoute(
         const request = parseManagedRuntimeProviderRequest(req.body);
         if (
           sshForegroundOnly &&
-          ![
-            'workspace-context',
-            'raw-file-history',
-            'history',
-            'release',
-          ].includes(request.operation.kind)
+          !['raw-file-history', 'history', 'release'].includes(
+            request.operation.kind,
+          )
         ) {
           throw new ManagedRuntimeProviderProtocolError(
             'SSH Runtime provider operation is unsupported.',

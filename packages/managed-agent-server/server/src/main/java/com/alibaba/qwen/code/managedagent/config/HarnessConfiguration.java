@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedActionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedAgentDefinitionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionSkills;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
@@ -54,7 +55,8 @@ public class HarnessConfiguration {
             JdbcManagedActionStore actions, JdbcManagedAgentDefinitionStore definitions,
             JdbcManagedSessionStore resources, JdbcSshWorkspaceStore ssh, JdbcHarnessPlacementStore placements,
             HarnessRequestStore requests,
-            JdbcManagedSessionSkills skills, @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            JdbcManagedSessionSkills skills, JdbcManagedSessionInstructions instructions,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
             JdbcManagedExtensionRecordStore extensionRecords, ObjectProvider<ToolPublicationObjectStore> objects,
             ObjectProvider<HostTurnActionStore> hostActions,
             ObjectProvider<ManagedTracer> tracerProvider) {
@@ -66,6 +68,7 @@ public class HarnessConfiguration {
                             actions, definitions, resources, ssh);
                     connector.configureExtensionResources(extensionRecords, json);
                     connector.configureHostActions(hostActionStore);
+                    connector.configureSessionInstructions(instructions);
                     return connector;
                 }, skills);
         pooled.configureTracer(tracerProvider.getIfAvailable(() -> ManagedTracer.NOOP));

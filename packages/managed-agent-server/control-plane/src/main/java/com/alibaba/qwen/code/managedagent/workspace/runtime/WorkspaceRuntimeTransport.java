@@ -598,7 +598,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                             || ManagedExtensionCommandProtocol.isOperation(operation));
             if (RuntimeProviderKinds.SSH_PROCESS.equals(selected.runtime().getRequest().getProvisionerKind())
                     && !extensionControl && !externalUserShellRecovery
-                    && !Set.of("history", "raw-file-history", "workspace-context",
+                    && !Set.of("history", "raw-file-history",
                             "deliverable-file-chunk").contains(operation.get("kind"))) {
                 throw new RuntimeBrokerException(501, "ssh_runtime_control_unsupported",
                         "SSH Runtime supports files and foreground Shell only.", false);
@@ -867,10 +867,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     }
 
     private static void requireExternalControl(Map<String, Object> operation, RuntimeSession session) {
-        if (!("workspace-context".equals(operation.get("kind"))
-                || "deliverable-file-chunk".equals(operation.get("kind"))
-                || "raw-file-history".equals(operation.get("kind"))
-                        && Set.of("bind", "prepare", "snapshot").contains(String.valueOf(operation.get("action"))))) {
+        if (!("raw-file-history".equals(operation.get("kind"))
+                && Set.of("bind", "prepare", "snapshot").contains(String.valueOf(operation.get("action")))
+                || "deliverable-file-chunk".equals(operation.get("kind")))) {
             throw new RuntimeBrokerException(501, "external_runtime_control_unsupported",
                     "External Workspace control is not qualified.", false);
         }
