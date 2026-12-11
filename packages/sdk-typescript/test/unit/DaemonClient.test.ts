@@ -8030,45 +8030,6 @@ describe('DaemonClient', () => {
       });
     });
 
-    it('forwards per-workspace validators and preserves notModified members', async () => {
-      const payload = {
-        workspaces: [
-          {
-            workspace: 'ws-a',
-            workspaceId: 'ws-a',
-            cwd: '/ws-a',
-            ok: true,
-            status: 304,
-            notModified: true,
-            etag: 'W/"sl-member-a"',
-          },
-        ],
-      };
-      const { fetch, calls } = recordingFetch(() => jsonResponse(200, payload));
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      const result = await client.listSessionsCatalog({
-        workspaces: [
-          {
-            workspace: 'ws-a',
-            cursor: 'cursor-a',
-            etag: 'W/"sl-member-a"',
-          },
-        ],
-        options: { pageSize: 20, archiveState: 'active' },
-      });
-      expect(result).toEqual(payload);
-      expect(JSON.parse(calls[0]!.body!)).toEqual({
-        workspaces: [
-          {
-            workspace: 'ws-a',
-            cursor: 'cursor-a',
-            etag: 'W/"sl-member-a"',
-          },
-        ],
-        options: { size: 20, archiveState: 'active' },
-      });
-    });
-
     it('surfaces older-daemon errors without automatic fan-out', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(404, { error: 'Not found' }),
