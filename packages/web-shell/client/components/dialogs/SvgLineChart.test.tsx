@@ -713,6 +713,69 @@ describe('SvgLineChart', () => {
     expect(el.querySelector('[role="tooltip"]')).toBeNull();
   });
 
+  it('still dismisses on a keyboard outside click after an outside gesture was cancelled before moving', () => {
+    const el = render(
+      <div>
+        <button type="button" data-outside="">
+          Outside
+        </button>
+        <SvgLineChart
+          series={[{ label: 'A', values: [1, 5, 9], color: 'var(--a)' }]}
+        />
+      </div>,
+    );
+    const svg = el.querySelector<SVGSVGElement>('svg[role="img"]')!;
+    const outside = el.querySelector<HTMLButtonElement>('[data-outside]')!;
+    mockSvgRect(svg, 300);
+    act(() => {
+      svg.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 71,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+      svg.dispatchEvent(
+        pointerEvent('pointerup', {
+          pointerType: 'touch',
+          pointerId: 71,
+          clientX: 150,
+          clientY: 160,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    // Gesture starts OUTSIDE and is cancelled before any movement.
+    act(() => {
+      outside.dispatchEvent(
+        pointerEvent('pointerdown', {
+          pointerType: 'touch',
+          pointerId: 72,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+      outside.dispatchEvent(
+        pointerEvent('pointercancel', {
+          pointerType: 'touch',
+          pointerId: 72,
+          clientX: 20,
+          clientY: 20,
+        }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).not.toBeNull();
+
+    act(() => {
+      outside.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      );
+    });
+    expect(el.querySelector('[data-chart-pinned="true"]')).toBeNull();
+  });
+
   it('marks Escape as handled so the app-level Escape handler does not also close the panel', () => {
     const el = render(
       <SvgLineChart

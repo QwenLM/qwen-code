@@ -156,13 +156,11 @@ export function useOutsideTapDismiss(
     const onDocPointerCancel = (e: globalThis.PointerEvent) => {
       if (outsideStart?.pointerId === e.pointerId) {
         outsideStart = null;
-        suppressNextClick = true;
-      } else {
-        // A cancelled sequence never produces a click, so any suppression left
-        // by an inside-chart drag must not swallow the next keyboard-driven
-        // outside click.
-        suppressNextClick = false;
       }
+      // A cancelled sequence never produces a click — wherever it started — so
+      // no suppression may survive it, or the next keyboard-driven outside
+      // click would be swallowed and the pin would stay locked.
+      suppressNextClick = false;
     };
     const onDocPointerUp = (e: globalThis.PointerEvent) => {
       if (e.pointerType === 'touch') {
