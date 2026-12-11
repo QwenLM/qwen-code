@@ -716,18 +716,13 @@ export function SettingsMessage({
   const hasDesktopConversations = Boolean(desktopConversationsSection);
   const buildCategories = useCallback(
     (forScope: Scope): SettingsPageCategory[] => {
-      const visibleSettings = settings.filter(
+      const groupableSettings = settings.filter(
         (setting) =>
           !HIDDEN_SETTING_KEYS.has(setting.key) &&
-          !LIVE_SETTING_KEYS.has(setting.key) &&
-          isSettingVisibleInScope(
-            setting,
-            forScope,
-            workspaceSettingsWritable ?? false,
-          ),
+          !LIVE_SETTING_KEYS.has(setting.key),
       );
       const groups: SettingsPageCategory[] = groupByCategory(
-        visibleSettings,
+        groupableSettings,
       ).map((group) => ({
         id: group.category,
         label: formatSettingCategory(group.category, t),
@@ -835,33 +830,51 @@ export function SettingsMessage({
           items: [{ type: 'desktop-conversations' }],
         });
       }
-      return groups
-        .map((group) => ({
-          ...group,
-          items: group.items.filter((item) => {
-            if (item.type === 'setting') {
-              return isSettingVisible(item.setting.key, presentation);
-            }
-            const id =
-              item.type === 'local'
-                ? LOCAL_SETTING_IDS[item.localKey]
-                : item.type === 'live'
-                  ? 'builtin:live-setup'
-                  : item.type === 'local-control'
-                    ? 'builtin:local-control'
-                    : item.type === 'connections'
-                      ? 'builtin:connections'
-                      : item.type === 'archived-sessions'
-                        ? 'builtin:archived-sessions'
-                        : item.type === 'workspace-directories'
-                          ? 'builtin:workspace-directories'
-                          : item.type === 'desktop-conversations'
-                            ? 'builtin:desktop-conversations'
-                            : 'builtin:model-management';
-            return isItemVisible(id, presentation);
-          }),
-        }))
-        .filter((group) => group.items.length > 0);
+      return (
+        groups
+          .map((group) => ({
+            ...group,
+            items: group.items.filter((item) => {
+              if (item.type === 'setting') {
+                return isSettingVisible(item.setting.key, presentation);
+              }
+              const id =
+                item.type === 'local'
+                  ? LOCAL_SETTING_IDS[item.localKey]
+                  : item.type === 'live'
+                    ? 'builtin:live-setup'
+                    : item.type === 'local-control'
+                      ? 'builtin:local-control'
+                      : item.type === 'connections'
+                        ? 'builtin:connections'
+                        : item.type === 'archived-sessions'
+                          ? 'builtin:archived-sessions'
+                          : item.type === 'workspace-directories'
+                            ? 'builtin:workspace-directories'
+                            : item.type === 'desktop-conversations'
+                              ? 'builtin:desktop-conversations'
+                              : 'builtin:model-management';
+              return isItemVisible(id, presentation);
+            }),
+          }))
+          .filter((group) => group.items.length > 0)
+          // Scope filtering runs after the category drop so a category whose rows
+          // are all hidden in this scope still renders with a 0 badge instead of
+          // disappearing from the nav. Badges, separators and the modified count
+          // all read these items, so the filter has to happen here, not at render.
+          .map((group) => ({
+            ...group,
+            items: group.items.filter(
+              (item) =>
+                item.type !== 'setting' ||
+                isSettingVisibleInScope(
+                  item.setting,
+                  forScope,
+                  workspaceSettingsWritable ?? false,
+                ),
+            ),
+          }))
+      );
     },
     [
       liveSetup,

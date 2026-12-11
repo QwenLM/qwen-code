@@ -284,17 +284,29 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
         act(() => btn.click());
       };
 
-      // Model and Tools only contain restricted rows, so both disappear on
-      // the Workspace tab instead of showing editable rows that 400.
+      // Model and Tools only contain restricted rows. The categories stay in
+      // the nav with a 0 badge (an all-hidden category is not dropped), but no
+      // editable row renders on the Workspace tab — the daemon would 400 it.
       const navText = () => container.querySelector('nav')?.textContent ?? '';
-      expect(navText()).not.toContain('Model');
-      expect(navText()).not.toContain('Tools');
+      expect(navText()).toContain('Model0');
+      expect(navText()).toContain('Tools0');
       // Daemon keeps its built-in local-control row, so the restricted numeric
       // row must not add to its badge — and must not render when selected.
       expect(navText()).toContain('Daemon1');
       clickCategory('Daemon');
       expect(
         container.querySelector('input[name="serve.maxSessions"]'),
+      ).toBeNull();
+      clickCategory('Model');
+      expect(
+        container.querySelector('input[name="advisorMaxUses"]'),
+      ).toBeNull();
+      expect(container.textContent).not.toContain('Advisor Model');
+      clickCategory('Tools');
+      expect(
+        container.querySelector(
+          'button[role="switch"][aria-label="Dynamic Workflows"]',
+        ),
       ).toBeNull();
 
       clickUserTab(container);
