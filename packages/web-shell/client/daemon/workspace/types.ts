@@ -5,7 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
-import type { InputHistoryItem } from '../../utils/inputHistoryTypes';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import type {
   DaemonAgentMutationResult,
   DaemonAuthProviderId,

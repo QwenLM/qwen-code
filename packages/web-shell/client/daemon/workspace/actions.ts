@@ -5,7 +5,7 @@
  */
 
 import { sanitizeInputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
-import type { InputHistoryItem } from '../../utils/inputHistoryTypes';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
