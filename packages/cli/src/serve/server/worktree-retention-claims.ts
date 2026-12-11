@@ -8,7 +8,10 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import {
+  readWorktreeSessionStrict,
+  type WorktreeSession,
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { atomicWriteJSON } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import { openNoFollow } from '@qwen-code/qwen-code-core/noFollowOpen';
 import { runGit } from '@qwen-code/qwen-code-core/utils/git-branches.js';
@@ -154,6 +157,36 @@ async function rollbackMarkers(
   }
 }
 
+async function readStableSnapshotCandidates(
+  sidecarDirs: readonly string[],
+): Promise<Map<string, WorktreeSession>> {
+  const snapshot = new Map<string, WorktreeSession>();
+  for (const directory of sidecarDirs) {
+    let entries: string[];
+    try {
+      entries = (await fs.readdir(directory)).sort();
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
+      const sidecarPath = path.join(directory, entry);
+      const record = await readWorktreeSessionStrict(sidecarPath);
+      if (record.state === 'missing') continue;
+      if (record.state !== 'valid') {
+        throw new Error(`unreadable worktree record: ${record.reason}`);
+      }
+      snapshot.set(sidecarPath, record.session);
+    }
+  }
+  return snapshot;
+}
+
+function snapshotSignature(snapshot: Map<string, WorktreeSession>): string {
+  return JSON.stringify([...snapshot]);
+}
+
 /**
  * Before a workspace can be removed, preserve every worktree reference from
  * both archive states in the referenced checkout's own gitdir. The async
@@ -174,24 +207,12 @@ export async function persistRemovedWorkspaceRetentionClaims(
     ),
   );
   try {
-    for (const directory of sidecarDirs) {
-      let entries: string[];
-      try {
-        entries = (await fs.readdir(directory)).sort();
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-        throw error;
-      }
-      for (const entry of entries) {
-        if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
-        const sidecarPath = path.join(directory, entry);
-        const record = await readWorktreeSessionStrict(sidecarPath);
-        if (record.state === 'missing') continue;
-        if (record.state !== 'valid') {
-          throw new Error(`unreadable worktree record: ${record.reason}`);
-        }
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const snapshot = await readStableSnapshotCandidates(sidecarDirs);
+      for (const [sidecarPath, session] of snapshot) {
+        const entry = path.basename(sidecarPath);
         const sessionId = entry.slice(0, -SIDECAR_SUFFIX.length);
-        const worktreePath = record.session.worktreePath;
+        const worktreePath = session.worktreePath;
         let gitDir: string;
         try {
           gitDir = await resolveCheckoutGitDir(worktreePath);
@@ -226,7 +247,14 @@ export async function persistRemovedWorkspaceRetentionClaims(
         );
         paths.push(filePath);
       }
+      const confirmed = await readStableSnapshotCandidates(sidecarDirs);
+      if (snapshotSignature(snapshot) === snapshotSignature(confirmed)) {
+        return { rollback };
+      }
     }
+    // An archive move between directory reads must not vanish into a false
+    // empty capture. Continuing churn blocks the removal instead.
+    throw new Error('worktree records changed during claim capture');
   } catch (error) {
     await rollback().catch((rollbackError: unknown) => {
       if (error instanceof Error && error.cause === undefined) {
@@ -239,14 +267,12 @@ export async function persistRemovedWorkspaceRetentionClaims(
 }
 
 /**
- * An empty or fully stale claim is collectible. Any unreadable claim or
- * ownership record remains a preservation reason. The live-session and
- * tombstone rules deliberately mirror verifyWorktreeCleanupOwnership.
+ * A fully stale claim is collectible. Every source directory is foreign, so
+ * even a supersession tombstone continues to protect rather than being
+ * discounted as a direct predecessor of the current workspace.
  */
 export async function evaluateRemovedWorkspaceRetentionClaim(
   worktreePath: string,
-  ownerSessionId: string,
-  isSessionLive: (sessionId: string) => boolean,
 ): Promise<string | undefined> {
   let gitDir: string;
   try {
@@ -284,16 +310,7 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
       return `removed-workspace claim has unreadable sidecars`;
     }
     const others = index.byLockKey.get(canonicalPath(claim.worktreePath)) ?? [];
-    const olderTombstone = others.some(
-      (other) => other.session.supersededBy !== ownerSessionId,
-    );
-    const claimed = others.some(
-      (other) =>
-        other.session.supersededBy === undefined ||
-        (olderTombstone &&
-          isSessionLive(other.entry.slice(0, -SIDECAR_SUFFIX.length))),
-    );
-    if (claimed) {
+    if (others.length > 0) {
       return `checkout retained by removed workspace ${claim.workspaceCwd}`;
     }
     try {

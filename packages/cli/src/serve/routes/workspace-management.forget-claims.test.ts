@@ -1,0 +1,112 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  makeRetainedSession,
+  makeRetentionRepo,
+} from '../../test-utils/worktree-session-retention-fixtures.js';
+import { workspaceRegistrationId } from '../workspace-registration-store.js';
+import type { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
+import * as claims from '../server/worktree-retention-claims.js';
+import { registerWorkspaceManagementRoutes } from './workspace-management.js';
+
+function markerFiles(worktreePath: string): string[] {
+  const admin = execFileSync(
+    'git',
+    ['-C', worktreePath, 'rev-parse', '--absolute-git-dir'],
+    { encoding: 'utf8' },
+  ).trim();
+  const directory = path.join(admin, claims.REMOVED_WORKSPACE_CLAIM_DIR);
+  try {
+    return fs.readdirSync(directory).filter((entry) => entry.endsWith('.json'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+describe('registration forget claim rollback', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-wt-forget-rollback-')),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it.each([false, true] as const)(
+    'reopens runtime and removes nonce claims when store forget fails (throw=%s)',
+    async (throws) => {
+      const primary = makeRetentionRepo(root, 'primary');
+      const owned = makeRetentionRepo(root, 'dynamic');
+      const runtime = {
+        ...owned.runtime,
+        primary: false,
+        removable: true,
+      } as WorkspaceRuntime;
+      const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+      const retained = await makeRetainedSession(owned, {
+        slug: 'forget-rollback',
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      const writeClaims = claims.persistRemovedWorkspaceRetentionClaims;
+      let claimPersisted = false;
+      vi.spyOn(
+        claims,
+        'persistRemovedWorkspaceRetentionClaims',
+      ).mockImplementation(async (candidate) => {
+        const handle = await writeClaims(candidate);
+        claimPersisted = true;
+        expect(markerFiles(retained.worktreePath)).toHaveLength(1);
+        return handle;
+      });
+      const registrationId = workspaceRegistrationId(runtime.workspaceCwd);
+      const removeById = throws
+        ? vi.fn().mockRejectedValue(new Error('store write refused'))
+        : vi.fn().mockResolvedValue(false);
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceManagementRoutes(app, {
+        workspaceRegistry: registry,
+        workspaceRegistrationStore: {
+          removeById,
+        } as unknown as WorkspaceRegistrationStore,
+        mutate: () => (_req, _res, next) => next(),
+        safeBody: (req) => req.body as Record<string, unknown>,
+      });
+
+      const response = await request(app).delete(
+        `/workspace-registrations/${registrationId}`,
+      );
+      expect(response.status).toBe(throws ? 500 : 404);
+      if (throws) {
+        expect(response.body.code).toBe('workspace_registration_store_error');
+      } else {
+        expect(response.body.code).toBe('workspace_registration_not_found');
+      }
+      expect(claimPersisted).toBe(true);
+      expect(markerFiles(retained.worktreePath)).toEqual([]);
+      expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
+      expect(fs.existsSync(retained.worktreePath)).toBe(true);
+    },
+  );
+});

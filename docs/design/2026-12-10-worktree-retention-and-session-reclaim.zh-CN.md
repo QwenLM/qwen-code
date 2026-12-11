@@ -153,11 +153,11 @@
 
 仅靠准入时的兄弟列表是不够的：`completeDrain` 会从 registry 删除工作区，但有意保留其 transcript 与 worktree sidecar。下一轮 sweep，以及 daemon 重启后只剩幸存工作区的 registry，可能因此遗忘已移除工作区的 `chats/` 目录，删除仍被其引用的 checkout。进程内缓存无法覆盖这两个窗口。
 
-1. **持久 claim 格式。** 工作区移除完成之前，daemon 扫描其 active 与 archived 两种严格 worktree 记录。对每个仍存在的被引用 checkout，写入有版本的 `<checkoutGitDir>/qwen-retention-claims/<sha256(workspaceCwd + NUL + sessionId)>.json`，其中包含来源 workspace、session id、规范 checkout 路径、两个来源 `chats/` 目录与本次 drain nonce。该文件位于每个 worktree 的 Git 管理目录，不进入 tracked work tree：不会令 checkout 变脏，并随成功物理删除一起消失。
-2. **移除事务与回滚。** 普通动态移除在准入/忙碌检查之后、注销 workspace 之前完成写入；managed quarantine 在 dispose/completeDrain 前写入。忘记一个可移除活跃 runtime 的 persisted registration 时，也必须在删除注册之前写入，因为下一次重启会在不调用 drain 的情况下丢失该 runtime。claim 目录必须是已解析 checkout gitdir 下的真实目录；JSON 必须小、是普通单链接文件、no-follow、以 `0600` 模式原子替换，并在读取时再次验证。写入或验证失败会阻止逻辑移除完成。取消/失败的 drain 只清理携带本次 drain nonce 的 claim；不会误删稍后的合法写者或旧 claim，而回滚失败时保留保守保护而非放松删除。
+1. **持久 claim 格式。** 工作区移除完成之前，daemon 扫描其 active 与 archived 两种严格 worktree 记录。对每个仍存在的被引用 checkout，写入有版本的 `<checkoutGitDir>/qwen-retention-claims/<sha256(workspaceCwd + NUL + sessionId)>.json`，其中包含来源 workspace、session id、规范 checkout 路径、两个来源 `chats/` 目录与本次 drain nonce。该文件位于每个 worktree 的 Git 管理目录，不进入 tracked work tree：不会令 checkout 变脏，并随成功物理删除一起消失。采集使用有界的乐观稳定性围栏：写入读取到的快照后重新读取两个归档态，对任何集合或内容变化重试（最多三次）；持续变化的记录会阻止移除，绝不因归档移动静默漏掉 claim。
+2. **移除事务与回滚。** 普通动态移除在准入/忙碌检查之后、注销 workspace 之前完成写入；managed quarantine 在 dispose/completeDrain 前写入。忘记一个可移除活跃 runtime 的 persisted registration 时，先冻结 registry/controller/ACP 的准入（或接纳既有 draining 状态），有活跃工作则拒绝；仅在空闲后写入 claim 并删除注册。Runtime 不会被 dispose，但保持 draining 到重启，不能在这段窗口新建或改指 worktree。存储删除失败或返回 404 时回滚 claim 并重开冻结的准入；提交成功后保留这个冻结的生命周期到重启，而不是立即卸载工作进程。后续显式 runtime `DELETE` 作为所有者接管该 pending drain，而不是把它当作无关并发删除；它复用既有 claims，失败重试绝不回滚或覆盖其 nonce，忙碌或存储失败仍保留原来的 pending drain 与保护。claim 目录必须是已解析 checkout gitdir 下的真实目录；JSON 必须小、是普通单链接文件、no-follow、以 `0600` 模式原子替换，并在读取时再次验证。写入或验证失败会阻止逻辑移除完成。取消/失败的 drain 只清理携带本次 drain nonce 的 claim；不会误删稍后的合法写者或旧 claim，而回滚失败时保留保守保护而非放松删除。
 3. **读取侧所有权。** 每次 ownership 验证（包括 advisory 候选门与两道最终物理门）都从 checkout gitdir 读取 claim。可读的活 claim 即使当前 registry 已无兄弟条目，或在重启后构造了全新 registry，也仍然保留 checkout。claim 目录不存在表示没有历史；gitdir、claim、路径、读取或来源 sidecar 不可读时，一律保留，绝不把未知当作空历史。
-4. **stale claim 释放。** claim 不会永久钉住 checkout。读取方重新建立来源 active/archived sidecar 索引，并复用普通 ownership 验证相同的替代、旧 tombstone 与 live-session 析取规则。仅当没有来源记录仍指向该 checkout 时，才允许 unlink claim 并让会话重新符合淘汰条件；无法删除 stale 文件或替代关系有歧义时继续保留。
-5. **抓包前失败与快照保留。** 独享根把准入与 fresh 兄弟目录同时传入失败尝试的清理，而且必须早于任何物理门早退。`beginDrain`/`sharedWithNonActive` 因而与 `completeDrain` 一样保留竞争记录的快照对；无竞争拒绝仍只丢弃冗余快照对。
+4. **stale claim 释放。** claim 不会永久钉住 checkout。读取方重新建立来源 active/archived sidecar 索引。每条来源记录对候选 workspace 而言都是外部记录，因此其中的 supersession tombstone 也继续构成归属证据，不适用直接 predecessor/liveness 折价。仅当没有来源记录（包括此类 tombstone）仍指向该 checkout 时，才允许 unlink claim 并让会话重新符合淘汰条件；无法删除 stale 文件或替代关系有歧义时继续保留。
+5. **抓包前失败与快照保留。** 独享根把准入与 fresh 兄弟目录同时传入失败尝试的清理，而且必须早于任何物理门早退。fresh discovery 未返回时，拒绝绑定与失败尝试快照清理也全部停止：未知的竞争者绝不能成为丢弃快照对的理由。`beginDrain`/`sharedWithNonActive` 因而与 `completeDrain` 一样保留竞争记录的快照对；无竞争拒绝仍只丢弃冗余快照对。
 6. **升级边界。** 持久写入保护的是新版本执行的工作区移除。若旧版本已经移除 workspace，且 registry 与持久 claim 均无历史，就无法凭空重建曾经的目录。此类遗留 checkout 在首次升级后 sweep 之前需要显式复核归属；不会凭空制造 tombstone，既存会话记录格式保持不变。
 
 ## 4. 约束、风险与缓解
@@ -223,7 +223,7 @@
 
 覆盖 §3.5.6，不重复改写先前的持久化前总数。
 
-1. **持久生命周期用例（`worktree-retention-claims.test.ts`，5/5）：** 对已有外部 sidecar 的工作区执行移除后，checkout 在重启前得到保留，换用新建 registry 后仍得到保留；删除来源记录会 unlink stale claim，使后续清扫可以正常回收，同时保住最新 checkout。另有独立用例证明：claim JSON 损坏时保持 fail-closed；即便 claim 目录是指向完全有效内容的 symlink 也保持 fail-closed；连续两个写者只回滚各自的 nonce；不安全的 claim 目录会在写入穿透前使 drain 失败。
-2. **早退清理用例（`worktree-retention-shared-root.test.ts`，25/25）：** `completeDrain` 有遗留记录、`completeDrain` 无遗留记录、抓包中 `beginDrain` 是三组独立场景。两条携带记录的场景都保留两份快照文件；无记录场景仍拒绝准入 id 集合漂移，但丢弃无竞争的快照对。
-3. **变异见证（4/4 全部击杀，按字节恢复并校验 SHA-256）：** 删除 claim ownership 检查会把本应保护的 checkout 删除；强制非 stale 结果会阻断来源记录删除后的释放；失效 nonce 匹配会令该写者的回滚失效；同时移除准入清理目录和 fresh 目录传递后，携带记录的 `completeDrain` 与 `beginDrain` 都丢失快照对，而无记录对照仍保持绿色。
-4. **相关套件与门禁：** 十组保留/优先级/调度器/共享根/持久 claim/恢复/归档套件共 370/370 全绿；ownership、共享根、持久 claim 与 workspace 移除四组共 241/241 全绿。当前棘轮测量 4127 个生产文件、35 个 pin，零违规，`worktree-retention.ts` 仍低于 1500 行。
+1. **持久生命周期用例（`worktree-retention-claims.test.ts`，7/7）：** 对已有外部 sidecar 的工作区执行移除后，checkout 在重启前得到保留，换用新建 registry 后仍得到保留；删除来源记录会 unlink stale claim，使后续清扫可以正常回收，同时保住最新 checkout。另有独立用例证明：claim JSON 损坏时保持 fail-closed；即便 claim 目录是指向完全有效内容的 symlink 也保持 fail-closed；连续两个写者只回滚各自的 nonce；不安全的 claim 目录会在写入穿透前使 drain 失败。跨 workspace 的 supersession tombstone 也持续受保护，不按 predecessor 折价；枚举中真实发生 archived→active 的 sidecar 移动时，则重读快照直到 claim 写入与复读一致。
+2. **早退清理用例（`worktree-retention-shared-root.test.ts`，26/26）：** `completeDrain` 有遗留记录、`completeDrain` 无遗留记录、抓包中 `beginDrain` 是三组独立场景。两条携带记录的场景都保留两份快照文件；无记录场景仍拒绝准入 id 集合漂移，但丢弃无竞争的快照对。后加入兄弟再遇上 fresh discovery 失败，也会保留其竞争快照对。
+3. **变异见证（持久化各增量共 9/9 全部击杀，按字节恢复并校验 SHA-256）：** 前四条分别删除 claim ownership 检查、强制非 stale 结果、失效 nonce 匹配、切断未匹配快照清理。后五条证明：折价跨区 tombstone 会删除 checkout；跳过快照复读会漏掉被移动目标的 claim 而保留无关 probe 的 claim；忽略 fresh discovery 不可用会丢弃竞争快照对；直接传播 rollback 失败会让 `sealAndWait` 超时；跳过 registration-forget rollback 会在 404 与存储抛错两种情况下都遗留 claim。
+4. **相关套件与门禁：** 合并树上十四组保留/优先级/调度器/共享根/持久 claim/恢复/归档/注册/ownership/workspace-management 套件共 587/587 全绿，包含 registration-forget 回滚与 managed quarantine 生命周期见证。合并后的 core sessionService/search 两套件共 356/356；没有独立的 `worktree-snapshot-prune.test.ts`，因此不虚称另有单独的 prune 套件。当前棘轮测量 4151 个生产文件、35 个 pin，零违规；`sessionService.ts` 为 7319 行，低于 7324 上限；`worktree-retention.ts` 为 1493 行。

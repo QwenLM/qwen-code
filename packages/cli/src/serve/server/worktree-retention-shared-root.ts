@@ -134,11 +134,17 @@ export function formatRetentionScopeLogSignature(
  * Keep both admission and fresh sidecar directories visible, and separately
  * report whether fresh discovery still contains the exact admitted id set.
  */
+export interface UniqueSiblingSidecars {
+  unchanged: boolean;
+  trusted: boolean;
+  dirs: string[];
+}
+
 export function resolveUniqueSiblingSidecars(
   admitted: readonly RetentionScopeDescriptor[],
   fresh: readonly RetentionScopeDescriptor[],
   runtime: WorkspaceRuntime,
-): { unchanged: boolean; trusted: boolean; dirs: string[] } {
+): UniqueSiblingSidecars {
   const admittedIds = new Set(
     admitted.map((sibling) => sibling.runtime.workspaceId),
   );
@@ -156,6 +162,23 @@ export function resolveUniqueSiblingSidecars(
     ]),
   ];
   return { unchanged, trusted: repoSiblingsTrusted(fresh), dirs };
+}
+
+export function freshUniqueSiblingSidecars(
+  coordinated: CoordinatedSharedRootContext | undefined,
+  scope: RetentionScopeDescriptor & {
+    repoSiblings?: readonly RetentionScopeDescriptor[];
+  },
+  freshScopes: readonly RetentionScopeDescriptor[],
+): UniqueSiblingSidecars | undefined {
+  if (coordinated !== undefined || scope.repoTop === undefined) {
+    return undefined;
+  }
+  return resolveUniqueSiblingSidecars(
+    scope.repoSiblings ?? [scope],
+    freshScopes.filter((candidate) => candidate.repoTop === scope.repoTop),
+    scope.runtime,
+  );
 }
 
 /**

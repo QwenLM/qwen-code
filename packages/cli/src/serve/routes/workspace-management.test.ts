@@ -49,6 +49,13 @@ import {
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
+vi.mock('../server/worktree-retention-claims.js', () => ({
+  persistRemovedWorkspaceRetentionClaims: vi
+    .fn()
+    .mockImplementation(async () => ({
+      rollback: vi.fn().mockResolvedValue(undefined),
+    })),
+}));
 
 // Use the canonical tmpdir so the test path matches what
 // realpathSync.native resolves (e.g. /tmp → /private/tmp on macOS).
@@ -82,6 +89,14 @@ function createMockRegistry(
       return runtime && !draining.has(runtime) ? runtime : undefined;
     },
     getManagedByWorkspaceId: (id: string) => byId.get(id),
+    getManagedEntryByWorkspaceCwd: (cwd: string) => {
+      const runtime = byCwd.get(cwd);
+      if (!runtime) return undefined;
+      return {
+        state: draining.has(runtime) ? 'draining' : 'active',
+        current: { runtime },
+      };
+    },
     syncRuntimeMetadata: vi.fn((runtime: WorkspaceRuntime) => {
       const current = byCwd.get(runtime.workspaceCwd);
       if (!current || current === runtime) return;

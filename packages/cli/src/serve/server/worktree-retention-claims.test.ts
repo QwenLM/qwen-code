@@ -11,7 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import * as worktreeSessions from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
   createWorkspaceGenerationGuard,
@@ -124,7 +124,7 @@ async function makeClaimScenario(root: string): Promise<{
     'removed-workspace-claim',
     'active',
   );
-  await writeWorktreeSession(siblingSidecar, {
+  await worktreeSessions.writeWorktreeSession(siblingSidecar, {
     ...old.sidecar,
     workspaceCwd: appB.repo,
   });
@@ -205,8 +205,6 @@ describe('removed workspace retention claims', () => {
     fs.unlinkSync(siblingSidecar);
     const staleReason = await evaluateRemovedWorkspaceRetentionClaim(
       old.worktreePath,
-      old.id,
-      () => false,
     );
     expect(staleReason).toBeUndefined();
     expect(
@@ -220,6 +218,67 @@ describe('removed workspace retention claims', () => {
     expect(fs.existsSync(old.worktreePath)).toBe(false);
     expect(fs.existsSync(keep.worktreePath)).toBe(true);
     expect(snapshotService.captureWorktreeSnapshot).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it('keeps a foreign supersession tombstone after workspace removal and restart', async () => {
+    const { appA, appB, old, siblingSidecar } = await makeClaimScenario(root);
+    await worktreeSessions.writeWorktreeSession(siblingSidecar, {
+      ...old.sidecar,
+      workspaceCwd: appB.repo,
+      supersededBy: old.id,
+    });
+    await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    expect(registry.beginDrain(appB.runtime)).toBe(true);
+    registry.completeDrain(appB.runtime);
+    const restartedRegistry = createWorkspaceRegistry([appA.runtime]);
+
+    const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+      sweepWorktreeRetentionOnce(appA.runtime, restartedRegistry, coordinator),
+    );
+    expect(report.removed).not.toContain(old.id);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    expect(fs.existsSync(siblingSidecar)).toBe(true);
+    expect(claimFiles(old.worktreePath)).toHaveLength(1);
+    expect(snapshotService.captureWorktreeSnapshot).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it('revalidates an archived sidecar moved to active between directory reads', async () => {
+    const { appB, old, keep, siblingSidecar } = await makeClaimScenario(root);
+    const archived = appB.service.getWorktreeSessionPathForArchiveState(
+      'removed-workspace-claim',
+      'archived',
+    );
+    fs.mkdirSync(path.dirname(archived), { recursive: true });
+    fs.renameSync(siblingSidecar, archived);
+    const probe = appB.service.getWorktreeSessionPathForArchiveState(
+      'a-probe',
+      'archived',
+    );
+    await worktreeSessions.writeWorktreeSession(probe, {
+      ...keep.sidecar,
+      workspaceCwd: appB.repo,
+    });
+    const readStrict = worktreeSessions.readWorktreeSessionStrict;
+    let moved = false;
+    vi.spyOn(worktreeSessions, 'readWorktreeSessionStrict').mockImplementation(
+      async (...args) => {
+        const [candidate] = args;
+        if (candidate === probe && !moved) {
+          moved = true;
+          // The first filesystem move that can hide the target from a naive
+          // active-then-archived enumeration, not just a signature change.
+          fs.renameSync(archived, siblingSidecar);
+        }
+        return readStrict(...args);
+      },
+    );
+
+    await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+    expect(moved).toBe(true);
+    expect(claimFiles(old.worktreePath)).toHaveLength(1);
+    expect(claimFiles(keep.worktreePath)).toHaveLength(1);
+    expect(fs.existsSync(siblingSidecar)).toBe(true);
   }, 60_000);
 
   it('fails closed on a corrupt persisted claim after restart', async () => {
@@ -252,11 +311,7 @@ describe('removed workspace retention claims', () => {
     fs.renameSync(directory, valid);
     fs.symlinkSync(valid, directory, 'junction');
     expect(
-      await evaluateRemovedWorkspaceRetentionClaim(
-        old.worktreePath,
-        old.id,
-        () => false,
-      ),
+      await evaluateRemovedWorkspaceRetentionClaim(old.worktreePath),
     ).toContain('unsafe');
     const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
     expect(registry.beginDrain(appB.runtime)).toBe(true);

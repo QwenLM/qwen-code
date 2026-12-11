@@ -53,15 +53,16 @@ import {
   createPinnedAcrossHoldersChecker,
   evaluateSharedRootCoordination,
   formatRetentionScopeLogSignature,
+  freshUniqueSiblingSidecars,
   isSessionLiveAcrossHolders,
   isSessionRetirementFencedAcrossHolders,
   refreshSiblingRetentionSettings,
   repoSiblingsSweepable,
   resolveLiveRepoSiblings,
-  resolveUniqueSiblingSidecars,
   rootHoldersSweepable,
   verifyCoordinatedSharedRootUnchanged,
   type CoordinatedSharedRootContext,
+  type UniqueSiblingSidecars,
   type RetentionScopeDescriptor,
   type SharedRootCoordinationOptions,
 } from './worktree-retention-shared-root.js';
@@ -837,6 +838,7 @@ async function removeRetainedCheckout(
   const expectedRepoTop = scope.repoTop;
   const expectedWorktreeRoot = scope.worktreeRoot.normalized;
   const expectedLimit = scope.limit;
+  let fresh: UniqueSiblingSidecars | undefined;
   const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
     ? coordinated.repoSiblings
     : [scope];
@@ -967,17 +969,8 @@ async function removeRetainedCheckout(
               silent: true,
             });
             if (!scopes) return false;
-            const uniqueSiblings =
-              coordinated === undefined && expectedRepoTop !== undefined
-                ? resolveUniqueSiblingSidecars(
-                    scope.repoSiblings ?? [scope],
-                    scopes.filter(
-                      (candidate) => candidate.repoTop === expectedRepoTop,
-                    ),
-                    runtime,
-                  )
-                : undefined;
-            siblingSidecarDirs = uniqueSiblings?.dirs ?? siblingSidecarDirs;
+            fresh = freshUniqueSiblingSidecars(coordinated, scope, scopes);
+            siblingSidecarDirs = fresh?.dirs ?? siblingSidecarDirs;
             const current = scopes.find(
               (candidate) => candidate.runtime === runtime,
             );
@@ -1059,8 +1052,8 @@ async function removeRetainedCheckout(
               ) {
                 return false;
               }
-              if (uniqueSiblings !== undefined) {
-                if (!uniqueSiblings.unchanged || !uniqueSiblings.trusted) {
+              if (fresh !== undefined) {
+                if (!fresh.unchanged || !fresh.trusted) {
                   return false;
                 }
                 const freshOwnership = await verifyWorktreeCleanupOwnership(
@@ -1123,6 +1116,9 @@ async function removeRetainedCheckout(
       }
       if (outcome.removed) {
         return outcome.snapshot !== undefined ? 'removed' : 'skipped';
+      }
+      if (!coordinated && !fresh && outcome.snapshot?.checkoutMatchesCapture) {
+        return 'skipped';
       }
       if (
         attemptSnapshot &&

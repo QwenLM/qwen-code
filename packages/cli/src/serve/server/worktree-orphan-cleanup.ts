@@ -586,8 +586,6 @@ export async function verifyWorktreeCleanupOwnership(
   }
   const removedWorkspaceClaim = await evaluateRemovedWorkspaceRetentionClaim(
     plan.lockKey,
-    sessionId,
-    isSessionLive,
   );
   if (removedWorkspaceClaim !== undefined) {
     return { ok: false, reason: removedWorkspaceClaim };

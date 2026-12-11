@@ -232,6 +232,10 @@ export interface WorkspaceManagementRouteDeps {
 
 export type { WorkspaceRemovalActivity } from '../workspace-activity.js';
 
+// Only a committed registration-forget drain may be joined by an explicit
+// runtime removal; unrelated in-flight drains are not shareable.
+const persistedForgetDrainingRuntimes = new WeakSet<WorkspaceRuntime>();
+
 export interface WorkspaceRuntimeRemovalController {
   runtimeAdded?(runtime: WorkspaceRuntime): Promise<void>;
   beginDrain(runtime: WorkspaceRuntime): void;
@@ -646,11 +650,11 @@ export function registerWorkspaceManagementRoutes(
     let removedWorkspaceClaims: RemovedWorkspaceRetentionDrain | undefined;
     let claimsCommitted = false;
     try {
-      removedWorkspaceClaims =
-        await persistRemovedWorkspaceRetentionClaims(runtime);
       if (!workspaceRegistry.beginDrain(runtime)) {
         throw new Error('Workspace runtime is no longer active');
       }
+      removedWorkspaceClaims =
+        await persistRemovedWorkspaceRetentionClaims(runtime);
       try {
         runtimeRemoval.beginDrain(runtime);
       } catch (error) {
@@ -689,7 +693,11 @@ export function registerWorkspaceManagementRoutes(
       }
     } finally {
       if (!claimsCommitted && removedWorkspaceClaims) {
-        await removedWorkspaceClaims.rollback();
+        try {
+          await removedWorkspaceClaims.rollback();
+        } catch (error) {
+          failures.push(error);
+        }
       }
       inFlight.delete(runtime.workspaceCwd);
       operationFinished();
@@ -2074,6 +2082,7 @@ export function registerWorkspaceManagementRoutes(
       let acpDraining = false;
       let removalCommitted = false;
       let runtimeCoordinatorDraining = false;
+      let continuePersistedDrain = false;
       let removedWorkspaceClaims: RemovedWorkspaceRetentionDrain | undefined;
       const runtimeCoordinator =
         getWorkspaceRuntimeCoordinatorIfSupported(runtime);
@@ -2196,7 +2205,10 @@ export function registerWorkspaceManagementRoutes(
       };
 
       try {
-        registryDraining = workspaceRegistry.beginDrain(runtime);
+        continuePersistedDrain =
+          persistedForgetDrainingRuntimes.delete(runtime);
+        registryDraining =
+          continuePersistedDrain || workspaceRegistry.beginDrain(runtime);
         if (!registryDraining) {
           res.status(409).json({
             error: 'Workspace removal is in progress',
@@ -2204,16 +2216,22 @@ export function registerWorkspaceManagementRoutes(
           });
           return;
         }
-        runtimeCoordinator?.beginDrain();
+        if (!continuePersistedDrain) {
+          runtimeCoordinator?.beginDrain();
+          runtimeRemoval.beginDrain(runtime);
+          getAcpHandle?.()?.beginWorkspaceDrain(runtime.workspaceId);
+        }
         runtimeCoordinatorDraining = runtimeCoordinator !== undefined;
-        runtimeRemoval.beginDrain(runtime);
         controllerDraining = true;
-        getAcpHandle?.()?.beginWorkspaceDrain(runtime.workspaceId);
         acpDraining = true;
 
         const activity = workspaceActivity(runtime);
         if (force !== true && isBusy(activity)) {
-          await rollbackDrain();
+          if (continuePersistedDrain) {
+            persistedForgetDrainingRuntimes.add(runtime);
+          } else {
+            await rollbackDrain();
+          }
           res.status(409).json({
             error: 'Workspace has active runtime resources',
             code: 'workspace_busy',
@@ -2222,8 +2240,10 @@ export function registerWorkspaceManagementRoutes(
           return;
         }
 
-        removedWorkspaceClaims =
-          await persistRemovedWorkspaceRetentionClaims(runtime);
+        if (!continuePersistedDrain) {
+          removedWorkspaceClaims =
+            await persistRemovedWorkspaceRetentionClaims(runtime);
+        }
 
         let persistedRegistrationRemoved = false;
         if (workspaceRegistrationStore) {
@@ -2236,7 +2256,7 @@ export function registerWorkspaceManagementRoutes(
               persistedRegistrationRemoved =
                 (await workspaceRegistrationStore.removeByIds([
                   ...registrationIds,
-                ])) > 0;
+                ])) > 0 || continuePersistedDrain;
             } catch (err) {
               if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
                 throw err;
@@ -2249,7 +2269,11 @@ export function registerWorkspaceManagementRoutes(
               }
             }
           } catch (err) {
-            await rollbackDrain();
+            if (continuePersistedDrain) {
+              persistedForgetDrainingRuntimes.add(runtime);
+            } else {
+              await rollbackDrain();
+            }
             writeStderrLine(
               `qwen serve: failed to remove workspace persistence: ${
                 err instanceof Error ? err.message : String(err)
@@ -2286,7 +2310,11 @@ export function registerWorkspaceManagementRoutes(
           activity,
         });
       } catch (err) {
-        await rollbackDrain();
+        if (continuePersistedDrain) {
+          persistedForgetDrainingRuntimes.add(runtime);
+        } else {
+          await rollbackDrain();
+        }
         writeStderrLine(
           `qwen serve: DELETE /workspaces/:workspace failed: ${
             err instanceof Error ? err.message : String(err)
@@ -2472,6 +2500,9 @@ export function registerWorkspaceManagementRoutes(
       operationStarted();
       let operationCwd: string | undefined;
       let ownsInFlight = false;
+      let restartRequiresDrain = false;
+      let claimsCommitted = false;
+      let rollbackForget: () => Promise<void> = async () => {};
       try {
         const registrationId = String(req.params['id']);
         let runtime = workspaceRegistry
@@ -2543,10 +2574,84 @@ export function registerWorkspaceManagementRoutes(
         }
         const active =
           !reservedRegistration && registrationIsActive(registrationId);
-        let removed: boolean;
-        if (active && runtime?.removable === true) {
-          await persistRemovedWorkspaceRetentionClaims(runtime);
+        restartRequiresDrain = active && runtime?.removable === true;
+        const runtimeCoordinator = restartRequiresDrain
+          ? getWorkspaceRuntimeCoordinatorIfSupported(runtime!)
+          : undefined;
+        let registrationDraining = false;
+        let controllerDraining = false;
+        let coordinatorDraining = false;
+        let acpDraining = false;
+        let claims: RemovedWorkspaceRetentionDrain | undefined;
+        rollbackForget = async (): Promise<void> => {
+          if (claims) {
+            await claims.rollback().catch(() => undefined);
+            claims = undefined;
+          }
+          if (acpDraining) {
+            try {
+              getAcpHandle?.()?.cancelWorkspaceDrain(runtime!.workspaceId);
+            } catch {
+              // Continue rolling back the remaining gates.
+            }
+            acpDraining = false;
+          }
+          if (controllerDraining) {
+            try {
+              runtimeRemoval?.cancelDrain(runtime!);
+            } catch {
+              // Continue rolling back the remaining gates.
+            }
+            controllerDraining = false;
+          }
+          if (coordinatorDraining) {
+            try {
+              runtimeCoordinator?.cancelDrain();
+            } catch {
+              // Continue rolling back the remaining gates.
+            }
+            coordinatorDraining = false;
+          }
+          if (registrationDraining) {
+            try {
+              workspaceRegistry.cancelDrain(runtime!);
+            } catch {
+              // Every rollback gate has now been attempted.
+            }
+            registrationDraining = false;
+          }
+        };
+        if (restartRequiresDrain) {
+          const managed = workspaceRegistry.getManagedEntryByWorkspaceCwd(
+            runtime!.workspaceCwd,
+          );
+          if (managed?.state === 'active') {
+            if (!workspaceRegistry.beginDrain(runtime!)) {
+              throw new Error('Workspace removal is already in progress');
+            }
+            registrationDraining = true;
+            runtimeCoordinator?.beginDrain();
+            coordinatorDraining = runtimeCoordinator !== undefined;
+            runtimeRemoval?.beginDrain(runtime!);
+            controllerDraining = runtimeRemoval !== undefined;
+            getAcpHandle?.()?.beginWorkspaceDrain(runtime!.workspaceId);
+            acpDraining = true;
+          } else if (managed?.state !== 'draining') {
+            throw new Error('Workspace runtime cannot be drained');
+          }
+          const activity = workspaceActivity(runtime!);
+          if (isBusy(activity)) {
+            await rollbackForget();
+            res.status(409).json({
+              error: 'Workspace has active runtime resources',
+              code: 'workspace_busy',
+              activity,
+            });
+            return;
+          }
+          claims = await persistRemovedWorkspaceRetentionClaims(runtime!);
         }
+        let removed: boolean;
         try {
           removed = await workspaceRegistrationStore.removeById(registrationId);
         } catch (err) {
@@ -2560,7 +2665,9 @@ export function registerWorkspaceManagementRoutes(
             // The forget committed; diagnostics are best-effort.
           }
         }
+        claimsCommitted = removed;
         if (!removed) {
+          await rollbackForget();
           res.status(404).json({
             error: 'Workspace registration not found',
             code: 'workspace_registration_not_found',
@@ -2573,12 +2680,18 @@ export function registerWorkspaceManagementRoutes(
           );
           workspaceRegistry.syncRuntimeMetadata(runtime);
         }
+        if (restartRequiresDrain) {
+          persistedForgetDrainingRuntimes.add(runtime!);
+        }
         res.json({
           removed: true,
           active,
           restartRequired: active && runtime?.removable === true,
         });
       } catch (err) {
+        if (restartRequiresDrain && !claimsCommitted) {
+          await rollbackForget();
+        }
         writeStderrLine(
           `qwen serve: failed to forget workspace registration: ${
             err instanceof Error ? err.message : String(err)

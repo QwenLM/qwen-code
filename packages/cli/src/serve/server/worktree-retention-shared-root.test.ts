@@ -1434,6 +1434,73 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
     },
   );
 
+  it('retains a contested snapshot when fresh scope discovery becomes unavailable after a sibling joins', async () => {
+    const base = makeRetentionRepo(root, 'unique-unknown-fresh-discovery');
+    const customRoot = '.wt-shared';
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+    });
+    writeWorkspaceWorktreeSettings(appA, { root: customRoot, maxRetained: 1 });
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+    };
+    const old = await makeRetainedSession(targetA, {
+      slug: 'unknown-fresh-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(targetA, {
+      slug: 'unknown-fresh-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([appA.runtime]);
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    let destabilized = false;
+    vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
+      async (...args) => {
+        const captured = await realCapture(...args);
+        if (!destabilized) {
+          destabilized = true;
+          const appC = makeMonorepoSubdirWorkspace(base, root, 'app-c', {
+            primary: false,
+            limit: 1,
+          });
+          const claim = appC.service.getWorktreeSessionPathForArchiveState(
+            'late-discovery-claim',
+            'active',
+          );
+          await writeWorktreeSession(claim, {
+            ...old.sidecar,
+            workspaceCwd: appC.repo,
+          });
+          registry.add(appC.runtime);
+          // Fresh discovery is now unavailable, so the attempt pair must not
+          // be discarded merely because the new rival is absent from old dirs.
+          writeWorkspaceWorktreeSettings(appA, {
+            root: customRoot,
+            maxRetained: 0,
+          });
+        }
+        return captured;
+      },
+    );
+
+    const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+      sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
+    );
+    expect(destabilized).toBe(true);
+    expect(report.issues).toEqual([]);
+    expect(report.removed).toEqual([]);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(2);
+    const after = await readWorktreeSessionStrict(old.sidecarPath);
+    expect(after.state).toBe('valid');
+    if (after.state === 'valid') {
+      expect(after.session.worktreeRemoved).toBeUndefined();
+    }
+  });
+
   it('preserves a unique-root checkout when trust is lost during capture without a sibling record naming it', async () => {
     const base = makeRetentionRepo(root, 'unique-mid-capture-trust-no-record');
     const customRoot = '.wt-shared';
