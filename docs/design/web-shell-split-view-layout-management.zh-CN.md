@@ -33,7 +33,7 @@
 - **切片 1 负责项**（不改动）：`LocalControlQrButton` 位置、`handleSplitExit` 返回目标、`Cmd/Ctrl+\` 快捷键切换、最大化 Tab Strip、选择器搜索。
 - **切片 3 负责项**（不改动）：SSE 传输层与外层 `DaemonSessionProvider` 连接生命周期。
 - **可选增强第 7 项——宽屏/最大化态右侧 Artifact 面板停靠（审慎取舍，延后独立切片）**：
-  - `packages/web-shell/client/App.tsx`（31,334 / 31,414 行）与 `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`（5,751 / 5,751 行，零余量）均受 `scripts/ts-file-size-ratchet.json` 严格锁定。
+  - `packages/web-shell/client/App.tsx`（31,350 / 31,354 行）与 `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`（5,751 / 5,751 行，零余量）均受 `scripts/ts-file-size-ratchet.json` 严格锁定。
   - 既有测试（`AppRuntimeAndPanels.test.tsx`）明确断言分屏态下打开的右面板以浮层抽屉 portal 形式渲染。
   - 在多窗格场景下正确停靠共享右侧面板，需要在 `ArtifactPanel` 内增加源会话归属标识，并先拆分降低 `ArtifactPanel.tsx` 行数。保持分屏下右面板沿用浮层抽屉，可将 `App.tsx` 改动压到最小、避免触及行数棘轮并减少与并行切片的合并冲突；停靠增强留待 `ArtifactPanel.tsx` 模块化之后以独立切片落地。
 
@@ -45,6 +45,7 @@
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/web-shell/client/utils/splitUrl.ts`                                            | 扩展 `SplitLayoutMode`（`'columns' \| 'grid'`）、无 token 分享链接构造器 `buildShareableSplitUrl()` 与 `sessionStorage` 持久化读写 `loadSplitLayoutMode()` / `saveSplitLayoutMode()`（key `qwen-webshell-split-layout-mode`）。 |
 | `packages/web-shell/client/hooks/useSplitLayout.ts`                                      | 纯布局/权重/重排计算（`resolveEffectiveLayoutMode`、`resolveGridColumns`、`reconcilePaneWeights`、`resizeAdjacentPanes`、`resizePairToExtreme`、`resetPaneWeights`、`reorderPaneIds`）与 `useSplitLayout` hook。                |
+| `packages/web-shell/client/hooks/useSplitViewBridge.ts`                                  | App↔SplitView 控制桥：向宿主回报窗格列表（`onPanesChange`、`onPendingPanesChange`），以及侧栏角标发起的 `{ sessionId, nonce }` 命令式聚焦请求（仅在分屏已挂载时提供）。抽出该模块使 `App.tsx` 保持在行数棘轮上限内。           |
 | `packages/web-shell/client/components/SplitViewDivider.tsx` + `.module.css`              | 无障碍垂直调宽分割线（`role="separator"`、`pointerId` 隔离拖拽 + window 兜底、键盘 `ArrowLeft`/`ArrowRight`/`Home`/`End`/`Enter`、`aria-keyshortcuts`/`aria-describedby`、RTL 适配、双击恢复均分）。                            |
 | `packages/web-shell/client/components/SplitNewSessionControl.tsx` + `.module.css`        | 工具栏「新建会话」控件：≤1 个受信任工作区直接点击创建，≥2 个受信任工作区采用共享 Radix `DropdownMenu`（完整方向键/Home/End/Escape 与焦点归还），含忙碌态与过载保护。                                                            |
 | `packages/web-shell/client/components/SplitShareControls.tsx` + `.module.css`            | 复制分屏分享链接（无 token，含 2 秒视觉与 `aria-live` 反馈）及在新标签页打开当前分屏。                                                                                                                                          |
@@ -100,7 +101,7 @@
 
 ### 3.5 侧栏视觉标记与快捷联动
 
-- `App.tsx` 向 `WebShellSidebar` 传入 `onFocusSplitPane`，并向 `SplitView` 传入单调递增的 `{ sessionId, nonce }` `focusPaneRequest`。
+- `App.tsx` 调用 `useSplitViewBridge`，把 `sidebarProps` 展开到 `WebShellSidebar`（`onFocusSplitPane`，仅在 `mainView === 'split'` 时提供），把 `paneProps` 展开到 `SplitView`（单调递增的 `{ sessionId, nonce }` `focusPaneRequest` 与过载守卫）。同一 hook 也持有窗格列表回报回调，宿主自身不再保留分屏胶水代码。
 - `WebShellSidebar` 在分屏态（`splitSessionIds !== undefined`）且未处于批量多选模式（`!selectionMode`）时，于工作区会话行内渲染 `<SidebarSplitIndicator>`：
   - 已在分屏中的会话（索引 `idx`）：显示紧凑序号角标（`idx + 1`，在 `@media (pointer: coarse)` 下扩至 ≥24×24，带 `data-web-shell-split-pane-index`）。点击角标阻止冒泡并调用 `onFocusSplitPane(session.sessionId)`，滚动并聚焦右侧对应窗格（若当前最大化了其他窗格则切到目标窗格）；在触摸端使用 `SessionActionSheet` 时同步提供「聚焦窗格 N」操作项，避免误触退出分屏；点击会话行其他区域保持进入单聊的既有行为。
   - 未在分屏中、分屏未满额（`< MAX_SPLIT_PANES`）且该行非 `busy` 状态的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。

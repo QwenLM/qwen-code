@@ -69,8 +69,15 @@ test('maximized pane keeps solo when Escape closes the workspace menu @smoke', a
   await page.keyboard.press('Enter');
   const menu = page.getByTestId('split-new-session-menu');
   await expect(menu).toBeVisible();
+  // Visibility alone is not readiness: the menu mounts before Radix moves focus
+  // into it. Wait for the layer to own focus so the key is dispatched to a
+  // settled overlay rather than to the page behind it.
+  await expect(menu.getByRole('menuitem').first()).toBeFocused();
 
-  // First Escape must only dismiss the menu, never un-maximize the pane.
+  // First Escape must only dismiss the menu, never un-maximize the pane. This
+  // press is deliberately NOT retried: a retry cannot tell "menu already
+  // dismissed" from "extra press leaked to the split", so it would un-maximize
+  // the pane itself and destroy the invariant it is meant to protect.
   await page.keyboard.press('Escape');
   await expect(menu).toBeHidden();
   await expect(page.locator('[data-layout]')).toHaveAttribute(
@@ -79,14 +86,20 @@ test('maximized pane keeps solo when Escape closes the workspace menu @smoke', a
   );
 
   // Second Escape restores the tiled layout. Wait for the menu to hand focus
-  // back to its trigger first: dispatching the key while the dismissable layer
-  // is still tearing down would let it swallow this second Escape.
+  // back to its trigger first, then retry the press: WebKit was observed to
+  // swallow a keypress while the overlay tears down. Retrying asserts the end
+  // state (Escape must eventually restore tiling) instead of assuming how many
+  // presses a given engine needs. Extra presses are inert here — SplitView only
+  // listens for Escape while a pane is maximized.
   await expect(trigger).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(page.locator('[data-layout]')).toHaveAttribute(
-    'data-layout',
-    'columns',
-  );
+  await expect(async () => {
+    await page.keyboard.press('Escape');
+    await expect(page.locator('[data-layout]')).toHaveAttribute(
+      'data-layout',
+      'columns',
+      { timeout: 250 },
+    );
+  }).toPass({ timeout: 5000 });
 });
 
 test('maximized pane keeps solo when Escape closes composer history search @smoke', async ({
@@ -103,8 +116,15 @@ test('maximized pane keeps solo when Escape closes composer history search @smok
   const search = pane.locator('[role="combobox"]').first();
   await expect(search).toBeVisible();
 
-  // Escape belongs to the search field, so the pane must stay maximized.
+  // Escape belongs to the search field: it must close the search and leave the
+  // pane maximized. Asserting both keeps the case honest about its name — the
+  // layout alone would still pass if Escape stopped closing the search.
+  // Focus the field explicitly: the menu that opened it also restores focus to
+  // its own trigger on close, and on WebKit that restore can land after the
+  // search autofocus. The contract under test is Escape *inside the field*.
+  await search.focus();
   await page.keyboard.press('Escape');
+  await expect(search).toBeHidden();
   await expect(page.locator('[data-layout]')).toHaveAttribute(
     'data-layout',
     'solo',

@@ -1,0 +1,130 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+import {
+  useSplitViewBridge,
+  type SplitViewBridgeParams,
+} from './useSplitViewBridge';
+
+describe('useSplitViewBridge', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+  let params: SplitViewBridgeParams;
+  let setSplitSessionIds: ReturnType<typeof vi.fn>;
+  let setOuterSplitPanePending: ReturnType<typeof vi.fn>;
+  let closeUsageTabs: ReturnType<typeof vi.fn>;
+  let onSplitSessionIdsChange: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    setSplitSessionIds = vi.fn();
+    setOuterSplitPanePending = vi.fn();
+    closeUsageTabs = vi.fn();
+    onSplitSessionIdsChange = vi.fn();
+    params = {
+      mainView: 'split',
+      overloadPaused: false,
+      sessionId: 'outer',
+      closeUsageTabs,
+      splitSessionIdsRef: { current: ['a', 'b', 'c'] },
+      externalSplitControlled: false,
+      setSplitSessionIds,
+      setOuterSplitPanePending,
+      onSplitSessionIdsChangeRef: { current: onSplitSessionIdsChange },
+    };
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  function mount(overrides: Partial<SplitViewBridgeParams> = {}) {
+    let latest!: ReturnType<typeof useSplitViewBridge>;
+    function Harness({ next }: { next: Partial<SplitViewBridgeParams> }) {
+      latest = useSplitViewBridge({ ...params, ...next });
+      return null;
+    }
+    act(() => root.render(<Harness next={overrides} />));
+    return {
+      latest: () => latest,
+      rerender: (next: Partial<SplitViewBridgeParams>) =>
+        act(() => root.render(<Harness next={next} />)),
+    };
+  }
+
+  it('only offers the sidebar focus action while the split is mounted', () => {
+    const split = mount({ mainView: 'split' });
+    expect(split.latest().sidebarProps.onFocusSplitPane).toBeTypeOf('function');
+
+    // The sidebar can show a badge from the pending pane set while the split is
+    // not mounted, so the gate must withhold the callback there.
+    const chat = mount({ mainView: 'chat' });
+    expect(chat.latest().sidebarProps.onFocusSplitPane).toBeUndefined();
+  });
+
+  it('bumps the focus nonce so re-clicking the same badge focuses again', () => {
+    const { latest } = mount();
+    expect(latest().paneProps.focusPaneRequest).toBeNull();
+
+    act(() => latest().sidebarProps.onFocusSplitPane?.('b'));
+    expect(latest().paneProps.focusPaneRequest).toEqual({
+      sessionId: 'b',
+      nonce: 1,
+    });
+
+    act(() => latest().sidebarProps.onFocusSplitPane?.('b'));
+    expect(latest().paneProps.focusPaneRequest).toEqual({
+      sessionId: 'b',
+      nonce: 2,
+    });
+  });
+
+  it('closes usage tabs for removed panes only and publishes the new list', () => {
+    const { latest } = mount();
+    act(() => latest().onPanesChange(['a', 'c']));
+    expect(closeUsageTabs).toHaveBeenCalledWith(['b'], true);
+    expect(setSplitSessionIds).toHaveBeenCalledWith(['a', 'c']);
+    expect(onSplitSessionIdsChange).toHaveBeenCalledWith(['a', 'c']);
+  });
+
+  it('leaves the pane list to the host in controlled mode but still reports it', () => {
+    const { latest } = mount({ externalSplitControlled: true });
+    act(() => latest().onPanesChange(['a']));
+    expect(setSplitSessionIds).not.toHaveBeenCalled();
+    expect(onSplitSessionIdsChange).toHaveBeenCalledWith(['a']);
+  });
+
+  it('keeps onPanesChange stable so SplitView reporting cannot loop', () => {
+    const { latest, rerender } = mount();
+    const first = latest().onPanesChange;
+    rerender({ mainView: 'split', overloadPaused: true });
+    expect(latest().onPanesChange).toBe(first);
+    expect(latest().paneProps.overloadPaused).toBe(true);
+  });
+
+  it('reports outer-session pending membership', () => {
+    const { latest } = mount();
+    act(() => latest().onPendingPanesChange(['outer', 'a']));
+    expect(setOuterSplitPanePending).toHaveBeenLastCalledWith(true);
+    act(() => latest().onPendingPanesChange(['a']));
+    expect(setOuterSplitPanePending).toHaveBeenLastCalledWith(false);
+  });
+
+  it('treats an absent outer session as not pending', () => {
+    const { latest } = mount({ sessionId: undefined });
+    act(() => latest().onPendingPanesChange(['a']));
+    expect(setOuterSplitPanePending).toHaveBeenLastCalledWith(false);
+  });
+});
