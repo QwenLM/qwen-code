@@ -100,3 +100,17 @@ The Web Shell Settings panel currently has three usability and structural gaps, 
   - Before/after captures on mobile (`390x844`) and desktop (`1280x900`) viewports using both Chromium and WebKit (`iPhone 13` in `node:22-bookworm` container).
 - **Repository gates**:
   - `npm run build`, `npm run typecheck`, `npm run lint`, targeted vitest suites, `scripts/tests/ts-file-size-ratchet.test.js`, and `npm run test:scripts:unit`.
+
+## Follow-up: combobox IME safety and category memo stability
+
+Landed separately after the initial slice merged, closing the four non-blocking review notes it carried into `main`. The counts and ratchet figures above describe the original change and are kept as its historical record.
+
+- **IME composition safety**: the output-language field accepts free-form language names, so CJK composing is a primary path. Both Escape paths now ignore composing input — the input's `onKeyDown` and the popover layer's `onEscapeKeyDown`, which receives a native event from Radix's document-level listener and therefore bypasses the input guard. A composing Enter no longer persists a half-composed draft, and a composing Escape no longer discards it or closes the suggestion list.
+- **Highlight reset on Escape**: Escape does not blur the input, so `onFocus` never runs on that path. Both Escape branches reset the active index, making the next ArrowDown start from the first row instead of resuming a stale one.
+- **One normalized option list**: the listbox and the Enter/blur resolver consume a single shared memo, so a future change to normalization cannot desync what is offered from what is committed.
+- **Category memo stability**: the grouping depends on section _presence_ booleans rather than the section nodes themselves. App passes fresh JSX and a fresh model-management object on every render, so depending on the nodes rebuilt the groups on each live-state poll tick while Settings was open and re-ran the selection and URL-repair effects.
+
+### Follow-up validation
+
+- Mutation witnesses: deleting either IME guard, deleting the popover-layer index reset, drifting the resolver's list from the listbox, and restoring the node-based deps each turn their own case red. The input-branch index reset is defensive redundancy — the popover-layer branch also runs for that gesture — so its mutation survives and is disclosed rather than claimed as load-bearing.
+- Real-environment: against an isolated real `qwen serve` daemon, Chromium and container WebKit (`iPhone 13`) both confirm normal typing/tap commit still works and Escape+ArrowDown highlights the first row. Chromium additionally drives a **real IME composition through CDP `Input.imeSetComposition`**: the composing draft survives Enter unchanged with the suggestion list still open.
