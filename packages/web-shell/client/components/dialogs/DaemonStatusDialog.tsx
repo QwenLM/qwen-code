@@ -105,6 +105,7 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'connection_capacity_high',
   'pending_permissions',
   'acp_channel_down',
+  'acp_channel_quarantined',
   'rate_limit_hits',
   'channel_worker_exited',
   'channel_worker_partial_connect',
