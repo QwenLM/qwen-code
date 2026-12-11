@@ -10,6 +10,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type Parser from 'web-tree-sitter';
+import {
+  GOOGLE_ACCOUNTS_FILENAME,
+  OAUTH_FILE,
+  QWEN_DIR,
+  Storage,
+} from '../config/storage.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { parseShellCommand } from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
@@ -20,6 +26,7 @@ import {
 } from './destructive-commands.js';
 import { splitCompoundCommand } from './rule-parser.js';
 import {
+  extractShellArgumentOperations,
   extractShellOperationsAcrossCommand,
   shellWords,
   type ShellOperation,
@@ -386,16 +393,11 @@ export async function evaluateShellAutoReview(
     input.isProtectedWritePath(filePath) ||
     isSensitiveCredentialOrSystemPath(filePath);
   const hasProtectedAccess = (script: string) =>
-    extractShellOperationsAcrossCommand(script, input.cwd).some((op) => {
-      if (
-        op.virtualTool === ToolNames.READ_FILE ||
-        op.virtualTool === ToolNames.LS ||
-        op.virtualTool === ToolNames.GREP
-      ) {
-        return Boolean(op.filePath && isSensitiveCredentialPath(op.filePath));
-      }
-      return isProtectedShellWrite(op, isProtectedOrSensitive);
-    });
+    extractShellOperationsAcrossCommand(script, input.cwd).some(
+      (op) =>
+        isSensitiveReadOperation(op) ||
+        isProtectedShellWrite(op, isProtectedOrSensitive),
+    );
 
   if (
     hasProtectedAccess(command) ||
@@ -630,17 +632,19 @@ function walkAstForCommands(
 ): void {
   if (node.type === 'pipeline') {
     let sawRemoteFetcher = false;
-    for (const stage of node.namedChildren) {
+    for (const [index, stage] of node.namedChildren.entries()) {
       const stageNames = new Set<string>();
       collectStageExecutableNames(stage, stageNames);
       if (
-        sawRemoteFetcher &&
+        index > 0 &&
         [...stageNames].some(
           (name) =>
             SHELL_INTERPRETERS.has(name) || SCRIPT_INTERPRETERS.has(name),
         )
       ) {
-        state.hasRemotePipeToInterpreter = true;
+        // The producer's stdout may supply program text absent from the AST.
+        state.parseFailed = true;
+        if (sawRemoteFetcher) state.hasRemotePipeToInterpreter = true;
       }
       if ([...stageNames].some((name) => REMOTE_FETCH_COMMANDS.has(name))) {
         sawRemoteFetcher = true;
@@ -991,7 +995,7 @@ function extractShellDashCScript(args: readonly string[]): string | undefined {
     const arg = args[i]!;
     if (arg === '--') return undefined;
     if (arg === '-c' || /^-[A-Za-z]*c[A-Za-z]*$/.test(arg)) {
-      return args[i + 1];
+      return args[i + (args[i + 1] === '--' ? 2 : 1)];
     }
     if (arg === '-o' || arg === '+o') {
       i++;
@@ -1117,6 +1121,10 @@ export function checkExecutableDestructiveCommand(
     const result = isDestructiveCommand(buildCommandShape(head), userPrompt);
     if (result?.blocked) return result;
   }
+  for (const payload of collected.scriptPayloads) {
+    const result = isDestructiveCommand(payload, userPrompt);
+    if (result?.blocked) return result;
+  }
   if (collected.parseFailed) {
     return isDestructiveCommand(rawCommand, userPrompt);
   }
@@ -1137,7 +1145,10 @@ export function hasExecutableGitAmend(
       return true;
     }
   }
-  return collected.parseFailed && amendNeedsApproval(rawCommand);
+  return (
+    collected.scriptPayloads.some(amendNeedsApproval) ||
+    (collected.parseFailed && amendNeedsApproval(rawCommand))
+  );
 }
 
 const PROTECTED_WRITE_ARG_COMMANDS: ReadonlySet<string> = new Set([
@@ -1187,10 +1198,27 @@ function expandHomePrefix(candidate: string): string {
   return candidate;
 }
 
+const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
+  OAUTH_FILE,
+  GOOGLE_ACCOUNTS_FILENAME,
+  'mcp-oauth-tokens.json',
+  'subscription_credentials.json',
+]);
+
 function isSensitiveCredentialPath(filePath: string): boolean {
   const normalized = canonicalPath(
     path.posix.normalize(filePath.replace(/\\/g, '/')),
   ).toLowerCase();
+  const filename = path.posix.basename(normalized);
+  const isQwenCredential = QWEN_CREDENTIAL_FILES.has(filename);
+  if (
+    isQwenCredential &&
+    getCanonicalPathAliases(path.normalize(Storage.getGlobalQwenDir())).some(
+      (root) => normalized === path.posix.join(root.toLowerCase(), filename),
+    )
+  ) {
+    return true;
+  }
   for (const home of getCanonicalHomes()) {
     const prefix = `${home.toLowerCase()}/`;
     if (!normalized.startsWith(prefix)) continue;
@@ -1201,6 +1229,8 @@ function isSensitiveCredentialPath(filePath: string): boolean {
       rel === '.npmrc' ||
       rel === '.netrc' ||
       rel === '.pypirc' ||
+      rel === '.qwen-extension-git-credentials.json' ||
+      (isQwenCredential && path.posix.dirname(rel) === QWEN_DIR) ||
       rel === '.config/gh/hosts.yml' ||
       rel === '.config/gcloud/application_default_credentials.json' ||
       rel === '.docker/config.json'
@@ -1264,10 +1294,33 @@ function containsProtectedPathFragment(
   return false;
 }
 
+function isSensitiveReadOperation(op: ShellOperation): boolean {
+  return (
+    (op.virtualTool === ToolNames.READ_FILE ||
+      op.virtualTool === ToolNames.LS ||
+      op.virtualTool === ToolNames.GREP) &&
+    Boolean(op.filePath && isSensitiveCredentialPath(op.filePath))
+  );
+}
+
 function hasSensitiveCredentialAccess(
   head: ShellCommandHead,
   cwd: string,
 ): boolean {
+  if (
+    head.args.some(
+      (arg) => arg.startsWith('$HOME/') || arg.startsWith('${HOME}/'),
+    ) &&
+    extractShellArgumentOperations(
+      head.name,
+      head.args.map((arg) =>
+        arg.startsWith('$') ? expandHomePrefix(arg) : arg,
+      ),
+      cwd,
+    ).some(isSensitiveReadOperation)
+  ) {
+    return true;
+  }
   const comparesFiles =
     head.name === 'git' &&
     head.args[0] === 'diff' &&
@@ -1510,15 +1563,18 @@ function canonicalPath(inputPath: string): string {
 }
 
 function getCanonicalHomes(): string[] {
-  const home = os.homedir();
-  const homes = [canonicalPath(home)];
+  return getCanonicalPathAliases(os.homedir());
+}
+
+function getCanonicalPathAliases(dir: string): string[] {
+  const aliases = [canonicalPath(dir)];
   try {
-    const real = canonicalPath(fs.realpathSync.native(home));
-    if (!homes.includes(real)) homes.push(real);
+    const real = canonicalPath(fs.realpathSync.native(dir));
+    if (!aliases.includes(real)) aliases.push(real);
   } catch {
-    // Ignore when home directory cannot be resolved via realpath.
+    // The lexical path is still useful when the directory does not exist.
   }
-  return homes;
+  return aliases;
 }
 
 function isCriticalPath(canonical: string, homes: readonly string[]): boolean {

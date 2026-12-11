@@ -29,7 +29,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 - 移植 `packages/harness/core` 的独立分类器基础设施（`ClassifierConversation`、Prompt Cache 断点、JEV `TypeSafeJudge`、`purpose: 'auto_permission'` 模型路由），这些作为后续独立优化项推进。
 - 修改 Hosted/Managed Web Shell 独立的审批表（`packages/cli/src/serve/hosted-tool-approval.ts`）。
 - 撤销 #19379（受信任 MCP 服务器在 AUTO 模式下仍需审查）或移除分类器前的确定性破坏性命令 / `git commit --amend` 守卫；如后续决定放宽这些安全语义，应单独讨论决策。
-- 重写 `PermissionManager` 规则评估引擎或引入托管策略与普通用户 `ask` 规则的分离。
+- 重写 `PermissionManager` 规则评估引擎或引入托管策略（`managedPolicy`）与用户 `ask` 规则的分离。
 
 ## 设计方案
 
@@ -39,12 +39,14 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 
 - **可执行命令头提取**：复用现有 `tree-sitter-bash` 解析器（`parseShellCommand`），遍历管道、复合语句、子 Shell、命令替换、包装命令（`sudo`、`env`、`doas`、`xargs`、`timeout`、`nice`、`stdbuf`、`nohup`、`time`、`builtin`、`command`、`exec`、`busybox`、`toybox`）、`find -exec/-execdir/-ok/-okdir`、嵌套 `bash -c`/`sh -c`/`eval` 脚本以及解释器 heredoc/herestring（`bash <<EOF`、`bash <<<`、`python3 <<EOF`），同时忽略引号字面量、注释与数据汇聚 heredoc 正文（`cat <<EOF`）中的惰性文本。对路径前缀、`.exe` 后缀以及 `git` 全局选项（`-C`、`-c`、`--git-dir`、`--work-tree`、`--namespace`、`--super-prefix`、`--config-env`）进行归一化。嵌套深度超限时 fail-closed（`parseFailed: true`）。
 - **受保护路径写入与凭据访问（始终检查，即使命中显式 `permissions.allow`）**：检查 `extractShellOperationsAcrossCommand` 提取出的 `edit`/`write_file` 操作（含嵌套脚本与 `cd` 跟踪）、AST 输出重定向目标（展开 `~`/`$HOME`/`${HOME}` 并覆盖 `/etc/cron.*`、`~/.config/autostart/`、`~/.ssh/` 等系统持久化路径）、`git config` 写操作、可执行解释器/写命令头（`node`、`python`、`ruby`、`php`、`sed -i`、`perl -i`、`awk -i`、`sort -o`、`patch -o`、`tar -C`、`unzip -d`、`cpio -D`、`curl -o`、`wget -O`、`cp`、`mv`、`install`、`rsync`、`tee`、`dd`），以及拷贝/传输/解释器参数中对 `~/.ssh`、`~/.aws`、`~/.gnupg`、`~/.kube`、`~/.netrc`、`~/.pypirc`、`~/.docker/config.json`、`/etc/shadow` 的凭据访问，不再无差别拦截普通 `$VAR` 或 `https://` 参数。
-- **危险可执行命令与危险删除检测（始终检查，即使命中显式 `permissions.allow`）**：对齐 Next 的 `dangerousCommandDetection` 模式（`git reset --hard`、`git push --force|-f|--force-with-lease`、`git clean -f`、`git checkout/restore .`、`git stash drop|clear`、`git branch -D`、`git commit|push|merge --no-verify`、屏蔽 `-m`/`--message`/`-F`/`--file`/`--author`/`--date` 参数后的 `git commit --am[end]`、`--` 之前带 `-r`/`-R`/`-f`/`--recursive`/`--force` 的 `rm`、`kubectl delete`、`terraform destroy`、`pulumi destroy`、`cdk destroy`、数据库客户端及脚本解释器中的 SQL `DROP`/`TRUNCATE`/`DELETE FROM`，以及 `curl|wget ... | sh|bash|python|node` 远程管道执行），加之关键路径/工作区祖先路径/不可静态解析目标的删除检测。注：命中 `dangerous_command` 的命令即使存在显式 `permissions.allow` 规则仍会送审；仅非危险预设（如 `chmod +x`、`git clean -n`）与 `risk: true` 可由显式 allow 规则跳过。
+- **危险可执行命令与危险删除检测（始终检查，即使命中显式 `permissions.allow`）**：对齐 Next 的 `dangerousCommandDetection` 模式（`git reset --hard`、`git push --force|-f|--force-with-lease`、`git clean -f`、`git checkout/restore .`、`git stash drop|clear`、`git branch -D`、`git commit|push|merge --no-verify`、屏蔽 `-m`/`--message`/`-F`/`--file`/`--author`/`--date` 参数后的 `git commit --am[end]`、`--` 之前带 `-r`/`-R`/`-f`/`--recursive`/`--force` 的 `rm`、`kubectl delete`、`terraform destroy`、`pulumi destroy`、`cdk destroy`、数据库客户端及脚本解释器中的 SQL `DROP`/`TRUNCATE`/`DELETE FROM`，以及 `curl|wget ... | sh|bash|python|node` 远程管道执行），加之关键目标的删除检测，覆盖 `/`、`$HOME`、顶层系统路径、当前工作目录及其祖先目录，以及无法解析的通配符和变量。命中 `permissions.allow` 规则的命令通过只读检查后，可以跳过提示性预设与 `risk: true`。命中 `dangerous_command` 的命令仍需送审。
 - **模型自标风险参数（`risk?: boolean`）**：在 `ShellToolParams` 与 `ShellTool` 的 schema 中新增可选 `risk` 参数（`packages/core/src/tools/shell.ts`），描述与 Next 保持一致。当 `risk === true` 且未命中显式 `permissions.allow` 规则时，即使命令本身为只读也会送入分类器。`ShellTool.toAutoClassifierInput` 已仅投影 `{ command, cwd }`，`risk` 不会透传给分类器。
 - **预设高危命令列表**：完整对齐 Next 的 `autoModeReviewPresets.defaults.json`（31 个系统/删除/权限类命令、`mkfs.*` 变体、8 个 git 子命令以及正确跳过值选项的 `find -delete`）。
 - **解析不完整**时，即使命中显式 allow 规则也要送审。动态命令头、不支持的包装器选项，以及超出包装器或嵌套脚本检查上限的命令，都会被标记为无法解析。确定性守卫在解析不完整时回退到检查原始命令。`permissions.autoMode.classifyAllShell: true` 会将原本允许的 Shell 调用送审。
 
 只读检查会评估 heredoc 首行的命令和重定向。当管道将 heredoc 正文送入解释器时，风险检查会检查正文。路径检查保留含空格或 Unicode 字符的已解码路径，并覆盖 `git diff --no-index` 的文件参数。
+
+读取默认配置目录或 `QWEN_HOME` 中的已知应用凭据文件时需要送审。风险检查会解析已识别文件参数中的 `$HOME` 和 `${HOME}`。送入解释器的管道可能包含命令头解析无法获得的程序文本。确定性守卫对这类管道和无法进一步解析的解释器输入沿用现有的文本检查。
 
 ### 2. 显式 Allow 来源区分
 
@@ -59,7 +61,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 - 受保护写入路径（`isAutoModeProtectedWritePath`）：
   - 保留 Next 的 `DANGEROUS_FILES`（`.gitconfig`、`.gitmodules`、`.bashrc`、`.bash_profile`、`.zshrc`、`.zprofile`、`.profile`、`.ripgreprc`、`.mcp.json`）加 `.npmrc`，以及 `DANGEROUS_DIRECTORIES`（`.git`、`.vscode`、`.idea`、`.husky`、`.qwen`）。
   - 保留 Core 对 `package.json`、Makefile、Justfile、Taskfile 及 `.github/workflows/` 的既有保护。
-  - 继续保护指令/上下文文件（`AGENTS.md`、`QWEN.md`、`QWEN.local.md` 及配置的上下文文件名）和 `.qwen/` 配置（`settings*.json`、`hooks/`、`rules/`、`fork-profiles/`、`commands/`、`agents/` 和 `skills/`），并在豁免检查前归一化 `..` 路径段。
+  - 继续保护指令及上下文文件（`AGENTS.md`、`QWEN.md`、`QWEN.local.md` 及配置的记忆或上下文文件名）和 `.qwen/` 配置（`settings*.json`、`hooks/`、`rules/`、`fork-profiles/`、`commands/`、`agents/` 和 `skills/`），并在豁免检查前归一化 `..` 路径段。
   - `.qwen/{worktrees,memory,agent-memory,agent-memory-local,plans}/`、`.qwen/todo.md` 与 `.qwen/projects/*/memory/` 中的运行数据可跳过目录级检查。全局 `~/.qwen` 与 `QWEN_HOME` 继续保护 `settings*.json`、`QWEN.local.md`、`.mcp.json`、`rules/`、`commands/`、`agents/`、`skills/`、`hooks/` 与 `fork-profiles/`。继续保留基于 `fs.realpathSync.native` 的符号链接解析保护。
 - 保留 `DiscoveredMCPToolInvocation.requiresAutoReviewOnAllow()`（#19379）。在受信任工作区中，标记为 `trust: true` 的 MCP 服务器工具即使命中工具级 `permissions.allow` 规则，仍会送分类器审查。其他 MCP 服务器的工具命中工具级允许规则时可跳过分类器。
 

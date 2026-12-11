@@ -312,10 +312,10 @@ approved fallback the consecutive counter resets.
 **The classifier sees sensitive data in my prompts**
 
 Tool inputs are projected through each tool's `toAutoClassifierInput`
-method before they reach the classifier. Long edit content, web fetch
-prompts, and sub-agent prompts are truncated. Tool results (file
-contents, web pages) are never sent to the classifier — only the user's
-text and assistant tool-use calls go through.
+method before they reach the classifier. Edit previews are bounded.
+`web_fetch` supplies its URL, and `agent` supplies its full prompt.
+The classifier receives user text and projected assistant tool-use calls.
+Tool results such as file contents and web pages stay outside that context.
 
 If a specific tool is exposing fields you'd rather redact, file an issue
 with the tool name; the projection is per-tool and is meant to be
@@ -348,15 +348,16 @@ it does not add tool results or full conversation contents.
 
 **Will my secrets / `.env` contents reach the classifier?**
 
-Most built-in non-shell tools (`read_file`, ordinary `edit`/`write_file`,
-`web_fetch`, `agent`, etc.) and recognized read-only shell commands can skip
-the classifier. When a call reaches the classifier, it sees the fields
-exposed by that tool's `toAutoClassifierInput` projection.
+Eligible built-in tools such as `read_file`, ordinary workspace edits, and
+recognized read-only shell commands can skip the classifier. Calls routed to
+review expose the fields selected by that tool's `toAutoClassifierInput`
+projection.
 
 - `edit` / `write_file` (protected-path writes): `file_path` plus a
   300-character preview of old/new content. Full content is not forwarded.
 - `run_shell_command`: the command and working directory (it has to — that's
   what the classifier judges).
+- `web_fetch` sends the URL. `agent` sends its full prompt.
 - `mcp__*` tools: the server name, tool name, unverified annotations, and a
   bounded copy of the arguments (controlled by
   `permissions.autoMode.mcp.forwardArguments`).

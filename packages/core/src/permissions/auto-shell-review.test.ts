@@ -9,8 +9,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { ToolNames } from '../tools/tool-names.js';
 import { isAutoModeProtectedWritePath } from './autoMode.js';
 import {
+  checkExecutableDestructiveCommand,
   collectShellCommandHeads,
   evaluateShellAutoReview,
+  hasExecutableGitAmend,
   normalizeHead,
 } from './auto-shell-review.js';
 
@@ -338,6 +340,38 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     ]);
   });
 
+  it('retains the executable after a shell -c option terminator', async () => {
+    const shell = await collectShellCommandHeads("bash -c -- 'printf ready'");
+    expect(shell.parseFailed).toBe(false);
+    expect(shell.heads).toContainEqual({ name: 'printf', args: ['ready'] });
+  });
+
+  it('treats pipeline input to an interpreter as unresolved', async () => {
+    expect(
+      await review('printf ready | bash', { explicitAllow: true }),
+    ).toEqual({ shouldReview: true, reason: 'parse_error' });
+    expect(await review('printf ready | cat', { explicitAllow: true })).toEqual(
+      { shouldReview: false, reason: 'no_match' },
+    );
+  });
+
+  it('checks opaque interpreter payloads before classifier review', async () => {
+    const shell = await collectShellCommandHeads('python3');
+    expect(
+      checkExecutableDestructiveCommand(
+        { ...shell, scriptPayloads: ['git reset --hard'] },
+        '',
+        '',
+      ),
+    ).toMatchObject({ blocked: true });
+    expect(
+      hasExecutableGitAmend(
+        { ...shell, scriptPayloads: ['git commit --amend'] },
+        '',
+      ),
+    ).toBe(true);
+  });
+
   it('finds subcommands after recognized runtime selectors', () => {
     expect(
       normalizeHead({ name: 'terraform', args: ['-chdir=fixture', 'plan'] }),
@@ -453,6 +487,48 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
         shouldReview: true,
         reason: 'protected_path',
       });
+    },
+  );
+
+  it.each([
+    'cat ~/.qwen/oauth_creds.json',
+    'cat ~/.qwen/mcp-oauth-tokens.json',
+    'cat ~/.qwen/google_accounts.json',
+    'cat ~/.qwen/subscription_credentials.json',
+    'cat ~/.qwen-extension-git-credentials.json',
+    'cat /Users/test/custom-config/oauth_creds.json',
+  ])('reviews app credential paths with an allow rule: %s', async (command) => {
+    const home = vi.spyOn(os, 'homedir').mockReturnValue('/Users/test');
+    vi.stubEnv('QWEN_HOME', '/Users/test/custom-config');
+    try {
+      expect(await review(command, { explicitAllow: true })).toEqual({
+        shouldReview: true,
+        reason: 'protected_path',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      home.mockRestore();
+    }
+  });
+
+  it.each([
+    ['head -c 64 "$HOME/.npmrc"', true],
+    ['tail -n 1 "${HOME}/.npmrc"', true],
+    ['head -c 64 "$HOME/notes.txt"', false],
+    ['grep -e "$HOME/.npmrc" notes.txt', false],
+    ['cat ./oauth_creds.json', false],
+  ])(
+    'checks expanded credential file operands: %s',
+    async (command, shouldReview) => {
+      const home = vi.spyOn(os, 'homedir').mockReturnValue('/Users/test');
+      try {
+        expect(await review(command, { explicitAllow: true })).toEqual({
+          shouldReview,
+          reason: shouldReview ? 'protected_path' : 'no_match',
+        });
+      } finally {
+        home.mockRestore();
+      }
     },
   );
 });
