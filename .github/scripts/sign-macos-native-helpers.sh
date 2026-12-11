@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2154 # MAC_CSC_LINK/MAC_CSC_KEY_PASSWORD/APPLE_TEAM_ID/APPLE_NOTARY_ISSUER_ID/APPLE_NOTARY_KEY_ID/APPLE_NOTARY_API_KEY_P8_BASE64 come from the release.yml env and are validated by the required-var loop below; shellcheck cannot see through `${!var:-}` indirect expansion.
 set -euo pipefail
 
 # Signs and notarizes the shipped macOS native helper binaries (ripgrep and
