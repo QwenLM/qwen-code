@@ -155,6 +155,25 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   await expect(breadcrumb).toBeVisible();
   await expect(breadcrumb).toContainText('Release Coordination');
 
+  // Selected child row must preserve the 2px ::before active marker AND the 1px ::after guide rail.
+  const selectedChildPseudos = await row('Approval Sub-task').evaluate((el) => {
+    const before = getComputedStyle(el, '::before');
+    const after = getComputedStyle(el, '::after');
+    return {
+      beforeWidth: before.width,
+      beforeHeight: before.height,
+      beforeLeft: before.left,
+      afterWidth: after.width,
+      afterLeft: after.left,
+      afterContent: after.content,
+    };
+  });
+  expect(selectedChildPseudos.beforeWidth).toBe('2px');
+  expect(selectedChildPseudos.beforeHeight).toBe('14px');
+  expect(selectedChildPseudos.beforeLeft).toBe('3px');
+  expect(selectedChildPseudos.afterWidth).toBe('1px');
+  expect(selectedChildPseudos.afterContent).not.toBe('none');
+
   await maybeShot(page, 'desktop-child-header.png');
 
   await breadcrumb.click();

@@ -1157,11 +1157,15 @@ button.livePendingSession:hover {
 }
 
 .sessionRow.sessionTreeRow[data-session-tree-depth='1']:hover,
+.sessionRow.sessionTreeRow[data-session-tree-depth='1']:focus-visible,
 .sessionRow.sessionTreeRow[data-session-tree-depth='1'].currentSession {
   color: var(--sidebar-foreground);
 }
 
-.sessionRow.sessionTreeRow[data-session-tree-depth='1']::before {
+/* Paint the guide rail through ::after so .currentSession::before keeps
+   exclusive ownership of the 2px primary active-session bar on selected
+   child rows. */
+.sessionRow.sessionTreeRow[data-session-tree-depth='1']::after {
   content: '';
   position: absolute;
   inset-inline-start: 31px;
@@ -1171,7 +1175,7 @@ button.livePendingSession:hover {
   pointer-events: none;
 }
 
-.sessionRow.sessionTreeRow[data-session-tree-depth='1'][data-session-tree-last-child='true']::before {
+.sessionRow.sessionTreeRow[data-session-tree-depth='1'][data-session-tree-last-child='true']::after {
   inset-block-end: 6px;
 }
 
@@ -2225,6 +2229,10 @@ button.livePendingSession:hover {
     padding-inline-start: 48px;
   }
 
+  .sessionRow .sessionStatusSlot {
+    pointer-events: none;
+  }
+
   .sidebar:not([data-narrow])
     .sessionRow:not(.archivedRow).sessionTreeRow:not(
       [data-session-tree-depth='1']
@@ -2251,7 +2259,7 @@ button.livePendingSession:hover {
   .sidebar:not([data-narrow])
     .sessionRow:not(
       .archivedRow
-    ).sessionTreeRow[data-session-tree-depth='1']::before {
+    ).sessionTreeRow[data-session-tree-depth='1']::after {
     inset-inline-start: 30px;
   }
 
@@ -2270,6 +2278,15 @@ button.livePendingSession:hover {
   }
 
   .sidebar.mobileOpen[data-narrow]
+    .sessionRow:not(.archivedRow).sessionTreeRow:not(
+      [data-session-tree-depth='1']
+    )
+    .sessionStatusSlot {
+    inset-inline-start: 1px;
+    width: 14px;
+  }
+
+  .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow).sessionTreeRow
     .sessionTreeToggle {
     inset-inline-start: 18px;
@@ -2285,7 +2302,7 @@ button.livePendingSession:hover {
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(
       .archivedRow
-    ).sessionTreeRow[data-session-tree-depth='1']::before {
+    ).sessionTreeRow[data-session-tree-depth='1']::after {
     inset-inline-start: 28px;
   }
 
@@ -2411,7 +2428,7 @@ button.livePendingSession:hover {
 .sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(
     .archivedRow
-  ).sessionTreeRow[data-session-tree-depth='1']::before {
+  ).sessionTreeRow[data-session-tree-depth='1']::after {
   inset-inline-start: 30px;
 }
 

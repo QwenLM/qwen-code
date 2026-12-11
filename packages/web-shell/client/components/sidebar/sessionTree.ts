@@ -207,6 +207,67 @@ export function findSessionTreeRootIndex(
   return -1;
 }
 
+/**
+ * Raises a preview root limit just enough to keep `activeSessionId` (and its
+ * auto-expanded parent when it is a child) visible without changing the
+ * caller's persisted visible count.
+ */
+export function resolveSessionTreeVisibleRootCount(
+  rows: readonly SessionTreeRow[],
+  baseRootLimit: number,
+  activeSessionId: string | undefined,
+): number {
+  if (!activeSessionId) return baseRootLimit;
+  const activeRootIndex = findSessionTreeRootIndex(
+    rows,
+    (session) => session.sessionId === activeSessionId,
+  );
+  if (activeRootIndex < 0) return baseRootLimit;
+  return Math.max(baseRootLimit, activeRootIndex + 1);
+}
+
+/**
+ * Computes root-space preview slicing for flat and grouped sidebar lists so
+ * both an active session (or its auto-expanded parent) and an actively renamed
+ * row beyond the preview bound stay visible.
+ */
+export function resolveSessionTreePreview(options: {
+  rows: readonly SessionTreeRow[];
+  baseRootLimit: number;
+  activeSessionId: string | undefined;
+  canLimit: boolean;
+  isEditingSession?: (session: DaemonSessionSummary) => boolean;
+}): {
+  rootCount: number;
+  visibleCount: number;
+  editingBeyondBound: boolean;
+  previewLimited: boolean;
+  displayedRows: readonly SessionTreeRow[];
+} {
+  const rootCount = countSessionTreeRoots(options.rows);
+  const visibleCount = resolveSessionTreeVisibleRootCount(
+    options.rows,
+    options.baseRootLimit,
+    options.activeSessionId,
+  );
+  const editingBeyondBound =
+    options.isEditingSession !== undefined &&
+    findSessionTreeRootIndex(options.rows, options.isEditingSession) >=
+      visibleCount;
+  const previewLimited =
+    options.canLimit && !editingBeyondBound && rootCount > visibleCount;
+  const displayedRows = previewLimited
+    ? sliceSessionTreeRows(options.rows, visibleCount)
+    : options.rows;
+  return {
+    rootCount,
+    visibleCount,
+    editingBeyondBound,
+    previewLimited,
+    displayedRows,
+  };
+}
+
 export function readSessionTreeExpanded(storageId: string): Set<string> {
   if (typeof window === 'undefined') return new Set();
   try {

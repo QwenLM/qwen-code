@@ -53,8 +53,10 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 父行增加展开箭头，其无障碍标签携带「当前页内已知的子会话数」。点击只切换该父会话；
 状态按「工作区 + 父会话 id」持久化，重渲染与刷新后仍然有效。
 
-截断与计数跟随树而非原始分页：预览上限与各分组标题的计数都按渲染行计算，因此收起的
-父会话算一行，其隐藏的子会话算零行。
+截断与计数按顶层根会话（`depth === 0`）计算，而不按原始分页或扁平渲染行计算：预览上限、
+「显示更多」剩余数与各分组标题计数都只统计根节点；已展开可见父行下的所有子行随之展示，
+不占用根预算，也不改变分组标题计数。当当前激活会话（或其自动展开的父会话）位于持久预览
+上限之后时，有效切片上限临时放宽至包含该根节点，但不覆盖用户原有的预览计数。
 
 只有一种情况退回平铺行：父会话根本不在列表中——已归档而离开活动页、被固定到固定区、
 被分到另一个分组，或不在已加载页内。此时子会话保留自己的行，因为侧栏其它列表不会显示它：
@@ -150,19 +152,22 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 ### 后续增强方案
 
 - **清晰的二级视觉层级。** 为 `[data-session-tree-depth='1']` 增加额外逻辑缩进
-  （`padding-inline-start`）、对齐父行箭头中心的细竖向引导线（末位子行通过
+  （`padding-inline-start`）、通过 `::after` 绘制并对齐父行箭头中心的细竖向引导线（使
+  `.currentSession::before` 在选中子行上完整保留 2px 主色激活竖条；末位子行通过
   `data-session-tree-last-child='true'` 收口）、右移 `.sessionStatusSlot`，并在静止态略微
-  弱化子行字色（悬停/选中恢复高亮）。全部使用 CSS 逻辑属性以保证 RTL 镜像一致。
+  弱化子行字色（`:hover` / `:focus-visible` / `.currentSession` 恢复高亮）。全部使用 CSS
+  逻辑属性以保证 RTL 镜像一致。
 - **按顶层会话（depth 0）截断与计数。** 在 `sessionTree.ts` 新增纯函数
-  `countSessionTreeRoots`、`sliceSessionTreeRows`、`findSessionTreeRootIndex`，让预览上限、
-  「显示更多」、重命名越界展开、多选可见集合以及分组标题计数统一按顶层会话计算，同时完整
-  保留已展开可见父行下的全部子行。
-- **可见子会话计数角标与折叠态状态冒泡。** 在 `sessionTree.ts` 汇总每个父行下直接子会话的
-  最高优先级状态（`approval` > `input` > `error` > `running` > `unread` > `null`）。
-  父行标题旁展示紧凑计数角标；收起且存在上述状态时高亮角标与状态圆点，并在展开按钮的
-  `aria-label` / `title` 中补充状态说明。在 `activity-model.ts` 中对需要人工介入或报错的
-  未置顶子会话（`isWaitingForPermission` / `isWaitingForUserQuestion` / `hasTurnError`）
-  放行，保持空闲/运行/未读子会话的既有过滤语义不变。
+  `countSessionTreeRoots`、`sliceSessionTreeRows`、`findSessionTreeRootIndex`、
+  `resolveSessionTreeVisibleRootCount` 与 `resolveSessionTreePreview`，让预览上限、
+  「显示更多」、重命名越界展开、当前会话越界展开、多选可见集合以及分组标题计数统一按顶层
+  会话计算，同时完整保留已展开可见父行下的全部子行。
+- **可见子会话计数角标与折叠态状态冒泡。** 在 `sessionTree.ts` 按优先级
+  （`approval > input > error > running > unread > null`）汇总每个父行下直接子会话的最高
+  优先级状态。父行标题旁展示紧凑计数角标；收起且存在上述状态时高亮角标与状态圆点，并在
+  展开按钮的 `aria-label` / `title` 中补充状态说明。在 `activity-model.ts` 中对需要人工介入
+  或报错的未置顶子会话（`isWaitingForPermission` / `isWaitingForUserQuestion` /
+  `hasTurnError`）放行，保持空闲/运行/未读子会话的既有过滤语义不变。
 - **自动展开当前子会话的父节点且不污染持久化偏好。** `useSessionTree` 接收可选
   `activeSessionId`：当前会话为列表内某父行的子会话时临时展开该父行而不写入
   `localStorage`；若用户停留在同一子会话时手动收起该父行，则尊重手动收起直到切换会话。

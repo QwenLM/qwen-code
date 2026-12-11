@@ -264,24 +264,42 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     );
   });
 
-  it('indents depth-1 child rows with a vertical guide rail, shifted status slot, and enlarged touch toggle', () => {
+  it('indents depth-1 child rows with an ::after guide rail (preserving .currentSession::before), :focus-visible text restore, shifted status slot, and non-overlapping touch controls', () => {
     expect(sidebarCss).toMatch(
       /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*52px;/,
     );
     expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]::before\s*\{[^}]*inset-inline-start:\s*31px;[^}]*width:\s*1px;/,
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:hover,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]:focus-visible,\s*\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\.currentSession\s*\{[^}]*color:\s*var\(--sidebar-foreground\);/,
+    );
+    expect(sidebarCss).not.toMatch(
+      /\[data-session-tree-depth='1'\][^{]*::before/,
     );
     expect(sidebarCss).toMatch(
-      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\[data-session-tree-last-child='true'\]::before\s*\{[^}]*inset-block-end:\s*6px;/,
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]::after\s*\{[^}]*inset-inline-start:\s*31px;[^}]*width:\s*1px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\[data-session-tree-last-child='true'\]::after\s*\{[^}]*inset-block-end:\s*6px;/,
     );
     expect(sidebarCss).toMatch(
       /\.sessionRow\.sessionTreeRow\[data-session-tree-depth='1'\]\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*34px;/,
     );
     expect(touchMedia).toMatch(
+      /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
+    );
+    expect(touchMedia).toMatch(
       /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\s+\.sessionTreeToggle\s*\{[^}]*width:\s*32px;[^}]*height:\s*36px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow:not\(\s*\[data-session-tree-depth='1'\]\s*\)\s+\.sessionStatusSlot\s*\{[^}]*inset-inline-start:\s*1px;[^}]*width:\s*14px;/,
+    );
+    expect(touchMedia).toMatch(
+      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\s*\.archivedRow\s*\)\.sessionTreeRow\[data-session-tree-depth='1'\]::after\s*\{[^}]*inset-inline-start:\s*28px;/,
     );
     expect(sidebarCss).toMatch(
       /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\s+\.sessionTreeToggle\s*\{[^}]*width:\s*32px;[^}]*height:\s*36px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\s*\.archivedRow\s*\)\.sessionTreeRow\[data-session-tree-depth='1'\]::after\s*\{[^}]*inset-inline-start:\s*30px;/,
     );
   });
 });

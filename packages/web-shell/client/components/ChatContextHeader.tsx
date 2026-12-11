@@ -22,7 +22,52 @@ import {
 
 export interface ChatContextHeaderParentSession {
   label: string;
-  onOpen: () => void;
+  /** False when the label is the generic fallback rather than a resolved name. */
+  hasResolvedName?: boolean;
+  onOpen?: () => void;
+}
+
+export interface ChatContextHeaderArtifactsEntry {
+  artifactCount?: number;
+  artifactsTabActive?: boolean;
+  onOpenArtifacts?: () => void;
+}
+
+// The count and the opener are derived from one gate so an embedder never
+// receives a count it cannot act on: the built-in header additionally requires
+// both props, but the custom renderChatHeader contract does not. The entry
+// toggles the right panel's artifacts list tab, independent of the environment
+// panel.
+export function buildArtifactsHeaderEntry(options: {
+  visible: boolean;
+  sessionId: string | undefined;
+  activeArtifactPanelTabId: string | null | undefined;
+  artifactCount: number;
+  artifactCountHint: number | undefined;
+  artifactPanelOpen: boolean;
+  closeArtifactPanel: () => void;
+  openArtifactsListPanel: (sessionId: string) => void;
+}): ChatContextHeaderArtifactsEntry {
+  if (!options.visible || !options.sessionId) return {};
+  const sessionId = options.sessionId;
+  return {
+    // The live list wins once present; before it lands, the click-time hint
+    // from the session-list summary shows the count early. The hook retires
+    // the hint when authoritative data arrives.
+    artifactCount:
+      options.artifactCount > 0
+        ? options.artifactCount
+        : (options.artifactCountHint ?? 0),
+    artifactsTabActive:
+      options.activeArtifactPanelTabId === `artifacts:${sessionId}`,
+    onOpenArtifacts: () => {
+      if (options.artifactPanelOpen) {
+        options.closeArtifactPanel();
+      } else {
+        options.openArtifactsListPanel(sessionId);
+      }
+    },
+  };
 }
 
 interface ChatContextHeaderProps {
@@ -175,26 +220,50 @@ export function ChatContextHeader({
       <div className={styles.content}>
         {parentSession && content ? (
           <div className={styles.titleLine}>
-            <button
-              type="button"
-              className={styles.parentBreadcrumb}
-              data-testid="chat-header-parent-session"
-              aria-label={t('chatHeader.backToParentSession', {
-                name: parentSession.label,
-              })}
-              title={t('chatHeader.backToParentSession', {
-                name: parentSession.label,
-              })}
-              onClick={parentSession.onOpen}
-            >
-              <CornerUpLeftIcon
-                className="rtl:-scale-x-100"
-                aria-hidden="true"
-              />
-              <span className={styles.parentBreadcrumbLabel}>
-                {parentSession.label}
+            {parentSession.onOpen ? (
+              <button
+                type="button"
+                className={styles.parentBreadcrumb}
+                data-testid="chat-header-parent-session"
+                aria-label={
+                  parentSession.hasResolvedName === false
+                    ? t('sidebar.parentSession')
+                    : t('chatHeader.backToParentSession', {
+                        name: parentSession.label,
+                      })
+                }
+                title={
+                  parentSession.hasResolvedName === false
+                    ? t('sidebar.parentSession')
+                    : t('chatHeader.backToParentSession', {
+                        name: parentSession.label,
+                      })
+                }
+                onClick={parentSession.onOpen}
+              >
+                <CornerUpLeftIcon
+                  className="rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
+                <span className={styles.parentBreadcrumbLabel}>
+                  {parentSession.label}
+                </span>
+              </button>
+            ) : (
+              <span
+                className={styles.parentBreadcrumbReadOnly}
+                data-testid="chat-header-parent-session-readonly"
+                title={parentSession.label}
+              >
+                <CornerUpLeftIcon
+                  className="rtl:-scale-x-100"
+                  aria-hidden="true"
+                />
+                <span className={styles.parentBreadcrumbLabel}>
+                  {parentSession.label}
+                </span>
               </span>
-            </button>
+            )}
             <span className={styles.breadcrumbSeparator} aria-hidden="true">
               /
             </span>

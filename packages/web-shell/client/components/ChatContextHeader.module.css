@@ -54,10 +54,28 @@
 
 .parentBreadcrumb:focus-visible {
   outline: 2px solid var(--ring);
-  outline-offset: 2px;
+  outline-offset: -2px;
 }
 
-.parentBreadcrumb svg {
+.parentBreadcrumbReadOnly {
+  display: inline-flex;
+  min-width: 0;
+  max-width: min(220px, 42%);
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding-inline: 6px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--muted) 35%, transparent);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: default;
+}
+
+.parentBreadcrumb svg,
+.parentBreadcrumbReadOnly svg {
   width: 13px;
   height: 13px;
   flex: 0 0 auto;
@@ -110,9 +128,13 @@
     padding-inline: 0;
   }
 
-  .parentBreadcrumbLabel,
-  .breadcrumbSeparator {
+  .parentBreadcrumb .parentBreadcrumbLabel,
+  .parentBreadcrumb + .breadcrumbSeparator {
     display: none;
+  }
+
+  .parentBreadcrumbReadOnly {
+    max-width: min(110px, 34%);
   }
 }
 

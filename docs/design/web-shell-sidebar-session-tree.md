@@ -69,9 +69,13 @@ children known in the current page. Clicking it toggles that parent only; the
 state is stored per workspace and parent session id, so it survives re-renders
 and reloads.
 
-Truncation and counting follow the tree, not the raw page: the preview limit and
-each group header's count apply to rendered rows, so a collapsed parent counts as
-one row and its hidden children count as zero.
+Truncation and counting follow top-level roots (`depth === 0`), not raw page
+rows or flattened rendered rows: the preview limit, "Show more" remainder, and
+each group header's count all count roots, while every child under an expanded
+visible root renders alongside it without consuming root budget or changing the
+group header count. When the active session (or its auto-expanded parent) sits
+beyond the stored preview bound, the effective slice limit widens to include
+that root without overwriting the user's stored count.
 
 One case falls back to the flat row: when the parent is not in the list at all —
 archived away from the active page, lifted into the Pinned section, filtered into
@@ -201,25 +205,29 @@ an exact count if the daemon ever exposes a child total per summary.
 
 - **Distinct depth-1 presentation.** Give `[data-session-tree-depth='1']` an
   extra logical indent (`padding-inline-start`), a subtle vertical guide rail
-  aligned to the parent chevron center (trimmed on the last child via
-  `data-session-tree-last-child='true'`), a shifted `.sessionStatusSlot`, and a
-  slightly softer resting text tone that restores on hover/active. All spacing
-  uses CSS logical properties for RTL parity.
+  painted via `::after` (so `.currentSession::before` keeps ownership of the
+  2px primary active-session bar on selected child rows) aligned to the parent
+  chevron center and trimmed on the last child via
+  `data-session-tree-last-child='true'`, a shifted `.sessionStatusSlot`, and a
+  slightly softer resting text tone that restores on `:hover`, `:focus-visible`,
+  and `.currentSession`. All spacing uses CSS logical properties for RTL parity.
 - **Root-based preview slicing and group counts.** Add pure helpers in
   `sessionTree.ts` (`countSessionTreeRoots`, `sliceSessionTreeRows`,
-  `findSessionTreeRootIndex`) so `SIDEBAR_SESSION_PREVIEW_LIMIT`, "Show more",
-  editing-row reveal bounds, selection-all visible sets, and group header counts
-  all count top-level roots (`depth === 0`) while keeping every child attached
-  to an expanded visible root intact.
+  `findSessionTreeRootIndex`, `resolveSessionTreeVisibleRootCount`,
+  `resolveSessionTreePreview`) so `SIDEBAR_SESSION_PREVIEW_LIMIT`, "Show more",
+  editing-row reveal bounds, active-session reveal bounds, selection-all visible
+  sets, and group header counts all count top-level roots (`depth === 0`) while
+  keeping every child attached to an expanded visible root intact.
 - **Visible child count badge and collapsed state rollup.** Summarize each
-  parent's direct children in `sessionTree.ts` (`approval` > `input` > `error`
-  > `running` > `unread` > `null`). Render a compact count badge on the parent
-  > row; when collapsed and a child carries an actionable/active/unread state,
-  > highlight the badge with a status dot and append the status to the toggle's
-  > accessible label and tooltip. In `activity-model.ts`, let unpinned child
-  > sessions that require intervention (`isWaitingForPermission`,
-  > `isWaitingForUserQuestion`, or `hasTurnError`) pass `isActivityEligible`
-  > while keeping idle/running/unread children filtered as before.
+  parent's direct children in `sessionTree.ts` in priority order
+  (`approval > input > error > running > unread > null`). Render a compact count
+  badge on the parent row; when collapsed and a child carries an
+  actionable/active/unread state, highlight the badge with a status dot and
+  append the status to the toggle's accessible label and tooltip. In
+  `activity-model.ts`, let unpinned child sessions that require intervention
+  (`isWaitingForPermission`, `isWaitingForUserQuestion`, or `hasTurnError`) pass
+  `isActivityEligible` while keeping idle/running/unread children filtered as
+  before.
 - **Auto-expand active child's parent without polluting storage.** Accept
   `activeSessionId` in `useSessionTree`: when the active session is a child
   whose parent is present in the list, temporarily expand that parent without

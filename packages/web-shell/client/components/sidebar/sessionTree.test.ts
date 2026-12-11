@@ -6,6 +6,8 @@ import {
   countSessionTreeRoots,
   findSessionTreeRootIndex,
   readSessionTreeExpanded,
+  resolveSessionTreePreview,
+  resolveSessionTreeVisibleRootCount,
   sliceSessionTreeRows,
   summarizeSessionTreeChildStatus,
   writeSessionTreeExpanded,
@@ -213,6 +215,46 @@ describe('buildSessionTree', () => {
     expect(
       findSessionTreeRootIndex(rows, (s) => s.sessionId === 'missing'),
     ).toBe(-1);
+  });
+
+  it('widens effective preview root budget to reveal an active child beyond the base limit without dropping Show more', () => {
+    const rows = buildSessionTree(
+      [
+        session('r0'),
+        session('r1'),
+        session('r2'),
+        session('r3'),
+        session('r4'),
+        session('r5'),
+        session('c5-active', 'r5'),
+        session('r6'),
+      ],
+      { forceExpandedParentIds: new Set(['r5']) },
+    );
+
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, 'c5-active')).toBe(6);
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, 'r1')).toBe(5);
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, 'missing')).toBe(5);
+    expect(resolveSessionTreeVisibleRootCount(rows, 5, undefined)).toBe(5);
+
+    const preview = resolveSessionTreePreview({
+      rows,
+      baseRootLimit: 5,
+      activeSessionId: 'c5-active',
+      canLimit: true,
+    });
+    expect(preview.rootCount).toBe(7);
+    expect(preview.visibleCount).toBe(6);
+    expect(preview.previewLimited).toBe(true);
+    expect(ids(preview.displayedRows)).toEqual([
+      'r0:0',
+      'r1:0',
+      'r2:0',
+      'r3:0',
+      'r4:0',
+      'r5:0',
+      'c5-active:1',
+    ]);
   });
 });
 

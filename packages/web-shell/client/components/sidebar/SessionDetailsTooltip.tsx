@@ -72,6 +72,8 @@ import {
 
 export interface SessionDetailsParentInfo {
   label: string;
+  /** False when the label is the generic fallback rather than a resolved name. */
+  hasResolvedName?: boolean;
   onOpen?: () => void;
 }
 
@@ -538,41 +540,58 @@ export function SessionDetailsContent({
         </div>
       )}
       {parentSession &&
-        (parentSession.onOpen ? (
-          <button
-            type="button"
-            tabIndex={actionTabIndex}
-            className={`${styles.sessionDetailsRow} ${styles.sessionDetailsRowButton}`}
-            data-web-shell-session-details-parent=""
-            aria-label={t('chatHeader.backToParentSession', {
-              name: parentSession.label,
-            })}
-            title={parentSession.label}
-            onClick={(event) => {
-              event.stopPropagation();
-              onActionTriggered?.();
-              parentSession.onOpen?.();
-            }}
-          >
-            <CornerUpLeftIcon className="rtl:-scale-x-100" aria-hidden="true" />
-            <span className="!whitespace-normal break-words">
-              {t('sidebar.parentSessionNamed', { name: parentSession.label })}
-            </span>
-          </button>
-        ) : (
-          <div
-            className={styles.sessionDetailsRow}
-            data-web-shell-session-details-parent=""
-          >
-            <CornerUpLeftIcon className="rtl:-scale-x-100" aria-hidden="true" />
-            <span
-              className="!whitespace-normal break-words"
-              title={parentSession.label}
+        (() => {
+          const parentDisplayText =
+            parentSession.hasResolvedName === false
+              ? t('sidebar.parentSession')
+              : t('sidebar.parentSessionNamed', { name: parentSession.label });
+          return parentSession.onOpen ? (
+            <button
+              type="button"
+              tabIndex={actionTabIndex}
+              className={`${styles.sessionDetailsRow} ${styles.sessionDetailsRowButton}`}
+              data-web-shell-session-details-parent=""
+              title={parentDisplayText}
+              onClick={(event) => {
+                event.stopPropagation();
+                onActionTriggered?.();
+                parentSession.onOpen?.();
+              }}
             >
-              {t('sidebar.parentSessionNamed', { name: parentSession.label })}
-            </span>
-          </div>
-        ))}
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span className="!whitespace-normal break-words">
+                {parentDisplayText}
+              </span>
+              {parentSession.hasResolvedName !== false ? (
+                <span className="sr-only">
+                  {' · '}
+                  {t('chatHeader.backToParentSession', {
+                    name: parentSession.label,
+                  })}
+                </span>
+              ) : null}
+            </button>
+          ) : (
+            <div
+              className={styles.sessionDetailsRow}
+              data-web-shell-session-details-parent=""
+            >
+              <CornerUpLeftIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
+              />
+              <span
+                className="!whitespace-normal break-words"
+                title={parentDisplayText}
+              >
+                {parentDisplayText}
+              </span>
+            </div>
+          );
+        })()}
       {childSessionCount != null && childSessionCount > 0 && (
         <div
           className={styles.sessionDetailsRow}

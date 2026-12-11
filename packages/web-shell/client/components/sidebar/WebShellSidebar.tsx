@@ -147,9 +147,7 @@ import { useFanoutOrigins } from '../../config/host-fanout';
 import { WorkspaceRemovalDialog } from '../workspaces/WorkspaceRemovalDialog';
 import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
 import {
-  countSessionTreeRoots,
-  findSessionTreeRootIndex,
-  sliceSessionTreeRows,
+  resolveSessionTreePreview,
   type SessionTreeRenderOptions,
 } from './sessionTree';
 import {
@@ -6441,7 +6439,11 @@ export function WebShellSidebar({
       !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
     [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
-  const { tree: sessionTree, activeSessionIdFor } = useSidebarSessionTree({
+  const {
+    tree: sessionTree,
+    primaryActiveSessionId,
+    activeSessionIdFor,
+  } = useSidebarSessionTree({
     storageId: primaryWorkspaceExpansionId,
     sessions: sourceScopedSessions,
     connection,
@@ -8130,26 +8132,21 @@ export function WebShellSidebar({
     // rename editor opened, which is what made typing lag. The index test below
     // is measured in root space, matching every caller's slice budget: one
     // top-level root per slot, its expanded children riding along.
-    const editingIndexBeyond = (index: number, bound: number): boolean =>
-      !pinnedSectionHostsEditing &&
-      editingSessionIdentity !== null &&
-      index >= bound;
+    const isEditingRow =
+      !pinnedSectionHostsEditing && editingSessionIdentity !== null
+        ? (session: DaemonSessionSummary) =>
+            getIdentityForSession(session) === editingSessionIdentity
+        : undefined;
     const renderFlatSessions = () => {
       const treeRows = sessionTree.buildRows(filteredSessions);
-      const rootCount = countSessionTreeRoots(treeRows);
-      const editingRowBeyondBound = editingIndexBeyond(
-        findSessionTreeRootIndex(
-          treeRows,
-          (session) =>
-            getIdentityForSession(session) === editingSessionIdentity,
-        ),
-        projectSessionVisibleCount,
-      );
-      const previewLimited =
-        !editingRowBeyondBound && rootCount > projectSessionVisibleCount;
-      const displayedRows = previewLimited
-        ? sliceSessionTreeRows(treeRows, projectSessionVisibleCount)
-        : treeRows;
+      const { rootCount, visibleCount, previewLimited, displayedRows } =
+        resolveSessionTreePreview({
+          rows: treeRows,
+          baseRootLimit: projectSessionVisibleCount,
+          activeSessionId: primaryActiveSessionId,
+          canLimit: true,
+          isEditingSession: isEditingRow,
+        });
       return {
         primaryVisibleSessions: displayedRows.map((row) => row.session),
         body: (
@@ -8167,14 +8164,16 @@ export function WebShellSidebar({
                 className={styles.showAllSessions}
                 onClick={() =>
                   setProjectSessionVisibleCount(
-                    (count) => count + SIDEBAR_SESSION_EXPAND_STEP,
+                    (count) =>
+                      Math.max(count, visibleCount) +
+                      SIDEBAR_SESSION_EXPAND_STEP,
                   )
                 }
               >
                 {t('sidebar.showMoreSessions', {
                   count: Math.min(
                     SIDEBAR_SESSION_EXPAND_STEP,
-                    rootCount - projectSessionVisibleCount,
+                    rootCount - visibleCount,
                   ),
                 })}
               </button>
@@ -8222,24 +8221,24 @@ export function WebShellSidebar({
     ) => {
       const tree = buildSessionTreeRows(sectionSessions);
       const expanded = !collapsedSessionSectionIds.has(sectionId);
-      const visibleCount =
-        primaryGroupVisibleCounts.get(sectionId) ??
-        SIDEBAR_SESSION_PREVIEW_LIMIT;
-      const limitSection = !editingIndexBeyond(
-        findSessionTreeRootIndex(
-          tree.rows,
-          (session) =>
-            getIdentityForSession(session) === editingSessionIdentity,
-        ),
-        visibleCount,
-      );
+      const preview = resolveSessionTreePreview({
+        rows: tree.rows,
+        baseRootLimit:
+          primaryGroupVisibleCounts.get(sectionId) ??
+          SIDEBAR_SESSION_PREVIEW_LIMIT,
+        activeSessionId: primaryActiveSessionId,
+        canLimit: true,
+        isEditingSession: isEditingRow,
+      });
       if (expanded) {
-        const rows = limitSection
-          ? sliceSessionTreeRows(tree.rows, visibleCount)
-          : tree.rows;
-        for (const row of rows) visible.push(row.session);
+        for (const row of preview.displayedRows) visible.push(row.session);
       }
-      return { tree, expanded, limitSection, visibleCount };
+      return {
+        tree,
+        expanded,
+        limitSection: !preview.editingBeyondBound,
+        visibleCount: preview.visibleCount,
+      };
     };
     if (channelSessionSections) {
       const visible: DaemonSessionSummary[] = [];
@@ -8347,6 +8346,7 @@ export function WebShellSidebar({
     pinnedExpanded,
     pinnedSessions,
     pinnedSectionHostsEditing,
+    primaryActiveSessionId,
     primaryGroupVisibleCounts,
     buildSessionTreeRows,
     reload,

@@ -477,4 +477,46 @@ describe('ChatContextHeader', () => {
       noContent.querySelector('[data-testid="chat-header-parent-session"]'),
     ).toBeNull();
   });
+
+  it('renders a read-only parent label when navigation is refused and avoids double-prefix fallback aria-label', () => {
+    const readOnlyView = mount({
+      content: 'Child task',
+      parentSession: { label: 'Parent in another workspace' },
+    });
+    expect(
+      readOnlyView.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+    const readOnly = readOnlyView.querySelector(
+      '[data-testid="chat-header-parent-session-readonly"]',
+    );
+    expect(readOnly?.tagName).toBe('SPAN');
+    expect(readOnly?.textContent).toContain('Parent in another workspace');
+
+    const fallbackView = mount({
+      content: 'Orphan child',
+      parentSession: {
+        label: 'Parent session',
+        hasResolvedName: false,
+        onOpen: vi.fn(),
+      },
+    });
+    const fallbackButton = fallbackView.querySelector(
+      '[data-testid="chat-header-parent-session"]',
+    );
+    expect(fallbackButton?.getAttribute('aria-label')).toBe('Parent session');
+  });
+
+  it('paints the breadcrumb focus ring inward so .content overflow: hidden does not clip it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const css = readFileSync(
+      resolve(__dirname, 'ChatContextHeader.module.css'),
+      'utf8',
+    );
+    const focusMatch = css.match(
+      /\.parentBreadcrumb:focus-visible\s*\{[^}]*outline-offset:\s*(-?\d+(?:\.\d+)?)px;/,
+    );
+    expect(focusMatch).not.toBeNull();
+    expect(Number(focusMatch![1])).toBeLessThanOrEqual(0);
+  });
 });

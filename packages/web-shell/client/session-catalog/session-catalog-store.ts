@@ -348,19 +348,16 @@ export class SessionCatalogStore {
           (!session.workspaceCwd || session.workspaceCwd === entryCwd),
       );
       if (!match) continue;
-      const resolved = match.workspaceCwd
-        ? match
-        : { ...match, workspaceCwd: entryCwd };
       const candidateUpdatedAt = entry.snapshot.updatedAt ?? 0;
       if (
         preferredWorkspaceCwd &&
         entryCwd === preferredWorkspaceCwd &&
         candidateUpdatedAt >= preferredUpdatedAt
       ) {
-        preferredMatch = resolved;
+        preferredMatch = match;
         preferredUpdatedAt = candidateUpdatedAt;
       } else if (candidateUpdatedAt >= fallbackUpdatedAt) {
-        fallbackMatch = resolved;
+        fallbackMatch = match;
         fallbackUpdatedAt = candidateUpdatedAt;
       }
     }
