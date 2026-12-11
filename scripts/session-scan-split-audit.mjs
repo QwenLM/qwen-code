@@ -242,8 +242,8 @@ function items(lines) {
           } else if (
             container.delim === 'paren' &&
             container.payloadDepth === 0 &&
-            !/^[>\)\],]/.test(l) &&
-            (l.endsWith(',') || /[<\(\[]\s*$/.test(l)) &&
+            !/^[>)],]/.test(l) &&
+            (l.endsWith(',') || /[<([]\s*$/.test(l)) &&
             TUPLE_FIELD_RE.test(lines[i])
           ) {
             record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
