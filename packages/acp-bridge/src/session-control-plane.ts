@@ -10151,6 +10151,7 @@ export function createSessionControlPlane(
     closeOpts?: CloseSessionOpts,
     retirement?: SessionRetirementIdentity,
   ): Promise<void> {
+    if (shuttingDown) throw new WorkspaceDrainingError(boundWorkspace ?? '');
     if (closeOpts?.cause !== 'workspace_runtime_stop')
       assertRuntimeNotStopping();
     const entry = byId.get(sessionId);
@@ -18356,13 +18357,17 @@ export function createSessionControlPlane(
         const teardownFailures = teardownResults.flatMap((result) =>
           result.status === 'rejected' ? [result.reason] : [],
         );
-        if (teardownFailures.length === 1) throw teardownFailures[0];
-        if (teardownFailures.length > 1) {
-          throw new AggregateError(
-            teardownFailures,
-            'ACP bridge shutdown failed',
-          );
+        if (teardownFailures.length === 0) return;
+        const nonChannel = teardownResults.slice(channels.length);
+        // Retry channel teardown only; session cleanup cannot be replayed.
+        if (nonChannel.every((result) => result.status === 'fulfilled')) {
+          shutdownPromise = undefined;
         }
+        if (teardownFailures.length === 1) throw teardownFailures[0];
+        throw new AggregateError(
+          teardownFailures,
+          'ACP bridge shutdown failed',
+        );
       })().then(resolveShutdown, rejectShutdown);
       return shutdownPromise;
     },
