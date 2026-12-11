@@ -3847,9 +3847,6 @@ function emitPartialSkillMutation(
   emitSkillMutation(id, skills, 'partial');
 }
 
-// The recap is a single local annotation: the automatic trigger writes the same
-// message the manual one does, so it renders in the messages list rather than as
-// a store status block.
 function visibleRecapTexts(): string[] {
   return (testState.latestMessageListProps?.messages ?? []).flatMap(
     (message) =>
@@ -3859,35 +3856,62 @@ function visibleRecapTexts(): string[] {
   );
 }
 
-async function triggerAutoRecap(supported = true): Promise<{
+function recapSetting(effective: boolean): DaemonSettingDescriptor {
+  return {
+    key: 'general.showSessionRecap',
+    type: 'boolean',
+    label: 'Show Session Recap',
+    category: 'General',
+    requiresRestart: false,
+    default: false,
+    values: { effective },
+  };
+}
+
+function mockRecapAwayCycle() {
+  let hidden = false;
+  let now = 1;
+  vi.spyOn(document, 'hidden', 'get').mockImplementation(() => hidden);
+  vi.spyOn(Date, 'now').mockImplementation(() => now);
+  return () => {
+    hidden = true;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    now += 3 * 60 * 1000;
+    hidden = false;
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+  };
+}
+
+async function triggerAutoRecap({
+  supported = true,
+  enabled = true,
+}: {
+  supported?: boolean;
+  enabled?: boolean;
+} = {}): Promise<{
   recap: ReturnType<
     typeof deferred<{ sessionId: string; recap: string | null }>
   >;
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
+  returnFromAway: () => void;
 }> {
   const recap = deferred<{ sessionId: string; recap: string | null }>();
   mockSessionActions.recapSession.mockReturnValueOnce(recap.promise);
   mockConnection.capabilities.features = supported ? ['session_recap'] : [];
+  mockWorkspace.capabilities = {
+    workspaces: [{ id: 'primary', cwd: '/tmp/project', primary: true }],
+  };
+  testState.settings = [recapSetting(enabled)];
   testState.blocks = [{}, {}, {}, {}];
-  let hidden = true;
-  Object.defineProperty(document, 'hidden', {
-    configurable: true,
-    get: () => hidden,
-  });
-  let now = 1;
-  vi.spyOn(Date, 'now').mockImplementation(() => now);
-
+  const returnFromAway = mockRecapAwayCycle();
   const { container, rerender } = renderApp();
   await flush();
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
-  now += 3 * 60 * 1000;
-  hidden = false;
-  act(() => document.dispatchEvent(new Event('visibilitychange')));
+  returnFromAway();
   expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
-    supported ? 1 : 0,
+    supported && enabled ? 1 : 0,
   );
-  return { recap, container, rerender };
+  return { recap, container, rerender, returnFromAway };
 }
 
 // A transcript block shaped like extractPendingPermission() expects. Defaults to
@@ -4719,6 +4743,8 @@ export {
   emitSkillMutation,
   emitPartialSkillMutation,
   visibleRecapTexts,
+  recapSetting,
+  mockRecapAwayCycle,
   triggerAutoRecap,
   makePendingPermissionBlock,
   makePlanPermissionBlock,

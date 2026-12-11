@@ -937,6 +937,24 @@ describe('SettingsMessage user-scope editing', () => {
     expect(setValue).toHaveBeenCalledWith('user', 'general.testFlag', true);
   });
 
+  it('allows only user-scope recap edits when workspace settings are unavailable', async () => {
+    const setValue = vi.fn().mockResolvedValue({ requiresRestart: false });
+    const setting = { ...boolSetting(), key: 'general.showSessionRecap' };
+    const container = renderPanel({
+      ...makeState([setting], setValue),
+      workspaceRecapWritable: false,
+    });
+
+    expect(switchButton(container).disabled).toBe(true);
+    clickUserTab(container);
+    expect(switchButton(container).disabled).toBe(false);
+    await act(async () => {
+      switchButton(container).click();
+    });
+    expect(setValue).toHaveBeenCalledOnce();
+    expect(setValue).toHaveBeenCalledWith('user', setting.key, true);
+  });
+
   it('describes an unset boolean switch with its visible badge', () => {
     const container = renderPanel(makeState([unsetBoolSetting()], vi.fn()));
     const control = switchButton(container);
