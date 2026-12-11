@@ -92,6 +92,8 @@ if (portRange === null) {
     target === rangePath ? false : existsSync(target);
 } else {
   Object.defineProperty(process, 'platform', { value: 'linux' });
+  const existsSync = fs.existsSync;
+  fs.existsSync = (target) => (target === rangePath ? true : existsSync(target));
   const readFileSync = fs.readFileSync;
   fs.readFileSync = (target, ...rest) => {
     if (target !== rangePath) return readFileSync(target, ...rest);
@@ -149,6 +151,59 @@ process.on('exit', () => writeFileSync(${JSON.stringify(observed)}, JSON.stringi
 `,
   );
   return { preload, observed };
+};
+
+// A host without /proc (macOS, Windows), modelled on every platform: the
+// kernel's port-range file reads as absent unless the preload says otherwise.
+// It loads first, so the preload's range stub has to answer for the file on a
+// Linux runner too.
+const NO_PROC_SHIM = `import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const existsSync = fs.existsSync;
+const rangePath = '/proc/sys/net/ipv4/ip_local_port_range';
+fs.existsSync = (target) => (target === rangePath ? false : existsSync(target));
+syncBuiltinESMExports();
+`;
+
+// Runs the real chooser under the scripted preload and hands its parsed output
+// to `body`. The preload, the chooser's holder directory and whatever a child
+// that dies early leaves behind all sit in one scratch directory, so a single
+// removal cleans up every outcome.
+const withChooser = (options, body) => {
+  const dir = mkdtempSync(join(tmpdir(), 'rmq-chooser-'));
+  try {
+    const { preload, observed } = writeChooserPreload(dir, options);
+    const shim = join(dir, 'no-proc.mjs');
+    writeFileSync(shim, NO_PROC_SHIM);
+    const result = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        pathToFileURL(shim).href,
+        '--import',
+        pathToFileURL(preload).href,
+        '.github/scripts/choose-rocketmq-ports.mjs',
+      ],
+      {
+        encoding: 'utf8',
+        timeout: 10_000,
+        env: { ...process.env, TMPDIR: dir, TEMP: dir, TMP: dir },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const chosen = Object.fromEntries(
+      result.stdout
+        .trim()
+        .split('\n')
+        .map((line) => line.split('=')),
+    );
+    body({
+      chosen,
+      reservation: JSON.parse(readFileSync(observed, 'utf8')),
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 };
 
 describe('EventTransport broker gates CI', () => {
@@ -292,122 +347,118 @@ describe('EventTransport broker gates CI', () => {
   });
 
   it('reselects a broker port when its HA companion exceeds the TCP range', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'rmq-port-boundary-'));
-    let holderDir;
-    try {
-      // Only the kernel-pick fallback can reach the top of the range: the
-      // Linux preferred range stops short of it for the HA companion.
-      const { preload, observed } = writeChooserPreload(dir, {
-        candidates: [41000, 42000, 43000, 65535, 44000],
-      });
-      const result = spawnSync(
-        process.execPath,
-        [
-          '--import',
-          pathToFileURL(preload).href,
-          '.github/scripts/choose-rocketmq-ports.mjs',
-        ],
-        { encoding: 'utf8', timeout: 10_000 },
-      );
-      const chosen = Object.fromEntries(
-        result.stdout
-          .trim()
-          .split('\n')
-          .map((line) => line.split('=')),
-      );
-      holderDir = chosen.RMQ_HOLDER_DIR;
-      expect(result.status, result.stderr).toBe(0);
-      const reservation = JSON.parse(readFileSync(observed, 'utf8'));
-      expect(reservation.allocated).toEqual([
-        41000, 42000, 43000, 65535, 44000,
-      ]);
-      expect(reservation.attempts).not.toContain(65536);
-      expect(reservation.held.sort((a, b) => a - b)).toEqual([
-        41000, 42000, 43000, 43998, 44000, 44001,
-      ]);
-      expect(Object.keys(chosen).sort()).toEqual(
-        [
-          'RMQ_HOLDER_DIR',
+    // Only the kernel-pick fallback can reach the top of the range: the
+    // Linux preferred range stops short of it for the HA companion.
+    withChooser(
+      { candidates: [41000, 42000, 43000, 65535, 44000] },
+      ({ chosen, reservation }) => {
+        expect(reservation.allocated).toEqual([
+          41000, 42000, 43000, 65535, 44000,
+        ]);
+        expect(reservation.attempts).not.toContain(65536);
+        expect(reservation.held.sort((a, b) => a - b)).toEqual([
+          41000, 42000, 43000, 43998, 44000, 44001,
+        ]);
+        expect(Object.keys(chosen).sort()).toEqual(
+          [
+            'RMQ_HOLDER_DIR',
+            'RMQ_NAMESRV_PORT',
+            'RMQ_BROKER_PORT',
+            'RMQ_PROXY_GRPC_PORT',
+            'RMQ_PROXY_REMOTING_PORT',
+          ].sort(),
+        );
+        const ports = [
           'RMQ_NAMESRV_PORT',
           'RMQ_BROKER_PORT',
           'RMQ_PROXY_GRPC_PORT',
           'RMQ_PROXY_REMOTING_PORT',
-        ].sort(),
-      );
-      const ports = [
-        'RMQ_NAMESRV_PORT',
-        'RMQ_BROKER_PORT',
-        'RMQ_PROXY_GRPC_PORT',
-        'RMQ_PROXY_REMOTING_PORT',
-      ].map((name) => Number(chosen[name]));
-      expect(new Set(ports).size).toBe(4);
-      for (const port of ports) {
-        expect(Number.isInteger(port)).toBe(true);
-        expect(port).toBeGreaterThanOrEqual(1);
-        expect(port).toBeLessThanOrEqual(65535);
-      }
-      const broker = Number(chosen.RMQ_BROKER_PORT);
-      expect(broker).toBe(44000);
-      expect(broker - 2).toBeGreaterThanOrEqual(1);
-      expect(broker + 1).toBeLessThanOrEqual(65535);
-      expect(ports).not.toContain(broker - 2);
-      expect(ports).not.toContain(broker + 1);
-    } finally {
-      if (holderDir) rmSync(holderDir, { recursive: true, force: true });
-      rmSync(dir, { recursive: true, force: true });
-    }
+        ].map((name) => Number(chosen[name]));
+        expect(new Set(ports).size).toBe(4);
+        for (const port of ports) {
+          expect(Number.isInteger(port)).toBe(true);
+          expect(port).toBeGreaterThanOrEqual(1);
+          expect(port).toBeLessThanOrEqual(65535);
+        }
+        const broker = Number(chosen.RMQ_BROKER_PORT);
+        expect(broker).toBe(44000);
+        expect(broker - 2).toBeGreaterThanOrEqual(1);
+        expect(broker + 1).toBeLessThanOrEqual(65535);
+        expect(ports).not.toContain(broker - 2);
+        expect(ports).not.toContain(broker + 1);
+      },
+    );
   });
 
   it('draws Linux ports from outside the kernel ephemeral range', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'rmq-port-range-'));
-    let holderDir;
-    // 32768..60999 is the usual Linux range. Below it the chooser prefers
+    // 32768..60999 is the usual Linux range, written tab-separated with a
+    // final newline as the kernel writes it. Below it the chooser prefers
     // 1026..32766, which leaves both broker companions outside the range.
-    const draw = (port) => (port - 1026 + 0.5) / (32766 - 1026 + 1);
-    try {
-      const { preload, observed } = writeChooserPreload(dir, {
-        portRange: '32768 60999',
+    const min = 1026;
+    const draw = (port) => (port - min + 0.5) / (32766 - min + 1);
+    withChooser(
+      {
+        portRange: '32768\t60999\n',
         // The first broker candidate's fast channel repeats the namesrv
         // port, so the chooser releases it and draws again.
         randoms: [20000, 30000, 31000, 20002, 25000].map(draw),
-      });
-      const result = spawnSync(
-        process.execPath,
-        [
-          '--import',
-          pathToFileURL(preload).href,
-          '.github/scripts/choose-rocketmq-ports.mjs',
-        ],
-        { encoding: 'utf8', timeout: 10_000 },
-      );
-      const chosen = Object.fromEntries(
-        result.stdout
-          .trim()
-          .split('\n')
-          .map((line) => line.split('=')),
-      );
-      holderDir = chosen.RMQ_HOLDER_DIR;
-      expect(result.status, result.stderr).toBe(0);
-      const reservation = JSON.parse(readFileSync(observed, 'utf8'));
-      // A kernel-picked port could be claimed by an outbound connection
-      // between the holder's exit and the JVM's bind.
-      expect(reservation.allocated).toEqual([]);
-      expect(reservation.attempts).toEqual([
-        20000, 30000, 31000, 20002, 25000, 24998, 25001,
-      ]);
-      expect(reservation.held.sort((a, b) => a - b)).toEqual([
-        20000, 24998, 25000, 25001, 30000, 31000,
-      ]);
-      expect(chosen).toMatchObject({
-        RMQ_NAMESRV_PORT: '20000',
-        RMQ_PROXY_GRPC_PORT: '30000',
-        RMQ_PROXY_REMOTING_PORT: '31000',
-        RMQ_BROKER_PORT: '25000',
-      });
-    } finally {
-      if (holderDir) rmSync(holderDir, { recursive: true, force: true });
-      rmSync(dir, { recursive: true, force: true });
-    }
+      },
+      ({ chosen, reservation }) => {
+        // Every holder spawn sits inside the preferred range, so no port can
+        // be claimed by an outbound connection between the holder's exit and
+        // the JVM's bind.
+        expect(
+          reservation.attempts.every((port) => port >= min && port <= 32766),
+        ).toBe(true);
+        expect(reservation.attempts).toEqual([
+          20000, 30000, 31000, 20002, 25000, 24998, 25001,
+        ]);
+        expect(reservation.held.sort((a, b) => a - b)).toEqual([
+          20000, 24998, 25000, 25001, 30000, 31000,
+        ]);
+        expect(chosen).toMatchObject({
+          RMQ_NAMESRV_PORT: '20000',
+          RMQ_PROXY_GRPC_PORT: '30000',
+          RMQ_PROXY_REMOTING_PORT: '31000',
+          RMQ_BROKER_PORT: '25000',
+        });
+      },
+    );
+  });
+
+  it('keeps the preferred range above a low ephemeral ceiling', () => {
+    // A kernel range of 20000..40000 leaves more room above it than below,
+    // so the chooser prefers 40003..65534. The broker's companions (port - 2
+    // and + 1) have to stay above the ephemeral ceiling as well.
+    const min = 40003;
+    const draw = (port) => (port - min + 0.5) / (65534 - min + 1);
+    withChooser(
+      {
+        portRange: '20000\t40000\n',
+        randoms: [45109, 50216, 55322, 40003].map(draw),
+      },
+      ({ chosen, reservation }) => {
+        expect(
+          reservation.attempts.every((port) => port > 40000 && port <= 65534),
+        ).toBe(true);
+        expect(reservation.attempts).toEqual([
+          45109, 50216, 55322, 40003, 40001, 40004,
+        ]);
+        expect(chosen.RMQ_BROKER_PORT).toBe('40003');
+      },
+    );
+  });
+
+  it('falls back to kernel picks when the preferred range is too small', () => {
+    // A kernel range of 1024..65535 leaves an inverted span below it; only
+    // the chooser's size guard turns that into the kernel-pick fallback.
+    const candidates = [41000, 42000, 43000, 44000];
+    withChooser(
+      { portRange: '1024\t65535\n', candidates },
+      ({ reservation }) => {
+        expect(reservation.allocated).toEqual(candidates);
+      },
+    );
   });
 
   it('still runs the gate on its only live triggers', () => {
