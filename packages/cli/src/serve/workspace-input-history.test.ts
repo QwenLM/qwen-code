@@ -664,6 +664,29 @@ describe('workspace-input-history', () => {
     );
   });
 
+  it('keeps an unpinned entry ahead of equally unstamped peers so the authoritative snapshot does not re-invert the client demotion', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify(['alpha', 'beta', 'gamma']),
+      'utf8',
+    );
+    const t0 = 1_765_350_000_000;
+    await setWorkspaceInputHistoryPinned(workspaceA, 'alpha', true, t0);
+
+    const afterUnpin = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'alpha',
+      false,
+      t0 + 1000,
+    );
+    expect(afterUnpin?.entries).toEqual(['alpha', 'beta', 'gamma']);
+    const onDisk = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(onDisk.entries).toEqual(['alpha', 'beta', 'gamma']);
+    expect(onDisk.items?.every((item) => item.lastUsedAt === 0)).toBe(true);
+  });
+
   it('records count 1 on the first genuine append after pinning an unstored prompt, and leaves count flat when recordUsage is false', async () => {
     const t0 = 1_765_350_000_000;
     await setWorkspaceInputHistoryPinned(

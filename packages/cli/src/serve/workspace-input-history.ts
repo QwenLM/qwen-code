@@ -474,9 +474,13 @@ export async function setWorkspaceInputHistoryPinned(
       // Re-insert the demoted entry at its recency position and exempt it from
       // this prune pass so unpinning an old prompt at the 100-entry cap never
       // deletes it nor falsely stamps it as newest for ArrowUp MRU recall.
+      // Ties keep it ahead of equally recent peers, matching the client: an
+      // all-unstamped history (a v1 migration) has no strictly newer peer, so
+      // `>` would append it to the newest tail and the PATCH snapshot would
+      // undo the client's own demotion.
       const without = items.filter((_, i) => i !== index);
       let insertAt = without.findIndex(
-        (item) => item.lastUsedAt > demoted.lastUsedAt,
+        (item) => item.lastUsedAt >= demoted.lastUsedAt,
       );
       if (insertAt === -1) insertAt = without.length;
       const nextItems = [
