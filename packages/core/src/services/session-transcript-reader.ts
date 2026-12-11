@@ -5098,19 +5098,12 @@ export class SessionTranscriptReader {
       path.dirname(filePath),
       sessionId,
     );
-    const [currentStats, existing] = await Promise.all([
-      fsp.stat(filePath).catch(() => undefined),
-      readSessionPromptTimeSidecarAsync(sidecarPath),
-    ]);
     if (promptTimeScope(filePath, this.workspaceCwd).get(key) !== entry) return;
     if (entry.pendingSidecar !== pending) return;
     entry.pendingSidecar = undefined;
     const outcome = await writeSessionPromptTimeSidecarIfFreshAsync(
       sidecarPath,
-      currentStats
-        ? { ...fileIdentityFromStats(currentStats), size: currentStats.size }
-        : undefined,
-      existing,
+      filePath,
       pending,
     );
     if (outcome === 'failed') {
