@@ -25,6 +25,7 @@ import {
   type RestoreToolResponseBinding,
 } from '../utils/restore-tool-response.js';
 import { observeInteractiveModTool } from '../../services/interactive-mod-tool-observer.js';
+import { SessionReferenceScope } from '../../runtime/session-references.js';
 import { t } from '../../i18n/index.js';
 import { goalToolResultProvenance } from '@qwen-code/qwen-code-core/goals/goal-tool-result-provenance.js';
 import {
@@ -145,6 +146,7 @@ export interface OpenTuiSteeringSubmission extends OpenTuiInputSubmission {
 }
 
 export interface PreparedLiveRequest {
+  sessionReferenceIds?: readonly string[];
   content: PartListUnion;
   modelOverride?: string;
   inlineModelOverride: boolean;
@@ -899,6 +901,35 @@ export async function* livePromptEvents(
   signal?: AbortSignal,
   options?: LivePromptOptions,
 ): AsyncGenerator<OpenTuiStreamEvent> {
+  const abort = signal ?? new AbortController().signal;
+  const promptId = options?.promptId ?? nextLivePromptId(config);
+  const references = new SessionReferenceScope(
+    config,
+    promptId,
+    () => options?.isCurrentTurn?.() !== false && !abort.aborted,
+  );
+  try {
+    yield* runLivePromptEvents(
+      config,
+      prompt,
+      abort,
+      promptId,
+      references,
+      options,
+    );
+  } finally {
+    await references.close();
+  }
+}
+
+async function* runLivePromptEvents(
+  config: Config,
+  prompt: PartListUnion,
+  abort: AbortSignal,
+  promptId: string,
+  references: SessionReferenceScope,
+  options?: LivePromptOptions,
+): AsyncGenerator<OpenTuiStreamEvent> {
   await ensureConfigInitialized(config);
   const client = config.getGeminiClient();
   // `Config.initialize()` flips its own guard before the work runs, so the
@@ -917,14 +948,14 @@ export async function* livePromptEvents(
   const chatReady = () =>
     client.isInitialized() &&
     client.getChat().getGenerationConfig().tools !== undefined;
-  while (!chatReady() && Date.now() < chatDeadline && !signal?.aborted) {
+  while (!chatReady() && Date.now() < chatDeadline && !abort.aborted) {
     await new Promise((resolve) => setTimeout(resolve, STARTUP_CHAT_POLL_MS));
   }
   // An abort before the send must reach runTurn's catch, not the send path:
   // nothing between here and `sendMessageStream` re-checks the signal for
   // text-only input, so a cancelled prompt would still fire its
   // UserPromptSubmit hooks and leave an entry in the session history.
-  signal?.throwIfAborted();
+  abort.throwIfAborted();
   // Expiry with a chat assigned but not ready — the flight is still inside,
   // or died inside, the hook or `setTools()` stage — must not fall through:
   // the send would answer the whole turn with zero tool declarations and no
@@ -939,8 +970,6 @@ export async function* livePromptEvents(
   const isCurrentSession = () =>
     current() && config.getSessionId() === sessionId;
   const dualOutput = options?.dualOutput;
-  const promptId = options?.promptId ?? nextLivePromptId(config);
-  const abort = signal ?? new AbortController().signal;
   // Read per boundary rather than once: the vision bridge can pick a full-turn
   // model mid-turn, and the rest of the turn then stays on it (ink parity).
   const turnModel: TurnModelOverride = {
@@ -1016,6 +1045,11 @@ export async function* livePromptEvents(
       yield imageFormatWarningEvent();
     }
   }
+  const firstReferences = await references.prepare(
+    nextPrompt,
+    options?.retry?.sessionReferenceIds,
+  );
+  nextPrompt = firstReferences?.parts ?? nextPrompt;
   if (!current() || abort.aborted) return;
   if (options?.modPrompt) {
     // As in a headless run: the Mod's text, then which Mod submitted it; a
@@ -1046,6 +1080,7 @@ export async function* livePromptEvents(
       content: nextPrompt,
       modelOverride: turnModel.current,
       inlineModelOverride: turnModel.inline,
+      sessionReferenceIds: references.getAuthorizedIds(),
     };
     let steerAccepted = false;
     const carrier: SteerInput | undefined = steerInput && {
@@ -1053,6 +1088,7 @@ export async function* livePromptEvents(
       accept: () => {
         steerAccepted = true;
         steerInput.accept();
+        prepared.sessionReferenceIds = references.getAuthorizedIds();
       },
       restore: () => {
         steerInput.restore();
@@ -1075,8 +1111,14 @@ export async function* livePromptEvents(
           ...(!options?.retry && options?.workflowModeEligible === true
             ? { workflowModeEligible: true }
             : {}),
-          ...(options?.onPromptAdmitted
-            ? { onPromptAdmitted: options.onPromptAdmitted }
+          ...(options?.onPromptAdmitted || firstReferences
+            ? {
+                onPromptAdmitted: () => {
+                  firstReferences?.accept();
+                  prepared.sessionReferenceIds = references.getAuthorizedIds();
+                  options?.onPromptAdmitted?.();
+                },
+              }
             : {}),
           ...(!options?.retry && options?.humanInput
             ? { humanInput: options.humanInput }
@@ -2124,6 +2166,10 @@ export async function* livePromptEvents(
           abort,
           turnModel,
         );
+        const preparedSteer = await references.prepare(steered.parts);
+        const steerParts = preparedSteer
+          ? normalizeParts(preparedSteer.parts)
+          : steered.parts;
         // Abort check hoisted above the restore branch (R6-5):
         // resolveSteeredPromptParts returns restore() only on an aborted
         // signal, so this covers both windows — an abort inside the @-read
@@ -2143,11 +2189,12 @@ export async function* livePromptEvents(
         yield* steered.declinedEvents;
         let settled = false;
         pendingSteer = {
-          parts: steered.parts,
+          parts: steerParts,
           accept: () => {
             if (settled) return;
             settled = true;
             if (options?.isCurrentTurn?.() === false) return;
+            preparedSteer?.accept();
             acceptedSteerEvents.push(...steered.events);
             options?.onAcceptedSteering?.(
               steered.recordings.map((recording) => recording.message),
@@ -2171,7 +2218,7 @@ export async function* livePromptEvents(
         };
         // An attached carrier settles content already in the request; core
         // does not append its parts a second time.
-        responseParts.push(...steered.parts);
+        responseParts.push(...steerParts);
       }
     }
     // Context-file write check (ink useGeminiStream parity): a slash command

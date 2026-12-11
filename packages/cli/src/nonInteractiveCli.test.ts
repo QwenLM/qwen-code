@@ -94,6 +94,7 @@ import { SavedWorkflowLoader } from './services/saved-workflow-loader.js';
 import { SkillCommandLoader } from './services/SkillCommandLoader.js';
 import type { ICommandLoader } from './services/types.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
+import { SessionReferenceScope } from './runtime/session-references.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import {
   _resetCleanupFunctionsForTest,
@@ -2137,6 +2138,7 @@ describe('runNonInteractive', () => {
     mockGetCommands.mockReturnValue([goalCommand]);
     await prepareGoalState('paused');
     vi.spyOn(goalRuntime, 'finishTurn').mockResolvedValue(undefined);
+    const closeReferences = vi.spyOn(SessionReferenceScope.prototype, 'close');
 
     let leaderMessageCallback: ((formatted: string) => void) | null = null;
     const teamEvents = new EventEmitter();
@@ -2220,6 +2222,9 @@ describe('runNonInteractive', () => {
     expect(firstPromptId).toBe('goal-ledger-key');
     expect(thirdPromptId).toBe('goal-ledger-key');
     expect(thirdOptions).toMatchObject({ type: SendMessageType.Goal });
+    expect(closeReferences.mock.invocationCallOrder[0]).toBeLessThan(
+      mockLlmClient.sendMessageStream.mock.invocationCallOrder[2]!,
+    );
     // Each runtime Goal run opens its own ledger turn, derived from its stable
     // goalTurnKey and distinct from the base prompt id, so a fallback the
     // foreground turn exhausted is re-probed for the Goal run instead of
@@ -4156,11 +4161,9 @@ describe('runNonInteractive', () => {
       mockLlmClient.getChat = vi.fn(() => ({
         getDebugResponses: mockGetDebugResponses,
         getHistoryShallow: vi.fn().mockReturnValue([]),
-        getHistory: vi
-          .fn()
-          .mockReturnValue([
-            { role: 'user', parts: [{ text: 'do the thing' }] },
-          ]),
+        getHistory: vi.fn(() => [
+          { role: 'user', parts: [{ text: 'do the thing' }] },
+        ]),
       }));
       mockLlmClient.sendMessageStream.mockReturnValue(
         createStreamFromEvents([
@@ -4259,7 +4262,8 @@ describe('runNonInteractive', () => {
       mockLlmClient.getChat = vi.fn(() => ({
         getDebugResponses: mockGetDebugResponses,
         getHistoryShallow: vi.fn().mockReturnValue([]),
-        getHistory: vi.fn().mockReturnValue([
+        getHistory: vi.fn(() => [
+          { role: 'user', parts: [{ text: 'do the thing' }] },
           {
             role: 'model',
             parts: [{ functionCall: { id: 'call-1', name: 'shell' } }],

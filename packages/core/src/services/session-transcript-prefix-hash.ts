@@ -842,6 +842,7 @@ export async function openRegularTranscriptFile(
  */
 export function createBorrowedHandleReadStream(
   handle: fsp.FileHandle,
+  byteLimit = Infinity,
 ): Readable {
   let position = 0;
   let inFlight: Promise<unknown> | undefined;
@@ -849,8 +850,13 @@ export function createBorrowedHandleReadStream(
     highWaterMark: 16 * 1024,
     read(size) {
       if (this.destroyed) return;
-      const buffer = Buffer.allocUnsafe(size);
-      const pending = handle.read(buffer, 0, size, position).then(
+      const length = Math.min(size, byteLimit - position);
+      if (length === 0) {
+        this.push(null);
+        return;
+      }
+      const buffer = Buffer.allocUnsafe(length);
+      const pending = handle.read(buffer, 0, length, position).then(
         ({ bytesRead }) => {
           if (inFlight === pending) inFlight = undefined;
           if (this.destroyed) return;

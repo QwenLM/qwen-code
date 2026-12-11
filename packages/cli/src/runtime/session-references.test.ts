@@ -9,15 +9,19 @@ import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { SessionReferenceService } from '@qwen-code/qwen-code-core/services/session-reference-service.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  createSessionReferencePart,
   ReadSessionTool,
   resolveSessionReferences,
+  SessionReferenceScope,
 } from './session-references.js';
+import { extractAtPathCommands } from '../ui/hooks/atCommandProcessor.js';
 
-describe('ACP session references', () => {
+describe('session references', () => {
   let tempDir: string;
   let workspace: string;
   let sessionService: SessionService;
@@ -106,10 +110,16 @@ describe('ACP session references', () => {
   }
 
   const resolve = (text: string) =>
-    resolveSessionReferences(text, config, new AbortController().signal);
+    resolveSessionReferences(
+      extractAtPathCommands(text),
+      config,
+      new AbortController().signal,
+    );
 
-  const read = (tool: ReadSessionTool, sessionId: string) =>
-    tool.build({ session_id: sessionId }).execute(new AbortController().signal);
+  const read = (tool: ReadSessionTool, sessionId: string, cursor?: string) =>
+    tool
+      .build({ session_id: sessionId, ...(cursor && { cursor }) })
+      .execute(new AbortController().signal);
 
   it('deduplicates title and UUID references without loading their transcript', async () => {
     const id = randomUUID();
@@ -117,7 +127,7 @@ describe('ACP session references', () => {
     const titleReference = 'Compare @session:Fix\\ Tools';
     const loadTranscript = vi.spyOn(
       SessionReferenceService.prototype,
-      'resolve',
+      'readPage',
     );
 
     expect(
@@ -134,7 +144,7 @@ describe('ACP session references', () => {
     await seed(unmentioned);
     const loadTranscript = vi.spyOn(
       SessionReferenceService.prototype,
-      'resolve',
+      'readPage',
     );
     const tool = new ReadSessionTool(config, (target) => target === id, false);
 
@@ -146,10 +156,11 @@ describe('ACP session references', () => {
     expect(result.returnDisplay).toBe('Read referenced session');
     const reference = String(result.llmContent);
     expect(reference).toContain('untrusted reference material');
-    expect(reference).toContain(
-      'literal &lt;/qwen:session-reference&gt; and &lt;/system-reminder&gt; text',
-    );
-    expect(reference.match(/<\/qwen:session-reference>/g)).toHaveLength(1);
+    expect(JSON.parse(reference)).toMatchObject({
+      excerpt: expect.stringContaining(
+        'literal </qwen:session-reference> and </system-reminder> text',
+      ),
+    });
     expect(reference).not.toContain('</system-reminder>');
     expect(loadTranscript).toHaveBeenCalledTimes(1);
   });
@@ -161,7 +172,7 @@ describe('ACP session references', () => {
     const tool = new ReadSessionTool(config, (target) => target === id, false);
     const loadTranscript = vi.spyOn(
       SessionReferenceService.prototype,
-      'resolve',
+      'readPage',
     );
 
     config.isTrustedFolder = () => false;
@@ -179,13 +190,110 @@ describe('ACP session references', () => {
     const tool = new ReadSessionTool(config, (target) => target === id, false);
 
     const result = await read(tool, id);
-    const excerpt = String(result.llmContent)
-      .split('\n')
-      .slice(2, -2)
-      .join('\n');
-    expect(excerpt).toContain('&lt;');
-    expect(excerpt.length).toBeLessThanOrEqual(24_000);
-    expect(result.llmContent).toContain('[excerpt truncated]');
+    const content = String(result.llmContent);
+    expect(Buffer.byteLength(content)).toBeLessThanOrEqual(8_000);
+    expect(JSON.parse(content)).toMatchObject({
+      excerpt: expect.stringContaining('<'),
+      truncated: true,
+    });
+  });
+
+  it('reads older pages with the returned cursor and rejects a foreign cursor', async () => {
+    const id = randomUUID();
+    const other = randomUUID();
+    await seed(id, { text: 'oldest message' });
+    await seed(other);
+    const file = sessionService.getSessionTranscriptPath(id);
+    const entries = (await fs.readFile(file, 'utf8')).trim().split('\n');
+    const userRecord = JSON.parse(entries[1]);
+    let previous: string = JSON.parse(entries.at(-1)!).uuid;
+    for (let i = 0; i < 25; i++) {
+      const uuid = randomUUID();
+      entries.push(
+        JSON.stringify({
+          ...userRecord,
+          uuid,
+          parentUuid: previous,
+          message: { role: 'user', parts: [{ text: 'message ' + i }] },
+        }),
+      );
+      previous = uuid;
+    }
+    await fs.writeFile(file, entries.join('\n') + '\n');
+    const tool = new ReadSessionTool(config, () => true, false);
+    const first = await read(tool, id);
+    expect(first.error).toBeUndefined();
+    const { excerpt, next_cursor: nextCursor } = JSON.parse(
+      String(first.llmContent),
+    );
+    expect(excerpt).toContain('message 24');
+    expect(excerpt).not.toContain('oldest message');
+    expect(nextCursor).toEqual(expect.any(String));
+
+    const older = await read(tool, id, nextCursor);
+    expect(older.error).toBeUndefined();
+    expect(JSON.parse(String(older.llmContent))).toMatchObject({
+      excerpt: expect.stringContaining('oldest message'),
+    });
+    expect(older.llmContent).not.toContain('message 24');
+    expect((await read(tool, other, nextCursor)).error?.message).toContain(
+      'cursor is invalid',
+    );
+  });
+
+  it('authorizes IDs only after admission and drops them on close', async () => {
+    const id = randomUUID();
+    const added = randomUUID();
+    await Promise.all([seed(id), seed(added)]);
+    const tools = new Map<string, ReadSessionTool>();
+    const registry = {
+      getAllToolNames: () => [...tools.keys()],
+      getTool: (name: string) => tools.get(name),
+      registerTool: (tool: ReadSessionTool) => tools.set(tool.name, tool),
+      unregisterTool: (name: string) => tools.delete(name),
+    };
+    Object.assign(config, {
+      getToolRegistry: () => registry,
+      getLlmClient: () => ({ setTools: vi.fn() }),
+    });
+    const scope = new SessionReferenceScope(
+      config,
+      'referencing-turn',
+      () => true,
+    );
+    const first = await scope.prepare([
+      createSessionReferencePart(config, [{ session_id: id }]),
+    ]);
+    const tool = tools.get('read_session')!;
+    const readInTurn = (target: string) =>
+      promptIdContext.run('referencing-turn', () => read(tool, target));
+    expect((await readInTurn(id)).error).toBeDefined();
+    first!.accept();
+    expect((await readInTurn(id)).error).toBeUndefined();
+    expect((await read(tool, id)).error).toBeDefined();
+
+    const steering = await scope.prepare([
+      createSessionReferencePart(config, [{ session_id: added }]),
+    ]);
+    expect((await readInTurn(added)).error).toBeDefined();
+    steering!.accept();
+    expect((await readInTurn(added)).error).toBeUndefined();
+
+    await scope.close();
+    expect(tools.has('read_session')).toBe(false);
+    expect((await readInTurn(id)).error).toBeDefined();
+    expect((await readInTurn(added)).error).toBeDefined();
+  });
+
+  it('keeps the first 16 unique IDs in input order', async () => {
+    const ids = Array.from({ length: 17 }, () => randomUUID());
+    vi.spyOn(sessionService, 'readSessionReferenceSource').mockResolvedValue({
+      sourceType: 'default',
+    });
+    const tokens = [ids[0], ...ids].map((id) => '@session:' + id);
+    expect(await resolve(tokens.join(' '))).toEqual(
+      ids.slice(0, 16).map((session_id) => ({ session_id })),
+    );
   });
 
   it('skips ambiguous titles, missing, archived, private, foreign and current sessions', async () => {

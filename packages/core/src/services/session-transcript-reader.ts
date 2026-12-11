@@ -12,6 +12,12 @@ import {
 } from './session-sources.js';
 import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
+  SESSION_TRANSCRIPT_CURSOR_VERSION,
+  type SessionTranscriptCursorState,
+  type SessionTranscriptReadPageOptions,
+  type SessionTranscriptRecordPage,
+} from './session-transcript-page-types.js';
+import {
   clearSideRecordUnavailableCache,
   forEachAggregatedRecordFromSegments as forEachAggregatedRecordFromSegmentsInFile,
   getSideRecordUnavailableCacheStatsForTest,
@@ -229,13 +235,18 @@ import {
 } from './session-transcript-turn-projection.js';
 
 export { navigationKindForRecord };
+export { SESSION_TRANSCRIPT_CURSOR_VERSION };
+export type {
+  SessionTranscriptCursorState,
+  SessionTranscriptReadPageOptions,
+  SessionTranscriptRecordPage,
+};
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
 // record can produce several events, and a backward page may expand past
 // `limit` to keep turn and tool-call/result boundaries intact.
 export const SESSION_TRANSCRIPT_DEFAULT_LIMIT = 100;
 export const SESSION_TRANSCRIPT_MAX_LIMIT = 500;
-export const SESSION_TRANSCRIPT_CURSOR_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_TURN_INDEX_VERSION = 1 as const;
 export const SESSION_TRANSCRIPT_MAX_INDEX_BYTES = 1024 * 1024 * 1024;
 export const SESSION_TRANSCRIPT_MAX_LINE_BYTES = 32 * 1024 * 1024;
@@ -329,20 +340,6 @@ export class SessionTranscriptPageTooLargeError extends Error {
   }
 }
 
-export interface SessionTranscriptCursorState {
-  v: typeof SESSION_TRANSCRIPT_CURSOR_VERSION;
-  sessionId: string;
-  fileIdentity: SessionTranscriptFileIdentity;
-  snapshotSize: number;
-  position: number;
-  /** Omitted for legacy oldest-to-newest cursors. */
-  direction?: 'backward';
-  leafUuid: string;
-  startTime: string;
-  lastUpdated: string;
-  replay?: unknown;
-}
-
 export interface SessionTranscriptSnapshotState {
   v: typeof SESSION_TRANSCRIPT_TURN_INDEX_VERSION;
   kind: 'turn_index';
@@ -386,37 +383,6 @@ export interface SessionTranscriptTurnIndexPage {
   turns: SessionTranscriptNavigationTurn[];
   startTime?: string;
   lastUpdated?: string;
-}
-
-export interface SessionTranscriptReadPageOptions {
-  cursor?: string;
-  /** Start a forward page containing this navigation turn record. */
-  atRecordId?: string;
-  /** Freeze an explicit anchor to a turn-index snapshot. */
-  snapshot?: string;
-  /** Start a newest-to-oldest snapshot immediately before this active record. */
-  beforeRecordId?: string;
-  /** Start at the persisted tail and page newest-to-oldest. */
-  direction?: 'backward';
-  limit?: number;
-  maxBytes?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionTranscriptRecordPage {
-  sessionId: string;
-  filePath: string;
-  records: ChatRecord[];
-  gaps: HistoryGap[];
-  hasMore: boolean;
-  direction?: 'backward';
-  nextCursorState?: SessionTranscriptCursorState;
-  replay?: unknown;
-  startTime: string;
-  lastUpdated: string;
-  branchPointsByAssistantUuid?: Readonly<Record<string, string>>;
-  targetRecordId?: string;
-  hasOlder?: boolean;
 }
 
 export type SessionRestoreReplaySelection =
@@ -7054,6 +7020,14 @@ export class SessionTranscriptReader {
       signal: options.signal,
     });
     options.signal?.throwIfAborted();
+    if (options.validateFirstRecord) {
+      const [first] = await readAggregatedRecords(physicalIndex, [
+        physicalIndex.firstRecordUuid,
+      ]);
+      if (!first || !(await options.validateFirstRecord(first))) {
+        throw makeSessionTranscriptNotFoundError(sessionId);
+      }
+    }
     // The physical lines of a Managed log are the authority's wrapper records,
     // so paging that index would hand a client those envelopes as if they were
     // the conversation. Page the projection instead, the way the restore and
@@ -7143,21 +7117,17 @@ export class SessionTranscriptReader {
       direction === 'backward'
         ? nextPosition > 0
         : nextPosition < index.replayUuids.length;
-    const nextCursorState: SessionTranscriptCursorState | undefined = hasMore
-      ? {
-          v: SESSION_TRANSCRIPT_CURSOR_VERSION,
-          sessionId,
-          fileIdentity,
-          snapshotSize,
-          position: nextPosition,
-          ...(direction === 'backward'
-            ? { direction: 'backward' as const }
-            : {}),
-          leafUuid: index.leafUuid,
-          startTime: index.startTime,
-          lastUpdated: index.lastUpdated,
-        }
-      : undefined;
+    const cursorState: SessionTranscriptCursorState = {
+      v: SESSION_TRANSCRIPT_CURSOR_VERSION,
+      sessionId,
+      fileIdentity,
+      snapshotSize,
+      position,
+      ...(direction === 'backward' ? { direction } : {}),
+      leafUuid: index.leafUuid,
+      startTime: index.startTime,
+      lastUpdated: index.lastUpdated,
+    };
 
     debugLogger.debug(
       `read page session=${sessionId} position=${position} ` +
@@ -7172,7 +7142,10 @@ export class SessionTranscriptReader {
       gaps: index.gaps,
       hasMore,
       ...(direction === 'backward' ? { direction: 'backward' as const } : {}),
-      ...(nextCursorState ? { nextCursorState } : {}),
+      ...(options.includeCurrentCursor && { currentCursorState: cursorState }),
+      ...(hasMore && {
+        nextCursorState: { ...cursorState, position: nextPosition },
+      }),
       ...(backwardGoalState
         ? {
             replay: {
