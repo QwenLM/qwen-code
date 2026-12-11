@@ -9,7 +9,10 @@ import request from 'supertest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
-import { makeApp, makeQualifiedApp } from './workspace-settings.test-helpers';
+import {
+  makeApp,
+  makeQualifiedApp,
+} from './workspace-settings.test-helpers.js';
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =

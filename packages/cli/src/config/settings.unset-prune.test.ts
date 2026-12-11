@@ -201,7 +201,7 @@ describe('Settings unset and empty-parent pruning', () => {
             ? 102
             : 100,
     );
-    (fs.realpathSync as Mock).mockImplementation((p: fs.PathLike) =>
+    (fs.realpathSync as unknown as Mock).mockImplementation((p: fs.PathLike) =>
       p.toString(),
     );
     (mockFsMkdirSync as Mock).mockImplementation(() => undefined);

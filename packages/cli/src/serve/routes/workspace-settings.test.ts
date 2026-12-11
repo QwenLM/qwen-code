@@ -21,7 +21,10 @@ import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { buildAcpModelOptions } from '@qwen-code/serve/support/utils/acpModelUtils.js';
-import { makeApp, makeQualifiedApp } from './workspace-settings.test-helpers';
+import {
+  makeApp,
+  makeQualifiedApp,
+} from './workspace-settings.test-helpers.js';
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
