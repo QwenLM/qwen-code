@@ -782,7 +782,10 @@ export class ModelsConfig {
 
       const requiresRefresh = isAuthTypeChange
         ? true
-        : this.checkRequiresRefresh(previousModelId);
+        : this.checkRequiresRefresh(
+            previousModelId,
+            rollbackSnapshot.currentRegistryBaseUrl,
+          );
 
       if (this.onModelChange) {
         await this.onModelChange(
@@ -1202,7 +1205,10 @@ export class ModelsConfig {
    * - OpenAI -> Qwen OAuth: handled by switchModel(authType, modelId), always refreshes
    * - Qwen OAuth -> OpenAI: handled by switchModel(authType, modelId), always refreshes
    */
-  private checkRequiresRefresh(previousModelId: string): boolean {
+  private checkRequiresRefresh(
+    previousModelId: string,
+    previousBaseUrl?: string | null,
+  ): boolean {
     // Defensive: this method is only called after switchModel() sets currentAuthType,
     // but keep type safety for any future callsites.
     const authType = this.currentAuthType;
@@ -1221,11 +1227,14 @@ export class ModelsConfig {
     const currentModel = this.modelRegistry.getModel(
       authType,
       this._generationConfig.model || '',
-      this._generationConfig.baseUrl || undefined,
+      this.currentRegistryBaseUrl !== undefined
+        ? this.currentRegistryBaseUrl
+        : this._generationConfig.baseUrl || undefined,
     );
     const previousModel = this.modelRegistry.getModel(
       authType,
       previousModelId,
+      previousBaseUrl,
     );
 
     // If either model is not in registry, require refresh to be safe

@@ -600,6 +600,7 @@ export async function settleCrashedWakeTurnAftermath(params: {
             endedAt: Date.now(),
           },
         });
+        session.eventIngests?.get(turnId)?.wake();
         break;
       } catch (cause) {
         if (!(cause instanceof SessionTranscriptChangedError)) throw cause;
