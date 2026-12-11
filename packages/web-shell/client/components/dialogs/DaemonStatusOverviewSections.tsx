@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useState, type ReactNode } from 'react';
+import { useState } from 'react';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import type { DaemonStatusReport } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
@@ -17,6 +17,7 @@ import {
   formatPathTail,
   formatPressureRatio,
 } from './daemon-status-format';
+import { Card, Row, enumLabel } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 
 const STANDARD_LISTENER_ORDER = [
@@ -24,38 +25,6 @@ const STANDARD_LISTENER_ORDER = [
   'local-control',
   'remote-access',
 ] as const;
-
-function OverviewCard({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className={styles.card}>
-      <h3 className={styles.cardTitle}>{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function OverviewRow({
-  label,
-  value,
-  valueClassName,
-}: {
-  label: string;
-  value: ReactNode;
-  valueClassName?: string;
-}) {
-  return (
-    <div className={styles.row}>
-      <span className={styles.rowLabel}>{label}</span>
-      <span className={valueClassName ?? styles.rowValue}>{value}</span>
-    </div>
-  );
-}
 
 function pressureBadgeClass(level: string, source: string): string {
   if (level === 'critical') return styles.levelError;
@@ -92,16 +61,9 @@ export function MemoryPressureCard({
 
   const renderPressureValue = () => {
     if (!pressure) return null;
-    const levelKey = `daemon.memory.pressure.${pressure.level}`;
-    const levelLabel = t(levelKey);
-    const displayLevel = levelLabel === levelKey ? pressure.level : levelLabel;
-    const sourceKey = `daemon.memory.source.${pressure.source}`;
-    const sourceLabel = t(sourceKey);
-    const displaySource =
-      sourceLabel === sourceKey ? pressure.source : sourceLabel;
-    const modeKey = `daemon.memory.mode.${pressure.mode}`;
-    const modeLabel = t(modeKey);
-    const displayMode = modeLabel === modeKey ? pressure.mode : modeLabel;
+    const displayLevel = enumLabel(t, 'daemon.memory.pressure', pressure.level);
+    const displaySource = enumLabel(t, 'daemon.memory.source', pressure.source);
+    const displayMode = enumLabel(t, 'daemon.memory.mode', pressure.mode);
 
     return (
       <span className={styles.inlineValueGroup}>
@@ -152,19 +114,19 @@ export function MemoryPressureCard({
   };
 
   return (
-    <OverviewCard title={t('daemon.memory.title')}>
+    <Card title={t('daemon.memory.title')}>
       {pressure && (
-        <OverviewRow
+        <Row
           label={t('daemon.memory.pressure')}
           value={renderPressureValue()}
         />
       )}
-      <OverviewRow
+      <Row
         label={t('daemon.memory.mainProcess')}
         value={`${formatBytes(processMemory.rss)} / ${formatBytes(processMemory.heapUsed)}`}
       />
       {runtimeMemory && (
-        <OverviewRow
+        <Row
           label={t('daemon.memory.acpChildren')}
           value={renderChildrenRss()}
           valueClassName={styles.wrapRowValue}
@@ -172,22 +134,42 @@ export function MemoryPressureCard({
       )}
       {childHeap && (
         <>
-          <OverviewRow
+          <Row
             label={t('daemon.memory.childHeapPeak')}
-            value={`${formatBytes(childHeap.peakOldGenerationBytes)} / ${
-              childHeap.majorGcCount > 0 || childHeap.peakLiveSetBytes > 0
-                ? formatBytes(childHeap.peakLiveSetBytes)
-                : t('daemon.memory.noMajorGc')
-            }`}
+            value={
+              <span className={styles.inlineValueGroup}>
+                <span>
+                  {`${formatBytes(childHeap.peakOldGenerationBytes)} / ${
+                    childHeap.majorGcCount > 0 || childHeap.peakLiveSetBytes > 0
+                      ? formatBytes(childHeap.peakLiveSetBytes)
+                      : t('daemon.memory.noMajorGc')
+                  }`}
+                </span>
+                {/* Only part of the sampled pool may have reported a heap, so a
+                    single child's high-water mark must not read as the pool's.
+                    The denominator is `sampled`, not `activeAcpChildren`. */}
+                {children && childHeap.reported !== children.sampled && (
+                  <span className={styles.mutedMeta}>
+                    (
+                    {t('daemon.memory.heapReportedCoverage', {
+                      reported: childHeap.reported,
+                      sampled: children.sampled,
+                    })}
+                    )
+                  </span>
+                )}
+              </span>
+            }
             valueClassName={styles.wrapRowValue}
           />
-          <OverviewRow
+          {/* The backend takes these as two INDEPENDENT maxima (across a paired
+              bridge's engines, then across workspaces), so they can come from
+              different children. Name both axes as maxima instead of fusing
+              them into "count (duration)", which reads as one child's history. */}
+          <Row
             label={t('daemon.memory.childMajorGc')}
-            value={
-              childHeap.majorGcMs > 0
-                ? `${formatCount(childHeap.majorGcCount)} (${formatDurationMs(Math.round(childHeap.majorGcMs))})`
-                : formatCount(childHeap.majorGcCount)
-            }
+            value={`${formatCount(childHeap.majorGcCount)} / ${formatDurationMs(Math.round(childHeap.majorGcMs))}`}
+            valueClassName={styles.wrapRowValue}
           />
           {childHeap.unclassifiedSpaceNames.length > 0 && (
             <div className={styles.subWarning}>
@@ -205,18 +187,22 @@ export function MemoryPressureCard({
               {t('daemon.memory.insufficientMemory')}
             </div>
           )}
-          <OverviewRow
+          <Row
             label={t('daemon.memory.budget')}
-            value={`${formatMegabytes(memoryLimits.effectiveBudgetMb)} / ${formatMegabytes(memoryLimits.availableMemoryMb)} (${memoryLimits.budgetSource} · ${memoryLimits.availableMemorySource})`}
+            value={`${formatMegabytes(memoryLimits.effectiveBudgetMb)} / ${formatMegabytes(memoryLimits.availableMemoryMb)} (${enumLabel(t, 'daemon.memory.budgetSource', memoryLimits.budgetSource)} · ${enumLabel(t, 'daemon.memory.availableSource', memoryLimits.availableMemorySource)})`}
             valueClassName={styles.wrapRowValue}
           />
           {childHeapPolicy && (
             <>
-              <OverviewRow
+              <Row
                 label={t('daemon.memory.childHeapPolicy')}
-                value={childHeapPolicy.mode}
+                value={enumLabel(
+                  t,
+                  'daemon.memory.childHeapMode',
+                  childHeapPolicy.mode,
+                )}
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.memory.maxConcurrentChildren')}
                 value={
                   childHeapPolicy.maxConcurrentChildren === null
@@ -224,7 +210,7 @@ export function MemoryPressureCard({
                     : childHeapPolicy.maxConcurrentChildren
                 }
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.memory.perChildCeiling')}
                 value={
                   childHeapPolicy.perChildCeilingMb === null
@@ -232,7 +218,7 @@ export function MemoryPressureCard({
                     : formatMegabytes(childHeapPolicy.perChildCeilingMb)
                 }
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.memory.childRefusals')}
                 value={childHeapPolicy.refusals}
                 valueClassName={
@@ -245,7 +231,7 @@ export function MemoryPressureCard({
           )}
         </>
       )}
-    </OverviewCard>
+    </Card>
   );
 }
 
@@ -305,7 +291,7 @@ export function StreamOccupancyBreakdown({
         type="button"
         className={styles.subToggle}
         aria-expanded={expanded}
-        aria-controls="daemon-stream-breakdown"
+        aria-controls={expanded ? 'daemon-stream-breakdown' : undefined}
         data-daemon-stream-breakdown-toggle=""
         onClick={() => setManualExpanded(!expanded)}
       >
@@ -399,7 +385,7 @@ export function NativeScannerRow({
 
   return (
     <>
-      <OverviewRow
+      <Row
         label={t('daemon.runtime.nativeScanner')}
         value={
           <span className={`${styles.badge} ${badgeClass}`}>{statusText}</span>
@@ -433,7 +419,7 @@ export function WorkspacesCard({
   if (!workspaces || workspaces.length === 0) return null;
 
   return (
-    <OverviewCard
+    <Card
       title={t('daemon.workspaces.titleCount', { count: workspaces.length })}
     >
       <ul className={styles.itemList}>
@@ -466,7 +452,7 @@ export function WorkspacesCard({
           </li>
         ))}
       </ul>
-    </OverviewCard>
+    </Card>
   );
 }
 
@@ -479,7 +465,7 @@ export function ChannelWorkersCard({
   if (!workers || workers.length === 0) return null;
 
   return (
-    <OverviewCard
+    <Card
       title={t('daemon.channelWorkers.titleCount', { count: workers.length })}
     >
       <ul className={styles.itemList}>
@@ -545,7 +531,7 @@ export function ChannelWorkersCard({
           );
         })}
       </ul>
-    </OverviewCard>
+    </Card>
   );
 }
 
@@ -576,7 +562,7 @@ export function StaticConfigCollapsibleSection({
         type="button"
         className={styles.collapsibleHeader}
         aria-expanded={expanded}
-        aria-controls="daemon-config-panel"
+        aria-controls={expanded ? 'daemon-config-panel' : undefined}
         data-daemon-config-toggle=""
         onClick={() => setExpanded((prev) => !prev)}
       >
@@ -600,8 +586,8 @@ export function StaticConfigCollapsibleSection({
       {expanded && (
         <div id="daemon-config-panel" className={styles.collapsibleBody}>
           <div className={styles.grid}>
-            <OverviewCard title={t('daemon.security.title')}>
-              <OverviewRow
+            <Card title={t('daemon.security.title')}>
+              <Row
                 label={t('daemon.security.token')}
                 value={
                   security.tokenConfigured
@@ -609,7 +595,7 @@ export function StaticConfigCollapsibleSection({
                     : t('daemon.security.notConfigured')
                 }
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.security.requireAuth')}
                 value={
                   security.requireAuth
@@ -617,7 +603,7 @@ export function StaticConfigCollapsibleSection({
                     : t('common.disabled')
                 }
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.security.loopback')}
                 value={
                   security.loopbackBind
@@ -625,11 +611,11 @@ export function StaticConfigCollapsibleSection({
                     : t('common.disabled')
                 }
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.security.allowOrigin')}
                 value={security.allowOriginMode}
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.security.shell')}
                 value={
                   security.sessionShellCommandEnabled
@@ -637,26 +623,26 @@ export function StaticConfigCollapsibleSection({
                     : t('common.disabled')
                 }
               />
-            </OverviewCard>
+            </Card>
 
-            <OverviewCard title={t('daemon.limits.title')}>
-              <OverviewRow
+            <Card title={t('daemon.limits.title')}>
+              <Row
                 label={t('daemon.limits.maxSessions')}
                 value={formatLimit(limits.maxSessions)}
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.limits.maxPendingPrompts')}
                 value={formatLimit(limits.maxPendingPromptsPerSession)}
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.limits.maxConnections')}
                 value={formatLimit(limits.listenerMaxConnections)}
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.limits.eventRing')}
                 value={limits.eventRingSize}
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.limits.promptDeadline')}
                 value={
                   limits.promptDeadlineMs === null
@@ -664,13 +650,13 @@ export function StaticConfigCollapsibleSection({
                     : formatDurationMs(limits.promptDeadlineMs)
                 }
               />
-              <OverviewRow
+              <Row
                 label={t('daemon.limits.sessionIdle')}
                 value={formatDurationMs(limits.sessionIdleTimeoutMs)}
               />
-            </OverviewCard>
+            </Card>
 
-            <OverviewCard
+            <Card
               title={
                 capabilities.features.length > 0
                   ? t('daemon.capabilities.titleCount', {
@@ -690,7 +676,7 @@ export function StaticConfigCollapsibleSection({
                   ))}
                 </div>
               )}
-            </OverviewCard>
+            </Card>
           </div>
         </div>
       )}

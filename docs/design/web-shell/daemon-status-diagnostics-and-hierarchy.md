@@ -43,7 +43,10 @@ Status: Implemented and verified. Baseline: `origin/main` `0b8cc44f857` (2026-12
 
 To keep `DaemonStatusDialog.tsx` small, readable, and conflict-free:
 
-- `packages/web-shell/client/components/dialogs/daemon-status-format.ts`: Pure formatting and extraction utilities (`formatUptime`, `formatDurationMs`, `formatBytes`, `formatMegabytes`, `formatCount`, `formatPercent`, `formatPressureRatio`, `formatPathTail`, `formatRelativeAge`, `channelWorkerState`, `extractProblemCells`).
+- `packages/web-shell/client/components/dialogs/daemon-status-format.ts`: Pure formatting and extraction utilities (`formatUptime`, `formatDurationMs`, `formatBytes`, `formatMegabytes`, `formatCount`, `formatPercent`, `formatPressureRatio`, `formatPathTail`, `resolveRelativeAnchorMs`, `formatRelativeAge`, `channelWorkerState`, `extractProblemCells`).
+- `packages/web-shell/client/components/dialogs/daemon-status-ui.tsx`: The single presentation shell shared by all three views — `Card`, `Row`, `InfoHint`, the one `levelClass` level→badge map, and `enumLabel` for backend enum tokens. Sharing it is what keeps a report level from rendering in two different colours across tabs.
+- `packages/web-shell/client/components/dialogs/daemon-status-messages.ts`: The five `DAEMON_STATUS_MESSAGES_*` packs (`EN`, `ZH`, `ZH_TW`, `RU`, `AR`) that the locale catalogs spread. **This is where a new `daemon.*` label belongs** — editing `i18n-*.ts` directly bypasses the packs and the stub below.
+- `packages/web-shell/client/components/dialogs/daemon-status-messages.transcript-stub.ts`: Empty exports of the same names, substituted for the catalog in transcript builds via the `TRANSCRIPT_STUBS` entry in `packages/web-shell/vite.lib.config.ts`, so exported session HTML does not carry the interactive catalog. The export sets must stay in sync; `daemon-status-transcript-stub.test.ts` pins both the mapping and the export-set parity.
 - `packages/web-shell/client/components/dialogs/DaemonStatusOverviewSections.tsx`: Dedicated Overview subcomponents (`MemoryPressureCard`, `StreamOccupancyBreakdown`, `NativeScannerRow`, `WorkspacesCard`, `ChannelWorkersCard`, `StaticConfigCollapsibleSection`).
 - `packages/web-shell/client/components/dialogs/DaemonStatusDiagnosticsDetail.tsx`: Extracted and enhanced `FullDetail` view covering `Logging & startup`, enhanced `Sessions`, `Workspace Diagnostics`, and `Auth`.
 - `packages/web-shell/client/components/dialogs/DaemonStatusDialog.tsx`: Integrates collapsible connection controls, primary-first Overview ordering, and delegates rendering to the extracted modules while leaving toolbar, overload card, polling, `InfoHint`, and `MetricsCharts` untouched.
@@ -62,7 +65,10 @@ To keep `DaemonStatusDialog.tsx` small, readable, and conflict-free:
   - When `activeAcpChildren > 0` and `(!children || children.sampled === 0)`, explicitly displays "Not sampled (`0 / N`)" so operators never mistake unsampled children for `0 B`.
   - When `children.sampled > 0`, displays `formatBytes(children.rssBytes)` paired with the sampling coverage (`sampled / activeAcpChildren`).
 - **Child heap high-water marks (`children.heap`)**:
-  - Rendered only when non-null: displays `peakOldGenerationBytes`, `peakLiveSetBytes` (annotated when `majorGcCount === 0 && peakLiveSetBytes === 0` so an unobserved major GC is not read as a measured zero), `majorGcCount` (with `majorGcMs` when positive), and a warning note if `unclassifiedSpaceNames` is non-empty.
+  - Rendered only when non-null: displays `peakOldGenerationBytes`, `peakLiveSetBytes` (annotated when `majorGcCount === 0 && peakLiveSetBytes === 0` so an unobserved major GC is not read as a measured zero), and a warning note if `unclassifiedSpaceNames` is non-empty.
+  - When `heap.reported !== children.sampled`, the peak row is annotated `(reported/sampled)` — the denominator is `sampled`, not `activeAcpChildren` — so one child's high-water mark is not read as the pool's.
+  - `majorGcCount` and `majorGcMs` are two **independent** maxima (across a paired bridge's engines, then across workspaces), so the row is labelled `Child major GC (max count / max time)` and renders `count / time` rather than fusing them into `count (time)`.
+- **Enum localization**: the pressure basis/mode, `budgetSource` (`flag`/`derived`), `availableMemorySource` (`constrained`/`host`) and `childHeap.mode` (`off`/`observe`/`admit`/`enforce`) all go through `enumLabel`, which falls back to the raw token when a newer daemon sends a value this build has no label for.
 - **Memory budget and child admission policy (`limits.memory`)**:
   - Displays a prominent warning callout when `insufficientMemory === true`.
   - Displays `effectiveBudgetMb / availableMemoryMb` with source indicators (`budgetSource`, `availableMemorySource`).
@@ -94,7 +100,8 @@ To keep `DaemonStatusDialog.tsx` small, readable, and conflict-free:
 
 #### Logging & Startup Card
 
-- Rendered at the top of the Diagnostics tab whenever `daemon` carries any logging field (`logHealth`, `logMode`, `logPath`, `logIssues`, `logDroppedRecords`, `logDroppedBytes`) or `daemon.startup`. Omitted for older daemons sending neither.
+- Rendered at the top of the Diagnostics tab whenever `daemon` carries any logging field (`logHealth`, `logMode`, `logPath`, `logIssues`, `logDroppedRecords`, `logDroppedBytes`) or a populated `daemon.startup`. Omitted for older daemons sending neither.
+- Sourced from `(fullReport ?? report).daemon` and rendered **outside** the `fullReport?.full` gate: `logHealth`/`logMode` are summary fields, and a degraded daemon is exactly when the `detail=full` fetch times out. The `detail=full`-only rows keep their own `!== undefined` guards.
 - Closes the `daemon_log_degraded` UX contract gap by displaying log health badge (`ok` / `degraded`), log mode, front-truncated log path with hover full path, dropped records/bytes (highlighted when `> 0`), and all `logIssues` codes.
 - When `daemon.startup` is present, displays `processToListenMs`, `runQwenServeToListenMs`, and `preheat` status badge, duration, and error message.
 
@@ -109,7 +116,9 @@ To keep `DaemonStatusDialog.tsx` small, readable, and conflict-free:
 
 - **First-screen ordering**: Health and live runtime cards appear first (`Runtime`, `Memory & pressure`, `Transport`, `Daemon`, `Workspaces`, `Channel workers`).
 - **Connection card collapse/auto-expand**:
-  - When `!connectionsOnly && !connectionFailed`, the Connections card renders compactly (current target, connection state, and a `Change connection` button with `aria-expanded`) after the primary live cards; expanding reveals saved connections and the target/token form. Collapsing retires any in-flight same-target probe.
+  - When `!connectionsOnly && !connectionFailed`, the Connections card renders compactly (current target, connection state, and a `Change connection` button with `aria-expanded`) after the primary live cards; expanding reveals saved connections and the target/token form. Collapsing retires any in-flight same-target probe and clears a shown validation error.
+  - **Expansion is latched, never derived.** A force-open condition (outage, failed poll, typed error) sets `connectionExpanded` and it stays set when the condition clears; only `Hide` closes it. Deriving visibility from `connectionFailed` alone unmounted the form on the recovery edge mid-entry, dropping focus and the rest of a typed token.
+  - **One DOM slot, promoted with CSS.** The card is always the last grid child and gets `.connectionCardFirst` (`order: -1`) while failed. Rendering it in two mutually exclusive slots remounted every unkeyed sibling on a poll flip, losing focus, typed input, card expansion and scroll.
   - When `connectionFailed` (offline, load failure, or stale poll error) or `connectionsOnly` (`DaemonConnectionsSettings`), the connection controls remain expanded by default (and when `connectionFailed` on Overview, the card moves to the front of the grid so repair is immediate).
   - Outside `StandaloneContext`, neither toggle nor form is rendered.
 - **Collapsible static configuration section**:
@@ -121,6 +130,10 @@ To keep `DaemonStatusDialog.tsx` small, readable, and conflict-free:
 - **File-size ratchet and merge isolation**: Extracting pure helpers and UI sections into sibling files keeps `DaemonStatusDialog.tsx` well below `scripts/ts-file-size-ratchet.json` limits and prevents textual conflicts with parallel PR 1 (toolbar/polling) and PR 3 (`SvgLineChart` / `MetricsCharts`).
 - **Existing test assertions**: Existing unit tests that directly queried `#daemon-connection-address` / `#daemon-connection-token` in healthy connected mode or asserted on `Limits`/`Capabilities` content without expanding must be updated to click the explicit expand triggers first, while preserving full coverage of probe abort/timeout/token safety and auto-expand on failure.
 - **RTL and Traditional Chinese constraints**: All new CSS rules use logical properties and leave existing `.slowRoutes*` RTL contracts untouched. `zh-TW` entries must pass the `SIMPLIFIED_ONLY_GLYPHS` corpus test in `i18n.test.ts`.
+- **Disclosure ARIA**: `aria-controls` is set only while expanded, at all three toggles (config section, stream breakdown, connection switcher); a collapsed toggle must not advertise an IDREF to an unmounted panel.
+- **Locale-independent numbers**: `formatCount` groups explicitly rather than via `toLocaleString()`, which follows the host OS locale; `formatDurationMs` truncates sub-minute values (rounding printed 59_999 ms as `60.0s`), and `formatMegabytes` picks the unit from the rounded value (1023.6 MB is `1.0 GB`, not `1024 MB`).
+- **Arabic counted titles**: `featuresCount`, `workspaces.titleCount` and `channelWorkers.titleCount` route through the repo's `arPlural` CLDR helper — a real daemon advertises 60–157 features, which is the `many` class requiring a singular counted noun.
+- **Listener dimension naming**: the per-listener breakdown groups by listener identity (`primary` / `local-control` / `remote-access`), so the zh-CN/zh-TW headings name the listener, not a port.
 - **ErrorBoundary preservation**: Extracting `FullDetail` into `DaemonStatusDiagnosticsDetail` retains the Diagnostics tab's `ErrorBoundary` isolation so malformed `detail=full` payloads still contain crashes to the Diagnostics tab.
 
 ## Validation Plan and Acceptance Criteria

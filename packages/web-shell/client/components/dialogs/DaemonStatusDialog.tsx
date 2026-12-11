@@ -71,7 +71,11 @@ import {
   StreamOccupancyBreakdown,
   WorkspacesCard,
 } from './DaemonStatusOverviewSections';
-import { DaemonStatusDiagnosticsDetail } from './DaemonStatusDiagnosticsDetail';
+import {
+  DaemonStatusDiagnosticsDetail,
+  LogsAndStartupCard,
+} from './DaemonStatusDiagnosticsDetail';
+import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
 
@@ -130,79 +134,6 @@ const CONNECTION_STATUS_KEYS = {
   connected: 'daemon.connection.status.connected',
   error: 'daemon.connection.status.error',
 } as const;
-
-function levelClass(
-  level: DaemonStatusReportLevel | 'unavailable',
-): string | undefined {
-  switch (level) {
-    case 'ok':
-      return styles.levelOk;
-    case 'warning':
-      return styles.levelWarning;
-    case 'error':
-      return styles.levelError;
-    default:
-      return styles.levelUnavailable;
-  }
-}
-
-function Row({ label, value }: { label: string; value: ReactNode }) {
-  return (
-    <div className={styles.row}>
-      <span className={styles.rowLabel}>{label}</span>
-      <span className={styles.rowValue}>{value}</span>
-    </div>
-  );
-}
-
-// Self-documenting metric: an ⓘ affordance next to a chart title whose hover /
-// focus reveals a plain-language explanation (what it measures, its unit, and
-// what's normal). The button's `aria-label` carries the text to assistive tech,
-// so the visual bubble is `aria-hidden` to avoid a double read. Purpose: cut the
-// "what does this mean / why two 'errors'?" support questions the dense metrics
-// tab otherwise generates.
-function InfoHint({ text }: { text: string }) {
-  return (
-    <span className={styles.infoHint}>
-      <button type="button" className={styles.infoHintButton} aria-label={text}>
-        <span aria-hidden="true">ⓘ</span>
-      </button>
-      <span aria-hidden="true" className={styles.infoHintTip}>
-        {text}
-      </span>
-    </span>
-  );
-}
-
-function Card({
-  title,
-  help,
-  children,
-}: {
-  title: string;
-  help?: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className={styles.card}>
-      {/* Keep the ⓘ a SIBLING of the heading, not a child: the accessible-name
-          algorithm folds a descendant button's `aria-label` (the whole help
-          sentence) into the heading name, so a nested hint would make screen
-          readers announce "Model API health Each failed attempt = 1 error…"
-          in the heading rotor. The flex header preserves the visual inline
-          layout. Cards without help keep the bare heading. */}
-      {help ? (
-        <div className={styles.cardHeader}>
-          <h3 className={styles.cardTitle}>{title}</h3>
-          <InfoHint text={help} />
-        </div>
-      ) : (
-        <h3 className={styles.cardTitle}>{title}</h3>
-      )}
-      {children}
-    </section>
-  );
-}
 
 // Bottleneck-analysis dashboard: the daemon samples load, throughput, latency,
 // resource pressure, and token burn into one time-bucketed series, so these
@@ -725,7 +656,7 @@ function DaemonStatusDialogInner({
   const [connectionToken, setConnectionToken] = useState('');
   const [connectionError, setConnectionError] = useState('');
   const [connectBusy, setConnectBusy] = useState(false);
-  const [connectionExpanded, setConnectionExpanded] = useState(false);
+  const [connectionExpanded, setConnectionExpanded] = useState(connectionsOnly);
   const [savedConnections, setSavedConnections] = useState(
     readRemoteConnections,
   );
@@ -872,6 +803,16 @@ function DaemonStatusDialogInner({
       : report
         ? Boolean(summary.error && summary.report)
         : Boolean(error));
+  // Latch, never derive: a force-open condition (outage, failed poll, typed
+  // error) opens the switcher and it STAYS open when the condition clears.
+  // Deriving visibility from `connectionFailed` alone unmounted the form on the
+  // recovery edge mid-entry, dropping focus and leaving an armed probe whose
+  // late response could still navigate. Only Hide closes it.
+  const forceConnectionOpen =
+    connectionsOnly || connectionFailed || Boolean(connectionError);
+  useEffect(() => {
+    if (forceConnectionOpen) setConnectionExpanded(true);
+  }, [forceConnectionOpen]);
   const savedConnectionList = savedConnections.length > 0 && (
     <div
       role="group"
@@ -907,13 +848,16 @@ function DaemonStatusDialogInner({
       ))}
     </div>
   );
-  const showConnectionControls =
-    connectionsOnly ||
-    connectionFailed ||
-    connectionExpanded ||
-    Boolean(connectionError);
+  const showConnectionControls = forceConnectionOpen || connectionExpanded;
   const connectionCard = (
-    <Card title={t('daemon.connection.title')}>
+    <Card
+      title={t('daemon.connection.title')}
+      // One stable DOM slot, promoted visually with CSS `order` while failed.
+      // Rendering it in two mutually exclusive slots remounted every unkeyed
+      // sibling on a poll flip, so focus, typed input, card expansion and
+      // scroll were all lost.
+      className={connectionFailed ? styles.connectionCardFirst : undefined}
+    >
       <Row label={t('daemon.connection.target')} value={workspace.baseUrl} />
       <Row
         label={t('daemon.connection.state')}
@@ -930,7 +874,9 @@ function DaemonStatusDialogInner({
             variant="outline"
             size="sm"
             aria-expanded={showConnectionControls}
-            aria-controls="daemon-connection-controls"
+            aria-controls={
+              showConnectionControls ? 'daemon-connection-controls' : undefined
+            }
             data-daemon-connection-toggle=""
             onClick={() => {
               if (showConnectionControls) {
@@ -1408,8 +1354,6 @@ function DaemonStatusDialogInner({
           className={styles.overviewPanel}
         >
           <div className={styles.grid}>
-            {connectionFailed && connectionCard}
-
             <Card title={t('daemon.runtime.title')}>
               {/* The counters below read as plausible zeros while the daemon
                 runtime is still coming up or has failed; call that out so they
@@ -1623,7 +1567,7 @@ function DaemonStatusDialogInner({
 
             <ChannelWorkersCard workers={runtime.channelWorkers} />
 
-            {!connectionFailed && connectionCard}
+            {connectionCard}
           </div>
 
           <StaticConfigCollapsibleSection
@@ -1700,19 +1644,30 @@ function DaemonStatusDialogInner({
               <div className={styles.empty}>{t('daemon.details.failed')}</div>
             }
           >
-            {fullReport?.full ? (
-              <DaemonStatusDiagnosticsDetail report={fullReport} />
-            ) : full.loading ? (
-              <div className={styles.empty}>{t('daemon.details.loading')}</div>
-            ) : full.error ? (
-              <div className={styles.empty}>
-                {t('daemon.details.failed')}: {full.error.message}
-              </div>
-            ) : (
-              // Fetch resolved but the daemon omitted the `full` section — don't
-              // hang on the loading placeholder forever.
-              <div className={styles.empty}>{t('daemon.details.failed')}</div>
-            )}
+            <div className={styles.diagnosticsPanel}>
+              {/* Outside the full-only gate on purpose: `logHealth`/`logMode`
+                  ship in the summary, and a degraded daemon is exactly when the
+                  detail=full fetch times out. Gating this card on `full` left
+                  the operator at "Failed to load diagnostics" after the summary
+                  issue told them to inspect full status. Full-only rows keep
+                  their own undefined guards. */}
+              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              {fullReport?.full ? (
+                <DaemonStatusDiagnosticsDetail report={fullReport} />
+              ) : full.loading ? (
+                <div className={styles.empty}>
+                  {t('daemon.details.loading')}
+                </div>
+              ) : full.error ? (
+                <div className={styles.empty}>
+                  {t('daemon.details.failed')}: {full.error.message}
+                </div>
+              ) : (
+                // Fetch resolved but the daemon omitted the `full` section —
+                // don't hang on the loading placeholder forever.
+                <div className={styles.empty}>{t('daemon.details.failed')}</div>
+              )}
+            </div>
           </ErrorBoundary>
         </div>
       )}

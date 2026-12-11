@@ -252,6 +252,23 @@ const { StandaloneContext } = await import('../../config/standalone');
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
+function dialogElement(
+  language: 'en' | 'zh-CN' = 'en',
+  onChangeTarget?: (daemonOrigin: string, token?: string) => void,
+  standalone = true,
+  availability?: ReturnType<typeof offlineDaemon>['availability'],
+) {
+  return (
+    <DaemonAvailabilityContext.Provider value={availability}>
+      <StandaloneContext.Provider value={standalone}>
+        <I18nProvider language={language}>
+          <DaemonStatusDialog onChangeTarget={onChangeTarget} />
+        </I18nProvider>
+      </StandaloneContext.Provider>
+    </DaemonAvailabilityContext.Provider>
+  );
+}
+
 function mount(
   language: 'en' | 'zh-CN' = 'en',
   onChangeTarget?: (daemonOrigin: string, token?: string) => void,
@@ -263,13 +280,23 @@ function mount(
   root = createRoot(container);
   act(() => {
     root!.render(
-      <DaemonAvailabilityContext.Provider value={availability}>
-        <StandaloneContext.Provider value={standalone}>
-          <I18nProvider language={language}>
-            <DaemonStatusDialog onChangeTarget={onChangeTarget} />
-          </I18nProvider>
-        </StandaloneContext.Provider>
-      </DaemonAvailabilityContext.Provider>,
+      dialogElement(language, onChangeTarget, standalone, availability),
+    );
+  });
+}
+
+// Re-render into the SAME root, so a hook-state change (a poll flip) exercises
+// React's reconciliation instead of a fresh mount. A remount would hide exactly
+// the focus/node-identity regressions these tests exist to catch.
+function rerender(
+  language: 'en' | 'zh-CN' = 'en',
+  onChangeTarget?: (daemonOrigin: string, token?: string) => void,
+  standalone = true,
+  availability?: ReturnType<typeof offlineDaemon>['availability'],
+) {
+  act(() => {
+    root!.render(
+      dialogElement(language, onChangeTarget, standalone, availability),
     );
   });
 }
@@ -1054,6 +1081,42 @@ describe('DaemonStatusDialog', () => {
     expect(text).not.toContain('unavailable');
   });
 
+  // R1-1: the level->badge map is shared by the Overview rollup and the
+  // Diagnostics section/cell badges. Pin it by CLASS in both consumers, so
+  // re-pointing a level in the single map cannot pass on translated text alone.
+  it.each([
+    ['ok', 'levelOk'],
+    ['warning', 'levelWarning'],
+    ['error', 'levelError'],
+    ['unavailable', 'levelUnavailable'],
+  ] as const)(
+    'paints the %s workspace section badge via the shared map',
+    (status, cls) => {
+      fullState = {
+        report: {
+          ...fullReport,
+          full: {
+            ...fullReport.full,
+            workspace: {
+              preflight: { status, durationMs: 5 },
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      mount();
+      openDiagnostics();
+      const row = Array.from(container!.querySelectorAll('div')).find(
+        (d) =>
+          d.textContent?.startsWith(
+            `${status === 'ok' ? 'OK' : status === 'warning' ? 'Warning' : status === 'error' ? 'Error' : 'Unavailable'}preflight`,
+          ) === true,
+      )!;
+      expect(row.innerHTML).toContain(cls);
+    },
+  );
+
   it('fetches both summary and full detail; diagnostics live under the Diagnostics tab', () => {
     mount();
     // Both detail levels are requested up front; there is no user-facing
@@ -1669,10 +1732,16 @@ describe('DaemonStatusDialog', () => {
     expect(
       container!.querySelector('#daemon-connection-address'),
     ).not.toBeNull();
-    const overviewCardTitles = Array.from(
-      container!.querySelectorAll('#daemon-tabpanel-overview h3'),
-    ).map((h) => h.textContent);
-    expect(overviewCardTitles[0]).toBe('Connections');
+    // Promotion is visual (CSS `order`), not a second DOM slot: moving the card
+    // between slots remounted every unkeyed sibling and dropped focus/typing.
+    const cards = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview > div > section'),
+    );
+    const connectionCard = cards.find(
+      (c) => c.querySelector('h3')?.textContent === 'Connections',
+    )!;
+    expect(connectionCard.className).toContain('connectionCardFirst');
+    expect(cards[cards.length - 1]).toBe(connectionCard);
   });
 
   it('shows the pure loading state before any report arrives', () => {
@@ -4084,13 +4153,23 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('128.0 MB');
     expect(text).toContain('2/3 sampled');
     expect(text).toContain('96.0 MB / 64.0 MB');
-    expect(text).toContain('5 (140ms)');
+    // Two INDEPENDENT maxima, named as such — never fused into "5 (140ms)".
+    expect(text).toContain('Child major GC (max count / max time)5 / 140ms');
+    expect(text).not.toContain('5 (140ms)');
     expect(text).toContain('Unclassified heap spaces: new_lo_space');
     expect(text).toContain('Insufficient memory to model child heap partition');
-    expect(text).toContain('4 GB / 16 GB (derived · constrained)');
+    expect(text).toContain('4 GB / 16 GB (derived · cgroup limit)');
     expect(text).toContain('admit');
     expect(text).toContain('1 GB');
+    expect(text).toContain('Max concurrent children4');
     expect(text).toContain('Child spawn refusals2');
+    // `refusals > 0` is the only warning cue for refused spawns.
+    const refusalRow = Array.from(container!.querySelectorAll('div')).find(
+      (d) => d.textContent === 'Child spawn refusals2',
+    )!;
+    expect(refusalRow.querySelector('span:last-child')!.className).toContain(
+      'warningValue',
+    );
     // Legacy Runtime-card memory row is replaced by the dedicated Memory card.
     expect(text).not.toContain('Memory (RSS / heap)');
   });
@@ -4518,7 +4597,12 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('write_failed');
     expect(text).toContain('850ms');
     expect(text).toContain('420ms');
-    expect(text).toContain('failed');
+    // Scope to the preheat badge: the sibling `write_failed` log-issue chip
+    // would satisfy a whole-dialog `toContain('failed')` on its own.
+    const preheatBadge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === 'failed',
+    )!;
+    expect(preheatBadge.className).toContain('levelError');
     expect(text).toContain('(310ms)');
     expect(text).toContain('acp spawn ENOENT');
     expect(text).toContain('Rich Session');
@@ -4546,7 +4630,10 @@ describe('DaemonStatusDialog', () => {
 
   it('collapses Connection form and Configuration section when healthy, and retires in-flight probes on hide', async () => {
     const onChangeTarget = vi.fn();
-    const { fetchMock, wasAborted, resolveProbe } = mountPendingProbe(true);
+    // Signal-respecting: the abort REJECTS the fetch, so `.then` never runs and
+    // a late-response assertion here would be unreachable. The ownership guard
+    // gets its own deferred-stub test below.
+    const { fetchMock, wasAborted } = mountPendingProbe(true);
     try {
       mount('en', onChangeTarget);
       const connToggle = container!.querySelector<HTMLButtonElement>(
@@ -4587,9 +4674,6 @@ describe('DaemonStatusDialog', () => {
       expect(wasAborted()).toBe(true);
       expect(connToggle.getAttribute('aria-expanded')).toBe('false');
       expect(container!.querySelector('#daemon-connection-address')).toBeNull();
-      await act(async () => {
-        resolveProbe({ ok: true, status: 200 });
-      });
       expect(onChangeTarget).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
@@ -4775,5 +4859,696 @@ describe('DaemonStatusDialog', () => {
     expect(container!.textContent ?? '').toContain('640ms');
     expect(container!.textContent ?? '').toContain('succeeded');
     expect(container!.textContent ?? '').toContain('(210ms)');
+  });
+
+  // R1-2: both conjuncts of the toggle gate must be pinned by ABSENCE, not by
+  // the address input being null (the healthy collapsed default satisfies that
+  // too, so deleting `standalone &&` used to stay green).
+  it('renders no connection toggle outside the standalone shell', () => {
+    mount('en', undefined, false);
+    expect(container!.textContent).toContain('http://localhost:4170');
+    expect(
+      container!.querySelector('[data-daemon-connection-toggle]'),
+    ).toBeNull();
+    expect(container!.querySelector('#daemon-connection-address')).toBeNull();
+  });
+
+  it('renders no connection toggle on the Connections settings page', () => {
+    mountConnections();
+    // The form is always visible there, so a toggle would be a permanent
+    // "Hide" button that hides nothing.
+    expect(
+      container!.querySelector('[data-daemon-connection-toggle]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('#daemon-connection-address'),
+    ).not.toBeNull();
+  });
+
+  // R1-3: a positive `toContain` cannot notice a DUPLICATED row. Count the
+  // single-workspace label, and pin the companion arm where the legacy rows
+  // must still render.
+  it('renders the primary channel worker exactly once when per-workspace workers are reported', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          channelWorker: {
+            enabled: true,
+            state: 'running',
+            channels: ['dingtalk'],
+          },
+          channelWorkers: [
+            {
+              workspaceId: 'ws-a',
+              workspaceCwd: '/srv/a',
+              primary: true,
+              enabled: true,
+              state: 'running',
+              channels: ['dingtalk'],
+            },
+          ],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const runtimeCard = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview section'),
+    ).find((s) => s.querySelector('h3')?.textContent === 'Runtime')!;
+    expect(runtimeCard.textContent).not.toContain('Channel worker');
+    expect(runtimeCard.textContent).not.toContain('Connected channels');
+    expect(container!.textContent).toContain('Channel workers (1)');
+  });
+
+  it('keeps the legacy single-workspace worker rows when channelWorkers is empty', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          channelWorker: {
+            enabled: true,
+            state: 'running',
+            channels: ['dingtalk', 'feishu'],
+            restartCount: 2,
+          },
+          channelWorkers: [],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('Channel workerrunning');
+    // The single-workspace connected-channels row is the ONLY place a
+    // single-workspace daemon's channels appear.
+    expect(text).toContain('Connected channelsdingtalk, feishu');
+    expect(text).toContain('Worker restarts2');
+    expect(text).not.toContain('Channel workers (');
+  });
+
+  // R1-4 (Critical): a poll flip must not remount the form. Latched expansion +
+  // one DOM slot keep the token input node, focus and typed value intact in
+  // BOTH directions, and Hide remains the only way to close it.
+  it('keeps a force-opened connection form mounted across poll-error recovery', () => {
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    // Starts COLLAPSED: the operator never expanded it, so only the latch can
+    // keep it open once the failure clears.
+    expect(container!.querySelector('#daemon-connection-token')).toBeNull();
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: new Error('poll failed'),
+    };
+    rerender();
+    const forced = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-token',
+    )!;
+    expect(forced).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(forced, 'secret-');
+      forced.dispatchEvent(new Event('input', { bubbles: true }));
+      forced.focus();
+    });
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    rerender();
+    // Without the latch the recovery edge unmounts the form mid-entry.
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token'),
+    ).toBe(forced);
+    expect(document.activeElement).toBe(forced);
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token')!
+        .value,
+    ).toBe('secret-');
+  });
+
+  it('keeps the connection token input mounted and focused across poll-error flips in both directions', () => {
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    openConnectionForm();
+    const token = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-token',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(token, 'secret-');
+      token.dispatchEvent(new Event('input', { bubbles: true }));
+      token.focus();
+    });
+    expect(document.activeElement).toBe(token);
+    const runtimeCardBefore = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview section'),
+    ).find((s) => s.querySelector('h3')?.textContent === 'Runtime')!;
+
+    // healthy -> failed
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: new Error('poll failed'),
+    };
+    rerender();
+    const tokenAfterFail = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-token',
+    )!;
+    expect(tokenAfterFail).toBe(token);
+    expect(document.activeElement).toBe(token);
+    const runtimeCardAfter = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview section'),
+    ).find((s) => s.querySelector('h3')?.textContent === 'Runtime')!;
+    expect(runtimeCardAfter).toBe(runtimeCardBefore);
+    // Keystrokes after the flip still reach the controlled input.
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(tokenAfterFail, 'secret-tail');
+      tokenAfterFail.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token')!
+        .value,
+    ).toBe('secret-tail');
+
+    // failed -> healthy: the latch keeps the form open instead of unmounting it
+    // mid-entry.
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    rerender();
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token'),
+    ).toBe(token);
+    expect(document.activeElement).toBe(token);
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token')!
+        .value,
+    ).toBe('secret-tail');
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-connection-toggle]',
+    )!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toContain('Hide');
+  });
+
+  it('lets Hide retire an armed probe that survived a poll-error recovery', async () => {
+    const onChangeTarget = vi.fn();
+    const { fetchMock, wasAborted } = mountPendingProbe(true);
+    try {
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: undefined,
+      };
+      mount('en', onChangeTarget);
+      const token = typeToken('good-token');
+      await submitConnect(token);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: new Error('poll failed'),
+      };
+      rerender('en', onChangeTarget);
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: undefined,
+      };
+      rerender('en', onChangeTarget);
+      // Still mounted, so the operator can still abandon the probe.
+      expect(
+        container!.querySelector('#daemon-connection-token'),
+      ).not.toBeNull();
+      expect(wasAborted()).toBe(false);
+      act(() => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-connection-toggle]')!
+          .click();
+      });
+      expect(wasAborted()).toBe(true);
+      expect(onChangeTarget).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // R2-5: the ownership guard needs a stub that IGNORES the signal, so the late
+  // response actually reaches `.then` after Hide retired the probe.
+  it('ignores a late probe response that lands after Hide', async () => {
+    const onChangeTarget = vi.fn();
+    const { fetchMock, resolveProbe } = mountPendingProbe(false);
+    try {
+      mount('en', onChangeTarget);
+      const token = typeToken('good-token');
+      await submitConnect(token);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      act(() => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-connection-toggle]')!
+          .click();
+      });
+      await act(async () => {
+        resolveProbe({ ok: true, status: 200 });
+      });
+      expect(onChangeTarget).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // R2-5: hiding must also clear a shown validation error.
+  it('clears the connection error when the switcher is hidden', () => {
+    mount();
+    openConnectionForm();
+    const address = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-address',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(address, 'file:///tmp/daemon');
+      address.dispatchEvent(new Event('input', { bubbles: true }));
+      address
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(container!.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-daemon-connection-toggle]')!
+        .click();
+    });
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  // R1-5: a degraded summary whose detail=full fetch failed must still show the
+  // log health/mode it already has, instead of only "Failed to load diagnostics".
+  it('renders log health from the summary when the full detail fetch failed', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        daemon: {
+          ...summaryReport.daemon,
+          logHealth: 'degraded',
+          logMode: 'fallback',
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: undefined,
+      loading: false,
+      error: new Error('full fetch timed out'),
+    };
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('Daemon logging');
+    expect(text).toContain('Degraded');
+    expect(text).toContain('fallback');
+    expect(text).toContain('full fetch timed out');
+    // detail=full-only rows stay behind their undefined guards.
+    expect(text).not.toContain('Log path');
+    expect(text).not.toContain('Log issues');
+    expect(text).not.toContain('Dropped (records / bytes)');
+  });
+
+  // R2-5: a HEALTHY log must not read "Degraded".
+  it('shows the ok badge for a healthy log', () => {
+    fullState = {
+      report: {
+        ...fullReport,
+        daemon: { ...fullReport.daemon, logHealth: 'ok', logMode: 'stable' },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).not.toContain('Degraded');
+    const healthRow = Array.from(container!.querySelectorAll('div')).find(
+      (d) => d.textContent === 'Log healthOK',
+    )!;
+    expect(
+      healthRow.querySelector('span.badge, span[class*="badge"]'),
+    ).not.toBe(null);
+    expect(healthRow.innerHTML).toContain('levelOk');
+  });
+
+  // R1-6: the soft arm and the known-source normal arm each need their own
+  // badge-class assertion; narrowing the warning arm to `hard` must go red.
+  it.each([
+    ['soft', 'rss', 'levelWarning', 'Soft'],
+    ['normal', 'rss', 'levelOk', 'Normal'],
+    ['hard', 'heap', 'levelWarning', 'Hard'],
+    ['critical', 'rss', 'levelError', 'Critical'],
+  ] as const)(
+    'paints the %s pressure badge with %s',
+    (level, source, expectedClass, expectedLabel) => {
+      summaryState = {
+        report: {
+          ...summaryReport,
+          runtime: {
+            ...summaryReport.runtime,
+            memory: {
+              registeredWorkspaces: 1,
+              activeAcpChildren: 0,
+              childRssCoverage: 'active_children',
+              modeled: {
+                recommendedShareAtRegisteredMb: 1024,
+                recommendedShareAtActiveMb: null,
+              },
+              pressure: {
+                mode: 'observe',
+                level,
+                source,
+                ratio: 0.55,
+                rssBytes: 100,
+                rssRatio: 0.55,
+                availableBytes: 200,
+                heapUsedBytes: 50,
+                heapRatio: 0.2,
+                heapLimitBytes: 250,
+              },
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      fullState = { report: undefined, loading: true, error: undefined };
+      mount();
+      const badge = Array.from(container!.querySelectorAll('span')).find(
+        (s) => s.textContent === expectedLabel,
+      )!;
+      expect(badge.className).toContain(expectedClass);
+    },
+  );
+
+  // R1-7: a partially reported heap must disclose its coverage; a complete one
+  // must not add noise.
+  it('discloses heap report coverage only when reported differs from sampled', () => {
+    const withHeap = (reported: number, sampled: number) => ({
+      ...summaryReport,
+      runtime: {
+        ...summaryReport.runtime,
+        memory: {
+          registeredWorkspaces: 1,
+          activeAcpChildren: sampled,
+          childRssCoverage: 'active_children' as const,
+          children: {
+            rssBytes: 64 * 1024 * 1024,
+            sampled,
+            oldestReadingAgeMs: 1000,
+            heap: {
+              peakOldGenerationBytes: 32 * 1024 * 1024,
+              peakLiveSetBytes: 16 * 1024 * 1024,
+              peakTotalHeapBytes: 48 * 1024 * 1024,
+              majorGcCount: 2,
+              majorGcMs: 30,
+              unclassifiedSpaceNames: [],
+              reported,
+            },
+          },
+          modeled: {
+            recommendedShareAtRegisteredMb: 1024,
+            recommendedShareAtActiveMb: 512,
+          },
+        },
+      },
+    });
+    summaryState = {
+      report: withHeap(1, 3),
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    expect(container!.textContent).toContain('(1/3 reported)');
+
+    act(() => root!.unmount());
+    summaryState = {
+      report: withHeap(3, 3),
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent).not.toContain('reported)');
+  });
+
+  // R2-1: a collapsed disclosure must not advertise an IDREF to an unmounted
+  // panel (axe aria-valid-attr-value).
+  it('only sets aria-controls while the disclosure is expanded', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          maxSseConnectionsPerListener: { primary: 204 },
+        },
+        runtime: {
+          ...summaryReport.runtime,
+          transport: {
+            ...summaryReport.runtime.transport,
+            streamOccupancy: {
+              total: 0,
+              bySurface: {},
+              byListener: { primary: 0 },
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    for (const [selector, id] of [
+      ['[data-daemon-config-toggle]', 'daemon-config-panel'],
+      ['[data-daemon-stream-breakdown-toggle]', 'daemon-stream-breakdown'],
+      ['[data-daemon-connection-toggle]', 'daemon-connection-controls'],
+    ] as const) {
+      const toggle = container!.querySelector<HTMLButtonElement>(selector)!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.getAttribute('aria-controls')).toBeNull();
+      act(() => toggle.click());
+      expect(toggle.getAttribute('aria-controls')).toBe(id);
+      expect(container!.querySelector(`#${id}`)).not.toBeNull();
+      act(() => toggle.click());
+      expect(toggle.getAttribute('aria-controls')).toBeNull();
+    }
+  });
+
+  // R2-2: the budget sources and child-heap mode must be localized like the
+  // pressure basis/mode two rows above, not printed as raw English enums.
+  it('localizes budget sources and the child heap mode under zh-CN', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: true,
+            configuredBudgetMb: 8192,
+            effectiveBudgetMb: 4096,
+            budgetSource: 'derived',
+            availableMemoryMb: 16384,
+            availableMemorySource: 'constrained',
+            insufficientMemory: false,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 3584,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 2048,
+              legacyChildCeilingMb: 4096,
+            },
+            childHeap: {
+              mode: 'admit',
+              maxConcurrentChildren: 4,
+              perChildCeilingMb: 1024,
+              refusals: 0,
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount('zh-CN');
+    const text = container!.textContent ?? '';
+    expect(text).toContain('推导 · cgroup 限额');
+    expect(text).toContain('子进程堆策略准入');
+    expect(text).not.toContain('derived');
+    expect(text).not.toContain('constrained');
+    expect(text).not.toContain('admit');
+  });
+
+  // R2-5: the legacy memory row must not render alongside the dedicated card.
+  it('omits the legacy memory row whenever limits.memory is present', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: false,
+            configuredBudgetMb: 2048,
+            effectiveBudgetMb: 2048,
+            budgetSource: 'flag',
+            availableMemoryMb: 4096,
+            availableMemorySource: 'host',
+            insufficientMemory: false,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 1536,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 1536,
+              legacyChildCeilingMb: 2048,
+            },
+            childHeap: null,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    expect(container!.textContent).toContain('Memory & pressure');
+    expect(container!.textContent).not.toContain('Memory (RSS / heap)');
+  });
+
+  // R2-5: a retired scanner is a WARNING, not the neutral colour that
+  // "not shipped for this platform" uses.
+  it.each([
+    ['retired', 'levelWarning'],
+    ['notShipped', 'levelUnavailable'],
+    ['fallback', 'levelWarning'],
+    ['available', 'levelOk'],
+  ] as const)('paints the %s native scanner badge correctly', (kind, cls) => {
+    const nativeScanner =
+      kind === 'retired'
+        ? {
+            available: false,
+            disabled: false,
+            sessionScanShipped: true,
+            retired: true as const,
+            retiredReason: 'SIGSEGV',
+          }
+        : kind === 'notShipped'
+          ? { available: false, disabled: false, sessionScanShipped: false }
+          : kind === 'fallback'
+            ? { available: false, disabled: false, sessionScanShipped: true }
+            : { available: true, disabled: false, sessionScanShipped: true };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: { ...summaryReport.runtime, nativeScanner },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const row = Array.from(container!.querySelectorAll('div')).find(
+      (d) => d.textContent?.startsWith('Native scanner') === true,
+    )!;
+    expect(row.innerHTML).toContain(cls);
+  });
+
+  // R2-5: evicted events are the only warning cue for a lossy event ring.
+  it('paints the evicted-events badge as a warning', () => {
+    fullState = {
+      report: {
+        ...fullReport,
+        full: {
+          ...fullReport.full,
+          sessions: [
+            {
+              sessionId: 's-evict',
+              displayName: 'Evicting',
+              workspaceCwd: '/srv/a',
+              clientCount: 1,
+              pendingPromptCount: 0,
+              pendingPermissionCount: 0,
+              hasActivePrompt: false,
+              eventRingBytes: 2048,
+              eventRingEvictedEvents: 3,
+            },
+          ],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    openDiagnostics();
+    const badge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === '3 evicted',
+    )!;
+    expect(badge.className).toContain('levelWarning');
+  });
+
+  // R2-5: the cap-only listener arm (caps configured, no occupancy breakdown).
+  it('lists per-listener caps when the daemon reports no occupancy breakdown', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          maxSseConnections: 204,
+          maxSseConnectionsPerListener: {
+            primary: 204,
+            'local-control': null,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-stream-breakdown-toggle]',
+    )!;
+    act(() => toggle.click());
+    const text = container!.textContent ?? '';
+    expect(text).toContain('primary: 204');
+    expect(text).toContain('local-control: unlimited');
   });
 });

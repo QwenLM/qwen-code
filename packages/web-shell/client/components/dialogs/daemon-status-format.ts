@@ -32,7 +32,12 @@ export function formatUptime(ms: number): string {
 export function formatDurationMs(ms: number): string {
   ms = Math.max(0, ms);
   if (ms >= 60_000) return formatUptime(ms);
-  if (ms >= 1000) return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`;
+  if (ms >= 1000) {
+    if (ms % 1000 === 0) return `${ms / 1000}s`;
+    // Truncate, never round: rounding printed 59_999 as "60.0s", a full minute
+    // on the branch that owns everything below 60_000.
+    return `${Math.floor(ms / 100) / 10}s`;
+  }
   return `${ms}ms`;
 }
 
@@ -45,11 +50,14 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatMegabytes(mb: number): string {
-  if (mb >= 1024) {
+  // Compare the ROUNDED value: testing the raw one let 1023.6 print "1024 MB"
+  // instead of crossing into GB.
+  const rounded = Math.round(mb);
+  if (rounded >= 1024) {
     const gb = mb / 1024;
     return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
   }
-  return `${Math.round(mb)} MB`;
+  return `${rounded} MB`;
 }
 
 export function formatCount(value: number): string {
@@ -57,7 +65,10 @@ export function formatCount(value: number): string {
   if (n >= 10_000) {
     return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k`;
   }
-  return n.toLocaleString();
+  // Group explicitly: `toLocaleString()` follows the HOST locale, so the same
+  // count rendered "1 234" or "1.234" depending on the OS setting while every
+  // other number in this card uses `.` decimals.
+  return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
 }
 
 export function formatPercent(value: number): string {

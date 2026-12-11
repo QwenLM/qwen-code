@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { arPlural } from '../../utils/plural.js';
+
 type MessageEntry =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -36,8 +38,18 @@ export const DAEMON_STATUS_MESSAGES_EN: Record<string, MessageEntry> = {
   'daemon.memory.sampledCoverage': (v) =>
     `${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0} sampled`,
   'daemon.memory.childHeapPeak': 'Child heap peak (old gen / live set)',
+  'daemon.memory.heapReportedCoverage': (v) =>
+    `${v?.['reported'] ?? 0}/${v?.['sampled'] ?? 0} reported`,
   'daemon.memory.noMajorGc': 'no major GC yet',
-  'daemon.memory.childMajorGc': 'Child major GC',
+  'daemon.memory.childMajorGc': 'Child major GC (max count / max time)',
+  'daemon.memory.budgetSource.flag': 'configured',
+  'daemon.memory.budgetSource.derived': 'derived',
+  'daemon.memory.availableSource.constrained': 'cgroup limit',
+  'daemon.memory.availableSource.host': 'host',
+  'daemon.memory.childHeapMode.off': 'off',
+  'daemon.memory.childHeapMode.observe': 'observe',
+  'daemon.memory.childHeapMode.admit': 'admit',
+  'daemon.memory.childHeapMode.enforce': 'enforce',
   'daemon.memory.unclassifiedSpaces': (v) =>
     `Unclassified heap spaces: ${v?.['spaces'] ?? ''}`,
   'daemon.memory.budget': 'Budget (effective / available)',
@@ -117,8 +129,18 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'daemon.memory.sampledCoverage': (v) =>
     `已采样 ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0}`,
   'daemon.memory.childHeapPeak': '子进程堆峰值（老生代 / 存活集）',
+  'daemon.memory.heapReportedCoverage': (v) =>
+    `已上报 ${v?.['reported'] ?? 0}/${v?.['sampled'] ?? 0}`,
   'daemon.memory.noMajorGc': '尚无 Major GC',
-  'daemon.memory.childMajorGc': '子进程 Major GC',
+  'daemon.memory.childMajorGc': '子进程 Major GC（最大次数 / 最大耗时）',
+  'daemon.memory.budgetSource.flag': '显式配置',
+  'daemon.memory.budgetSource.derived': '推导',
+  'daemon.memory.availableSource.constrained': 'cgroup 限额',
+  'daemon.memory.availableSource.host': '宿主机',
+  'daemon.memory.childHeapMode.off': '关闭',
+  'daemon.memory.childHeapMode.observe': '观测',
+  'daemon.memory.childHeapMode.admit': '准入',
+  'daemon.memory.childHeapMode.enforce': '强制',
   'daemon.memory.unclassifiedSpaces': (v) =>
     `未分类堆空间：${v?.['spaces'] ?? ''}`,
   'daemon.memory.budget': '内存预算（有效 / 可用）',
@@ -131,7 +153,7 @@ export const DAEMON_STATUS_MESSAGES_ZH: Record<string, MessageEntry> = {
     '可用内存不足以分配子进程堆分区，新建 ACP 子进程可能被拒绝。',
   'daemon.transport.streamBreakdown': '流占用明细',
   'daemon.transport.bySurface': '按来源面',
-  'daemon.transport.byListener': '按监听端口',
+  'daemon.transport.byListener': '按监听端',
   'daemon.runtime.nativeScanner': '原生扫描器',
   'daemon.runtime.nativeScannerAvailable': '原生可用',
   'daemon.runtime.nativeScannerDisabled': '已禁用',
@@ -198,8 +220,18 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'daemon.memory.sampledCoverage': (v) =>
     `已採樣 ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0}`,
   'daemon.memory.childHeapPeak': '子程序堆積峰值（老生代 / 存活集）',
+  'daemon.memory.heapReportedCoverage': (v) =>
+    `已回報 ${v?.['reported'] ?? 0}/${v?.['sampled'] ?? 0}`,
   'daemon.memory.noMajorGc': '尚無 Major GC',
-  'daemon.memory.childMajorGc': '子程序 Major GC',
+  'daemon.memory.childMajorGc': '子程序 Major GC（最大次數 / 最大耗時）',
+  'daemon.memory.budgetSource.flag': '明確設定',
+  'daemon.memory.budgetSource.derived': '推導',
+  'daemon.memory.availableSource.constrained': 'cgroup 限額',
+  'daemon.memory.availableSource.host': '宿主機',
+  'daemon.memory.childHeapMode.off': '關閉',
+  'daemon.memory.childHeapMode.observe': '觀測',
+  'daemon.memory.childHeapMode.admit': '准入',
+  'daemon.memory.childHeapMode.enforce': '強制',
   'daemon.memory.unclassifiedSpaces': (v) =>
     `未分類堆積空間：${v?.['spaces'] ?? ''}`,
   'daemon.memory.budget': '記憶體預算（有效 / 可用）',
@@ -212,7 +244,7 @@ export const DAEMON_STATUS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     '可用記憶體不足以分配子程序堆積分割區，新建 ACP 子程序可能被拒絕。',
   'daemon.transport.streamBreakdown': '流佔用明細',
   'daemon.transport.bySurface': '按來源面',
-  'daemon.transport.byListener': '按監聽連接埠',
+  'daemon.transport.byListener': '依監聽端',
   'daemon.runtime.nativeScanner': '原生掃描器',
   'daemon.runtime.nativeScannerAvailable': '原生可用',
   'daemon.runtime.nativeScannerDisabled': '已停用',
@@ -279,8 +311,18 @@ export const DAEMON_STATUS_MESSAGES_RU: Record<string, MessageEntry> = {
   'daemon.memory.sampledCoverage': (v) =>
     `измерено ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0}`,
   'daemon.memory.childHeapPeak': 'Пик кучи дочерних (old gen / live set)',
+  'daemon.memory.heapReportedCoverage': (v) =>
+    `отчёт ${v?.['reported'] ?? 0}/${v?.['sampled'] ?? 0}`,
   'daemon.memory.noMajorGc': 'нет Major GC',
-  'daemon.memory.childMajorGc': 'Major GC дочерних',
+  'daemon.memory.childMajorGc': 'Major GC дочерних (макс. число / макс. время)',
+  'daemon.memory.budgetSource.flag': 'задан явно',
+  'daemon.memory.budgetSource.derived': 'вычислен',
+  'daemon.memory.availableSource.constrained': 'лимит cgroup',
+  'daemon.memory.availableSource.host': 'хост',
+  'daemon.memory.childHeapMode.off': 'выкл.',
+  'daemon.memory.childHeapMode.observe': 'наблюдение',
+  'daemon.memory.childHeapMode.admit': 'допуск',
+  'daemon.memory.childHeapMode.enforce': 'принудительно',
   'daemon.memory.unclassifiedSpaces': (v) =>
     `Неклассифицированные области кучи: ${v?.['spaces'] ?? ''}`,
   'daemon.memory.budget': 'Бюджет памяти (эффект. / доступно)',
@@ -341,7 +383,16 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.config.authRequired': 'المصادقة مطلوبة',
   'daemon.config.tokenConfigured': 'الرمز مهيّأ',
   'daemon.config.authNone': 'المصادقة اختيارية',
-  'daemon.config.featuresCount': (v) => `${v?.['count'] ?? 0} ميزات`,
+  'daemon.config.featuresCount': (v) =>
+    arPlural(
+      v?.['count'],
+      '0 ميزة',
+      'ميزة واحدة',
+      'ميزتان',
+      `${v?.['count'] ?? 0} ميزات`,
+      `${v?.['count'] ?? 0} ميزة`,
+      `${v?.['count'] ?? 0} ميزة`,
+    ),
   'daemon.memory.title': 'الذاكرة والضغط',
   'daemon.memory.pressure': 'ضغط ذاكرة العملية الجذرية',
   'daemon.memory.pressure.normal': 'طبيعي',
@@ -353,7 +404,7 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.memory.source.unknown': 'المصدر غير معروف',
   'daemon.memory.mode.observe': 'مراقبة',
   'daemon.memory.mode.off': 'متوقف',
-  'daemon.memory.mainProcess': 'العملية الرئيسية (RSS / heap)',
+  'daemon.memory.mainProcess': 'العملية الرئيسية (RSS / كومة)',
   'daemon.memory.acpChildren': 'ذاكرة عمليات ACP الفرعية',
   'daemon.memory.childrenNone': 'لا توجد عمليات نشطة (0)',
   'daemon.memory.childrenNotSampled': (v) =>
@@ -361,8 +412,18 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.memory.sampledCoverage': (v) =>
     `مقاسة ${v?.['sampled'] ?? 0}/${v?.['active'] ?? 0}`,
   'daemon.memory.childHeapPeak': 'ذروة كومة الفرعية (old gen / live set)',
+  'daemon.memory.heapReportedCoverage': (v) =>
+    `مُبلّغ ${v?.['reported'] ?? 0}/${v?.['sampled'] ?? 0}`,
   'daemon.memory.noMajorGc': 'لا يوجد Major GC بعد',
-  'daemon.memory.childMajorGc': 'Major GC للفرعية',
+  'daemon.memory.childMajorGc': 'Major GC للفرعية (أقصى عدد / أقصى زمن)',
+  'daemon.memory.budgetSource.flag': 'مضبوط صراحةً',
+  'daemon.memory.budgetSource.derived': 'مُستنتج',
+  'daemon.memory.availableSource.constrained': 'حد cgroup',
+  'daemon.memory.availableSource.host': 'المضيف',
+  'daemon.memory.childHeapMode.off': 'متوقف',
+  'daemon.memory.childHeapMode.observe': 'مراقبة',
+  'daemon.memory.childHeapMode.admit': 'قبول',
+  'daemon.memory.childHeapMode.enforce': 'إلزام',
   'daemon.memory.unclassifiedSpaces': (v) =>
     `مساحات كومة غير مصنفة: ${v?.['spaces'] ?? ''}`,
   'daemon.memory.budget': 'ميزانية الذاكرة (فعّالة / متاحة)',
@@ -385,12 +446,29 @@ export const DAEMON_STATUS_MESSAGES_AR: Record<string, MessageEntry> = {
   'daemon.runtime.nativeScannerNotShipped':
     'ماسح JS (غير متوفر أصلياً لهذه المنصة)',
   'daemon.runtime.channelWorkerChannels': 'القنوات المتصلة',
-  'daemon.workspaces.titleCount': (v) => `مساحات العمل (${v?.['count'] ?? 0})`,
+  'daemon.workspaces.titleCount': (v) =>
+    arPlural(
+      v?.['count'],
+      'مساحات عمل (0)',
+      'مساحة عمل (1)',
+      'مساحتا عمل (2)',
+      `مساحات عمل (${v?.['count'] ?? 0})`,
+      `مساحة عمل (${v?.['count'] ?? 0})`,
+      `مساحة عمل (${v?.['count'] ?? 0})`,
+    ),
   'daemon.workspaces.primary': 'رئيسية',
   'daemon.workspaces.trusted': 'موثوقة',
   'daemon.workspaces.untrusted': 'غير موثوقة',
   'daemon.channelWorkers.titleCount': (v) =>
-    `عوامل القنوات (${v?.['count'] ?? 0})`,
+    arPlural(
+      v?.['count'],
+      'عوامل قنوات (0)',
+      'عامل قنوات (1)',
+      'عاملا قنوات (2)',
+      `عوامل قنوات (${v?.['count'] ?? 0})`,
+      `عامل قنوات (${v?.['count'] ?? 0})`,
+      `عامل قنوات (${v?.['count'] ?? 0})`,
+    ),
   'daemon.full.logsAndStartup.title': 'السجلات وبدء التشغيل',
   'daemon.full.logs.title': 'سجلات Daemon',
   'daemon.full.startup.title': 'بدء التشغيل',

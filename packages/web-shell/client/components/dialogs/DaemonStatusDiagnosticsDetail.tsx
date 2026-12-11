@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReactNode } from 'react';
 import type {
   DaemonStatusReport,
-  DaemonStatusReportLevel,
   DaemonStatusReportSection,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
@@ -19,54 +17,8 @@ import {
   formatRelativeAge,
   resolveRelativeAnchorMs,
 } from './daemon-status-format';
+import { Card, Row, levelClass } from './daemon-status-ui';
 import styles from './DaemonStatusDialog.module.css';
-
-function DiagnosticsCard({
-  title,
-  children,
-}: {
-  title: string;
-  children: ReactNode;
-}) {
-  return (
-    <section className={styles.card}>
-      <h3 className={styles.cardTitle}>{title}</h3>
-      {children}
-    </section>
-  );
-}
-
-function DiagnosticsRow({
-  label,
-  value,
-  valueClassName,
-}: {
-  label: string;
-  value: ReactNode;
-  valueClassName?: string;
-}) {
-  return (
-    <div className={styles.row}>
-      <span className={styles.rowLabel}>{label}</span>
-      <span className={valueClassName ?? styles.rowValue}>{value}</span>
-    </div>
-  );
-}
-
-function levelClass(
-  level: DaemonStatusReportLevel | 'unavailable',
-): string | undefined {
-  switch (level) {
-    case 'ok':
-      return styles.levelOk;
-    case 'warning':
-      return styles.levelWarning;
-    case 'error':
-      return styles.levelError;
-    default:
-      return styles.levelUnavailable;
-  }
-}
 
 function preheatBadgeClass(status: string): string {
   if (status === 'succeeded') return styles.levelOk;
@@ -125,7 +77,10 @@ function WorkspaceSectionRow({
   );
 }
 
-function LogsAndStartupCard({
+// Exported so the Diagnostics tab can render it from the summary payload when
+// the detail=full fetch failed: `logHealth`/`logMode` are summary fields, and a
+// degraded daemon is exactly when the full fetch times out.
+export function LogsAndStartupCard({
   daemon,
 }: {
   daemon: DaemonStatusReport['daemon'];
@@ -160,9 +115,9 @@ function LogsAndStartupCard({
   const hasDropped = droppedRecords > 0 || droppedBytes > 0;
 
   return (
-    <DiagnosticsCard title={title}>
+    <Card title={title}>
       {daemon.logHealth !== undefined && (
-        <DiagnosticsRow
+        <Row
           label={t('daemon.full.logs.health')}
           value={
             <span
@@ -178,7 +133,7 @@ function LogsAndStartupCard({
         />
       )}
       {daemon.logMode !== undefined && (
-        <DiagnosticsRow
+        <Row
           label={t('daemon.full.logs.mode')}
           value={<bdi dir="ltr">{daemon.logMode}</bdi>}
         />
@@ -193,7 +148,7 @@ function LogsAndStartupCard({
       )}
       {(daemon.logDroppedRecords !== undefined ||
         daemon.logDroppedBytes !== undefined) && (
-        <DiagnosticsRow
+        <Row
           label={t('daemon.full.logs.dropped')}
           value={`${formatCount(droppedRecords)} / ${formatBytes(droppedBytes)}`}
           valueClassName={
@@ -204,7 +159,7 @@ function LogsAndStartupCard({
         />
       )}
       {daemon.logIssues && daemon.logIssues.length > 0 && (
-        <DiagnosticsRow
+        <Row
           label={t('daemon.full.logs.issues')}
           value={
             <span className={styles.chipRowEnd}>
@@ -223,20 +178,20 @@ function LogsAndStartupCard({
       {startup && (
         <>
           {startup.processToListenMs !== undefined && (
-            <DiagnosticsRow
+            <Row
               label={t('daemon.full.startup.processToListen')}
               value={formatDurationMs(startup.processToListenMs)}
             />
           )}
           {startup.runQwenServeToListenMs !== undefined && (
-            <DiagnosticsRow
+            <Row
               label={t('daemon.full.startup.serveToListen')}
               value={formatDurationMs(startup.runQwenServeToListenMs)}
             />
           )}
           {startup.preheat && (
             <>
-              <DiagnosticsRow
+              <Row
                 label={t('daemon.full.startup.preheat')}
                 value={
                   <span className={styles.inlineValueGroup}>
@@ -262,7 +217,7 @@ function LogsAndStartupCard({
           )}
         </>
       )}
-    </DiagnosticsCard>
+    </Card>
   );
 }
 
@@ -317,10 +272,8 @@ export function DaemonStatusDiagnosticsDetail({
     a.localeCompare(b),
   );
   return (
-    <div className={styles.diagnosticsPanel}>
-      <LogsAndStartupCard daemon={report.daemon} />
-
-      <DiagnosticsCard title={t('daemon.full.sessions.title')}>
+    <>
+      <Card title={t('daemon.full.sessions.title')}>
         {full.sessions.length === 0 ? (
           <div className={styles.empty}>{t('daemon.full.sessions.empty')}</div>
         ) : (
@@ -416,9 +369,9 @@ export function DaemonStatusDiagnosticsDetail({
             );
           })
         )}
-      </DiagnosticsCard>
+      </Card>
 
-      <DiagnosticsCard title={t('daemon.full.workspace.title')}>
+      <Card title={t('daemon.full.workspace.title')}>
         {workspaceEntries.length === 0 ? (
           <div className={styles.empty}>{t('daemon.full.workspace.empty')}</div>
         ) : (
@@ -426,25 +379,25 @@ export function DaemonStatusDiagnosticsDetail({
             <WorkspaceSectionRow key={name} name={name} section={section} />
           ))
         )}
-      </DiagnosticsCard>
+      </Card>
 
-      <DiagnosticsCard title={t('daemon.full.auth.title')}>
-        <DiagnosticsRow
+      <Card title={t('daemon.full.auth.title')}>
+        <Row
           label={t('daemon.full.auth.providers')}
           value={
             full.auth.supportedDeviceFlowProviders.join(', ') ||
             t('daemon.none')
           }
         />
-        <DiagnosticsRow
+        <Row
           label={t('daemon.full.auth.pending')}
           value={full.auth.pendingDeviceFlowCount}
         />
-        <DiagnosticsRow
+        <Row
           label={t('daemon.full.acp.title')}
           value={full.acpConnections.length}
         />
-      </DiagnosticsCard>
-    </div>
+      </Card>
+    </>
   );
 }

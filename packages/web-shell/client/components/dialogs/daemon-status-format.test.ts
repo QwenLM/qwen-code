@@ -4,8 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  formatCount,
+  formatDurationMs,
   formatMegabytes,
   formatPathTail,
   formatPressureRatio,
@@ -19,6 +21,39 @@ describe('daemon-status-format', () => {
     expect(formatMegabytes(1024)).toBe('1 GB');
     expect(formatMegabytes(1536)).toBe('1.5 GB');
     expect(formatMegabytes(4096)).toBe('4 GB');
+    // The rounded value decides the unit: comparing the raw one printed
+    // "1024 MB" for 1023.6 instead of crossing into GB.
+    expect(formatMegabytes(1023.6)).toBe('1.0 GB');
+    expect(formatMegabytes(1023.4)).toBe('1023 MB');
+  });
+
+  it('truncates sub-minute durations instead of rounding up to a minute', () => {
+    expect(formatDurationMs(0)).toBe('0ms');
+    expect(formatDurationMs(999)).toBe('999ms');
+    expect(formatDurationMs(1000)).toBe('1s');
+    expect(formatDurationMs(1500)).toBe('1.5s');
+    // Rounding printed 59_999 as "60.0s" — a full minute on the sub-minute arm.
+    expect(formatDurationMs(59_999)).toBe('59.9s');
+    expect(formatDurationMs(59_949)).toBe('59.9s');
+    expect(formatDurationMs(60_000)).toBe('1m 0s');
+  });
+
+  it('groups counts independently of the host locale', () => {
+    expect(formatCount(0)).toBe('0');
+    expect(formatCount(999)).toBe('999');
+    expect(formatCount(1234)).toBe('1,234');
+    expect(formatCount(9999)).toBe('9,999');
+    expect(formatCount(10_000)).toBe('10k');
+    expect(formatCount(12_345)).toBe('12.3k');
+    // `toLocaleString()` follows the OS locale, so the same report rendered
+    // "1 234" / "1.234" on other hosts while the card's other numbers use ".".
+    const spy = vi.spyOn(Number.prototype, 'toLocaleString');
+    try {
+      formatCount(1234);
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('formats pressure ratios with one decimal place and clamps negatives', () => {

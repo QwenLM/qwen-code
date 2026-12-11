@@ -634,6 +634,13 @@
   justify-content: flex-end;
 }
 
+/* Promote the connection card to the front of the Overview grid while the
+   daemon is unreachable WITHOUT moving it in the DOM: rendering it in two
+   slots remounted every unkeyed sibling on a poll flip and dropped focus. */
+.connectionCardFirst {
+  order: -1;
+}
+
 .inlineValueGroup {
   display: inline-flex;
   flex-wrap: wrap;
