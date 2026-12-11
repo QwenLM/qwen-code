@@ -24,6 +24,8 @@ const RETRY_CAP_MS = 5_000;
 
 /** Pushes one admitted Turn's committed envelopes to the control plane. */
 export interface HostedEventIngest {
+  /** Triggers an immediate push if idle, or right after an in-flight push succeeds. */
+  wake(): void;
   /** Stops pushing and waits for a request in flight. */
   pause(): Promise<void>;
   /** Drains committed events after pause and before sealing the writer. */
@@ -55,6 +57,8 @@ export function startHostedEventIngest(options: {
   let notReadySince: number | undefined;
   let endRefusedThrough: number | undefined;
   let retryDelayMs = intervalMs;
+  let backingOff = false;
+  let wakePending = false;
   let stopped = false;
   let paused = false;
   let inFlight: Promise<void> | undefined;
@@ -72,6 +76,7 @@ export function startHostedEventIngest(options: {
 
   const finish = (): void => {
     stopped = true;
+    wakePending = false;
     clearTimeout(timer);
     timer = undefined;
     session.streams.delete(stop);
@@ -161,7 +166,9 @@ export function startHostedEventIngest(options: {
 
   const tick = async (): Promise<void> => {
     if (stopped || paused || inFlight) return;
+    wakePending = false;
     let nextDelayMs = intervalMs;
+    let failed = false;
     inFlight = (async () => {
       const { events, through } = await batch();
       const blocked =
@@ -171,6 +178,7 @@ export function startHostedEventIngest(options: {
         !blocked &&
         Date.now() - lastSentAt < renewAfterMs
       ) {
+        backingOff = false;
         retryDelayMs = intervalMs;
         return;
       }
@@ -184,27 +192,46 @@ export function startHostedEventIngest(options: {
         ...(blocked ? { end: 'recovery_blocked' as const } : {}),
       });
       if (backoff) {
+        failed = true;
+        backingOff = true;
         nextDelayMs = retryDelayMs;
         retryDelayMs = Math.min(retryDelayMs * 2, retryCapMs);
       } else {
+        backingOff = false;
         retryDelayMs = intervalMs;
       }
     })()
       .catch((cause: unknown) => {
+        failed = true;
+        backingOff = true;
         writeStderrLineSafe(
           `qwen serve: Hosted Session ${sessionId} event ingest failed: ${String(cause)}`,
         );
       })
       .finally(() => {
         inFlight = undefined;
-        schedule(nextDelayMs);
+        const immediate = wakePending && !failed;
+        wakePending = false;
+        schedule(immediate ? 0 : nextDelayMs);
       });
     await inFlight;
   };
 
   const handle: HostedEventIngest = {
+    wake() {
+      if (stopped || paused) return;
+      if (inFlight) {
+        wakePending = true;
+        return;
+      }
+      if (backingOff) return;
+      clearTimeout(timer);
+      timer = undefined;
+      void tick();
+    },
     async pause() {
       paused = true;
+      wakePending = false;
       clearTimeout(timer);
       timer = undefined;
       await inFlight;
