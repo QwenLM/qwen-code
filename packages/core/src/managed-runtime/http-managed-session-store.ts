@@ -227,6 +227,7 @@ export interface ManagedEventIngestRequest {
 
 export interface ManagedEventIngestReceipt {
   readonly cursor: number;
+  readonly deltaCursor?: number;
   readonly leaseRenewAfterMillis: number;
   /** The request recorded the Turn's terminal event. */
   readonly terminal: boolean;
@@ -246,6 +247,8 @@ export interface HttpManagedSessionStores {
   supportsWakeActionParking(): boolean;
   /** Whether a clean wake-sealed suspension may release its placement. */
   supportsSuspensionPlacementRelease(): boolean;
+  /** Whether events:ingest accepts anchored ephemeral text deltas. */
+  supportsEphemeralTextDeltas(): boolean;
   readonly journalStore: ManagedSessionJournalStore;
   readonly resourceStore: ManagedSessionResourceStore;
   readonly publication: HttpToolPublicationOwner;
@@ -508,6 +511,7 @@ export function createHttpManagedSessionStores(
     supportsWakeActionParking: () => client.supportsWakeActionParking(),
     supportsSuspensionPlacementRelease: () =>
       client.supportsSuspensionPlacementRelease(),
+    supportsEphemeralTextDeltas: () => client.supportsEphemeralTextDeltas(),
     journalStore: new HttpManagedSessionJournalStore(client),
     resourceStore: resources,
     publication: {
@@ -1158,6 +1162,7 @@ interface WriterGrant {
   readonly backgroundActionParking: boolean;
   readonly wakeActionParking: boolean;
   readonly suspensionPlacementRelease: boolean;
+  readonly ephemeralTextDeltas: boolean;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
   readonly leaseUntil: number;
@@ -1246,6 +1251,10 @@ class ManagedSessionStoreHttpClient {
 
   supportsSuspensionPlacementRelease(): boolean {
     return this.grant?.suspensionPlacementRelease === true;
+  }
+
+  supportsEphemeralTextDeltas(): boolean {
+    return this.grant?.ephemeralTextDeltas === true;
   }
 
   readonly sessionKey: ManagedSessionKey;
@@ -3508,6 +3517,11 @@ class ManagedSessionStoreHttpClient {
     );
     return {
       cursor: safeCounter(receipt['cursor'], 'cursor'),
+      ...(receipt['deltaCursor'] == null
+        ? {}
+        : {
+            deltaCursor: safeCounter(receipt['deltaCursor'], 'deltaCursor'),
+          }),
       leaseRenewAfterMillis: safeCounter(
         receipt['leaseRenewAfterMillis'],
         'leaseRenewAfterMillis',
@@ -3779,6 +3793,7 @@ class ManagedSessionStoreHttpClient {
         backgroundActionParking: renewed.backgroundActionParking,
         wakeActionParking: renewed.wakeActionParking,
         suspensionPlacementRelease: renewed.suspensionPlacementRelease,
+        ephemeralTextDeltas: renewed.ephemeralTextDeltas,
       };
       this.scheduleRenewal();
     })();
@@ -4568,6 +4583,7 @@ function parseWriterGrant(value: unknown): WriterGrant {
     backgroundActionParking: record['backgroundActionParking'] === true,
     wakeActionParking: record['wakeActionParking'] === true,
     suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
+    ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     ...(record['activationLease'] == null
       ? {}
       : { activationLease: parseActivationLease(record['activationLease']) }),

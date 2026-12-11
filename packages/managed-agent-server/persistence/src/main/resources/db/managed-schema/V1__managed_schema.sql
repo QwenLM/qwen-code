@@ -154,6 +154,7 @@ CREATE TABLE ma_turn (
     is_submission_attempted TINYINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Whether submission to the Harness has been attempted.',
     harness_event_epoch VARCHAR(64) COMMENT 'Harness event epoch used to distinguish event stream incarnations.',
     harness_last_event_id BIGINT UNSIGNED COMMENT 'Last Harness event identifier observed in the recorded epoch.',
+    harness_last_delta_id BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT 'Last ephemeral Harness text delta identifier observed in the recorded event epoch.',
     dispatch_owner VARCHAR(128) COMMENT 'Worker currently claiming dispatch responsibility.',
     dispatch_lease_until BIGINT UNSIGNED COMMENT 'Dispatch claim expiry in Unix epoch milliseconds.',
     error_code VARCHAR(128) COMMENT 'Machine-readable error code.',

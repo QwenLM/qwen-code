@@ -15,6 +15,10 @@ import {
   type ManagedSession,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import { MANAGED_SESSION_LIMITS } from '@qwen-code/qwen-code-core/utils/managed-session-format.js';
+import {
+  EPHEMERAL_DELTA_BUFFER_MAX_BYTES,
+  HostedPromptDeltaBuffer,
+} from './hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from './hosted-text-deltas.js';
 
 const SESSION_ID = '22222222-2222-4222-8222-222222222222';
@@ -487,5 +491,170 @@ describe('HostedTextDeltaStream coalescing', () => {
     append.mockRejectedValueOnce(new Error('store failed'));
     await expect(stream.delta('boom')).rejects.toThrow('store failed');
     expect(onFirstDelta).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('HostedTextDeltaStream ephemeral buffer mode', () => {
+  let root: string;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'hosted-ephemeral-deltas-'));
+  });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('buffers deltas in memory with zero message.delta journal commits and applies backpressure', async () => {
+    const session = await openSession(root);
+    try {
+      const onFirstDelta = vi.fn();
+      const buffer = new HostedPromptDeltaBuffer();
+      const stream = new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        onFirstDelta,
+        buffer,
+      );
+
+      await stream.delta('Hello ');
+      await stream.delta('ephemeral');
+      const messageId = await stream.takeMessageId();
+      expect(messageId).toBeDefined();
+      expect(onFirstDelta).toHaveBeenCalledTimes(1);
+      expect(buffer.hasStreamedMessage(messageId!)).toBe(true);
+
+      const journalDeltas = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter((event) => event.kind === 'message.delta');
+      expect(journalDeltas).toHaveLength(0);
+
+      const items = buffer.unacknowledged(0, 0);
+      expect(items.map((item) => item.text)).toEqual(['Hello ', 'ephemeral']);
+      expect(items.map((item) => item.deltaSeq)).toEqual([1, 2]);
+      expect(
+        items.every(
+          (item) =>
+            item.messageId === messageId &&
+            item.anchorSequence === session.authority.committedSequence,
+        ),
+      ).toBe(true);
+      buffer.ack(2, session.authority.committedSequence);
+
+      // Fill to 64 KiB cap to trigger async backpressure until ack() frees space.
+      const largeChunk = 'x'.repeat(EPHEMERAL_DELTA_BUFFER_MAX_BYTES);
+      await stream.delta(largeChunk);
+      await stream.flush();
+      expect(buffer.bufferedBytes).toBe(EPHEMERAL_DELTA_BUFFER_MAX_BYTES);
+
+      let unblocked = false;
+      const blockedAppend = (async () => {
+        await stream.delta('tail-after-cap');
+        await stream.flush();
+        unblocked = true;
+      })();
+      await Promise.resolve();
+      expect(unblocked).toBe(false);
+
+      const lastFilledSeq = buffer.unacknowledged(2, 0).at(-1)!.deltaSeq;
+      buffer.ack(lastFilledSeq, session.authority.committedSequence);
+      await blockedAppend;
+      expect(unblocked).toBe(true);
+      expect(
+        buffer.unacknowledged(lastFilledSeq, 0).map((i) => i.text),
+      ).toEqual(['tail-after-cap']);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('drops unsent buffered chunks on retract() and journals message.retracted for both in-process and cross-process takeover', async () => {
+    const session = await openSession(root);
+    try {
+      const buffer = new HostedPromptDeltaBuffer();
+      const stream = new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        undefined,
+        buffer,
+      );
+
+      await stream.delta('sent-prefix ');
+      await stream.delta('unsent-tail');
+      await stream.flush();
+      const initialItems = buffer.unacknowledged(0, 0);
+      expect(initialItems).toHaveLength(2);
+      const originalMsgId = initialItems[0]!.messageId;
+
+      // Mark only the first delta as sent over HTTP; the second stays unsent.
+      buffer.markSentThrough(1);
+      await stream.retract();
+
+      // Unsent delta 2 was dropped before leaving the process; sent delta 1 remains until acked.
+      expect(buffer.unacknowledged(0, 0).map((item) => item.deltaSeq)).toEqual([
+        1,
+      ]);
+
+      const retractions = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter((event) => event.kind === 'message.retracted');
+      expect(retractions).toHaveLength(1);
+      expect(retractions[0]!.payload['messageId']).toBe(originalMsgId);
+      expect(
+        retractions[0]!.payload['fromSequence'] as number,
+      ).toBeGreaterThanOrEqual(1);
+
+      // Cross-process takeover retraction succeeds even with zero journaled message.delta events.
+      const crashedMsgId = '99999999-9999-4999-8999-999999999999';
+      const routeRef = await session.resources.publish(
+        'managed-model-route',
+        Buffer.from('{}'),
+      );
+      await session.authority.appendExecutionEvent(
+        {
+          operation: 'modelAttemptStartTest',
+          commandId: 'model-attempt-start-ephemeral-test',
+          sessionKey: session.authority.sessionHeader.sessionKey,
+          contentDigest: 'a'.repeat(64),
+        },
+        (sequence) => ({
+          v: 1,
+          sequence,
+          eventId: `evt-${sequence}`,
+          occurredAt: Date.now(),
+          sessionKey: session.authority.sessionHeader.sessionKey,
+          subject: {
+            type: 'activation',
+            scopeId: session.activation.activationId,
+            ...session.activation,
+          },
+          kind: 'model.attempt',
+          payload: {
+            attemptId: 'turn-1:main:0',
+            routeRef,
+            inputCheckpointRef: null,
+            state: 'started',
+            usageRef: null,
+          },
+        }),
+        { class: 'harness', activation: session.activation },
+      );
+      await stream.retractOriginal(
+        crashedMsgId,
+        {
+          sourceBootId: 'boot-0',
+          sourceEventEpoch: 'epoch-0',
+          sourceActivation: session.activation,
+        },
+        true,
+      );
+      const allRetractions = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter((event) => event.kind === 'message.retracted');
+      expect(allRetractions).toHaveLength(2);
+      expect(allRetractions[1]!.payload['messageId']).toBe(crashedMsgId);
+      expect(allRetractions[1]!.payload['throughSequence']).toBeDefined();
+    } finally {
+      await session.close();
+    }
   });
 });
