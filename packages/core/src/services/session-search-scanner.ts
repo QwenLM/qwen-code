@@ -31,10 +31,35 @@ import {
   clearSessionScanGateForBinary,
   type SessionScanOutcome,
 } from './session-scan-gate.js';
-import type {
-  SessionContentSearchHit,
-  SessionContentSearchOptions,
-} from './sessionService.js';
+import {
+  isSessionSearchTextCacheDisabled,
+  pruneSessionSearchTextCache,
+  resolveSessionSearchTextCacheDir,
+  SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
+} from './session-search-text-cache.js';
+
+export interface SessionContentSearchOptions {
+  /**
+   * Hard cap on session files considered. When omitted, the raw-scan budget
+   * stays at 200 (the legacy default) while cached sessions are all considered,
+   * so coverage grows as the projection cache warms.
+   */
+  maxFiles?: number;
+  /** Maximum matching sessions to return, default 20. */
+  maxResults?: number;
+  signal?: AbortSignal;
+  /**
+   * False on a read-only runtime: cached projections may be read but never
+   * created or updated on disk.
+   */
+  allowSidecarWrite?: boolean;
+}
+
+export interface SessionContentSearchHit {
+  sessionId: string;
+  /** Short excerpt of the first matching message, ellipsized around the match. */
+  snippet: string;
+}
 
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
@@ -58,6 +83,7 @@ const HAS_LONE_SURROGATE =
 const debugLogger = createDebugLogger('SESSION_SEARCH');
 
 const failedSearchBinaryPaths = new Set<string>();
+const failedSearchTextBinaryPaths = new Set<string>();
 
 function retireSearchBinary(binary: string, reason: string): void {
   if (failedSearchBinaryPaths.has(binary)) return;
@@ -65,6 +91,14 @@ function retireSearchBinary(binary: string, reason: string): void {
   clearSessionScanGateForBinary(binary, 'search-sessions');
   debugLogger.warn(
     `Retiring Rust session-search helper ${binary} (${reason}); falling back to JS.`,
+  );
+}
+
+function retireSearchTextSubcommand(binary: string, reason: string): void {
+  if (failedSearchTextBinaryPaths.has(binary)) return;
+  failedSearchTextBinaryPaths.add(binary);
+  debugLogger.warn(
+    `Disabling Rust search-sessions-text on ${binary} (${reason}); falling back to search-sessions.`,
   );
 }
 
@@ -84,6 +118,7 @@ export function setSessionSearchSpawnForTesting(
 
 export function resetSessionSearchScannerForTesting(): void {
   failedSearchBinaryPaths.clear();
+  failedSearchTextBinaryPaths.clear();
   spawnImpl = spawn;
   searchProbeMaxMs = SEARCH_PROBE_MAX_MS;
 }
@@ -554,6 +589,12 @@ async function readAndConfirmMatchedLine(
   }
 }
 
+interface SessionSearchTextCache {
+  dir: string;
+  /** Cap on files that still need a raw transcript scan this round. */
+  maxRawFiles: number;
+}
+
 interface SearchSessionsWithRustOptions {
   chatsDir: string;
   lowerQuery: string;
@@ -562,6 +603,7 @@ interface SearchSessionsWithRustOptions {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
+  textCache?: SessionSearchTextCache;
 }
 
 /**
@@ -584,13 +626,25 @@ async function runSearchSessionsAttempt(
   } = options;
   signal?.throwIfAborted();
 
-  const args = [
-    'search-sessions',
-    chatsDir,
-    '--query-stdin',
-    '--max-files',
-    String(Math.max(1, maxFiles)),
-  ];
+  const args = options.textCache
+    ? [
+        'search-sessions-text',
+        chatsDir,
+        '--query-stdin',
+        '--max-files',
+        String(Math.max(1, maxFiles)),
+        '--max-raw-files',
+        String(Math.max(1, options.textCache.maxRawFiles)),
+        '--text-cache-dir',
+        options.textCache.dir,
+      ]
+    : [
+        'search-sessions',
+        chatsDir,
+        '--query-stdin',
+        '--max-files',
+        String(Math.max(1, maxFiles)),
+      ];
 
   let child: ReturnType<SessionSearchSpawn>;
   try {
@@ -857,7 +911,13 @@ async function runSearchSessionsAttempt(
       return undefined;
     }
     if (exitCode === 2 || exitCode === 126 || exitCode === 127) {
-      retireSearchBinary(binary, `exit code ${exitCode}`);
+      if (options.textCache && exitCode === 2) {
+        // An older binary that does not recognize search-sessions-text exits 2;
+        // disable only the text subcommand so legacy search-sessions still runs.
+        retireSearchTextSubcommand(binary, `exit code ${exitCode}`);
+      } else {
+        retireSearchBinary(binary, `exit code ${exitCode}`);
+      }
       recordSessionScannerOutcome(binary, 'healthy');
       return undefined;
     }
@@ -915,6 +975,9 @@ export async function searchSessionsWithRust(
   options.signal?.throwIfAborted();
   const binary = resolveSessionScanner(options.binaryPath);
   if (!binary || failedSearchBinaryPaths.has(binary)) return undefined;
+  if (options.textCache && failedSearchTextBinaryPaths.has(binary)) {
+    return undefined;
+  }
 
   const attempt = admitSessionScan(binary, 'search-sessions', options.chatsDir);
   if (!attempt) return undefined;
@@ -928,8 +991,14 @@ export async function searchSessionsWithRust(
   const settle = (hits: SessionContentSearchHit[] | undefined): void => {
     // Retiring during the attempt (search-local or global SIGKILL) already
     // cleared the gate entries. Settling now would re-arm a cooldown for a
-    // binary that can never run again, leaving an orphan entry behind.
-    if (isRetired()) {
+    // binary that can never run again, leaving an orphan entry behind. If only
+    // the text subcommand was disabled (exit 2 on an older helper), release
+    // without penalizing the legacy search-sessions gate.
+    if (
+      isRetired() ||
+      (options.textCache !== undefined &&
+        failedSearchTextBinaryPaths.has(binary))
+    ) {
       attempt.release();
       return;
     }
@@ -976,12 +1045,118 @@ export async function searchSessionsWithRust(
   }
 }
 
+const SESSION_SEARCH_TEXT_BUILD_THROTTLE_MS = 60_000;
+const SESSION_SEARCH_TEXT_BUILD_MAX_ENTRIES = 256;
+const sessionSearchTextBuildAt = new Map<string, number>();
+const sessionSearchTextBuildInFlight = new Set<string>();
+let sessionSearchTextBuildEnabled = true;
+
+export function setSessionSearchTextBuildForTesting(
+  enabled: boolean | undefined,
+): void {
+  sessionSearchTextBuildEnabled = enabled ?? true;
+}
+
+export function resetSessionSearchTextBuildForTesting(): void {
+  sessionSearchTextBuildAt.clear();
+  sessionSearchTextBuildInFlight.clear();
+  sessionSearchTextBuildEnabled = true;
+}
+
+/**
+ * Builds projections off the request path. A search never pays for extraction:
+ * it answers from a current sidecar or from the legacy matcher. This detached,
+ * throttled, byte-bounded build is what warms the cache, so the first search on
+ * a cold store costs exactly what it costs today.
+ */
+function maybeBuildSessionSearchTextCache(
+  chatsDir: string,
+  cacheDir: string,
+  maxFiles: number,
+  binaryPath?: string,
+): void {
+  const binary = resolveSessionScanner(binaryPath);
+  if (
+    !binary ||
+    failedSearchBinaryPaths.has(binary) ||
+    failedSearchTextBinaryPaths.has(binary)
+  ) {
+    return;
+  }
+  if (!sessionSearchTextBuildEnabled) return;
+  const now = Date.now();
+  const last = sessionSearchTextBuildAt.get(cacheDir);
+  if (
+    last !== undefined &&
+    now - last < SESSION_SEARCH_TEXT_BUILD_THROTTLE_MS
+  ) {
+    return;
+  }
+  if (sessionSearchTextBuildInFlight.has(cacheDir)) return;
+  if (
+    !sessionSearchTextBuildAt.has(cacheDir) &&
+    sessionSearchTextBuildAt.size >= SESSION_SEARCH_TEXT_BUILD_MAX_ENTRIES
+  ) {
+    const oldest = sessionSearchTextBuildAt.keys().next().value;
+    if (oldest !== undefined) sessionSearchTextBuildAt.delete(oldest);
+  }
+  sessionSearchTextBuildAt.set(cacheDir, now);
+  sessionSearchTextBuildInFlight.add(cacheDir);
+
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort(),
+    SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
+  );
+  timer.unref?.();
+  let settled = false;
+  const release = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    sessionSearchTextBuildInFlight.delete(cacheDir);
+  };
+
+  let child: ReturnType<SessionSearchSpawn>;
+  try {
+    child = spawnImpl(
+      binary,
+      [
+        'build-search-text',
+        chatsDir,
+        '--text-cache-dir',
+        cacheDir,
+        '--max-files',
+        String(Math.max(1, maxFiles)),
+      ],
+      { stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+  } catch {
+    release();
+    return;
+  }
+  child.once('error', release);
+  child.once('close', release);
+  // Detached: a background build must never hold the process open.
+  // Exit code is deliberately ignored; never gate or retire the binary on it.
+  unrefSessionScannerChild(child);
+  deadline.signal.addEventListener(
+    'abort',
+    () => {
+      release();
+      terminateSessionScannerChild(child);
+    },
+    { once: true },
+  );
+}
+
 export async function searchSessionContentInDir(options: {
   chatsDir: string;
   query: string;
   searchOptions?: SessionContentSearchOptions;
   belongsToProject: ProjectMembershipCheck;
   binaryPath?: string;
+  runtimeBaseDir?: string;
 }): Promise<SessionContentSearchHit[]> {
   const {
     chatsDir,
@@ -989,8 +1164,14 @@ export async function searchSessionContentInDir(options: {
     searchOptions = {},
     belongsToProject,
     binaryPath,
+    runtimeBaseDir,
   } = options;
-  const { maxFiles = 200, maxResults = 20, signal } = searchOptions;
+  const {
+    maxFiles = 200,
+    maxResults = 20,
+    signal,
+    allowSidecarWrite,
+  } = searchOptions;
 
   // Normalize whitespace the same way snippets collapse it, so matching
   // and excerpting see the same text (`a  b` matches "a b" and the query
@@ -1021,6 +1202,15 @@ export async function searchSessionContentInDir(options: {
     maxFiles === Number.POSITIVE_INFINITY
       ? Math.max(1, sessionFileCount)
       : Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(maxFiles)));
+  // With a projection cache an unchanged transcript costs a stat plus a tiny
+  // sidecar read, so an uncapped search considers every session. The raw-scan
+  // slot budget stays at effectiveMaxFiles (200 by default), bounding raw work
+  // per search; the detached background builder separately caps each run at
+  // 1 GiB (up to cachedMaxFiles candidates).
+  const cachedMaxFiles =
+    searchOptions.maxFiles === undefined
+      ? Math.max(1, sessionFileCount)
+      : effectiveMaxFiles;
   const canTryRust =
     !isRustSessionSearchDisabled() &&
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
@@ -1066,19 +1256,78 @@ export async function searchSessionContentInDir(options: {
   }
 
   if (shouldTryRust) {
-    const rustHits = await searchSessionsWithRust({
-      chatsDir,
-      lowerQuery,
-      maxFiles: effectiveMaxFiles,
-      maxResults,
-      belongsToProject,
-      signal,
-      binaryPath,
-    });
-    if (rustHits !== undefined) {
-      return rustHits;
+    const textCacheDir =
+      runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled()
+        ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
+            allowWrite: allowSidecarWrite !== false,
+            ...(signal ? { signal } : {}),
+          })
+        : undefined;
+    if (textCacheDir !== undefined) {
+      const cachedHits = await searchSessionsWithRust({
+        chatsDir,
+        lowerQuery,
+        maxFiles: cachedMaxFiles,
+        maxResults,
+        belongsToProject,
+        signal,
+        binaryPath,
+        textCache: {
+          dir: textCacheDir,
+          maxRawFiles: effectiveMaxFiles,
+        },
+      });
+      if (cachedHits !== undefined) {
+        if (allowSidecarWrite !== false) {
+          maybeBuildSessionSearchTextCache(
+            chatsDir,
+            textCacheDir,
+            cachedMaxFiles,
+            binaryPath,
+          );
+          void pruneSessionSearchTextCache(chatsDir, textCacheDir).catch(
+            () => {},
+          );
+        }
+        return cachedHits;
+      }
+      signal?.throwIfAborted();
+      // Only fall back to legacy search-sessions on the same request when
+      // search-sessions-text itself is disabled for this binary (exit 2 on an
+      // older helper). Any other failure (inactivity timeout, SIGKILL, gate
+      // cooldown, protocol error) falls straight through to JS so one request
+      // never double-stalls or double-counts a SIGKILL against the same binary.
+      const resolvedBinary = resolveSessionScanner(binaryPath);
+      if (resolvedBinary && failedSearchTextBinaryPaths.has(resolvedBinary)) {
+        const rustHits = await searchSessionsWithRust({
+          chatsDir,
+          lowerQuery,
+          maxFiles: effectiveMaxFiles,
+          maxResults,
+          belongsToProject,
+          signal,
+          binaryPath,
+        });
+        if (rustHits !== undefined) {
+          return rustHits;
+        }
+        signal?.throwIfAborted();
+      }
+    } else {
+      const rustHits = await searchSessionsWithRust({
+        chatsDir,
+        lowerQuery,
+        maxFiles: effectiveMaxFiles,
+        maxResults,
+        belongsToProject,
+        signal,
+        binaryPath,
+      });
+      if (rustHits !== undefined) {
+        return rustHits;
+      }
+      signal?.throwIfAborted();
     }
-    signal?.throwIfAborted();
   }
 
   let files: Array<{ name: string; mtime: number }>;
