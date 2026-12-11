@@ -9,10 +9,12 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  ActivityIcon,
+  ArchiveIcon,
   BotIcon,
   CableIcon,
-  ArchiveIcon,
   DatabaseIcon,
+  FileSearchIcon,
   FlaskConicalIcon,
   MonitorIcon,
   PaletteIcon,
@@ -55,6 +57,7 @@ import {
 } from './ModelManagementSection';
 import { WorkspaceModelPreferencesSection } from './ModelPreferencesSection';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
+import { OutputLanguageCombobox } from './OutputLanguageCombobox';
 import { Alert, AlertDescription } from '../ui/alert';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -125,6 +128,12 @@ interface SettingsMessageProps {
   embedded?: boolean;
   /** Category to select on open (deep link, e.g. 'Daemon'). */
   initialCategory?: string;
+  /** Scope tab to select on open (deep link, e.g. 'user'). */
+  initialScope?: Scope;
+  /** Invoked when the user switches category or scope so URL state can sync. */
+  onNavigationChange?: (next: { category?: string; scope?: Scope }) => void;
+  /** Opens the Daemon Status panel from the Settings -> Daemon view. */
+  onOpenDaemonStatus?: () => void;
   /**
    * Whether the active session may write workspace settings. Standalone
    * sessions cannot: their `/language ui --project` is refused, so the UI
@@ -328,13 +337,20 @@ interface SettingsPageCategory {
   items: SettingsPageItem[];
 }
 
+function resolveDisplayCategory(setting: DaemonSettingDescriptor): string {
+  if (setting.key.startsWith('review.')) return 'Review';
+  if (setting.key === 'privacy.usageStatisticsEnabled') return 'General';
+  return setting.category;
+}
+
 function groupByCategory(settings: DaemonSettingDescriptor[]): CategoryGroup[] {
   const map = new Map<string, DaemonSettingDescriptor[]>();
   for (const s of settings) {
-    let group = map.get(s.category);
+    const category = resolveDisplayCategory(s);
+    let group = map.get(category);
     if (!group) {
       group = [];
-      map.set(s.category, group);
+      map.set(category, group);
     }
     group.push(s);
   }
@@ -351,25 +367,27 @@ function CategoryIcon({ category }: { category: string }) {
       ? ArchiveIcon
       : normalized === 'desktop'
         ? MonitorIcon
-        : normalized.includes('ui')
-          ? PaletteIcon
-          : normalized.includes('tool')
-            ? WrenchIcon
-            : normalized.includes('context')
-              ? DatabaseIcon
-              : normalized.includes('privacy')
-                ? ShieldIcon
-                : normalized.includes('model')
-                  ? BotIcon
-                  : normalized.includes('connection')
-                    ? CableIcon
-                    : normalized.includes('daemon')
-                      ? ServerIcon
-                      : normalized.includes('advanced')
-                        ? SlidersHorizontalIcon
-                        : normalized.includes('experimental')
-                          ? FlaskConicalIcon
-                          : Settings2Icon;
+        : normalized === 'review'
+          ? FileSearchIcon
+          : normalized.includes('ui')
+            ? PaletteIcon
+            : normalized.includes('tool')
+              ? WrenchIcon
+              : normalized.includes('context')
+                ? DatabaseIcon
+                : normalized.includes('privacy')
+                  ? ShieldIcon
+                  : normalized.includes('model')
+                    ? BotIcon
+                    : normalized.includes('connection')
+                      ? CableIcon
+                      : normalized.includes('daemon')
+                        ? ServerIcon
+                        : normalized.includes('advanced')
+                          ? SlidersHorizontalIcon
+                          : normalized.includes('experimental')
+                            ? FlaskConicalIcon
+                            : Settings2Icon;
   return <Icon data-icon="inline-start" aria-hidden="true" />;
 }
 
@@ -387,7 +405,7 @@ function SettingsRow({
   return (
     <Field
       orientation="responsive"
-      className="min-h-20 gap-6 px-5 py-4 max-md:px-4"
+      className="min-h-20 gap-6 px-5 py-4 max-md:min-h-0 max-md:gap-3 max-md:px-4 max-md:py-3.5"
     >
       <FieldContent className="min-w-0">
         <FieldTitle>
@@ -420,231 +438,6 @@ function applyCommitResult(result: unknown, restore: () => void): void {
     return;
   }
   if (result === false) restore();
-}
-
-function OutputLanguageCombobox({
-  name,
-  label,
-  value,
-  options,
-  disabled,
-  placeholder,
-  onCommit,
-}: {
-  name: string;
-  label: string;
-  value: string;
-  options: ReadonlyArray<{ value: string | number; label: string }>;
-  disabled: boolean;
-  placeholder: string;
-  onCommit: (value: string) => unknown;
-}) {
-  const { t } = useI18n();
-  const currentValue = value;
-  const [draft, setDraft] = useState(currentValue);
-  const [open, setOpen] = useState(false);
-  const [activeIndex, setActiveIndex] = useState(0);
-  // Enter takes the highlighted row only after the user moved through the
-  // list; otherwise it keeps the exact typed text.
-  const [navigated, setNavigated] = useState(false);
-  const [pending, setPending] = useState(false);
-  const lastCommittedRef = useRef<string | null>(null);
-  const listId = `${name}-options`;
-
-  useEffect(() => {
-    setDraft(currentValue);
-    setNavigated(false);
-    setActiveIndex(0);
-    lastCommittedRef.current = null;
-  }, [currentValue]);
-
-  const items = useMemo(() => {
-    const all = [
-      { value: '', label: placeholder },
-      ...options.map((option) => ({
-        value: String(option.value),
-        label: option.label,
-      })),
-    ];
-    const query = draft.trim().toLowerCase();
-    // Opening on the saved value shows every suggestion; only an edited draft
-    // narrows the list.
-    if (!query || query === currentValue.trim().toLowerCase()) return all;
-    const matches = all.filter(
-      (item) =>
-        item.value.toLowerCase().includes(query) ||
-        item.label.toLowerCase().includes(query),
-    );
-    if (matches.length > 0) return matches;
-    // The setting accepts any language name, so an unmatched draft stays
-    // selectable as free-form input.
-    return [
-      {
-        value: draft.trim(),
-        label: t('settings.option.general.outputLanguage.useCustom', {
-          value: draft.trim(),
-        }),
-      },
-    ];
-  }, [currentValue, draft, options, placeholder, t]);
-
-  const commit = (next: string) => {
-    if (pending) return;
-    const trimmed = next.trim();
-    setOpen(false);
-    setNavigated(false);
-    setActiveIndex(0);
-    if (
-      trimmed === currentValue.trim() ||
-      trimmed === lastCommittedRef.current
-    ) {
-      setDraft(currentValue);
-      return;
-    }
-    lastCommittedRef.current = trimmed;
-    // Show the value being saved so a later blur cannot resubmit the query.
-    setDraft(trimmed);
-    setPending(true);
-    const settle = (applied: unknown) => {
-      setPending(false);
-      if (applied === false) {
-        lastCommittedRef.current = null;
-        setDraft(currentValue);
-      }
-    };
-    const result = onCommit(trimmed);
-    if (result && typeof (result as Promise<unknown>).then === 'function') {
-      void (result as Promise<unknown>).then(settle, () => settle(false));
-    } else {
-      settle(result);
-    }
-  };
-
-  // Enter keeps the exact typed text (or the saved value) unless the user
-  // explicitly moved through the list; only an exact or unique-prefix match
-  // resolves to a suggestion.
-  const commitDraft = () => {
-    const trimmed = draft.trim();
-    if (trimmed === currentValue.trim()) {
-      setDraft(currentValue);
-      setOpen(false);
-      return;
-    }
-    const lower = trimmed.toLowerCase();
-    const all = [
-      { value: '', label: placeholder },
-      ...options.map((option) => ({
-        value: String(option.value),
-        label: option.label,
-      })),
-    ];
-    const exact = all.find(
-      (item) =>
-        item.value.toLowerCase() === lower ||
-        item.label.toLowerCase() === lower,
-    );
-    if (exact) {
-      commit(exact.value);
-      return;
-    }
-    const prefixMatches = trimmed
-      ? all.filter(
-          (item) =>
-            item.value.toLowerCase().startsWith(lower) ||
-            item.label.toLowerCase().startsWith(lower),
-        )
-      : [];
-    commit(prefixMatches.length === 1 ? prefixMatches[0].value : trimmed);
-  };
-
-  return (
-    <div className="relative">
-      <Input
-        role="combobox"
-        name={name}
-        autoComplete="off"
-        aria-label={label}
-        aria-haspopup="listbox"
-        aria-expanded={open}
-        aria-controls={listId}
-        aria-autocomplete="list"
-        aria-activedescendant={
-          open && items[activeIndex] ? `${listId}-${activeIndex}` : undefined
-        }
-        value={draft}
-        disabled={disabled}
-        placeholder={placeholder}
-        className="w-[min(200px,50vw)] max-md:w-full"
-        onChange={(event) => {
-          setDraft(event.target.value);
-          setActiveIndex(0);
-          setNavigated(false);
-          setOpen(true);
-        }}
-        onFocus={() => {
-          // A new interaction starts un-navigated, so Enter keeps the saved
-          // value instead of reusing the previous round's highlight.
-          setNavigated(false);
-          setActiveIndex(0);
-          setOpen(true);
-        }}
-        onBlur={commitDraft}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowDown') {
-            event.preventDefault();
-            setOpen(true);
-            setNavigated(true);
-            setActiveIndex((index) => Math.min(index + 1, items.length - 1));
-          } else if (event.key === 'ArrowUp') {
-            event.preventDefault();
-            setNavigated(true);
-            setActiveIndex((index) => Math.max(index - 1, 0));
-          } else if (event.key === 'Enter') {
-            event.preventDefault();
-            const picked = open && navigated ? items[activeIndex] : undefined;
-            if (picked) commit(picked.value);
-            else commitDraft();
-          } else if (event.key === 'Escape') {
-            event.preventDefault();
-            setOpen(false);
-            setNavigated(false);
-            setDraft(currentValue);
-          }
-        }}
-      />
-      {open && !disabled && (
-        <div
-          role="listbox"
-          id={listId}
-          className="absolute start-0 top-full z-20 mt-1 max-h-64 w-[min(240px,80vw)] overflow-y-auto rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md"
-          // Keep focus in the input so clicking an option does not commit the
-          // typed draft first.
-          onMouseDown={(event) => event.preventDefault()}
-        >
-          {items.map((item, index) => (
-            <div
-              key={item.value || 'auto'}
-              id={`${listId}-${index}`}
-              role="option"
-              aria-selected={index === activeIndex}
-              className={`flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-start text-sm ${
-                index === activeIndex
-                  ? 'bg-accent text-accent-foreground'
-                  : 'hover:bg-accent/60'
-              }`}
-              onMouseEnter={() => {
-                setActiveIndex(index);
-                setNavigated(true);
-              }}
-              onClick={() => commit(item.value)}
-            >
-              <span className="truncate">{item.label}</span>
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function SettingInput({
@@ -715,28 +508,6 @@ function SettingInput({
   );
 }
 
-export type FlatRow =
-  | { type: 'header'; category: string }
-  | { type: 'setting'; setting: DaemonSettingDescriptor }
-  | LocalSettingItem;
-
-/* Wraps around at both ends (matching the native CLI) while skipping
-   category-header rows. Exported for tests. */
-export function nextSettingIdx(
-  rows: FlatRow[],
-  current: number,
-  dir: 1 | -1,
-): number {
-  const n = rows.length;
-  if (n === 0) return current;
-  let i = current;
-  for (let step = 0; step < n; step++) {
-    i = (i + dir + n) % n;
-    if (rows[i]!.type === 'setting' || rows[i]!.type === 'local') return i;
-  }
-  return current;
-}
-
 export function SettingsMessage({
   settingsState,
   presentation,
@@ -755,6 +526,9 @@ export function SettingsMessage({
   workspaceControl,
   embedded = false,
   initialCategory,
+  initialScope,
+  onNavigationChange,
+  onOpenDaemonStatus,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
   const settingsId = useId();
@@ -771,10 +545,35 @@ export function SettingsMessage({
   // A standalone session has no workspace to write, so opening the panel on
   // the Workspace tab would only offer rows whose session-routed writes are
   // refused (the UI language row). Start on the User tab there instead.
-  const [scope, setScope] = useState<Scope>(
-    workspaceSettingsWritable ? 'workspace' : 'user',
+  const defaultScope: Scope = workspaceSettingsWritable ? 'workspace' : 'user';
+  // A standalone session cannot write workspace settings, so a deep-linked or
+  // bookmarked `scope=workspace` must clamp to User instead of offering rows
+  // whose saves the session refuses.
+  const resolveScope = useCallback(
+    (next?: Scope): Scope =>
+      workspaceSettingsWritable ? (next ?? defaultScope) : 'user',
+    [workspaceSettingsWritable, defaultScope],
   );
+  const [scope, setScope] = useState<Scope>(() => resolveScope(initialScope));
+  const appliedInitialScopeRef = useRef<Scope | undefined>(undefined);
+  useEffect(() => {
+    if (initialScope === appliedInitialScopeRef.current) return;
+    appliedInitialScopeRef.current = initialScope;
+    if (initialScope) {
+      const resolved = resolveScope(initialScope);
+      setScope(resolved);
+      // Repair the URL when the clamp overrides the requested scope so a
+      // reload or shared link does not keep claiming the unhonored tab.
+      if (resolved !== initialScope) {
+        onNavigationChange?.({ scope: resolved });
+      }
+    }
+  }, [initialScope, resolveScope, onNavigationChange]);
   const [activeCategory, setActiveCategory] = useState('');
+  const appliedInitialCategoryRef = useRef<string | undefined>(undefined);
+  const navRef = useRef<HTMLElement | null>(null);
+  const categoryButtonRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+  const [navOverflow, setNavOverflow] = useState({ left: false, right: false });
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [restartPendingKeys, setRestartPendingKeys] = useState(
@@ -785,178 +584,297 @@ export function SettingsMessage({
   const hasArrowKeyHistory = arrowKeyHistory !== null;
   const hasNotifications = notifications !== undefined;
   const showInitialLoading = loading && !status;
-  const categories = useMemo(() => {
-    const visibleSettings = settings.filter(
-      (setting) =>
-        !HIDDEN_SETTING_KEYS.has(setting.key) &&
-        !LIVE_SETTING_KEYS.has(setting.key) &&
-        (scope === 'user' || setting.key !== 'general.displayLanguage'),
-    );
-    const groups: SettingsPageCategory[] = groupByCategory(visibleSettings).map(
-      (group) => ({
+  const buildCategories = useCallback(
+    (forScope: Scope): SettingsPageCategory[] => {
+      const visibleSettings = settings.filter(
+        (setting) =>
+          !HIDDEN_SETTING_KEYS.has(setting.key) &&
+          !LIVE_SETTING_KEYS.has(setting.key) &&
+          (forScope === 'user' || setting.key !== 'general.displayLanguage'),
+      );
+      const groups: SettingsPageCategory[] = groupByCategory(
+        visibleSettings,
+      ).map((group) => ({
         id: group.category,
         label: formatSettingCategory(group.category, t),
         items: group.items.map((setting) => ({
           type: 'setting' as const,
           setting,
         })),
-      }),
-    );
-    const localItems: LocalSettingItem[] = [
-      { type: 'local', localKey: 'chatWidth' },
-    ];
-    if (hasArrowKeyHistory) {
-      localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
-    }
-    const uiGroup =
-      groups.find((group) => group.id === 'UI') ??
-      groups.find((group) =>
-        group.items.some(
+      }));
+      const localItems: LocalSettingItem[] = [
+        { type: 'local', localKey: 'chatWidth' },
+      ];
+      if (hasArrowKeyHistory) {
+        localItems.push({ type: 'local', localKey: 'arrowKeyHistory' });
+      }
+      const uiGroup =
+        groups.find((group) => group.id === 'UI') ??
+        groups.find((group) =>
+          group.items.some(
+            (item) =>
+              item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
+          ),
+        );
+      if (uiGroup) {
+        const themeIndex = uiGroup.items.findIndex(
           (item) =>
             item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
-        ),
-      );
-    if (uiGroup) {
-      const themeIndex = uiGroup.items.findIndex(
-        (item) =>
-          item.type === 'setting' && item.setting.key === THEME_SETTING_KEY,
-      );
-      uiGroup.items.splice(themeIndex + 1, 0, ...localItems);
-    } else {
-      groups.push({
-        id: 'UI',
-        label: formatSettingCategory('UI', t),
-        items: localItems,
-      });
-    }
-    if (hasNotifications) {
-      (uiGroup?.items ?? localItems).push({
-        type: 'local',
-        localKey: 'browserNotifications',
-      });
-    }
-    if (liveSetup?.supported) {
-      const experimental = groups.find((group) => group.id === 'Experimental');
-      if (experimental) {
-        experimental.items.unshift({ type: 'live' });
+        );
+        uiGroup.items.splice(themeIndex + 1, 0, ...localItems);
       } else {
         groups.push({
-          id: 'Experimental',
-          label: formatSettingCategory('Experimental', t),
-          items: [{ type: 'live' }],
+          id: 'UI',
+          label: formatSettingCategory('UI', t),
+          items: localItems,
         });
       }
-    }
-    const daemon = groups.find((group) => group.id === 'Daemon');
-    if (daemon) {
-      daemon.items.unshift({ type: 'local-control' });
-    } else {
-      groups.push({
-        id: 'Daemon',
-        label: formatSettingCategory('Daemon', t),
-        items: [{ type: 'local-control' }],
-      });
-    }
-    if (modelManagementSectionProps && !showInitialLoading) {
-      const model = groups.find((group) => group.id === 'Model');
-      if (model) model.items.push({ type: 'model-management' });
-      else
-        groups.push({
-          id: 'Model',
-          label: formatSettingCategory('Model', t),
-          items: [{ type: 'model-management' }],
+      if (hasNotifications) {
+        (uiGroup?.items ?? localItems).push({
+          type: 'local',
+          localKey: 'browserNotifications',
         });
-    }
-    if (connections) {
-      groups.push({
-        id: 'Connections',
-        label: formatSettingCategory('Connections', t),
-        items: [{ type: 'connections' }],
-      });
-    }
-    if (archivedSessions) {
-      groups.push({
-        id: 'Archived',
-        label: formatSettingCategory('Archived', t),
-        items: [{ type: 'archived-sessions' }],
-      });
-    }
-    // Extra directories are a workspace-scope concept; the User tab has no
-    // equivalent list to show.
-    if (workspaceDirectoriesSection && scope === 'workspace') {
-      groups.push({
-        id: 'Workspace',
-        label: t('workspaceDirectories.title'),
-        items: [{ type: 'workspace-directories' }],
-      });
-    }
-    // The desktop Conversations root is a shell-level choice, not a daemon
-    // workspace/user setting, so it shows under both scope tabs.
-    if (desktopConversationsSection) {
-      groups.push({
-        id: 'Desktop',
-        label: formatSettingCategory('Desktop', t),
-        items: [{ type: 'desktop-conversations' }],
-      });
-    }
-    return groups
-      .map((group) => ({
-        ...group,
-        items: group.items.filter((item) => {
-          if (item.type === 'setting') {
-            return isSettingVisible(item.setting.key, presentation);
-          }
-          const id =
-            item.type === 'local'
-              ? LOCAL_SETTING_IDS[item.localKey]
-              : item.type === 'live'
-                ? 'builtin:live-setup'
-                : item.type === 'local-control'
-                  ? 'builtin:local-control'
-                  : item.type === 'connections'
-                    ? 'builtin:connections'
-                    : item.type === 'archived-sessions'
-                      ? 'builtin:archived-sessions'
-                      : item.type === 'workspace-directories'
-                        ? 'builtin:workspace-directories'
-                        : item.type === 'desktop-conversations'
-                          ? 'builtin:desktop-conversations'
-                          : 'builtin:model-management';
-          return isItemVisible(id, presentation);
-        }),
-      }))
-      .filter((group) => group.items.length > 0);
-  }, [
-    liveSetup,
-    settings,
-    t,
-    hasArrowKeyHistory,
-    hasNotifications,
-    modelManagementSectionProps,
-    connections,
-    archivedSessions,
-    workspaceDirectoriesSection,
-    desktopConversationsSection,
-    scope,
-    presentation,
-    showInitialLoading,
-  ]);
+      }
+      if (liveSetup?.supported) {
+        const experimental = groups.find(
+          (group) => group.id === 'Experimental',
+        );
+        if (experimental) {
+          experimental.items.unshift({ type: 'live' });
+        } else {
+          groups.push({
+            id: 'Experimental',
+            label: formatSettingCategory('Experimental', t),
+            items: [{ type: 'live' }],
+          });
+        }
+      }
+      const daemon = groups.find((group) => group.id === 'Daemon');
+      if (daemon) {
+        daemon.items.unshift({ type: 'local-control' });
+      } else {
+        groups.push({
+          id: 'Daemon',
+          label: formatSettingCategory('Daemon', t),
+          items: [{ type: 'local-control' }],
+        });
+      }
+      if (modelManagementSectionProps && !showInitialLoading) {
+        const model = groups.find((group) => group.id === 'Model');
+        if (model) model.items.push({ type: 'model-management' });
+        else
+          groups.push({
+            id: 'Model',
+            label: formatSettingCategory('Model', t),
+            items: [{ type: 'model-management' }],
+          });
+      }
+      if (connections) {
+        groups.push({
+          id: 'Connections',
+          label: formatSettingCategory('Connections', t),
+          items: [{ type: 'connections' }],
+        });
+      }
+      if (archivedSessions) {
+        groups.push({
+          id: 'Archived',
+          label: formatSettingCategory('Archived', t),
+          items: [{ type: 'archived-sessions' }],
+        });
+      }
+      // Extra directories are a workspace-scope concept; the User tab has no
+      // equivalent list to show.
+      if (workspaceDirectoriesSection && forScope === 'workspace') {
+        groups.push({
+          id: 'Workspace',
+          label: t('workspaceDirectories.title'),
+          items: [{ type: 'workspace-directories' }],
+        });
+      }
+      // The desktop Conversations root is a shell-level choice, not a daemon
+      // workspace/user setting, so it shows under both scope tabs.
+      if (desktopConversationsSection) {
+        groups.push({
+          id: 'Desktop',
+          label: formatSettingCategory('Desktop', t),
+          items: [{ type: 'desktop-conversations' }],
+        });
+      }
+      return groups
+        .map((group) => ({
+          ...group,
+          items: group.items.filter((item) => {
+            if (item.type === 'setting') {
+              return isSettingVisible(item.setting.key, presentation);
+            }
+            const id =
+              item.type === 'local'
+                ? LOCAL_SETTING_IDS[item.localKey]
+                : item.type === 'live'
+                  ? 'builtin:live-setup'
+                  : item.type === 'local-control'
+                    ? 'builtin:local-control'
+                    : item.type === 'connections'
+                      ? 'builtin:connections'
+                      : item.type === 'archived-sessions'
+                        ? 'builtin:archived-sessions'
+                        : item.type === 'workspace-directories'
+                          ? 'builtin:workspace-directories'
+                          : item.type === 'desktop-conversations'
+                            ? 'builtin:desktop-conversations'
+                            : 'builtin:model-management';
+            return isItemVisible(id, presentation);
+          }),
+        }))
+        .filter((group) => group.items.length > 0);
+    },
+    [
+      liveSetup,
+      settings,
+      t,
+      hasArrowKeyHistory,
+      hasNotifications,
+      modelManagementSectionProps,
+      connections,
+      archivedSessions,
+      workspaceDirectoriesSection,
+      desktopConversationsSection,
+      presentation,
+      showInitialLoading,
+    ],
+  );
+  const categories = useMemo(
+    () => buildCategories(scope),
+    [buildCategories, scope],
+  );
+
+  const categoryIdsKey = categories.map((category) => category.id).join('\0');
+  const hasConnectionsCategory = categories.some(
+    (category) => category.id === 'Connections',
+  );
+
+  const selectCategory = useCallback(
+    (categoryId: string) => {
+      // A manual click consumes any pending initialCategory so async loads
+      // cannot snap the selection back to the initial deep link.
+      appliedInitialCategoryRef.current = initialCategory;
+      setActiveCategory(categoryId);
+      onNavigationChange?.({ category: categoryId });
+    },
+    [initialCategory, onNavigationChange],
+  );
 
   useEffect(() => {
+    if (!initialCategory) {
+      appliedInitialCategoryRef.current = undefined;
+    }
     if (categories.length === 0) return;
+    if (
+      initialCategory &&
+      initialCategory !== appliedInitialCategoryRef.current &&
+      categories.some((category) => category.id === initialCategory)
+    ) {
+      appliedInitialCategoryRef.current = initialCategory;
+      setActiveCategory(initialCategory);
+      return;
+    }
     if (!categories.some((category) => category.id === activeCategory)) {
-      // A deep link (initialCategory) only matters while no valid category
-      // is selected, so it wins on mount but never overrides a later manual
-      // switch. Keeping this in one effect avoids two effects racing to set
-      // the initial category under StrictMode double-invocation.
       const preferred =
         initialCategory &&
         categories.some((category) => category.id === initialCategory)
           ? initialCategory
           : categories[0]!.id;
+      if (preferred === initialCategory) {
+        appliedInitialCategoryRef.current = initialCategory;
+      }
       setActiveCategory(preferred);
     }
   }, [activeCategory, categories, initialCategory]);
+
+  // A deep link this panel cannot show must not linger in the URL. This lives
+  // outside the selection fallback above because the real app hydrates
+  // asynchronously: the fallback runs once while descriptors are still loading
+  // (too early to repair) and by the time they arrive the selected category is
+  // already valid, so that branch is never entered again.
+  useEffect(() => {
+    if (!initialCategory || showInitialLoading) return;
+    if (categories.length === 0) {
+      // Nothing can be shown at all (the host excluded every item).
+      onNavigationChange?.({ category: undefined });
+      return;
+    }
+    if (!activeCategory) return;
+    if (categories.some((category) => category.id === initialCategory)) return;
+    onNavigationChange?.({ category: activeCategory });
+  }, [
+    activeCategory,
+    categories,
+    initialCategory,
+    onNavigationChange,
+    showInitialLoading,
+  ]);
+
+  const updateNavOverflow = useCallback(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    if (nav.scrollWidth <= nav.clientWidth + 1) {
+      setNavOverflow((prev) =>
+        prev.left || prev.right ? { left: false, right: false } : prev,
+      );
+      return;
+    }
+    const first = nav.firstElementChild;
+    const last = nav.lastElementChild;
+    if (!first || !last) return;
+    const navRect = nav.getBoundingClientRect();
+    // Compare against the content box, not the border box: the nav's inline
+    // padding would otherwise swallow any overflow smaller than the padding
+    // and hide the cue while the strip is still scrollable.
+    const style = window.getComputedStyle(nav);
+    const contentLeft =
+      navRect.left + (Number.parseFloat(style.paddingLeft) || 0);
+    const contentRight =
+      navRect.right - (Number.parseFloat(style.paddingRight) || 0);
+    const firstRect = first.getBoundingClientRect();
+    const lastRect = last.getBoundingClientRect();
+    const left = Math.min(firstRect.left, lastRect.left) < contentLeft - 1;
+    const right = Math.max(firstRect.right, lastRect.right) > contentRight + 1;
+    setNavOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right },
+    );
+  }, []);
+
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    updateNavOverflow();
+    nav.addEventListener('scroll', updateNavOverflow, { passive: true });
+    const observer =
+      typeof ResizeObserver === 'function'
+        ? new ResizeObserver(updateNavOverflow)
+        : undefined;
+    observer?.observe(nav);
+    // Observe the pills too: a UI-language switch widens every label without
+    // changing the nav's own box or the category ids, so only the buttons'
+    // resize reveals the new overflow.
+    for (const button of categoryButtonRefs.current.values()) {
+      observer?.observe(button);
+    }
+    return () => {
+      nav.removeEventListener('scroll', updateNavOverflow);
+      observer?.disconnect();
+    };
+  }, [categoryIdsKey, updateNavOverflow]);
+
+  useEffect(() => {
+    if (!activeCategory) return;
+    const button = categoryButtonRefs.current.get(activeCategory);
+    if (button && typeof button.scrollIntoView === 'function') {
+      button.scrollIntoView({ inline: 'center', block: 'nearest' });
+    }
+    updateNavOverflow();
+  }, [activeCategory, categoryIdsKey, updateNavOverflow]);
 
   useEffect(() => {
     if (error) setMessage(error.message);
@@ -1245,72 +1163,129 @@ export function SettingsMessage({
         value={scope}
         className="flex min-h-0 flex-1 flex-col gap-0"
         onValueChange={(next) => {
-          setScope(next as Scope);
+          const nextScope = next as Scope;
+          // Mark the user-chosen scope as applied so echoing it back through
+          // initialScope does not trigger the deep-link clamp on a deliberate
+          // manual switch (e.g. inspecting Workspace settings in standalone).
+          appliedInitialScopeRef.current = nextScope;
+          setScope(nextScope);
+          const nextCategories = buildCategories(nextScope);
+          if (
+            nextCategories.some((category) => category.id === activeCategory)
+          ) {
+            onNavigationChange?.({ scope: nextScope });
+            return;
+          }
+          // The next scope no longer offers the active category (e.g. the
+          // workspace-only Workspace group). Emit the resolved fallback
+          // category (or undefined to clear when none remain) so the URL never
+          // claims a hidden category.
+          const resolved =
+            initialCategory &&
+            nextCategories.some((category) => category.id === initialCategory)
+              ? initialCategory
+              : nextCategories[0]?.id;
+          if (resolved) setActiveCategory(resolved);
+          onNavigationChange?.({ scope: nextScope, category: resolved });
         }}
       >
         {restartPending &&
           (activeGroup?.id === 'Connections' || showArchivedSessions) && (
-            <div className="border-b border-border px-3 py-2">
+            <div className="border-b border-border px-3 py-2 max-md:py-1.5">
               <Badge variant="secondary">{t('settings.requiresRestart')}</Badge>
             </div>
           )}
         {activeGroup?.id !== 'Connections' && !showArchivedSessions && (
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-3 py-2">
-            <TabsList className="p-0">
-              <TabsTrigger value="workspace">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-3 py-2 max-md:gap-x-2 max-md:gap-y-1.5 max-md:py-1.5">
+            <TabsList className="shrink-0 p-0">
+              <TabsTrigger
+                value="workspace"
+                className="max-md:px-2.5 max-md:text-xs"
+              >
                 {t('settings.scope.workspace')}
               </TabsTrigger>
-              <TabsTrigger value="user">{t('settings.scope.user')}</TabsTrigger>
+              <TabsTrigger
+                value="user"
+                className="max-md:px-2.5 max-md:text-xs"
+              >
+                {t('settings.scope.user')}
+              </TabsTrigger>
             </TabsList>
-            <div className="flex items-center gap-2">
-              {scope === 'workspace' ? workspaceControl : null}
-              {restartPending && (
-                <Badge variant="secondary">
-                  {t('settings.requiresRestart')}
-                </Badge>
-              )}
-            </div>
+            {((scope === 'workspace' && workspaceControl) ||
+              restartPending) && (
+              <div className="flex min-w-0 flex-1 items-center justify-end gap-2 max-md:min-w-[120px]">
+                {scope === 'workspace' ? workspaceControl : null}
+                {restartPending && (
+                  <Badge variant="secondary" className="shrink-0">
+                    {t('settings.requiresRestart')}
+                  </Badge>
+                )}
+              </div>
+            )}
           </div>
         )}
 
         <TabsContent
           value={scope}
           forceMount
-          className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)] outline-none max-md:grid-cols-1"
+          className="grid min-h-0 flex-1 grid-cols-[190px_minmax(0,1fr)] outline-none max-md:grid-cols-1 max-md:grid-rows-[auto_minmax(0,1fr)]"
         >
-          <nav
-            className="flex min-h-0 flex-col gap-1 overflow-y-auto border-e border-border bg-muted/20 p-3 max-md:flex-row max-md:overflow-x-auto max-md:border-e-0 max-md:border-b"
-            aria-label={t('settings.title')}
-          >
-            {categories.map((category) => (
-              <Button
-                key={category.id}
-                type="button"
-                variant={category.id === activeCategory ? 'secondary' : 'ghost'}
-                size="sm"
-                aria-current={
-                  category.id === activeCategory ? 'page' : undefined
-                }
-                className="w-full justify-start gap-2 px-2.5 max-md:w-auto max-md:shrink-0"
-                onClick={() => setActiveCategory(category.id)}
-              >
-                <CategoryIcon category={category.id} />
-                <span className="min-w-0 flex-1 truncate text-start">
-                  {category.label}
-                </span>
-                {category.id !== 'Archived' && (
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {Math.max(
-                      1,
-                      category.items.filter(
-                        (item) => item.type !== 'model-management',
-                      ).length,
-                    )}
+          <div className="relative flex min-h-0 min-w-0 flex-col border-e border-border bg-muted/20 max-md:border-e-0 max-md:border-b">
+            <nav
+              ref={navRef}
+              className="flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto p-3 max-md:flex-row max-md:items-center max-md:gap-1.5 max-md:overflow-x-auto max-md:overflow-y-hidden max-md:px-3 max-md:py-1.5 max-md:scroll-px-3"
+              aria-label={t('settings.title')}
+            >
+              {categories.map((category) => (
+                <Button
+                  key={category.id}
+                  ref={(node) => {
+                    if (node) categoryButtonRefs.current.set(category.id, node);
+                    else categoryButtonRefs.current.delete(category.id);
+                  }}
+                  type="button"
+                  variant={
+                    category.id === activeCategory ? 'secondary' : 'ghost'
+                  }
+                  size="sm"
+                  aria-current={
+                    category.id === activeCategory ? 'page' : undefined
+                  }
+                  className="w-full justify-start gap-2 px-2.5 max-md:min-h-11 max-md:w-auto max-md:shrink-0 max-md:px-3"
+                  onClick={() => selectCategory(category.id)}
+                >
+                  <CategoryIcon category={category.id} />
+                  <span className="min-w-0 flex-1 truncate text-start">
+                    {category.label}
                   </span>
-                )}
-              </Button>
-            ))}
-          </nav>
+                  {category.id !== 'Archived' && (
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {Math.max(
+                        1,
+                        category.items.filter(
+                          (item) => item.type !== 'model-management',
+                        ).length,
+                      )}
+                    </span>
+                  )}
+                </Button>
+              ))}
+            </nav>
+            {navOverflow.left && (
+              <div
+                aria-hidden="true"
+                data-nav-scroll-cue="left"
+                className="pointer-events-none absolute inset-y-0 left-0 z-10 hidden w-7 bg-gradient-to-r from-background to-transparent max-md:block"
+              />
+            )}
+            {navOverflow.right && (
+              <div
+                aria-hidden="true"
+                data-nav-scroll-cue="right"
+                className="pointer-events-none absolute inset-y-0 right-0 z-10 hidden w-7 bg-gradient-to-l from-background to-transparent max-md:block"
+              />
+            )}
+          </div>
 
           <section className="min-h-0 min-w-0 overflow-y-auto bg-background p-5 max-md:p-3">
             {!loading && !activeGroup && (
@@ -1506,6 +1481,57 @@ export function SettingsMessage({
                               <div key="local-control">
                                 {separator}
                                 <LocalControlSettingsCard />
+                                {(hasConnectionsCategory ||
+                                  onOpenDaemonStatus) && (
+                                  <div
+                                    data-testid="daemon-settings-links"
+                                    className="flex flex-wrap items-center gap-2 px-5 py-3 max-md:px-4"
+                                  >
+                                    {hasConnectionsCategory && (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        className="max-md:min-h-10"
+                                        onClick={() => {
+                                          selectCategory('Connections');
+                                          // The pressed button unmounts with
+                                          // the swapped item group; move focus
+                                          // to the destination nav pill so
+                                          // keyboard users do not drop to body.
+                                          categoryButtonRefs.current
+                                            .get('Connections')
+                                            ?.focus();
+                                        }}
+                                      >
+                                        <CableIcon
+                                          data-icon="inline-start"
+                                          aria-hidden="true"
+                                        />
+                                        {t(
+                                          'settings.localControl.openConnections',
+                                        )}
+                                      </Button>
+                                    )}
+                                    {onOpenDaemonStatus && (
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        className="max-md:min-h-10"
+                                        onClick={onOpenDaemonStatus}
+                                      >
+                                        <ActivityIcon
+                                          data-icon="inline-start"
+                                          aria-hidden="true"
+                                        />
+                                        {t(
+                                          'settings.localControl.openDaemonStatus',
+                                        )}
+                                      </Button>
+                                    )}
+                                  </div>
+                                )}
                               </div>
                             );
                           }
