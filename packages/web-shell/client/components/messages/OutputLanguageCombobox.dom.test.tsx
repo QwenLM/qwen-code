@@ -84,8 +84,11 @@ function typeDraft(input: HTMLInputElement, value: string) {
   });
 }
 
+// The target stays explicit: the input arm is React-bound on the input, while
+// the popover arm is Radix's document-level listener and is only reached by
+// dispatching on document.
 function pressKey(
-  input: HTMLInputElement,
+  target: HTMLElement | Document,
   key: string,
   init: { isComposing?: boolean; keyCode?: number } = {},
 ) {
@@ -99,7 +102,7 @@ function pressKey(
     if (init.keyCode !== undefined) {
       Object.defineProperty(event, 'keyCode', { get: () => init.keyCode });
     }
-    input.dispatchEvent(event);
+    target.dispatchEvent(event);
   });
 }
 
@@ -168,15 +171,7 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       pressKey(input, 'ArrowDown');
       pressKey(input, 'ArrowDown');
       pressKey(input, 'ArrowDown');
-      act(() => {
-        document.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      });
+      pressKey(document, 'Escape');
       expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
 
       pressKey(input, 'ArrowDown');
@@ -200,16 +195,7 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       typeDraft(input, 'Chi');
       expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
 
-      act(() => {
-        const event = new KeyboardEvent('keydown', {
-          key: 'Escape',
-          bubbles: true,
-          cancelable: true,
-          isComposing: false,
-        });
-        Object.defineProperty(event, 'keyCode', { get: () => 229 });
-        document.dispatchEvent(event);
-      });
+      pressKey(document, 'Escape', { isComposing: false, keyCode: 229 });
 
       expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
       expect(input.value).toBe('Chi');
@@ -217,15 +203,7 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
 
       // Positive control: an ordinary Escape on the same route still closes and
       // restores, so the guard is not simply disabling the layer handler.
-      act(() => {
-        document.dispatchEvent(
-          new KeyboardEvent('keydown', {
-            key: 'Escape',
-            bubbles: true,
-            cancelable: true,
-          }),
-        );
-      });
+      pressKey(document, 'Escape');
       expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
       expect(input.value).toBe('French');
     } finally {
@@ -238,7 +216,7 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
     const { portalRoot, input } = mountCombo(onCommit);
     try {
       // A label-only draft must resolve to its canonical value: the resolver and
-      // the listbox share one normalized list, so label normalization cannot drift.
+      // the listbox share one normalized list, so label matching cannot drift.
       typeDraft(input, '日本語 (Japanese)');
       const rendered = Array.from(
         portalRoot.querySelectorAll<HTMLElement>('[role="option"]'),
@@ -246,6 +224,14 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
       expect(rendered).toContain('日本語 (Japanese)');
       pressKey(input, 'Enter');
       expect(onCommit).toHaveBeenCalledWith('Japanese');
+
+      // A draft differing in case only resolves through normalization on both
+      // sides. Without this arm, dropping toLowerCase() from the resolver and
+      // the list together keeps every case green, because the label draft above
+      // is byte-identical to the option label.
+      typeDraft(input, 'chinese');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenLastCalledWith('Chinese');
     } finally {
       portalRoot.remove();
     }
