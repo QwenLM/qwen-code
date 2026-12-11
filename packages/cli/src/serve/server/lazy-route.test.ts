@@ -44,10 +44,13 @@ vi.mock('../workspace-skills-status.js', () => ({
   },
 }));
 
-vi.mock('../hosted-harness-mount.js', () => ({
-  mountHostedHarnessSubsystem: (...args: unknown[]) =>
-    mockState.hostedMountSubsystem(...args),
-}));
+vi.mock('../hosted-harness-mount.js', async () => {
+  if (mockState.hostedMountGate) await mockState.hostedMountGate;
+  return {
+    mountHostedHarnessSubsystem: (...args: unknown[]) =>
+      mockState.hostedMountSubsystem(...args),
+  };
+});
 
 vi.mock('../routes/workspace-extensions.js', () => ({
   registerWorkspaceExtensionRoutes: (...args: unknown[]) =>
@@ -607,6 +610,8 @@ describe('lazy-route lifecycle and safety primitives', () => {
 
       const app = express();
       const drain = vi.fn(async () => {});
+      const importGate = deferred();
+      mockState.hostedMountGate = importGate.promise;
       mockState.hostedMountSubsystem.mockImplementation(
         ({ routeTarget }: { routeTarget: express.Application }) => {
           routeTarget.get('/internal/hosted-harness/v1/instance', (_req, res) =>
@@ -615,6 +620,13 @@ describe('lazy-route lifecycle and safety primitives', () => {
           return { drainHostedHarness: drain };
         },
       );
+      let waitingRequests = 0;
+      app.use((req, _res, next) => {
+        if (req.path === '/internal/hosted-harness/v1/instance') {
+          waitingRequests += 1;
+        }
+        next();
+      });
 
       const mounted = mountHostedHarnessRoutes(app, {
         hostedHarness: { instanceId: 'h1', bootId: 'b1' } as never,
@@ -626,15 +638,21 @@ describe('lazy-route lifecycle and safety primitives', () => {
       });
       app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
-      // Concurrent HTTP hits racing the eager pull-mode mount must share one mount.
-      const [r1, r2, health] = await Promise.all([
+      const pendingResponses = Promise.all([
         request(app).get('/internal/hosted-harness/v1/instance'),
         request(app).get('/internal/hosted-harness/v1/instance'),
-        request(app).get('/health'),
       ]);
-      expect(r1.status).toBe(200);
-      expect(r2.status).toBe(200);
-      expect(health.status).toBe(200);
+      try {
+        expect((await request(app).get('/health')).status).toBe(200);
+        await vi.waitFor(() => expect(waitingRequests).toBe(2));
+        expect(mockState.hostedMountSubsystem).not.toHaveBeenCalled();
+        importGate.resolve();
+        const [r1, r2] = await pendingResponses;
+        expect(r1.status).toBe(200);
+        expect(r2.status).toBe(200);
+      } finally {
+        importGate.resolve();
+      }
       expect(mockState.hostedMountSubsystem).toHaveBeenCalledTimes(1);
 
       await mounted.drainHostedHarness?.();
@@ -645,7 +663,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(fallback.text).toBe('Not Found');
     });
 
-    it('swallows a rejected mount during drain/stop rather than failing shutdown', async () => {
+    it('logs and retries a rejected startup mount after cleanup', async () => {
       const stderrSpy = vi
         .spyOn(process.stderr, 'write')
         .mockImplementation(() => true);
@@ -661,11 +679,9 @@ describe('lazy-route lifecycle and safety primitives', () => {
         configuredWorkUrl: 'http://127.0.0.1:9999',
         sseAdmissionCaps: {} as never,
       });
-      await expect(mounted.drainHostedHarness?.()).resolves.toBeUndefined();
-      await expect(
-        mounted.stopHostedPackagePreparation?.(),
-      ).resolves.toBeUndefined();
-      await expect(mounted.stopHostedWorkPoll?.()).resolves.toBeUndefined();
+      await mounted.drainHostedHarness?.();
+      await mounted.stopHostedPackagePreparation?.();
+      await mounted.stopHostedWorkPoll?.();
       expect(
         stderrSpy.mock.calls.map(([chunk]) => String(chunk)).join(''),
       ).toContain('hosted mount exploded');
@@ -681,6 +697,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(
         (await request(app).get('/internal/hosted-harness/v1/instance')).status,
       ).toBe(200);
+      expect(mockState.hostedMountSubsystem).toHaveBeenCalledTimes(2);
       stderrSpy.mockRestore();
     });
 
@@ -974,6 +991,47 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(mockState.extensionsRegister).toHaveBeenCalledTimes(
         callsBeforeLateLoad + 1,
       );
+      stderrSpy.mockRestore();
+    });
+
+    it('stops repeating permanent bootstrap failures while preserving HTTP retry', async () => {
+      vi.useFakeTimers();
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      mockState.extensionsRegister.mockImplementation(() => {
+        throw new Error('permanent bootstrap failure');
+      });
+      const app = express();
+      mountLazyWorkspaceExtensionRoutes(app, {} as never);
+
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(mockState.extensionsRegister).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(mockState.extensionsRegister).toHaveBeenCalledTimes(3);
+      expect(
+        stderrSpy.mock.calls.map(([chunk]) => String(chunk)).join(''),
+      ).toContain('bootstrap stopped after 3 failed attempts');
+      expect(vi.getTimerCount()).toBe(0);
+
+      const lateStop = vi.fn();
+      mockState.extensionsRegister.mockImplementation(
+        (
+          router: express.Application,
+          deps: {
+            onReconcilerStop?: (s: () => void, r: () => void) => void;
+          },
+        ) => {
+          router.get('/extensions', (_req, res) => res.json({ ok: true }));
+          deps.onReconcilerStop?.(lateStop, vi.fn());
+          return async () => {};
+        },
+      );
+      expect((await request(app).get('/extensions')).status).toBe(200);
+      expect(mockState.extensionsRegister).toHaveBeenCalledTimes(4);
+      expect(lateStop).not.toHaveBeenCalled();
+      (app.locals['stopExtensionGenerationReconciler'] as () => void)();
+      expect(lateStop).toHaveBeenCalledTimes(1);
       stderrSpy.mockRestore();
     });
   });

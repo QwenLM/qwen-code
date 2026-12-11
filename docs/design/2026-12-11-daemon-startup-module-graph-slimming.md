@@ -357,6 +357,23 @@ accepts connections and `/health` answers far sooner while full readiness moves
 later. Total time to ready still improves in both cache states (−19.6% cold,
 −4.9% warm), so the deferral does not merely relocate the same cost.
 
+## Deferred-review follow-up
+
+A new scan of the current tree, after the deferred-review fixes and upstream merges through `95cc58ece57`, gives these static-closure measurements. They describe this tree only: they do not re-baseline or replace the historical `f6db90d2ba0` A/B above.
+
+| Closure          | Emitted output bytes | Followed chunks |
+| ---------------- | -------------------: | --------------: |
+| pre-listen       |           1,938.3 KB |             107 |
+| `run-qwen-serve` |           1,920.6 KB |             105 |
+| `core-runtime`   |             365.2 KB |              28 |
+| `server`         |          11,235.2 KB |             380 |
+
+These are emitted output bytes and chunk counts from `dist/esbuild.json`, following static imports and excluding dynamic and external imports. The raw `openai` text matches in this `server` closure come only from `packages/core/src/core/openaiContentGenerator/provider/openrouter.ts` and `packages/core/src/core/openaiContentGenerator/constants.ts`; there is no `node_modules/openai` input in the measured closure. Moving the active-runtime selector into `workspace-registry.ts` does not add a new runtime edge to `server`: the registry was already value-imported there.
+
+Both worktree-recovery dynamic imports remain inside their catch scopes. Their warnings preserve the deepest nested `Error.cause`, and the regression fixture covers both initial startup and dynamic primary-runtime reconstruction. Four point mutations—moving each import outside its catch and dropping each nested cause—were killed, with the production source restored byte-identically after every run. The SDK daemon barrel guard covers both source (`src/daemon/index.ts`) and built (`dist/daemon/index.js`) input forms, because a real bundle can emit either form. This guard distinction is independent of the TypeScript type-import lint exemption.
+
+Validation at this stage includes the complete repository typecheck, full lint, 17 affected CLI suites with 3,079 passing tests, the separately run three-test process-environment guard, and 90 passing script tests with one platform-specific skip. Bundled real-environment results, including hosted-profile coverage and its limitations, are recorded separately rather than inferred from these gates.
+
 ## Open questions
 
 - The remaining `server` closure is dominated by session transcript reading,

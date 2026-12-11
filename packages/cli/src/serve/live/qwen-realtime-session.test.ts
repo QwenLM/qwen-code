@@ -416,6 +416,58 @@ describe('qwen-realtime-session', () => {
     expect(callbacks.onUsage).toHaveBeenCalledTimes(1);
   });
 
+  it('does not bill a stale idless completion under the next response', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+      onResponseDone: vi.fn(),
+      onIgnoredEvent: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    await connect(socket, callbacks);
+
+    responseCreated(socket, 'response-a');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-a-real-done',
+      response: {
+        id: 'response-a',
+        status: 'completed',
+        usage: { input_tokens: 8, output_tokens: 3, total_tokens: 11 },
+      },
+    });
+    responseCreated(socket, 'response-b');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-a-stale-idless-done',
+      response: {
+        status: 'completed',
+        usage: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
+      },
+    });
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-b-real-done',
+      response: {
+        id: 'response-b',
+        status: 'completed',
+        usage: { input_tokens: 34, output_tokens: 6, total_tokens: 40 },
+      },
+    });
+
+    expect(callbacks.onUsage).toHaveBeenCalledTimes(2);
+    expect(callbacks.onUsage.mock.calls[0]![0].usage.totalTokens).toBe(11);
+    expect(callbacks.onUsage.mock.calls[1]![0].usage.totalTokens).toBe(40);
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'response.done',
+        reason: 'stale_response',
+      }),
+    );
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['response-a', 'response-b']);
+  });
+
   it('uses the active response when response.done omits its identifier', async () => {
     const socket = new FakeSocket();
     const callbacks = {

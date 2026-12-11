@@ -6532,7 +6532,7 @@ async function runQwenServeImpl(
       } catch (error) {
         daemonLog.warn('branch worktree recovery sweep failed', {
           workspace: boundWorkspace,
-          error: error instanceof Error ? error.message : String(error),
+          error: deepestErrorMessage(error),
         });
       }
     }
@@ -8057,7 +8057,7 @@ async function runQwenServeImpl(
         } catch (error) {
           daemonLog.warn('branch worktree recovery sweep failed', {
             workspace: cwd,
-            error: error instanceof Error ? error.message : String(error),
+            error: deepestErrorMessage(error),
           });
         }
       }
@@ -8972,6 +8972,8 @@ async function runQwenServeImpl(
                         skipLoadEnvironment: true,
                         skipWorkspaceSettings: !runtime.trusted,
                         workspaceTrusted: runtime.trusted,
+                        // Polling must not reload workspace .env or reset malformed JSON.
+                        // Preserve malformed workspace settings for local repair.
                         preserveInvalidWorkspaceSettings: true,
                       },
                     );

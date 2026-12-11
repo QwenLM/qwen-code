@@ -2158,16 +2158,15 @@ export function openQwenRealtimeSession(
           break;
         }
         case 'response.done': {
-          const responseId =
-            readResponseId(message, true) ??
-            readResponseId(message) ??
-            activeResponseId;
+          const frameResponseId =
+            readResponseId(message, true) ?? readResponseId(message);
+          const responseId = frameResponseId ?? activeResponseId;
           const startedAt = responseId
             ? responseStartedAt.get(responseId)
             : undefined;
           if (responseId) responseStartedAt.delete(responseId);
           const duplicateIdlessCompletion =
-            responseId === undefined &&
+            frameResponseId === undefined &&
             lastCompletedResponseId !== undefined &&
             isRecord(message['response']) &&
             message['response']['status'] === 'completed';

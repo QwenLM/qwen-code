@@ -358,6 +358,8 @@ export function mountLazyWorkspaceExtensionRoutes(
   let bootstrapTimer: ReturnType<typeof setTimeout> | undefined;
   let runInitialReconcile = false;
   let reconcileDue = false;
+  let bootstrapAttempts = 0;
+  let bootstrapExhausted = false;
   const handle = mountLazyRoutes(app, {
     match: (req) =>
       /^\/(?:workspace\/extensions|extensions|workspaces\/[^/]+\/extensions)(?:\/|$)/i.test(
@@ -387,7 +389,7 @@ export function mountLazyWorkspaceExtensionRoutes(
     },
   });
   const scheduleBootstrap = () => {
-    if (reconcilerStopped || bootstrapTimer) return;
+    if (reconcilerStopped || bootstrapExhausted || bootstrapTimer) return;
     bootstrapTimer = setTimeout(() => {
       bootstrapTimer = undefined;
       if (reconcilerStopped) return;
@@ -405,7 +407,15 @@ export function mountLazyWorkspaceExtensionRoutes(
             err instanceof Error ? err.message : String(err)
           }`,
         );
-        scheduleBootstrap();
+        bootstrapAttempts += 1;
+        if (bootstrapAttempts < 3) scheduleBootstrap();
+        else {
+          // Only the backoff terminates; later HTTP traffic can still recover.
+          bootstrapExhausted = true;
+          writeStderrLine(
+            'qwen serve: extension generation reconciler bootstrap stopped after 3 failed attempts; HTTP requests can retry.',
+          );
+        }
       });
     }, 30_000);
     bootstrapTimer.unref();

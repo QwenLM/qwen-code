@@ -159,6 +159,23 @@ worktree 恢复与语音协调器这两处预监听推迟，对本 PR 所测的�
 
 `listenToReadyMs` 冷态回退 45.6%、暖态回退 37.6%。这正是本次的取舍：原本阻塞监听器的工作改到监听之后执行，因此套接字更早接受连接、`/health` 更早应答，而完全就绪相应后移。两种缓存状态下到就绪的总耗时仍然改善（冷 −19.6%、暖 −4.9%），说明推迟并非只是把同样的开销挪了个位置。
 
+## 延后评审项跟进
+
+在处理延后评审意见并合并至 `95cc58ece57` 后，对当前树重新扫描得到以下静态闭包数据。这些数据只描述当前树，不重建、也不替换上方 `f6db90d2ba0` 的历史 A/B。
+
+| 闭包             |  生成字节数 | 跟随的 chunk 数 |
+| ---------------- | ----------: | --------------: |
+| pre-listen       |  1,938.3 KB |             107 |
+| `run-qwen-serve` |  1,920.6 KB |             105 |
+| `core-runtime`   |    365.2 KB |              28 |
+| `server`         | 11,235.2 KB |             380 |
+
+此处统计 `dist/esbuild.json` 沿静态 import 跟随的生成字节数与 chunk 数，不计动态 import 和 external import。该 `server` 闭包中的 `openai` 字符串命中仅来自 `packages/core/src/core/openaiContentGenerator/provider/openrouter.ts` 与 `packages/core/src/core/openaiContentGenerator/constants.ts`；其输入不含 `node_modules/openai`。将活动 runtime 选择器移入 `workspace-registry.ts` 没有为 `server` 新增运行时依赖边，因为 `server` 原本就以值导入该 registry。
+
+两处 worktree 恢复的动态 import 仍位于各自 catch 范围内。告警保留最深层的 `Error.cause`，回归夹具覆盖初始启动与 primary runtime 动态重建。四个点变异——分别将两处 import 移出 catch，以及各自丢弃嵌套 cause——均被击杀；每轮结束后生产源码都逐字节恢复。SDK daemon barrel 守卫同时覆盖源码（`src/daemon/index.ts`）与构建产物（`dist/daemon/index.js`）两种输入形态，因为真实 bundle 可能出现其中任一种。该守卫与 TypeScript 类型 import 的 lint 豁免分属两件事。
+
+本阶段的验证包括：全仓 typecheck、完整 lint、17 个受影响 CLI 套件共 3,079 个通过用例、单独运行的 3 个 process-environment 用例，以及 90 个脚本测试通过、1 个按平台跳过。真实打包环境的验证结果与边界（含 hosted profile 的覆盖范围）另行记录，不从上述门禁推导得出。
+
 ## 待决问题
 
 - `server` 剩余闭包主要由会话转录读取、ACP 会话控制面与 `zod` 构成。它们能否在不改变会话语义的前提下继续推迟，留给后续切片。

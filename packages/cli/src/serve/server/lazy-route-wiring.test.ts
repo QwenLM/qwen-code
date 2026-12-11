@@ -829,7 +829,7 @@ describe('createServeApp lazy-route wiring regressions', () => {
     vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'wiring-inst');
     const hostedContract = {
       instanceId: 'wiring-inst',
-      bootId: 'wiring-boot',
+      bootId: '00000000-0000-4000-8000-000000000001',
       protocolVersion: HOSTED_HARNESS_PROTOCOL_VERSION,
     };
     const hostedRoutes: RouteEntry[] = [
@@ -865,10 +865,25 @@ describe('createServeApp lazy-route wiring regressions', () => {
         boundWorkspace: tmpDir,
         bridge: makeBridge(),
         primaryWorkspaceTrusted: true,
-        hostedHarness: hostedContract,
       } as never,
     );
     cleanups.push(() => getServeAppLifecycle(hostedApp).close());
+
+    const discovery = await request(hostedApp)
+      .get('/internal/hosted-harness/v1/instance')
+      .set('Host', '127.0.0.1:4170')
+      .set('Origin', 'http://127.0.0.1:4170')
+      .set('Authorization', `Bearer ${TOKEN}`)
+      .set(
+        HOSTED_HARNESS_PROTOCOL_HEADER,
+        String(HOSTED_HARNESS_PROTOCOL_VERSION),
+      );
+    expect(discovery.status).toBe(400);
+    expect(discovery.body.code).toBe('invalid_hosted_harness_boot_id');
+    const liveBootId = discovery.headers['x-qwen-harness-boot-id'];
+    expect(liveBootId).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+    );
 
     for (const route of hostedRoutes) {
       const concretePath = materializePath(route.pattern);
@@ -889,7 +904,7 @@ describe('createServeApp lazy-route wiring regressions', () => {
           HOSTED_HARNESS_PROTOCOL_HEADER,
           String(HOSTED_HARNESS_PROTOCOL_VERSION),
         )
-        .set(HOSTED_HARNESS_BOOT_ID_HEADER, hostedContract.bootId);
+        .set(HOSTED_HARNESS_BOOT_ID_HEADER, liveBootId);
       if (
         methodKey === 'post' ||
         methodKey === 'put' ||
@@ -898,6 +913,14 @@ describe('createServeApp lazy-route wiring regressions', () => {
         req = req.send({});
       }
       const res = await req;
+      if (
+        methodKey === 'get' &&
+        concretePath === '/internal/hosted-harness/v1/instance'
+      ) {
+        expect(res.status).toBe(200);
+        expect(res.body.instanceId).toBe('wiring-inst');
+        expect(res.body.state).toBe('ACCEPTING');
+      }
       const isPlainFallthrough404 =
         res.status === 404 && res.text.trim() === 'Not Found';
       expect(
