@@ -9881,9 +9881,7 @@ export function WebShellSidebar({
       {searchOpen && searchEnabled && (
         <SessionSearchDialog
           recencySortSupported={recencySortSupported}
-          streamingSupported={connection.capabilities?.features?.includes(
-            'session_search_stream',
-          )}
+          capabilityFeatures={connection.capabilities?.features}
           client={workspace.client}
           workspaces={projectWorkspaces}
           initialSessions={sessions}

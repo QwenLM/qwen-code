@@ -470,3 +470,32 @@ it('switches the workspace scope and forwards it to the hook', async () => {
   expect(buttons[1]!.getAttribute('aria-pressed')).toBe('true');
   expect(vi.mocked(useSessionSearch).mock.lastCall?.[0].scope).toBe('current');
 });
+
+it('resolves the streaming capability from capabilityFeatures and respects an explicit override', async () => {
+  await render({
+    client: fakeClient,
+    capabilityFeatures: ['session_search_stream'],
+  });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(true);
+
+  await render({ client: fakeClient, capabilityFeatures: ['session_archive'] });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+
+  await render({ client: fakeClient });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+
+  await render({
+    client: fakeClient,
+    capabilityFeatures: ['session_search_stream'],
+    streamingSupported: false,
+  });
+  expect(
+    vi.mocked(useSessionSearch).mock.lastCall?.[0].streamingSupported,
+  ).toBe(false);
+});

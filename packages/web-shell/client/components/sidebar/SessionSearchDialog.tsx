@@ -27,6 +27,11 @@ interface SessionSearchDialogProps extends Omit<SearchOptions, 'query'> {
   customContent?: ReactNode;
   additionalContent?: ReactNode;
   onQueryChange: (query: string) => void;
+  /**
+   * Daemon capability tags. Resolving `session_search_stream` here keeps the
+   * sidebar's JSX to a single pass-through line under its size-ratchet ceiling.
+   */
+  capabilityFeatures?: readonly string[];
 }
 
 function Match({ text, query }: { text: string; query: string }) {
@@ -54,6 +59,7 @@ export function SessionSearchDialog({
   customContent,
   additionalContent,
   onQueryChange,
+  capabilityFeatures,
   ...options
 }: SessionSearchDialogProps) {
   const { t } = useI18n();
@@ -68,6 +74,9 @@ export function SessionSearchDialog({
     useSessionSearch({
       ...options,
       client: customContent === undefined ? options.client : undefined,
+      streamingSupported:
+        options.streamingSupported ??
+        capabilityFeatures?.includes('session_search_stream') === true,
       scope,
       query,
     });
