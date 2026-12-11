@@ -702,6 +702,7 @@ describe('session-scan split audit', () => {
       ['pub(crate) extern "C" fn d() -> usize { 1 }', 'fn d'],
       ['pub(crate) const unsafe fn e() -> usize { 1 }', 'fn e'],
       ['pub(crate) async unsafe fn f() -> usize { 1 }', 'fn f'],
+      ['default fn g() -> usize { 1 }', 'fn g'],
       ['macro_rules! m { () => {}; }', 'macro_rules! m'],
       ['union U { x: u32, y: f32 }', 'union U'],
     ];
@@ -775,6 +776,37 @@ describe('session-scan split audit', () => {
         .map((r) => r.key)
         .sort(),
     ).toEqual(['field Row::a', 'field Row::b']);
+
+    // A `where` header with a paren-bearing bound is not the tuple-body opener.
+    const whereHeader = [
+      'pub(crate) struct S<T>',
+      'where',
+      '    T: Fn(u32),',
+      '{',
+      '    /// First.',
+      '    pub(crate) a: usize,',
+      '    /// Second.',
+      '    pub(crate) b: bool,',
+      '}',
+    ];
+    const whereSwapped = whereHeader
+      .join('\n')
+      .replace('/// First.', '/// __TMP__')
+      .replace('/// Second.', '/// First.')
+      .replace('/// __TMP__', '/// Second.')
+      .split('\n');
+    const sw = {};
+    audit({
+      monolithLines: whereHeader,
+      moduleMap: new Map([['json.rs', whereSwapped]]),
+      stats: sw,
+    });
+    expect(
+      sw.records
+        .filter((r) => r.kind === 'attribute-stack')
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(['field S::a', 'field S::b']);
   });
 
   it('tracks tuple-struct fields, raw-identifier fields, and inline-struct variant fields', () => {
@@ -893,6 +925,30 @@ describe('session-scan split audit', () => {
         ],
       ),
     ).toEqual([]);
+    // Same negative control with the brace on the following line: a wrong
+    // pending-branch classification would turn these into positional keys.
+    expect(
+      noPositional(
+        [
+          'pub(crate) struct S',
+          '{',
+          '    /// Wrapped field.',
+          '    pub(crate) map: HashMap<',
+          '        String,',
+          '        Vec<u8>,',
+          '    >,',
+          '}',
+        ],
+        [
+          'pub(crate) struct S',
+          '{',
+          '    /// Wrapped field.',
+          '    pub(crate) map: HashMap<String, Vec<u8>>,',
+          '}',
+        ],
+      ),
+    ).toEqual([]);
+
     // Same negative control for a wrapped fn-pointer type, which would also
     // fool a rule keyed on live paren depth instead of the declaration delim.
     expect(
@@ -955,6 +1011,97 @@ describe('session-scan split audit', () => {
           .map((r) => r.key)
           .sort(),
       ).toEqual(['field Pair::0', 'field Pair::1']);
+    }
+  });
+
+  it('records tuple fields only where one starts, across wrapped field types', () => {
+    // R5-5 / O6: a wrapped generic element is ONE field, not three records, and
+    // re-wrapping it flatter must not fabricate `field P::2`.
+    const wrapped = [
+      'pub(crate) struct P(',
+      '    /// First.',
+      '    Vec<',
+      '        u8,',
+      '    >,',
+      '    /// Second.',
+      '    bool,',
+      ');',
+    ];
+    const swapped = [
+      'pub(crate) struct P(',
+      '    /// Second.',
+      '    Vec<',
+      '        u8,',
+      '    >,',
+      '    /// First.',
+      '    bool,',
+      ');',
+    ];
+    const s1 = {};
+    audit({
+      monolithLines: wrapped,
+      moduleMap: new Map([['json.rs', swapped]]),
+      stats: s1,
+    });
+    expect(
+      s1.records
+        .filter((r) => r.kind === 'attribute-stack')
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(['field P::0', 'field P::1']);
+
+    const flat = [
+      'pub(crate) struct P(',
+      '    /// First.',
+      '    Vec<u8>,',
+      '    /// Second.',
+      '    bool,',
+      ');',
+    ];
+    const s2 = {};
+    audit({
+      monolithLines: wrapped,
+      moduleMap: new Map([['json.rs', flat]]),
+      stats: s2,
+    });
+    expect(s2.records.filter((r) => r.kind === 'attribute-stack')).toEqual([]);
+  });
+
+  it('keeps generic bounds containing parens in both declaration branches', () => {
+    // F3 / M9+M10: `Fn()` inside a generic bound is not the body opener. Both
+    // a same-line `{` and a next-line `{` must classify as a named (brace)
+    // container, never as a tuple (paren) container.
+    for (const decl of [
+      'pub(crate) struct S<T: Fn()> {',
+      'pub(crate) struct S<T: Fn()>',
+    ]) {
+      const base = [
+        decl,
+        ...(!decl.endsWith('{') ? ['{'] : []),
+        '    /// First.',
+        '    pub(crate) a: usize,',
+        '    /// Second.',
+        '    pub(crate) b: bool,',
+        '}',
+      ];
+      const port = base
+        .join('\n')
+        .replace('/// First.', '/// __TMP__')
+        .replace('/// Second.', '/// First.')
+        .replace('/// __TMP__', '/// Second.')
+        .split('\n');
+      const stats = {};
+      audit({
+        monolithLines: base,
+        moduleMap: new Map([['json.rs', port]]),
+        stats,
+      });
+      expect(
+        stats.records
+          .filter((r) => r.kind === 'attribute-stack')
+          .map((r) => r.key)
+          .sort(),
+      ).toEqual(['field S::a', 'field S::b']);
     }
   });
 
@@ -1291,10 +1438,10 @@ describe('session-scan split audit', () => {
       expect(r1.status).not.toBe(0);
       expect(r1.stderr).toContain('no .rs files found');
 
-      // Passing the crate root instead of its src/ subdirectory must fail loud.
+      // A directory with no .rs at any depth fails closed with the src hint.
       const r2 = spawnSync(
         process.execPath,
-        [script, '--monolith-dir', fCrate, '--crate-dir', fCrate],
+        [script, '--monolith-dir', emptyCrate, '--crate-dir', emptyCrate],
         opts,
       );
       expect(r2.status).not.toBe(0);
@@ -1319,6 +1466,52 @@ describe('session-scan split audit', () => {
       fs.rmSync(emptyBase, { recursive: true, force: true });
       fs.rmSync(emptyCrate, { recursive: true, force: true });
       fs.rmSync(fCrate, { recursive: true, force: true });
+    }
+  });
+
+  it('reads .rs files recursively, so a nested baseline item cannot disappear', () => {
+    // R5-1: a baseline src/sub/extra.rs declaring an item the crate lacks must
+    // be compared, not silently skipped. Top-level keys stay bare filenames so
+    // the shipped allow file keeps matching `"file": "json.rs"`.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-nested-'));
+    const base = path.join(root, 'baseline');
+    const crate = path.join(root, 'crate');
+    fs.mkdirSync(path.join(base, 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+    const shared = ['fn baseline_only() -> usize {', '    1', '}'];
+    const extra = [
+      '/// Upstream only.',
+      'fn upstream_only() -> usize {',
+      '    2',
+      '}',
+    ];
+    fs.writeFileSync(path.join(base, 'a.rs'), shared.join('\n'));
+    fs.writeFileSync(path.join(base, 'sub', 'extra.rs'), extra.join('\n'));
+    fs.writeFileSync(path.join(crate, 'src', 'a.rs'), shared.join('\n'));
+    try {
+      const res = spawnSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+          '--monolith-dir',
+          base,
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+      );
+      expect(res.status).toBe(1);
+      const report = JSON.parse(res.stdout);
+      expect(report.findings.length).toBeGreaterThan(0);
+      expect(report.findings.some((r) => r.key === 'upstream_only')).toBe(true);
+      expect(
+        report.findings.some(
+          (r) => r.kind === 'attribute-stack' && r.key === 'fn upstream_only',
+        ),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

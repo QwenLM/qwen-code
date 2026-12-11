@@ -10,10 +10,13 @@
 //   node scripts/session-scan-split-audit.mjs --monolith <rev> [--crate-dir <path>]
 //   node scripts/session-scan-split-audit.mjs --monolith-dir <baseline src dir>
 //
-// Every comparator is one-directional: it only reports what the baseline has
-// and the crate lacks. Content that exists only in a newer baseline crate is
-// invisible to a monolith run, so a merge forward needs a second run with
-// --monolith-dir pointing at that crate's src to cover the reverse direction.
+// The four deficit comparators (line-multiset, attribute-stack, fn-body,
+// import-name) are one-directional: they only report what the baseline has and
+// the crate lacks. The order comparator runs the other way — it reports crate
+// lines the baseline lacks, so it never proves an upstream port was preserved.
+// Content that exists only in a newer baseline crate is therefore invisible to
+// the deficit comparators of a monolith run, so a merge forward needs a second
+// run with --monolith-dir pointing at that crate's src to cover that direction.
 //
 // Exits non-zero when any of the five comparisons reports a difference.
 
@@ -81,13 +84,21 @@ function parseArgs(argv, root = repoRoot) {
 }
 
 function readSourceFiles(dir, hint = '') {
-  const files = fs
-    .readdirSync(dir)
-    .filter((f) => f.endsWith('.rs'))
-    .sort();
+  const files = [];
+  const walk = (d) => {
+    for (const e of fs
+      .readdirSync(d, { withFileTypes: true })
+      .sort((a, b) => a.name.localeCompare(b.name))) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (e.isFile() && e.name.endsWith('.rs'))
+        files.push(path.relative(dir, p));
+    }
+  };
+  walk(dir);
   if (files.length === 0)
     throw new Error(`no .rs files found in ${dir}${hint}`);
-  return files;
+  return files.sort();
 }
 
 const VIS_RE = '(?:pub(?:\\([^)]*\\))?\\s+)?';
@@ -106,6 +117,8 @@ const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 function scanCodeLine(line) {
   let braces = 0;
   let parens = 0;
+  let angleBrackets = 0;
+  let squareBrackets = 0;
   let hasOpenBrace = false;
   let hasOpenParen = false;
   let hasSemi = false;
@@ -135,11 +148,27 @@ function scanCodeLine(line) {
       hasOpenParen = true;
     } else if (ch === ')') {
       parens--;
+    } else if (ch === '<') {
+      angleBrackets++;
+    } else if (ch === '>') {
+      angleBrackets--;
+    } else if (ch === '[') {
+      squareBrackets++;
+    } else if (ch === ']') {
+      squareBrackets--;
     } else if (ch === ';') {
       hasSemi = true;
     }
   }
-  return { braces, parens, hasOpenBrace, hasOpenParen, hasSemi };
+  return {
+    braces,
+    parens,
+    angleBrackets,
+    squareBrackets,
+    hasOpenBrace,
+    hasOpenParen,
+    hasSemi,
+  };
 }
 
 // Declarations (top-level, nested, struct/union fields, enum variants) with
@@ -158,7 +187,7 @@ function items(lines) {
     stack = [];
   };
   const pushContainer = (kind, name, braces, parens, delim) => {
-    containers.push({ kind, name, braces, parens, delim });
+    containers.push({ kind, name, braces, parens, delim, payloadDepth: 0 });
     tupleIdx = 0;
   };
   for (let i = 0; i < lines.length; i++) {
@@ -182,7 +211,9 @@ function items(lines) {
 
     if (containers.length > 0) {
       const container = containers.at(-1);
-      const { braces, parens } = scanCodeLine(lines[i]);
+      const { braces, parens, angleBrackets, squareBrackets } = scanCodeLine(
+        lines[i],
+      );
       const inBody =
         (container.braces === 1 && container.parens === 0) ||
         (container.braces === 0 && container.parens === 1);
@@ -210,7 +241,9 @@ function items(lines) {
             record(`field ${container.name}::${fm[1]}`, i + 1, '');
           } else if (
             container.delim === 'paren' &&
-            l.endsWith(',') &&
+            container.payloadDepth === 0 &&
+            !/^[>\)\],]/.test(l) &&
+            (l.endsWith(',') || /[<\(\[]\s*$/.test(l)) &&
             TUPLE_FIELD_RE.test(lines[i])
           ) {
             record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
@@ -221,6 +254,11 @@ function items(lines) {
       } else if (l !== '') {
         stack = [];
       }
+      if (container.delim === 'paren')
+        container.payloadDepth = Math.max(
+          0,
+          container.payloadDepth + parens + angleBrackets + squareBrackets,
+        );
       container.braces += braces;
       container.parens += parens;
       if (container.braces <= 0 && container.parens <= 0) {
@@ -233,24 +271,27 @@ function items(lines) {
     if (pending) {
       const { braces, parens, hasOpenBrace, hasOpenParen, hasSemi } =
         scanCodeLine(lines[i]);
-      if (hasOpenBrace || hasOpenParen) {
-        if (braces > 0 || parens > 0)
-          pushContainer(
-            pending.kind,
-            pending.name,
-            braces,
-            parens,
-            hasOpenBrace ? 'brace' : 'paren',
-          );
+      if (hasOpenBrace) {
+        if (braces > 0)
+          pushContainer(pending.kind, pending.name, braces, parens, 'brace');
         pending = null;
         stack = [];
         continue;
       }
-      if (hasSemi) {
+      // A tuple body opens only on a bare `(` line. Any other line that merely
+      // contains a paren (a where-clause bound like `T: Fn(u32),`) is still
+      // declaration header and must keep the pending declaration alive.
+      if (hasOpenParen && parens > 0 && /^\(\s*$/.test(l)) {
+        pushContainer(pending.kind, pending.name, braces, parens, 'paren');
         pending = null;
         stack = [];
         continue;
       }
+      if (hasSemi)
+        throw new Error(
+          `declaration ${pending.kind} ${pending.name} ends without a body opener`,
+        );
+      continue;
     }
 
     const m = lines[i].match(ITEM_RE);
@@ -264,7 +305,7 @@ function items(lines) {
           scanCodeLine(rest);
         if (hasOpenBrace) {
           if (braces > 0) pushContainer(m[2], m[3], braces, parens, 'brace');
-        } else if (hasOpenParen) {
+        } else if (hasOpenParen && /^\s*\(/.test(rest)) {
           if (parens > 0) pushContainer(m[2], m[3], braces, parens, 'paren');
         } else if (!hasSemi) {
           pending = { kind: m[2], name: m[3] };
