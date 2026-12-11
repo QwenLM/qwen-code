@@ -1244,16 +1244,25 @@ export function matchesCommandPattern(
     return true;
   }
 
-  // Match on either the preserved-expansion form or the legacy collapsed form:
-  // allow rules gain the as-written `${VAR}` spelling, while deny/ask rules
-  // keep the coverage they had when expansions collapsed (`git ${X}push`
-  // still hits `Bash(git push:*)`). Since this is a strict superset of the
-  // legacy matcher, existing allow rules do not regress.
+  // Match on either the preserved-expansion form or the legacy collapsed form,
+  // and try both the raw pattern and its normalized form (so quoted or
+  // brace-less patterns like `Bash("${QWEN_CODE_CLI:-qwen}" review:*)` or
+  // `Bash($HOME/bin/qwen review:*)` align with normalized commands).
+  // Keeping both forms ensures allow rules gain the as-written `${VAR}`
+  // spelling without losing deny/ask coverage when expansions collapse
+  // (`git ${X}push` still hits `Bash(git push:*)`). Since this is a strict
+  // superset of the legacy matcher, existing allow rules do not regress.
+  const normalizedPattern = normalizeCommandPattern(pattern);
+  const matchesPattern = (normalizedCommand: string): boolean =>
+    matchesNormalizedCommand(pattern, normalizedCommand) ||
+    (normalizedPattern !== pattern &&
+      matchesNormalizedCommand(normalizedPattern, normalizedCommand));
+
   const preserved = stripLeadingVariableAssignments(command, true);
   const collapsed = stripLeadingVariableAssignments(command, false);
   return (
-    matchesNormalizedCommand(pattern, preserved) ||
-    (collapsed !== preserved && matchesNormalizedCommand(pattern, collapsed))
+    matchesPattern(preserved) ||
+    (collapsed !== preserved && matchesPattern(collapsed))
   );
 }
 
@@ -1434,6 +1443,46 @@ function preserveExpansion(name: string): string {
   return `\${${name}}`;
 }
 
+function normalizeCommandPattern(pattern: string): string {
+  if (!/["'$]/.test(pattern)) {
+    return pattern;
+  }
+
+  const trimmed = pattern.trim();
+  if (!trimmed) {
+    return pattern;
+  }
+
+  const leadingWhitespace = pattern.slice(0, pattern.indexOf(trimmed[0]!));
+  const trailingStart = pattern.lastIndexOf(trimmed[trimmed.length - 1]!) + 1;
+  const trailingWhitespace = pattern.slice(trailingStart);
+
+  try {
+    const tokens: string[] = [];
+    for (const token of parse(trimmed, preserveExpansion)) {
+      if (typeof token === 'string') {
+        tokens.push(token);
+      } else if (token && typeof token === 'object' && 'op' in token) {
+        if (
+          token.op === 'glob' &&
+          'pattern' in token &&
+          typeof token.pattern === 'string'
+        ) {
+          tokens.push(token.pattern);
+        } else if (typeof token.op === 'string') {
+          tokens.push(token.op);
+        }
+      }
+    }
+    if (tokens.length === 0) {
+      return pattern;
+    }
+    return `${leadingWhitespace}${tokens.join(' ')}${trailingWhitespace}`;
+  } catch {
+    return pattern;
+  }
+}
+
 function stripLeadingVariableAssignments(
   command: string,
   preserveExpansions: boolean,
@@ -1474,7 +1523,10 @@ function stripLeadingVariableAssignments(
       firstCommandToken++;
     }
 
-    return tokens.slice(firstCommandToken).join(' ');
+    const remaining = tokens.slice(firstCommandToken);
+    return (
+      preserveExpansions ? remaining : remaining.filter((t) => t !== '')
+    ).join(' ');
   } catch {
     return trimmed;
   }

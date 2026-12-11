@@ -96,6 +96,35 @@ describe('matchesCommandPattern parameter expansion preservation', () => {
     expect(
       matchesCommandPattern('git push *', 'git ${X}push --force origin main'),
     ).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X} push --force origin main'),
+    ).toBe(true);
+  });
+
+  it('normalizes quoted and brace-less variable patterns to match invocations', () => {
+    expect(
+      matchesCommandPattern(
+        '"${QWEN_CODE_CLI:-qwen}" review *',
+        '"${QWEN_CODE_CLI:-qwen}" review capture-local',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern(
+        '"${QWEN_CODE_CLI:-qwen}" review *',
+        '"${QWEN_CODE_CLI:-qwen}" status',
+      ),
+    ).toBe(false);
+    expect(
+      matchesCommandPattern(
+        '$HOME/bin/qwen review *',
+        '$HOME/bin/qwen review capture-local',
+      ),
+    ).toBe(true);
+    expect(
+      matchesCommandPattern('$HOME/bin/qwen review *', '$HOME/bin/qwen status'),
+    ).toBe(false);
+    expect(matchesCommandPattern('ls *', 'lsof')).toBe(false);
+    expect(matchesCommandPattern('git commit', 'gitcommit')).toBe(false);
   });
 
   it('keeps command substitution and special/positional parameters unchanged', () => {

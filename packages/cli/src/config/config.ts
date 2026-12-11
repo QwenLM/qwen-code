@@ -1738,12 +1738,12 @@ export async function loadCliConfig(
     // 1. Check permissions.allow / allowedTools rules (both canonical names and aliases like Bash/Write).
     if (
       mergedAllow.some((rule) => {
-        if (isToolEnabled(toolName, [rule], [])) {
-          return true;
-        }
         const parsed = parseRule(rule);
         if (parsed.invalid) {
           return false;
+        }
+        if (isToolEnabled(toolName, [rule], [])) {
+          return true;
         }
         // Keep Monitor exact: a one-shot run does not wait for monitors (see
         // the YOLO branch below), so only a rule naming Monitor itself keeps
