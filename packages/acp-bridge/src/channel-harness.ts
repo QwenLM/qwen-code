@@ -404,6 +404,11 @@ export function createChannelHarness(options: ChannelHarnessOptions) {
     if (current && !current.isDying) return current;
     const starting = channelLifecycle.startingFor(engine);
     if (starting) return await starting;
+    const shardStarting =
+      shardingEnabled && engine === undefined
+        ? shardStartups.startups().next().value
+        : undefined;
+    if (shardStarting) return await shardStarting;
 
     const promise = channelLifecycle.startSpawn(() => {
       const started = channelStartup.start(engine);

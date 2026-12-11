@@ -253,6 +253,7 @@ import {
   createChannelResourceTracker,
   getFreshChildRssBytes,
 } from './channel-resource-snapshot.js';
+import { createRuntimeMcpShardSynchronizer } from './runtime-mcp-shards.js';
 import {
   channelUnavailableReject,
   raceChannelUnavailable,
@@ -5823,6 +5824,7 @@ export function createSessionControlPlane(
       // Selection checked the engine before the channel wait; a quarantine
       // that began during it must still keep this session out.
       if (engine !== undefined) assertFreshSessionsAvailable(engine);
+      await runtimeMcpShards.synchronize(ci);
       ci.sessionSpawnsInFlight++;
       releaseShardReservation();
       releaseShardReservation = undefined;
@@ -6722,6 +6724,12 @@ export function createSessionControlPlane(
       );
     },
     onWarning: writeStderrLine,
+    retireUnacknowledged: async (info: ChannelInfo) => {
+      await harness.killChannelWithLog(
+        info.harness,
+        'workspace change not acknowledged',
+      );
+    },
   });
 
   const liveChannelInfo = (): ChannelInfo | undefined => {
@@ -8724,6 +8732,7 @@ export function createSessionControlPlane(
       deferRestorePrompt?: boolean;
       daemonOwnedStandaloneRestore?: boolean;
       expectedExecutionEngine?: BridgeExecutionEngine;
+      onRestoreChannel?: (channel: ChannelInfo) => void;
     } = {},
   ): Promise<BridgeRestoredSession> {
     if (
@@ -8764,6 +8773,7 @@ export function createSessionControlPlane(
       deferRestorePrompt?: boolean;
       daemonOwnedStandaloneRestore?: boolean;
       expectedExecutionEngine?: BridgeExecutionEngine;
+      onRestoreChannel?: (channel: ChannelInfo) => void;
     } = {},
     alreadyReclaimed = false,
   ): Promise<BridgeRestoredSession> {
@@ -9325,12 +9335,14 @@ export function createSessionControlPlane(
       let restoreChannel: ChannelInfo;
       try {
         restoreChannel = getChannelInfo(acquired.channel);
+        options.onRestoreChannel?.(restoreChannel);
         restoreLifecycle.channel = restoreChannel;
         if (restoreChannel.harness.isDying) {
           throw new BridgeChannelClosedError(`before session/${action}`);
         }
         if (engine !== undefined) assertFreshSessionsAvailable(engine);
         ci = restoreChannel;
+        await runtimeMcpShards.synchronize(restoreChannel);
         restoreChannel.pendingRestoreIds.add(req.sessionId);
       } finally {
         acquired.releaseReservation();
@@ -10775,6 +10787,18 @@ export function createSessionControlPlane(
   // runtime's configuration.
   const runtimeMcpServerNames = new Set<string>();
   let runtimeMcpServerChannelId: string | undefined;
+  const runtimeMcpServerConfigs = new Map<string, Record<string, unknown>>();
+  const runtimeMcpServerDisabled = new Set<string>();
+  let runtimeMcpServerConfigRevision = 0;
+  const runtimeMcpShards = createRuntimeMcpShardSynchronizer({
+    enabled: shardingEnabled,
+    configs: runtimeMcpServerConfigs,
+    disabled: runtimeMcpServerDisabled,
+    revision: () => runtimeMcpServerConfigRevision,
+    timeoutMs: MCP_RESTART_SERVER_DEADLINE_MS,
+    context: shardBroadcastContext(),
+  });
+
   function startSessionGeneration(
     sessionId: string,
     prompt: string,
@@ -13251,9 +13275,7 @@ export function createSessionControlPlane(
             };
           }
 
-          const ci = shardingEnabled
-            ? liveChannelInfo()
-            : getChannelInfo(await harness.ensure());
+          let restoreChannel: ChannelInfo | undefined;
           let restored;
           try {
             const hideInheritedHistory = req.replayInheritedHistory === false;
@@ -13274,6 +13296,9 @@ export function createSessionControlPlane(
               {
                 skipFreshSessionAdmission: true,
                 expectedExecutionEngine: sourceCi.harness.executionEngine,
+                onRestoreChannel: (channel) => {
+                  restoreChannel = channel;
+                },
                 // A fork inherits the parent's dangling ask_user_question
                 // tail, but forks cannot run that tool — never fire a
                 // restore prompt into a brand-new branch.
@@ -13286,12 +13311,13 @@ export function createSessionControlPlane(
               `qwen serve: branchSession load failed for ${result.newSessionId}; closing partial live state while preserving the committed session...`,
             );
             try {
-              if (ci && !ci.harness.isDying) {
-                await harness.withWorkspaceControl(ci.harness, () =>
+              if (restoreChannel && !restoreChannel.harness.isDying) {
+                const cleanupChannel = restoreChannel;
+                await harness.withWorkspaceControl(cleanupChannel.harness, () =>
                   withTimeout(
                     raceChannelUnavailable(
-                      ci.channel,
-                      ci.connection.extMethod(
+                      cleanupChannel.channel,
+                      cleanupChannel.connection.extMethod(
                         SERVE_CONTROL_EXT_METHODS.sessionClose,
                         {
                           sessionId: result.newSessionId,
@@ -17469,91 +17495,122 @@ export function createSessionControlPlane(
         throw new McpAuthenticationInProgressError();
       }
       try {
-        return await withEnsuredWorkspaceControl(async (info) => {
-          if (releaseAuthentication) {
-            info.workspaceMcpAuthenticationReleases.set(
-              serverName,
-              releaseAuthentication,
-            );
-            releaseAuthentication = undefined;
-          }
-          const timeout =
-            action === 'authenticate'
-              ? MCP_OAUTH_TIMEOUT_MS
-              : MCP_RESTART_TIMEOUT_MS;
-          let response: {
-            serverName: string;
-            action:
-              | 'approve'
-              | 'enable'
-              | 'disable'
-              | 'authenticate'
-              | 'clear-auth';
-            ok: true;
-            changed?: boolean;
-            messages?: string[];
-            authUrl?: string;
-            pending?: boolean;
-          };
-          try {
-            response = (await raceLongLived(
-              withTimeout(
-                info.connection.extMethod(
+        return await runtimeMcpShards.serialize(() =>
+          withEnsuredWorkspaceControl(async (info) => {
+            if (releaseAuthentication) {
+              info.workspaceMcpAuthenticationReleases.set(
+                serverName,
+                releaseAuthentication,
+              );
+              releaseAuthentication = undefined;
+            }
+            const timeout =
+              action === 'authenticate'
+                ? MCP_OAUTH_TIMEOUT_MS
+                : MCP_RESTART_TIMEOUT_MS;
+            let response: {
+              serverName: string;
+              action:
+                | 'approve'
+                | 'enable'
+                | 'disable'
+                | 'authenticate'
+                | 'clear-auth';
+              ok: true;
+              changed?: boolean;
+              messages?: string[];
+              authUrl?: string;
+              pending?: boolean;
+            };
+            try {
+              response = (await raceLongLived(
+                withTimeout(
+                  info.connection.extMethod(
+                    SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
+                    { serverName, action, originatorClientId },
+                  ),
+                  timeout,
                   SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
-                  { serverName, action, originatorClientId },
                 ),
-                timeout,
-                SERVE_CONTROL_EXT_METHODS.workspaceMcpManage,
-              ),
-              getChannelClosedReject(info),
-            )) as typeof response;
-          } catch (error) {
-            if (
-              action === 'authenticate' &&
-              !(error instanceof BridgeTimeoutError) &&
-              !(error instanceof BridgeChannelClosedError)
-            ) {
+                getChannelClosedReject(info),
+              )) as typeof response;
+            } catch (error) {
+              if (
+                action === 'authenticate' &&
+                !(error instanceof BridgeTimeoutError) &&
+                !(error instanceof BridgeChannelClosedError)
+              ) {
+                info.workspaceMcpAuthenticationReleases.get(serverName)?.();
+                info.workspaceMcpAuthenticationReleases.delete(serverName);
+              }
+              throw error;
+            }
+            if (action === 'authenticate' && response.pending) {
+              info.workspaceMcpAuthenticationServerNames.add(serverName);
+              const previousTimer =
+                info.workspaceMcpAuthenticationTimers.get(serverName);
+              if (previousTimer) clearTimeout(previousTimer);
+              const timer = setTimeout(() => {
+                void expireWorkspaceMcpAuthentication(info, serverName, timer);
+              }, MCP_OAUTH_TIMEOUT_MS);
+              timer.unref();
+              info.workspaceMcpAuthenticationTimers.set(serverName, timer);
+            } else if (action === 'authenticate') {
               info.workspaceMcpAuthenticationReleases.get(serverName)?.();
               info.workspaceMcpAuthenticationReleases.delete(serverName);
             }
-            throw error;
-          }
-          if (action === 'authenticate' && response.pending) {
-            info.workspaceMcpAuthenticationServerNames.add(serverName);
-            const previousTimer =
-              info.workspaceMcpAuthenticationTimers.get(serverName);
-            if (previousTimer) clearTimeout(previousTimer);
-            const timer = setTimeout(() => {
-              void expireWorkspaceMcpAuthentication(info, serverName, timer);
-            }, MCP_OAUTH_TIMEOUT_MS);
-            timer.unref();
-            info.workspaceMcpAuthenticationTimers.set(serverName, timer);
-          } else if (action === 'authenticate') {
-            info.workspaceMcpAuthenticationReleases.get(serverName)?.();
-            info.workspaceMcpAuthenticationReleases.delete(serverName);
-          }
-          invalidateWorkspaceMcpDetailCache(serverName);
-          await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
-            SERVE_STATUS_EXT_METHODS.workspaceMcp,
-            () => {
-              throw new BridgeChannelClosedError(
-                'workspace MCP management status refresh',
+            invalidateWorkspaceMcpDetailCache(serverName);
+            // Update desired state before fan-out (like add/remove) so a
+            // partial failure still matches the primary's persisted exclusion.
+            if (
+              shardingEnabled &&
+              (action === 'disable' || action === 'enable')
+            ) {
+              if (action === 'disable')
+                runtimeMcpServerDisabled.add(serverName);
+              else runtimeMcpServerDisabled.delete(serverName);
+              runtimeMcpServerConfigRevision++;
+            }
+            if (shardingEnabled) {
+              await fanOutExtMethodToSiblingShards(
+                shardBroadcastContext(),
+                info,
+                SERVE_CONTROL_EXT_METHODS.workspaceChange,
+                {
+                  v: 1,
+                  revision: 0,
+                  kind: 'mcpManage',
+                  tightening: false,
+                  cwd: boundWorkspace,
+                  serverName,
+                  action,
+                },
+                timeout,
+                { kind: 'mcpManage', result: response },
               );
-            },
-            {},
-            new Set([serverName]),
-          );
-          broadcastWorkspaceEvent({
-            type: 'mcp_server_changed',
-            data: {
-              serverName: response.serverName,
-              action: response.action,
-              originatorClientId,
-            },
-            ...(originatorClientId ? { originatorClientId } : {}),
-          });
-          return response;
-        });
+            }
+            await requestWorkspaceStatus<ServeWorkspaceMcpStatus>(
+              SERVE_STATUS_EXT_METHODS.workspaceMcp,
+              () => {
+                throw new BridgeChannelClosedError(
+                  'workspace MCP management status refresh',
+                );
+              },
+              {},
+              new Set([serverName]),
+            );
+            broadcastWorkspaceEvent({
+              type: 'mcp_server_changed',
+              data: {
+                serverName: response.serverName,
+                action: response.action,
+                originatorClientId,
+              },
+              ...(originatorClientId ? { originatorClientId } : {}),
+            });
+            return response;
+          }),
+        );
       } finally {
         releaseAuthentication?.();
       }
@@ -17736,6 +17793,7 @@ export function createSessionControlPlane(
       // retired channel no longer holds any, so a stale set must not keep
       // every later session on Legacy.
       if (
+        !shardingEnabled &&
         runtimeMcpServerNames.size > 0 &&
         liveChannelInfo()?.id !== runtimeMcpServerChannelId
       ) {
@@ -17771,52 +17829,57 @@ export function createSessionControlPlane(
         skipped: true;
         reason: 'budget_warning_only' | 'runtime_name_conflict';
       };
-      return await harness.withWorkspaceControl(info.harness, async () => {
-        const response = (await raceLongLived(
-          withTimeout(
-            info.connection.extMethod(
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-              { name, config, originatorClientId },
-            ),
-            MCP_RESTART_SERVER_DEADLINE_MS,
-            SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-          ),
-          getChannelClosedReject(info),
-        )) as AddOk | AddSkip;
-        const addSkipped = (response as { skipped?: boolean }).skipped === true;
-        if (!addSkipped) {
-          const ok = response as AddOk;
-          // Names recorded on a replaced child are gone with it; do not let
-          // a later add on the new child inherit them.
-          if (runtimeMcpServerChannelId !== info.id) {
-            runtimeMcpServerNames.clear();
-            runtimeMcpServerChannelId = info.id;
-          }
-          runtimeMcpServerNames.add(ok.name);
-          if (shardingEnabled) {
-            await fanOutExtMethodToSiblingShards(
-              shardBroadcastContext(),
-              info,
-              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
-              { name, config, originatorClientId },
+      return await runtimeMcpShards.serialize(() =>
+        harness.withWorkspaceControl(info.harness, async () => {
+          const response = (await raceLongLived(
+            withTimeout(
+              info.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+                { name, config, originatorClientId },
+              ),
               MCP_RESTART_SERVER_DEADLINE_MS,
-            );
+              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+            ),
+            getChannelClosedReject(info),
+          )) as AddOk | AddSkip;
+          const addSkipped =
+            (response as { skipped?: boolean }).skipped === true;
+          if (!addSkipped) {
+            const ok = response as AddOk;
+            // Names recorded on a replaced child are gone with it; do not let
+            // a later add on the new child inherit them.
+            if (runtimeMcpServerChannelId !== info.id) {
+              runtimeMcpServerNames.clear();
+              runtimeMcpServerChannelId = info.id;
+            }
+            runtimeMcpServerNames.add(ok.name);
+            if (shardingEnabled) {
+              runtimeMcpServerConfigs.set(ok.name, config);
+              runtimeMcpServerConfigRevision++;
+              await fanOutExtMethodToSiblingShards(
+                shardBroadcastContext(),
+                info,
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+                { name, config, originatorClientId },
+                MCP_RESTART_SERVER_DEADLINE_MS,
+              );
+            }
+            broadcastWorkspaceEvent({
+              type: 'mcp_server_added',
+              data: {
+                name: ok.name,
+                transport: ok.transport,
+                replaced: ok.replaced,
+                shadowedSettings: ok.shadowedSettings,
+                toolCount: ok.toolCount,
+                originatorClientId: ok.originatorClientId,
+              },
+              ...(originatorClientId ? { originatorClientId } : {}),
+            });
           }
-          broadcastWorkspaceEvent({
-            type: 'mcp_server_added',
-            data: {
-              name: ok.name,
-              transport: ok.transport,
-              replaced: ok.replaced,
-              shadowedSettings: ok.shadowedSettings,
-              toolCount: ok.toolCount,
-              originatorClientId: ok.originatorClientId,
-            },
-            ...(originatorClientId ? { originatorClientId } : {}),
-          });
-        }
-        return response;
-      });
+          return response;
+        }),
+      );
     },
 
     async removeRuntimeMcpServer(name, originatorClientId) {
@@ -17837,47 +17900,57 @@ export function createSessionControlPlane(
         originatorClientId: string;
       };
       type RemoveSkip = { name: string; skipped: true; reason: 'not_present' };
-      return await harness.withWorkspaceControl(info.harness, async () => {
-        const response = (await raceLongLived(
-          withTimeout(
-            info.connection.extMethod(
+      return await runtimeMcpShards.serialize(() =>
+        harness.withWorkspaceControl(info.harness, async () => {
+          const response = (await raceLongLived(
+            withTimeout(
+              info.connection.extMethod(
+                SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+                { name, originatorClientId },
+              ),
+              MCP_RESTART_SERVER_DEADLINE_MS,
               SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-              { name, originatorClientId },
             ),
-            MCP_RESTART_SERVER_DEADLINE_MS,
-            SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
-          ),
-          getChannelClosedReject(info),
-        )) as RemoveOk | RemoveSkip;
-        const removeSkipped =
-          (response as { skipped?: boolean }).skipped === true;
-        if (!removeSkipped) {
-          const ok = response as RemoveOk;
-          runtimeMcpServerNames.delete(ok.name);
-          if (runtimeMcpServerNames.size === 0) {
-            runtimeMcpServerChannelId = undefined;
-          }
-          if (shardingEnabled) {
+            getChannelClosedReject(info),
+          )) as RemoveOk | RemoveSkip;
+          const removeSkipped =
+            (response as { skipped?: boolean }).skipped === true;
+          const hadDesiredConfig = shardingEnabled
+            ? runtimeMcpServerConfigs.delete(name)
+            : false;
+          if (shardingEnabled && (!removeSkipped || hadDesiredConfig)) {
+            runtimeMcpServerConfigRevision++;
             await fanOutExtMethodToSiblingShards(
               shardBroadcastContext(),
               info,
               SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
               { name, originatorClientId },
               MCP_RESTART_SERVER_DEADLINE_MS,
+              { kind: 'mcpRuntimeRemove', result: response },
             );
           }
-          broadcastWorkspaceEvent({
-            type: 'mcp_server_removed',
-            data: {
-              name: ok.name,
-              wasShadowingSettings: ok.wasShadowingSettings,
-              originatorClientId: ok.originatorClientId,
-            },
-            ...(originatorClientId ? { originatorClientId } : {}),
-          });
-        }
-        return response;
-      });
+          if (!removeSkipped || hadDesiredConfig) {
+            runtimeMcpServerDisabled.delete(name);
+            runtimeMcpServerNames.delete(name);
+            if (runtimeMcpServerNames.size === 0) {
+              runtimeMcpServerChannelId = undefined;
+            }
+          }
+          if (!removeSkipped) {
+            const ok = response as RemoveOk;
+            broadcastWorkspaceEvent({
+              type: 'mcp_server_removed',
+              data: {
+                name: ok.name,
+                wasShadowingSettings: ok.wasShadowingSettings,
+                originatorClientId: ok.originatorClientId,
+              },
+              ...(originatorClientId ? { originatorClientId } : {}),
+            });
+          }
+          return response;
+        }),
+      );
     },
 
     async addSessionRuntimeMcpServer(

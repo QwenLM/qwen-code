@@ -7729,6 +7729,8 @@ describe('runQwenServe paired execution engines', () => {
     }
     for (const option of plain.options) {
       expect(option.executionEngines).toBeUndefined();
+      expect(option.maxSessionsPerChild).toBe(8);
+      expect(option.shardMemoryHighWaterBytes).toBeGreaterThan(0);
       expect(option.sessionShellCommandEnabled).toBe(true);
       expect(plain.factoryStorage.get(option.channelFactory)).toBe(
         option.artifactSnapshotRuntimeBaseDir,
@@ -7752,6 +7754,8 @@ describe('runQwenServe paired execution engines', () => {
     );
     for (const option of paired.options) {
       expect(option.channelFactory).toBeUndefined();
+      expect(option.maxSessionsPerChild).toBeUndefined();
+      expect(option.shardMemoryHighWaterBytes).toBeUndefined();
       const engines = option.executionEngines!;
       expect(paired.factoryStorage.get(engines.legacy)).toBe(
         option.artifactSnapshotRuntimeBaseDir,

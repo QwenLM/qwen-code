@@ -371,6 +371,10 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from './extension-skills.js';
+import {
+  applyWorkspaceRuntimeChange as applyRuntimeChange,
+  refreshWorkspaceRuntimeContext,
+} from './workspace-runtime-change.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
@@ -12084,9 +12088,13 @@ class QwenAgent implements Agent {
               return { ...result, v: 1, revision, acknowledged: true };
             }
             default:
-              throw RequestError.invalidParams(
-                undefined,
-                `Unknown workspace change kind: ${String(kind)}`,
+              return await applyRuntimeChange(
+                params,
+                this.getActiveSessions(),
+                {
+                  trustedParent: this.privateParentState === 'trusted',
+                  getLiveMcpConfigs: this.getLiveMcpConfigs.bind(this),
+                },
               );
           }
           return { v: 1, revision, acknowledged: true };
@@ -17486,29 +17494,7 @@ class QwenAgent implements Agent {
           } else if (!workspaceContext.removeDirectory(canonicalPath)) {
             continue;
           }
-          try {
-            if (config.shouldLoadMemoryFromIncludeDirectories()) {
-              await config.refreshHierarchicalMemory();
-            }
-          } catch (error) {
-            warnings.push(
-              `Memory refresh failed: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          }
-          try {
-            const llmClient = config.getLlmClient();
-            if (llmClient) {
-              await llmClient.addDirectoryContext();
-            }
-          } catch (error) {
-            warnings.push(
-              `Model context refresh failed: ${
-                error instanceof Error ? error.message : String(error)
-              }`,
-            );
-          }
+          warnings.push(...(await refreshWorkspaceRuntimeContext(config)));
         }
 
         return {

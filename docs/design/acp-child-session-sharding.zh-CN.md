@@ -64,7 +64,7 @@
    - 未超内存高水位：`slotLoad(ci) === 0` 或 `childRssBytes < shardMemoryHighWaterBytes`（当配置且已采样时）
 3. 在合格槽位中选取 `slotLoad` 最小者（负载相同时优先主通道，再按创建先后保持稳定顺序）。
 4. 若无合格的已就绪槽位：
-   - 先在 `ShardStartupCoordinator` 中查找预约数 `reserved < maxSessionsPerChild` 的启动中槽位，若存在则合流等待并占用预约名额，待调用方增加 `sessionSpawnsInFlight` 或 `pendingRestoreIds` 后释放预约。由此防止 `N <= maxSessionsPerChild` 个并发冷启动请求惊群拉起 `N` 个子进程。
+   - 先在 `ShardStartupCoordinator` 中查找预约数 `reserved < maxSessionsPerChild` 的启动中槽位，若存在则合流等待并占用预约名额，待调用方增加 `sessionSpawnsInFlight` 或 `pendingRestoreIds` 后释放预约。由此防止 `N <= maxSessionsPerChild` 个并发冷启动请求惊群拉起 `N` 个子进程。`ensureChannel`（供 `preheat` 与 ensured workspace control 使用）同样会加入由新会话获取登记的启动中槽位，因此 `spawn → preheat` 不会重复拉起第二个子进程。
    - 否则发起新槽位启动并在 `ShardStartupCoordinator` 中登记（初始 `reserved = 1`）。
 
 ### 4. 故障隔离与 Quarantine 语义
@@ -87,9 +87,12 @@
 - **严格会话亲和**：每个 `SessionEntry` 固定绑定其所属的 `entry.channel` 与 `entry.connection`，所有会话级操作（`sendPrompt`、`cancelSession`、`getSessionContext`、`setSessionModel`、`setSessionApprovalMode`、`closeSession`、`detachClient`、SSE 订阅等）一律通过 `entry.connection` / `channelInfoForEntry(entry)` 路由到所属槽位。
 - **工作区级广播扇出**：
   - `setUserLanguage` 与 `refreshExtensionsForAllSessions` 已遍历全部活跃槽位 / 连接。
-  - `workspaceCommand` 将 `workspaceReload`、`workspaceModelProvidersReload`、`workspaceSkillsRefresh`、`workspaceSessionWorkflow` 与 `workspaceMcpRestart` 扇出到除主控制通道外的所有活跃兄弟槽位；对 `qwen/permissions/setRules`，先由主通道落盘生效，再向兄弟槽位发送不取消进行中任务的 `workspaceChange`（`kind: 'permissions'`、`tightening: false`）从磁盘同步规则，避免多子进程并发写文件。
+  - `workspaceCommand` 将 `workspaceReload`、`workspaceModelProvidersReload`、`workspaceSkillsRefresh`、`workspaceSessionWorkflow`、`workspaceMcpRestart`、`workspaceDirectories` 与 `projectHooksApprove` 扇出到除主控制通道外的所有活跃兄弟槽位。对 `qwen/permissions/setRules` 与 `workspaceDirectories`，先由主通道落盘生效，再向兄弟槽位发送不取消进行中任务的 `workspaceChange`（`kind: 'permissions'` / `'directories'`、`tightening: false`）从磁盘同步或重放单条目录变更，避免多子进程并发写文件；`projectHooksApprove` 仅修改内存审批状态，直接广播。非 Skills 广播结果会跨槽位汇总 `configsRefreshed/Failed`、`sessionsRefreshed/Failed`、`sessionsSkipped`、`warnings` 与 `errors`，避免主槽位成功掩盖兄弟槽位的局部失败。
+  - 安全相关扇出（`permissions`、`directories`、`projectHooksApprove`、MCP `manage` 与运行时 MCP `remove`）采用**失败闭合**：任一兄弟槽位拒绝或超时，bridge 会终止该未确认槽位（`retireUnacknowledged`），使其会话无法继续使用过期权限/工具，并返回 `WorkspaceChangePartiallyAppliedError`。普通 reload 扇出仍为 best-effort。
   - `reloadWorkspaceMcp` 将 `workspaceMcpReload` 扇出到所有活跃兄弟槽位。
-  - `addRuntimeMcpServer` / `removeRuntimeMcpServer` 在分片开启时同步传播到活跃兄弟槽位。
+  - `manageMcpServer`（`approve` / `enable` / `disable` / `authenticate` / `clear-auth`）在主槽位完成后向兄弟槽位扇出仅运行时的 `workspaceChange`（`kind: 'mcpManage'`），使兄弟槽位收敛 live 工具状态而不重复落盘或发起第二次 OAuth。内部 runtime-change 处理器要求可信 daemon parent，并复用 agent 的 live MCP config 枚举器（bootstrap + discovery + 活跃会话），因此即使某槽位没有活跃会话也能收敛。
+  - `addRuntimeMcpServer` / `removeRuntimeMcpServer` 在分片开启时同步传播到活跃兄弟槽位，并按工作区维护带版本号的期望配置：后续新溢流槽位在接收 `session/new` / `session/load` 前先补齐该配置；若重放被跳过、报错或返回非法 add 响应，则拒绝该次新请求（且不将该 revision 标记为已同步），下一次新请求会在健康槽位重试；即使当前主槽位返回 `not_present`，删除也会清理期望配置，且拒绝删除的兄弟槽位会被终止，防止已移除的服务在后续槽位中复活。所有 runtime MCP 期望状态变更（`add` / `remove` / `manage`）与槽位重放按工作区串行化，因此慢 add 不会在并发 remove 已返回 `not_present` 之后落地而复活已删除的服务。经 `manageMcpServer('disable')` 禁用的服务器记录在独立 disabled 集合中、永不重放（向已排除的服务器 add 会被 child 拒绝并毒化新槽位准入）；`enable` 清除该标记并恢复重放。
+  - `branchSession` 通过内部 `onRestoreChannel` 回调记录实际执行恢复的槽位，使跨槽位恢复失败时在该槽位清理部分 live 状态，而非清理原主槽位。
 
 ### 7. 可观测性（`/daemon/status`）
 
@@ -109,7 +112,8 @@
 
 1. **单元测试（`packages/acp-bridge`、`packages/cli`）**：
    - `channel-sharding.test.ts`：参数校验、最低负载选槽、quarantine/retiring/RSS 高水位溢流、容量触顶优雅降级、并发启动预约合流。
-   - `bridge-sharding.test.ts`：超单子进程上限自动分片至第 2 槽位、同 session 亲和路由、1 号槽位 quarantine/阻塞时 2 号槽位秒级服务新请求、同 `sessionId` abandoned restore 防重入、workspace reload / MCP / permissions 扇出到全部活跃槽位、全会话关闭后空槽位自动回收、`childHeapPolicy` 预算约束与优雅降级、`/daemon/status` 多槽位上报。
+   - `bridge-sharding.test.ts`：超单子进程上限自动分片至第 2 槽位、同 session 亲和路由、1 号槽位 quarantine/阻塞时 2 号槽位秒级服务新请求、同 `sessionId` abandoned restore 防重入、workspace reload / MCP / permissions / directories / hooks 扇出到全部活跃槽位并汇总结果、安全变更未确认时失败闭合终止、runtime MCP 在新请求前重放且跳过/报错/非法响应时失败闭合、runtime MCP 删除不复活与兄弟终止、跨槽位 branch 恢复在实际 owner 清理、`spawn → preheat` 合流、全会话关闭后空槽位自动回收、`childHeapPolicy` 预算约束与优雅降级、`/daemon/status` 多槽位上报。
+   - `workspace-runtime-change.test.ts`：可信 parent 门禁、零活跃会话时的 bootstrap live-MCP 枚举、保留 initial root 与其他作用域目录的单条目录变更、以及 approve/enable/disable/clear-auth/authenticate 的 MCP 仅运行时收敛。
    - `cli/serve` 测试：`--max-sessions-per-child` 解析与校验、默认值 `8` 透传、`0` 回滚、bootstrap 与 runtime `/daemon/status` 字段一致，以及空闲溢流槽位回收。
 2. **真实 `--acp` 子进程集成与 A/B 对比验证**：
    - 隔离进程驱动真实 `packages/cli/dist/index.js --acp` 子进程，对比改造前单子进程（`maxSessionsPerChild: 0`）与改造后分片（`maxSessionsPerChild: 2` / `8`）在并发创建/加载以及 1 号槽位模拟阻塞/quarantine 场景下的延迟与隔离表现。

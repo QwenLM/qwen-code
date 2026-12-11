@@ -9,6 +9,7 @@ import type { LoadSessionResponse } from '@agentclientprotocol/sdk';
 import {
   AcpChildCapacityExceededError,
   RestoreInProgressError,
+  WorkspaceChangePartiallyAppliedError,
 } from './bridgeErrors.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
 import {
@@ -531,5 +532,868 @@ describe('ACP child session sharding (single-factory)', () => {
     ).rejects.toBeInstanceOf(AcpChildCapacityExceededError);
 
     wedged.reject(new Error('cleanup'));
+  });
+
+  it('replays desired runtime MCP configuration onto later overflow shards before fresh sessions and stops after removal', async () => {
+    const events: string[] = [];
+    let primaryRemovalMisses = false;
+    const makeRuntimeChannel = (tag: string) =>
+      makeShardChannel(tag, {
+        newSessionImpl: async () => {
+          events.push(`new:${tag}`);
+          return { sessionId: `${tag}-session` };
+        },
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+            events.push(`add:${tag}:${String(params['name'])}`);
+            return {
+              name: params['name'],
+              transport: 'stdio',
+              replaced: true,
+              shadowedSettings: false,
+              toolCount: 1,
+              originatorClientId: 'runtime-test',
+            };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove) {
+            events.push(`remove:${tag}:${String(params['name'])}`);
+            if (tag === 'one' && primaryRemovalMisses) {
+              return {
+                name: params['name'],
+                skipped: true,
+                reason: 'not_present',
+              };
+            }
+            return {
+              name: params['name'],
+              removed: true,
+              wasShadowingSettings: false,
+              originatorClientId: 'runtime-test',
+            };
+          }
+          return {};
+        },
+      });
+    const ch1 = makeRuntimeChannel('one');
+    const ch2 = makeRuntimeChannel('two');
+    const ch3 = makeRuntimeChannel('three');
+    const ch4 = makeRuntimeChannel('four');
+    const { bridge } = makeShardedBridge([ch1, ch2, ch3, ch4], {
+      maxSessionsPerChild: 1,
+    });
+
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer(
+      'runtime-search',
+      { command: 'runtime-search', args: [] },
+      'runtime-test',
+    );
+    expect(events).toEqual(
+      expect.arrayContaining([
+        'add:one:runtime-search',
+        'add:two:runtime-search',
+      ]),
+    );
+    events.length = 0;
+
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(events).toEqual(['add:three:runtime-search', 'new:three']);
+
+    primaryRemovalMisses = true;
+    const removal = await bridge.removeRuntimeMcpServer(
+      'runtime-search',
+      'runtime-test',
+    );
+    expect(removal).toMatchObject({ skipped: true, reason: 'not_present' });
+    expect(events).toEqual(
+      expect.arrayContaining([
+        'remove:one:runtime-search',
+        'remove:two:runtime-search',
+        'remove:three:runtime-search',
+      ]),
+    );
+    events.length = 0;
+
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(events).toEqual(['new:four']);
+  });
+
+  it('synchronizes runtime MCP configuration before a cold restore on a new shard', async () => {
+    const makeRestoreRuntimeChannel = (tag: string) =>
+      makeShardChannel(tag, {
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+            return {
+              name: params['name'],
+              transport: 'stdio',
+              replaced: false,
+              shadowedSettings: false,
+              toolCount: 1,
+              originatorClientId: 'runtime-test',
+            };
+          }
+          return {};
+        },
+      });
+    const ch1 = makeRestoreRuntimeChannel('restore-existing');
+    const ch2 = makeRestoreRuntimeChannel('restore-new');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer(
+      'runtime-restore',
+      { command: 'runtime-restore', args: [] },
+      'runtime-test',
+    );
+    expect(ch2.agent.extMethodCalls).toHaveLength(0);
+
+    await bridge.loadSession({
+      sessionId: 'persisted-runtime-session',
+      workspaceCwd: WS_A,
+    });
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd &&
+          call.params['name'] === 'runtime-restore',
+      ),
+    ).toBe(true);
+    expect(ch2.agent.loadSessionCalls.map((call) => call.sessionId)).toEqual([
+      'persisted-runtime-session',
+    ]);
+  });
+
+  it('coalesces preheat into a fresh session startup that already owns the first shard', async () => {
+    const gate = deferred<void>();
+    const ch = makeShardChannel('preheat');
+    let spawns = 0;
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      maxSessionsPerChild: 1,
+      channelFactory: async () => {
+        spawns++;
+        await gate.promise;
+        return ch.channel;
+      },
+    });
+    bridges.push(bridge);
+    const spawning = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await vi.waitFor(() => expect(spawns).toBe(1));
+    const preheating = bridge.preheat({ keepAliveMs: 1000 });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(spawns).toBe(1);
+    gate.resolve();
+    await Promise.all([spawning, preheating]);
+    expect(spawns).toBe(1);
+  });
+
+  it('closes a failed branch restore on the actual overflow shard, not the prior primary', async () => {
+    const ch1 = makeShardChannel('branch-source', {
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          return { newSessionId: 'overflow-branch', title: 'Overflow branch' };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('branch-restore', {
+      loadSessionImpl: async () => {
+        throw new Error('synthetic partial restore failure');
+      },
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await expect(bridge.branchSession(source.sessionId, {})).rejects.toThrow(
+      'Internal error',
+    );
+    expect(ch2.agent.loadSessionCalls.map((call) => call.sessionId)).toEqual([
+      'overflow-branch',
+    ]);
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+          call.params['sessionId'] === 'overflow-branch',
+      ),
+    ).toBe(true);
+    expect(
+      ch1.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+          call.params['sessionId'] === 'overflow-branch',
+      ),
+    ).toBe(false);
+  });
+
+  it('converges directory, hook, and MCP mutations on every shard without replaying the persistence owner call', async () => {
+    const makePermissionChannel = (tag: string) =>
+      makeShardChannel(tag, {
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories) {
+            return {
+              primaryDirectory: WS_A,
+              directories: [WS_A, '/srv/allowed'],
+              changed: true,
+            };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove) {
+            return { decision: params['decision'], reloaded: true };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+            return {
+              serverName: params['serverName'],
+              action: params['action'],
+              ok: true,
+              changed: true,
+            };
+          }
+          return {};
+        },
+      });
+    const ch1 = makePermissionChannel('permission-one');
+    const ch2 = makePermissionChannel('permission-two');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+      { action: 'remove', path: '/srv/revoked', cwd: WS_A },
+    );
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
+          call.params['kind'] === 'directories' &&
+          call.params['action'] === 'remove',
+      ),
+    ).toBe(true);
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+      ),
+    ).toBe(false);
+
+    await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
+      { cwd: WS_A, decision: 'reject' },
+    );
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove &&
+          call.params['decision'] === 'reject',
+      ),
+    ).toBe(true);
+
+    await bridge.manageMcpServer('server-a', 'disable', 'sharding-test');
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
+          call.params['kind'] === 'mcpManage' &&
+          call.params['action'] === 'disable',
+      ),
+    ).toBe(true);
+  });
+
+  it.each(['directories', 'hooks', 'mcp'])(
+    'fails closed when a sibling does not acknowledge a security-relevant mutation (%s)',
+    async (kind) => {
+      const ch1 = makeShardChannel(`mutation-owner-${kind}`, {
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories) {
+            return { directories: [WS_A], ...params };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove) {
+            return { decision: params['decision'], reloaded: true };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+            return { serverName: 'server-a', action: 'disable', ok: true };
+          }
+          return {};
+        },
+      });
+      const ch2 = makeShardChannel(`mutation-refused-${kind}`, {
+        extMethodImpl: (method) => {
+          if (
+            method === SERVE_CONTROL_EXT_METHODS.workspaceChange ||
+            method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+          ) {
+            throw new Error('sibling refused the security mutation');
+          }
+          return {};
+        },
+      });
+      const ch3 = makeShardChannel(`mutation-recovery-${kind}`);
+      const { bridge, factory } = makeShardedBridge([ch1, ch2, ch3], {
+        maxSessionsPerChild: 1,
+      });
+      const healthy = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const mutation =
+        kind === 'directories'
+          ? bridge.invokeWorkspaceCommand(
+              SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+              { action: 'remove', path: '/srv/revoked', cwd: WS_A },
+            )
+          : kind === 'hooks'
+            ? bridge.invokeWorkspaceCommand(
+                SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
+                { cwd: WS_A, decision: 'reject' },
+              )
+            : bridge.manageMcpServer('server-a', 'disable', 'sharding-test');
+      await expect(mutation).rejects.toBeInstanceOf(
+        WorkspaceChangePartiallyAppliedError,
+      );
+      expect(ch2.killed).toBe(true);
+      await expect(
+        bridge.sendPrompt(healthy.sessionId, {
+          sessionId: healthy.sessionId,
+          prompt: [{ type: 'text', text: 'healthy shard survives' }],
+        }),
+      ).resolves.toMatchObject({ stopReason: 'end_turn' });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(factory).toHaveBeenCalledTimes(3);
+      expect(ch3.agent.newSessionCalls).toHaveLength(1);
+    },
+  );
+
+  it.each(['skipped', 'error'])(
+    'rejects fresh work when runtime MCP replay is %s and retries on the next attempt',
+    async (failureMode) => {
+      let firstAttempt = true;
+      const ch1 = makeShardChannel('mcp-owner', {
+        extMethodImpl: (method) =>
+          method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+            ? {
+                name: 'runtime-a',
+                transport: 'stdio',
+                replaced: false,
+                shadowedSettings: false,
+                toolCount: 1,
+                originatorClientId: 'test',
+              }
+            : {},
+      });
+      const ch2 = makeShardChannel('mcp-replay', {
+        extMethodImpl: (method) => {
+          if (method !== SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+            return {};
+          }
+          const fail = firstAttempt;
+          firstAttempt = false;
+          if (fail && failureMode === 'error') {
+            throw new Error('runtime add transport failed');
+          }
+          if (fail) {
+            return {
+              name: 'runtime-a',
+              skipped: true,
+              reason: 'budget_warning_only',
+            };
+          }
+          return {
+            name: 'runtime-a',
+            transport: 'stdio',
+            replaced: false,
+            shadowedSettings: false,
+            toolCount: 1,
+            originatorClientId: 'test',
+          };
+        },
+      });
+      const ch3 = makeShardChannel('mcp-retry', {
+        extMethodImpl: (method) =>
+          method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+            ? {
+                name: 'runtime-a',
+                transport: 'stdio',
+                replaced: false,
+                shadowedSettings: false,
+                toolCount: 1,
+                originatorClientId: 'test',
+              }
+            : {},
+      });
+      const { bridge } = makeShardedBridge([ch1, ch2, ch3], {
+        maxSessionsPerChild: 1,
+      });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.addRuntimeMcpServer(
+        'runtime-a',
+        { command: 'runtime-a' },
+        'test',
+      );
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toThrow();
+      expect(ch2.agent.newSessionCalls).toHaveLength(0);
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(ch3.agent.newSessionCalls).toHaveLength(1);
+      expect(
+        ch3.agent.extMethodCalls.filter(
+          (call) =>
+            call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+        ),
+      ).toHaveLength(1);
+    },
+  );
+
+  it('kills a sibling that refuses runtime MCP removal and never replays the deleted server', async () => {
+    const ch1 = makeShardChannel('remove-owner', {
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return {
+            name: 'runtime-a',
+            transport: 'stdio',
+            replaced: false,
+            shadowedSettings: false,
+            toolCount: 1,
+            originatorClientId: 'test',
+          };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove) {
+          return {
+            name: 'runtime-a',
+            removed: true,
+            wasShadowingSettings: false,
+            originatorClientId: 'test',
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('remove-refused', {
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return {
+            name: 'runtime-a',
+            transport: 'stdio',
+            replaced: false,
+            shadowedSettings: false,
+            toolCount: 1,
+            originatorClientId: 'test',
+          };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove) {
+          throw new Error('runtime remove failed');
+        }
+        return {};
+      },
+    });
+    const ch3 = makeShardChannel('remove-recovery');
+    const { bridge } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer(
+      'runtime-a',
+      { command: 'runtime-a' },
+      'test',
+    );
+    await expect(
+      bridge.removeRuntimeMcpServer('runtime-a', 'test'),
+    ).rejects.toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+    expect(ch2.killed).toBe(true);
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(
+      ch3.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+      ),
+    ).toBe(false);
+  });
+
+  it('aggregates provider/reload failure counts, skipped sessions, and warnings across shards', async () => {
+    const ch1 = makeShardChannel('result-primary', {
+      extMethodImpl: (method) => {
+        if (
+          method === SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload
+        ) {
+          return { configsRefreshed: 2, configsFailed: 0, errors: [] };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+          return {
+            sessionsRefreshed: 1,
+            sessionsSkipped: [],
+            warnings: ['primary'],
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('result-sibling', {
+      extMethodImpl: (method) => {
+        if (
+          method === SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload
+        ) {
+          return {
+            configsRefreshed: 1,
+            configsFailed: 1,
+            errors: ['sibling provider'],
+          };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+          return {
+            sessionsRefreshed: 1,
+            sessionsSkipped: ['busy-sibling'],
+            warnings: ['sibling'],
+          };
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const providers = await bridge.invokeWorkspaceCommand<{
+      configsRefreshed: number;
+      configsFailed: number;
+      errors: string[];
+    }>(SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload, {
+      cwd: WS_A,
+    });
+    expect(providers).toMatchObject({
+      configsRefreshed: 3,
+      configsFailed: 1,
+      errors: ['sibling provider'],
+    });
+    const reload = await bridge.invokeWorkspaceCommand<{
+      sessionsRefreshed: number;
+      sessionsSkipped: string[];
+      warnings: string[];
+    }>(SERVE_CONTROL_EXT_METHODS.workspaceReload, { cwd: WS_A });
+    expect(reload).toMatchObject({
+      sessionsRefreshed: 2,
+      sessionsSkipped: ['busy-sibling'],
+      warnings: ['primary', 'sibling'],
+    });
+  });
+
+  it('does not replay a disabled runtime MCP server onto a new shard, and resumes after enable', async () => {
+    const makeRuntimeCh = (tag: string) =>
+      makeShardChannel(tag, {
+        extMethodImpl: (method, params) => {
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+            return {
+              name: params['name'],
+              transport: 'stdio',
+              replaced: false,
+              shadowedSettings: false,
+              toolCount: 1,
+              originatorClientId: 't',
+            };
+          }
+          if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+            return {
+              serverName: params['serverName'],
+              action: params['action'],
+              ok: true,
+            };
+          }
+          return {};
+        },
+      });
+    const ch1 = makeRuntimeCh('disable-one');
+    const ch2 = makeRuntimeCh('disable-two');
+    const ch3 = makeRuntimeCh('disable-three');
+    const { bridge } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer('server-a', { command: 'a' }, 't');
+    await bridge.manageMcpServer('server-a', 'disable', 't');
+
+    // New shard must NOT try to add the disabled server (would be rejected and
+    // poison fresh-session admission).
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(
+      ch2.agent.extMethodCalls.filter(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+      ),
+    ).toHaveLength(0);
+
+    await bridge.manageMcpServer('server-a', 'enable', 't');
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(
+      ch3.agent.extMethodCalls.filter(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd &&
+          call.params['name'] === 'server-a',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('serializes a concurrent runtime MCP remove behind a slow add so the server is not resurrected', async () => {
+    const addGate = deferred<void>();
+    // Stateful child: the server only exists once the (slow) add lands, so a
+    // remove that races ahead of it must observe `not_present`.
+    let present = false;
+    const ch1 = makeShardChannel('race-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return addGate.promise.then(() => {
+            present = true;
+            return {
+              name: params['name'],
+              transport: 'stdio',
+              replaced: false,
+              shadowedSettings: false,
+              toolCount: 1,
+              originatorClientId: 't',
+            };
+          });
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove) {
+          if (!present) {
+            return {
+              name: params['name'],
+              skipped: true,
+              reason: 'not_present',
+            };
+          }
+          present = false;
+          return {
+            name: params['name'],
+            removed: true,
+            wasShadowingSettings: false,
+            originatorClientId: 't',
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('race-two');
+    const { bridge } = makeShardedBridge([ch1, ch2], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const addPromise = bridge.addRuntimeMcpServer(
+      'server-a',
+      { command: 'a' },
+      't',
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    const removePromise = bridge.removeRuntimeMcpServer('server-a', 't');
+    // Flush a macrotask so an unserialized remove would reach the child while
+    // the add is still pending (present=false). A serialized remove stays
+    // queued behind the add and only runs after addGate resolves below.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    addGate.resolve();
+    await addPromise;
+    const removeResult = await removePromise;
+    // Remove ran after the add completed, so it actually removed the server
+    // rather than returning `not_present` and letting the add resurrect it.
+    expect(removeResult).toMatchObject({ removed: true });
+
+    // A later shard must not replay the removed server.
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(
+      ch2.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps desired state consistent when a disable fan-out partially fails, so a new shard is not poisoned', async () => {
+    const okAdd = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio',
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 't',
+    });
+    const ch1 = makeShardChannel('pf-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+          return {
+            serverName: params['serverName'],
+            action: params['action'],
+            ok: true,
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('pf-two', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceChange) {
+          throw new Error('sibling refused the disable');
+        }
+        return {};
+      },
+    });
+    // A real child rejects adding an excluded server; if the disabled flag were
+    // lost on the partial failure, replay here would throw and poison spawn.
+    const ch3 = makeShardChannel('pf-three', {
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          throw new Error('InvalidMcpConfigError: server is excluded');
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer('server-a', { command: 'a' }, 't');
+    await expect(
+      bridge.manageMcpServer('server-a', 'disable', 't'),
+    ).rejects.toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+    expect(ch2.killed).toBe(true);
+
+    // Desired state must already record the disable, so the new shard skips
+    // replay and the fresh session succeeds instead of being poisoned.
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).resolves.toBeTruthy();
+    expect(
+      ch3.agent.extMethodCalls.some(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+      ),
+    ).toBe(false);
+  });
+
+  it('does not head-of-line block a fresh session behind a hung MCP manage', async () => {
+    const manageGate = deferred<void>();
+    const ch1 = makeShardChannel('hol-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+          return manageGate.promise.then(() => ({
+            serverName: params['serverName'],
+            action: params['action'],
+            ok: true,
+          }));
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1], {
+      maxSessionsPerChild: 2,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    const managePromise = bridge.manageMcpServer('server-x', 'approve', 't');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    let spawned = false;
+    const spawnPromise = bridge
+      .spawnOrAttach({ workspaceCwd: WS_A })
+      .then((session) => {
+        spawned = true;
+        return session;
+      });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(spawned).toBe(true);
+
+    manageGate.resolve();
+    await managePromise;
+    await spawnPromise;
+  });
+
+  it('keeps desired state consistent when an enable fan-out partially fails, so a new shard replays the server', async () => {
+    const okAdd = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio',
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 't',
+    });
+    let rejectChanges = false;
+    const ch1 = makeShardChannel('en-one', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpManage) {
+          return {
+            serverName: params['serverName'],
+            action: params['action'],
+            ok: true,
+          };
+        }
+        return {};
+      },
+    });
+    const ch2 = makeShardChannel('en-two', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        if (
+          method === SERVE_CONTROL_EXT_METHODS.workspaceChange &&
+          rejectChanges
+        ) {
+          throw new Error('sibling refused the enable');
+        }
+        return {};
+      },
+    });
+    const ch3 = makeShardChannel('en-three', {
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return okAdd(params);
+        }
+        return {};
+      },
+    });
+    const { bridge } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await bridge.addRuntimeMcpServer('server-a', { command: 'a' }, 't');
+    await bridge.manageMcpServer('server-a', 'disable', 't');
+
+    rejectChanges = true;
+    await expect(
+      bridge.manageMcpServer('server-a', 'enable', 't'),
+    ).rejects.toBeInstanceOf(WorkspaceChangePartiallyAppliedError);
+    expect(ch2.killed).toBe(true);
+
+    // The enable must already be reflected in desired state, so the new shard
+    // replays the server even though the fan-out partially failed.
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    expect(
+      ch3.agent.extMethodCalls.filter(
+        (call) =>
+          call.method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd &&
+          call.params['name'] === 'server-a',
+      ),
+    ).toHaveLength(1);
   });
 });

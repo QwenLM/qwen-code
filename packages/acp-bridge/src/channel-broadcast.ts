@@ -9,6 +9,7 @@ import {
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
+import { WorkspaceChangePartiallyAppliedError } from './bridgeErrors.js';
 
 export interface ShardBroadcastTarget {
   readonly id: string;
@@ -35,6 +36,7 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
     timeoutMs: number,
   ) => Promise<Record<string, unknown>>;
   readonly onWarning: (message: string) => void;
+  readonly retireUnacknowledged?: (target: T) => Promise<void>;
 }
 
 const DIRECT_FANOUT_METHODS = new Set<string>([
@@ -43,12 +45,78 @@ const DIRECT_FANOUT_METHODS = new Set<string>([
   SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
   SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
   SERVE_CONTROL_EXT_METHODS.workspaceMcpRestart,
+  SERVE_CONTROL_EXT_METHODS.workspaceDirectories,
+  SERVE_CONTROL_EXT_METHODS.projectHooksApprove,
 ]);
 
 const PERMISSIONS_SET_RULES_METHOD = 'qwen/permissions/setRules';
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function throwIfUnacknowledged<T extends ShardBroadcastTarget>(
+  ctx: ShardBroadcastContext<T>,
+  settled: ReadonlyArray<PromiseSettledResult<Record<string, unknown>>>,
+  siblings: readonly T[],
+  kind: string,
+  result: unknown,
+): Promise<void> {
+  const failed = siblings.filter(
+    (_, index) => settled[index]?.status === 'rejected',
+  );
+  if (failed.length > 0) {
+    await Promise.allSettled(
+      failed.map((sibling) => ctx.retireUnacknowledged?.(sibling)),
+    );
+    throw new WorkspaceChangePartiallyAppliedError(
+      0,
+      kind,
+      failed.map((sibling) => sibling.id),
+      result,
+    );
+  }
+}
+
+function mergeWorkspaceCommandResult(
+  primaryResult: unknown,
+  settled: ReadonlyArray<PromiseSettledResult<Record<string, unknown>>>,
+): unknown {
+  if (!isObjectRecord(primaryResult)) return primaryResult;
+  const responses = [
+    primaryResult,
+    ...settled.flatMap((outcome) =>
+      outcome.status === 'fulfilled' && isObjectRecord(outcome.value)
+        ? [outcome.value]
+        : [],
+    ),
+  ];
+  const merged = { ...primaryResult };
+  for (const key of [
+    'configsRefreshed',
+    'configsFailed',
+    'sessionsRefreshed',
+    'sessionsFailed',
+  ]) {
+    let count = 0;
+    let seen = false;
+    for (const response of responses) {
+      const value = response[key];
+      if (typeof value === 'number' && Number.isFinite(value)) {
+        seen = true;
+        count += value;
+      }
+    }
+    if (seen) merged[key] = count;
+  }
+  for (const key of ['sessionsSkipped', 'warnings', 'errors']) {
+    const values = responses.flatMap((response) => {
+      const value = response[key];
+      return Array.isArray(value) ? [value] : [];
+    });
+    if (values.length > 0) merged[key] = values.flat();
+  }
+  return merged;
 }
 
 /**
@@ -77,21 +145,34 @@ export async function fanOutWorkspaceCommandToShards<
     .filter((candidate) => candidate !== primary && !candidate.harness.isDying);
   if (siblings.length === 0) return primaryResult;
 
-  const fanoutMethod = isPermissions
-    ? SERVE_CONTROL_EXT_METHODS.workspaceChange
-    : method;
-  const fanoutParams: Record<string, unknown> = isPermissions
+  const isDirectories =
+    method === SERVE_CONTROL_EXT_METHODS.workspaceDirectories;
+  const fanoutMethod =
+    isPermissions || isDirectories
+      ? SERVE_CONTROL_EXT_METHODS.workspaceChange
+      : method;
+  const fanoutParams: Record<string, unknown> = isDirectories
     ? {
         v: 1,
         revision: 0,
-        kind: 'permissions',
+        kind: 'directories',
         tightening: false,
-        cwd: ctx.boundWorkspace,
-        ...(params?.['scope'] === 'user' || params?.['scope'] === 'workspace'
-          ? { scope: params['scope'] }
-          : {}),
+        cwd: params?.['cwd'] ?? ctx.boundWorkspace,
+        action: params?.['action'],
+        path: params?.['path'],
       }
-    : (params ?? {});
+    : isPermissions
+      ? {
+          v: 1,
+          revision: 0,
+          kind: 'permissions',
+          tightening: false,
+          cwd: ctx.boundWorkspace,
+          ...(params?.['scope'] === 'user' || params?.['scope'] === 'workspace'
+            ? { scope: params['scope'] }
+            : {}),
+        }
+      : (params ?? {});
 
   const settled = await Promise.allSettled(
     siblings.map((sibling) =>
@@ -105,11 +186,13 @@ export async function fanOutWorkspaceCommandToShards<
     method === SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh &&
     isObjectRecord(primaryResult)
   ) {
+    const count = (value: unknown): number =>
+      typeof value === 'number' && Number.isFinite(value) ? value : 0;
     const merged: ServeWorkspaceSkillsRefreshResult = {
-      sessionsRefreshed: Number(primaryResult['sessionsRefreshed'] ?? 0),
-      sessionsFailed: Number(primaryResult['sessionsFailed'] ?? 0),
-      configsRefreshed: Number(primaryResult['configsRefreshed'] ?? 0),
-      configsFailed: Number(primaryResult['configsFailed'] ?? 0),
+      sessionsRefreshed: count(primaryResult['sessionsRefreshed']),
+      sessionsFailed: count(primaryResult['sessionsFailed']),
+      configsRefreshed: count(primaryResult['configsRefreshed']),
+      configsFailed: count(primaryResult['configsFailed']),
       reason:
         primaryResult['reason'] === 'settings' ||
         primaryResult['reason'] === 'content' ||
@@ -120,12 +203,12 @@ export async function fanOutWorkspaceCommandToShards<
     settled.forEach((outcome, idx) => {
       if (outcome.status === 'fulfilled') {
         const val = outcome.value;
-        merged.sessionsRefreshed += Number(val['sessionsRefreshed'] ?? 0);
-        merged.sessionsFailed += Number(val['sessionsFailed'] ?? 0);
+        merged.sessionsRefreshed += count(val['sessionsRefreshed']);
+        merged.sessionsFailed += count(val['sessionsFailed']);
         merged.configsRefreshed =
-          (merged.configsRefreshed ?? 0) + Number(val['configsRefreshed'] ?? 0);
+          (merged.configsRefreshed ?? 0) + count(val['configsRefreshed']);
         merged.configsFailed =
-          (merged.configsFailed ?? 0) + Number(val['configsFailed'] ?? 0);
+          (merged.configsFailed ?? 0) + count(val['configsFailed']);
       } else {
         ctx.onWarning(
           `qwen serve: workspace command ${method} fan-out failed on ACP shard ${siblings[idx]?.id}: ${outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason)}`,
@@ -135,6 +218,24 @@ export async function fanOutWorkspaceCommandToShards<
     return merged;
   }
 
+  if (
+    isPermissions ||
+    isDirectories ||
+    method === SERVE_CONTROL_EXT_METHODS.projectHooksApprove
+  ) {
+    await throwIfUnacknowledged(
+      ctx,
+      settled,
+      siblings,
+      isDirectories
+        ? 'directories'
+        : isPermissions
+          ? 'permissions'
+          : 'projectHooksApprove',
+      primaryResult,
+    );
+  }
+
   settled.forEach((outcome, idx) => {
     if (outcome.status === 'rejected') {
       ctx.onWarning(
@@ -142,7 +243,7 @@ export async function fanOutWorkspaceCommandToShards<
       );
     }
   });
-  return primaryResult;
+  return mergeWorkspaceCommandResult(primaryResult, settled);
 }
 
 /**
@@ -157,6 +258,7 @@ export async function fanOutExtMethodToSiblingShards<
   method: string,
   params: Record<string, unknown>,
   timeoutMs: number,
+  requiredChange?: { kind: string; result: unknown },
 ): Promise<void> {
   const siblings = ctx
     .liveChannels()
@@ -170,6 +272,16 @@ export async function fanOutExtMethodToSiblingShards<
       ),
     ),
   );
+  if (requiredChange) {
+    await throwIfUnacknowledged(
+      ctx,
+      settled,
+      siblings,
+      requiredChange.kind,
+      requiredChange.result,
+    );
+    return;
+  }
   settled.forEach((outcome, idx) => {
     if (outcome.status === 'rejected') {
       ctx.onWarning(
