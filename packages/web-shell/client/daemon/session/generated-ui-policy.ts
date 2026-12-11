@@ -4,6 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { DaemonGeneratedUiStatus } from '@qwen-code/sdk/daemon';
+
+/** Context reads recreate equivalent status objects; cloning is not a policy change. */
+export function isGeneratedUiCurrent(
+  captured: DaemonGeneratedUiStatus | undefined,
+  current: DaemonGeneratedUiStatus | undefined,
+): boolean {
+  return (
+    captured?.version === current?.version &&
+    captured?.enabled === current?.enabled &&
+    captured?.reason === current?.reason &&
+    current?.version === 1 &&
+    current.enabled
+  );
+}
+
 /**
  * Whether a normalized workspace event changes the inputs that decide a
  * session's generated-UI capability: tool availability, MCP servers, or

@@ -6077,6 +6077,78 @@ describe('ChatEditor slash command popovers', () => {
     expect(detail?.querySelector(`.${styles.slashDetailText}`)).toBeNull();
   });
 
+  it('keeps selection-driven scrolling alive while a hovered anchor is visible, and closes outside it', async () => {
+    const firstName = 'suite:other';
+    const longName = 'suite:rust:chat';
+    composerCoreState.slashMenu = {
+      kind: 'command',
+      from: 0,
+      to: 1,
+      query: '',
+      selectedIndex: 0,
+      items: [
+        {
+          id: firstName,
+          label: `/${firstName}`,
+          apply: `/${firstName} `,
+          detail: 'Other',
+          category: 'skill',
+        },
+        {
+          id: longName,
+          label: `/${longName}`,
+          apply: `/${longName} `,
+          detail: 'Chat',
+          category: 'skill',
+        },
+      ],
+    };
+    const editorProps = {
+      commands: [
+        { name: firstName, description: 'Other', source: 'plugin-command' },
+        { name: longName, description: 'Chat', source: 'plugin-command' },
+      ],
+      skills: [
+        { name: firstName, description: 'Other', extensionName: 'suite' },
+        { name: longName, description: 'Chat', extensionName: 'suite' },
+      ],
+    };
+    const container = renderChatEditor(editorProps);
+    const options = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-slash-menu] [role="option"]',
+      ),
+    );
+    expect(options).toHaveLength(2);
+    const option = options[1]!;
+    const list = option.closest<HTMLElement>(`.${styles.slashList}`)!;
+    const rect = (top: number, bottom: number): DOMRect =>
+      ({ top, bottom, left: 0, right: 100, width: 100 }) as DOMRect;
+    list.getBoundingClientRect = () => rect(0, 200);
+    const anchor = vi
+      .spyOn(option, 'getBoundingClientRect')
+      .mockReturnValue(rect(100, 130));
+    const scrollIntoView = vi
+      .spyOn(option, 'scrollIntoView')
+      .mockImplementation(() => {
+        list.dispatchEvent(new Event('scroll', { bubbles: true }));
+      });
+
+    act(() =>
+      option.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })),
+    );
+    composerCoreState.slashMenu!.selectedIndex = 1;
+    act(() => rerenderChatEditor(container, editorProps));
+    expect(option.getAttribute('aria-selected')).toBe('true');
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest' });
+    const detail = document.querySelector('[data-web-shell-slash-detail]');
+    expect(detail).not.toBeNull();
+
+    anchor.mockReturnValue(rect(320, 340));
+    act(() => list.dispatchEvent(new Event('scroll', { bubbles: true })));
+    expect(document.querySelector('[data-web-shell-slash-detail]')).toBeNull();
+  });
+
   it('uses the host command label in details when a same-named Skill exists', () => {
     composerCoreState.slashMenu = {
       kind: 'command',

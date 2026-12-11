@@ -2161,15 +2161,20 @@ export function openQwenRealtimeSession(
           const frameResponseId =
             readResponseId(message, true) ?? readResponseId(message);
           const responseId = frameResponseId ?? activeResponseId;
-          const startedAt = responseId
-            ? responseStartedAt.get(responseId)
-            : undefined;
-          if (responseId) responseStartedAt.delete(responseId);
           const duplicateIdlessCompletion =
             frameResponseId === undefined &&
             lastCompletedResponseId !== undefined &&
             isRecord(message['response']) &&
             message['response']['status'] === 'completed';
+          if (duplicateIdlessCompletion) {
+            // The retry can arrive after the next response is already active.
+            ignoreEvent(message, type, 'stale_response');
+            break;
+          }
+          const startedAt = responseId
+            ? responseStartedAt.get(responseId)
+            : undefined;
+          if (responseId) responseStartedAt.delete(responseId);
           const usage = isRecord(message['response'])
             ? parseProviderUsage(message['response']['usage'])
             : undefined;

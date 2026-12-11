@@ -21005,6 +21005,49 @@ describe('DaemonSessionProvider', () => {
         },
       );
 
+      it('keeps owner current across equivalent Generated Ui context refreshes', async () => {
+        let reason = 'same-policy';
+        const sessionContext = vi.fn(async () => ({
+          v: 1 as const,
+          sessionId: 'session-a',
+          workspaceCwd: providerProps.workspaceCwd,
+          state: {
+            _meta: {
+              generatedUi: { version: 1, enabled: true, reason },
+            },
+          },
+        }));
+        await useSdkContextReader(sessionContext);
+        await renderWithProvider(<Probe name="main" />, providerProps);
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        const before = probes.main.receipt?.status;
+        expect(before?.enabled).toBe(true);
+        const captured = requireActions(
+          probes.main.owner?.source,
+        ).captureOwner();
+        expect(captured.isCurrent()).toBe(true);
+
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        expect(sessionContext).toHaveBeenCalled();
+        expect(probes.main.receipt?.status).toMatchObject({
+          version: 1,
+          enabled: true,
+          reason,
+        });
+        expect(probes.main.receipt?.status).not.toBe(before);
+        expect(captured.isCurrent()).toBe(true);
+
+        reason = 'different-policy';
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        expect(captured.isCurrent()).toBe(false);
+      });
+
       it('observes a disabled SDK load receipt before an enabled metadata read', async () => {
         await renderWithProvider(<Probe name="main" />, providerProps);
         const entry = park('main');
