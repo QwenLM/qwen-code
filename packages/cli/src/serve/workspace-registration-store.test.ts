@@ -331,6 +331,7 @@ describe('WorkspaceRegistrationStore', () => {
       schemaVersion: 1,
       primaryWorkspace: '/work/primary',
       workspaces: [],
+      snapshotConsumerHistory: { complete: true, directories: [] },
     });
   });
 
@@ -463,6 +464,75 @@ describe('WorkspaceRegistrationStore', () => {
       '/work/secondary-a',
       '/work/secondary-b',
     ]);
+  });
+
+  it('persists snapshot consumer directories without claiming legacy history is complete', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    const directory = {
+      repoCommonDir: '/work/repo/.git',
+      activeDir: '/work/runtime/chats',
+      archivedDir: '/work/runtime/chats/archive',
+    };
+    await store.recordSnapshotConsumerDirectories(directory.repoCommonDir, [
+      directory.activeDir,
+      directory.archivedDir,
+    ]);
+    await store.recordSnapshotConsumerDirectories(directory.repoCommonDir, [
+      directory.activeDir,
+      directory.archivedDir,
+    ]);
+    expect(
+      await new WorkspaceRegistrationStore(
+        '/work/primary',
+        home,
+      ).readSnapshotConsumerHistory(),
+    ).toEqual({ complete: true, directories: [directory] });
+
+    await fs.writeFile(
+      store.filePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        primaryWorkspace: '/work/primary',
+        workspaces: [],
+      }),
+    );
+    expect((await store.readSnapshotConsumerHistory()).complete).toBe(false);
+    await store.recordSnapshotConsumerDirectories(directory.repoCommonDir, [
+      directory.activeDir,
+      directory.archivedDir,
+    ]);
+    expect(await store.readSnapshotConsumerHistory()).toEqual({
+      complete: false,
+      directories: [directory],
+    });
+  });
+
+  it('rejects malformed snapshot consumer directories', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    await fs.mkdir(path.dirname(store.filePath), { recursive: true });
+    await fs.writeFile(
+      store.filePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        primaryWorkspace: '/work/primary',
+        workspaces: [],
+        snapshotConsumerHistory: {
+          complete: true,
+          directories: [
+            {
+              repoCommonDir: '/work/repo/.git',
+              activeDir: 'relative/chats',
+              archivedDir: '/work/runtime/chats/archive',
+            },
+          ],
+        },
+      }),
+    );
+    await expect(store.readSnapshotConsumerHistory()).rejects.toBeInstanceOf(
+      WorkspaceRegistrationStoreError,
+    );
   });
 
   it('refuses a malformed store without overwriting it', async () => {

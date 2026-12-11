@@ -10,10 +10,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import * as sessionListModule from './session-list.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
 import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
+  withWorkspaceSnapshotConsumers,
 } from '../workspace-runtime-storage.js';
 import {
   SessionArchiveCoordinator,
@@ -43,6 +46,7 @@ const captureBarrier = vi.hoisted(() => ({
 const readdirObserver = vi.hoisted(() => ({
   targetDir: undefined as string | undefined,
   count: 0,
+  failWhenMissing: undefined as string | undefined,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -55,6 +59,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         path.resolve(String(args[0])) === readdirObserver.targetDir
       ) {
         readdirObserver.count += 1;
+        if (
+          readdirObserver.failWhenMissing !== undefined &&
+          !fs.existsSync(readdirObserver.failWhenMissing)
+        ) {
+          throw Object.assign(
+            new Error('archive is unreadable after pruning'),
+            {
+              code: 'EACCES',
+            },
+          );
+        }
       }
       return (actual.readdir as (...a: unknown[]) => unknown)(...args);
     }) as typeof actual.readdir,
@@ -133,9 +148,15 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       path.join(os.tmpdir(), 'qwen-wt-retention-scheduler-'),
     );
     coordinator = new SessionArchiveCoordinator();
+    readdirObserver.targetDir = undefined;
+    readdirObserver.count = 0;
+    readdirObserver.failWhenMissing = undefined;
   });
 
   afterEach(() => {
+    readdirObserver.targetDir = undefined;
+    readdirObserver.count = 0;
+    readdirObserver.failWhenMissing = undefined;
     vi.restoreAllMocks();
     fs.rmSync(root, { recursive: true, force: true });
   });
@@ -350,6 +371,9 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
     });
 
     const registry = createWorkspaceRegistry([target.runtime]);
+    coordinator = new SessionArchiveCoordinator((repoDir, operation) =>
+      withWorkspaceSnapshotConsumers(registry, repoDir, operation),
+    );
     const sweepReport = await runWithWorkspaceRuntimeStorage(
       target.runtime,
       () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
@@ -562,6 +586,112 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       });
     } finally {
       await controller.stop();
+    }
+  });
+
+  it('records partial prune effects and invalidates the catalog after a read failure', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 5);
+    const session = await makeRetainedSession(target, {
+      slug: 'partial-prune',
+      dirty: false,
+    });
+    const captured = await snapshotService.captureWorktreeSnapshot({
+      worktreePath: session.worktreePath,
+      snapshotDir: path.dirname(session.sidecarPath),
+      meta: await snapshotService.buildWorktreeSnapshotMeta(
+        session.worktreePath,
+        {
+          sessionId: session.id,
+          slug: session.sidecar.slug,
+          baseCommit: target.head,
+        },
+      ),
+    });
+    const expiredSeconds = (Date.now() - 31 * 86_400_000) / 1000;
+    fs.utimesSync(captured.snapshotPath, expiredSeconds, expiredSeconds);
+    fs.utimesSync(captured.metaPath, expiredSeconds, expiredSeconds);
+    const archivedDir = path.dirname(
+      target.service.getWorktreeSessionPathForArchiveState(
+        session.id,
+        'archived',
+      ),
+    );
+    fs.mkdirSync(archivedDir, { recursive: true });
+    const legacyTar = path.join(
+      archivedDir,
+      `${session.id}.older.worktree-snapshot.tar.gz`,
+    );
+    const legacyMeta = path.join(
+      archivedDir,
+      `${session.id}.older.worktree-snapshot.json`,
+    );
+    fs.copyFileSync(captured.snapshotPath, legacyTar);
+    fs.copyFileSync(captured.metaPath, legacyMeta);
+    const anchorRef = `refs/qwen-worktree-snapshots/${session.id}`;
+    git(target.repo, target.home, 'update-ref', anchorRef, target.head);
+
+    const markCatalogChanged = vi.fn();
+    (
+      target.runtime.bridge as unknown as {
+        markSessionCatalogChanged?: () => void;
+      }
+    ).markSessionCatalogChanged = markCatalogChanged;
+    const invalidateSpy = vi.spyOn(
+      sessionListModule,
+      'invalidateWorkspaceSessionListCache',
+    );
+    const stderr: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      stderr.push(String(chunk));
+      return true;
+    });
+    readdirObserver.targetDir = archivedDir;
+    readdirObserver.failWhenMissing = captured.snapshotPath;
+    try {
+      const registry = createWorkspaceRegistry([target.runtime]);
+      const outcome = await sweepWorktreeRetentionOnce(
+        target.runtime,
+        registry,
+        coordinator,
+        () => true,
+        undefined,
+        { pruneSnapshots: true },
+      );
+
+      expect(outcome.removed).toEqual([]);
+      expect(outcome.prunedSnapshots).not.toBe(true);
+      expect(outcome.issues).toHaveLength(1);
+      expect(outcome.issues[0]).toContain('snapshot prune failed:');
+      expect(outcome.issues[0]).toContain(
+        'archive is unreadable after pruning',
+      );
+      expect(fs.existsSync(captured.snapshotPath)).toBe(false);
+      expect(fs.existsSync(captured.metaPath)).toBe(false);
+      expect(fs.existsSync(legacyTar)).toBe(true);
+      expect(fs.existsSync(legacyMeta)).toBe(true);
+      expect(
+        git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+      ).toBe(target.head);
+      expect(markCatalogChanged).toHaveBeenCalledTimes(1);
+      expect(invalidateSpy).toHaveBeenCalledWith({
+        runtimeBaseDir: target.runtime.sessionRuntimeBaseDir,
+        workspaceCwd: target.runtime.workspaceCwd,
+        archiveStates: ['active', 'archived'],
+      });
+      const partial = stderr.find((line) =>
+        line.includes('worktree snapshot prune partial=true'),
+      );
+      expect(partial).toContain('removedGroups=1');
+      expect(partial).toContain('removedFiles=2');
+      expect(
+        Number(/freedBytes=(\d+)/.exec(partial ?? '')?.[1] ?? 0),
+      ).toBeGreaterThan(0);
+    } finally {
+      readdirObserver.targetDir = undefined;
+      readdirObserver.count = 0;
+      readdirObserver.failWhenMissing = undefined;
+      invalidateSpy.mockRestore();
     }
   });
 

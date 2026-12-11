@@ -4,7 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixtures.js';
 import type { DaemonTrustPolicySnapshot } from '../config/daemon-trust-policy.js';
 import { TrustLevel } from '../config/trustedFolders.js';
 import {
@@ -413,6 +417,56 @@ describe('workspace trust reconciler', () => {
     expect(disposeRuntime).toHaveBeenCalledTimes(2);
     expect(buildRuntime).toHaveBeenCalledOnce();
     expect(registry.primary.trusted).toBe(false);
+  });
+
+  it('recovers a real Git primary when the first replacement build fails', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-git-trust-first-failure-'),
+    );
+    try {
+      const target = makeRetentionRepo(root, 'primary');
+      const registry = createWorkspaceRegistry([target.runtime]);
+      const nextPolicy = policy('two', {
+        [target.repo]: TrustLevel.DO_NOT_TRUST,
+      });
+      const buildRuntime = vi
+        .fn<WorkspaceTrustReconcilerOptions['buildRuntime']>()
+        .mockRejectedValueOnce(new Error('build failed'))
+        .mockImplementation(async ({ entry, trusted, generationGuard }) => ({
+          ...target.runtime,
+          workspaceId: entry.workspaceId,
+          workspaceCwd: entry.workspaceCwd,
+          primary: entry.primary,
+          trusted,
+          generationGuard,
+        }));
+      const drainRuntime = vi.fn(async () => undefined);
+      const disposeRuntime = vi.fn(async () => undefined);
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => nextPolicy,
+        buildRuntime,
+        drainRuntime,
+        disposeRuntime,
+      });
+
+      await reconciler.reconcile(nextPolicy);
+      expect(registry.primaryEntry.state).toBe('blocked');
+      expect(registry.primaryEntry.current).toBeUndefined();
+
+      await reconciler.reconcile(nextPolicy);
+
+      expect(buildRuntime).toHaveBeenCalledTimes(2);
+      expect(
+        disposeRuntime.mock.calls.filter(
+          ([runtime]) => runtime === target.runtime,
+        ),
+      ).toHaveLength(1);
+      expect(registry.primaryEntry.state).toBe('active');
+      expect(registry.primary.trusted).toBe(false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('does not repeat containment after the previous runtime was disposed', async () => {

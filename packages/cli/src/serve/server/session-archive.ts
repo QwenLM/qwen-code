@@ -4,9 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
-import { isWorktreeSnapshotFileForSessionSync } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
+import { withWorktreeSnapshotAnchorOp } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
   SessionIdCaseConflictError,
@@ -18,8 +16,6 @@ import {
   type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
-import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
-
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
@@ -49,6 +45,8 @@ import {
   withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { SnapshotConsumerOperation } from '../workspace-runtime-storage.js';
+import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
 import {
   triggerWorktreeRetentionSweep,
@@ -100,6 +98,20 @@ export class SessionArchiveCoordinator {
   private maintenanceDrain:
     | { promise: Promise<void>; resolve: () => void }
     | undefined;
+
+  constructor(
+    private readonly discoverSharedSnapshotConsumers?: <T>(
+      repoDir: string,
+      operation: SnapshotConsumerOperation<T>,
+    ) => Promise<T>,
+  ) {}
+
+  readonly withSharedAnchorSnapshotConsumers = async <T>(
+    repoDir: string,
+    operation: SnapshotConsumerOperation<T>,
+  ): Promise<T> =>
+    this.discoverSharedSnapshotConsumers?.(repoDir, operation) ??
+    operation(undefined, () => false);
 
   // Lock keys are canonicalized like every other session-id lookup: batch
   // delete/archive/unarchive lock raw caller spellings while restore locks
@@ -431,12 +443,14 @@ async function reconcileSessionArchiveState(params: {
   const errors: unknown[] = [];
   try {
     assertCanMutate?.();
-    await moveWorktreeSnapshotsWithSession(
-      service,
-      sessionId,
-      action === 'archive' ? 'archived' : 'active',
-      isSessionLive,
-      service.getWorktreeRoot?.(),
+    await withWorktreeSnapshotAnchorOp(service.getProjectRoot(), () =>
+      moveWorktreeSnapshotsWithSession(
+        service,
+        sessionId,
+        action === 'archive' ? 'archived' : 'active',
+        isSessionLive,
+        service.getWorktreeRoot?.(),
+      ),
     );
   } catch (error) {
     errors.push(error);
@@ -645,6 +659,21 @@ export async function deleteDaemonSessions(params: {
     sessionId: string,
     mutateSession: () => Promise<DeleteOneResult>,
   ): Promise<DeleteOneResult> => {
+    const releaseSnapshotAnchor = async (
+      result: DeleteOneResult,
+      repoDir?: string,
+    ): Promise<DeleteOneResult> => {
+      if (result.kind !== 'removed') return result;
+      await releaseDetachedSnapshotAnchorIfUnused({
+        service,
+        sessionId,
+        runtimeWorkspaceCwd,
+        repoDir,
+        withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+        logPreserve: logWorktreeCleanupPreserve,
+      });
+      return result;
+    };
     // Fast path for sessions with no worktree sidecar at either
     // location: nothing to classify, so go straight to the coordinator
     // without awaiting. Keeping the coordinator call on the task's
@@ -653,7 +682,11 @@ export async function deleteDaemonSessions(params: {
     // `runExclusiveMany` first and made the gate-race test
     // non-deterministic (#11024).
     if (areWorktreeSidecarsAbsent(service, sessionId)) {
-      return coordinator.runExclusiveMany([sessionId], mutateSession);
+      const result = await coordinator.runExclusiveMany(
+        [sessionId],
+        mutateSession,
+      );
+      return releaseSnapshotAnchor(result, runtimeWorkspaceCwd);
     }
     const cleanupPlan = await preclassifyWorktreeCleanup(
       service,
@@ -666,14 +699,7 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      const projectRoot = runtimeWorkspaceCwd
-        ? undefined
-        : await service.getProjectRoot?.();
-      const repoDir = runtimeWorkspaceCwd ?? projectRoot;
-      if (result.kind === 'removed' && repoDir) {
-        await unanchorDetachedSnapshotCommit(repoDir, sessionId);
-      }
-      return result;
+      return releaseSnapshotAnchor(result, runtimeWorkspaceCwd);
     }
     const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
     try {
@@ -702,89 +728,13 @@ export async function deleteDaemonSessions(params: {
             );
           }
         }
-        // removeSession has already run. An anchor is useful only while a
-        // snapshot artifact still references it; an unreadable directory
-        // cannot prove that all such artifacts are gone, so conservatively keep it.
-        const snapshotDirs = new Set(
-          (['active', 'archived'] as const)
-            .map((state) =>
-              service.getWorktreeSessionPathForArchiveState(sessionId, state),
-            )
-            .map((sidecarPath) => path.dirname(sidecarPath)),
-        );
-        const keepAnchor = (
-          await Promise.all(
-            [...snapshotDirs].map(async (directory) => {
-              try {
-                const entries = await fs.readdir(directory);
-                const candidates = entries.filter((entry) =>
-                  entry.startsWith(`${sessionId}.`),
-                );
-                if (
-                  candidates.some((entry) =>
-                    isWorktreeSnapshotFileForSessionSync(
-                      path.join(directory, entry),
-                      sessionId,
-                    ),
-                  )
-                ) {
-                  return true;
-                }
-                // Restoration accepts older, nonnumeric stems that the
-                // pruner's membership parser deliberately does not delete.
-                // An actual archive can still need the base ref. A lone
-                // misleading metadata file or a non-file entry cannot pin it.
-                for (const entry of candidates) {
-                  if (!entry.endsWith('.worktree-snapshot.tar.gz')) continue;
-                  try {
-                    if (
-                      (await fs.lstat(path.join(directory, entry))).isFile()
-                    ) {
-                      return true;
-                    }
-                  } catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-                      throw error;
-                    }
-                  }
-                }
-                return false;
-              } catch (error) {
-                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-                  return false;
-                }
-                const code = (error as NodeJS.ErrnoException).code;
-                logWorktreeCleanupPreserve(
-                  sessionId,
-                  'snapshot state is unknown',
-                  'snapshot anchor',
-                  {
-                    directory,
-                    error: `${code ? `${code}: ` : ''}${errorMessage(error)}`,
-                  },
-                );
-                return true;
-              }
-            }),
-          )
-        ).some(Boolean);
         // The explicit runtime has already constrained originalCwd during
         // preclassification. An omitted runtime cannot authorize deleting
         // refs from the repository reported by a persisted sidecar.
-        if (!keepAnchor) {
-          if (runtimeWorkspaceCwd) {
-            await unanchorDetachedSnapshotCommit(
-              cleanupPlan.sidecar.originalCwd,
-              sessionId,
-            );
-          } else {
-            logWorktreeCleanupPreserve(
-              sessionId,
-              'runtime workspace cwd is unavailable',
-              'snapshot anchor',
-            );
-          }
-        }
+        return await releaseSnapshotAnchor(
+          result,
+          runtimeWorkspaceCwd ? cleanupPlan.sidecar.originalCwd : undefined,
+        );
       }
       return result;
     } finally {
@@ -920,8 +870,10 @@ export async function deleteDaemonSessionIfOrphan(params: {
     | 'markSessionCatalogChanged'
   >;
   coordinator: SessionArchiveCoordinator;
+  runtimeWorkspaceCwd?: string;
 }): Promise<boolean> {
-  const { sessionId, service, bridge, coordinator } = params;
+  const { sessionId, service, bridge, coordinator, runtimeWorkspaceCwd } =
+    params;
   coordinator.assertNotTransitioning(sessionId);
   const result = await coordinator.runExclusiveMany([sessionId], async () => {
     let killed = false;
@@ -955,6 +907,15 @@ export async function deleteDaemonSessionIfOrphan(params: {
   }
   if (result.kind === 'error') {
     throw result.error;
+  }
+  if (result.kind === 'removed') {
+    await releaseDetachedSnapshotAnchorIfUnused({
+      service,
+      sessionId,
+      runtimeWorkspaceCwd,
+      withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
+      logPreserve: logWorktreeCleanupPreserve,
+    });
   }
   // The persisted removal succeeded. A live removal already advanced the
   // catalog revision through the lifecycle choke point; this conservative

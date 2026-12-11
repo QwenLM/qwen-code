@@ -16,6 +16,11 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import {
+  prepareWorkspaceSnapshotRegistrationStore,
+  withWorkspaceSnapshotConsumerMutation,
+} from './workspace-runtime-storage.js';
+import { WorkspaceRegistrationStoreError } from './workspace-registration-store.js';
 
 export type WorkspaceTrustReplacementReason = 'trust_reconfigured';
 
@@ -75,8 +80,11 @@ function errorMessage(error: unknown): string {
 export function createWorkspaceTrustReconciler(
   options: WorkspaceTrustReconcilerOptions,
 ): WorkspaceTrustReconciler {
+  // Capture the primary store before a build failure can discard its runtime.
+  prepareWorkspaceSnapshotRegistrationStore(options.registry);
   let pendingSnapshot: DaemonTrustPolicySnapshot | undefined;
   let running: Promise<void> | undefined;
+  let initializedConsumers: Promise<void> | undefined;
 
   const materializationKey = (
     entry: WorkspaceEntry,
@@ -125,6 +133,31 @@ export function createWorkspaceTrustReconciler(
 
       let desiredSnapshot = snapshot;
       let desiredDecision = planned.decision;
+      const activateIfSnapshotCurrent = (candidate: WorkspaceRuntime) =>
+        withWorkspaceSnapshotConsumerMutation(
+          options.registry,
+          candidate,
+          previous,
+          async () => {
+            const latest = await options.readLatestSnapshot();
+            if (latest.revision !== desiredSnapshot.revision) {
+              pendingSnapshot = latest;
+              desiredSnapshot = latest;
+              desiredDecision = evaluateDaemonWorkspaceTrust(
+                latest,
+                entry.workspaceCwd,
+              );
+              entry.configuredRevision = latest.revision;
+              return false;
+            }
+            options.registry.activateReplacement(
+              entry,
+              candidate,
+              desiredSnapshot.revision,
+            );
+            return true;
+          },
+        );
       for (;;) {
         const generationGuard = createWorkspaceGenerationGuard();
         let candidate: WorkspaceRuntime;
@@ -152,22 +185,7 @@ export function createWorkspaceTrustReconciler(
               decision: { ...desiredDecision, targetTrusted: false },
               generationGuard: fallbackGuard,
             });
-            const latest = await options.readLatestSnapshot();
-            if (latest.revision !== desiredSnapshot.revision) {
-              pendingSnapshot = latest;
-              desiredSnapshot = latest;
-              desiredDecision = evaluateDaemonWorkspaceTrust(
-                latest,
-                entry.workspaceCwd,
-              );
-              entry.configuredRevision = latest.revision;
-              continue;
-            }
-            options.registry.activateReplacement(
-              entry,
-              fallback,
-              desiredSnapshot.revision,
-            );
+            if (!(await activateIfSnapshotCurrent(fallback))) continue;
             fallbackActivated = true;
             entry.appliedRevision = null;
             entry.applyError = errorMessage(error);
@@ -194,23 +212,7 @@ export function createWorkspaceTrustReconciler(
         }
 
         try {
-          const latest = await options.readLatestSnapshot();
-          if (latest.revision !== desiredSnapshot.revision) {
-            pendingSnapshot = latest;
-            desiredSnapshot = latest;
-            desiredDecision = evaluateDaemonWorkspaceTrust(
-              latest,
-              entry.workspaceCwd,
-            );
-            entry.configuredRevision = latest.revision;
-            continue;
-          }
-
-          options.registry.activateReplacement(
-            entry,
-            candidate,
-            desiredSnapshot.revision,
-          );
+          if (!(await activateIfSnapshotCurrent(candidate))) continue;
           candidateActivated = true;
           try {
             await options.runtimeActivated?.(candidate, previous);
@@ -317,6 +319,28 @@ export function createWorkspaceTrustReconciler(
     }
   };
 
+  const recordInitialConsumers = async (): Promise<void> => {
+    for (const entry of options.registry.listAllEntries()) {
+      if (entry.internal) continue;
+      const runtime = entry.current?.runtime;
+      if (!runtime) {
+        const store = prepareWorkspaceSnapshotRegistrationStore(
+          options.registry,
+        );
+        if (store) await store.recordSnapshotConsumerHistoryUnavailable();
+        throw new WorkspaceRegistrationStoreError(
+          'Snapshot consumer directories require a known workspace runtime',
+        );
+      }
+      await withWorkspaceSnapshotConsumerMutation(
+        options.registry,
+        runtime,
+        undefined,
+        () => undefined,
+      );
+    }
+  };
+
   const drain = async (): Promise<void> => {
     while (pendingSnapshot) {
       const snapshot = pendingSnapshot;
@@ -327,11 +351,20 @@ export function createWorkspaceTrustReconciler(
 
   const ensureRunning = (): Promise<void> => {
     if (!running) {
-      running = drain().finally(() => {
-        running = undefined;
-        if (pendingSnapshot) return ensureRunning();
-        return undefined;
-      });
+      initializedConsumers ??= recordInitialConsumers();
+      running = initializedConsumers
+        .catch((error: unknown) => {
+          // A persistent initialization failure must not replay immediately.
+          initializedConsumers = undefined;
+          pendingSnapshot = undefined;
+          throw error;
+        })
+        .then(drain)
+        .finally(() => {
+          running = undefined;
+          if (pendingSnapshot) return ensureRunning();
+          return undefined;
+        });
     }
     return running;
   };
