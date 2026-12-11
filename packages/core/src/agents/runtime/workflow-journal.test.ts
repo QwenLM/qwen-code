@@ -8,6 +8,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import { createServer } from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Storage } from '../../config/storage.js';
@@ -21,9 +22,11 @@ import {
   deriveArgsSeed,
   buildReplay,
   WorkflowJournal,
+  WorkflowJournalWriteError,
   JOURNAL_KEY_VERSION,
   type JournalEntry,
 } from './workflow-journal.js';
+import { runFallbackReader } from '../__tests__/workflow-no-follow-harness.js';
 
 describe('canonicalizeAgentOpts', () => {
   it('keeps only dispatch-affecting opts', () => {
@@ -256,6 +259,79 @@ describe('WorkflowJournal', () => {
     expect(await fs.readdir(dir)).toEqual(['journal.jsonl']);
   });
 
+  it('preserves an identity refusal and run-failure routing through prefix invalidation', async () => {
+    const runDir = path.join(dir, 'wf_e0e1');
+    const journalPath = path.join(runDir, 'journal.jsonl');
+    await fs.mkdir(runDir, { recursive: true });
+    const original = JSON.stringify({ type: 'launched', version: 1 }) + '\n';
+    await fs.writeFile(journalPath, original, 'utf8');
+    const result = await runFallbackReader({
+      kind: 'journal',
+      file: journalPath,
+      runId: 'wf_e0e1',
+      storageDir: dir,
+      inodeZero: true,
+    });
+    const failure = result.value as {
+      name: string;
+      message: string;
+      causeCode: string;
+      wfRunFailure: boolean;
+    };
+    expect(failure).toMatchObject({
+      name: 'WorkflowJournalWriteError',
+      causeCode: 'EUNVERIFIABLE',
+      wfRunFailure: true,
+    });
+    expect(failure.message).toContain('cannot be read safely for replay');
+    expect(failure.message).toContain('Do not retry.');
+    expect(failure.message).not.toContain('Check storage and retry.');
+    expect(await fs.readFile(journalPath, 'utf8')).toBe(original);
+  });
+
+  it('classifies permanent identity failures separately from transient storage errors', () => {
+    for (const code of ['EUNVERIFIABLE', 'ELOOP']) {
+      const cause = Object.assign(new Error(`identity refusal: ${code}`), {
+        code,
+      });
+      const failure = new WorkflowJournalWriteError(cause);
+      expect(failure.message).toContain('cannot be read safely for replay');
+      expect(failure.message).toContain('Do not retry.');
+      expect(failure.message).not.toContain('Check storage and retry.');
+      expect(failure.cause).toBe(cause);
+      expect(failure.__wfRunFailure).toBe(true);
+    }
+    const diskError = Object.assign(new Error('simulated storage failure'), {
+      code: 'EIO',
+    });
+    const failure = new WorkflowJournalWriteError(diskError);
+    expect(failure.message).toContain('Check storage and retry.');
+    expect(failure.cause).toBe(diskError);
+    expect(failure.__wfRunFailure).toBe(true);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not advise retry when prefix retention finds a non-file journal',
+    async () => {
+      const journalPath = path.join(dir, 'journal.jsonl');
+      execFileSync('mkfifo', [journalPath]);
+      const journal = new WorkflowJournal(journalPath, dir);
+      let thrown: unknown;
+      try {
+        await journal.retainReplayPrefix(new Set());
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(WorkflowJournalWriteError);
+      const failure = thrown as WorkflowJournalWriteError;
+      expect(failure.message).toContain('cannot be read safely for replay');
+      expect(failure.message).not.toContain('Check storage and retry.');
+      expect(failure.cause).toBeInstanceOf(Error);
+      expect(failure.__wfRunFailure).toBe(true);
+      expect((await fs.lstat(journalPath)).isFIFO()).toBe(true);
+    },
+  );
+
   it('serializes append, prefix retention and subsequent append; freezes the prefix', async () => {
     const journal = new WorkflowJournal(path.join(dir, 'journal.jsonl'), dir);
     const first = journal.append({
@@ -474,10 +550,46 @@ describe('WorkflowJournal', () => {
       const journal = new WorkflowJournal(journalPath, dir);
       expect((await journal.load()).kind).toBe('unreadable');
       await expect(journal.retainReplayPrefix(new Set())).rejects.toMatchObject(
-        { __wfRunFailure: true },
+        {
+          message: expect.stringContaining('Do not retry.'),
+          cause: { message: 'Workflow journal path is symlinked.' },
+          __wfRunFailure: true,
+        },
       );
       expect(await fs.readFile(target, 'utf8')).toBe(original);
       expect((await fs.lstat(journalPath)).isSymbolicLink()).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not misroute a socket substitution as transient storage failure',
+    async () => {
+      const journalPath = path.join(dir, 'journal.jsonl');
+      const backup = path.join(dir, 'original.jsonl');
+      const original = '{"type":"launched","version":1}\n';
+      await fs.writeFile(journalPath, original);
+      const journal = new WorkflowJournal(journalPath, dir);
+      expect((await journal.load()).kind).toBe('loaded');
+      await fs.rename(journalPath, backup);
+      const server = createServer();
+      await new Promise<void>((resolve) => server.listen(journalPath, resolve));
+      try {
+        await expect(journal.ensureExists()).resolves.toBe(false);
+        await expect(
+          journal.retainReplayPrefix(new Set()),
+        ).rejects.toMatchObject({
+          message: expect.stringContaining('Do not retry.'),
+          cause: {
+            message: `Workflow journal is not a regular file: ${journalPath}`,
+          },
+          __wfRunFailure: true,
+        });
+        expect(await fs.readFile(backup, 'utf8')).toBe(original);
+      } finally {
+        await new Promise<void>((resolve, reject) => {
+          server.close((error) => (error ? reject(error) : resolve()));
+        });
+      }
     },
   );
 

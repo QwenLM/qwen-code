@@ -219,8 +219,11 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   directory's history or count toward its retention cap. The single-run reader
   also opens with non-blocking no-follow, checks and reads that same handle,
   and keeps its requested-run-ID equality check and `undefined`-on-refusal
-  behavior. A snapshot swapped to a foreign link before its open therefore
-  cannot become the snapshot used for a restart.
+  behavior. Single-file readers also check the direct parent directory's
+  verifiable identity before and after open, so replacing that parent with a
+  symlink or another directory cannot supply a different readable file. A
+  snapshot swapped to a foreign link before its open therefore cannot become
+  the snapshot used for a restart.
   Directory signatures likewise use `lstat` on each entry, so modifying a
   skipped symlink's target cannot invalidate the cache while replacing the
   directory entry itself remains visible through its own metadata.
@@ -236,7 +239,15 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   pruning. On the compensating fallback where identity is unverifiable (for
   example an inode-0 volume), pruning can retain more than the cap: those
   candidates stay on disk rather than weakening no-follow or deleting files
-  whose identity cannot be established.
+  whose identity cannot be established. Before unlinking, the original
+  candidate's dev/inode identity must still match that verified read. On
+  Linux, the final candidate and sibling journal directory are opened and
+  removed through `/proc/self/fd/<fd>/...` for a verified parent-directory
+  descriptor, so replacing the directory name after it was opened cannot
+  redirect deletion to a foreign parent. Other platforms use the compensating
+  parent/candidate identity re-check; this is not a claim that Node supplies a
+  portable atomic `unlinkat(dirfd)` operation. In either case a refusal skips
+  the destructive cleanup and retains the file safely over the cap.
 - Interrupted-run checkpoint loading keeps the existing run-directory and
   schema/run-ID checks, and also uses non-blocking no-follow for its actual
   file read. It validates and reads the same opened handle, returning
@@ -247,7 +258,17 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   On a filesystem where identity cannot be verified, reading and claiming an
   interrupted checkpoint fail closed rather than trusting that data; this is
   the same best-effort visibility limit as storing no checkpoint, not a
-  promise that every filesystem supports identity-safe resumption.
+  promise that every filesystem supports identity-safe resumption. Ordinary
+  checkpoint absence remains silent, while a refused read is logged with its
+  run id without changing the `undefined` result. Replay-prefix invalidation
+  distinguishes permanent type/identity refusals from transient read failures:
+  its `WorkflowJournalWriteError` does not advise retrying the former, retains
+  the original `cause` and `__wfRunFailure`, and preserves the existing
+  storage-retry advice for the latter. This also covers the earlier static
+  symlink guard and a non-file discovered by the initial `stat`, including a
+  UNIX socket. The journal path's ensure-exists creation step opens
+  non-blocking and checks the opened descriptor's regular-file type rather
+  than hanging on a FIFO or claiming success for a socket.
 - Recovery journal JSONL loading retains the existing root/run-directory
   guards, missing/unreadable distinction, replay construction, and tolerant
   recovery, but obtains its content through the same non-blocking no-follow,

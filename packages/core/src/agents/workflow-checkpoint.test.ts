@@ -45,6 +45,8 @@ import {
   type WorkflowSnapshot,
 } from './workflow-snapshot.js';
 
+import { runFallbackReader } from './__tests__/workflow-no-follow-harness.js';
+
 const RUN_ID = 'wf_0123abcd';
 // A pid no test process has: the claim is told whether it is running.
 const DEAD_PID = 999_999;
@@ -663,6 +665,56 @@ describe('checkpoint file read hardening', () => {
     }
   });
 
+  it('refuses a foreign checkpoint whose parent run directory was swapped', async () => {
+    if (process.platform === 'win32') return;
+    const original = checkpoint();
+    await leaveRun(original);
+    expect(await readWorkflowCheckpoint(config, RUN_ID)).toEqual(original);
+    const runDir = path.join(root, RUN_ID);
+    const file = path.join(runDir, 'checkpoint.json');
+    const backupDir = path.join(root, 'original-run');
+    const foreignRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'wf-foreign-checkpoint-parent-'),
+    );
+    const foreignRunDir = path.join(foreignRoot, RUN_ID);
+    await fs.mkdir(foreignRunDir);
+    await fs.writeFile(
+      path.join(foreignRunDir, 'checkpoint.json'),
+      JSON.stringify(checkpoint({ script: 'FOREIGN_PARENT_SCRIPT' })),
+    );
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    let opened: FileHandle | undefined;
+    let swapped = false;
+    try {
+      openSpy.mockImplementationOnce(async (...args) => {
+        await fs.rename(runDir, backupDir);
+        await fs.symlink(foreignRunDir, runDir, 'dir');
+        swapped = true;
+        const handle = await originalOpen(...args);
+        vi.spyOn(handle, 'readFile');
+        vi.spyOn(handle, 'close');
+        opened = handle;
+        return handle;
+      });
+      expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+      expect(swapped).toBe(true);
+      expect((await fs.lstat(runDir)).isSymbolicLink()).toBe(true);
+      expect(
+        JSON.parse(
+          await fs.readFile(path.join(backupDir, 'checkpoint.json'), 'utf8'),
+        ),
+      ).toEqual(original);
+      expect(opened?.readFile).not.toHaveBeenCalled();
+      expect(opened?.close).toHaveBeenCalledOnce();
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(file);
+    } finally {
+      openSpy.mockRestore();
+      await fs.rm(foreignRoot, { recursive: true, force: true });
+    }
+  });
+
   it('refuses a schema-valid checkpoint offered through a writer-backed FIFO', async () => {
     if (process.platform === 'win32') return;
     const file = path.join(root, RUN_ID, 'checkpoint.json');
@@ -670,10 +722,13 @@ describe('checkpoint file read hardening', () => {
     await fs.unlink(file);
     execFileSync('mkfifo', [file]);
     const originalOpen = fs.open.bind(fs);
+    let opened: FileHandle | undefined;
     const openSpy = vi.spyOn(fs, 'open');
     try {
       openSpy.mockImplementationOnce(async (...args) => {
         const reader = await originalOpen(...args);
+        vi.spyOn(reader, 'readFile');
+        vi.spyOn(reader, 'close');
         const writer = await originalOpen(file, fsConstants.O_WRONLY);
         try {
           await writer.writeFile(
@@ -686,9 +741,12 @@ describe('checkpoint file read hardening', () => {
         }
         // Reader stays open throughout the write, so a missing isFile guard
         // would receive complete schema-valid data followed by EOF.
+        opened = reader;
         return reader;
       });
       expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+      expect(opened?.readFile).not.toHaveBeenCalled();
+      expect(opened?.close).toHaveBeenCalledOnce();
       expect(openSpy).toHaveBeenCalledOnce();
       expect(openSpy.mock.calls[0][0]).toBe(file);
       const flags = openSpy.mock.calls[0][1];
@@ -801,6 +859,71 @@ describe('checkpoint file read hardening', () => {
           `closing checkpoint ${RUN_ID} failed: Error: simulated checkpoint close rejection`,
         );
       });
+    } finally {
+      resetDebugLoggingState();
+      Storage.setRuntimeBaseDir(previousRuntimeBaseDir);
+      if (previousDebugLogFile === undefined) {
+        delete process.env['QWEN_DEBUG_LOG_FILE'];
+      } else {
+        process.env['QWEN_DEBUG_LOG_FILE'] = previousDebugLogFile;
+      }
+      openSpy.mockRestore();
+    }
+  });
+
+  it('accepts verifiable fallback reads and rejects inode-0 without native no-follow', async () => {
+    await leaveRun(checkpoint());
+    const input = {
+      kind: 'checkpoint',
+      file: path.join(root, RUN_ID, 'checkpoint.json'),
+      runId: RUN_ID,
+      storageDir: root,
+    } as const;
+    const healthy = await runFallbackReader(input);
+    expect(healthy.value).toMatchObject({ runId: RUN_ID });
+    expect(healthy.closeCount).toBe(1);
+    const unverifiable = await runFallbackReader({ ...input, inodeZero: true });
+    expect(unverifiable.isUndefined).toBe(true);
+    expect(unverifiable.closeCount).toBe(1);
+  });
+
+  it('logs refused reads while keeping ordinary absence silent', async () => {
+    await leaveRun(checkpoint());
+    const previousRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    const previousDebugLogFile = process.env['QWEN_DEBUG_LOG_FILE'];
+    Storage.setRuntimeBaseDir(root);
+    process.env['QWEN_DEBUG_LOG_FILE'] = '1';
+    resetDebugLoggingState();
+    const diagSessionId = '22222222-2222-4222-8222-222222222222';
+    const openSpy = vi.spyOn(fs, 'open').mockRejectedValueOnce(
+      Object.assign(new Error('identity is unverifiable'), {
+        code: 'EUNVERIFIABLE',
+      }),
+    );
+    try {
+      const logPath = Storage.getDebugLogPath(diagSessionId);
+      expect(
+        await runWithDebugLogSession(
+          { getSessionId: () => diagSessionId },
+          () => readWorkflowCheckpoint(config, RUN_ID),
+        ),
+      ).toBeUndefined();
+      await vi.waitFor(async () => {
+        const logged = await fs.readFile(logPath, 'utf8');
+        expect(logged).toContain('[WARN] [WORKFLOW_CHECKPOINT]');
+        expect(logged).toContain(`readWorkflowCheckpoint ${RUN_ID} failed`);
+        expect(logged).toContain('identity is unverifiable');
+      });
+
+      await runWithDebugLogSession(
+        { getSessionId: () => diagSessionId },
+        async () => {
+          await fs.unlink(path.join(root, RUN_ID, 'checkpoint.json'));
+          expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+        },
+      );
+      const logged = await fs.readFile(logPath, 'utf8');
+      expect(logged.match(/\[WARN\]/g)).toHaveLength(1);
     } finally {
       resetDebugLoggingState();
       Storage.setRuntimeBaseDir(previousRuntimeBaseDir);

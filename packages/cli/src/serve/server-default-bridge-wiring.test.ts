@@ -100,9 +100,7 @@ describe('createServeApp default bridge wiring', () => {
   it.skipIf(process.platform === 'win32')(
     'forwards daemonLog to the embedded workflow-history reader',
     async () => {
-      const workspaceCwd = await fs.realpath(
-        await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-embedded-ws-')),
-      );
+      const workspaceCwd = WS_BOUND;
       const runtimeBaseDir = await fs.realpath(
         await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-embedded-rt-')),
       );
@@ -145,7 +143,23 @@ describe('createServeApp default bridge wiring', () => {
             ...actual,
             createAcpSessionBridge: vi.fn((opts: BridgeOptions) => {
               bridgeOptions = opts;
-              return makeBridge();
+              const bridge = makeBridge();
+              bridge.getSessionTasksStatus = async (
+                sessionId,
+                { includeWorkflows } = {},
+              ) => ({
+                v: 1,
+                sessionId,
+                now: 1,
+                tasks: includeWorkflows
+                  ? await opts.readLocalWorkflowHistory!({
+                      workspaceCwd,
+                      effectiveCwd: workspaceCwd,
+                      anchor: 'workspace',
+                    })
+                  : [],
+              });
+              return bridge;
             }),
           };
         });
@@ -162,13 +176,17 @@ describe('createServeApp default bridge wiring', () => {
         );
         lifecycle = getServeAppLifecycle(app);
         expect(bridgeOptions).toBeDefined();
-        expect(
-          await bridgeOptions!.readLocalWorkflowHistory!({
-            workspaceCwd,
-            effectiveCwd: workspaceCwd,
-            anchor: 'workspace',
-          }),
-        ).toEqual([]);
+        bridgeOptions!.sessionLifecycle!({
+          type: 'registered',
+          sessionId: 'embedded-history',
+          workspaceCwd,
+          reason: 'spawn',
+        });
+        const response = await request(app)
+          .get('/session/embedded-history/tasks?includeWorkflows=true')
+          .set('Host', '127.0.0.1:0');
+        expect(response.status).toBe(200);
+        expect(response.body.tasks).toEqual([]);
         expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
           'skipping unreadable workflow dir',
           expect.objectContaining({ directory: workflowDir, errno: 'ELOOP' }),
@@ -176,7 +194,6 @@ describe('createServeApp default bridge wiring', () => {
       } finally {
         await lifecycle?.close();
         runtimeBaseDirSpy.mockRestore();
-        await fs.rm(workspaceCwd, { recursive: true, force: true });
         await fs.rm(runtimeBaseDir, { recursive: true, force: true });
       }
     },

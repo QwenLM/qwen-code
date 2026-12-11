@@ -28,6 +28,8 @@ import {
   markWorkflowRunPersistenceActive,
   type WorkflowTask,
 } from './workflow-run-registry.js';
+import { runFallbackReader } from './__tests__/workflow-no-follow-harness.js';
+import type { WorkflowSnapshotListing } from './workflow-snapshot.js';
 
 /**
  * `atomicFileWrite` imports `node:fs/promises` as a namespace, whose bindings
@@ -35,6 +37,27 @@ import {
  * seam that module documents. The mock is a pass-through: every call runs the
  * real temp-and-rename, and only a test that sets the flag diverts its rename.
  */
+const noFollowReaderGate = vi.hoisted(() => ({
+  path: '',
+  onOpened: undefined as ((handle: FileHandle) => Promise<void>) | undefined,
+}));
+vi.mock('../utils/no-follow-open.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/no-follow-open.js')>();
+  return {
+    ...actual,
+    openNoFollowWithParentIdentity: (async (
+      ...args: Parameters<typeof actual.openNoFollowWithParentIdentity>
+    ) => {
+      const handle = await actual.openNoFollowWithParentIdentity(...args);
+      if (args[0] === noFollowReaderGate.path) {
+        await noFollowReaderGate.onOpened?.(handle);
+      }
+      return handle;
+    }) as typeof actual.openNoFollowWithParentIdentity,
+  };
+});
+
 const atomicWrite = vi.hoisted(() => ({ renameFails: false }));
 
 vi.mock('../utils/atomicFileWrite.js', async (importOriginal) => {
@@ -813,6 +836,33 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     expect((await list()).map((s) => s.runId)).toEqual(['wf_good']);
   });
 
+  it('closes a substituted FIFO without reading its valid payload', async () => {
+    if (process.platform === 'win32') return;
+    const file = snapshotPath('wf_f1f0cafe');
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    execFileSync('mkfifo', [file]);
+    let opened: FileHandle | undefined;
+    noFollowReaderGate.path = file;
+    noFollowReaderGate.onOpened = async (handle) => {
+      vi.spyOn(handle, 'readFile');
+      vi.spyOn(handle, 'close');
+      const writer = await fs.open(file, fsConstants.O_WRONLY);
+      await writer.writeFile(
+        JSON.stringify(toSnapshot(task({ runId: 'wf_f1f0cafe' }))),
+      );
+      await writer.close();
+      opened = handle;
+    };
+    try {
+      expect(await readWorkflowSnapshot(config, 'wf_f1f0cafe')).toBe(undefined);
+      expect(opened?.readFile).not.toHaveBeenCalled();
+      expect(opened?.close).toHaveBeenCalledOnce();
+    } finally {
+      noFollowReaderGate.path = '';
+      noFollowReaderGate.onOpened = undefined;
+    }
+  });
+
   it('deletes one saved run and its resume journal', async () => {
     const runId = 'wf_abcd';
     await write({ runId });
@@ -888,15 +938,13 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
   it('does not count a foreign snapshot link toward the local retention cap', async () => {
     if (process.platform === 'win32') return;
     const external = await fs.mkdtemp(path.join(os.tmpdir(), 'wf-external-'));
+    const openSpy = vi.spyOn(fs, 'open');
     try {
       const cap = MAX_RETAINED_SNAPSHOTS;
       const externalConfig = fakeConfig(external);
-      await writeWorkflowSnapshot(
-        externalConfig,
-        task({ runId: 'wf_external' }),
-      );
+      await writeWorkflowSnapshot(externalConfig, task({ runId: 'wf_link' }));
       const foreignSnapshot =
-        externalConfig.storage.getWorkflowRunSnapshotPath('wf_external');
+        externalConfig.storage.getWorkflowRunSnapshotPath('wf_link');
       for (let i = 0; i < cap; i++) {
         const runId = `wf_p${i.toString(16)}`;
         await write({ runId });
@@ -911,6 +959,14 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
       await fs.lutimes(foreignLink, new Date(0), new Date(0));
 
       await write({ runId: 'wf_new' });
+      const foreignOpen = openSpy.mock.calls.find(
+        ([file]) => file === foreignLink,
+      );
+      expect(foreignOpen).toBeDefined();
+      expect(typeof foreignOpen?.[1]).toBe('number');
+      const flags = foreignOpen![1] as number;
+      expect(flags & fsConstants.O_NOFOLLOW).toBe(fsConstants.O_NOFOLLOW);
+      expect(flags & fsConstants.O_NONBLOCK).toBe(fsConstants.O_NONBLOCK);
 
       // The link is foreign and cannot consume this directory's cap or delete
       // the local snapshot it would otherwise evict by following its target.
@@ -922,78 +978,200 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
         ).resolves.toBeUndefined();
       }
     } finally {
+      openSpy.mockRestore();
       await fs.rm(external, { recursive: true, force: true });
     }
   });
 
-  it('does not count a candidate swapped to a foreign link during prune', async () => {
-    if (process.platform === 'win32') return;
-    const external = await fs.mkdtemp(path.join(os.tmpdir(), 'wf-external-'));
-    try {
-      const cap = MAX_RETAINED_SNAPSHOTS;
-      const externalConfig = fakeConfig(external);
-      await writeWorkflowSnapshot(
-        externalConfig,
-        task({ runId: 'wf_external' }),
+  it('refuses a same-run inode replacement when native no-follow is unavailable', async () => {
+    const cap = MAX_RETAINED_SNAPSHOTS;
+    for (let i = 0; i < cap; i++) {
+      const runId = `wf_p${i.toString(16)}`;
+      await write({ runId });
+      await fs.utimes(
+        snapshotPath(runId),
+        new Date(100_000 + i * 1_000),
+        new Date(100_000 + i * 1_000),
       );
-      const foreignSnapshot =
-        externalConfig.storage.getWorkflowRunSnapshotPath('wf_external');
-      for (let i = 0; i < cap; i++) {
-        const runId = `wf_p${i.toString(16)}`;
-        await write({ runId });
-        await fs.utimes(
-          snapshotPath(runId),
-          new Date(100_000 + i * 1_000),
-          new Date(100_000 + i * 1_000),
-        );
-      }
-      const foreignLink = path.join(runsDir(), 'wf_link.json');
-      await fs.symlink(foreignSnapshot, foreignLink);
-
-      const candidate = snapshotPath('wf_p1');
-      let swapped = false;
-      const swapCandidate = async () => {
-        if (swapped) return;
-        swapped = true;
-        await fs.unlink(candidate);
-        await fs.symlink(foreignSnapshot, candidate);
-      };
-      const originalLstat = fs.lstat;
-      const originalOpen = fs.open;
-      const lstatSpy = vi
-        .spyOn(fs, 'lstat')
-        .mockImplementation(async (...args) => {
-          const stat = await originalLstat(...args);
-          if (args[0] === candidate) await swapCandidate();
-          return stat;
-        });
-      const openSpy = vi
-        .spyOn(fs, 'open')
-        .mockImplementation(async (...args) => {
-          if (args[0] === candidate) await swapCandidate();
-          return originalOpen(...args);
-        });
-      try {
-        await write({ runId: 'wf_new' });
-
-        expect(swapped).toBe(true);
-        expect((await fs.lstat(candidate)).isSymbolicLink()).toBe(true);
-        // A link replacing an entry after its type check must not use the cap
-        // and evict an otherwise retained local snapshot.
-        await expect(fs.access(snapshotPath('wf_p0'))).resolves.toBeUndefined();
-        for (let i = 2; i < cap; i++) {
-          await expect(
-            fs.access(snapshotPath(`wf_p${i.toString(16)}`)),
-          ).resolves.toBeUndefined();
-        }
-      } finally {
-        lstatSpy.mockRestore();
-        openSpy.mockRestore();
-      }
-    } finally {
-      await fs.rm(external, { recursive: true, force: true });
     }
+    const candidate = snapshotPath('wf_p1');
+    const original = path.join(runsDir(), 'original.json');
+    const before = await fs.lstat(candidate);
+    const result = await runFallbackReader({
+      kind: 'prune',
+      file: candidate,
+      runId: 'wf_p1',
+      storageDir: runsDir(),
+      newTask: task({ runId: 'wf_new' }),
+      swapAfterLstat: true,
+    });
+    expect(result.value).toBe(true);
+    expect(result.readCount).toBe(0);
+    expect(result.closeCount).toBe(1);
+    expect(result.lstatCount).toBeGreaterThan(0);
+    expect((await fs.lstat(candidate)).ino).not.toBe(before.ino);
+    await expect(fs.access(original)).resolves.toBeUndefined();
+    expect((await fs.lstat(candidate)).isFile()).toBe(true);
+    await expect(fs.access(snapshotPath('wf_p0'))).resolves.toBeUndefined();
+    for (let i = 2; i < cap; i++) {
+      await expect(
+        fs.access(snapshotPath(`wf_p${i.toString(16)}`)),
+      ).resolves.toBeUndefined();
+    }
+    const retained = await fs.readdir(runsDir());
+    expect(retained).toContain('wf_p0.json');
+    expect(retained).toContain('original.json');
+    expect(
+      retained.filter(
+        (file) => file.endsWith('.json') && file !== 'original.json',
+      ),
+    ).toHaveLength(cap + 1);
   });
+
+  it.each([true, false])(
+    'does not unlink a foreign candidate after its parent is replaced (symlink=%s)',
+    async (asSymlink) => {
+      if (process.platform === 'win32') return;
+      await writeCapOfRuns('p', 1_000);
+      const dir = runsDir();
+      const backupDir = `${dir}.original`;
+      const foreignRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-prune-foreign-parent-'),
+      );
+      const foreignRuns = path.join(foreignRoot, 'runs');
+      await fs.mkdir(foreignRuns);
+      await fs.writeFile(
+        path.join(foreignRuns, 'wf_p0.json'),
+        'FOREIGN_PRUNE_SENTINEL',
+      );
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      const candidates = /^wf_(?:p[0-9a-f]+|new)\.json$/;
+      let candidateCloses = 0;
+      let swapped = false;
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          const file = String(args[0]);
+          if (
+            path.dirname(file) === dir &&
+            candidates.test(path.basename(file))
+          ) {
+            const close = handle.close.bind(handle);
+            handle.close = async () => {
+              await close();
+              candidateCloses += 1;
+              if (candidateCloses === MAX_RETAINED_SNAPSHOTS + 1 && !swapped) {
+                await fs.rename(dir, backupDir);
+                if (asSymlink) {
+                  await fs.symlink(foreignRuns, dir, 'dir');
+                } else {
+                  await fs.rename(foreignRuns, dir);
+                }
+                swapped = true;
+              }
+            };
+          }
+          return handle;
+        });
+        await expect(write({ runId: 'wf_new' })).resolves.toBe(true);
+        expect(swapped).toBe(true);
+        expect(candidateCloses).toBe(
+          MAX_RETAINED_SNAPSHOTS +
+            (process.platform === 'linux' || asSymlink ? 1 : 2),
+        );
+        expect((await fs.lstat(dir)).isSymbolicLink()).toBe(asSymlink);
+        await expect(
+          fs.readFile(path.join(dir, 'wf_p0.json'), 'utf8'),
+        ).resolves.toBe('FOREIGN_PRUNE_SENTINEL');
+        await expect(
+          fs.access(path.join(backupDir, 'wf_p0.json')),
+        ).resolves.toBeUndefined();
+        await expect(
+          fs.access(path.join(backupDir, 'wf_new.json')),
+        ).resolves.toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+        await fs.rm(foreignRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'prunes through the pinned parent when the name is swapped after open',
+    async () => {
+      await writeCapOfRuns('a', 1_000);
+      await writeJournal('wf_a0');
+      const dir = runsDir();
+      const backupDir = `${dir}.original`;
+      const foreignRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-prune-pinned-parent-'),
+      );
+      const foreignRuns = path.join(foreignRoot, 'runs');
+      await fs.mkdir(path.join(foreignRuns, 'wf_a0'), { recursive: true });
+      await fs.writeFile(
+        path.join(foreignRuns, 'wf_a0.json'),
+        'FOREIGN_PRUNE_SENTINEL',
+      );
+      await fs.writeFile(
+        path.join(foreignRuns, 'wf_a0', 'journal.jsonl'),
+        'FOREIGN_JOURNAL_SENTINEL',
+      );
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      const unlinkSpy = vi.spyOn(fs, 'unlink');
+      const rmSpy = vi.spyOn(fs, 'rm');
+      let directory: FileHandle | undefined;
+      let swapped = false;
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          if (args[0] !== dir || swapped) return handle;
+          vi.spyOn(handle, 'close');
+          directory = handle;
+          await fs.rename(dir, backupDir);
+          await fs.symlink(foreignRuns, dir, 'dir');
+          swapped = true;
+          return handle;
+        });
+        await expect(write({ runId: 'wf_new' })).resolves.toBe(true);
+        expect(swapped).toBe(true);
+        expect(
+          unlinkSpy.mock.calls.some(
+            ([file]) =>
+              typeof file === 'string' &&
+              /^\/proc\/self\/fd\/\d+\/wf_a0\.json$/.test(file),
+          ),
+        ).toBe(true);
+        expect(rmSpy.mock.calls.map(([file]) => String(file))).toContainEqual(
+          expect.stringMatching(/^\/proc\/self\/fd\/\d+\/wf_a0$/),
+        );
+        await expect(
+          fs.readFile(path.join(dir, 'wf_a0.json'), 'utf8'),
+        ).resolves.toBe('FOREIGN_PRUNE_SENTINEL');
+        await expect(
+          fs.readFile(path.join(dir, 'wf_a0', 'journal.jsonl'), 'utf8'),
+        ).resolves.toBe('FOREIGN_JOURNAL_SENTINEL');
+        await expect(
+          fs.access(path.join(backupDir, 'wf_a0.json')),
+        ).rejects.toThrow();
+        await expect(
+          fs.access(path.join(backupDir, 'wf_a0')),
+        ).rejects.toThrow();
+        expect(
+          (await fs.readdir(backupDir)).filter((file) =>
+            file.endsWith('.json'),
+          ),
+        ).toHaveLength(MAX_RETAINED_SNAPSHOTS);
+        expect(directory?.close).toHaveBeenCalledOnce();
+      } finally {
+        rmSpy.mockRestore();
+        unlinkSpy.mockRestore();
+        openSpy.mockRestore();
+        await fs.rm(foreignRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('does not count a filename/run ID mismatch toward the retention cap', async () => {
     await writeCapOfRuns('z', 1_700_000_000_000);
@@ -1340,9 +1518,11 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
     const openSpy = vi.spyOn(fs, 'open');
     try {
       await fs.writeFile(file, '{}', 'utf8');
+      let precondition = false;
       openSpy.mockImplementationOnce(async (...args) => {
-        expect((await fs.lstat(file)).isFile()).toBe(true);
-        await fs.unlink(file);
+        precondition =
+          String(args[0]) === file && (await fs.lstat(args[0])).isFile();
+        if (precondition) await fs.unlink(args[0]);
         return realOpen(...args);
       });
       expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
@@ -1351,6 +1531,7 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
         invalid: 0,
       });
       expect(openSpy).toHaveBeenCalledOnce();
+      expect(precondition).toBe(true);
     } finally {
       openSpy.mockRestore();
       await fs.rm(dir, { recursive: true, force: true });
@@ -1625,7 +1806,9 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
         readErrors: 0,
         invalid: 1,
       });
-      expect(lstatSpy).toHaveBeenCalledOnce();
+      expect(
+        lstatSpy.mock.calls.filter(([filePath]) => filePath === file),
+      ).toHaveLength(1);
       expect(openSpy).toHaveBeenCalledOnce();
       const flags = openSpy.mock.calls[0][1];
       expect(typeof flags).toBe('number');
@@ -1641,35 +1824,76 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('verifies a single snapshot identity without native no-follow', async () => {
+    const projectDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-fallback-'),
+    );
+    const config = fakeConfig(projectDir);
+    try {
+      await writeWorkflowSnapshot(config, task({ runId: 'wf_fa11bac0' }));
+      const result = await runFallbackReader({
+        kind: 'snapshot',
+        file: config.storage.getWorkflowRunSnapshotPath('wf_fa11bac0'),
+        runId: 'wf_fa11bac0',
+        storageDir: config.storage.getWorkflowRunsDir(),
+      });
+      expect(result.value).toMatchObject({ runId: 'wf_fa11bac0' });
+      expect(result.closeCount).toBe(1);
+      expect(result.lstatCount).toBeGreaterThan(0);
+    } finally {
+      await fs.rm(projectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses unverifiable and changed single-snapshot identities without native no-follow', async () => {
+    const projectDir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-fallback-'),
+    );
+    const config = fakeConfig(projectDir);
+    try {
+      await writeWorkflowSnapshot(config, task({ runId: 'wf_1de0cafe' }));
+      const unverifiable = await runFallbackReader({
+        kind: 'snapshot',
+        file: config.storage.getWorkflowRunSnapshotPath('wf_1de0cafe'),
+        runId: 'wf_1de0cafe',
+        storageDir: config.storage.getWorkflowRunsDir(),
+        inodeZero: true,
+      });
+      expect(unverifiable.isUndefined).toBe(true);
+      expect(unverifiable.readCount).toBe(0);
+      expect(unverifiable.closeCount).toBe(1);
+
+      const runId = 'wf_51a9cafe';
+      await writeWorkflowSnapshot(config, task({ runId }));
+      const file = config.storage.getWorkflowRunSnapshotPath(runId);
+      const before = await fs.lstat(file);
+      const changed = await runFallbackReader({
+        kind: 'snapshot',
+        file,
+        runId,
+        storageDir: config.storage.getWorkflowRunsDir(),
+        swapAfterLstat: true,
+      });
+      expect(changed.isUndefined).toBe(true);
+      expect(changed.readCount).toBe(0);
+      expect(changed.closeCount).toBe(1);
+      const after = await fs.lstat(file);
+      expect(after.isFile()).toBe(true);
+      expect(after.ino).not.toBe(before.ino);
+    } finally {
+      await fs.rm(projectDir, { recursive: true, force: true });
+    }
+  });
 });
 
 async function listWithoutNativeNoFollow(dir: string, inodeZero = false) {
-  vi.resetModules();
-  vi.doMock('node:fs', async (importOriginal) => {
-    const actual = await importOriginal<typeof import('node:fs')>();
-    const modified = {
-      ...actual,
-      promises: {
-        ...actual.promises,
-        lstat: inodeZero
-          ? async (...args: Parameters<typeof actual.promises.lstat>) => {
-              const stats = await actual.promises.lstat(...args);
-              stats.ino = typeof stats.ino === 'bigint' ? 0n : 0;
-              return stats;
-            }
-          : actual.promises.lstat,
-      },
-      constants: { ...actual.constants, O_NOFOLLOW: undefined },
-    };
-    return { ...modified, default: modified };
+  const result = await runFallbackReader({
+    kind: 'list',
+    file: '',
+    runId: '',
+    storageDir: dir,
+    inodeZero,
   });
-  try {
-    const { listWorkflowSnapshotsInDirDetailed } = await import(
-      './workflow-snapshot.js'
-    );
-    return await listWorkflowSnapshotsInDirDetailed(dir);
-  } finally {
-    vi.doUnmock('node:fs');
-    vi.resetModules();
-  }
+  return result.value as WorkflowSnapshotListing;
 }

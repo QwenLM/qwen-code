@@ -54,7 +54,10 @@ import {
   writeLine,
 } from '../../utils/jsonl-utils.js';
 import { renameWithRetry } from '../../utils/atomicFileWrite.js';
-import { openNoFollow } from '../../utils/no-follow-open.js';
+import {
+  isUnverifiableIdentityError,
+  openNoFollowWithParentIdentity,
+} from '../../utils/no-follow-open.js';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { isSymlinkedRoot } from './workflow-saved.js';
 import type { WorkflowAgentOpts } from './workflow-sandbox.js';
@@ -308,12 +311,21 @@ function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+class WorkflowJournalEntryTypeError extends Error {}
+
 export class WorkflowJournalWriteError extends Error {
   readonly __wfRunFailure = true;
 
   constructor(cause: unknown) {
+    const code = (cause as NodeJS.ErrnoException | undefined)?.code;
+    const permanent =
+      cause instanceof WorkflowJournalEntryTypeError ||
+      isUnverifiableIdentityError(cause) ||
+      code === 'ELOOP';
     super(
-      'Could not persist workflow replay invalidation; subsequent agents were not started. Check storage and retry.',
+      permanent
+        ? 'The journal cannot be read safely for replay because its type or identity cannot be verified. Do not retry.'
+        : 'Could not persist workflow replay invalidation; subsequent agents were not started. Check storage and retry.',
       { cause },
     );
     this.name = 'WorkflowJournalWriteError';
@@ -321,11 +333,15 @@ export class WorkflowJournalWriteError extends Error {
 }
 
 async function readEntries(journalPath: string): Promise<JournalEntry[]> {
-  const handle = await openNoFollow(journalPath, { nonBlocking: true });
+  const handle = await openNoFollowWithParentIdentity(journalPath, {
+    nonBlocking: true,
+  });
   let contents: string;
   try {
     if (!(await handle.stat()).isFile()) {
-      throw new Error(`Workflow journal is not a regular file: ${journalPath}`);
+      throw new WorkflowJournalEntryTypeError(
+        `Workflow journal is not a regular file: ${journalPath}`,
+      );
     }
     contents = await handle.readFile('utf8');
   } finally {
@@ -402,10 +418,15 @@ export class WorkflowJournal {
       const noFollow = process.platform === 'win32' ? 0 : constants.O_NOFOLLOW;
       const file = await fs.open(
         this.path,
-        constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | noFollow,
+        constants.O_APPEND |
+          constants.O_CREAT |
+          constants.O_WRONLY |
+          noFollow |
+          (constants.O_NONBLOCK ?? 0),
         0o600,
       );
       try {
+        if (!(await file.stat()).isFile()) return false;
         await file.chmod(0o600);
       } finally {
         await file.close();
@@ -451,7 +472,9 @@ export class WorkflowJournal {
   async load(): Promise<JournalLoadResult> {
     try {
       if (await this.hasSymlinkedPath())
-        throw new Error('Workflow journal path is symlinked.');
+        throw new WorkflowJournalEntryTypeError(
+          'Workflow journal path is symlinked.',
+        );
       await fs.stat(this.path);
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
@@ -488,8 +511,15 @@ export class WorkflowJournal {
       let temporaryPath: string | undefined;
       try {
         if (await this.hasSymlinkedPath())
-          throw new Error('Workflow journal path is symlinked.');
+          throw new WorkflowJournalEntryTypeError(
+            'Workflow journal path is symlinked.',
+          );
         const stat = await fs.stat(this.path);
+        if (!stat.isFile()) {
+          throw new WorkflowJournalEntryTypeError(
+            `Workflow journal is not a regular file: ${this.path}`,
+          );
+        }
         if (process.geteuid && stat.uid !== process.geteuid()) {
           throw new Error('Workflow journal is owned by another user.');
         }
@@ -512,7 +542,9 @@ export class WorkflowJournal {
           await file.close();
         }
         if (await this.hasSymlinkedPath())
-          throw new Error('Workflow journal path is symlinked.');
+          throw new WorkflowJournalEntryTypeError(
+            'Workflow journal path is symlinked.',
+          );
         await renameWithRetry(temporaryPath, this.path, 3, 10, fs.rename);
         temporaryPath = undefined;
       } catch (cause) {

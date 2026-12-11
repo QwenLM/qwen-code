@@ -179,8 +179,9 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   无法安全归因的内容。解析结果的 `runId` 必须等于文件名去掉 `.json` 的部分：
   另一 run 的合法 JSON 不能混入该目录历史，也不能占用其保留预算。
   按单个 run ID 读取时也使用非阻塞 no-follow 打开并读取同一句柄，保留请求
-  run ID 一致性检查及拒绝时返回 `undefined` 的行为。在 open 之前被换成外部
-  软链的快照不能用于重启。
+  run ID 一致性检查及拒绝时返回 `undefined` 的行为。单文件读取器还在 open
+  前后比较直接父目录的可验证身份，父目录被换成软链或其他目录时不能提供另一份
+  可读文件。在 open 之前被换成外部软链的快照不能用于重启。
   目录签名同样对每个条目自身使用 `lstat`，因此改写已跳过软链的外部目标
   不会使缓存失效，而替换该目录项本身仍可通过其自身元数据被观察到。
   保留淘汰通过仓库已有的 `openNoFollow` 非阻塞 helper 打开候选，使用同一个
@@ -190,7 +191,13 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   不能借由合法的 JSON 内容挤占本地保留预算。不可读、非常规或 schema
   不合法的候选仍逐个跳过，不中止尽力而为的淘汰。补偿 fallback 无法验证
   身份（例如 inode-0 卷）时，prune 可能保留超过上限的文件：这些候选留在
-  磁盘上，不能为强行淘汰而削弱 no-follow 或删除无法确认身份的文件。
+  磁盘上，不能为强行淘汰而削弱 no-follow 或删除无法确认身份的文件。unlink
+  之前还会核对候选是否仍保持已验证读取的 dev/inode 身份。在 Linux 上，最终
+  候选及其兄弟 journal 目录通过已验证父目录 descriptor 的
+  `/proc/self/fd/<fd>/...` 路径打开和删除，目录名在 descriptor 打开后被替换
+  也不会把删除重定向到 foreign 父目录。其他平台使用补偿性的父目录／候选身份
+  复核，不声称 Node 提供可移植的原子 `unlinkat(dirfd)`。任一侧拒绝验证都跳过
+  破坏性清理，安全地超过上限保留。
   只有真实读取错误才会绕过短列表缓存。
 - 中断重启的 checkpoint 读取保留原有 runDir 与 schema/run ID 检查，实际
   读取也改用非阻塞 no-follow，在同一句柄上验证并读取文件。文件缺失、
@@ -198,7 +205,14 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   `undefined`；close 失败只记录，不覆盖已验证结果。因此换成外部软链的
   checkpoint 不能为后续重启提供脚本。文件系统无法验证身份时，读取和 claim
   一律 fail-closed，不信任该数据；这与没有 checkpoint 时的尽力可见性限制
-  相同，不声称所有文件系统都支持身份安全重启。
+  相同，不声称所有文件系统都支持身份安全重启。普通 checkpoint 缺失保持
+  静默，其他读取拒绝连同 run id 记录日志，但仍返回 `undefined`。回放前缀
+  失效处理区分永久类型／身份拒绝与瞬时读取失败：前者包装为
+  `WorkflowJournalWriteError` 时不再建议重试，保留原始 `cause` 与
+  `__wfRunFailure`；后者继续保留原有的存储重试建议。更早的静态软链守卫和
+  初次 `stat` 发现的非普通文件（包括 UNIX socket）也归入永久拒绝。journal 的
+  ensure-exists 创建步骤采用非阻塞打开并检查实际 descriptor 的常规文件类型，
+  不会在 FIFO 上挂住，也不会对 socket 报告创建成功。
 - 恢复用 journal 的 JSONL 读取保留原先 root/runDir 守卫、missing/unreadable
   区分、replay 构造和容错恢复，但内容改为通过非阻塞 no-follow 打开，在
   同一句柄上验证常规文件并读取。open 前发生换链会被拒绝；open 后替换同

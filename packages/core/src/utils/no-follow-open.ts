@@ -47,6 +47,7 @@
 import fs from 'node:fs';
 import type { BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import path from 'node:path';
 
 import { hasVerifiableInode } from './file-identity.js';
 
@@ -108,16 +109,26 @@ function assertSameIdentity(
       UNVERIFIABLE_IDENTITY_CODE,
     );
   }
-  if (
-    BigInt(before.dev) !== BigInt(after.dev) ||
-    BigInt(before.ino) !== BigInt(after.ino)
-  ) {
+  if (!isSameFileIdentity(before, after)) {
     throw noFollowRejection(
       filePath,
       'the file identity changed between the pre-open check and the open ' +
         '(possible symlink race)',
     );
   }
+}
+
+/** Identity retained across pathname operations; inode zero never verifies. */
+export function isSameFileIdentity(
+  before: { dev: number | bigint; ino: number | bigint },
+  after: { dev: number | bigint; ino: number | bigint },
+): boolean {
+  return (
+    hasVerifiableInode(before.ino) &&
+    hasVerifiableInode(after.ino) &&
+    BigInt(before.dev) === BigInt(after.dev) &&
+    BigInt(before.ino) === BigInt(after.ino)
+  );
 }
 
 /**
@@ -341,6 +352,32 @@ export async function openNoFollow(
     throw error;
   }
   return handle;
+}
+
+/** Also reject a direct parent replaced between its check and the file open. */
+export async function openNoFollowWithParentIdentity(
+  filePath: string,
+  { nonBlocking = false }: { nonBlocking?: boolean } = {},
+): Promise<FileHandle> {
+  const parent = path.dirname(filePath);
+  const before = await fs.promises.lstat(parent, { bigint: true });
+  if (!before.isDirectory()) {
+    throw noFollowRejection(parent, 'the parent is not a directory');
+  }
+  const handle = await openNoFollow(filePath, { nonBlocking });
+  try {
+    const after = await fs.promises.lstat(parent, { bigint: true });
+    if (!after.isDirectory()) {
+      throw noFollowRejection(parent, 'the parent is not a directory');
+    }
+    assertSameIdentity(parent, before, after);
+    return handle;
+  } catch (error) {
+    await handle.close().catch(() => {
+      // The identity refusal is the primary error.
+    });
+    throw error;
+  }
 }
 
 /**

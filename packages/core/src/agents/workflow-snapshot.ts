@@ -19,14 +19,18 @@ import {
   type WorkflowSourceRef,
   type WorkflowCallTrace,
 } from './workflow-correlation.js';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
+import type { BigIntStats } from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
+  isSameFileIdentity,
   isUnverifiableIdentityError,
   openNoFollow,
+  openNoFollowWithParentIdentity,
 } from '../utils/no-follow-open.js';
 import { deleteInlineWorkflowScript } from './runtime/workflow-saved.js';
 import type { WorkflowMeta } from './runtime/workflow-sandbox.js';
@@ -333,7 +337,9 @@ export async function readWorkflowSnapshot(
     const file = storage.getWorkflowRunSnapshotPath(runId);
     // Keep identity validation and content reads on one handle; a separate
     // lstat/read pair could follow a link swapped between those calls.
-    const handle = await openNoFollow(file, { nonBlocking: true });
+    const handle = await openNoFollowWithParentIdentity(file, {
+      nonBlocking: true,
+    });
     try {
       if (!(await handle.stat()).isFile()) return undefined;
       const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
@@ -402,7 +408,9 @@ export async function listWorkflowSnapshotsInDirDetailed(
         debugLogger.warn(`skipping non-file snapshot ${file}`);
         continue;
       }
-      const handle = await openNoFollow(filePath, { nonBlocking: true });
+      const handle = await openNoFollowWithParentIdentity(filePath, {
+        nonBlocking: true,
+      });
       try {
         const stat = await handle.stat();
         if (!stat.isFile()) {
@@ -764,7 +772,10 @@ async function sweepSnapshotTempFiles(
 /** Remove the oldest snapshots beyond the retention cap. */
 async function pruneSnapshots(config: Config, dir: string): Promise<void> {
   let entries: string[];
+  let directoryIdentity: BigIntStats;
   try {
+    directoryIdentity = await fs.lstat(dir, { bigint: true });
+    if (!directoryIdentity.isDirectory()) return;
     entries = await fs.readdir(dir);
   } catch {
     return;
@@ -787,7 +798,9 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
     candidates.map(async (f) => {
       try {
         const entryPath = path.join(dir, f);
-        const handle = await openNoFollow(entryPath, { nonBlocking: true });
+        const handle = await openNoFollowWithParentIdentity(entryPath, {
+          nonBlocking: true,
+        });
         try {
           const stat = await handle.stat();
           if (!stat.isFile()) {
@@ -797,7 +810,12 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
           const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
           return isWorkflowSnapshot(parsed) &&
             parsed.runId === f.slice(0, -'.json'.length)
-            ? { f, mtime: stat.mtimeMs }
+            ? {
+                f,
+                mtime: stat.mtimeMs,
+                dev: stat.dev,
+                ino: stat.ino,
+              }
             : undefined;
         } finally {
           try {
@@ -813,7 +831,14 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
     }),
   );
   const files = settled.filter(
-    (f): f is { f: string; mtime: number } => f !== undefined,
+    (
+      f,
+    ): f is {
+      f: string;
+      mtime: number;
+      dev: number;
+      ino: number;
+    } => f !== undefined,
   );
   if (files.length <= MAX_RETAINED_SNAPSHOTS) return;
   // Sort by mtime ascending (oldest first) and unlink the overflow.
@@ -845,28 +870,85 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
         isRunDir &&
         !protectedRunIds.has(runId) &&
         !isWorkflowRunPersistenceActive(config, runId);
-      return Promise.all([
-        fs
-          .unlink(`${dir}/${s.f}`)
-          .catch((e) =>
-            debugLogger.warn(`prune unlink failed for ${s.f}: ${e}`),
-          ),
-        ...(deleteArtifacts
-          ? [
+      return (async () => {
+        let directory: FileHandle | undefined;
+        let entryPath = `${dir}/${s.f}`;
+        let journalDir = path.dirname(
+          config.storage.getWorkflowRunJournalPath(runId),
+        );
+        try {
+          if (process.platform === 'linux') {
+            const namedDirectory = await fs.lstat(dir, { bigint: true });
+            if (
+              !namedDirectory.isDirectory() ||
+              !isSameFileIdentity(directoryIdentity, namedDirectory)
+            ) {
+              throw new Error('prune directory identity changed');
+            }
+            directory = await fs.open(
+              dir,
+              fsConstants.O_RDONLY |
+                fsConstants.O_DIRECTORY |
+                fsConstants.O_NOFOLLOW,
+            );
+            if (
+              !isSameFileIdentity(
+                directoryIdentity,
+                await directory.stat({ bigint: true }),
+              )
+            ) {
+              throw new Error('opened prune directory identity changed');
+            }
+            entryPath = `/proc/self/fd/${directory.fd}/${s.f}`;
+            journalDir = `/proc/self/fd/${directory.fd}/${runId}`;
+          }
+          const handle = directory
+            ? await openNoFollow(entryPath, { nonBlocking: true })
+            : await openNoFollowWithParentIdentity(entryPath, {
+                nonBlocking: true,
+              });
+          try {
+            if (!isSameFileIdentity(s, await handle.stat({ bigint: true }))) {
+              throw new Error('candidate identity changed before unlink');
+            }
+            await Promise.all([
               fs
-                .rm(
-                  path.dirname(config.storage.getWorkflowRunJournalPath(runId)),
-                  { recursive: true, force: true },
-                )
+                .unlink(entryPath)
                 .catch((e) =>
-                  debugLogger.warn(
-                    `prune journal dir failed for ${runId}: ${e}`,
-                  ),
+                  debugLogger.warn(`prune unlink failed for ${s.f}: ${e}`),
                 ),
-              deleteInlineWorkflowScript(config, runId),
-            ]
-          : []),
-      ]);
+              ...(deleteArtifacts
+                ? [
+                    fs
+                      .rm(journalDir, { recursive: true, force: true })
+                      .catch((e) =>
+                        debugLogger.warn(
+                          `prune journal dir failed for ${runId}: ${e}`,
+                        ),
+                      ),
+                    deleteInlineWorkflowScript(config, runId),
+                  ]
+                : []),
+            ]);
+          } finally {
+            try {
+              await handle.close();
+            } catch (closeError) {
+              debugLogger.warn(`prune close failed for ${s.f}: ${closeError}`);
+            }
+          }
+        } finally {
+          try {
+            await directory?.close();
+          } catch (closeError) {
+            debugLogger.warn(
+              `prune directory close failed for ${s.f}: ${closeError}`,
+            );
+          }
+        }
+      })().catch((e) =>
+        debugLogger.warn(`prune identity check failed for ${s.f}: ${e}`),
+      );
     }),
   );
 }

@@ -13,6 +13,7 @@ const workflowReadGate = vi.hoisted(() => ({ hang: false }));
 const directoryReadGate = vi.hoisted(() => ({
   dir: '',
   code: undefined as string | undefined,
+  listingPhase: false,
 }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -28,6 +29,29 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.readdir(...args);
     }) as typeof actual.readdir,
+  };
+});
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  const promises = {
+    ...actual.promises,
+    readdir: (async (...args: Parameters<typeof actual.promises.readdir>) => {
+      if (
+        directoryReadGate.listingPhase &&
+        directoryReadGate.dir === args[0] &&
+        directoryReadGate.code
+      ) {
+        throw Object.assign(new Error(directoryReadGate.code), {
+          code: directoryReadGate.code,
+        });
+      }
+      return actual.promises.readdir(...args);
+    }) as typeof actual.promises.readdir,
+  };
+  return {
+    ...actual,
+    promises,
+    default: { ...actual, promises },
   };
 });
 const listingGate = vi.hoisted(() => ({
@@ -95,6 +119,14 @@ describe('createSameHostBridgeOptions', () => {
   const dirsToCleanup: string[] = [];
 
   afterEach(async () => {
+    directoryReadGate.dir = '';
+    directoryReadGate.code = undefined;
+    directoryReadGate.listingPhase = false;
+    listingGate.failDir = '';
+    listingGate.failOnce = false;
+    listingGate.failFile = '';
+    listingGate.entered = undefined;
+    workflowReadGate.hang = false;
     for (const dir of dirsToCleanup.splice(0)) {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -357,6 +389,112 @@ describe('createSameHostBridgeOptions', () => {
       anchor: 'workspace',
     });
     expect(emptyWs).toEqual([]);
+  });
+
+  it('clears a prior warning on a healthy cache hit and de-duplicates a recurrence', async () => {
+    const workspaceCwd = await makeTempDir('qws-wf-cache-warning-ws-');
+    const runtimeBaseDir = await makeTempDir('qws-wf-cache-warning-rt-');
+    const workflowDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(workflowDir, { recursive: true });
+    await fs.writeFile(
+      path.join(workflowDir, 'wf_aa000008.json'),
+      wfSnapshotFixture('wf_aa000008'),
+      'utf8',
+    );
+    const daemonLog = { warn: vi.fn() };
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir, daemonLog);
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    const healthy = await read();
+    expect(healthy.map((task) => task.id)).toEqual(['wf_aa000008']);
+    expect(await read()).toBe(healthy);
+
+    directoryReadGate.dir = workflowDir;
+    directoryReadGate.code = 'EACCES';
+    expect(await read()).toBe(healthy);
+    expect(await read()).toBe(healthy);
+    expect(daemonLog.warn).toHaveBeenCalledOnce();
+
+    directoryReadGate.dir = '';
+    directoryReadGate.code = undefined;
+    expect(await read()).toBe(healthy);
+    directoryReadGate.dir = workflowDir;
+    directoryReadGate.code = 'EACCES';
+    expect(await read()).toBe(healthy);
+    expect(await read()).toBe(healthy);
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps actual listing-stage missing directories silent and re-arms errors', async () => {
+    const workspaceCwd = await makeTempDir('qws-wf-list-missing-ws-');
+    const runtimeBaseDir = await makeTempDir('qws-wf-list-missing-rt-');
+    const workflowDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(workflowDir, { recursive: true });
+    await fs.writeFile(
+      path.join(workflowDir, 'wf_aa000009.json'),
+      wfSnapshotFixture('wf_aa000009'),
+      'utf8',
+    );
+    const daemonLog = { warn: vi.fn() };
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir, daemonLog);
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    const healthy = await read();
+    expect(healthy.map((task) => task.id)).toEqual(['wf_aa000009']);
+    for (const [index, code] of ['ENOENT', 'ENOTDIR'].entries()) {
+      const secondId = `wf_bb00000${index}`;
+      await fs.writeFile(
+        path.join(workflowDir, secondId + '.json'),
+        wfSnapshotFixture(secondId),
+        'utf8',
+      );
+      let entered = false;
+      directoryReadGate.dir = '';
+      directoryReadGate.code = undefined;
+      listingGate.entered = () => {
+        entered = true;
+        directoryReadGate.listingPhase = true;
+        directoryReadGate.dir = workflowDir;
+        directoryReadGate.code = code;
+      };
+      const duringListingError = await read();
+      expect(entered).toBe(true);
+      expect(duringListingError).toEqual([]);
+      expect(daemonLog.warn).not.toHaveBeenCalled();
+
+      listingGate.entered = undefined;
+      directoryReadGate.dir = '';
+      directoryReadGate.code = undefined;
+      const recovered = await read();
+      expect(recovered.map((task) => task.id)).toEqual([
+        'wf_aa000009',
+        ...(index === 0 ? [secondId] : ['wf_bb000000', secondId]),
+      ]);
+    }
+
+    directoryReadGate.dir = workflowDir;
+    directoryReadGate.code = 'EACCES';
+    await read();
+    expect(daemonLog.warn).toHaveBeenCalledOnce();
+    directoryReadGate.code = 'ENOENT';
+    await read();
+    directoryReadGate.code = 'EACCES';
+    await read();
+    expect(daemonLog.warn).toHaveBeenCalledTimes(2);
   });
 
   it('preserves child error taxonomy (ENOENT with cursor/snapshot -> -32010, invalid cursor -> -32602) and honors shouldFinalizeDangling double-sampling', async () => {
@@ -1005,12 +1143,16 @@ describe('local workflow history failure paths', () => {
       expect(partial.map((task) => task.id)).toEqual(['wf_ca000001']);
 
       listingGate.failFile = '';
-      expect(await read()).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ id: 'wf_ca000001' }),
-          expect.objectContaining({ id: 'wf_ca000002' }),
-        ]),
-      );
+      const recovered = await read();
+      expect(recovered).toHaveLength(2);
+      expect(recovered.map((task) => task.id)).toEqual([
+        'wf_ca000001',
+        'wf_ca000002',
+      ]);
+      expect(recovered.map((task) => task.description)).toEqual([
+        'wf_ca000001',
+        'wf_ca000002',
+      ]);
     } finally {
       listingGate.failFile = '';
       await fs.rm(workspaceCwd, { recursive: true, force: true });
@@ -1086,7 +1228,8 @@ describe('local workflow history failure paths', () => {
       const daemonLog = { warn: vi.fn() };
       const runtimeBaseDirSpy = vi
         .spyOn(Storage, 'getRuntimeBaseDir')
-        .mockReturnValue(runtimeBaseDir);
+        .mockReturnValueOnce(runtimeBaseDir)
+        .mockReturnValue(path.join(runtimeBaseDir, 'deferred-runtime'));
       try {
         const opts = createServerSameHostBridgeOptions({
           workspaceCwd,
@@ -1094,6 +1237,8 @@ describe('local workflow history failure paths', () => {
           isWorkspaceTrusted: () => true,
           daemonLog,
         });
+        expect(runtimeBaseDirSpy).toHaveBeenCalledOnce();
+        runtimeBaseDirSpy.mockClear();
         expect(
           await opts.readLocalWorkflowHistory!({
             workspaceCwd,
@@ -1101,6 +1246,7 @@ describe('local workflow history failure paths', () => {
             anchor: 'workspace',
           }),
         ).toEqual([]);
+        expect(runtimeBaseDirSpy).not.toHaveBeenCalled();
         expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
           'skipping unreadable workflow dir',
           expect.objectContaining({ directory: workflowDir, errno: 'ELOOP' }),

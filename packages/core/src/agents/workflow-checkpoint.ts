@@ -27,7 +27,7 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { openNoFollow } from '../utils/no-follow-open.js';
+import { openNoFollowWithParentIdentity } from '../utils/no-follow-open.js';
 import {
   isWorkflowSourceRef,
   type WorkflowSourceRef,
@@ -231,10 +231,18 @@ export async function readWorkflowCheckpoint(
   const file = checkpointPath(config, runId);
   if (!file) return undefined;
   try {
-    if (await isRunDirSymlinked(config, file)) return undefined;
-    const handle = await openNoFollow(file, { nonBlocking: true });
+    if (await isRunDirSymlinked(config, file)) {
+      debugLogger.warn(`${runId} checkpoint directory is symlinked`);
+      return undefined;
+    }
+    const handle = await openNoFollowWithParentIdentity(file, {
+      nonBlocking: true,
+    });
     try {
-      if (!(await handle.stat()).isFile()) return undefined;
+      if (!(await handle.stat()).isFile()) {
+        debugLogger.warn(`${runId} checkpoint is not a regular file`);
+        return undefined;
+      }
       const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
       return isWorkflowCheckpoint(parsed) && parsed.runId === runId
         ? parsed
@@ -246,7 +254,10 @@ export async function readWorkflowCheckpoint(
         debugLogger.warn(`closing checkpoint ${runId} failed: ${closeError}`);
       }
     }
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      debugLogger.warn(`readWorkflowCheckpoint ${runId} failed: ${error}`);
+    }
     return undefined;
   }
 }
