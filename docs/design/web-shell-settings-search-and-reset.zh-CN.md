@@ -59,6 +59,7 @@
 ### SDK 与前端 Hook 接线
 
 - `DaemonSettingDescriptor` 新增可选 `writableScopes?: ReadonlyArray<'workspace' | 'user'>`；`DaemonSettingUpdateResult` 将 `value` 设为可选并新增 `unset?: boolean`。
+- 四个设置契约（`DaemonSettingDescriptor`、`DaemonWorkspaceSettingsStatus`、`DaemonWorkspaceSettingWriteOptions`、`DaemonSettingUpdateResult`）放在 `daemon/settings-types.ts`，由 `daemon/types.ts` 再导出，沿用既有的 `capabilities-types.ts` / `disk-space-types.ts` 约定。`@qwen-code/sdk/daemon` 的公开导出面不变；上游用尽余量后，该拆分使 `types.ts` 仍低于文件行数棘轮上限。
 - `DaemonClient.unsetWorkspaceSetting(scope, key, opts)` 调用 `DELETE /workspace/settings?scope=...&key=...`；`WorkspaceDaemonClient.unsetWorkspaceSetting('workspace', key, opts)` 调用 `DELETE /workspaces/:workspace/settings?scope=...&key=...`。
 - `useDaemonSettings` 暴露 `unsetValue`：当传入 `workspaceCwd` 且 `scope === 'workspace'` 时路由至 `workspaceByCwd(...).unsetWorkspaceSetting`，其余情况路由至 `actions.unsetWorkspaceSetting`。
 - `App.tsx` 通过 `unsetTargetedModelSetting` / `unsetVoiceModelSetting` 将 `unsetValue` 接入 `targetedWorkspaceSettingsState`，对次工作区会话中的 `voiceModel`、`visionModel`、`visionBridgeTimeoutMs` 与 `imageModel` 工作区清除请求路由到对应工作区客户端（并在清除 `voiceModel` 时递增语音修订号），与写入路径完全对称。

@@ -111,6 +111,47 @@ describe('DELETE /workspace/settings', () => {
     );
   });
 
+  it('resolves each DELETE field independently: body own-property wins, query fills the other', async () => {
+    const { app, persistSetting } = makeApp();
+
+    // Only `scope` is an own property of the body, so `key` must come from the
+    // query while the body's scope beats the query's conflicting scope.
+    const scopeInBody = await request(app)
+      .delete('/workspace/settings?scope=user&key=ui.theme')
+      .send({ scope: 'workspace' });
+    expect(scopeInBody.status).toBe(200);
+    expect(scopeInBody.body).toEqual({
+      key: 'ui.theme',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+    );
+
+    // The mirror image: only `key` is in the body, so the query supplies scope.
+    const keyInBody = await request(app)
+      .delete('/workspace/settings?scope=user&key=general.cleanupPeriodDays')
+      .send({ key: 'ui.theme' });
+    expect(keyInBody.status).toBe(200);
+    expect(keyInBody.body).toEqual({
+      key: 'ui.theme',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'ui.theme',
+      undefined,
+    );
+  });
+
   it('enforces workspace trust on workspace scope while allowing user scope', async () => {
     const { app, persistSetting, broadcastSettingsChanged } = makeApp({
       isWorkspaceTrusted: () => false,
@@ -415,6 +456,42 @@ describe('DELETE /workspaces/:workspace/settings', () => {
       type: 'settings_changed',
       data: { key: 'ui.theme', value: undefined, scope: 'workspace' },
     });
+  });
+
+  it('resolves each qualified DELETE field independently from body and query', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+
+    // The query carries a scope this route refuses; the body's own-property
+    // scope must win, so reading the query instead would answer 400.
+    const scopeInBody = await request(app)
+      .delete('/workspaces/secondary/settings?scope=user&key=ui.theme')
+      .send({ scope: 'workspace' });
+    expect(scopeInBody.status).toBe(200);
+    expect(scopeInBody.body.key).toBe('ui.theme');
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+      expect.any(Function),
+    );
+
+    // A body `key` with no body `scope` must still fall back to the query, and
+    // the query's conflicting key must not be the one persisted.
+    const keyInBody = await request(app)
+      .delete(
+        '/workspaces/secondary/settings?scope=workspace&key=general.cleanupPeriodDays',
+      )
+      .send({ key: 'ui.theme' });
+    expect(keyInBody.status).toBe(200);
+    expect(keyInBody.body.key).toBe('ui.theme');
+    expect(persistSetting).toHaveBeenLastCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+      expect.any(Function),
+    );
   });
 
   it('rejects user scope, untrusted workspace, workspace-restricted, read-only, and unknown keys', async () => {
