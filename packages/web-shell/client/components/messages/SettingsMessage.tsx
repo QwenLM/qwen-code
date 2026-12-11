@@ -599,14 +599,6 @@ function SettingInput({
   );
 }
 
-export type FlatRow =
-  | { type: 'header'; category: string }
-  | { type: 'setting'; setting: DaemonSettingDescriptor }
-  | LocalSettingItem;
-
-/* Wraps around at both ends (matching the native CLI) while skipping
-   category-header rows. Exported for tests. */
-
 export function SettingsMessage({
   settingsState,
   presentation,
@@ -1072,41 +1064,62 @@ export function SettingsMessage({
     }
   }, [dismissedAlertKey, globalAlert]);
 
-  const setFieldError = useCallback((key: string, nextError: string) => {
-    setFieldErrors((current) =>
-      current[key] === nextError ? current : { ...current, [key]: nextError },
-    );
-  }, []);
+  // Busy and error state belong to the scope the write was issued for, so a
+  // failed or in-flight workspace save cannot disable or annotate the same
+  // key's User row after a scope switch. Same shape as restartPendingKeys.
+  const setFieldError = useCallback(
+    (key: string, nextError: string) => {
+      const scopedKey = `${scope}:${key}`;
+      setFieldErrors((current) =>
+        current[scopedKey] === nextError
+          ? current
+          : { ...current, [scopedKey]: nextError },
+      );
+    },
+    [scope],
+  );
 
-  const clearFieldError = useCallback((key: string) => {
-    setFieldErrors((current) => {
-      if (!(key in current)) return current;
-      const next = { ...current };
-      delete next[key];
-      return next;
-    });
-  }, []);
+  const clearFieldError = useCallback(
+    (key: string) => {
+      const scopedKey = `${scope}:${key}`;
+      setFieldErrors((current) => {
+        if (!(scopedKey in current)) return current;
+        const next = { ...current };
+        delete next[scopedKey];
+        return next;
+      });
+    },
+    [scope],
+  );
 
-  const startKeyWork = useCallback((key: string): boolean => {
-    if (inFlightKeysRef.current.has(key)) return false;
-    inFlightKeysRef.current.add(key);
-    setBusyKeys((current) => {
-      const next = new Set(current);
-      next.add(key);
-      return next;
-    });
-    return true;
-  }, []);
+  const startKeyWork = useCallback(
+    (key: string): boolean => {
+      const scopedKey = `${scope}:${key}`;
+      if (inFlightKeysRef.current.has(scopedKey)) return false;
+      inFlightKeysRef.current.add(scopedKey);
+      setBusyKeys((current) => {
+        const next = new Set(current);
+        next.add(scopedKey);
+        return next;
+      });
+      return true;
+    },
+    [scope],
+  );
 
-  const finishKeyWork = useCallback((key: string) => {
-    inFlightKeysRef.current.delete(key);
-    setBusyKeys((current) => {
-      if (!current.has(key)) return current;
-      const next = new Set(current);
-      next.delete(key);
-      return next;
-    });
-  }, []);
+  const finishKeyWork = useCallback(
+    (key: string) => {
+      const scopedKey = `${scope}:${key}`;
+      inFlightKeysRef.current.delete(scopedKey);
+      setBusyKeys((current) => {
+        if (!current.has(scopedKey)) return current;
+        const next = new Set(current);
+        next.delete(scopedKey);
+        return next;
+      });
+    },
+    [scope],
+  );
 
   const updateRestartPending = useCallback(
     (key: string, result: DaemonSettingUpdateResult | undefined) => {
@@ -1388,7 +1401,7 @@ export function SettingsMessage({
     unsetBadgeId: string | undefined,
   ) => {
     const value = resolveValue(setting, scope);
-    const isBusy = busyKeys.has(setting.key);
+    const isBusy = busyKeys.has(`${scope}:${setting.key}`);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
     const disabled = isBusy;
@@ -1515,7 +1528,7 @@ export function SettingsMessage({
         minimum={setting.minimum}
         maximum={setting.maximum}
         disabled={disabled}
-        invalid={Boolean(fieldErrors[setting.key])}
+        invalid={Boolean(fieldErrors[`${scope}:${setting.key}`])}
         className={
           setting.type === 'number' || setting.type === 'integer'
             ? undefined
@@ -1787,7 +1800,7 @@ export function SettingsMessage({
       !unsetUnsupported &&
       hasScopeValue &&
       isSettingWritableInScope(setting, scope);
-    const isBusy = busyKeys.has(setting.key);
+    const isBusy = busyKeys.has(`${scope}:${setting.key}`);
 
     // Keep the primary scope/unset badge first so aria-describedby lookups
     // targeting the unset badge remain deterministic.
@@ -1839,7 +1852,7 @@ export function SettingsMessage({
               .filter(Boolean)
               .join(' · ') || undefined
           }
-          error={fieldErrors[setting.key]}
+          error={fieldErrors[`${scope}:${setting.key}`]}
           metadata={
             primaryBadge || restartHintBadge ? (
               <>
@@ -1931,6 +1944,9 @@ export function SettingsMessage({
           // initialScope does not trigger the deep-link clamp on a deliberate
           // manual switch (e.g. inspecting Workspace settings in standalone).
           appliedInitialScopeRef.current = nextScope;
+          // Errors are scoped, but a deliberate switch also discards the ones
+          // left behind so returning to a scope never resurrects a stale failure.
+          setFieldErrors({});
           setScope(nextScope);
           const nextCategories = buildCategories(nextScope);
           if (

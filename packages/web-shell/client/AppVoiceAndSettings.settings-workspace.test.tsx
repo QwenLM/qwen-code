@@ -153,6 +153,14 @@ describe('App Settings workspace routing', () => {
         ],
       } as unknown as (typeof testState.providers)[number],
     ];
+    // The scoped picker must offer the secondary catalog, so seed it: the
+    // fixture no longer falls back to the session payload for an unseeded cwd.
+    testState.providersByWorkspace['/work/secondary'] = [
+      {
+        authType: 'openai',
+        models: [{ modelId: 'secondary-only(openai)' }],
+      } as unknown as (typeof testState.providers)[number],
+    ];
 
     const { container } = renderApp();
     await flush();
@@ -256,6 +264,14 @@ describe('App Settings workspace routing', () => {
     expect(visionPicker?.getAttribute('data-current-model-id')).toBe(
       'secondary-vision(openai)',
     );
+    // The offered catalog must be the secondary one, and the write must carry
+    // the ACP id actually offered — not a manufactured id no catalog contains.
+    expect(visionPicker?.getAttribute('data-models')).toContain(
+      'secondary-only(openai)',
+    );
+    expect(visionPicker?.getAttribute('data-models')).not.toContain(
+      'advisor-pro',
+    );
     await act(async () => {
       visionPicker?.click();
       await Promise.resolve();
@@ -264,7 +280,7 @@ describe('App Settings workspace routing', () => {
     expect(secondarySetWorkspaceSetting).toHaveBeenCalledWith(
       'workspace',
       'visionModel',
-      'fast-model-x',
+      'openai:secondary-only',
     );
     expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
     expect(settingsSetValue).not.toHaveBeenCalled();

@@ -25470,6 +25470,11 @@ export function App({
         blockCommand();
         return;
       }
+      // Capture the secondary snapshot reload before closing the panel: the
+      // bridge unmounts and clears its ref once the picker closes, and a
+      // user-scope pick made from a secondary Settings workspace must still
+      // refresh that snapshot after the turn instead of leaving its row stale.
+      const secondaryReload = secondarySettingsReloadRef.current;
       // Close the panel before sending: unlike the vision/voice pickers (silent
       // setWorkspaceSetting), `/model --fast` runs a real turn whose response
       // lands in the message list.
@@ -25490,6 +25495,12 @@ export function App({
           reloadWorkspaceSettings().catch((err: unknown) => {
             console.warn(
               '[web-shell] failed to reload workspace settings after fast-model switch',
+              err,
+            );
+          });
+          secondaryReload?.().catch((err: unknown) => {
+            console.warn(
+              '[web-shell] failed to reload the selected settings workspace after fast-model switch',
               err,
             );
           });
@@ -27416,6 +27427,10 @@ export function App({
                 models={fallbackModelOptions}
                 current={currentModelFallbacks}
                 max={3}
+                loading={scopedCatalogActive && pickerProvidersState.loading}
+                error={
+                  scopedCatalogActive ? pickerProvidersState.error : undefined
+                }
                 onConfirm={handleFallbacksConfirm}
                 onClose={() => setShowFallbacksDialog(false)}
               />

@@ -170,6 +170,17 @@ function clickUserTab(container: HTMLElement): void {
   expect(userTab.getAttribute('aria-selected')).toBe('true');
 }
 
+function clickWorkspaceTab(container: HTMLElement): void {
+  const tabs = container.querySelectorAll<HTMLButtonElement>('[role="tab"]');
+  const workspaceTab = tabs[0];
+  if (!workspaceTab) throw new Error('Workspace scope tab not found');
+  act(() => {
+    workspaceTab.focus();
+    workspaceTab.click();
+  });
+  expect(workspaceTab.getAttribute('aria-selected')).toBe('true');
+}
+
 describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and errors', () => {
   function deferredPromise<T>() {
     let resolve!: (value: T) => void;
@@ -649,6 +660,63 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
     );
     // Field errors render inline rather than taking over the top banner.
     expect(container.querySelector('[data-slot="alert"]')).toBeNull();
+  });
+
+  it('keeps a failed or in-flight workspace save out of the same key’s User row', async () => {
+    const pending = deferredPromise<DaemonSettingUpdateResult>();
+    const setValue = vi.fn(() => pending.promise);
+    const textSetting: DaemonSettingDescriptor = {
+      key: 'worktree.root',
+      type: 'string',
+      label: 'Worktree Root',
+      category: 'Tools',
+      requiresRestart: false,
+      default: '.qwen/worktrees',
+      values: { effective: '.qwen/worktrees', workspace: '.qwen/worktrees' },
+    };
+    const container = renderPanel(makeState([textSetting], setValue), {
+      initialCategory: 'Tools',
+    });
+
+    const workspaceInput = container.querySelector<HTMLInputElement>(
+      'input[name="worktree.root"]',
+    )!;
+    setInputValueAndBlur(workspaceInput, '../escape');
+    expect(workspaceInput.disabled).toBe(true);
+
+    // Switching scope mid-save must not carry the busy state onto the User row.
+    clickUserTab(container);
+    const userInput = container.querySelector<HTMLInputElement>(
+      'input[name="worktree.root"]',
+    )!;
+    expect(userInput.disabled).toBe(false);
+    expect(
+      userInput.closest('[data-slot="field"]')!.querySelector('[role="alert"]'),
+    ).toBeNull();
+
+    // The rejection belongs to the workspace write, so the User row stays clean.
+    await act(async () => {
+      pending.reject(new Error('Path must stay inside repository'));
+      await Promise.resolve();
+    });
+    expect(
+      container
+        .querySelector('input[name="worktree.root"]')!
+        .closest('[data-slot="field"]')!
+        .querySelector('[role="alert"]'),
+    ).toBeNull();
+
+    // Returning to the workspace must not resurrect the discarded failure.
+    clickWorkspaceTab(container);
+    const returnedInput = container.querySelector<HTMLInputElement>(
+      'input[name="worktree.root"]',
+    )!;
+    expect(returnedInput.disabled).toBe(false);
+    expect(
+      returnedInput
+        .closest('[data-slot="field"]')!
+        .querySelector('[role="alert"]'),
+    ).toBeNull();
   });
 
   it('tracks busyKeys independently across concurrent boolean toggles', async () => {

@@ -1225,6 +1225,8 @@ const {
         string,
         DaemonWorkspaceProviderStatus[]
       >,
+      providersLoading: false,
+      providersError: undefined as Error | undefined,
       workspaceEventSignals: {
         artifactsVersion: 0,
         sourcesVersion: 0,
@@ -1516,9 +1518,10 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       enabled?: boolean;
     }) => {
       testState.latestSettingsHookOptions = options;
+      // An unseeded workspace must not silently serve the session payload: the
+      // real hook never does, and the fallback would hide a wrong-cwd regression.
       const scopedSettings = options?.workspaceCwd
-        ? (testState.settingsByWorkspace[options.workspaceCwd] ??
-          testState.settings)
+        ? (testState.settingsByWorkspace[options.workspaceCwd] ?? [])
         : testState.settings;
       return {
         settings: scopedSettings,
@@ -1549,12 +1552,11 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
       }
       return {
         providers: options?.workspaceCwd
-          ? (testState.providersByWorkspace[options.workspaceCwd] ??
-            testState.providers)
+          ? (testState.providersByWorkspace[options.workspaceCwd] ?? [])
           : testState.providers,
         current: undefined,
-        loading: false,
-        error: undefined,
+        loading: testState.providersLoading,
+        error: testState.providersError,
         reload: vi.fn().mockResolvedValue(undefined),
       };
     },
@@ -2239,12 +2241,18 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
             ? { 'data-current-model-id': props.currentModelId }
             : {}),
           onClick: () => {
+            // Same effective list the data-models attribute exposes: an
+            // undefined models prop means the dialog offers the session's ACP
+            // models, so the selection must come from that list too.
+            const offered = props.models ?? mockConnection.models ?? [];
             const id =
               props.mode === 'voice'
                 ? props.models?.[0]?.id
-                : props.mode === 'image' || props.mode === 'advisor'
-                  ? (props.models?.find((m) => m.id !== '' && !m.disabled)
-                      ?.id ?? props.models?.[0]?.id)
+                : props.mode === 'image' ||
+                    props.mode === 'advisor' ||
+                    props.mode === 'vision'
+                  ? (offered.find((m) => m.id !== '' && !m.disabled)?.id ??
+                    offered[0]?.id)
                   : 'fast-model-x';
             if (id !== undefined) props.onSelect?.(id);
           },
@@ -2260,6 +2268,8 @@ vi.mock('../components/dialogs/ModelFallbacksDialog', async () => {
     ModelFallbacksDialog: (props: {
       models?: Array<{ baseId: string; label: string }>;
       current?: string[];
+      loading?: boolean;
+      error?: Error;
       onConfirm: (ids: string[]) => void;
     }) =>
       React.createElement(
@@ -2268,7 +2278,10 @@ vi.mock('../components/dialogs/ModelFallbacksDialog', async () => {
           'data-testid': 'fallbacks-confirm',
           'data-current-fallbacks': JSON.stringify(props.current ?? []),
           'data-models': JSON.stringify(props.models ?? []),
+          'data-loading': props.loading ? 'true' : 'false',
+          'data-error': props.error?.message ?? '',
           type: 'button',
+          disabled: props.loading || Boolean(props.error),
           onClick: () => props.onConfirm(['fast-model-x']),
         },
         'save fallbacks',
@@ -4423,6 +4436,8 @@ beforeEach(() => {
   testState.latestProvidersHookOptions = undefined;
   testState.latestScopedProvidersHookOptions = undefined;
   testState.providersByWorkspace = {};
+  testState.providersLoading = false;
+  testState.providersError = undefined;
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;

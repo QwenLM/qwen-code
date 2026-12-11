@@ -152,4 +152,31 @@ describe('ModelFallbacksDialog', () => {
     // The option buttons live inside the group.
     expect(group?.querySelectorAll('button[aria-pressed]').length).toBe(4);
   });
+
+  it('shows a loading state instead of the empty state and blocks Confirm while the catalog loads', () => {
+    const { container, props } = renderDialog({ models: [], loading: true });
+    const confirm = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.trim() === 'Confirm')!;
+    expect(confirm.disabled).toBe(true);
+    expect(container.textContent).toContain('Loading models…');
+    expect(container.textContent).not.toContain('No selectable models.');
+    act(() => confirm.click());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a catalog error as an alert and blocks Confirm', () => {
+    const { container, props } = renderDialog({
+      models: [],
+      error: new Error('catalog unavailable'),
+    });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe('catalog unavailable');
+    const confirm = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.trim() === 'Confirm')!;
+    expect(confirm.disabled).toBe(true);
+    act(() => confirm.click());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
 });
