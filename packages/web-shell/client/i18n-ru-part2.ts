@@ -762,7 +762,7 @@ export const RU_PART2: Record<
   'daemon.runtime.channelDown': 'недоступен',
   'daemon.runtime.startingUp': 'Runtime запускается...',
   'daemon.runtime.startFailed': 'Не удалось запустить Runtime',
-  'daemon.runtime.channelWorker': 'Воркер канала',
+  'daemon.runtime.channelWorker': 'Воркер каналов сообщений',
   'daemon.runtime.channelWorkerRestarts': 'Перезапуски воркера',
   'daemon.runtime.memory': 'Память (RSS / куча)',
   'daemon.transport.title': 'Транспорт',

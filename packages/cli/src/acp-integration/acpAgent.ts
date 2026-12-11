@@ -15006,6 +15006,9 @@ class QwenAgent implements Agent {
               job.cronExpr === '@wakeup'
                 ? scheduler!.cancelWakeup(taskId)
                 : scheduler!.cancelSessionCron(taskId);
+            if (deleted && job.cronExpr === '@wakeup') {
+              this.activeWorkReporter?.notifyChanged();
+            }
             debugLogger.info(
               `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
             );
