@@ -405,6 +405,10 @@ export function registerStandaloneSessionRoutes(
         const result = await deps.service.list(options);
         options.signal.throwIfAborted();
         if (res.destroyed || !res.writable) return;
+        // Express already emits a weak ETag and answers a matching
+        // If-None-Match with 304. Without this header a poller may reuse a
+        // stored list heuristically instead of revalidating it.
+        res.setHeader('Cache-Control', 'private, no-cache');
         res.status(200).json(result);
       } catch (error) {
         if (options.signal.aborted || res.destroyed) return;

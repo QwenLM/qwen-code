@@ -1038,6 +1038,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
   'workspace_input_history',
+  'workspace_input_history_metadata',
   'workspace_mcp_restart',
   // #4175 follow-up. Daemon hosts `POST /session/:id/recap` (wraps
   // core's `generateSessionRecap` for one-sentence session summaries).
@@ -1180,6 +1181,7 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'workspace_git_worktrees' &&
       f !== 'workspace_git_check_ignore' &&
       f !== 'workspace_input_history' &&
+      f !== 'workspace_input_history_metadata' &&
       f !== 'workspace_permissions' &&
       f !== 'workspace_trust' &&
       f !== 'workspace_mcp_restart' &&
@@ -1247,6 +1249,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_git_worktrees',
   'workspace_git_check_ignore',
   'workspace_input_history',
+  'workspace_input_history_metadata',
   'workspace_mcp_restart',
   'session_recap',
   'session_mod_rows',
@@ -1316,6 +1319,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'workspace_session_live_state_batch',
   'restart_recovery',
   'workspace_session_metadata',
+  'session_pr_refresh',
   'session_worktree_persistence_v1',
   'session_worktree_reset_v1',
   'session_worktree_restore_v1',
@@ -4082,6 +4086,20 @@ describe('createServeApp', () => {
           expect(predicate({})).toBe(false);
           expect(
             getAdvertisedServeFeatures(undefined, { requireAuth: true }),
+          ).toContain(feature);
+          expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
+            feature,
+          );
+          continue;
+        }
+        if (feature === 'session_pr_refresh') {
+          expect(predicate({ sessionPrRefreshAvailable: true })).toBe(true);
+          expect(predicate({ sessionPrRefreshAvailable: false })).toBe(false);
+          expect(predicate({})).toBe(false);
+          expect(
+            getAdvertisedServeFeatures(undefined, {
+              sessionPrRefreshAvailable: true,
+            }),
           ).toContain(feature);
           expect(getAdvertisedServeFeatures(undefined, {})).not.toContain(
             feature,
