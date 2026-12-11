@@ -4,12 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createWorkspaceGenerationGuard,
   WorkspaceGenerationClosedError,
 } from './workspace-registry.js';
-import { createBranchWorktreeRecoveryTracker } from './branch-worktree-recovery-tracker.js';
+import * as branchPreparation from './branch-worktree-preparation.js';
+import {
+  createBranchWorktreeRecoveryTracker,
+  runBranchWorktreeRecoveryPass,
+} from './branch-worktree-recovery-tracker.js';
 
 function createDeferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -176,5 +180,94 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     tracker.startPending();
     await tracker.drainAll();
     expect(newRun).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('runBranchWorktreeRecoveryPass', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('wires isWorktreeOccupied against bridge session effectiveCwds and fails closed on snapshot errors', async () => {
+    let observedOccupied: ((worktreePath: string) => boolean) | undefined;
+    vi.spyOn(
+      branchPreparation,
+      'recoverBranchWorktreePreparations',
+    ).mockImplementation(async (args) => {
+      observedOccupied = args.isWorktreeOccupied;
+    });
+
+    const sessions = [
+      { sessionId: 'sess-inside' },
+      { sessionId: 'sess-outside' },
+    ];
+    const effectiveCwds: Record<string, string> = {
+      'sess-inside': '/tmp/worktrees/wt-busy/subdir',
+      'sess-outside': '/tmp/worktrees/wt-other',
+    };
+    const bridge = {
+      listWorkspaceSessions: vi.fn(() => sessions),
+      getSessionExecutionSnapshot: vi.fn((sessionId: string) => {
+        if (sessionId === 'sess-throws') {
+          throw new Error('snapshot unavailable');
+        }
+        return { effectiveCwd: effectiveCwds[sessionId]! };
+      }),
+    };
+    const runtime = {
+      workspaceId: 'ws-primary',
+      workspaceCwd: '/tmp/repo-main',
+      sessionRuntimeBaseDir: '/tmp/runtime',
+      primary: true,
+      trusted: true,
+      env: {},
+    };
+    const fakeSessionService = {} as never;
+
+    await runBranchWorktreeRecoveryPass({
+      runtime: runtime as never,
+      bridge: bridge as never,
+      assertOpen: () => {},
+      createSessionService: vi.fn(async () => fakeSessionService),
+      warn: vi.fn(),
+    });
+
+    expect(observedOccupied).toBeDefined();
+    expect(observedOccupied!('/tmp/worktrees/wt-busy')).toBe(true);
+    expect(observedOccupied!('/tmp/worktrees/wt-free')).toBe(false);
+
+    // Fail-closed: if getSessionExecutionSnapshot throws for a live session,
+    // treat the candidate worktree as occupied so it is never deleted.
+    sessions.push({ sessionId: 'sess-throws' });
+    expect(observedOccupied!('/tmp/worktrees/wt-free')).toBe(true);
+  });
+
+  it('aborts before invoking recoverBranchWorktreePreparations when assertOpen throws', async () => {
+    const recoverSpy = vi
+      .spyOn(branchPreparation, 'recoverBranchWorktreePreparations')
+      .mockResolvedValue(undefined);
+    const guard = createWorkspaceGenerationGuard();
+    guard.close();
+
+    await expect(
+      runBranchWorktreeRecoveryPass({
+        runtime: {
+          workspaceId: 'ws-primary',
+          workspaceCwd: '/tmp/repo-main',
+          sessionRuntimeBaseDir: '/tmp/runtime',
+          primary: true,
+          trusted: true,
+          env: {},
+        } as never,
+        bridge: {
+          listWorkspaceSessions: () => [],
+          getSessionExecutionSnapshot: () => ({ effectiveCwd: '/tmp' }),
+        } as never,
+        assertOpen: () => guard.assertOpen(),
+        createSessionService: vi.fn(async () => ({}) as never),
+        warn: vi.fn(),
+      }),
+    ).rejects.toThrow(WorkspaceGenerationClosedError);
+    expect(recoverSpy).not.toHaveBeenCalled();
   });
 });

@@ -106,12 +106,25 @@ describe('createSharedSessionReaper', () => {
     expect(reaper.timerActive).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
 
+    // Re-activating after full idle re-arms the shared timer and logs again.
+    activeA = true;
+    reaper.notifyActive(pA);
+    expect(reaper.activeCount).toBe(1);
+    expect(reaper.timerActive).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(logs).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reapA).toHaveBeenCalledTimes(2);
+
     reaper.dispose();
   });
 
-  it('respects heterogeneous per-bridge intervals and isolates participant exceptions', async () => {
+  it('respects heterogeneous per-bridge intervals, logs and isolates participant exceptions', async () => {
     vi.useFakeTimers();
-    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    const logs: string[] = [];
+    const reaper = createSharedSessionReaper({
+      writeLine: (line) => logs.push(line),
+    });
 
     const fastReap = vi.fn(() => {
       throw new Error('boom');
@@ -140,6 +153,9 @@ describe('createSharedSessionReaper', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(fastReap).toHaveBeenCalledTimes(1);
     expect(slowReap).toHaveBeenCalledTimes(0);
+    expect(logs.some((l) => l.includes('session reaper failed: boom'))).toBe(
+      true,
+    );
 
     await vi.advanceTimersByTimeAsync(200);
     expect(fastReap).toHaveBeenCalledTimes(3);
@@ -150,11 +166,13 @@ describe('createSharedSessionReaper', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('starts standalone local reaper on demand only when sessions exist', async () => {
+  it('starts standalone local reaper on demand, logs failures, and stops cleanly on unregister', async () => {
     vi.useFakeTimers();
     const logs: string[] = [];
     let count = 0;
-    const reap = vi.fn();
+    const reap = vi.fn(() => {
+      throw new Error('local-boom');
+    });
     const controller = createBridgeSessionReaperController({
       intervalMs: 500,
       idleTimeoutMs: 1_000,
@@ -173,15 +191,45 @@ describe('createSharedSessionReaper', () => {
 
     await vi.advanceTimersByTimeAsync(500);
     expect(reap).toHaveBeenCalledTimes(1);
+    expect(
+      logs.some((l) => l.includes('session reaper failed: local-boom')),
+    ).toBe(true);
 
     count = 0;
     controller.sync();
     expect(vi.getTimerCount()).toBe(0);
 
     controller.stop();
+
+    // Shared controller stop() unregisters from SharedSessionReaper and tears down the timer.
+    const shared = createSharedSessionReaper({ writeLine: () => {} });
+    let sharedActive = true;
+    const sharedCtrl = createBridgeSessionReaperController({
+      intervalMs: 500,
+      idleTimeoutMs: 1_000,
+      sharedReaper: shared,
+      hasSessions: () => sharedActive,
+      reap: vi.fn(),
+    });
+    sharedCtrl.sync();
+    expect(shared.activeCount).toBe(1);
+    expect(shared.timerActive).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    sharedCtrl.stop();
+    expect(shared.activeCount).toBe(0);
+    expect(shared.timerActive).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Further sync() calls after stop() stay inert.
+    sharedActive = true;
+    sharedCtrl.sync();
+    expect(shared.activeCount).toBe(0);
+    expect(shared.timerActive).toBe(false);
+    shared.dispose();
   });
 
-  it('integrates with multiple AcpSessionBridge instances: 0 timers at boot, 1 shared timer when active, reaps idle sessions and stops', async () => {
+  it('integrates with multiple AcpSessionBridge instances: 0 timers at boot, 1 shared timer across 2 active bridges, reaps idle sessions and stops', async () => {
     vi.useFakeTimers();
     const logs: string[] = [];
     const sharedSessionReaper = createSharedSessionReaper({
@@ -200,26 +248,38 @@ describe('createSharedSessionReaper', () => {
     );
 
     try {
-      // Zero sessions across all 5 bridges -> zero timers, zero startup logs.
+      // Zero sessions across all 5 bridges -> zero reaper timers, zero startup logs.
+      const baselineTimers = vi.getTimerCount();
       expect(sharedSessionReaper.activeCount).toBe(0);
       expect(sharedSessionReaper.timerActive).toBe(false);
       expect(logs).toEqual([]);
 
-      // Spawn a session on bridge 2 only -> activates the single shared timer.
+      // Spawn sessions on two distinct bridges -> exactly ONE shared reaper timer is added.
+      await bridges[1]!.spawnOrAttach({
+        workspaceCwd: '/tmp/reaper-ws-1',
+        sessionScope: 'thread',
+      });
+      const timersAfterFirstBridge = vi.getTimerCount();
+      expect(timersAfterFirstBridge).toBe(baselineTimers + 1);
+
       await bridges[2]!.spawnOrAttach({
         workspaceCwd: '/tmp/reaper-ws-2',
         sessionScope: 'thread',
       });
+      expect(bridges[1]!.sessionCount).toBe(1);
       expect(bridges[2]!.sessionCount).toBe(1);
-      expect(sharedSessionReaper.activeCount).toBe(1);
+      expect(sharedSessionReaper.activeCount).toBe(2);
       expect(sharedSessionReaper.timerActive).toBe(true);
+      expect(vi.getTimerCount()).toBe(baselineTimers + 1);
       expect(logs).toHaveLength(1);
 
-      // Advance past idle threshold -> bridge 2's session is reaped and timer auto-stops.
+      // Advance past idle threshold -> both bridges' idle sessions are reaped and shared timer stops.
       await vi.advanceTimersByTimeAsync(4_000);
+      expect(bridges[1]!.sessionCount).toBe(0);
       expect(bridges[2]!.sessionCount).toBe(0);
       expect(sharedSessionReaper.activeCount).toBe(0);
       expect(sharedSessionReaper.timerActive).toBe(false);
+      expect(vi.getTimerCount()).toBe(baselineTimers);
     } finally {
       await Promise.all(bridges.map((b) => b.shutdown()));
       sharedSessionReaper.dispose();

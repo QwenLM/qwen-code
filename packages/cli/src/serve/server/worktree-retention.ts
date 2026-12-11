@@ -1426,7 +1426,6 @@ export function startWorktreeRetention(
   intervalMsOrOptions:
     | number
     | StartWorktreeRetentionOptions = RETENTION_INTERVAL_MS,
-  options?: StartWorktreeRetentionOptions,
 ): WorktreeRetentionController {
   const intervalMs =
     typeof intervalMsOrOptions === 'number'
@@ -1435,7 +1434,7 @@ export function startWorktreeRetention(
   const resolvedOptions =
     intervalMsOrOptions !== null && typeof intervalMsOrOptions === 'object'
       ? intervalMsOrOptions
-      : options;
+      : undefined;
   writeStderrLine(
     `qwen serve: worktree retention scheduler start workspace=${safeLogValue(runtime.workspaceCwd)}`,
   );

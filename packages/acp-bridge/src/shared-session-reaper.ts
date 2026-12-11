@@ -88,8 +88,9 @@ export function createSharedSessionReaper(
       state.lastTickAt = now;
       try {
         participant.reap();
-      } catch {
-        // Isolate per-bridge reaper failures so sibling workspaces still run.
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        writeLine(`qwen serve: session reaper failed: ${message}`);
       }
       if (!participant.hasSessions()) {
         active.delete(participant);
@@ -249,7 +250,13 @@ export function createBridgeSessionReaperController(opts: {
           stopLocal();
           return;
         }
-        opts.reap();
+        try {
+          opts.reap();
+        } catch (error: unknown) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          writeLine(`qwen serve: session reaper failed: ${message}`);
+        }
         if (!opts.hasSessions()) {
           stopLocal();
         }

@@ -515,7 +515,11 @@ describe('worktree retention startup initialDelayMs backoff', () => {
 
     try {
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
-      await vi.advanceTimersByTimeAsync(499);
+      // Stopping one of two backed-off registrations keeps the recurring
+      // interval unarmed until the remaining registration's backoff elapses.
+      await vi.advanceTimersByTimeAsync(200);
+      await regB.stop();
+      await vi.advanceTimersByTimeAsync(299);
       expect(discoverScopes).not.toHaveBeenCalled();
       expect(runSweepA).not.toHaveBeenCalled();
       expect(runSweepB).not.toHaveBeenCalled();
@@ -523,7 +527,7 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(discoverScopes).toHaveBeenCalledTimes(1);
       expect(runSweepA).toHaveBeenCalledTimes(1);
-      expect(runSweepB).toHaveBeenCalledTimes(1);
+      expect(runSweepB).not.toHaveBeenCalled();
 
       // Recurring interval starts after the startup backoff completes.
       await vi.advanceTimersByTimeAsync(50);
@@ -535,7 +539,7 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(0);
   });
 
-  it('bypasses startup backoff immediately on manual trigger or initialDelayMs: 0 registration', async () => {
+  it('clears startup backoff without a duplicate firing on manual trigger and isolates per-registration backoff on dynamic delay-0 adds', async () => {
     vi.useFakeTimers();
     const runtimeA = makeFakeRuntime('/tmp/backoff-trigger-a', true);
     const registry = createWorkspaceRegistry([runtimeA]);
@@ -564,21 +568,27 @@ describe('worktree retention startup initialDelayMs backoff', () => {
         runSweep: runSweepA,
       },
       { discoverScopes, snapshotPruneIntervalMs: 60_000 },
-      { initialDelayMs: 30_000 },
+      { initialDelayMs: 500 },
     );
 
     try {
       expect(discoverScopes).not.toHaveBeenCalled();
       expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
-      await Promise.resolve();
-      await Promise.resolve();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(discoverScopes).toHaveBeenCalledTimes(1);
+      expect(runSweepA).toHaveBeenCalledTimes(1);
+
+      // Advancing past the canceled 500ms initialDelayMs must NOT trigger a
+      // stray second sweep before the 60s recurring interval.
+      await vi.advanceTimersByTimeAsync(1_000);
       expect(discoverScopes).toHaveBeenCalledTimes(1);
       expect(runSweepA).toHaveBeenCalledTimes(1);
     } finally {
       await regA.stop();
     }
 
-    // Dynamic registration with initialDelayMs: 0 also cancels an active backoff.
+    // Dynamic registration with initialDelayMs: 0 runs immediately for itself
+    // WITHOUT cutting short an existing startup workspace's backoff window.
     const runtimeB = makeFakeRuntime('/tmp/backoff-dyn-a', true);
     const runtimeC = makeFakeRuntime('/tmp/backoff-dyn-b', false);
     const registry2 = createWorkspaceRegistry([runtimeB, runtimeC]);
@@ -611,7 +621,7 @@ describe('worktree retention startup initialDelayMs backoff', () => {
         runSweep: sweepB,
       },
       { discoverScopes: discover2, snapshotPruneIntervalMs: 60_000 },
-      { initialDelayMs: 30_000 },
+      { initialDelayMs: 500 },
     );
     const regC = registerWorkspaceRetention(
       registry2,
@@ -632,8 +642,15 @@ describe('worktree retention startup initialDelayMs backoff', () => {
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(discover2).toHaveBeenCalledTimes(1);
-      expect(sweepB).toHaveBeenCalledTimes(1);
       expect(sweepC).toHaveBeenCalledTimes(1);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(499);
+      expect(sweepB).not.toHaveBeenCalled();
+
+      // Once B's 500ms backoff elapses, B sweeps on schedule.
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sweepB).toHaveBeenCalledTimes(1);
     } finally {
       await regB.stop();
       await regC.stop();

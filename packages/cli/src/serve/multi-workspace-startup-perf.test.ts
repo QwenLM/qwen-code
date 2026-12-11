@@ -29,9 +29,16 @@ vi.mock('node:fs', async (importOriginal) => {
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+// Pre-warm lazy modules dynamically imported by runQwenServe so Vitest
+// transforms them during collect rather than inside the first test's timeout.
+import './server.js';
+import './core-runtime.js';
+import './workspace-service/index.js';
+import '../config/settings.js';
 import * as branchPreparation from './branch-worktree-preparation.js';
 import * as workspaceSkillsStatus from './workspace-skills-status.js';
 import * as workspaceProvidersStatus from './workspace-providers-status.js';
+import * as worktreeRetention from './server/worktree-retention.js';
 import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
 import { runQwenServe } from './run-qwen-serve.js';
 
@@ -262,6 +269,72 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
       recoveryRelease.resolve();
       await handle.close().catch(() => {});
       throw err;
+    }
+  });
+
+  it('threads DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS into startup retention registration and honors deps override', async () => {
+    const ws = path.join(tmpRoot, 'ws-retention-delay');
+    fs.mkdirSync(ws, { recursive: true });
+    const startRetentionSpy = vi.spyOn(
+      worktreeRetention,
+      'startWorktreeRetention',
+    );
+
+    const hDefault = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: ws,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        trustedWorkspace: true,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-ret-default'),
+      },
+    );
+    try {
+      await hDefault.runtimeReady;
+      expect(startRetentionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceCwd: ws }),
+        expect.anything(),
+        expect.anything(),
+        {
+          initialDelayMs:
+            worktreeRetention.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS,
+        },
+      );
+    } finally {
+      await hDefault.close();
+    }
+
+    startRetentionSpy.mockClear();
+    const hCustom = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: ws,
+        serveWebShell: false,
+      },
+      {
+        preheatBridge: false,
+        trustedWorkspace: true,
+        worktreeRetentionInitialDelayMs: 250,
+        daemonLogBaseDir: path.join(tmpRoot, 'logs-ret-custom'),
+      },
+    );
+    try {
+      await hCustom.runtimeReady;
+      expect(startRetentionSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ workspaceCwd: ws }),
+        expect.anything(),
+        expect.anything(),
+        { initialDelayMs: 250 },
+      );
+    } finally {
+      await hCustom.close();
     }
   });
 });

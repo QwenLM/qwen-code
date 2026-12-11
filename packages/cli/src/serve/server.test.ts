@@ -57912,8 +57912,9 @@ describe('Deferred #17502 review pins (issue #17554, follow-up 4)', () => {
     );
   }, 15_000);
 
-  it('reports an interval that survives a nested restore hook', () => {
+  it('reports an interval that survives a nested restore hook', async () => {
     createServeApp(baseOpts);
+    await stopCreatedApps();
     // This describe's afterEach restores mocks before the module-level guard
     // runs. Simulate that ordering: the guard must observe timers through its
     // own wrappers, not through restored spy history. The interval is real

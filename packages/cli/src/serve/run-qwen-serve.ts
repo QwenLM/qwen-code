@@ -2260,6 +2260,12 @@ export interface RunQwenServeDeps {
    */
   fsAuditEmit?: (event: BridgeEvent) => void;
   /**
+   * Startup backoff in ms before the first background worktree retention sweep.
+   * Production defaults to 30000 (30 s); tests/embedders may pass `0` or a
+   * shorter delay to trigger immediately.
+   */
+  worktreeRetentionInitialDelayMs?: number;
+  /**
    * Lightweight settings summary already loaded by the serve fast path.
    * Reusing it avoids a second pre-listen settings/env scan.
    */
@@ -5516,6 +5522,7 @@ async function runQwenServeImpl(
         }`,
       );
     }
+    await branchWorktreeRecoveryTracker.drainAll();
     sharedSessionReaper?.dispose();
     const buildSharedSessionReaper = runtime.createSharedSessionReaper();
     sharedSessionReaper = buildSharedSessionReaper;
@@ -9040,10 +9047,12 @@ async function runQwenServeImpl(
           runtime
             .getWorkspaceRuntimeCoordinatorIfSupported(runtimeToDrain)
             ?.dispose();
-          await branchWorktreeRecoveryTracker.drainWorkspace(
-            runtimeToDrain.workspaceCwd,
-            runtimeToDrain.generationGuard,
-          );
+          if (runtimeToDrain.generationGuard) {
+            await branchWorktreeRecoveryTracker.drainWorkspace(
+              runtimeToDrain.workspaceCwd,
+              runtimeToDrain.generationGuard,
+            );
+          }
           const containmentErrors: Error[] = [];
           try {
             await workspaceVoiceCoordinator.disposeRuntime(
@@ -9418,7 +9427,7 @@ async function runQwenServeImpl(
       inFlightTracker,
       workspace: workspaceService,
       worktreeRetentionInitialDelayMs:
-        opts.worktreeRetentionInitialDelayMs ??
+        deps.worktreeRetentionInitialDelayMs ??
         runtime.DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS,
       // Reverse tool channel (#5626): the SAME registry wired into `bridge` above,
       // so the WS provider and the child-answering bridge share one sender map.

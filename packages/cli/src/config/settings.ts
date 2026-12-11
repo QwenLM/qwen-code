@@ -1582,25 +1582,36 @@ function loadAndMigrateSettingsFile(params: {
   return { settings: {} };
 }
 
-/**
- * Reads, migrates, and resolves the workspace-independent settings layers
- * once so multi-workspace startup loops can reuse them via
- * `LoadSettingsOptions.globalLayersSnapshot`.
- */
-export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot {
-  preResolveHomeEnvOverrides();
-  const operatorSandboxSettings = readOperatorSandboxSettings();
+function readAndResolveGlobalLayers(snapshotOf?: {
+  readonly environment: Readonly<NodeJS.ProcessEnv>;
+}): GlobalSettingsLayersSnapshot {
+  const snapshot = snapshotOf !== undefined;
+  const snapshotEnvironment = snapshotOf?.environment;
+  // Apply any QWEN_HOME / QWEN_RUNTIME_DIR set in user-level `.env` files
+  // BEFORE any code reads a path derived from them. After this call, the
+  // lazy `getUserSettingsPath()` / `Storage.getGlobalQwenDir()` getters
+  // return the post-bootstrap value.
+  if (!snapshot) preResolveHomeEnvOverrides();
+  // A malformed operator file cannot silently reset a confinement policy.
+  // Validate literals before environment substitution and corruption recovery.
+  const operatorSandboxSettings = snapshot ? {} : readOperatorSandboxSettings();
   const operatorSandbox = operatorSandboxSettings.tools?.executionSandbox;
-  const userSettingsPath = getUserSettingsPath();
-  const qwenHomeRedirectWarning =
-    detectQwenHomeRedirectWithoutMigration(userSettingsPath);
-  const systemSettingsPath = getSystemSettingsPath();
-  const systemDefaultsPath = getSystemDefaultsPath();
+  const userSettingsPath = snapshot
+    ? path.join(getGlobalQwenDirLite(snapshotEnvironment), 'settings.json')
+    : getUserSettingsPath();
+  const qwenHomeRedirectWarning = snapshot
+    ? null
+    : detectQwenHomeRedirectWithoutMigration(userSettingsPath);
+  const systemSettingsPath = getSystemSettingsPath(snapshotEnvironment);
+  const systemDefaultsPath = getSystemDefaultsPath(snapshotEnvironment);
+  // The home directory may not exist (e.g. a container user created without
+  // `-m`); fall back to the unresolved path so the home-vs-workspace comparison
+  // still works.
   let realHomeDir = path.resolve(homedir());
   try {
     realHomeDir = resolveHomeDirectory();
   } catch (_e) {
-    // Match readSettingsLayers(): fall back to unresolved homedir if missing.
+    // This is okay. The path might not exist yet, and that's a valid state.
   }
 
   const settingsErrors: SettingsError[] = [];
@@ -1608,7 +1619,7 @@ export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot
     loadAndMigrateSettingsFile({
       filePath,
       scope,
-      snapshot: false,
+      snapshot,
       operatorSandbox,
       opts: {},
       realWorkspaceDir: realHomeDir,
@@ -1628,10 +1639,16 @@ export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot
   );
   const userOriginalSettings = structuredClone(userResult.settings);
 
-  const homeEnvFallback = getHomeEnvFallbackVars((message) =>
-    debugLogger.warn(message),
-  );
-  const resolveOptions = { processEnvFallback: true };
+  // Resolve ${VAR} placeholders in settings using home .env as fallback.
+  // getHomeEnvFallbackVars() excludes keys already in process.env, so
+  // effective precedence is: process.env > home .env > unresolved placeholder.
+  // A snapshot environment is the environment of the session hosts it
+  // describes and carries the user-level `.env` values its runtime applied, so
+  // it is the only source, read as a host spawned with it sees it.
+  const homeEnvFallback = snapshotOf
+    ? spawnedEnvironmentView(snapshotOf.environment)
+    : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
+  const resolveOptions = { processEnvFallback: !snapshot };
   const systemSettings = resolveEnvVarsInObjectWithHooks(
     systemResult.settings,
     homeEnvFallback,
@@ -1654,6 +1671,12 @@ export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot
     userSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
   }
 
+  // For the initial trust check we can only use the scopes that do not need
+  // the decision being computed. `system-defaults` participates so an operator
+  // enabling `security.folderTrust` there reaches the same "trust enabled"
+  // answer the final merged settings (and `loadCliConfig`'s `trustedFolder`)
+  // use; the workspace scope stays out, since a workspace file that only a
+  // trusted workspace may contribute cannot decide its own trust.
   const initialTrustCheckSettings = mergeTrustCheckSettings(
     systemDefaultSettings,
     userSettings,
@@ -1691,6 +1714,15 @@ export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot
   };
 }
 
+/**
+ * Reads, migrates, and resolves the workspace-independent settings layers
+ * once so multi-workspace startup loops can reuse them via
+ * `LoadSettingsOptions.globalLayersSnapshot`.
+ */
+export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot {
+  return readAndResolveGlobalLayers();
+}
+
 function readSettingsLayers(
   workspaceDir: string,
   opts: LoadSettingsOptions,
@@ -1700,41 +1732,16 @@ function readSettingsLayers(
   // step below that writes a file or `process.env` must be skipped when
   // `snapshot` is set; the snapshot tests compare the whole tree to hold it.
   const snapshot = snapshotOf !== undefined;
-  const snapshotEnvironment = snapshotOf?.environment;
-  const globalSnapshot = !snapshot ? opts.globalLayersSnapshot : undefined;
-  // Apply any QWEN_HOME / QWEN_RUNTIME_DIR set in user-level `.env` files
-  // BEFORE any code reads a path derived from them. After this call, the
-  // lazy `getUserSettingsPath()` / `Storage.getGlobalQwenDir()` getters
-  // return the post-bootstrap value.
-  if (!snapshot && !globalSnapshot) preResolveHomeEnvOverrides();
-  // A malformed operator file cannot silently reset a confinement policy.
-  // Validate literals before environment substitution and corruption recovery.
-  const operatorSandbox = snapshot
-    ? undefined
-    : globalSnapshot
-      ? globalSnapshot.operatorSandboxSettings.tools?.executionSandbox
-      : readOperatorSandboxSettings().tools?.executionSandbox;
-  const userSettingsPath = snapshot
-    ? path.join(getGlobalQwenDirLite(snapshotEnvironment), 'settings.json')
-    : (globalSnapshot?.user.path ?? getUserSettingsPath());
-  const qwenHomeRedirectWarning = snapshot
-    ? null
-    : globalSnapshot
-      ? globalSnapshot.qwenHomeRedirectWarning
-      : detectQwenHomeRedirectWithoutMigration(userSettingsPath);
-
-  let systemSettings: Settings = {};
-  let systemDefaultSettings: Settings = {};
-  let userSettings: Settings = {};
-  let workspaceSettings: Settings = {};
-  const settingsErrors: SettingsError[] = globalSnapshot
-    ? [...globalSnapshot.errors]
-    : [];
-  const systemSettingsPath =
-    globalSnapshot?.system.path ?? getSystemSettingsPath(snapshotEnvironment);
-  const systemDefaultsPath =
-    globalSnapshot?.systemDefaults.path ??
-    getSystemDefaultsPath(snapshotEnvironment);
+  const reusedGlobalSnapshot = !snapshot
+    ? opts.globalLayersSnapshot
+    : undefined;
+  const globalLayers =
+    reusedGlobalSnapshot ?? readAndResolveGlobalLayers(snapshotOf);
+  const operatorSandbox =
+    globalLayers.operatorSandboxSettings.tools?.executionSandbox;
+  const { qwenHomeRedirectWarning, realHomeDir, initialTrustCheckSettings } =
+    globalLayers;
+  const settingsErrors: SettingsError[] = [...globalLayers.errors];
   const migratedInMemoryScopes = new Set<SettingScope>();
 
   // Resolve paths to their canonical representation to handle symlinks
@@ -1748,47 +1755,9 @@ function readSettingsLayers(
     // This is okay. The path might not exist yet, and that's a valid state.
   }
 
-  // The home directory may not exist (e.g. a container user created without
-  // `-m`); like the workspace path above, that's a valid state. Fall back to
-  // the unresolved path so the home-vs-workspace comparison still works.
-  let realHomeDir = globalSnapshot?.realHomeDir ?? path.resolve(homedir());
-  if (!globalSnapshot) {
-    try {
-      realHomeDir = resolveHomeDirectory();
-    } catch (_e) {
-      // This is okay. The path might not exist yet, and that's a valid state.
-    }
-  }
-
   const workspaceSettingsPath = new Storage(
     workspaceDir,
   ).getWorkspaceSettingsPath();
-
-  const loadAndMigrate = (
-    filePath: string,
-    scope: SettingScope,
-  ): LoadedScopeFileResult =>
-    loadAndMigrateSettingsFile({
-      filePath,
-      scope,
-      snapshot,
-      operatorSandbox,
-      opts,
-      realWorkspaceDir,
-      settingsErrors,
-    });
-
-  let systemOriginalSettings: Settings;
-  let systemDefaultsOriginalSettings: Settings;
-  let userOriginalSettings: Settings;
-  let systemRawJson: string | undefined;
-  let systemDefaultsRawJson: string | undefined;
-  let userRawJson: string | undefined;
-  let systemMigrationWarnings: readonly string[];
-  let systemDefaultsMigrationWarnings: readonly string[];
-  let userMigrationWarnings: readonly string[];
-  let homeEnvFallback: Record<string, string>;
-  let initialTrustCheckSettings: Settings;
 
   let workspaceResult: LoadedScopeFileResult = {
     settings: {} as Settings,
@@ -1796,121 +1765,55 @@ function readSettingsLayers(
   };
   const workspaceSettingsActive =
     !opts.skipWorkspaceSettings && realWorkspaceDir !== realHomeDir;
-  if (globalSnapshot) {
-    if (workspaceSettingsActive) {
-      workspaceResult = loadAndMigrate(
-        workspaceSettingsPath,
-        SettingScope.Workspace,
-      );
-    }
-    systemSettings = structuredClone(globalSnapshot.system.settings);
-    systemOriginalSettings = structuredClone(
-      globalSnapshot.system.originalSettings,
-    );
-    systemRawJson = globalSnapshot.system.rawJson;
-    systemMigrationWarnings = globalSnapshot.system.migrationWarnings;
-
-    systemDefaultSettings = structuredClone(
-      globalSnapshot.systemDefaults.settings,
-    );
-    systemDefaultsOriginalSettings = structuredClone(
-      globalSnapshot.systemDefaults.originalSettings,
-    );
-    systemDefaultsRawJson = globalSnapshot.systemDefaults.rawJson;
-    systemDefaultsMigrationWarnings =
-      globalSnapshot.systemDefaults.migrationWarnings;
-
-    userSettings = structuredClone(globalSnapshot.user.settings);
-    userOriginalSettings = structuredClone(
-      globalSnapshot.user.originalSettings,
-    );
-    userRawJson = globalSnapshot.user.rawJson;
-    userMigrationWarnings = globalSnapshot.user.migrationWarnings;
-
-    homeEnvFallback = globalSnapshot.homeEnvFallback as Record<string, string>;
-    initialTrustCheckSettings = globalSnapshot.initialTrustCheckSettings;
-  } else {
-    const systemResult = loadAndMigrate(
-      systemSettingsPath,
-      SettingScope.System,
-    );
-    const systemDefaultsResult = loadAndMigrate(
-      systemDefaultsPath,
-      SettingScope.SystemDefaults,
-    );
-    const userResult = loadAndMigrate(userSettingsPath, SettingScope.User);
-
-    if (workspaceSettingsActive) {
-      workspaceResult = loadAndMigrate(
-        workspaceSettingsPath,
-        SettingScope.Workspace,
-      );
-    }
-
-    systemOriginalSettings = structuredClone(systemResult.settings);
-    systemDefaultsOriginalSettings = structuredClone(
-      systemDefaultsResult.settings,
-    );
-    userOriginalSettings = structuredClone(userResult.settings);
-    systemRawJson = systemResult.rawJson;
-    systemDefaultsRawJson = systemDefaultsResult.rawJson;
-    userRawJson = userResult.rawJson;
-    systemMigrationWarnings = systemResult.migrationWarnings ?? [];
-    systemDefaultsMigrationWarnings =
-      systemDefaultsResult.migrationWarnings ?? [];
-    userMigrationWarnings = userResult.migrationWarnings ?? [];
-
-    // Resolve ${VAR} placeholders in settings using home .env as fallback.
-    // getHomeEnvFallbackVars() excludes keys already in process.env, so
-    // effective precedence is: process.env > home .env > unresolved placeholder.
-    // The resolver checks customEnv before process.env, but since customEnv
-    // never contains a process.env key, process.env always wins.
-    // A snapshot environment is the environment of the session hosts it
-    // describes and carries the user-level `.env` values its runtime applied, so
-    // it is the only source, read as a host spawned with it sees it.
-    homeEnvFallback = snapshotOf
-      ? spawnedEnvironmentView(snapshotOf.environment)
-      : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
-    const resolveOptions = { processEnvFallback: !snapshot };
-    systemSettings = resolveEnvVarsInObjectWithHooks(
-      systemResult.settings,
-      homeEnvFallback,
-      resolveOptions,
-    );
-    systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
-      systemDefaultsResult.settings,
-      homeEnvFallback,
-      resolveOptions,
-    );
-    userSettings = resolveEnvVarsInObjectWithHooks(
-      userResult.settings,
-      homeEnvFallback,
-      resolveOptions,
-    );
-
-    // Support legacy theme names
-    if (userSettings.ui?.theme === 'VS') {
-      userSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
-    } else if (userSettings.ui?.theme === 'VS2015') {
-      userSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
-    }
-
-    // For the initial trust check we can only use the scopes that do not need
-    // the decision being computed. `system-defaults` participates so an operator
-    // enabling `security.folderTrust` there reaches the same "trust enabled"
-    // answer the final merged settings (and `loadCliConfig`'s `trustedFolder`)
-    // use; the workspace scope stays out, since a workspace file that only a
-    // trusted workspace may contribute cannot decide its own trust.
-    initialTrustCheckSettings = mergeTrustCheckSettings(
-      systemDefaultSettings,
-      userSettings,
-      systemSettings,
-    );
+  if (workspaceSettingsActive) {
+    workspaceResult = loadAndMigrateSettingsFile({
+      filePath: workspaceSettingsPath,
+      scope: SettingScope.Workspace,
+      snapshot,
+      operatorSandbox,
+      opts,
+      realWorkspaceDir,
+      settingsErrors,
+    });
   }
+
+  const cloneScope = (scope: GlobalSettingsScopeSnapshot) =>
+    reusedGlobalSnapshot
+      ? {
+          settings: structuredClone(scope.settings),
+          originalSettings: structuredClone(scope.originalSettings),
+        }
+      : {
+          settings: scope.settings,
+          originalSettings: scope.originalSettings,
+        };
+  const systemScope = cloneScope(globalLayers.system);
+  const systemDefaultsScope = cloneScope(globalLayers.systemDefaults);
+  const userScope = cloneScope(globalLayers.user);
+  const systemSettings = systemScope.settings;
+  const systemOriginalSettings = systemScope.originalSettings;
+  const systemRawJson = globalLayers.system.rawJson;
+  const systemMigrationWarnings = globalLayers.system.migrationWarnings;
+  const systemSettingsPath = globalLayers.system.path;
+  const systemDefaultSettings = systemDefaultsScope.settings;
+  const systemDefaultsOriginalSettings = systemDefaultsScope.originalSettings;
+  const systemDefaultsRawJson = globalLayers.systemDefaults.rawJson;
+  const systemDefaultsMigrationWarnings =
+    globalLayers.systemDefaults.migrationWarnings;
+  const systemDefaultsPath = globalLayers.systemDefaults.path;
+  const userSettings = userScope.settings;
+  const userOriginalSettings = userScope.originalSettings;
+  const userRawJson = globalLayers.user.rawJson;
+  const userMigrationWarnings = globalLayers.user.migrationWarnings;
+  const userSettingsPath = globalLayers.user.path;
+  const homeEnvFallback = globalLayers.homeEnvFallback as Record<
+    string,
+    string
+  >;
 
   const workspaceOriginalSettings = structuredClone(workspaceResult.settings);
   const resolveOptions = { processEnvFallback: !snapshot };
-  workspaceSettings = resolveEnvVarsInObjectWithHooks(
+  const workspaceSettings = resolveEnvVarsInObjectWithHooks(
     workspaceResult.settings,
     homeEnvFallback,
     resolveOptions,

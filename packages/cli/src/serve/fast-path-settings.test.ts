@@ -32,8 +32,8 @@ import * as path from 'node:path';
 import {
   loadServeFastPathSettings,
   readServeFastPathGlobalScopesSnapshot,
+  resetServeFastPathHomeEnvBootstrapForTesting,
 } from './fast-path-settings.js';
-import { resetHomeEnvBootstrapForTesting } from '../config/environment.js';
 
 describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
   let tmpRoot: string;
@@ -63,8 +63,12 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
       tmpRoot,
       'missing-defaults.json',
     );
-    process.env['FP_SNAP_DEMO_VAR'] = 'resolved-from-env';
-    resetHomeEnvBootstrapForTesting();
+    delete process.env['FP_SNAP_DEMO_VAR'];
+    fs.writeFileSync(
+      path.join(qwenHome, '.env'),
+      'FP_SNAP_DEMO_VAR=resolved-from-home-dotenv\n',
+    );
+    resetServeFastPathHomeEnvBootstrapForTesting();
   });
 
   afterEach(() => {
@@ -79,7 +83,7 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
     else process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] = savedSysDefaults;
     if (savedDemoVar === undefined) delete process.env['FP_SNAP_DEMO_VAR'];
     else process.env['FP_SNAP_DEMO_VAR'] = savedDemoVar;
-    resetHomeEnvBootstrapForTesting();
+    resetServeFastPathHomeEnvBootstrapForTesting();
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   });
 
@@ -143,6 +147,11 @@ describe('loadServeFastPathSettings globalScopesSnapshot reuse', () => {
     expect(readsAfterAllWorkspaces).toBe(readsAfterSnapshot);
     expect(readsAfterAllWorkspaces).toBeLessThan(readsWithoutSnapshot);
     expect(withSnapshot).toEqual(withoutSnapshot);
+    // Untrusted workspace (i = 1) falls back to user context.fileName resolved
+    // from QWEN_HOME/.env (not process.env), pinning homeEnvFallback propagation.
+    expect(withSnapshot[1]?.context?.fileName).toBe(
+      'resolved-from-home-dotenv',
+    );
   });
 
   it('keeps default calls without globalScopesSnapshot reading fresh edits from disk', () => {

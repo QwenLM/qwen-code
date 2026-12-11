@@ -51,12 +51,12 @@ export interface BranchWorktreeRecoveryTracker {
   /** Starts all scheduled-but-unstarted entries in the background. */
   startPending(): void;
   /**
-   * Cancels unstarted entries for `workspaceCwd` (optionally scoped to one
-   * generation guard) and awaits any in-flight recovery pass to settle.
+   * Cancels unstarted entries for `workspaceCwd` scoped to `generationGuard`
+   * and awaits any in-flight recovery pass to settle.
    */
   drainWorkspace(
     workspaceCwd: string,
-    generationGuard?: RecoveryGuard,
+    generationGuard: RecoveryGuard,
   ): Promise<void>;
   /**
    * Cancels all unstarted entries and awaits every in-flight recovery pass to
@@ -173,9 +173,9 @@ export function createBranchWorktreeRecoveryTracker(options?: {
     async drainWorkspace(workspaceCwd, generationGuard) {
       const set = entriesByWorkspace.get(workspaceCwd);
       if (!set) return;
-      const matching = generationGuard
-        ? Array.from(set).filter((e) => e.generationGuard === generationGuard)
-        : Array.from(set);
+      const matching = Array.from(set).filter(
+        (e) => e.generationGuard === generationGuard,
+      );
       await drainEntries(matching);
     },
 
