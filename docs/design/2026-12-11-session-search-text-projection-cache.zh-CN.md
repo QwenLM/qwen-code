@@ -230,11 +230,11 @@
   拒绝；LF、CRLF、单独 CR、无结尾换行、跨越多个 256 KiB 读块的记录，以及恰好落在
   `READ_BUF - 1` / `READ_BUF` 边界的 CRLF 的精确偏移；保留首个命中同时完整抽取；
   跳过非可搜索与 subtype 记录；hit/append/行中边界/truncate/inode 交换/原地改写的
-  判定；`create_new_nofollow` 拒绝已有文件与临时路径软链；`.qst` 处软链被替换且其
-  目标未被触碰；超大投影与 > 64 KiB 属主串被拒绝；增量 16 MiB 上限中止写入 `QSS1`
-  跳过标记（`parse_header` 拒绝、`build-search-text` 零字节跳过）；构建预算跳过
-  最新条目并在后续调用继续推进；单文件 `oversize` 上报；多线程下确定性 mtime 降序
-  原始槽位分配。
+  判定；`create_new_nofollow` 拒绝已有文件、活软链与悬空软链（含权限 `0600` 正向
+  对照）；`.qst` 处软链被替换且其目标未被触碰；超大投影与 > 64 KiB 属主串被拒绝；
+  增量 16 MiB 上限中止写入 80 字节 `QSS1` 跳过标记（`parse_header` 拒绝、
+  `build-search-text` 零字节跳过）；构建预算跳过最新条目并在后续调用继续推进；单文件
+  `oversize` 上报；多线程下确定性 mtime 降序原始槽位分配。
 - 一条 Rust parity 用例断言：在多样语料（CJK、希腊词尾 sigma、`İ`、Kelvin 符号、
   转义引号、孤立代理项、`displayText`、hook context、subtype、多 part 与跨 part
   查询）上，raw 折叠报告的每个命中都在投影折叠中存活，并对检查次数、命中次数、不同

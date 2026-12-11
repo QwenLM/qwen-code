@@ -295,14 +295,14 @@ and ignores exit codes so it never gates or retires the helper binary.
   and CRLF split across the exact `READ_BUF - 1` / `READ_BUF` boundary;
   first-hit retention with full extraction; non-searchable and subtype records
   skipped; hit/append/mid-line-boundary/truncate/inode-swap/in-place-rewrite
-  classification; `create_new_nofollow` refusing existing files and symlinks
-  planted at the predictable temp path; planted symlink at `.qst` replaced
-  without touching its target; oversized projections and owners > 64 KiB
-  refused; incremental 16 MiB cap abort writing `QSS1` skip markers that
-  `parse_header` refuses while `build-search-text` skips with 0 bytes; build
-  budget skipping current entries and resuming across runs; single-file
-  `oversize` reporting; deterministic mtime-desc raw-slot assignment under
-  parallel workers.
+  classification; `create_new_nofollow` refusing existing files, live symlinks,
+  and dangling symlinks (with mode `0600` positive control); planted symlink at
+  `.qst` replaced without touching its target; oversized projections and owners
+  > 64 KiB refused; incremental 16 MiB cap abort writing 80-byte `QSS1` skip
+  > markers that `parse_header` refuses while `build-search-text` skips with 0
+  > bytes; build budget skipping current entries and resuming across runs;
+  > single-file `oversize` reporting; deterministic mtime-desc raw-slot assignment
+  > under parallel workers.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
   subtype, multi-part, and cross-part queries) every match the raw fold reports

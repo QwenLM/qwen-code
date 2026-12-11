@@ -744,7 +744,11 @@ fn classify(
         && h.stamp.mtime_secs == stamp.mtime_secs
         && h.stamp.mtime_nanos == stamp.mtime_nanos
     {
-        return Loaded::Hit;
+        return if validate_entries_framing(raw, &h) {
+            Loaded::Hit
+        } else {
+            Loaded::Miss
+        };
     }
     if h.stamp.size == 0 || stamp.size <= h.stamp.size {
         return Loaded::Miss;
@@ -1664,6 +1668,44 @@ mod tests {
             good.ino,
             &good.stamp
         ));
+
+        // End-to-end healing: a valid-SHA-256 sidecar with trailing garbage
+        // bytes must be rebuilt (healed) by `run_build_search_text`, not
+        // skipped as `Loaded::Hit`.
+        let dir = temp_dir("heal-framing");
+        let chats = dir.join("chats");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+        let id = sid(88);
+        let name = format!("{id}.jsonl");
+        let body = format!("{}\n", record(&id, "user", "healed framing needle"));
+        fs::write(chats.join(&name), &body).unwrap();
+        let candidates = enumerate_search_candidates(&chats, 10).unwrap().unwrap();
+        assert_eq!(
+            run_build_search_text(&chats, &candidates, 1, 1024 * 1024, &cache).built,
+            1
+        );
+        let sidecar_path = cache_path(&cache, &name);
+        let mut corrupt = fs::read(&sidecar_path).unwrap();
+        let trim_end = corrupt.len() - 32;
+        corrupt.truncate(trim_end);
+        corrupt.push(0xAA);
+        let sum = digest(&corrupt);
+        corrupt.extend_from_slice(&sum);
+        fs::write(&sidecar_path, &corrupt).unwrap();
+        assert_eq!(
+            run_build_search_text(&chats, &candidates, 1, 1024 * 1024, &cache).built,
+            1
+        );
+        let healed = fs::read(&sidecar_path).unwrap();
+        let hh = parse_header(&healed).expect("healed header parses");
+        assert!(validate_entries_framing(&healed, &hh));
+        assert_eq!(
+            run_build_search_text(&chats, &candidates, 1, 1024 * 1024, &cache).built,
+            0
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1937,12 +1979,15 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn create_new_nofollow_refuses_existing_file_and_planted_temp_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+
         let dir = temp_dir("nofollow");
         let existing = dir.join("existing.tmp");
         fs::write(&existing, b"keep-me").unwrap();
         assert!(create_new_nofollow(&existing).is_none());
         assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
 
+        // Live symlink target must never be overwritten or truncated.
         let victim = dir.join("victim.jsonl");
         fs::write(&victim, b"untouched").unwrap();
         let link = dir.join("planted.tmp");
@@ -1950,20 +1995,21 @@ mod tests {
         assert!(create_new_nofollow(&link).is_none());
         assert_eq!(fs::read(&victim).unwrap(), b"untouched");
 
-        // Plant a symlink at the exact predictable temp path the next
-        // `write_projection` call will attempt: the write must fail closed and
-        // leave the symlink target untouched.
-        let name = "22222222-2222-4222-8222-222222222222.jsonl";
-        let next_seq = TMP_SEQ.load(Ordering::Relaxed);
-        let predicted_tmp = dir.join(format!(
-            ".{}-{}-{}.tmp",
-            name.trim_end_matches(".jsonl"),
-            std::process::id(),
-            next_seq
-        ));
-        std::os::unix::fs::symlink(&victim, &predicted_tmp).unwrap();
-        assert!(!write_projection(&dir, name, &sample_projection()));
-        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        // Dangling symlink must be refused without creating its target.
+        let missing_target = dir.join("never-created.jsonl");
+        let dangling = dir.join("dangling.tmp");
+        std::os::unix::fs::symlink(&missing_target, &dangling).unwrap();
+        assert!(create_new_nofollow(&dangling).is_none());
+        assert!(!missing_target.exists());
+
+        // Positive control: a fresh path succeeds and is created mode 0600.
+        let fresh = dir.join("fresh.tmp");
+        let mut f = create_new_nofollow(&fresh).expect("fresh path succeeds");
+        f.write_all(b"ok").unwrap();
+        drop(f);
+        let mode = fs::symlink_metadata(&fresh).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read(&fresh).unwrap(), b"ok");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2182,12 +2228,15 @@ mod tests {
         let total = 24usize;
         let max_raw = 6usize;
         let target_rank = max_raw - 1;
+        let cutoff_rank = max_raw;
         let mut candidates = Vec::with_capacity(total);
         for i in 0..total {
             let id = sid(100 + i);
             let name = format!("{id}.jsonl");
             let text = if i == target_rank {
                 "ordered raw-slot needle"
+            } else if i == cutoff_rank {
+                "beyond raw-slot cutoff"
             } else {
                 "ordinary filler text"
             };
@@ -2225,6 +2274,31 @@ mod tests {
                 "run {run} missed target rank {target_rank}"
             );
         }
+
+        // Exact truncation boundary: rank `max_raw` (first miss past the
+        // budget) must be skipped and return NoMatch.
+        let past_cutoff = Mutex::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        run_search_sessions_text(
+            &chats,
+            &candidates,
+            "beyond raw-slot cutoff",
+            8,
+            &TextCacheOptions {
+                dir: cache.clone(),
+                max_raw_files: max_raw,
+            },
+            &|idx, res| {
+                if let FileSearchResult::Match { session_id, .. } = res {
+                    past_cutoff.lock().unwrap().push((idx, session_id));
+                }
+            },
+            &stop,
+        );
+        assert!(
+            past_cutoff.lock().unwrap().is_empty(),
+            "miss at rank {cutoff_rank} should not be raw-scanned beyond max_raw={max_raw}"
+        );
 
         // Now cache ranks 0..target_rank (making them Hits that consume zero
         // raw slots) and put a second needle at rank `target_rank + max_raw`

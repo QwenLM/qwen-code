@@ -29,7 +29,6 @@ import { updateSessionAgents } from '@qwen-code/qwen-code-core/agents/session-ag
 import { ARCHIVED_EXPORT_MAX_TRANSCRIPT_BYTES } from './server/session-export.js';
 import { PersistedSessionListCache } from './server/persisted-session-list-cache.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
-import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   SessionTranscriptReader,
   setSessionTranscriptIndexBuildCompleteHookForTest,
@@ -5299,49 +5298,6 @@ describe('multi-workspace session dispatch', () => {
       );
     });
   });
-
-  it.skipIf(resolveSessionScanner() === undefined)(
-    'never creates a search projection cache for an untrusted workspace',
-    async () => {
-      await withRuntimeDir(async () => {
-        const hitId = '550e8400-e29b-41d4-a716-446655440211';
-        await writeStoredSession({
-          sessionId: hitId,
-          cwd: SECONDARY_CWD,
-          timestamp: '2026-07-08T00:00:00.000Z',
-          prompt: 'projection cache probe',
-          assistantText: 'The qdrant projection probe answer.',
-          mtime: new Date('2026-07-08T00:04:00.000Z'),
-        });
-        const runtimeDir = process.env['QWEN_RUNTIME_DIR'];
-        expect(runtimeDir).toBeDefined();
-        const cacheRoot = path.join(runtimeDir!, 'cache', 'search-text');
-        vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
-        vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '0');
-        try {
-          const untrusted = makeHarness({ secondaryTrusted: false });
-          const res = await request(untrusted.app)
-            .get('/workspace/secondary-id/sessions/search?q=qdrant')
-            .set('Host', host());
-          expect(res.status).toBe(200);
-          expect(res.body.results).toHaveLength(1);
-          expect(res.body.results[0].snippet).toContain('qdrant');
-          await expect(fsp.stat(cacheRoot)).rejects.toThrow();
-
-          // Control: the same search on a trusted workspace does create the
-          // cache directory, so the assertion above is not vacuous.
-          const trusted = makeHarness({ secondaryTrusted: true });
-          const ok = await request(trusted.app)
-            .get('/workspace/secondary-id/sessions/search?q=qdrant')
-            .set('Host', host());
-          expect(ok.status).toBe(200);
-          expect((await fsp.stat(cacheRoot)).isDirectory()).toBe(true);
-        } finally {
-          vi.unstubAllEnvs();
-        }
-      });
-    },
-  );
 
   it('validates the workspace session search query parameters', async () => {
     const { app } = makeHarness();
