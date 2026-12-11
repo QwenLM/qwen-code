@@ -258,6 +258,47 @@ describe('session recency async cache', () => {
     });
   });
 
+  it.skipIf(process.platform === 'darwin')(
+    'suppresses the self-echo after a writable fallback initialization',
+    async () => {
+      const session = summary(0);
+      await persist(session);
+      const { bridge } = bridgeFor([]);
+      let emit = (_filename: string) => {};
+      vi.spyOn(fsSync, 'watch').mockImplementation(((...args: unknown[]) => {
+        const listener = args[2] as fsSync.WatchListener<string>;
+        emit = (filename) => listener('rename', filename);
+        return {
+          on: vi.fn(),
+          close: vi.fn(),
+        } as unknown as fsSync.FSWatcher;
+      }) as typeof fsSync.watch);
+      const read = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
+      const options = { sortBy: 'recencyAt' as const, size: 10 };
+
+      const first = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      expect(first.sessions[0]?.recencyAt).toBe(session.createdAt);
+      expect(read).toHaveBeenCalledOnce();
+
+      // The daemon's own initialization echo arrives inside the 500 ms window.
+      emit(`${session.sessionId}.recency.json`);
+
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      expect(second.sessions[0]?.recencyAt).toBe(session.createdAt);
+      expect(read).toHaveBeenCalledOnce();
+    },
+  );
+
   it('aborts enrichment without starting or caching later fallbacks', async () => {
     const rows = Array.from({ length: 18 }, (_, index) => summary(index + 1));
     await Promise.all(rows.map((row) => persist(row)));

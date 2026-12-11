@@ -52,7 +52,7 @@
 
 watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 事件仅删除该会话的 recency 项（非精确大小写时清除全部大小写孪生项）、递增匹配的 `recencyInFlight` epoch 并推进既有 `sidecarVersion`；它不会排队 transcript refresh、调用目录 loader，或删除无关 sidecar 投影。对应 `.jsonl` 事件和 daemon 观测到的会话 reconcile 也调用相同的单会话 recency 失效，因为 transcript fallback 可能已改变。
 
-只有 fallback 初始化确实返回可读 sidecar 的解析器才为新条目设置 500 ms 短回声窗口，与 prompt-time 缓存一致。窗口内跳过 `sidecarVersion` 推进是安全的，因为 `onSidecarWrite` 仅在 `initializeSessionRecencyAt` 落盘与本次快照已计算返回完全一致的规范 fallback 时间戳后触发（只读条目 `persisted: false`，永不设置 `ignoreSidecarEchoUntil`）。将 `ignoreSidecarEchoUntil` 挂在缓存条目上而非独立 map 是与 `promptTimesBySessionId` 一致的 fail-safe 选择：一旦 transcript 或 reconcile 驱逐了条目，回声窗口立即清除，避免误吞随后的真实外部更新；最坏情况只是多一次保守的 `sidecarVersion` 推进。普通 sidecar 命中没有该窗口，外部更新会立即失效。
+只有 fallback 初始化确实返回可读 sidecar 的解析器才为新条目设置 500 ms 短回声窗口，与 prompt-time 缓存一致。窗口内跳过 `sidecarVersion` 推进是安全的，因为 `onSidecarWrite` 在 `initializeSessionRecencyAt` 返回可读 sidecar 时触发——可能是本 daemon 自己落盘的 fallback，也可能是 transcript fallback 期间外部写入者并发创建的值（EEXIST 竞争胜者）。后者返回的值已等于缓存值，吞其回声无害；唯一的过期情形是 500 ms 窗口内第二次不同写入，沿用 prompt-time 先例并受快照 TTL / 下一事件约束。只读条目 `persisted: false`，永不设置 `ignoreSidecarEchoUntil`。将 `ignoreSidecarEchoUntil` 挂在缓存条目上而非独立 map 是与 `promptTimesBySessionId` 一致的 fail-safe 选择：一旦 transcript 或 reconcile 驱逐了条目，回声窗口立即清除，避免误吞随后的真实外部更新；最坏情况只是多一次保守的 `sidecarVersion` 推进。普通 sidecar 命中没有该窗口，外部更新会立即失效。
 
 ## 正确性与并发
 

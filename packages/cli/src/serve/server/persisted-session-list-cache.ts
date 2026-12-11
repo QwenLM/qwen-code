@@ -2468,8 +2468,11 @@ export class PersistedSessionListCache {
                 }
               } else if (sidecar.kind === 'recency') {
                 // Safe to skip bumping sidecarVersion on self-echo: the window
-                // is only armed when fallback initialization persisted the
-                // exact canonical value already computed for this snapshot.
+                // arms when fallback initialization returns a readable sidecar
+                // — this daemon's own write, or a concurrently-created external
+                // value that already equals the cached value. Swallowing that
+                // echo is harmless; a second distinct write inside the window
+                // follows the prompt-time precedent (bounded by TTL/next event).
                 const found = findRecencyEntryCaseInsensitive(
                   slot.value?.snapshot.recencyBySessionId,
                   sidecar.sessionId,

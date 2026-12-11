@@ -236,16 +236,13 @@ describe('session recency', () => {
             size: 64,
           });
           const realRead = handle.read.bind(handle);
-          vi.spyOn(handle, 'read').mockImplementation((async (
-            buffer: NodeJS.ArrayBufferView,
-            offset?: number,
-            length?: number,
-            position?: number | null,
-          ) => {
-            if (typeof length === 'number') {
-              maxRequestedLength = Math.max(maxRequestedLength, length);
+          vi.spyOn(handle, 'read').mockImplementation((async (opts: {
+            length?: number;
+          }) => {
+            if (typeof opts.length === 'number') {
+              maxRequestedLength = Math.max(maxRequestedLength, opts.length);
             }
-            return realRead(buffer, offset, length, position);
+            return realRead(opts as Parameters<typeof realRead>[0]);
           }) as typeof handle.read);
           return handle;
         },
@@ -354,6 +351,50 @@ describe('session recency', () => {
       expect(close).toHaveBeenCalledOnce();
     } finally {
       parse.mockRestore();
+      open.mockRestore();
+    }
+  });
+
+  it('rejects promptly when abort lands during a stalled read', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop during stalled read');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    let readSignal: AbortSignal | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          close = vi.spyOn(handle, 'close');
+          vi.spyOn(handle, 'read').mockImplementation(
+            ((opts: { signal?: AbortSignal }) =>
+              new Promise<{ bytesRead: number; buffer: Buffer }>(
+                (_resolve, reject) => {
+                  readSignal = opts.signal;
+                  opts.signal?.addEventListener(
+                    'abort',
+                    () => reject(opts.signal?.reason),
+                    { once: true },
+                  );
+                },
+              )) as unknown as typeof handle.read,
+          );
+          return handle;
+        },
+      );
+    try {
+      const pending = readSessionRecencyAsync(file, {
+        signal: controller.signal,
+      });
+      await vi.waitFor(() => expect(readSignal).toBeDefined());
+      expect(readSignal).toBe(controller.signal);
+      controller.abort(reason);
+      // Rejects via the forwarded signal before the stalled read ever resolves.
+      await expect(pending).rejects.toBe(reason);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
       open.mockRestore();
     }
   });

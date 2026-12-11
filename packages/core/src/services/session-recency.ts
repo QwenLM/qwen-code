@@ -96,12 +96,13 @@ export async function readSessionRecencyAsync(
     const buffer = Buffer.allocUnsafe(MAX_RECENCY_BYTES + 1);
     let totalRead = 0;
     while (totalRead <= MAX_RECENCY_BYTES) {
-      const { bytesRead } = await handle.read(
+      const { bytesRead } = await handle.read({
         buffer,
-        totalRead,
-        buffer.length - totalRead,
-        totalRead,
-      );
+        offset: totalRead,
+        length: buffer.length - totalRead,
+        position: totalRead,
+        ...(signal ? { signal } : {}),
+      });
       signal?.throwIfAborted();
       if (bytesRead === 0) break;
       totalRead += bytesRead;
