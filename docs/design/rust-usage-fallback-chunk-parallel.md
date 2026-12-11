@@ -152,7 +152,7 @@ The directory was live and appended between these sample times, explaining the d
 This change is acceptable when:
 
 - Current real-corpus fallback is the explicitly classified tiny residual rather than hidden zero or empty parity.
-- Rust tests, both TypeScript suites actually executed (no skips), build, typecheck, line-size/test-size gates, formatting, and lint pass.
+- Rust tests and the three related TypeScript suites actually executed (no skips) on both Node majors, build, typecheck, line-size/test-size gates, formatting, and lint pass.
 - All four vendored helper binaries embed the current production-source digest required by CI; unavailable local cross-linker artifacts are rebuilt by the official artifact workflow, checked before committing, and not substituted with `--ours`.
 - The final parity report still matches after the final source change and binary rebuild.
 
@@ -166,7 +166,7 @@ Sandboxed verification and triage on head `8098ff81726` raised three actionable 
 
 The chunk/fallback test hard-coded the Node-26 answer (`fallback`) for a row carrying both a nested `forkedFrom` and a raw U+2028. On Node 22 that row is one legal JSON record, so `ok` is correct and the test failed deterministically — it was the single root cause of both red CI jobs (`Linux unit tests (shard 2/2)`: 1 failed / 25,227 passed; `Test (ubuntu-latest, Node 22.x)` is only the aggregating gate). Expectations that depend on the split now derive from the running host.
 
-Measured after the fix: **39/39** on Node 26.12.1 and **39/39** on Node 22.23.4 (the CI major), same two suites.
+Measured after the fix on both Node 26.12.1 and Node 22.23.4 (the CI major): the two usage suites **39/39**, and **95/95** once the session-scanner/helper suite is included.
 
 ### 7.2 Chunked merging could drift on fractional inputs
 
@@ -185,3 +185,19 @@ Triage asked whether an empty remainder after a trailing raw U+2028 (or a blank 
 The duplicated depth-1 fork pre-check was also collapsed into one `fork_row_is_dropped` helper, so the small-row and large-row paths cannot drift apart.
 
 Load-bearing control: running the new test file against the base helper fails **4/4**, so none of these assertions are vacuous.
+
+### 7.5 Self-audit finding: the previous round's colon rule was wrong
+
+An undirected re-read of the JavaScript authority found that `extractLastTopLevelTimestamp` skips spaces and tabs on **both** sides of the depth-1 colon, while round 1 had changed the native raw extractor to demand an immediate colon (and pinned that wrong rule in a unit test). A >64 KiB torn tail written as `"timestamp" : "…"` therefore lost its end timestamp on the native arm only. The JavaScript spacing rule is restored, the unit test now asserts every spacing variant plus the no-colon and depth-2 negatives, and a cross-language fixture pins `endTimestamp` (depth-1 value) against `lastTsFallback` (first raw match). Mutation witness: restoring the immediate-colon rule fails that test with `separator " " → None`.
+
+### 7.6 Real end-to-end dashboard verification
+
+An isolated `qwen serve` instance (own port, own `HOME`/`QWEN_HOME`/`QWEN_RUNTIME_DIR`, resident daemon untouched) served the **real transcripts** — a hardlinked copy of the frozen real corpus, so no live file is written — and answered `GET /usage/dashboard?range=month`. Each arm ran in a fresh process, so every measurement is a cold in-process cache.
+
+| Arm                | Order 1 (new first) | Order 2 (new last) |
+| ------------------ | ------------------: | -----------------: |
+| This PR's helper   |       **11,162 ms** |       **5,674 ms** |
+| 0.29.9 base helper |           38,186 ms |          22,692 ms |
+| JavaScript only    |           28,274 ms |          24,054 ms |
+
+All three arms returned byte-identical response sizes and **deep-equal `summary` objects** (17,162,535,438 tokens; 53,505 requests; 32 sessions; 75,445 tool calls), so the speedup does not change the answer. The new arm wins in both orders, including when it runs first with the least favourable page cache. Every rig process was reaped: zero leftover daemons, and the live `~/.qwen` corpus was not modified.

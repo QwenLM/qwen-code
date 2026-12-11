@@ -152,7 +152,7 @@ Unix 上，已打开的常规文件在 `threads > 1` 且长度至少为 **16 MiB
 本改动必须满足以下条件：
 
 - 当前真实目录只保留已明确分类的微型残余，而不是靠隐藏的零数据或空 parity 宣布成功。
-- Rust 测试、真正执行而非 skip 的两个 TypeScript 套件、构建、typecheck、行数/测试体积门禁、格式化和 lint 全通过。
+- Rust 测试与三套相关 TypeScript 套件在两个 Node 主版本上都真正执行（无 skip）、构建、typecheck、行数/测试体积门禁、格式化和 lint 全通过。
 - 四枚 vendored helper 均内嵌 CI 要求的当前生产源码摘要；本机不能交叉链接的产物从官方 artifact 工作流取回，校验后提交，不使用 `--ours` 冒充。
 - 最后一次源码改动和二进制重建之后，最终 parity 报告仍逐字段一致。
 
@@ -166,7 +166,7 @@ Unix 上，已打开的常规文件在 `threads > 1` 且长度至少为 **16 MiB
 
 该用例把“嵌套 `forkedFrom` + 原始 U+2028”这一行的预期硬编码成 Node 26 的答案（`fallback`）。在 Node 22 上这行是一条合法 JSON 记录，`ok` 才是正确结果，因此用例确定性失败——它正是两个红 CI job 的唯一根因（`Linux unit tests (shard 2/2)`：1 failed / 25,227 passed；`Test (ubuntu-latest, Node 22.x)` 只是聚合门禁）。依赖切分的预期现在按运行宿主推导。
 
-修复后实测：Node 26.12.1 **39/39**，Node 22.23.4（CI 主版本）**39/39**，同两套套件。
+修复后在 Node 26.12.1 与 Node 22.23.4（CI 主版本）上分别实测：两套 usage 套件 **39/39**；计入 session-scanner/helper 套件后为 **95/95**。
 
 ### 7.2 分块归并在分数输入下会漂移
 
@@ -185,3 +185,19 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 重复的 depth-1 fork 预检也收敛为单个 `fork_row_is_dropped` helper，使小行与大行两条路径不会再漂移。
 
 承重控制：把新测试文件跑在 base helper 上 **4/4 失败**，说明这些断言都不是空见证。
+
+### 7.5 自审发现：上一轮的冒号规则是错的
+
+无方向重读 JavaScript 权威后发现：`extractLastTopLevelTimestamp` 在 depth-1 冒号的**两侧**都会跳过空格与制表符，而第一轮却把原生 raw 提取器改成要求紧邻冒号（并把这个错误规则写进了单测）。因此写成 `"timestamp" : "…"` 的 >64 KiB 撕裂尾行，只在原生臂丢掉结束时间戳。现已恢复 JavaScript 的空白规则；单测改为断言各种空白变体，外加「无冒号」「仅 depth-2」两个负例；并新增跨语言夹具把 `endTimestamp`（depth-1 值）与 `lastTsFallback`（首个原始匹配）分别钉住。变异见证：还原紧邻冒号规则后该用例以 `separator " " → None` 失败。
+
+### 7.6 真实端到端 Dashboard 验证
+
+用隔离的 `qwen serve` 实例（独立端口、独立 `HOME`/`QWEN_HOME`/`QWEN_RUNTIME_DIR`，不碰常驻 daemon）承载**真实转录**——冻结真实语料的硬链接副本，因此不会写入任何活文件——并响应 `GET /usage/dashboard?range=month`。每臂各起新进程，所以每次测量都是进程内冷缓存。
+
+| 臂                 | 顺序一（新臂最前） | 顺序二（新臂最后） |
+| ------------------ | -----------------: | -----------------: |
+| 本 PR 的 helper    |      **11,162 ms** |       **5,674 ms** |
+| 0.29.9 base helper |          38,186 ms |          22,692 ms |
+| 纯 JavaScript      |          28,274 ms |          24,054 ms |
+
+三臂响应字节数完全相同，`summary` 对象**深相等**（17,162,535,438 tokens；53,505 请求；32 会话；75,445 工具调用），说明提速没有改变答案。新臂在两种顺序下都最快，包括它跑在最前、页缓存最不利的那次。所有 rig 进程都已回收：零残留 daemon，活 `~/.qwen` 语料未被修改。
