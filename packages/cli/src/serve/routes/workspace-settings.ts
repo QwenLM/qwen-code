@@ -151,6 +151,7 @@ interface SettingDescriptor {
   default: SettingsValue;
   unsetToggleValue?: boolean;
   options?: readonly SettingEnumOption[];
+  writableScopes?: ReadonlyArray<'workspace' | 'user'>;
   values: {
     effective: unknown;
     user?: unknown;
@@ -357,6 +358,14 @@ function buildSettingsResponse(
         : WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)
           ? 'tighten-only'
           : undefined;
+    const writableScopes: ReadonlyArray<'workspace' | 'user'> =
+      READ_ONLY_SETTINGS.has(key) ||
+      LIVE_MANAGED_SETTINGS.has(key) ||
+      SECURITY_SENSITIVE_SETTINGS.has(key)
+        ? []
+        : WORKSPACE_RESTRICTED_KEYS.has(key)
+          ? ['user']
+          : ['workspace', 'user'];
 
     settings.push({
       key,
@@ -373,6 +382,7 @@ function buildSettingsResponse(
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),
       ...(options?.length ? { options } : {}),
+      writableScopes,
       values,
     });
   }
@@ -746,17 +756,29 @@ export function registerWorkspaceSettingsRoutes(
     }
   });
 
-  app.post(
-    '/workspace/settings',
-    mutate({ strict: true }),
-    async (req: Request, res: Response) => {
-      const assertGenerationOpen =
-        deps.captureGenerationAssertion?.() ?? (() => {});
-      const body = safeBody(req);
-      const scope = body['scope'];
-      const key = body['key'];
-      const value = body['value'];
-      let mcpServerMutation: McpServerSettingMutation | undefined;
+  const handlePrimaryMutation = async (
+    req: Request,
+    res: Response,
+    mode: 'set' | 'unset',
+  ) => {
+    const routeLabel =
+      mode === 'unset'
+        ? 'DELETE /workspace/settings'
+        : 'POST /workspace/settings';
+    const assertGenerationOpen =
+      deps.captureGenerationAssertion?.() ?? (() => {});
+    const body = safeBody(req);
+    const scope =
+      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
+        ? req.query['scope']
+        : body['scope'];
+    const key =
+      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
+        ? req.query['key']
+        : body['key'];
+    const value = mode === 'set' ? body['value'] : undefined;
+    let mcpServerMutation: McpServerSettingMutation | undefined;
+    if (mode === 'set') {
       try {
         mcpServerMutation = parseMcpServerMutation(
           typeof key === 'string' ? key : '',
@@ -769,66 +791,68 @@ export function registerWorkspaceSettingsRoutes(
         });
         return;
       }
+    }
 
-      if (typeof scope !== 'string' || !VALID_WRITE_SCOPES.has(scope)) {
-        res.status(400).json({
-          error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
-          code: 'invalid_scope',
-        });
-        return;
-      }
+    if (typeof scope !== 'string' || !VALID_WRITE_SCOPES.has(scope)) {
+      res.status(400).json({
+        error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
+        code: 'invalid_scope',
+      });
+      return;
+    }
 
-      if (scope === 'workspace' && deps.isWorkspaceTrusted?.() === false) {
-        res.status(403).json({
-          error: 'Workspace is not trusted.',
-          code: 'untrusted_workspace',
-        });
-        return;
-      }
+    if (scope === 'workspace' && deps.isWorkspaceTrusted?.() === false) {
+      res.status(403).json({
+        error: 'Workspace is not trusted.',
+        code: 'untrusted_workspace',
+      });
+      return;
+    }
 
-      if (typeof key !== 'string' || !key) {
-        res.status(400).json({
-          error: 'key is required and must be a string',
-          code: 'invalid_key',
-        });
-        return;
-      }
+    if (typeof key !== 'string' || !key) {
+      res.status(400).json({
+        error: 'key is required and must be a string',
+        code: 'invalid_key',
+      });
+      return;
+    }
 
-      if (!allowedKeys.has(key)) {
-        res.status(400).json({
-          error: `Setting "${key}" is not modifiable via this API`,
-          code: 'disallowed_key',
-        });
-        return;
-      }
+    if (!allowedKeys.has(key)) {
+      res.status(400).json({
+        error: `Setting "${key}" is not modifiable via this API`,
+        code: 'disallowed_key',
+      });
+      return;
+    }
 
-      if (rejectWorkspaceRestrictedWrite(res, scope, key)) return;
+    if (rejectWorkspaceRestrictedWrite(res, scope, key)) return;
 
-      if (LIVE_MANAGED_SETTINGS.has(key)) {
-        res.status(400).json({
-          error: `Setting "${key}" must be changed through the Live setup API`,
-          code: 'live_managed_setting',
-        });
-        return;
-      }
+    if (LIVE_MANAGED_SETTINGS.has(key)) {
+      res.status(400).json({
+        error: `Setting "${key}" must be changed through the Live setup API`,
+        code: 'live_managed_setting',
+      });
+      return;
+    }
 
-      if (value === undefined || value === null) {
-        res.status(400).json({
-          error: 'value is required',
-          code: 'missing_value',
-        });
-        return;
-      }
+    if (mode === 'set' && (value === undefined || value === null)) {
+      res.status(400).json({
+        error: 'value is required',
+        code: 'missing_value',
+      });
+      return;
+    }
 
-      const def = getSettingDefinition(key);
-      if (!def) {
-        res.status(400).json({
-          error: `Unknown setting: ${key}`,
-          code: 'unknown_key',
-        });
-        return;
-      }
+    const def = getSettingDefinition(key);
+    if (!def) {
+      res.status(400).json({
+        error: `Unknown setting: ${key}`,
+        code: 'unknown_key',
+      });
+      return;
+    }
 
+    if (mode === 'set') {
       const validationError = validateSettingValue(def, value);
       if (validationError) {
         res.status(400).json({
@@ -837,45 +861,41 @@ export function registerWorkspaceSettingsRoutes(
         });
         return;
       }
+    }
 
-      const tightenOnlyWrite = decideWorkspaceTightenOnlyWrite(
-        res,
-        scope,
-        key,
-        value,
-        boundWorkspace,
-      );
-      if (tightenOnlyWrite === 'reject') return;
+    const tightenOnlyWrite =
+      mode === 'set'
+        ? decideWorkspaceTightenOnlyWrite(
+            res,
+            scope,
+            key,
+            value,
+            boundWorkspace,
+          )
+        : 'allow';
+    if (tightenOnlyWrite === 'reject') return;
+    // A tighten-only 'clear' deletes the workspace override through the same
+    // path an explicit unset uses, instead of persisting an inert default.
+    const effectiveMode = tightenOnlyWrite === 'clear' ? 'unset' : mode;
 
-      const clientId = parseAndValidateClientId(req, res);
-      if (clientId === null) return;
+    const clientId = parseAndValidateClientId(req, res);
+    if (clientId === null) return;
 
-      const settingScope = SCOPE_MAP[scope];
-      if (!settingScope) {
-        res.status(400).json({
-          error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
-          code: 'invalid_scope',
-        });
-        return;
-      }
-      let publicValue: unknown = value;
-      const persistAndPushSessionWorkflow =
-        async (): Promise<SettingsWriteOutcome> => {
-          try {
-            const persist = async () => {
-              if (tightenOnlyWrite === 'clear') {
-                // Delete the override: persisting the default would leave a key
-                // the merge keeps stripping and the panel keeps badging.
-                publicValue = undefined;
-                await persistSetting(
-                  boundWorkspace,
-                  settingScope,
-                  key,
-                  undefined,
-                  assertGenerationOpen,
-                );
-                return;
-              }
+    const settingScope = SCOPE_MAP[scope];
+    if (!settingScope) {
+      res.status(400).json({
+        error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
+        code: 'invalid_scope',
+      });
+      return;
+    }
+    let publicValue: unknown = value;
+    const persistAndPushSessionWorkflow =
+      async (): Promise<SettingsWriteOutcome> => {
+        try {
+          const persist = async () => {
+            let persistedValue: unknown;
+            if (effectiveMode === 'set') {
               const prepared = prepareSettingWrite(
                 boundWorkspace,
                 settingScope,
@@ -885,150 +905,169 @@ export function registerWorkspaceSettingsRoutes(
                 deps.isWorkspaceTrusted?.() ?? true,
               );
               publicValue = prepared.publicValue;
-              if (deps.captureGenerationAssertion) {
-                await persistSetting(
-                  boundWorkspace,
-                  settingScope,
-                  key,
-                  prepared.persistedValue,
-                  assertGenerationOpen,
-                );
-              } else {
-                await persistSetting(
-                  boundWorkspace,
-                  settingScope,
-                  key,
-                  prepared.persistedValue,
-                );
-              }
-            };
-            if (mcpServerMutation) {
-              await withMcpServerMutationLock(
+              persistedValue = prepared.persistedValue;
+            } else {
+              publicValue = undefined;
+              persistedValue = undefined;
+            }
+            if (deps.captureGenerationAssertion) {
+              await persistSetting(
                 boundWorkspace,
                 settingScope,
-                persist,
+                key,
+                persistedValue,
+                assertGenerationOpen,
               );
             } else {
-              await persist();
+              await persistSetting(
+                boundWorkspace,
+                settingScope,
+                key,
+                persistedValue,
+              );
             }
-          } catch (err) {
-            if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
-            writeStderrLine(
-              `qwen serve: POST /workspace/settings persist error (key=${key}, scope=${scope}, workspace=${boundWorkspace}): ${
-                err instanceof Error ? err.message : String(err)
-              }`,
+          };
+          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+            await withMcpServerMutationLock(
+              boundWorkspace,
+              settingScope,
+              persist,
             );
-            res.status(500).json({
-              error: 'Failed to persist setting',
-              code: 'persist_error',
-            });
-            return 'unchanged_failure';
+          } else {
+            await persist();
           }
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+          writeStderrLine(
+            `qwen serve: ${routeLabel} persist error (key=${key}, scope=${scope}, workspace=${boundWorkspace}): ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          res.status(500).json({
+            error: 'Failed to persist setting',
+            code: 'persist_error',
+          });
+          return 'unchanged_failure';
+        }
 
+        try {
+          assertGenerationOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+          throw err;
+        }
+        if (key === 'experimental.sessionWorkflow') {
+          const livePushSucceeded = await updateLiveSessionWorkflow(
+            deps.updateSessionWorkflow,
+            readEffectiveSessionWorkflow(
+              boundWorkspace,
+              deps.isWorkspaceTrusted?.() ?? true,
+            ),
+            boundWorkspace,
+            res,
+          );
+          // A user-scope write lands in the global user file, so the gate
+          // flips for every workspace on the host; the primary push above
+          // only reached the primary bridge. Fan the re-derivation out to
+          // the sibling runtimes (best-effort, non-throwing by contract).
+          // A workspace-scope write only touched this workspace's file, so
+          // siblings keep their own value and need no push.
+          if (settingScope === SettingScope.User) {
+            await deps.updateSiblingSessionWorkflows?.();
+          }
+          if (!livePushSucceeded) {
+            // The persist above already changed the file; only the live
+            // push failed. The caller must still emit the change
+            // notification so observers converge on the new disk value.
+            return 'disk_changed_push_failed';
+          }
           try {
             assertGenerationOpen();
           } catch (err) {
             if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
             throw err;
           }
-          if (key === 'experimental.sessionWorkflow') {
-            const livePushSucceeded = await updateLiveSessionWorkflow(
-              deps.updateSessionWorkflow,
-              readEffectiveSessionWorkflow(
-                boundWorkspace,
-                deps.isWorkspaceTrusted?.() ?? true,
-              ),
-              boundWorkspace,
-              res,
-            );
-            // A user-scope write lands in the global user file, so the gate
-            // flips for every workspace on the host; the primary push above
-            // only reached the primary bridge. Fan the re-derivation out to
-            // the sibling runtimes (best-effort, non-throwing by contract).
-            // A workspace-scope write only touched this workspace's file, so
-            // siblings keep their own value and need no push.
-            if (settingScope === SettingScope.User) {
-              await deps.updateSiblingSessionWorkflows?.();
-            }
-            if (!livePushSucceeded) {
-              // The persist above already changed the file; only the live
-              // push failed. The caller must still emit the change
-              // notification so observers converge on the new disk value.
-              return 'disk_changed_push_failed';
-            }
-            try {
-              assertGenerationOpen();
-            } catch (err) {
-              if (sendGenerationClosedError(res, err))
-                return 'unchanged_failure';
-              throw err;
-            }
-          }
-          return 'ok';
-        };
-      // Session Workflow writes serialize the whole persist → readback →
-      // push sequence; other keys keep the plain (persist-only) path.
-      const writeOutcome: SettingsWriteOutcome =
-        key === 'experimental.sessionWorkflow'
-          ? await withSessionWorkflowWriteLock(
-              boundWorkspace,
-              persistAndPushSessionWorkflow,
-            )
-          : await persistAndPushSessionWorkflow();
-      if (writeOutcome === 'unchanged_failure') return;
-      // Once pushed to live sessions, their answer replaces the schema's
-      // restart flag, which still applies to writes from other clients.
-      const { generatedUiRuntimes } = deps;
-      const userScope = settingScope === SettingScope.User;
-      const generatedUiReload =
-        key === 'experimental.generatedUi' && generatedUiRuntimes
-          ? await reloadLiveGeneratedUi(
-              generatedUiRuntimes(userScope),
-              userScope ? undefined : () => generatedUiRuntimes(true),
-            )
-          : undefined;
-      // Broadcast whenever the on-disk value changed — including the
-      // push-failed case, where the requester already received a 500 but
-      // every other observer would otherwise stay stale (file says one thing,
-      // their cached settings say another) until the next write or restart.
-      try {
-        broadcastSettingsChanged(key, publicValue, scope, clientId);
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: POST /workspace/settings broadcast error (key=${key}, scope=${scope}): ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-      if (writeOutcome !== 'ok') return;
+        }
+        return 'ok';
+      };
+    // Session Workflow writes serialize the whole persist → readback →
+    // push sequence; other keys keep the plain (persist-only) path.
+    const writeOutcome: SettingsWriteOutcome =
+      key === 'experimental.sessionWorkflow'
+        ? await withSessionWorkflowWriteLock(
+            boundWorkspace,
+            persistAndPushSessionWorkflow,
+          )
+        : await persistAndPushSessionWorkflow();
+    if (writeOutcome === 'unchanged_failure') return;
+    // Once pushed to live sessions, their answer replaces the schema's
+    // restart flag, which still applies to writes from other clients.
+    const { generatedUiRuntimes } = deps;
+    const userScope = settingScope === SettingScope.User;
+    const generatedUiReload =
+      key === 'experimental.generatedUi' && generatedUiRuntimes
+        ? await reloadLiveGeneratedUi(
+            generatedUiRuntimes(userScope),
+            userScope ? undefined : () => generatedUiRuntimes(true),
+          )
+        : undefined;
+    // Broadcast whenever the on-disk value changed — including the
+    // push-failed case, where the requester already received a 500 but
+    // every other observer would otherwise stay stale (file says one thing,
+    // their cached settings say another) until the next write or restart.
+    try {
+      broadcastSettingsChanged(key, publicValue, scope, clientId);
+    } catch (err) {
+      writeStderrLine(
+        `qwen serve: ${routeLabel} broadcast error (key=${key}, scope=${scope}): ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+    if (writeOutcome !== 'ok') return;
 
-      let imageSyncFailed = false;
-      if (key === 'imageModel') {
-        try {
-          imageSyncFailed =
-            !deps.syncImageModel ||
-            (await deps.syncImageModel(settingScope)).status === 'failed';
-        } catch (error) {
-          if (sendGenerationClosedError(res, error)) return;
-          imageSyncFailed = true;
-        }
-        try {
-          assertGenerationOpen();
-        } catch (error) {
-          if (sendGenerationClosedError(res, error)) return;
-          throw error;
-        }
+    let imageSyncFailed = false;
+    if (key === 'imageModel') {
+      try {
+        imageSyncFailed =
+          !deps.syncImageModel ||
+          (await deps.syncImageModel(settingScope)).status === 'failed';
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        imageSyncFailed = true;
       }
-      res.status(200).json({
-        key,
-        scope,
-        value: publicValue,
-        requiresRestart:
-          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-          imageSyncFailed,
-        restartCheckCoversAllWorkspaces:
-          generatedUiReload?.restartCheckCoversAllWorkspaces,
-      });
+      try {
+        assertGenerationOpen();
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        throw error;
+      }
+    }
+    res.status(200).json({
+      key,
+      scope,
+      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+      requiresRestart:
+        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+        imageSyncFailed,
+      restartCheckCoversAllWorkspaces:
+        generatedUiReload?.restartCheckCoversAllWorkspaces,
+    });
+  };
+
+  app.post(
+    '/workspace/settings',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      await handlePrimaryMutation(req, res, 'set');
+    },
+  );
+
+  app.delete(
+    '/workspace/settings',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      await handlePrimaryMutation(req, res, 'unset');
     },
   );
 }
@@ -1090,21 +1129,33 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     }
   });
 
-  app.post(
-    '/workspaces/:workspace/settings',
-    deps.mutate({ strict: true }),
-    async (req: Request, res: Response) => {
-      const runtime = resolveWorkspaceRuntimeFromParam(
-        deps.workspaceRegistry,
-        req,
-        res,
-      );
-      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
-      const body = deps.safeBody(req);
-      const scope = body['scope'];
-      const key = body['key'];
-      const value = body['value'];
-      let mcpServerMutation: McpServerSettingMutation | undefined;
+  const handleQualifiedMutation = async (
+    req: Request,
+    res: Response,
+    mode: 'set' | 'unset',
+  ) => {
+    const routeLabel =
+      mode === 'unset'
+        ? 'DELETE /workspaces/:workspace/settings'
+        : 'POST /workspaces/:workspace/settings';
+    const runtime = resolveWorkspaceRuntimeFromParam(
+      deps.workspaceRegistry,
+      req,
+      res,
+    );
+    if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+    const body = deps.safeBody(req);
+    const scope =
+      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
+        ? req.query['scope']
+        : body['scope'];
+    const key =
+      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
+        ? req.query['key']
+        : body['key'];
+    const value = mode === 'set' ? body['value'] : undefined;
+    let mcpServerMutation: McpServerSettingMutation | undefined;
+    if (mode === 'set') {
       try {
         mcpServerMutation = parseMcpServerMutation(
           typeof key === 'string' ? key : '',
@@ -1117,52 +1168,54 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
+    }
 
-      if (typeof scope !== 'string' || !QUALIFIED_WRITE_SCOPES.has(scope)) {
-        res.status(400).json({
-          error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
-          code: 'invalid_scope',
-        });
-        return;
-      }
-      if (typeof key !== 'string' || !key) {
-        res.status(400).json({
-          error: 'key is required and must be a string',
-          code: 'invalid_key',
-        });
-        return;
-      }
-      if (!allowedKeys.has(key)) {
-        res.status(400).json({
-          error: `Setting "${key}" is not modifiable via this API`,
-          code: 'disallowed_key',
-        });
-        return;
-      }
+    if (typeof scope !== 'string' || !QUALIFIED_WRITE_SCOPES.has(scope)) {
+      res.status(400).json({
+        error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
+        code: 'invalid_scope',
+      });
+      return;
+    }
+    if (typeof key !== 'string' || !key) {
+      res.status(400).json({
+        error: 'key is required and must be a string',
+        code: 'invalid_key',
+      });
+      return;
+    }
+    if (!allowedKeys.has(key)) {
+      res.status(400).json({
+        error: `Setting "${key}" is not modifiable via this API`,
+        code: 'disallowed_key',
+      });
+      return;
+    }
 
-      if (rejectWorkspaceRestrictedWrite(res, scope, key)) return;
-      if (LIVE_MANAGED_SETTINGS.has(key)) {
-        res.status(400).json({
-          error: `Setting "${key}" must be changed through the Live setup API`,
-          code: 'live_managed_setting',
-        });
-        return;
-      }
-      if (value === undefined || value === null) {
-        res.status(400).json({
-          error: 'value is required',
-          code: 'missing_value',
-        });
-        return;
-      }
-      const def = getSettingDefinition(key);
-      if (!def) {
-        res.status(400).json({
-          error: `Unknown setting: ${key}`,
-          code: 'unknown_key',
-        });
-        return;
-      }
+    if (rejectWorkspaceRestrictedWrite(res, scope, key)) return;
+    if (LIVE_MANAGED_SETTINGS.has(key)) {
+      res.status(400).json({
+        error: `Setting "${key}" must be changed through the Live setup API`,
+        code: 'live_managed_setting',
+      });
+      return;
+    }
+    if (mode === 'set' && (value === undefined || value === null)) {
+      res.status(400).json({
+        error: 'value is required',
+        code: 'missing_value',
+      });
+      return;
+    }
+    const def = getSettingDefinition(key);
+    if (!def) {
+      res.status(400).json({
+        error: `Unknown setting: ${key}`,
+        code: 'unknown_key',
+      });
+      return;
+    }
+    if (mode === 'set') {
       const validationError = validateSettingValue(def, value);
       if (validationError) {
         res.status(400).json({
@@ -1171,47 +1224,43 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
-      const tightenOnlyWrite = decideWorkspaceTightenOnlyWrite(
-        res,
-        scope,
-        key,
-        value,
-        runtime.workspaceCwd,
-      );
-      if (tightenOnlyWrite === 'reject') return;
-      const clientId = parseAndValidateWorkspaceClientId(
-        req,
-        res,
-        runtime.bridge,
-      );
-      if (clientId === null) return;
-      const assertGenerationOpen = () => runtime.generationGuard?.assertOpen();
+    }
+    const tightenOnlyWrite =
+      mode === 'set'
+        ? decideWorkspaceTightenOnlyWrite(
+            res,
+            scope,
+            key,
+            value,
+            runtime.workspaceCwd,
+          )
+        : 'allow';
+    if (tightenOnlyWrite === 'reject') return;
+    const effectiveMode = tightenOnlyWrite === 'clear' ? 'unset' : mode;
+    const clientId = parseAndValidateWorkspaceClientId(
+      req,
+      res,
+      runtime.bridge,
+    );
+    if (clientId === null) return;
+    const assertGenerationOpen = () => runtime.generationGuard?.assertOpen();
 
-      // The guard above already rejected any scope outside QUALIFIED_WRITE_SCOPES.
-      const settingScope = SCOPE_MAP[scope];
-      if (!settingScope) {
-        res.status(400).json({
-          error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
-          code: 'invalid_scope',
-        });
-        return;
-      }
-      let publicValue: unknown = value;
-      const persistAndPushSessionWorkflow =
-        async (): Promise<SettingsWriteOutcome> => {
-          try {
-            const persist = async () => {
-              if (tightenOnlyWrite === 'clear') {
-                publicValue = undefined;
-                await deps.persistSetting(
-                  runtime.workspaceCwd,
-                  settingScope,
-                  key,
-                  undefined,
-                  assertGenerationOpen,
-                );
-                return;
-              }
+    // The guard above already rejected any scope outside QUALIFIED_WRITE_SCOPES.
+    const settingScope = SCOPE_MAP[scope];
+    if (!settingScope) {
+      res.status(400).json({
+        error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
+        code: 'invalid_scope',
+      });
+      return;
+    }
+    let publicValue: unknown = value;
+    const persistAndPushSessionWorkflow =
+      async (): Promise<SettingsWriteOutcome> => {
+        try {
+          const persist = async () => {
+            let persistedValue: unknown;
+            if (effectiveMode === 'set') {
               const prepared = prepareSettingWrite(
                 runtime.workspaceCwd,
                 settingScope,
@@ -1221,142 +1270,159 @@ export function registerWorkspaceQualifiedSettingsRoutes(
                 true,
               );
               publicValue = prepared.publicValue;
-              await deps.persistSetting(
-                runtime.workspaceCwd,
-                settingScope,
-                key,
-                prepared.persistedValue,
-                assertGenerationOpen,
-              );
-            };
-            if (mcpServerMutation) {
-              await withMcpServerMutationLock(
-                runtime.workspaceCwd,
-                settingScope,
-                persist,
-              );
+              persistedValue = prepared.persistedValue;
             } else {
-              await persist();
+              publicValue = undefined;
+              persistedValue = undefined;
             }
-          } catch (err) {
-            if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
-            writeStderrLine(
-              `qwen serve: POST /workspaces/:workspace/settings persist error (key=${key}, scope=${scope}, workspace=${runtime.workspaceCwd}): ${
-                err instanceof Error ? err.message : String(err)
-              }`,
+            await deps.persistSetting(
+              runtime.workspaceCwd,
+              settingScope,
+              key,
+              persistedValue,
+              assertGenerationOpen,
             );
-            res.status(500).json({
-              error: 'Failed to persist setting',
-              code: 'persist_error',
-            });
-            return 'unchanged_failure';
+          };
+          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+            await withMcpServerMutationLock(
+              runtime.workspaceCwd,
+              settingScope,
+              persist,
+            );
+          } else {
+            await persist();
           }
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+          writeStderrLine(
+            `qwen serve: ${routeLabel} persist error (key=${key}, scope=${scope}, workspace=${runtime.workspaceCwd}): ${
+              err instanceof Error ? err.message : String(err)
+            }`,
+          );
+          res.status(500).json({
+            error: 'Failed to persist setting',
+            code: 'persist_error',
+          });
+          return 'unchanged_failure';
+        }
 
+        try {
+          assertGenerationOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
+          throw err;
+        }
+        if (
+          key === 'experimental.sessionWorkflow' &&
+          !runtime.routeFileSystemFactory?.sshWorkspace
+        ) {
+          if (
+            !(await updateLiveSessionWorkflow(
+              (enabled) =>
+                runtime.bridge.invokeWorkspaceCommand(
+                  SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
+                  { enabled },
+                ),
+              // Push the post-write effective value, not the raw write: a
+              // system-scope (fleet) settings file shadows a workspace write in
+              // mergeSettings, so even on this workspace-only route the written
+              // value is not necessarily the effective one.
+              readEffectiveSessionWorkflow(runtime.workspaceCwd, true),
+              runtime.workspaceCwd,
+              res,
+            ))
+          ) {
+            // The persist above already changed the file; only the live
+            // push failed. The caller must still emit the change
+            // notification so observers converge on the new disk value.
+            return 'disk_changed_push_failed';
+          }
           try {
             assertGenerationOpen();
           } catch (err) {
             if (sendGenerationClosedError(res, err)) return 'unchanged_failure';
             throw err;
           }
-          if (
-            key === 'experimental.sessionWorkflow' &&
-            !runtime.routeFileSystemFactory?.sshWorkspace
-          ) {
-            if (
-              !(await updateLiveSessionWorkflow(
-                (enabled) =>
-                  runtime.bridge.invokeWorkspaceCommand(
-                    SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
-                    { enabled },
-                  ),
-                // Push the post-write effective value, not the raw write: a
-                // system-scope (fleet) settings file shadows a workspace write in
-                // mergeSettings, so even on this workspace-only route the written
-                // value is not necessarily the effective one.
-                readEffectiveSessionWorkflow(runtime.workspaceCwd, true),
-                runtime.workspaceCwd,
-                res,
-              ))
-            ) {
-              // The persist above already changed the file; only the live
-              // push failed. The caller must still emit the change
-              // notification so observers converge on the new disk value.
-              return 'disk_changed_push_failed';
-            }
-            try {
-              assertGenerationOpen();
-            } catch (err) {
-              if (sendGenerationClosedError(res, err))
-                return 'unchanged_failure';
-              throw err;
-            }
-          }
-          return 'ok';
-        };
-      // Session Workflow writes serialize the whole persist → readback →
-      // push sequence; other keys keep the plain (persist-only) path.
-      const writeOutcome: SettingsWriteOutcome =
-        key === 'experimental.sessionWorkflow'
-          ? await withSessionWorkflowWriteLock(
-              runtime.workspaceCwd,
-              persistAndPushSessionWorkflow,
-            )
-          : await persistAndPushSessionWorkflow();
-      if (writeOutcome === 'unchanged_failure') return;
-      // SSH workspaces never run Generated UI.
-      const generatedUiReload =
-        key === 'experimental.generatedUi'
-          ? await reloadLiveGeneratedUi(
-              runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
-              () =>
-                deps.workspaceRegistry
-                  .listAll()
-                  .filter(
-                    (entry) => !entry.routeFileSystemFactory?.sshWorkspace,
-                  ),
-            )
-          : undefined;
-      // Notify whenever the on-disk value changed — including the push-failed
-      // case, where the requester already received a 500 but every other
-      // observer would otherwise stay stale until the next write or restart.
-      deps.invalidateServeFeaturesCache();
-      runtime.bridge.publishWorkspaceEvent({
-        type: 'settings_changed',
-        data: { key, value: publicValue, scope },
-        ...(clientId ? { originatorClientId: clientId } : {}),
-      });
-      if (writeOutcome !== 'ok') return;
-      let imageSyncFailed = false;
-      if (key === 'imageModel') {
-        try {
-          imageSyncFailed =
-            (
-              await runtime.workspaceService.reloadModelProviders({
-                route: 'POST /workspaces/:workspace/settings imageModel',
-                workspaceCwd: runtime.workspaceCwd,
-              })
-            ).status === 'failed';
-        } catch (error) {
-          if (sendGenerationClosedError(res, error)) return;
-          imageSyncFailed = true;
         }
-        try {
-          assertGenerationOpen();
-        } catch (error) {
-          if (sendGenerationClosedError(res, error)) return;
-          throw error;
-        }
+        return 'ok';
+      };
+    // Session Workflow writes serialize the whole persist → readback →
+    // push sequence; other keys keep the plain (persist-only) path.
+    const writeOutcome: SettingsWriteOutcome =
+      key === 'experimental.sessionWorkflow'
+        ? await withSessionWorkflowWriteLock(
+            runtime.workspaceCwd,
+            persistAndPushSessionWorkflow,
+          )
+        : await persistAndPushSessionWorkflow();
+    if (writeOutcome === 'unchanged_failure') return;
+    // SSH workspaces never run Generated UI.
+    const generatedUiReload =
+      key === 'experimental.generatedUi'
+        ? await reloadLiveGeneratedUi(
+            runtime.routeFileSystemFactory?.sshWorkspace ? [] : [runtime],
+            () =>
+              deps.workspaceRegistry
+                .listAll()
+                .filter((entry) => !entry.routeFileSystemFactory?.sshWorkspace),
+          )
+        : undefined;
+    // Notify whenever the on-disk value changed — including the push-failed
+    // case, where the requester already received a 500 but every other
+    // observer would otherwise stay stale until the next write or restart.
+    deps.invalidateServeFeaturesCache();
+    runtime.bridge.publishWorkspaceEvent({
+      type: 'settings_changed',
+      data: { key, value: publicValue, scope },
+      ...(clientId ? { originatorClientId: clientId } : {}),
+    });
+    if (writeOutcome !== 'ok') return;
+    let imageSyncFailed = false;
+    if (key === 'imageModel') {
+      try {
+        imageSyncFailed =
+          (
+            await runtime.workspaceService.reloadModelProviders({
+              route: `${routeLabel} imageModel`,
+              workspaceCwd: runtime.workspaceCwd,
+            })
+          ).status === 'failed';
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        imageSyncFailed = true;
       }
-      res.status(200).json({
-        key,
-        scope,
-        value: publicValue,
-        requiresRestart:
-          (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
-          imageSyncFailed,
-        restartCheckCoversAllWorkspaces:
-          generatedUiReload?.restartCheckCoversAllWorkspaces,
-      });
+      try {
+        assertGenerationOpen();
+      } catch (error) {
+        if (sendGenerationClosedError(res, error)) return;
+        throw error;
+      }
+    }
+    res.status(200).json({
+      key,
+      scope,
+      ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+      requiresRestart:
+        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+        imageSyncFailed,
+      restartCheckCoversAllWorkspaces:
+        generatedUiReload?.restartCheckCoversAllWorkspaces,
+    });
+  };
+
+  app.post(
+    '/workspaces/:workspace/settings',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      await handleQualifiedMutation(req, res, 'set');
+    },
+  );
+
+  app.delete(
+    '/workspaces/:workspace/settings',
+    deps.mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      await handleQualifiedMutation(req, res, 'unset');
     },
   );
 

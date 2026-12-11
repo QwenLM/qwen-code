@@ -32,7 +32,6 @@ import type {
 export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
-import type { DaemonSettingDescriptor } from './setting-descriptor.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
 import type { DaemonSessionPrInfo } from './session-pr-types.js';
 
@@ -4803,25 +4802,12 @@ export interface DaemonSkillMutationResult {
   activationWarning?: string;
 }
 
-export type { DaemonSettingDescriptor };
-
-export interface DaemonWorkspaceSettingsStatus {
-  v: 1;
-  warnings?: Array<{
-    type: 'corrupted';
-    recovered: boolean;
-  }>;
-  settings: DaemonSettingDescriptor[];
-}
-
-export interface DaemonSettingUpdateResult {
-  key: string;
-  scope: 'workspace' | 'user';
-  value: unknown;
-  requiresRestart: boolean;
-  /** This Generated UI workspace write checked all local workspace runtimes. */
-  restartCheckCoversAllWorkspaces?: boolean;
-}
+export type {
+  DaemonSettingDescriptor,
+  DaemonWorkspaceSettingsStatus,
+  DaemonWorkspaceSettingWriteOptions,
+  DaemonSettingUpdateResult,
+} from './settings-types.js';
 
 export interface DaemonModelConfiguration {
   key: string;

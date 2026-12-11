@@ -569,10 +569,12 @@ const {
   settingsReload,
   secondarySettingsReload,
   settingsSetValue,
+  settingsUnsetValue,
   qualifiedWorkspaceSettings,
   rootWorkspaceVoice,
   qualifiedWorkspaceVoice,
   qualifiedSetWorkspaceSetting,
+  qualifiedUnsetWorkspaceSetting,
   qualifiedSetVisionBridgeSettings,
   sessionCatalogController,
   mockReleaseDetachedWebTerminal,
@@ -602,6 +604,7 @@ const {
   const rootWorkspaceVoice = vi.fn();
   const qualifiedWorkspaceVoice = vi.fn();
   const qualifiedSetWorkspaceSetting = vi.fn();
+  const qualifiedUnsetWorkspaceSetting = vi.fn();
   const qualifiedSetVisionBridgeSettings = vi.fn();
   const runtimeStop = vi.fn();
   const workspaceClient = {
@@ -641,6 +644,7 @@ const {
       workspaceSettings: qualifiedWorkspaceSettings,
       workspaceVoice: qualifiedWorkspaceVoice,
       setWorkspaceSetting: qualifiedSetWorkspaceSetting,
+      unsetWorkspaceSetting: qualifiedUnsetWorkspaceSetting,
       setVisionBridgeSettings: qualifiedSetVisionBridgeSettings,
     })),
     sessionStatus: vi.fn(() =>
@@ -743,6 +747,7 @@ const {
       .mockRejectedValue(new Error('Subagent details unavailable')),
   };
   const settingsSetValue = vi.fn().mockResolvedValue(undefined);
+  const settingsUnsetValue = vi.fn().mockResolvedValue(undefined);
   const mockCollectSystemInfo = vi.fn();
   const paneContextFixture: DaemonSessionContextUsageStatus = {
     v: 1,
@@ -1238,6 +1243,10 @@ const {
           value: unknown,
         ) => Promise<unknown>;
         liveSetup?: unknown;
+        unsetValue?: (
+          scope: 'workspace' | 'user',
+          key: string,
+        ) => Promise<unknown>;
       } | null,
       latestSettingsWorkspaceControl: null as ReactNode,
       latestSettingsWorkspaceDirectoriesSection: null as ReactNode,
@@ -1400,10 +1409,12 @@ const {
     settingsReload: vi.fn().mockResolvedValue(undefined),
     secondarySettingsReload: vi.fn().mockResolvedValue(undefined),
     settingsSetValue,
+    settingsUnsetValue,
     qualifiedWorkspaceSettings,
     rootWorkspaceVoice,
     qualifiedWorkspaceVoice,
     qualifiedSetWorkspaceSetting,
+    qualifiedUnsetWorkspaceSetting,
     qualifiedSetVisionBridgeSettings,
     sessionCatalogController: {
       invalidateWorkspace: vi.fn(),
@@ -1515,6 +1526,7 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
         reload: options?.workspaceCwd
           ? secondarySettingsReload
           : settingsReload,
+        unsetValue: settingsUnsetValue,
         status:
           testState.settingsLoading || testState.settingsError
             ? undefined
@@ -4452,6 +4464,8 @@ beforeEach(() => {
   secondarySettingsReload.mockResolvedValue(undefined);
   settingsSetValue.mockReset();
   settingsSetValue.mockResolvedValue(undefined);
+  settingsUnsetValue.mockReset();
+  settingsUnsetValue.mockResolvedValue(undefined);
   qualifiedWorkspaceSettings.mockReset();
   qualifiedWorkspaceSettings.mockResolvedValue({
     v: 1,
@@ -4464,6 +4478,13 @@ beforeEach(() => {
     voiceWorkspaceStatus('/work/secondary'),
   );
   qualifiedSetWorkspaceSetting.mockReset();
+  qualifiedUnsetWorkspaceSetting.mockReset();
+  qualifiedUnsetWorkspaceSetting.mockResolvedValue({
+    key: 'imageModel',
+    scope: 'workspace',
+    unset: true,
+    requiresRestart: false,
+  });
   qualifiedSetVisionBridgeSettings.mockReset();
   qualifiedSetVisionBridgeSettings.mockResolvedValue({ requiresRestart: true });
   qualifiedSetWorkspaceSetting.mockResolvedValue({
@@ -4804,10 +4825,12 @@ export {
   settingsReload,
   secondarySettingsReload,
   settingsSetValue,
+  settingsUnsetValue,
   qualifiedWorkspaceSettings,
   rootWorkspaceVoice,
   qualifiedWorkspaceVoice,
   qualifiedSetWorkspaceSetting,
+  qualifiedUnsetWorkspaceSetting,
   qualifiedSetVisionBridgeSettings,
   sessionCatalogController,
   mockReleaseDetachedWebTerminal,
