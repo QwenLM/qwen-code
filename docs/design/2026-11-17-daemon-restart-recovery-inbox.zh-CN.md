@@ -278,8 +278,11 @@ chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可�
 `daemon_draining`、`session_archiving`、`session_id_conflict`、
 `session_workspace_conflict`、`session_id_admission_unavailable`、
 `restore_in_progress` 或 `continue_failed`。draining、archiving 与
-`restore_in_progress` 是可重试的暂时冲突，不是永久续接失败；`restore_in_progress`
-携带 `retryAfterSeconds`，与单会话的 `409 restore_in_progress` 一致。
+`restore_in_progress` 是可重试的暂时冲突，不是永久续接失败。`restore_in_progress`
+覆盖该 id 的所有围栏——进行中的恢复、caller-supplied-id 的 spawn、以及清理尚未落定的
+被弃注册——并携带与单会话映射器相同的 `reason` 判别字段、`retryable: true` 与
+`retryAfterSeconds`。单会话 `409` 把该提示放在 `Retry-After` 头里，正文另带
+`activeAction`/`requestedAction`；批量成员把提示内联，因为一个响应覆盖多个会话。
 
 冷条目先按不分页加载，普通会话因此把整份回放预灌进不分页附着与 rewind 都读的内存态回放
 窗口，而不是只灌 100 条一页；该窗口本身仍受 `--compacted-replay-max-bytes` 字节上限约束，

@@ -348,8 +348,13 @@ persisted session-file shape; `metadata_unreadable` means creation metadata coul
 `session_id_conflict`, `session_workspace_conflict`,
 `session_id_admission_unavailable`, `restore_in_progress`, or `continue_failed`.
 Draining, archiving, and `restore_in_progress` are transient conflict codes rather
-than a permanent continuation failure; `restore_in_progress` carries
-`retryAfterSeconds`, mirroring the single-session `409 restore_in_progress`.
+than a permanent continuation failure. `restore_in_progress` covers every fence
+on the id — an in-flight restore, a caller-supplied-id spawn, or an abandoned
+registration whose cleanup has not settled — and carries the same `reason`
+discriminator as the single-session mappers, `retryable: true`, and
+`retryAfterSeconds`. The single-session `409` sends that hint as a `Retry-After`
+header and also carries `activeAction`/`requestedAction`; the batch member puts
+the hint inline because one response covers many sessions.
 
 A cold entry is loaded unpaged first, so an ordinary session seeds its whole
 replay into the in-memory replay window that an unpaged attach and rewind both

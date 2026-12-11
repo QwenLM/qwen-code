@@ -1604,14 +1604,74 @@ describe('POST /sessions/recovery/continue', () => {
     }
   });
 
-  it('reports a concurrent restore as retryable instead of a terminal failure', async () => {
+  it('reports a fenced id as retryable, carrying the reason that tells the fences apart', async () => {
+    for (const fence of [
+      {
+        activeAction: 'load' as const,
+        opts: { retryAfterSeconds: 17 },
+        reason: 'restore_in_progress',
+        retryAfterSeconds: 17,
+      },
+      {
+        // Nothing is restoring the session here; the hint is the restore
+        // budget, so a client must not read this as an ordinary in-flight load.
+        activeAction: 'load' as const,
+        opts: {
+          reason: 'awaiting_abandoned_cleanup' as const,
+          retryAfterSeconds: 120,
+        },
+        reason: 'awaiting_abandoned_cleanup',
+        retryAfterSeconds: 120,
+      },
+      {
+        activeAction: 'spawn' as const,
+        opts: { retryAfterSeconds: 5 },
+        reason: 'restore_in_progress',
+        retryAfterSeconds: 5,
+      },
+    ]) {
+      const fixture = makeFixture();
+      fixture.seed([inFlight('p1', Date.now())]);
+      restoreMocks.restoreSessionCore.mockReset();
+      restoreMocks.restoreSessionCore.mockRejectedValueOnce(
+        new RestoreInProgressError(
+          fixture.sessionId,
+          fence.activeAction,
+          'load',
+          fence.opts,
+        ),
+      );
+
+      const response = await request(fixture.app)
+        .post('/sessions/recovery/continue')
+        .send(requestBody(fixture));
+
+      expect(response.body.results[0]).toMatchObject({
+        status: 'error',
+        code: 'restore_in_progress',
+        reason: fence.reason,
+        retryable: true,
+        retryAfterSeconds: fence.retryAfterSeconds,
+      });
+      expect(fixture.bridge.continueSession).not.toHaveBeenCalled();
+    }
+  });
+
+  it('stops after the bounded retry and reports its failure as terminal', async () => {
     const fixture = makeFixture();
     fixture.seed([inFlight('p1', Date.now())]);
-    restoreMocks.restoreSessionCore.mockRejectedValueOnce(
-      new RestoreInProgressError(fixture.sessionId, 'load', 'load', {
-        retryAfterSeconds: 17,
-      }),
-    );
+    restoreMocks.restoreSessionCore.mockReset();
+    // Both attempts fail: the unpaged envelope refusal and then the bounded
+    // page itself. The documented bound is exactly two attempts.
+    restoreMocks.restoreSessionCore.mockRejectedValue({
+      code: -32012,
+      message: 'Transcript replay exceeds limit',
+      data: {
+        errorKind: 'transcript_page_too_large',
+        reason: 'bytes',
+        sessionId: fixture.sessionId,
+      },
+    });
 
     const response = await request(fixture.app)
       .post('/sessions/recovery/continue')
@@ -1619,8 +1679,11 @@ describe('POST /sessions/recovery/continue', () => {
 
     expect(response.body.results[0]).toMatchObject({
       status: 'error',
-      code: 'restore_in_progress',
-      retryAfterSeconds: 17,
+      code: 'continue_failed',
+    });
+    expect(restoreMocks.restoreSessionCore).toHaveBeenCalledTimes(2);
+    expect(restoreMocks.restoreSessionCore.mock.calls[1]![0]).toMatchObject({
+      historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
     });
     expect(fixture.bridge.continueSession).not.toHaveBeenCalled();
   });

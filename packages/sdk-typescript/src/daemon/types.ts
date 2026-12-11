@@ -2446,7 +2446,15 @@ export interface DaemonRestartRecoveryContinueResult {
     | 'degraded_history';
   interruption?: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   code?: string;
-  /** Retry hint for `restore_in_progress`, mirroring the single-session 409. */
+  /**
+   * Discriminator for `restore_in_progress`: an ordinary in-flight restore, or
+   * an abandoned registration whose cleanup has not settled. Matches the
+   * single-session REST and ACP mappers.
+   */
+  reason?: string;
+  /** Present on transient results such as `restore_in_progress`. */
+  retryable?: boolean;
+  /** Retry hint for `restore_in_progress`; the REST 409 carries it as a header. */
   retryAfterSeconds?: number;
   promptId?: string;
   lastEventId?: number;

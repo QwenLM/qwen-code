@@ -13066,14 +13066,17 @@ export function registerSessionRoutes(
               code: 'workspace_runtime_unavailable',
             };
           }
-          // A concurrent restore of the same session is transient. Mirror the
-          // single-session mapper so the batch member reads as retryable with a
-          // hint instead of a terminal failure.
+          // The id is fenced by an in-flight restore, a caller-supplied-id
+          // spawn, or an abandoned registration whose cleanup has not settled.
+          // All three are transient, so carry the same discriminator the REST
+          // and ACP mappers emit instead of a terminal failure.
           if (error instanceof RestoreInProgressError) {
             return {
               ...base,
               status: 'error',
               code: 'restore_in_progress',
+              reason: error.reason,
+              retryable: true,
               retryAfterSeconds: error.retryAfterSeconds,
             };
           }
