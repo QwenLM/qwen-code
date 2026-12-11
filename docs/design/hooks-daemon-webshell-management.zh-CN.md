@@ -230,6 +230,9 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
 - 文件体积棘轮：新逻辑放新模块；到顶的 SDK 客户端文件与类型 barrel 靠抽取
   缩量；`App.tsx`、`acpAgent.ts`、`workspace-status.ts`、
   `workspace-service/index.ts` 至多增加几行委托（acpAgent +4，在其 pin 内）。
+  文档导出渲染器预算按配对本地测量重track（+4,680 字节转录可达第一方增长：
+  导出入口内联的管理 i18n 键与统计管理入口），保留该车道的警告/上限 margin；
+  esbuild 输入 mix 不变。
 
 ## 风险
 

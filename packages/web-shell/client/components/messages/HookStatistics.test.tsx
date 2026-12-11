@@ -37,7 +37,6 @@ vi.mock('../../daemon-react-sdk', () => {
     deleteWorkspaceHook: manageMocks.deleteWorkspaceHook,
   };
   return {
-    useConnection: () => ({ workspaceCwd: '/work/w' }),
     useWorkspace: () => ({ client }),
     useWorkspaceEventSignals: () => undefined,
   };
@@ -123,7 +122,12 @@ function source(
     ]),
   };
   vi.spyOn(navigation, 'getSnapshot').mockReturnValue(state);
-  return { sessionId: 'session', navigation, readPage };
+  return {
+    sessionId: 'session',
+    workspaceCwd: '/work/w',
+    navigation,
+    readPage,
+  };
 }
 const turn: HookStatisticsTurn = {
   sessionId: 'session',

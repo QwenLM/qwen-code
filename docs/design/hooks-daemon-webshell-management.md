@@ -261,7 +261,11 @@ carries the hooks keys; other locales keep the existing EN fallback.
 - File-size ratchets: new logic lives in new modules; the at-ceiling SDK
   client file and types barrel shrink via extraction; `App.tsx`, `acpAgent.ts`,
   `workspace-status.ts`, and `workspace-service/index.ts` grow by at most a
-  few delegation lines (acpAgent +4, within its pin).
+  few delegation lines (acpAgent +4, within its pin). The document-export
+  renderer budget is re-tracked to a paired local measurement (+4,680 bytes
+  of transcript-reachable first-party growth: the management i18n keys the
+  export entry inlines and the statistics manage entry), preserving the
+  lane's warning/ceiling margins; the esbuild input mix is unchanged.
 
 ## Risks
 

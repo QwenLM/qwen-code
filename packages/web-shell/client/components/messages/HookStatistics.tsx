@@ -15,7 +15,6 @@ import type {
   HookTurnPage,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { useConnection } from '../../daemon-react-sdk';
 import { useTrajectoryLiveSnapshot } from '../../trajectory/trajectory-live-context';
 import { DialogShell } from '../dialogs/DialogShell';
 import { WorkspaceHooksDialog } from '../dialogs/WorkspaceHooksDialog';
@@ -308,7 +307,6 @@ function HookStatisticsDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const connection = useConnection();
   const [page, setPage] = useState<HookTurnPage>();
   const [rows, setRows] = useState<HookExecutionEntry[]>([]);
   const [loading, setLoading] = useState(true);
@@ -396,7 +394,7 @@ function HookStatisticsDialog({
                 key={entry.event.executionId}
                 entry={entry}
                 onManage={
-                  connection.workspaceCwd
+                  source.workspaceCwd
                     ? (focus) => {
                         setManageFocus(focus);
                         setManageOpen(true);
@@ -417,7 +415,7 @@ function HookStatisticsDialog({
               </Button>
             )}
           </div>
-          {connection.workspaceCwd && (
+          {source.workspaceCwd && (
             <Button
               variant="outline"
               size="sm"
@@ -432,14 +430,14 @@ function HookStatisticsDialog({
           )}
         </div>
       </DialogShell>
-      {manageOpen && connection.workspaceCwd && (
+      {manageOpen && source.workspaceCwd && (
         <DialogShell
           title={t('workspaceHooks.title')}
           size="md"
           onClose={() => setManageOpen(false)}
         >
           <WorkspaceHooksDialog
-            workspaceCwd={connection.workspaceCwd}
+            workspaceCwd={source.workspaceCwd}
             focusHook={manageFocus}
           />
         </DialogShell>

@@ -251,7 +251,6 @@ export type {
   SendPromptOptions,
 } from './types.js';
 export type { DaemonTurnNavigationSnapshot } from './turn-navigation-store.js';
-
 export interface DaemonTranscriptHistory {
   hasMore: boolean;
   loading: boolean;
@@ -6487,6 +6486,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         ? connection.sessionContext.cwd
         : undefined;
     return {
+      workspaceCwd: session.workspaceCwd,
       sessionId: session.sessionId,
       navigation: turnNavigationStore,
       async readPage(promptId, options) {
