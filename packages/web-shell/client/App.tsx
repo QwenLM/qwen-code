@@ -107,6 +107,7 @@ import {
   type DaemonProductSessionContext,
   type DaemonScheduledTask,
   type DaemonStreamingState,
+  type SendPromptOptions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createDaemonTranscriptState,
@@ -166,8 +167,6 @@ import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
-  SESSION_LIVE_STATE_BATCH_FEATURE,
-  SESSION_LIVE_STATE_FEATURE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
@@ -241,7 +240,7 @@ import {
   type ContextUsageControls,
   type RegisterContextUsageControls,
 } from './hooks/useContextUsageControls';
-import { useWorkspaceSessionLiveState } from './session-catalog/workspace-session-live-state';
+import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
 import { LiveVoiceSettingsCard } from './live/LiveVoiceSettingsCard';
@@ -265,6 +264,11 @@ import {
   type EditorHandle,
 } from './hooks/useComposerCore';
 import type { PromptFile, PromptImage } from './adapters/promptTypes';
+import {
+  discardSubmittedPastedImages,
+  markPastedImagesSubmitted,
+  usePreparePastedImage,
+} from './hooks/pasted-image-uploads';
 import type { AttachmentPreviewRequest } from './adapters/messageTypes';
 import {
   ComposerTaskChips,
@@ -379,11 +383,10 @@ import {
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
 import {
-  ChevronLeftIcon,
-  GaugeIcon,
-  LayersIcon,
-  PanelBottomOpenIcon,
-} from 'lucide-react';
+  CollapsedComposerBar,
+  useCollapsedComposerVoice,
+} from './components/composer/CollapsedComposerBar';
+import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -555,6 +558,8 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
+import { resolveMobileMenuAlert } from './components/sidebar/SidebarHealthStrips';
+import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
@@ -701,9 +706,11 @@ import {
 } from './utils/composerInputState';
 import {
   createPromptIdempotencyKey,
+  getRetryableTurnError,
   isDefinitelyRejectedPromptAdmission,
   isMcpAppPromptAdmissionRejected,
   PromptDispatchCancelledError,
+  resolvePreparedSubmit,
 } from './utils/promptAdmission';
 import { base64ToBlob } from './utils/base64';
 import type {
@@ -792,7 +799,10 @@ import {
   type WebShellSessionArtifactsChange,
 } from './customization';
 import { useAssistantTurnSettlementProjection } from './assistant-turn-settlement';
-import type { CommandDisplayCategoryOrder } from './utils/commandDisplay';
+import {
+  getCommandDisplayCategory,
+  type CommandDisplayCategoryOrder,
+} from './utils/commandDisplay';
 import { WebShellPortalRootContext } from './portalRoot';
 import {
   ArrowKeyHistoryProvider,
@@ -1011,38 +1021,6 @@ const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
 
 function normalizeHiddenCommand(command: string): string {
   return command.trim().replace(/^\/+/, '').toLowerCase();
-}
-
-function resolvePreparedSubmit(
-  prompt: string,
-  inputAnnotations: readonly DaemonInputAnnotation[],
-  prepared: void | WebShellPreparedSubmit,
-): WebShellPreparedSubmit {
-  if (!prepared || typeof prepared.prompt !== 'string') {
-    return { prompt, inputAnnotations };
-  }
-  return {
-    prompt: prepared.prompt,
-    inputAnnotations: prepared.inputAnnotations ?? inputAnnotations,
-  };
-}
-
-interface SendPromptOptionsWithRetry {
-  submittedPrompt?: string;
-  suppressInputHistory?: boolean;
-  source?: 'mcp-app';
-  optimisticUserMessage?: boolean;
-  bindBlockId?: string;
-  images?: PromptImage[];
-  files?: PromptFile[];
-  inputAnnotations?: DaemonInputAnnotation[];
-  retry?: boolean;
-  idempotencyKey?: string;
-  beforeDispatch?: (clientId: string | undefined) => void | Promise<void>;
-  onAdmissionStarted?: () => void;
-  clearComposerOnPromptStart?: boolean;
-  commitComposerAccepted?: ComposerSubmitCommit;
-  onAdmitted?: (admission: { promptId: string }) => void;
 }
 
 interface OptimisticUserMessage {
@@ -1323,23 +1301,6 @@ function getLogicalSessionKey(
   return sessionId ? `${workspaceCwd ?? ''}\0${sessionId}` : undefined;
 }
 
-function getRetryableTurnError(
-  blocks: readonly DaemonTranscriptBlock[],
-): DaemonTranscriptBlock | undefined {
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    const block = blocks[i];
-    if (block?.kind === 'user') {
-      if (block.meta?.['source'] === 'background_notification') continue;
-      break;
-    }
-    if (block?.kind === 'error' && block.source === 'turn_error') {
-      return block;
-    }
-    if (block?.kind !== 'debug') break;
-  }
-  return undefined;
-}
-
 function matchesTurnErrorIdentity(
   block: DaemonTranscriptBlock | undefined,
   identity: TranscriptTurnErrorIdentity,
@@ -1476,14 +1437,6 @@ const LiveMessageList = memo(
     );
   }),
 );
-
-interface ModelSwitchSummary {
-  authType: string;
-  modelId: string;
-  baseUrl: string;
-  apiKey: string;
-  isRuntime?: boolean;
-}
 
 export interface BugReportInfo {
   title: string;
@@ -1993,25 +1946,6 @@ interface AppProps extends WebShellProps {
   historyPageSize?: number;
 }
 
-type SessionActionsWithCreate = {
-  createSession: (options?: {
-    workspaceCwd?: string;
-    getCurrentWorkspaceCwd?: () => string | undefined;
-    sessionContext?: DaemonProductSessionContext;
-    approvalMode?: string;
-    sourceType?: string;
-    worktree?: { slug?: string };
-    branch?: { name: string };
-  }) => Promise<{
-    sessionId: string;
-    worktree?: { slug: string; path: string; branch: string };
-    branch?: { name: string; baseBranch: string };
-  }>;
-  attachSession: () => Promise<void>;
-  clearSession: (options?: { dropSessionContext?: boolean }) => Promise<void>;
-  releaseSession: (sessionId: string) => Promise<void>;
-};
-
 type NewSessionIntent =
   | { kind: 'global' }
   /**
@@ -2028,13 +1962,13 @@ type NewSessionIntent =
 
 /**
  * Result of creating the session a submitted prompt owns. `detachedSession`
- * is set when the user navigated away during creation: the connection was
- * never bound, so the prompt must be dispatched through this client without
- * touching the current transcript.
+ * is set when the user navigates away before the prompt is dispatched. The
+ * original client can submit without touching the current transcript.
  */
 type PromptSessionAllocation = {
   sessionId: string;
   detachedSession?: DaemonSessionClient;
+  finishPreparation: () => void;
 };
 
 type StandaloneRecoveryResolution =
@@ -3350,46 +3284,6 @@ function toastToneFromNotice(notice: DaemonSessionNotice): ToastTone {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
-}
-
-function getModelSwitchSummary(result: unknown): ModelSwitchSummary | null {
-  if (!isRecord(result)) return null;
-  const meta = result._meta;
-  if (!isRecord(meta)) return null;
-  const summary = meta.qwenModelSwitch;
-  if (!isRecord(summary)) return null;
-  const authType = summary.authType;
-  const modelId = summary.modelId;
-  const baseUrl = summary.baseUrl;
-  const apiKey = summary.apiKey;
-  if (
-    typeof authType !== 'string' ||
-    typeof modelId !== 'string' ||
-    typeof baseUrl !== 'string' ||
-    typeof apiKey !== 'string'
-  ) {
-    return null;
-  }
-  return {
-    authType,
-    modelId,
-    baseUrl,
-    apiKey,
-    ...(typeof summary.isRuntime === 'boolean'
-      ? { isRuntime: summary.isRuntime }
-      : {}),
-  };
-}
-
-function serializeModelSwitchSummary(
-  summary: ModelSwitchSummary,
-  displayName: string,
-  t: (key: string, vars?: Record<string, string | number>) => string,
-): string {
-  return t('model.usingModel', {
-    isRuntime: summary.isRuntime ? 1 : 0,
-    modelId: displayName,
-  });
 }
 
 function isEditToolPermission(request: PermissionRequest): boolean {
@@ -4856,56 +4750,25 @@ export function App({
     },
     [],
   );
-  // Without the sidebar the app-level poller covers exactly the workspaces
-  // the shell is attached to: the connected session's workspace (every
-  // trusted live workspace for a Live session), the mounted split panes, and
-  // the session overview's displayed set (#16355).
-  const sidebarlessLiveStateWorkspaceCwds = useMemo(() => {
-    if (sidebarOptions.enabled) return [];
-    const targets = new Set<string>([
-      ...splitPaneWorkspaces,
-      ...overviewLiveStateWorkspaceCwds,
-    ]);
-    if (connection.sessionId) {
-      if (connection.sessionContext?.kind === 'live') {
-        for (const entry of trustedLiveWorkspaces) targets.add(entry.cwd);
-      } else if (connection.workspaceCwd) {
-        targets.add(connection.workspaceCwd);
-      }
-    }
-    return workspaces
-      .filter(
-        (entry) =>
-          targets.has(entry.cwd) && entry.trusted && isAbsolutePath(entry.cwd),
-      )
-      .map((entry) => entry.cwd);
-  }, [
-    sidebarOptions.enabled,
-    splitPaneWorkspaces,
-    overviewLiveStateWorkspaceCwds,
-    connection.sessionId,
-    connection.sessionContext?.kind,
-    connection.workspaceCwd,
-    trustedLiveWorkspaces,
-    workspaces,
-  ]);
-  useWorkspaceSessionLiveState(workspace.client, {
-    pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    enabled: Boolean(
-      sidebarlessLiveStateWorkspaceCwds.length > 0 &&
-        connection.capabilities?.features?.includes(
-          SESSION_LIVE_STATE_FEATURE,
-        ) &&
-        typeof workspace.client.getWorkspaceSessionLiveState === 'function',
-    ),
-    batchEnabled: Boolean(
-      connection.capabilities?.features?.includes(
-        SESSION_LIVE_STATE_BATCH_FEATURE,
-      ) && typeof workspace.client.getSessionsLiveState === 'function',
-    ),
-    workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
-    groupWorkspaceCwds: [],
-  });
+  // Declared here: live-state coordination below needs the panel on first commit.
+  const [initialConnectionsSettingsCategory] = useState(() =>
+    standalone ? getInitialConnectionsSettingsCategory() : undefined,
+  );
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
+  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const { appLiveStateEnabled, appLiveStateWorkspaceCwds } =
+    useAppWorkspaceLiveState(workspace.client, {
+      connection,
+      sidebarEnabled: sidebarOptions.enabled,
+      workspaces,
+      trustedLiveWorkspaces,
+      splitPaneWorkspaces,
+      overviewLiveStateWorkspaceCwds,
+      activePanel,
+      lockedWorkspaceCwd,
+      pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
+    });
   const {
     hasActivePrompt: daemonHasActivePrompt,
     activeWorkState: sessionActiveWorkState,
@@ -7439,7 +7302,7 @@ export function App({
     (
       task: Pick<
         DaemonSessionSubSessionTaskStatus,
-        'sessionId' | 'workspaceCwd' | 'label' | 'daemonLink'
+        'sessionId' | 'workspaceCwd' | 'label'
       > & { remote?: RemoteSessionTarget },
     ) => {
       // A remote session's workspace is on its own daemon, not this view's.
@@ -7466,14 +7329,6 @@ export function App({
       setArtifactPanelOpen(true);
     },
     [getDefaultReviewPanelWidth, lockedWorkspaceCwd, pushToast, t],
-  );
-  const openRemoteSession = useOpenRemoteSession(
-    openSessionPanel,
-    useCallback(
-      (name: string) =>
-        pushToast('info', t('send.remoteSessionUnavailable', { name })),
-      [pushToast, t],
-    ),
   );
   const openImagePanel = useCallback(
     (src: string, alt?: string, source?: ImageTabSource) => {
@@ -9686,6 +9541,11 @@ export function App({
       catalog.items.length === 0 ? { ...catalog, loaded: false } : catalog,
     );
   }, []);
+  const openRemoteSession = useOpenRemoteSession(openSessionPanel, {
+    openRef: artifactPanelOpenRef,
+    activeTabIdRef: activeArtifactPanelTabIdRef,
+    close: closeArtifactPanel,
+  });
   useLayoutEffect(() => {
     // Fullscreen hides the chat pane (display:none); measuring it there
     // reports 0 and would clamp the panel down to its minimum width.
@@ -10561,6 +10421,7 @@ export function App({
     [footerHostTasks, renderFooter],
   );
   const composerTaskChipsRef = useRef<ComposerTaskChipsHandle>(null);
+  const composerTaskListSlotRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<MessageListHandle | null>(null);
   const [runFocusRequest, setRunFocusRequest] = useState<{
     sessionId: string;
@@ -11595,12 +11456,14 @@ export function App({
     paused: overloadPaused,
     pollOverloaded,
     loadAdmission: pollLoadAdmission,
+    diskSpace: pollDiskSpace,
     refusalMessage: overloadRefusalMessage,
   } = useDaemonOverloadPause({
     enabled: daemonAvailable,
     refusal: overloadRefusal,
     onRefusalExpired: clearOverloadRefusal,
   });
+  const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
   const overloadDetail =
     pollOverloaded && pollLoadAdmission
       ? t('sidebar.overloadDetail', {
@@ -11615,11 +11478,39 @@ export function App({
       : overloadRefusalMessage
         ? 'refusal'
         : undefined;
-  // Stable onset announcement for poll-driven overload only: omits volatile
-  // 5 s numbers (R1-8) and mutable reason transitions (R3-7a), and stays empty
-  // on refusal-only pauses where pushToast already announces via ToastHost (R3-7b).
-  const overloadLiveAnnouncement =
-    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '';
+  // Stable onset announcement for poll-driven overload and disk space alerts:
+  // omits volatile numbers and stays empty on refusal-only pauses where
+  // pushToast already announces via ToastHost (R1-8 / R3-7).
+  const diskLiveAnnouncement =
+    activeDiskSpace?.enabled && activeDiskSpace.level !== 'ok'
+      ? activeDiskSpace.level === 'critical'
+        ? getDaemonDiskCopy(selectedLanguage).liveOnsetCritical
+        : getDaemonDiskCopy(selectedLanguage).liveOnsetWarning
+      : '';
+  const overloadLiveAnnouncement = [
+    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '',
+    diskLiveAnnouncement,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const mobileMenuAlert = resolveMobileMenuAlert({
+    baseLabel: t('sidebar.toggleMenu'),
+    enabled: !managedMode && !mobileDrawerOpen,
+    overloadPaused,
+    diskSpace: activeDiskSpace,
+    language: selectedLanguage,
+  });
+  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
+    <span
+      aria-hidden="true"
+      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
+      className={`${styles.mobileMenuAlertDot} ${
+        mobileMenuAlert.severity === 'error'
+          ? styles.mobileMenuAlertDotError
+          : styles.mobileMenuAlertDotWarning
+      }`}
+    />
+  ) : null;
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -11675,8 +11566,8 @@ export function App({
     waitForSubagentPanelAnimation &&
     artifactPanelOpen &&
     !artifactPanelFullscreen &&
-    (useFloatingArtifactPanel ||
-      (!prefersReducedMotion && !suppressArtifactDockOpenAnimation));
+    !prefersReducedMotion &&
+    (useFloatingArtifactPanel || !suppressArtifactDockOpenAnimation);
   useLayoutEffect(() => {
     if (waitForSubagentPanelAnimation && !deferSubagentMount) {
       setWaitForSubagentPanelAnimation(false);
@@ -12023,9 +11914,6 @@ export function App({
   ]);
   const [mcpDialogMessage, setMcpDialogMessage] =
     useState<SerializedMcpStatusMessage | null>(null);
-  const [initialConnectionsSettingsCategory] = useState(() =>
-    standalone ? getInitialConnectionsSettingsCategory() : undefined,
-  );
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
@@ -12042,9 +11930,6 @@ export function App({
     | 'channel-events'
     | 'live'
     | 'workspaces';
-  const [activePanel, setActivePanel] = useState<
-    BuiltinActivePanel | CustomSidebarPageKey | null
-  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
     tab: 'overview' | 'metrics';
     key: number;
@@ -14065,14 +13950,21 @@ export function App({
     );
   }, []);
   const sessionPreparationOwnersRef = useRef(
-    new WeakMap<object, { retainOnNavigation: boolean }>(),
+    new WeakMap<
+      object,
+      { retainOnNavigation: boolean; retainAttachedSession: boolean }
+    >(),
   );
   const ensureSessionForPrompt = useCallback(
     (
       notify?: (id: string) => void,
       initialTitle?: string,
-      retainOnNavigation = true,
+      options?: {
+        retainOnNavigation?: boolean;
+        retainAttachedSession?: boolean;
+      },
     ) => {
+      const retainOnNavigation = options?.retainOnNavigation ?? true;
       const currentSessionId = connectionRef.current.sessionId;
       if (createSessionPromiseRef.current) {
         if (
@@ -14085,6 +13977,9 @@ export function App({
             createSessionPromiseRef.current,
           );
           if (owner && retainOnNavigation) owner.retainOnNavigation = true;
+          if (owner && options?.retainAttachedSession) {
+            owner.retainAttachedSession = true;
+          }
           return createSessionPromiseRef.current;
         }
         if (currentSessionId) return Promise.resolve(undefined);
@@ -14105,16 +14000,18 @@ export function App({
         return Promise.resolve(undefined);
       }
       const pendingManualTitle = pendingManualTitleRef.current;
-      const preparationOwner = { retainOnNavigation };
-      const promise: Promise<
-        | {
-            sessionId: string;
-            detachedSession?: DaemonSessionClient;
-          }
-        | undefined
-      > = (async () => {
+      const preparationOwner = {
+        retainOnNavigation,
+        retainAttachedSession: options?.retainAttachedSession ?? false,
+      };
+      const finishPreparation = () => {
+        preparationOwner.retainAttachedSession = false;
+      };
+      const promise = (async () => {
         let allocatedSessionId: string | undefined;
-        let detachedSessionResult: DaemonSessionClient | undefined;
+        let preparedSession: Awaited<
+          ReturnType<typeof createAndAttachSessionForPrompt>
+        >;
         const draftSelection = subscriptionDraftModelRef.current;
         const subscriptionDraftModel =
           draftSelection?.sourceVersion === composerSourceVersionRef.current
@@ -14199,9 +14096,8 @@ export function App({
             creationSessionContext?.kind !== 'standalone'
               ? { modelServiceId: subscriptionDraftModel }
               : undefined;
-          await createAndAttachSessionForPrompt({
-            sessionActions: sessionActions as typeof sessionActions &
-              SessionActionsWithCreate,
+          preparedSession = await createAndAttachSessionForPrompt({
+            sessionActions,
             modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
             startupConfig,
             supportsSessionStartupConfig:
@@ -14229,8 +14125,7 @@ export function App({
               detachedSession,
               createdSession,
             ) => {
-              // A detached creation never bound the connection: rename
-              // through the created client, not the current-session action.
+              // The current view may belong to another session.
               const rename = (displayName: string) =>
                 detachedSession
                   ? detachedSession.updateMetadata({ displayName })
@@ -14309,6 +14204,7 @@ export function App({
             getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
             sourceVersion: composerSourceVersionRef.current,
             getCurrentSourceVersion: () => composerSourceVersionRef.current,
+            retainAttachedSession: () => preparationOwner.retainAttachedSession,
           }).then((result) => {
             if (subscriptionDraftModelRef.current === draftSelection) {
               subscriptionDraftModelRef.current = undefined;
@@ -14316,7 +14212,6 @@ export function App({
             if (pendingManualTitleRef.current === pendingManualTitle) {
               pendingManualTitleRef.current = undefined;
             }
-            detachedSessionResult = result.detachedSession;
             // Worktree/branch state describes the connected session; a
             // detached creation belongs to a session the user left, so it
             // must not overwrite the current session's chips.
@@ -14338,8 +14233,10 @@ export function App({
             if (pendingSessionContextRef.current === requestedSessionContext) {
               setPendingSessionContext(undefined);
             }
+            return result;
           });
         } catch (error) {
+          finishPreparation();
           if (allocatedSessionId && catalogWorkspaceCwd) {
             sessionCatalogController.invalidateWorkspace(catalogWorkspaceCwd);
           }
@@ -14351,18 +14248,26 @@ export function App({
         if (creationSessionContext?.kind === 'workspace') {
           setSelectedWorkspaceCwd(undefined);
         }
-        if (!allocatedSessionId) return undefined;
+        if (!allocatedSessionId) {
+          finishPreparation();
+          return undefined;
+        }
         // A menu alone does not own background work after navigation. A prompt
         // sharing this preparation keeps the detached client for admission.
-        if (detachedSessionResult && !preparationOwner.retainOnNavigation) {
-          await detachedSessionResult.detach();
+        if (
+          preparedSession.detachedSession &&
+          !preparationOwner.retainOnNavigation
+        ) {
+          await preparedSession.detachedSession.detach();
+          finishPreparation();
           throw new DOMException('The composer changed', 'AbortError');
         }
         return {
           sessionId: allocatedSessionId,
-          ...(detachedSessionResult
-            ? { detachedSession: detachedSessionResult }
-            : {}),
+          get detachedSession() {
+            return preparedSession.detachedSession;
+          },
+          finishPreparation,
         };
       })();
       createSessionPromiseRef.current = promise;
@@ -14399,7 +14304,9 @@ export function App({
     if (!editor) throw new Error('The composer is not ready');
     const allocation = await editor.retainDraftDuringSessionCreation(
       (onSessionAllocated) =>
-        ensureSessionForPrompt(onSessionAllocated, undefined, false),
+        ensureSessionForPrompt(onSessionAllocated, undefined, {
+          retainOnNavigation: false,
+        }),
     );
     const sessionId = allocation?.sessionId ?? existing;
     if (
@@ -14413,6 +14320,11 @@ export function App({
       throw new DOMException('The composer changed', 'AbortError');
     return sessionId;
   };
+  const preparePastedImage = usePreparePastedImage(
+    sessionActions,
+    connectionRef,
+    ensureComposerSessionRef,
+  );
   const onSubmitBeforeRef = useRef(onSubmitBefore);
   onSubmitBeforeRef.current = onSubmitBefore;
   const prepareSubmitRef = useRef(prepareSubmit);
@@ -14946,12 +14858,14 @@ export function App({
       const existingSessionWorkspaceCwd = getComposerWorkspaceCwd();
       let allocatedSessionId: string | undefined;
       let detachedSession: DaemonSessionClient | undefined;
+      let allocation: PromptSessionAllocation | undefined;
       try {
-        const allocation = await ensureSessionForPrompt(
+        allocation = await ensureSessionForPrompt(
           opts?.onSessionAllocated,
           opts?.suppressSessionTitle
             ? undefined
-            : titleFromPrompt(preparedPrompt),
+            : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
+          { retainAttachedSession: true },
         );
         allocatedSessionId = allocation?.sessionId;
         detachedSession = allocation?.detachedSession;
@@ -14963,8 +14877,13 @@ export function App({
         }
         if (!detachedSession && opts?.beforeAdmission) {
           await opts.beforeAdmission();
+          detachedSession = allocation?.detachedSession;
         }
+      } catch (error) {
+        await allocation?.detachedSession?.detach().catch(() => {});
+        throw error;
       } finally {
+        allocation?.finishPreparation();
         if (
           appMountedRef.current &&
           (shouldShowPreparing || opts?.beforeAdmission)
@@ -14973,8 +14892,7 @@ export function App({
         }
       }
       if (detachedSession && allocatedSessionId) {
-        // The user navigated away while the session was being created. The
-        // submitted prompt still owns that session: dispatch admission-only
+        // Preparation outlived the current view. Dispatch admission-only
         // through the created client. The transcript store, prompt status,
         // and composer belong to the session the user opened — never touch
         // them here. The daemon runs the turn in the background.
@@ -15147,6 +15065,9 @@ export function App({
       if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
       if (!preserveComposer) {
         clearFollowup();
+        if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
+          markPastedImagesSubmitted(images);
+        }
         if (opts?.commitComposerAccepted) {
           opts.commitComposerAccepted();
         } else if (opts?.clearComposerOnPromptStart) {
@@ -15159,10 +15080,13 @@ export function App({
         store.getSnapshot().blocks,
       );
       let inFlightPrompt: InFlightPrompt | undefined;
+      const ownsAllocatedSession = () =>
+        !allocatedSessionId || admissionOwnerIsCurrent(allocatedSessionId);
       // A text prompt gets its transcript block as it is sent, one with
       // attachments only once it is admitted, so both points try.
       const trackInFlightPrompt = () => {
         if (
+          !ownsAllocatedSession() ||
           preserveComposer ||
           inFlightPrompt ||
           opts?.retry ||
@@ -15204,7 +15128,7 @@ export function App({
             }
           }
         : undefined;
-      const promptOptions: SendPromptOptionsWithRetry = {
+      const promptOptions: SendPromptOptions = {
         ...(opts?.submittedPrompt !== undefined
           ? { submittedPrompt: opts.submittedPrompt }
           : {}),
@@ -15219,6 +15143,7 @@ export function App({
         optimisticUserMessage: opts?.optimisticUserMessage,
         ...(opts?.bindBlockId ? { bindBlockId: opts.bindBlockId } : {}),
         retry: opts?.retry,
+        ...(allocatedSessionId ? { keepOnNavigation: true } : {}),
         ...(opts?.idempotencyKey
           ? { idempotencyKey: opts.idempotencyKey }
           : {}),
@@ -15263,16 +15188,15 @@ export function App({
           queued: false,
         });
       }
-      const resultPromise = (
-        sessionActions.sendPrompt as (
-          promptText: string,
-          options?: SendPromptOptionsWithRetry,
-        ) => ReturnType<typeof sessionActions.sendPrompt>
-      )(preparedPrompt, promptOptions);
+      const resultPromise = sessionActions.sendPrompt(
+        preparedPrompt,
+        promptOptions,
+      );
       trackInFlightPrompt();
       let optimisticUserMessageReported = false;
       const reportOptimisticUserMessage = () => {
         if (
+          !ownsAllocatedSession() ||
           optimisticUserMessageReported ||
           !sessionIdAfterEnsure ||
           opts?.optimisticUserMessage === false ||
@@ -15381,9 +15305,7 @@ export function App({
             );
           }
         }
-        const result = await (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).createSession({
+        const result = await sessionActions.createSession({
           workspaceCwd: cwd,
           getCurrentWorkspaceCwd: getComposerWorkspaceCwd,
         });
@@ -16070,6 +15992,7 @@ export function App({
         );
         if (result !== false) {
           clearFollowup();
+          markPastedImagesSubmitted(images);
           if (commitComposerAccepted) {
             commitComposerAccepted();
           } else {
@@ -18944,11 +18867,10 @@ export function App({
             );
           }
         }
-        const clearPromise = (
-          sessionActions as typeof sessionActions & SessionActionsWithCreate
-        ).clearSession(
-          dropSessionContextOnClear ? { dropSessionContext: true } : undefined,
-        );
+        const clearPromise = sessionActions.clearSession({
+          ...(dropSessionContextOnClear ? { dropSessionContext: true } : {}),
+          preserveFirstPrompt: true,
+        });
         focusRequest = scheduleChatFocus(() => editorRef.current?.focus());
         await clearPromise;
         if (
@@ -21955,6 +21877,11 @@ export function App({
         messageListRef.current?.scrollToBottom('auto');
         return;
       }
+      if (task.kind === 'session' && task.daemonLink) {
+        closeTasksPanel();
+        openRemoteSession(task, toggle);
+        return;
+      }
       const isOpen = isComposerTaskOpen(task);
       if (toggle && isOpen) {
         closeTasksPanel();
@@ -21980,8 +21907,7 @@ export function App({
       }
       switch (task.kind) {
         case 'session':
-          if (task.daemonLink) openRemoteSession(task);
-          else openSessionPanel(task);
+          openSessionPanel(task);
           return;
         case 'shell':
           handleOpenShellDetails(task);
@@ -22750,6 +22676,8 @@ export function App({
         let admitted = false;
         let admissionStarted = false;
         const submissionIdempotencyKey = createPromptIdempotencyKey();
+        const releaseUnusedImages = () =>
+          discardSubmittedPastedImages(promptImages);
         const attempt = (
           recovering = false,
           onSessionAllocated?: (sessionId: string) => void,
@@ -22825,7 +22753,10 @@ export function App({
                 resume: () => {
                   const retry = (
                     onSessionAllocated?: (sessionId: string) => void,
-                  ) => attempt(true, onSessionAllocated);
+                  ) =>
+                    attempt(true, onSessionAllocated).finally(
+                      releaseUnusedImages,
+                    );
                   return metadata.retainDraftDuringSessionCreation
                     ? metadata.retainDraftDuringSessionCreation(retry)
                     : retry();
@@ -22889,7 +22820,9 @@ export function App({
             }
             reportError(error, errorMessage);
           });
-        void attempt();
+        if (!clearComposerOnPromptStart)
+          markPastedImagesSubmitted(promptImages);
+        void attempt().finally(releaseUnusedImages);
         return clearComposerOnPromptStart ? false : true;
       };
       if (text.startsWith('/')) {
@@ -25229,23 +25162,9 @@ export function App({
       setModelActionBusy(true);
       sessionActions
         .setModel(modelId)
-        .then((result) => {
+        .then(() => {
           if (!owner.isCurrent()) return;
-          const summary = getModelSwitchSummary(result);
           setPendingModel(modelId);
-          if (summary) {
-            const displayName = getModelDisplayName(
-              connectionRef.current.models?.find(
-                (model) => model.id === modelId,
-              )?.label || summary.modelId,
-            );
-            store.dispatch({
-              type: 'debug',
-              text: serializeModelSwitchSummary(summary, displayName, t),
-              source: 'model_switch_summary',
-              data: summary,
-            });
-          }
         })
         .catch((error: unknown) => {
           if (!owner.isCurrent()) return;
@@ -25264,7 +25183,6 @@ export function App({
       sessionOwnerGuard,
       setPendingModel,
       selectWelcomeModel,
-      store,
       t,
     ],
   );
@@ -25952,11 +25870,11 @@ export function App({
             )),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
@@ -26058,6 +25976,12 @@ export function App({
     mobileComposerCollapsed &&
     !approvalOverlayActive &&
     !projectHooksApprovalActive;
+  const collapsedComposerVoice = useCollapsedComposerVoice({
+    effectiveComposerCollapsed,
+    liveVoiceSlot,
+    liveVoicePageSlot,
+    onTranscriptInserted: expandMobileComposerIfCollapsed,
+  });
   const collapsedComposerInset = effectiveComposerCollapsed
     ? COLLAPSED_COMPOSER_INSET_PX
     : 0;
@@ -28075,6 +27999,15 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  diskSpace={activeDiskSpace}
+                  onInspectDiskSpace={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -28361,7 +28294,7 @@ export function App({
                           setForceMobileDrawer(false);
                           setMobileDrawerOpen((open) => !open);
                         }}
-                        aria-label={t('sidebar.toggleMenu')}
+                        aria-label={mobileMenuAlert.ariaLabel}
                         aria-expanded={mobileDrawerOpen}
                       >
                         <svg
@@ -28377,6 +28310,7 @@ export function App({
                           <line x1="3" y1="12" x2="21" y2="12" />
                           <line x1="3" y1="18" x2="21" y2="18" />
                         </svg>
+                        {mobileMenuAlertDot}
                       </button>
                     )}
                   {renderChatHeader && mainView === 'chat' ? (
@@ -28601,7 +28535,7 @@ export function App({
                       setForceMobileDrawer(false);
                       setMobileDrawerOpen((open) => !open);
                     }}
-                    aria-label={t('sidebar.toggleMenu')}
+                    aria-label={mobileMenuAlert.ariaLabel}
                     aria-expanded={mobileDrawerOpen}
                   >
                     <svg
@@ -28617,6 +28551,7 @@ export function App({
                       <line x1="3" y1="12" x2="21" y2="12" />
                       <line x1="3" y1="18" x2="21" y2="18" />
                     </svg>
+                    {mobileMenuAlertDot}
                   </button>
                 )}
               {activePanel &&
@@ -29169,9 +29104,12 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         manageLiveState={false}
                         onLiveStateWorkspaceCwdsChange={
-                          sidebarOptions.enabled
-                            ? undefined
-                            : reportOverviewLiveStateWorkspaceCwds
+                          reportOverviewLiveStateWorkspaceCwds
+                        }
+                        hostLiveStateWorkspaceCwds={
+                          appLiveStateEnabled
+                            ? appLiveStateWorkspaceCwds
+                            : undefined
                         }
                       />
                     )}
@@ -30189,7 +30127,14 @@ export function App({
                             const btwPanel =
                               !showMobileWelcomeFooterMiddle &&
                               btwMessage?.role === 'btw' ? (
-                                <div className={styles.btwPanel}>
+                                <div
+                                  className={
+                                    effectiveComposerCollapsed &&
+                                    collapsedComposerVoice.hasExtras
+                                      ? `${styles.btwPanel} ${styles.btwPanelCollapsedStacked}`
+                                      : styles.btwPanel
+                                  }
+                                >
                                   <BtwMessage
                                     key={btwMessage.id}
                                     question={btwMessage.question}
@@ -30246,7 +30191,9 @@ export function App({
                             showBottomPanels
                               ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerWithTodos}`
                               : effectiveComposerCollapsed
-                                ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
+                                ? collapsedComposerVoice.hasExtras
+                                  ? `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed} ${styles.scrollToBottomLayerCollapsedStacked}`
+                                  : `${styles.scrollToBottomLayer} ${styles.scrollToBottomLayerCollapsed}`
                                 : styles.scrollToBottomLayer
                           }
                         >
@@ -30273,38 +30220,21 @@ export function App({
                         </div>
                       )}
                       {effectiveComposerCollapsed && (
-                        <div
-                          className={styles.collapsedComposerBar}
-                          data-web-shell-collapsed-composer-fab
-                        >
-                          <button
-                            type="button"
-                            className={styles.collapsedComposerButton}
-                            aria-label={collapsedComposerExpandLabel}
-                            title={collapsedComposerExpandLabel}
-                            data-web-shell-collapsed-composer-expand
-                            onClick={expandMobileComposerIfCollapsed}
-                          >
-                            {collapsedComposerRunning && (
-                              <span
-                                className={styles.collapsedComposerRunningRing}
-                                data-web-shell-collapsed-composer-running-indicator
-                                aria-hidden="true"
-                              />
-                            )}
-                            <PanelBottomOpenIcon
-                              className={styles.collapsedComposerIcon}
-                              aria-hidden="true"
-                            />
-                            {hasComposerDraft && (
-                              <span
-                                className={styles.collapsedComposerDraftDot}
-                                data-web-shell-collapsed-composer-draft-dot
-                                aria-hidden="true"
-                              />
-                            )}
-                          </button>
-                        </div>
+                        <CollapsedComposerBar
+                          expandLabel={collapsedComposerExpandLabel}
+                          running={collapsedComposerRunning}
+                          hasDraft={hasComposerDraft}
+                          hasExtras={collapsedComposerVoice.hasExtras}
+                          voiceActive={collapsedComposerVoice.voiceActive}
+                          liveActive={collapsedComposerVoice.liveActive}
+                          onExpand={expandMobileComposerIfCollapsed}
+                          onLiveSlotChange={
+                            collapsedComposerVoice.setCollapsedLiveSlot
+                          }
+                          onVoiceSlotChange={
+                            collapsedComposerVoice.setCollapsedVoiceSlot
+                          }
+                        />
                       )}
                       {showBottomPanels && (
                         <div
@@ -30515,113 +30445,125 @@ export function App({
                             gamesEnabled={waitingGamesEnabled}
                           />
                         )}
-                        {streamingState !== 'idle' ||
-                        sessionHasActivePrompt ? (
-                          suppressFailedPromptRetryStreaming ? null : (
-                            <StreamingStatus
-                              showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
-                              startedAt={
-                                failedPromptRetry?.startedAt ??
-                                activeTurnStartedAt
-                              }
-                              hasActivePrompt={sessionHasActivePrompt}
-                              onCancel={() => {
-                                handleCancel();
-                                // The status line unmounts when the turn
-                                // settles; hand focus back to the editor so
-                                // keyboard users do not drop to <body>. Skip
-                                // coarse pointers: focusing would pop the soft
-                                // keyboard the user just dismissed by tapping.
-                                if (!isCoarsePointerDevice()) {
-                                  editorRef.current?.focus();
+                        <div
+                          ref={composerTaskListSlotRef}
+                          className={styles.composerTaskListSlot}
+                        />
+                        <div
+                          className={styles.composerStatusRow}
+                          data-web-shell-composer-status-row=""
+                        >
+                          {streamingState !== 'idle' ||
+                          sessionHasActivePrompt ? (
+                            suppressFailedPromptRetryStreaming ? null : (
+                              <StreamingStatus
+                                showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
+                                startedAt={
+                                  failedPromptRetry?.startedAt ??
+                                  activeTurnStartedAt
                                 }
-                              }}
-                              cancelArmed={cancelArmed}
-                              backgroundLabel={
-                                connection.backgroundTurn?.label ??
-                                connection.backgroundTurn?.kind
-                              }
-                              trailing={
-                                <WaitingMinigameButton
-                                  open={waitingMinigameOpen}
-                                  onToggle={() =>
-                                    setWaitingMinigameOpen((value) => !value)
+                                hasActivePrompt={sessionHasActivePrompt}
+                                onCancel={() => {
+                                  handleCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
                                   }
-                                />
+                                }}
+                                cancelArmed={cancelArmed}
+                                backgroundLabel={
+                                  connection.backgroundTurn?.label ??
+                                  connection.backgroundTurn?.kind
+                                }
+                                trailing={
+                                  <WaitingMinigameButton
+                                    open={waitingMinigameOpen}
+                                    onToggle={() =>
+                                      setWaitingMinigameOpen((value) => !value)
+                                    }
+                                  />
+                                }
+                              />
+                            )
+                          ) : newSessionSuggestion ? (
+                            <div
+                              className={styles.composerActionTip}
+                              role="status"
+                              data-testid={
+                                newSessionSuggestion.suggestion === 'btw'
+                                  ? 'btw-suggestion'
+                                  : 'new-session-suggestion'
                               }
-                            />
-                          )
-                        ) : newSessionSuggestion ? (
-                          <div
-                            className={styles.composerActionTip}
-                            role="status"
-                            data-testid={
-                              newSessionSuggestion.suggestion === 'btw'
-                                ? 'btw-suggestion'
-                                : 'new-session-suggestion'
-                            }
-                          >
-                            <span
-                              className={styles.composerActionTipIcon}
-                              aria-hidden="true"
                             >
-                              ✦
-                            </span>
-                            <span className={styles.composerActionTipText}>
-                              {newSessionSuggestion.suggestion === 'btw'
-                                ? t('editor.btwSuggestionTitle')
-                                : t('editor.newSessionSuggestionTitle')}
-                            </span>
-                            <div className={styles.composerActionTipActions}>
-                              <button
-                                type="button"
-                                className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-                                data-testid={
-                                  newSessionSuggestion.suggestion === 'btw'
-                                    ? 'btw-suggestion-send'
-                                    : 'new-session-suggestion-start'
-                                }
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={
-                                  newSessionSuggestion.suggestion === 'btw'
-                                    ? handleAcceptBtwSuggestion
-                                    : handleAcceptNewSessionSuggestion
-                                }
+                              <span
+                                className={styles.composerActionTipIcon}
+                                aria-hidden="true"
                               >
+                                ✦
+                              </span>
+                              <span className={styles.composerActionTipText}>
                                 {newSessionSuggestion.suggestion === 'btw'
-                                  ? t('editor.btwSuggestionSend')
-                                  : t('editor.newSessionSuggestionStart')}
-                              </button>
+                                  ? t('editor.btwSuggestionTitle')
+                                  : t('editor.newSessionSuggestionTitle')}
+                              </span>
+                              <div className={styles.composerActionTipActions}>
+                                <button
+                                  type="button"
+                                  className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
+                                  data-testid={
+                                    newSessionSuggestion.suggestion === 'btw'
+                                      ? 'btw-suggestion-send'
+                                      : 'new-session-suggestion-start'
+                                  }
+                                  onMouseDown={(event) =>
+                                    event.preventDefault()
+                                  }
+                                  onClick={
+                                    newSessionSuggestion.suggestion === 'btw'
+                                      ? handleAcceptBtwSuggestion
+                                      : handleAcceptNewSessionSuggestion
+                                  }
+                                >
+                                  {newSessionSuggestion.suggestion === 'btw'
+                                    ? t('editor.btwSuggestionSend')
+                                    : t('editor.newSessionSuggestionStart')}
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        ) : escapeHintVisible && streamingState === 'idle' ? (
-                          <div className={styles.escClearStatus} role="status">
-                            {t('editor.escClearHint')}
-                          </div>
-                        ) : null}
-                        {!CustomFooter && (
-                          <ComposerTaskChips
-                            ref={composerTaskChipsRef}
-                            tasks={composerChipTasks}
-                            // Headerless embeds have no environment panel to
-                            // list background agents, and keep them out of
-                            // their task surfaces.
-                            includeAgents={environmentTasksReplacementEnabled}
-                            onSelectTask={openComposerTask}
-                            isTaskOpen={isComposerTaskOpen}
-                            onExplainTask={explainComposerTask}
-                            onReturnToInput={handleReturnToEditor}
-                            activeScheduledCount={
-                              sessionScheduledTasks.activeSessionCount
-                            }
-                            onOpenScheduledTasks={
-                              environmentPanelReachable &&
-                              environmentPanelItems.includes('scheduledTasks')
-                                ? openEnvironmentScheduledTasks
-                                : undefined
-                            }
-                          />
-                        )}
+                          ) : escapeHintVisible && streamingState === 'idle' ? (
+                            <div className={styles.escClearStatus} role="status">
+                              {t('editor.escClearHint')}
+                            </div>
+                          ) : null}
+                          {!CustomFooter && (
+                            <ComposerTaskChips
+                              ref={composerTaskChipsRef}
+                              tasks={composerChipTasks}
+                              // Headerless embeds have no environment panel to
+                              // list background agents, and keep them out of
+                              // their task surfaces.
+                              includeAgents={environmentTasksReplacementEnabled}
+                              onSelectTask={openComposerTask}
+                              isTaskOpen={isComposerTaskOpen}
+                              onExplainTask={explainComposerTask}
+                              onReturnToInput={handleReturnToEditor}
+                              activeScheduledCount={
+                                sessionScheduledTasks.activeSessionCount
+                              }
+                              onOpenScheduledTasks={
+                                environmentPanelReachable &&
+                                environmentPanelItems.includes('scheduledTasks')
+                                  ? openEnvironmentScheduledTasks
+                                  : undefined
+                              }
+                              listContainerRef={composerTaskListSlotRef}
+                            />
+                          )}
+                        </div>
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal) && (
                           <ComposerStatusStack
@@ -30720,7 +30662,8 @@ export function App({
                         composerProps={{
                           addMenuScopeKey: composerMenuScopeKey,
                           liveVoicePortalContainer:
-                            liveVoiceSlot ?? liveVoicePageSlot,
+                            collapsedComposerVoice.liveVoicePortalContainer,
+                          collapsedVoice: collapsedComposerVoice.composerBridge,
                           compactOverlays: compactComposerOverlays,
                           onInputTextChange: handleComposerTextChange,
                           onSubmitBlockedChange: setComposerSubmitBlocked,
@@ -30730,6 +30673,10 @@ export function App({
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
                           onImageIngestionNotice: pushToast,
+                          preparePastedImage:
+                            canInjectMidTurnMedia && !sessionWriteBlocked
+                              ? preparePastedImage
+                              : undefined,
                           onImagePreview: openImagePanel,
                           onAttachmentPreview: openAttachmentPanel,
                           onCycleMode: handleCycleMode,
@@ -30856,6 +30803,7 @@ export function App({
                           contextChipPlacement: isChatEmptyState
                             ? 'below'
                             : 'header',
+                          mobileControlsRow: isChatEmptyState,
                           tokenCount: contextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

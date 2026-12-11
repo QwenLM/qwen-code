@@ -473,3 +473,29 @@ export function createSubSessionPrepareCoordinator(
     },
   };
 }
+
+export function createSubSessionPrepareWorkspaceBindings(timeoutMs?: number) {
+  const coordinator = createSubSessionPrepareCoordinator({
+    requireActiveOwnerStream: true,
+  });
+  return {
+    coordinator,
+    launcherOptions: {
+      subSessionPrepare: coordinator,
+      ...(timeoutMs !== undefined
+        ? { subSessionPrepareTimeoutMs: timeoutMs }
+        : {}),
+    },
+    onClientDetached:
+      (workspaceCwd: string) => (sessionId: string, clientId: string) =>
+        coordinator.handleClientDetached(workspaceCwd, sessionId, clientId),
+    handleLifecycleEvent: (
+      workspaceCwd: string,
+      event: { type: string; sessionId: string },
+    ): void => {
+      if (event.type === 'removed') {
+        coordinator.handleSessionClosed(workspaceCwd, event.sessionId);
+      }
+    },
+  };
+}

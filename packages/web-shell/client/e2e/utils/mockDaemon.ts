@@ -15,6 +15,7 @@ import {
   type DaemonSessionGroup,
   type DaemonSessionGroupCatalog,
   type DaemonSessionCatalogVersion,
+  type DaemonSessionPrInfo,
   type DaemonSessionState,
   type DaemonSessionSummary,
   type DaemonRestoredStandaloneSession,
@@ -52,6 +53,14 @@ export interface MockTranscriptPage {
   hasMore?: boolean;
   nextCursor?: string;
 }
+
+/** PR binding roles supported by the session metadata route. */
+export type SessionPrRole = 'review' | 'verify' | 'fix';
+
+/** Session PR entry widened with the route's closed-vocabulary `role` field. */
+export type SessionPrWithRole = DaemonSessionPrInfo & {
+  role?: SessionPrRole;
+};
 
 /** Cursors whose one-off failure has already been served, per scenario. */
 const failedTranscriptReads = new WeakMap<object, Set<string>>();
@@ -167,6 +176,8 @@ export interface WebShellDaemonScenario {
   gitLog?: unknown;
   /** Response for `POST /session/:id/btw`. */
   btwAnswer?: string;
+  /** Text streamed back by `POST /session/:id/generate`. */
+  generationAnswer?: string;
   goalSnapshot: GoalSnapshotV2;
   /**
    * Per-workspace goal listings for `GET /workspaces/:id/goals`, keyed by
@@ -306,6 +317,17 @@ export function applyScenarioCurrentModel(
   };
 }
 
+export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
+  'session_events',
+  'permission_vote',
+  'session_permission_vote',
+  'session_scope_override',
+  'session_source_metadata',
+  'session_btw_stream',
+  'workspace_settings',
+  'workspace_voice',
+] as const;
+
 export function createWebShellDaemonScenario(
   overrides: ScenarioOverrides = {},
 ): WebShellDaemonScenario {
@@ -343,16 +365,7 @@ export function createWebShellDaemonScenario(
   const capabilities: DaemonCapabilities = {
     v: 1,
     mode: 'http-bridge',
-    features: [
-      'session_events',
-      'permission_vote',
-      'session_permission_vote',
-      'session_scope_override',
-      'session_source_metadata',
-      'session_btw_stream',
-      'workspace_settings',
-      'workspace_voice',
-    ],
+    features: [...DEFAULT_DAEMON_CAPABILITIES_FEATURES],
     modelServices: ['qwen-test'],
     transports: ['rest-sse'],
     workspaceCwd,
@@ -545,6 +558,7 @@ export function createWebShellDaemonScenario(
     gitDiff: overrides.gitDiff,
     gitLog: overrides.gitLog,
     btwAnswer: overrides.btwAnswer,
+    generationAnswer: overrides.generationAnswer,
     goalSnapshot: overrides.goalSnapshot ?? {
       v: 2,
       goal: null,
@@ -966,7 +980,7 @@ function isDaemonPath(path: string): boolean {
     /^\/session\/[^/]+\/mid-turn-message\/?$/.test(path) ||
     /^\/session\/[^/]+\/mid-turn-messages(?:\/[^/]+)?\/?$/.test(path) ||
     /^\/session\/[^/]+\/btw\/stream(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw)\/?$/.test(
+    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)\/?$/.test(
       path,
     )
   );
@@ -1127,6 +1141,8 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && /^\/workspace\/github\/prs\/create\/?$/.test(path))
     return true;
   if (method === 'POST' && /^\/session\/[^/]+\/btw(?:\/stream)?\/?$/.test(path))
+    return true;
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path))
     return true;
   if (
     method === 'DELETE' &&
@@ -2199,6 +2215,20 @@ async function handleDaemonRoute(
     );
     return;
   }
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path)) {
+    const requestId = 'generation-e2e';
+    const text = scenario.generationAnswer ?? '{"suggestion":"none"}';
+    const events = [
+      `event: delta\ndata: ${JSON.stringify({ v: 1, type: 'delta', requestId, seq: 0, text })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ v: 1, type: 'done', requestId, model: 'qwen-test', modelSource: 'fast' })}\n\n`,
+    ];
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: events.join(''),
+    });
+    return;
+  }
   if (method === 'POST' && /^\/session\/[^/]+\/btw\/stream\/?$/.test(path)) {
     const requestId = (body as Record<string, unknown>)['requestId'];
     const answer = scenario.btwAnswer ?? 'A side answer.';
@@ -2492,18 +2522,20 @@ async function handleDaemonRoute(
       // The route matches on the canonical URL; the fixture uses exact equality
       // because the bind URLs here are already canonical. A different URL is a
       // different PR and carries nothing across (no known entry matches).
-      const known = prs.find((p) => p.number === number && p.url === url);
+      const known = prs.find((p) => p.number === number && p.url === url) as
+        | SessionPrWithRole
+        | undefined;
       const mergedState =
         state === 'open' || state === 'merged' || state === 'closed'
           ? state
           : known?.state;
-      const mergedRole =
+      const mergedRole: SessionPrRole | undefined =
         role === undefined
           ? known?.role
           : role === 'review' || role === 'verify' || role === 'fix'
             ? role
             : undefined;
-      const entry = {
+      const entry: SessionPrWithRole = {
         number,
         url,
         ...(mergedState ? { state: mergedState } : {}),

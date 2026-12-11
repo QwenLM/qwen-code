@@ -148,11 +148,13 @@ class Issue13181QueryBudgetTest {
         // projects the text delta, which reads the part it continues.
         assertThat(partReads)
                 .containsExactly(0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L);
-        // Five statements acquire Session/stream progress, read the batch and
-        // commit coverage. Each new tool costs three; the final batch also
-        // reads/inserts/flushes one text message and settles its items.
+        // Four statements lock stream progress, check Session liveness without
+        // locking ma_session, read the batch and commit coverage. Each new tool
+        // costs three; the final batch also reads/inserts/flushes one text
+        // message and settles its items.
         assertThat(totals)
-                .containsExactly(32L, 35L, 35L, 35L, 35L, 35L, 35L, 35L, 15L);
+                .containsExactly(31L, 34L, 34L, 34L, 34L, 34L, 34L, 34L, 14L);
+        assertThat(fixture.ledger.count("from ma_session", "for update")).isZero();
         assertThat(itemRowsRead).containsOnly(0L);
         var page = fixture.tx.execute(status ->
                 fixture.store.findMessagePage(tenant, sessionId, null, 100, false));
@@ -175,7 +177,8 @@ class Issue13181QueryBudgetTest {
                 .materializeNextBatch(tenant, sessionId, 200));
         assertThat(result.advanced()).isFalse();
         assertThat(result.coveredSequence()).isEqualTo(1);
-        assertThat(fixture.ledger.total()).isEqualTo(4);
+        assertThat(fixture.ledger.total()).isEqualTo(3);
+        assertThat(fixture.ledger.count("from ma_session", "for update")).isZero();
         assertThat(fixture.ledger.count("ma_snapshot")).isZero();
         assertThat(fixture.ledger.count("from ma_message")).isZero();
         assertThat(fixture.store.findMaterializationTargets(32)).isEmpty();

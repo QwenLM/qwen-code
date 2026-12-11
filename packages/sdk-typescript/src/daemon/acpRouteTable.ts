@@ -47,6 +47,13 @@ export interface RouteMapping {
    * NOT wait for a JSON-RPC response from the server.
    */
   notification?: boolean;
+  /**
+   * HTTP status code synthesized for a successful JSON-RPC reply. Defaults
+   * to `200`; routes whose REST callers check `204` (such as
+   * `POST /session/:id/detach`) set `204` so transports synthesize an empty
+   * 204 response instead of a JSON 200.
+   */
+  responseStatus?: number;
 }
 
 /** A string query param, omitted when absent. */
@@ -431,6 +438,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
         ...bodyRecord(body),
         sessionId: segs[0],
       }),
+      responseStatus: 204,
     },
   },
 

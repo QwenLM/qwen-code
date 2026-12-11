@@ -95,7 +95,7 @@ import { parseSessionSource } from '@qwen-code/acp-bridge';
 import {
   AGENT_HOST_SESSION_SOURCE_TYPE,
   AGENT_SESSION_SOURCE_TYPE,
-} from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/runtime/agent-session-source.js';
 
 import { readServeWorkflowActionInput } from '@qwen-code/acp-bridge/status';
 import { restoreRetryAfterSeconds } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
@@ -139,7 +139,7 @@ import {
   isValidSessionId,
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import { WorkspaceVoiceError } from '../../services/voice-service.js';
 import { SetupGithubError, setupGithub } from '../../services/setup-github.js';
 import {
@@ -162,12 +162,12 @@ import {
   publicErrorStatus,
   type WorkspaceRememberTaskLane,
 } from '../workspace-remember.js';
-import { extractRememberErrorCode } from '../../runtime/workspace-remember-errors.js';
+import { extractRememberErrorCode } from '@qwen-code/serve/support/runtime/workspace-remember-errors.js';
 import {
   RequestedSessionIdAdmissionError,
   type RequestedSessionIdAdmission,
 } from '../session-id-admission.js';
-import { MAX_REMEMBER_CONTENT_BYTES } from '../../runtime/workspace-memory-remember-constants.js';
+import { MAX_REMEMBER_CONTENT_BYTES } from '@qwen-code/serve/support/runtime/workspace-memory-remember-constants.js';
 import type { DeviceFlowRegistry } from '../auth/device-flow.js';
 import {
   StandaloneSessionServiceError,
@@ -182,9 +182,9 @@ import {
 } from '../workspace-agents.js';
 import {
   InvalidCursorError,
-  invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
 } from '../server.js';
+import { createRuntimeSessionListCacheControls } from '../routes/session-catalog.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import {
   archiveDaemonSessions,
@@ -1238,37 +1238,19 @@ export class AcpDispatcher {
     this.agentManager = createDaemonSubagentManager(boundWorkspace);
   }
 
-  private invalidateSessionLists(
-    archiveStates: readonly SessionArchiveState[],
-  ): void {
-    invalidateWorkspaceSessionListCache({
-      runtimeBaseDir: this.sessionRuntimeBaseDir,
+  private sessionListCache() {
+    return createRuntimeSessionListCacheControls({
+      bridge: this.bridge,
+      sessionRuntimeBaseDir: this.sessionRuntimeBaseDir,
       workspaceCwd: this.boundWorkspace,
-      archiveStates,
     });
   }
 
-  // Combined invalidate-and-mark for catalog mutations whose conservative
-  // finally-semantics match (delete/archive/unarchive). The revision advance
-  // always follows the cache invalidation so a newly exposed version never
-  // precedes it. Exact no-op paths (e.g. metadata rename) gate the mark on
-  // an actual change via the bridge instead of using this helper.
-  private invalidateSessionListsAndMarkCatalog(
-    archiveStates: readonly SessionArchiveState[],
-  ): void {
-    this.invalidateSessionLists(archiveStates);
-    this.bridge.markSessionCatalogChanged();
-  }
-
-  private async runWithSessionListInvalidation<T>(
+  private runWithSessionListInvalidation<T>(
     archiveStates: readonly SessionArchiveState[],
     mutation: () => Promise<T>,
   ): Promise<T> {
-    try {
-      return await mutation();
-    } finally {
-      this.invalidateSessionListsAndMarkCatalog(archiveStates);
-    }
+    return this.sessionListCache().runWithInvalidation(archiveStates, mutation);
   }
 
   private getWorktreeRootSetting(workspaceCwd = this.boundWorkspace): string {
@@ -1650,7 +1632,7 @@ export class AcpDispatcher {
         { outcome: { outcome: 'cancelled' } } as unknown as Parameters<
           HttpAcpBridge['respondToSessionPermission']
         >[2],
-        clientId !== undefined ? { clientId } : undefined,
+        { clientId, abandonedPermission: true },
       );
       return true;
     } catch (err) {
@@ -2796,7 +2778,7 @@ export class AcpDispatcher {
             throw err;
           } finally {
             conn.closingSessions.delete(sessionId);
-            this.invalidateSessionLists(['active']);
+            this.sessionListCache().reconcileActiveSession(sessionId);
           }
           closeLocalSessionStream();
           this.replyConn(conn, id, {});
@@ -3553,7 +3535,7 @@ export class AcpDispatcher {
                 result = { ...result, prs: persistedPrs };
               }
             } finally {
-              this.invalidateSessionLists(['active']);
+              this.sessionListCache().reconcileActiveSession(sessionId);
             }
             this.replyConn(conn, id, result as unknown);
           });
@@ -3620,7 +3602,7 @@ export class AcpDispatcher {
                 ? { color: params['color'] as SessionGroupPresetColor | null }
                 : {}),
             });
-            this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+            this.sessionListCache().reconcileOrgLists();
             this.replyConn(conn, id, { sessionId, ...organization });
           });
           return;
@@ -3642,7 +3624,7 @@ export class AcpDispatcher {
             name: params['name'] as string,
             color: params['color'] as SessionGroupColor,
           });
-          this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+          this.sessionListCache().reconcileOrgLists();
           assertGenerationOpen?.();
           this.replyConn(conn, id, { group });
           return;
@@ -3663,7 +3645,7 @@ export class AcpDispatcher {
               : {}),
             ...('order' in params ? { order: params['order'] as number } : {}),
           });
-          this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+          this.sessionListCache().reconcileOrgLists();
           assertGenerationOpen?.();
           this.replyConn(conn, id, { group });
           return;
@@ -3682,7 +3664,7 @@ export class AcpDispatcher {
           // A delete that reports `deleted: false` changed nothing and must
           // not advance the catalog version.
           if (deleted) {
-            this.invalidateSessionListsAndMarkCatalog(['active', 'archived']);
+            this.sessionListCache().reconcileOrgLists();
           }
           assertGenerationOpen?.();
           this.replyConn(conn, id, { deleted });
@@ -6420,7 +6402,10 @@ export class AcpDispatcher {
         vote as unknown as Parameters<
           HttpAcpBridge['respondToSessionPermission']
         >[2],
-        this.sessionCtx(conn, pending.sessionId, fromLoopback),
+        {
+          ...this.sessionCtx(conn, pending.sessionId, fromLoopback),
+          ...('error' in msg ? { abandonedPermission: true as const } : {}),
+        },
       );
       if (pending.backgroundWorkflowApproval) {
         this.dropOwnPendingPermission(conn, pending.bridgeRequestId);

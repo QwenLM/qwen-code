@@ -1396,6 +1396,14 @@ export type KnownDaemonEvent =
 
 export interface DaemonSessionViewState {
   lastEventId?: number;
+  /**
+   * The session this stream belongs to. Ownership-filtered frames (e.g.
+   * `approval_mode_changed` from an older daemon that still fan it out to
+   * peers) are only rejected once this is set, and it cannot be inferred
+   * from such a frame — a foreign frame would claim ownership itself.
+   * Seed it from the subscription: `createDaemonSessionViewState({
+   * sessionId: session.sessionId })`.
+   */
   sessionId?: string;
   /**
    * False once this stream observes a terminal frame. For client_evicted and
@@ -1485,6 +1493,13 @@ export interface DaemonSessionViewState {
   approvalMode?: string;
   planExecutionMode?: string;
   approvalModeChangedCount: number;
+  /**
+   * `approval_mode_changed` frames rejected because they named a different
+   * session. Without this a view seeded with a stale id cannot tell "the
+   * daemon sent no mode changes" from "every mode change was filtered".
+   */
+  ignoredForeignApprovalModeCount: number;
+  lastIgnoredForeignApprovalModeChange?: DaemonApprovalModeChangedData;
   lastApprovalModeChange?: DaemonApprovalModeChangedData;
   /**
    * Workspace-scoped fan-out -- every session bus receives
@@ -1670,6 +1685,9 @@ export function createDaemonSessionViewState(
     approvalMode: seed.approvalMode,
     planExecutionMode: seed.planExecutionMode,
     approvalModeChangedCount: seed.approvalModeChangedCount ?? 0,
+    ignoredForeignApprovalModeCount: seed.ignoredForeignApprovalModeCount ?? 0,
+    lastIgnoredForeignApprovalModeChange:
+      seed.lastIgnoredForeignApprovalModeChange,
     lastApprovalModeChange: seed.lastApprovalModeChange,
     toolToggleCount: seed.toolToggleCount ?? 0,
     lastToolToggle: seed.lastToolToggle,
@@ -2316,6 +2334,18 @@ export function reduceDaemonSessionEvent(
     // populate, but the field exists on the Data interfaces) and falls
     // back to the envelope.
     case 'approval_mode_changed':
+      if (
+        base.sessionId &&
+        event.data.sessionId &&
+        event.data.sessionId !== base.sessionId
+      ) {
+        return {
+          ...base,
+          ignoredForeignApprovalModeCount:
+            base.ignoredForeignApprovalModeCount + 1,
+          lastIgnoredForeignApprovalModeChange: event.data,
+        };
+      }
       return {
         ...base,
         approvalMode: event.data.next,

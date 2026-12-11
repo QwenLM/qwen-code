@@ -1054,6 +1054,7 @@ export default {
     '擴展 "{{name}}" 沒有可配置的設置。',
   'Settings for "{{name}}":': '"{{name}}" 的設置：',
   '(workspace)': '（工作區）',
+  '(workspace default)': '（工作區預設）',
   '(user)': '（用戶）',
   '[not set]': '［未設置］',
   '[value stored in keychain]': '［值存儲在鑰匙串中］',
@@ -2129,9 +2130,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推薦）',
   'Ready to submit your answers?': '準備好提交您的答案了嗎？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Space: 切換 | Enter: 確認 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | Space: 切換 | Enter: 確認 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 導航 | Enter: 選擇 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 進行認證',

@@ -135,6 +135,7 @@ import {
   skillDescriptionKey,
 } from '../constants/localCommands';
 import { mergeCommands } from '../hooks/daemonSessionMappers';
+import { getCommandDisplayCategory } from '../utils/commandDisplay';
 import {
   useSessionCatalogController,
   useDaemonActivePromptBridge,
@@ -173,6 +174,11 @@ import {
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  SESSION_PR_REFRESH_FEATURE,
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+} from './sidebar/session-pr-refresh';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -1972,11 +1978,11 @@ export function ChatPane({
           !isModelSetupCommand(`/${command.name}`, connection.commands),
       )
       .map((command) => {
+        if (getCommandDisplayCategory(command) !== 'skill') return command;
         const skillKey = skillDescriptionKey(command.name);
         if (!skillKey) return command;
         return {
           ...command,
-          displayCategory: 'skill' as const,
           description: t(skillKey),
         };
       });
@@ -2184,6 +2190,50 @@ export function ChatPane({
     : undefined;
   const showComposerStatus =
     !readOnly && (queuedPrompts.length > 0 || liveGoalSnapshot?.goal);
+  const headerPrWorkspaces =
+    workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
+  const headerPrFeatures =
+    connection.capabilities?.features ?? workspace.capabilities?.features;
+  const headerPrRefreshAction = useMemo(() => {
+    if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
+      return undefined;
+    }
+    return createSessionPrRefreshAction(
+      {
+        scope: resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd:
+            nonEmptyCwd(sessionSummary.workspaceCwd) ??
+            nonEmptyCwd(paneWorkspaceCwd),
+          workspaces: headerPrWorkspaces,
+          primaryWorkspaceCwd:
+            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+            workspace.capabilities?.workspaceCwd ??
+            connection.capabilities?.workspaceCwd ??
+            workspace.workspaceCwd,
+        }),
+        client: workspace.client,
+        sessionPrRefreshEnabled:
+          headerPrFeatures?.includes(SESSION_PR_REFRESH_FEATURE) === true,
+        standalone: connection.sessionContext?.kind === 'standalone',
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      },
+      sessionSummary.sessionId,
+    );
+  }, [
+    connection.capabilities?.workspaceCwd,
+    connection.sessionContext?.kind,
+    headerPrFeatures,
+    headerPrWorkspaces,
+    hidden,
+    paneWorkspaceCwd,
+    readOnly,
+    sessionCatalogController.refreshWorkspace,
+    sessionSummary,
+    showSessionDetails,
+    workspace.capabilities?.workspaceCwd,
+    workspace.client,
+    workspace.workspaceCwd,
+  ]);
 
   return (
     <section
@@ -2251,6 +2301,7 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
+              onRefreshPr={headerPrRefreshAction}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>

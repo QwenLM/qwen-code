@@ -26,6 +26,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -328,6 +329,8 @@ export const ZH: Messages = {
   'managed.discarded': '已丢弃本次请求。草稿已放回输入框。',
   'managed.newRequired': '请新建任务后发送消息。',
   'managed.truncated': '[详情已截断]',
+  'managed.userShell.timedOut': '已超时',
+  'managed.userShell.exitCode': (v) => `退出码：${v?.code}`,
   'managed.actions.title': '待处理请求',
   'managed.actions.root': '当前会话',
   'managed.actions.child': (v) => `子会话 · ${v?.session}`,
@@ -751,7 +754,7 @@ export const ZH: Messages = {
   'githubPrs.reviewRequired': '需要审查',
   'githubPrs.checksPassing': '检查通过',
   'githubPrs.checksFailing': '检查失败',
-  'githubPrs.checksPending': '检查进行中',
+  'githubPrs.checksPending': '检查待完成',
   'githubPrs.open': (v) => `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sessionsOverview.bindPr': '绑定 PR',
   'sessionsOverview.bindPrPlaceholder': 'PR 编号或 URL',
@@ -1218,6 +1221,10 @@ export const ZH: Messages = {
   'approval.goal.failed': '提交失败，请重试。',
   'approval.execQuestion': (v) => `允许执行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否继续？',
+  'approval.localOnly.hint':
+    '这台 daemon 只接受它本机的审批，在这里做的选择可能会被拒绝。',
+  'approval.localOnly.refused':
+    '这台 daemon 只接受它本机的审批。请到那台机器上批准这次请求；在这里只能拒绝。',
   'approval.launchAgentQuestion': '启动这个 agent？',
   'approval.explain': '解释',
   'approval.explanation': '命令解释',
@@ -1346,6 +1353,7 @@ export const ZH: Messages = {
   'composerMobile.caretDown': '光标下移',
   'composerMobile.caretRight': '光标右移',
   'composerMobile.insertSlash': '插入斜杠',
+  'composerMobile.insertAt': '插入 @',
   'composerMobile.stop': '停止',
   'composerMobile.attachments': (v) => `已添加附件/图片：${v?.count ?? 0}`,
   'composerAdd.emptyState': '此处没有可用的添加操作',
@@ -1512,6 +1520,7 @@ export const ZH: Messages = {
 
 请把解释写成自包含单文件 HTML（内联 CSS，不引用外部资源）。语言要求：整页必须用简体中文写作——每个标题、正文句子、列表项和标签都用中文，不要混用其他语言。借鉴 ASD-STE100 受控句式：一句一个意思、主动语态、每句不超过 20 字（代码与标识符按 1 词计）、同一概念只用一个词、条件写在动作之前、三项以上用列表、不用比喻和感叹号。代码、命令、路径、配置键名原样保留。内容覆盖：每个问题的背景；每个选项的含义、差异、影响与风险；给出建议并说明理由。不要替我作答，也不要改动主会话。文件保存到 .qwen/tmp/ 下（例如 .qwen/tmp/ask-details.html），完成后回复文件路径和一句话摘要。`,
   'askUser.multiHint': '可多选',
+  'askUser.recommended': '推荐',
   'askUser.progress': (v) => `${v?.current ?? 0}/${v?.total ?? 0} 个问题`,
   'askUser.selectAnswer': '选择一个答案',
   'askUser.typePlaceholder': '输入内容...',
@@ -1783,7 +1792,7 @@ export const ZH: Messages = {
   'daemon.runtime.channelDown': '离线',
   'daemon.runtime.startingUp': '运行时启动中...',
   'daemon.runtime.startFailed': '运行时启动失败',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '消息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重启次数',
   'daemon.runtime.memory': '内存 (RSS / 堆)',
   'daemon.transport.title': '传输',
@@ -2023,9 +2032,16 @@ export const ZH: Messages = {
   'editor.connectionDisconnected': '连接已中断，请在恢复后重试。',
   'editor.sessionLoading': '会话正在加载，请稍后再发送。',
   'editor.processing': '处理中。新消息会进入队列。',
-  'editor.searchHint': 'ctrl+r 下一条 · tab 采纳 · enter 发送 · esc 取消',
+  'editor.searchHint': '↑/↓ 选择 · tab 填入 · enter 发送 · esc 取消',
   'editor.searchLabel': '历史搜索：',
   'editor.searchPlaceholder': '输入以搜索…',
+  'editor.historySection.pinned': '置顶',
+  'editor.historySection.frequent': '常用',
+  'editor.historySection.recent': '最近',
+  'editor.historyPin': '置顶',
+  'editor.historyUnpin': '取消置顶',
+  'editor.historySend': '立即发送',
+  'editor.historyDelete': '从历史中移除',
   'editor.newSessionSuggestionTitle': '这条消息看起来像新话题',
   'editor.newSessionSuggestionStart': '在新会话发送',
   'editor.btwSuggestionTitle': '这条消息看起来像顺带一问',
@@ -3076,6 +3092,9 @@ export const ZH: Messages = {
   'error.loopDetected.providerDuplicateId':
     '模型服务发来了一个已经执行过的工具调用，为避免重复执行，系统停止了本轮操作。会话并未结束，你可以发送新消息继续。',
   'shell.command': 'Shell 命令',
+  'managed.shell.unavailable': '此会话不支持直接执行 Shell 命令。',
+  'managed.shell.idle': '请等当前会话空闲后再执行 Shell 命令。',
+  'managed.shell.textOnly': '请输入命令，不要附带附件。',
   'shell.result.timedOut': '执行超时',
   'shell.result.notices': '提示',
   'shell.result.truncated': '输出预览已截断',
@@ -3771,17 +3790,17 @@ export const ZH: Messages = {
   'mode.label.plan': '计划',
   'mode.label.default': '请求批准',
   'mode.label.auto-edit': '自动编辑',
-  'mode.label.auto': '智能审批',
+  'mode.label.auto': '自动审批',
   'mode.label.yolo': '完全访问权限',
   'mode.listLabel.plan': '计划（plan）',
   'mode.listLabel.default': '请求批准（default）',
   'mode.listLabel.auto-edit': '自动编辑（auto-edit）',
-  'mode.listLabel.auto': '智能审批（auto）',
+  'mode.listLabel.auto': '自动审批（auto）',
   'mode.listLabel.yolo': '完全访问权限（yolo）',
   'mode.desc.plan': '仅分析，不修改文件或执行命令',
   'mode.desc.default': '执行命令、编辑文件或访问外部资源前请求确认',
   'mode.desc.auto-edit': '自动批准文件编辑，命令执行等敏感操作仍会询问',
-  'mode.desc.auto': '自动评估工具风险，安全操作直接执行，风险操作再确认',
+  'mode.desc.auto': '仅在检测到潜在风险时询问',
   'mode.desc.yolo': '自动批准所有工具调用，适合可信任务环境',
   'mode.select': '审批模式',
   'mode.changePending': '模式切换或计划确认尚未完成，请稍后重试。',
@@ -5377,4 +5396,5 @@ export const ZH: Messages = {
   ...TRAJECTORY_WINDOW_MESSAGES_ZH,
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
+  ...DAEMON_STATUS_MESSAGES_ZH,
 };

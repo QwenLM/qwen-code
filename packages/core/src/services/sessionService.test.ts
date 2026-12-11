@@ -28,6 +28,7 @@ import {
   type MockInstance,
   vi,
 } from 'vitest';
+import * as sessionScanner from './session-scanner.js';
 import { getProjectHash } from '../utils/paths.js';
 import { readRuntimeStatus } from '../utils/runtimeStatus.js';
 import {
@@ -36,6 +37,7 @@ import {
   buildApiHistoryFromConversation,
   computeUniqueBranchTitle,
   getApiHistoryPromptId,
+  markApiHistoryPrompt,
   normalizeDerivedBranchTitle,
   getResumePromptTokenCount,
   getResumeTokenCounts,
@@ -67,6 +69,10 @@ import {
   removeSessionPromptTimeSidecar,
 } from './session-prompt-time-sidecar.js';
 import { SessionWriterLostError } from './session-writer-lease.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   content,
   fnCall,
@@ -298,6 +304,7 @@ describe('SessionService', () => {
   let sessionService: SessionService;
 
   let readdirSyncSpy: MockInstance<typeof fs.readdirSync>;
+  let readdirPromiseSpy: MockInstance<typeof fs.promises.readdir>;
   let statSyncSpy: MockInstance<typeof fs.statSync>;
   let statPromiseSpy: MockInstance<typeof fs.promises.stat>;
   let unlinkSyncSpy: MockInstance<typeof fs.unlinkSync>;
@@ -332,6 +339,7 @@ describe('SessionService', () => {
     vi.mocked(moveSessionPromptTimeSidecar).mockClear();
 
     readdirSyncSpy = vi.spyOn(fs, 'readdirSync').mockReturnValue([]);
+    readdirPromiseSpy = vi.spyOn(fs.promises, 'readdir').mockResolvedValue([]);
     statSyncSpy = vi.spyOn(fs, 'statSync').mockImplementation(
       () =>
         ({
@@ -486,12 +494,15 @@ describe('SessionService', () => {
       legacyGoalPayload(condition),
     );
 
-  const stubStat = (extra: Partial<fs.Stats> = {}) =>
-    statSyncSpy.mockReturnValue({
+  const stubStat = (extra: Partial<fs.Stats> = {}) => {
+    const stat = {
       mtimeMs: Date.now(),
       isFile: () => true,
       ...extra,
-    } as fs.Stats);
+    } as fs.Stats;
+    statSyncSpy.mockReturnValue(stat);
+    statPromiseSpy.mockResolvedValue(stat);
+  };
   /** Only `state`'s copy of each transcript head is readable; the other is ENOENT. */
   const onlyIn = (
     state: 'active' | 'archived',
@@ -503,9 +514,9 @@ describe('SessionService', () => {
       }
       return head(filePath);
     });
-  /** statSync reports `mtimes[id]` for files naming `id`, else `fallback`. */
-  const byMtime = (mtimes: Record<string, number>, fallback: number) =>
-    statSyncSpy.mockImplementation((filePath: fs.PathLike) => {
+  /** stat reports `mtimes[id]` for files naming `id`, else `fallback`. */
+  const byMtime = (mtimes: Record<string, number>, fallback: number) => {
+    const resolveStat = (filePath: fs.PathLike) => {
       const id = Object.keys(mtimes).find((key) =>
         filePath.toString().includes(key),
       );
@@ -513,7 +524,12 @@ describe('SessionService', () => {
         mtimeMs: id ? mtimes[id] : fallback,
         isFile: () => true,
       } as fs.Stats;
-    });
+    };
+    statSyncSpy.mockImplementation(resolveStat);
+    statPromiseSpy.mockImplementation(async (filePath: fs.PathLike) =>
+      resolveStat(filePath),
+    );
+  };
   const headsById = (filePath: string) =>
     filePath.includes(sessionIdA)
       ? [recordA1]
@@ -523,9 +539,9 @@ describe('SessionService', () => {
   /** Active A and B transcripts, B modified more recently. */
   const newestB = () => {
     const now = Date.now();
-    readdirSyncSpy.mockReturnValue(
-      dirents(`${sessionIdA}.jsonl`, `${sessionIdB}.jsonl`),
-    );
+    const names = dirents(`${sessionIdA}.jsonl`, `${sessionIdB}.jsonl`);
+    readdirSyncSpy.mockReturnValue(names);
+    readdirPromiseSpy.mockResolvedValue(names);
     byMtime({ [sessionIdB]: now }, now - 10000);
     vi.mocked(jsonl.readLines).mockImplementation(async (filePath) =>
       headsById(filePath),
@@ -645,6 +661,9 @@ describe('SessionService', () => {
         vi.mocked(jsonl.parseLineTolerant).mockImplementation(
           actualJsonl.parseLineTolerant,
         );
+        vi.mocked(jsonl.parseLineTolerantWithIntegrity).mockImplementation(
+          actualJsonl.parseLineTolerantWithIntegrity,
+        );
       }
       if (mode === 'write') {
         vi.mocked(jsonl.writeLineSync).mockImplementation(
@@ -653,6 +672,7 @@ describe('SessionService', () => {
       }
       for (const spy of [
         readdirSyncSpy,
+        readdirPromiseSpy,
         statSyncSpy,
         statPromiseSpy,
         unlinkSyncSpy,
@@ -730,13 +750,13 @@ describe('SessionService', () => {
   describe('listSessions', () => {
     /** One active transcript (sessionIdA) whose head holds `records`. */
     const listOne = (...records: ChatRecord[]) => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       stubStat();
       vi.mocked(jsonl.readLines).mockResolvedValue(records);
       return sessionService.listSessions();
     };
     const manyFiles = () =>
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(
           ...Array.from(
             { length: 129 },
@@ -746,12 +766,16 @@ describe('SessionService', () => {
       );
     // path.join is mocked to join with '/', so match '/' rather than path.sep
     // (still the real host separator under the automock).
-    const chatsListing = (active: string[], archived: string[] = []) =>
-      readdirSyncSpy.mockImplementation((dir: fs.PathLike) =>
-        dirents(...(dir.toString().endsWith('/archive') ? archived : active)),
+    const chatsListing = (active: string[], archived: string[] = []) => {
+      const resolveDir = (dir: fs.PathLike) =>
+        dirents(...(dir.toString().endsWith('/archive') ? archived : active));
+      readdirSyncSpy.mockImplementation(resolveDir);
+      readdirPromiseSpy.mockImplementation(async (dir: fs.PathLike) =>
+        resolveDir(dir),
       );
+    };
     const listIds = (...ids: string[]) =>
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(...ids.map((id) => `${id}.jsonl`)),
       );
     const countsOf = (active: number, archived: number, truncated = false) => ({
@@ -762,40 +786,321 @@ describe('SessionService', () => {
     });
 
     it('should return empty list when no sessions exist', async () => {
-      readdirSyncSpy.mockReturnValue([]);
+      readdirPromiseSpy.mockResolvedValue([]);
 
       const result = await sessionService.listSessions();
 
       expect(result.items).toHaveLength(0);
       expect(result.hasMore).toBe(false);
       expect(result.nextCursor).toBeUndefined();
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
     });
 
-    it('yields after 128 directory entries and stops statting after cancellation', async () => {
+    it('uses async readdir/stat with bounded concurrency and stops statting after cancellation', async () => {
       manyFiles();
       const controller = new AbortController();
       const reason = errno('catalog request disconnected', 'ENOENT');
-      setImmediate(() => controller.abort(reason));
+      statPromiseSpy.mockImplementation(async () => {
+        if (statPromiseSpy.mock.calls.length === 16) {
+          controller.abort(reason);
+        }
+        return {
+          mtimeMs: Date.now(),
+          isFile: () => true,
+        } as fs.Stats;
+      });
 
       await expect(
         sessionService.listSessions({ signal: controller.signal }),
       ).rejects.toBe(reason);
-      expect(statSyncSpy).toHaveBeenCalledTimes(128);
+      expect(statPromiseSpy.mock.calls.length).toBeLessThan(129);
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
       expect(jsonl.readLines).not.toHaveBeenCalled();
     });
 
-    it('does not yield during directory enumeration without a signal', async () => {
+    describe('capped Rust catalog scans', () => {
+      const cursorMtime = 5_000;
+      const okEntry = (name: string, mtimeMs: number) => ({
+        name,
+        mtimeMs,
+        status: 'ok' as const,
+        sessionId: name.replace(/\.jsonl$/, ''),
+        cwd: '/test/project/root',
+        startTime: new Date(mtimeMs).toISOString(),
+        promptText: 'hello',
+      });
+
+      it('reuses the scan once it reached below the cursor and fills the page', async () => {
+        const entries = Array.from({ length: 10_001 }, (_, i) =>
+          okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime - i),
+        );
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        // The boundary group is whole and the page is full, so no second walk
+        // happens.
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items).toHaveLength(5);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toBeDefined();
+      });
+
+      it('trims a split tail tie group yet reuses the scan in localeCompare order when complete groups fill the page', async () => {
+        const tieMtime = cursorMtime - 1;
+        const uppercaseTie = Array.from({ length: 5 }, (_, i) =>
+          okEntry(`B${i.toString(16).padStart(31, '0')}.jsonl`, tieMtime),
+        );
+        const lowercaseTie = Array.from({ length: 5 }, (_, i) =>
+          okEntry(`a${i.toString(16).padStart(31, '0')}.jsonl`, tieMtime),
+        );
+        // Supply uppercase before lowercase (Rust's ASCII order) so the test
+        // fails if localeCompare tie-breaking is dropped or reversed.
+        const entries = [
+          okEntry('00000000000000000000000000000000.jsonl', cursorMtime),
+          ...uppercaseTie,
+          ...lowercaseTie,
+          ...Array.from({ length: 9_990 }, (_, i) =>
+            okEntry(
+              `c${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1_000,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items.map((item) => item.sessionId)).toEqual(
+          lowercaseTie.map((entry) => entry.sessionId),
+        );
+        expect(result.nextCursor).toBe(`${tieMtime}|${lowercaseTie[4]!.name}`);
+        expect(result.hasMore).toBe(true);
+      });
+
+      it('delegates to JS when trimming a split tail tie group leaves too few entries to fill the page', async () => {
+        const entries = [
+          okEntry('00000000000000000000000000000001.jsonl', cursorMtime),
+          ...Array.from({ length: 9_990 }, (_, i) => ({
+            ...okEntry(
+              `1${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1,
+            ),
+            sourceType: 'agent' as const,
+          })),
+          ...Array.from({ length: 10 }, (_, i) =>
+            okEntry(
+              `B${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 2,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+          excludeSourceTypes: ['agent'],
+        });
+
+        // The split tail group at cursorMtime - 2 was trimmed so Rust's ASCII
+        // cap cut cannot skip lowercase peers that localeCompare orders first;
+        // because the complete groups above it produced 0 matching items, the
+        // page delegates to JS.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('delegates to JS instead of returning a short page when pre-cursor entries consume the cap budget', async () => {
+        const entries = [
+          ...Array.from({ length: 9_995 }, (_, i) =>
+            okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+          ),
+          ...Array.from({ length: 6 }, (_, i) =>
+            okEntry(
+              `2${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1 - i,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 20,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[9_994]!.name}`,
+        });
+
+        // Only 5 post-cursor entries survived under the cap for a 20-item page,
+        // so the read must delegate to JS instead of returning a short page.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('delegates to JS for a numeric cursor when post-cursor entries under the cap cannot fill the page', async () => {
+        const entries = [
+          ...Array.from({ length: 9_995 }, (_, i) =>
+            okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+          ),
+          ...Array.from({ length: 6 }, (_, i) =>
+            okEntry(
+              `3${i.toString(16).padStart(31, '0')}.jsonl`,
+              cursorMtime - 1 - i,
+            ),
+          ),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 20,
+          forCatalog: true,
+          cursor: cursorMtime,
+        });
+
+        // Numeric cursors also delegate instead of returning a 5-item short
+        // page when entries at/above the cursor consumed the cap budget.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+
+      it('returns a budget-exhausted short page with hasMore=true without delegating to JS', async () => {
+        const postCursor = Array.from({ length: 10_000 }, (_, i) => ({
+          ...okEntry(
+            `${i.toString(16).padStart(32, '0')}.jsonl`,
+            cursorMtime - 1 - i,
+          ),
+          sourceType: 'agent' as const,
+        }));
+        const entries = [
+          ...postCursor,
+          okEntry('f'.repeat(32) + '.jsonl', cursorMtime - 20_000),
+        ];
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        const result = await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${'0'.repeat(32)}.jsonl`,
+          excludeSourceTypes: ['agent'],
+        });
+
+        // All 10,000 post-cursor slots of the per-call budget were processed,
+        // matching JS's cap stop — return hasMore=true without a second walk.
+        expect(statPromiseSpy).not.toHaveBeenCalled();
+        expect(result.items).toHaveLength(0);
+        expect(result.hasMore).toBe(true);
+        expect(result.nextCursor).toBe(
+          `${cursorMtime - 10_000}|${postCursor[9_999]!.name}`,
+        );
+      });
+
+      it('delegates to JS when the cap cut lands inside the cursor group', async () => {
+        const entries = Array.from({ length: 10_001 }, (_, i) =>
+          okEntry(`${i.toString(16).padStart(32, '0')}.jsonl`, cursorMtime),
+        );
+        readdirPromiseSpy.mockResolvedValue(
+          entries.map((e) => e.name) as never,
+        );
+        vi.spyOn(sessionScanner, 'scanCatalogWithRust').mockResolvedValue({
+          entries,
+          truncated: true,
+        } as never);
+
+        await sessionService.listSessions({
+          size: 5,
+          forCatalog: true,
+          cursor: `${cursorMtime}|${entries[0]!.name}`,
+        });
+
+        // Nothing below the cursor was reached, so JS must order the group.
+        expect(statPromiseSpy).toHaveBeenCalled();
+      });
+    });
+
+    it('stats all matching directory entries asynchronously with bounded concurrency and no sync fs calls', async () => {
       manyFiles();
-      const setImmediateSpy = vi.spyOn(globalThis, 'setImmediate');
+      let inFlight = 0;
+      let peakInFlight = 0;
+      const pending: Array<() => void> = [];
+      statPromiseSpy.mockImplementation(
+        () =>
+          new Promise<fs.Stats>((resolve) => {
+            inFlight += 1;
+            if (inFlight > peakInFlight) peakInFlight = inFlight;
+            pending.push(() => {
+              inFlight -= 1;
+              resolve({
+                mtimeMs: Date.now(),
+                isFile: () => true,
+              } as fs.Stats);
+            });
+          }),
+      );
 
-      await sessionService.listSessions({ size: 0 });
+      const listPromise = sessionService.listSessions({ size: 0 });
+      await vi.waitFor(() => expect(pending.length).toBe(16));
+      expect(peakInFlight).toBe(16);
+      while (pending.length > 0) {
+        const batch = pending.splice(0);
+        for (const release of batch) release();
+        await Promise.resolve();
+        await Promise.resolve();
+      }
+      await listPromise;
 
-      expect(statSyncSpy).toHaveBeenCalledTimes(129);
-      expect(setImmediateSpy).not.toHaveBeenCalled();
+      expect(statPromiseSpy).toHaveBeenCalledTimes(129);
+      expect(peakInFlight).toBe(16);
+      expect(readdirSyncSpy).not.toHaveBeenCalled();
+      expect(statSyncSpy).not.toHaveBeenCalled();
     });
 
     it('passes cancellation to the per-file JSONL read', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       const controller = new AbortController();
       const reason = new Error('cancelled during session JSONL read');
       let readSignal: AbortSignal | undefined;
@@ -822,7 +1127,7 @@ describe('SessionService', () => {
     });
 
     it('passes cancellation through migrated-session membership reads', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(dirents(`${sessionIdA}.jsonl`));
       vi.mocked(jsonl.readLines).mockResolvedValue([migratedHead]);
       otherProject();
       migrated();
@@ -836,9 +1141,7 @@ describe('SessionService', () => {
     });
 
     it('should return empty list when chats directory does not exist', async () => {
-      readdirSyncSpy.mockImplementation(() => {
-        throw enoent();
-      });
+      readdirPromiseSpy.mockRejectedValue(enoent());
 
       const result = await sessionService.listSessions();
 
@@ -857,7 +1160,9 @@ describe('SessionService', () => {
     });
 
     it('should ignore archive directory when listing active sessions', async () => {
-      readdirSyncSpy.mockReturnValue(dirents(`${sessionIdA}.jsonl`, 'archive'));
+      readdirPromiseSpy.mockResolvedValue(
+        dirents(`${sessionIdA}.jsonl`, 'archive'),
+      );
       stubStat();
       vi.mocked(jsonl.readLines).mockResolvedValue([recordA1]);
 
@@ -1169,7 +1474,7 @@ describe('SessionService', () => {
     });
 
     it('should skip files that do not match session file pattern', async () => {
-      readdirSyncSpy.mockReturnValue(
+      readdirPromiseSpy.mockResolvedValue(
         dirents(
           `${sessionIdA}.jsonl`, // valid
           'not-a-uuid.jsonl', // invalid pattern
@@ -3763,8 +4068,27 @@ describe('SessionService', () => {
   });
 
   describe('readGeneratedUiStates', () => {
+    let realPath: RealDisk['realPath'];
+    let service: SessionService;
+    let cwd: string;
+    useRealDisk(
+      'generated-ui-states-',
+      (disk) => ({ realPath, service, cwd } = disk),
+      'fork',
+    );
     const [sessionId] = realDiskIds;
     const cardId = 'gc_aaaaaaaaaaaaaaaaaaaaaa';
+    const writeTranscript = (records: Line[]) => {
+      const chatsDir = realPath.join(
+        service['storage'].getProjectDir(),
+        'chats',
+      );
+      fs.mkdirSync(chatsDir, { recursive: true });
+      writeJsonl(
+        realPath.join(chatsDir, `${sessionId}.jsonl`),
+        records.map((record) => ({ ...record, cwd })),
+      );
+    };
     const prompt = msgLine(sessionId, 'prompt', null, 'user', 0, 'hello');
     const answer = (uuid: string, parentUuid: string) =>
       msgLine(sessionId, uuid, parentUuid, 'assistant', 2, 'answer');
@@ -3788,20 +4112,16 @@ describe('SessionService', () => {
     ])(
       'reports an active transcript with %s as unavailable',
       async (_, tail) => {
-        vi.mocked(jsonl.readLines).mockResolvedValueOnce([
-          prompt,
-          save('prompt', 1, 'retained'),
-          ...tail,
-        ]);
+        writeTranscript([prompt, save('prompt', 1, 'retained'), ...tail]);
 
-        await expect(
-          sessionService.readGeneratedUiStates(sessionId),
-        ).resolves.toEqual({ unavailable: true });
+        await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual(
+          { unavailable: true },
+        );
       },
     );
 
     it('restores state after a rewind despite broken abandoned ancestry', async () => {
-      vi.mocked(jsonl.readLines).mockResolvedValueOnce([
+      writeTranscript([
         prompt,
         save('prompt', 1, 'retained'),
         answer('abandoned', 'missing'),
@@ -3812,9 +4132,7 @@ describe('SessionService', () => {
         }),
       ]);
 
-      await expect(
-        sessionService.readGeneratedUiStates(sessionId),
-      ).resolves.toEqual({
+      await expect(service.readGeneratedUiStates(sessionId)).resolves.toEqual({
         states: new Map([[cardId, { revision: 1, value: 'retained' }]]),
         maxRevision: 2,
       });
@@ -4013,12 +4331,6 @@ describe('SessionService', () => {
         states: new Map(),
         maxRevision: 0,
       });
-      const actualJsonl = await vi.importActual<
-        typeof import('../utils/jsonl-utils.js')
-      >('../utils/jsonl-utils.js');
-      vi.mocked(jsonl.readLinesWithIntegrity).mockImplementation(
-        actualJsonl.readLinesWithIntegrity,
-      );
       fs.unlinkSync(file);
       fs.mkdirSync(file);
       await expect(service.readGeneratedUiStates(oldId)).resolves.toEqual({
@@ -4142,6 +4454,55 @@ describe('SessionService', () => {
 
       expect(approvalRecords).toHaveLength(1);
       expect(approvalRecords[0].systemPayload).toEqual({ mode: 'default' });
+    });
+
+    it('replays cleared images and files in forks of the session', async () => {
+      const image = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+      const media = [
+        image,
+        {
+          fileData: { mimeType: 'application/pdf', fileUri: 'file:///old.pdf' },
+        },
+        image,
+      ];
+      const prompts = media.map((part, index): Content => {
+        const message: Content = { role: 'user', parts: [part] };
+        markApiHistoryPrompt(message, `${oldId}########${index + 2}`);
+        return message;
+      });
+      const compacted = microcompactHistory(
+        prompts,
+        null,
+        { toolResultsNumToKeep: 1 },
+        { force: true },
+      ).history;
+      const edits = collectMicrocompactionEdits(prompts, compacted);
+      const { file } = seedSession([
+        ...prompts.map((message, index) =>
+          msg(
+            `media-${index}`,
+            index === 0 ? 'u2' : `media-${index - 1}`,
+            'user',
+            index + 2,
+            '',
+            { message, promptId: getApiHistoryPromptId(message) },
+          ),
+        ),
+        sys('clear-media', 'media-2', 'microcompaction', 5, { edits }),
+      ]);
+      const firstFork = await fork();
+      const secondFork = await service.forkSession(newId, nestedId);
+
+      for (const filePath of [file, firstFork.filePath, secondFork.filePath]) {
+        const history = buildApiHistoryFromConversation({
+          messages: readJsonl(filePath),
+        });
+        expect(history.slice(-3).map(({ parts }) => parts)).toEqual([
+          [{ text: '[Old inline media cleared: image/png]' }],
+          [{ text: '[Old inline media cleared: application/pdf]' }],
+          [image],
+        ]);
+      }
     });
 
     it('remaps persisted telemetry prompt ids into the fork', async () => {
@@ -5388,7 +5749,9 @@ describe('SessionService', () => {
     const worktreeSessionId = '7ca8c920-e29b-41d4-a716-446655440001';
     const listFromWorktree = (worktreeCwd: string) => {
       (path as unknown as Record<string, unknown>)['sep'] = '/';
-      readdirSyncSpy.mockReturnValue(dirents(`${worktreeSessionId}.jsonl`));
+      readdirPromiseSpy.mockResolvedValue(
+        dirents(`${worktreeSessionId}.jsonl`),
+      );
       vi.mocked(jsonl.readLines).mockResolvedValue([
         { ...recordA1, sessionId: worktreeSessionId, cwd: worktreeCwd },
       ]);

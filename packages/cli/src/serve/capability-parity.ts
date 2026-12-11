@@ -106,6 +106,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_last_user_prompt_sort: LEGACY_ONLY(
     'no question-time sorting in Managed',
   ),
+  session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -456,6 +457,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_input_history: NO_MANAGED_EQUIVALENT(
     'no Managed input history route',
   ),
+  workspace_input_history_metadata: NO_MANAGED_EQUIVALENT(
+    'no Managed input history route',
+  ),
   workspace_mcp_restart: {
     standing: 'managed',
     evidence: 'surface:MCP_MANAGEMENT',
@@ -484,7 +488,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   },
   session_shell_command: {
     standing: 'managed',
-    evidence: 'tool:run_shell_command',
+    evidence: 'surface:SESSION_USER_SHELL',
   },
   mcp_workspace_pool: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
   mcp_pool_restart: NO_MANAGED_EQUIVALENT('no Managed MCP pool'),
@@ -609,6 +613,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   extension_git_credentials: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
+  local_extension_atomic_update_v1: NO_MANAGED_EQUIVALENT(
+    'Managed packages use a separate Session-pinned lifecycle contract',
+  ),
   extension_local_path_install: NO_MANAGED_EQUIVALENT(
     'Managed packages use a separate Session-pinned lifecycle contract',
   ),
@@ -635,6 +642,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
+  ),
+  session_pr_refresh: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request refresh',
   ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',

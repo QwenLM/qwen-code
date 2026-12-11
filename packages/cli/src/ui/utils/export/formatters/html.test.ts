@@ -452,12 +452,22 @@ describe('HTML export formatter', () => {
     { delegated: false, schemaMaxVersion: 2 },
     { delegated: true, schemaMaxVersion: 1 },
     { delegated: true, schemaMaxVersion: 1, schemaOverride: '' },
-    { delegated: true, schemaMaxVersion: 2, schemaOverride: '2' },
     {
       delegated: true,
       schemaMaxVersion: 2,
       schemaOverride: '2',
-      delegatedIdentity: '9.9.9+88485ce86a090982',
+      delegatedIdentity: '0.28.4+88485ce86a090982',
+    },
+    {
+      delegated: true,
+      schemaMaxVersion: 2,
+      schemaOverride: '2',
+      delegatedIdentity: '0.29.7+88485ce86a090982',
+    },
+    {
+      delegated: true,
+      schemaMaxVersion: 1,
+      delegatedIdentity: '0.23.3+88485ce86a090982',
     },
   ])(
     'emits schema $schemaMaxVersion when delegated=$delegated and override=$schemaOverride',
@@ -591,6 +601,36 @@ describe('HTML export formatter', () => {
     },
   );
 
+  it.each([
+    '0.23.2+88485ce86a090982',
+    '0.29.8+88485ce86a090982',
+    '0.30.0+88485ce86a090982',
+  ])(
+    'rejects delegated identity %s outside the published renderer range',
+    async (identity) => {
+      const snapshot = await snapshotRendererAssets(templatesDir);
+      const env = createBuilderEnvironment();
+      Object.assign(env, {
+        QWEN_EXPORT_RENDERER_IDENTITY: identity,
+        QWEN_EXPORT_RENDERER_INTEGRITY:
+          'sha384-RmZTu+dlEMG0jEt1MPe6uwIFPUR0wy3BVWW/vf8HIJwf0DvYK5GVg9c8F+mo3xei',
+        QWEN_EXPORT_RENDERER_CSS_INTEGRITY:
+          'sha384-1b7aeIUXXz756dLmrlvZotdgyGVkZgJTxDJSHyrGt+l87CPiuPqosQM4Uz7dElT7',
+      });
+      const result = await runCommand(process.execPath, ['build.mjs'], {
+        cwd: templatesDir,
+        env,
+        timeout: 60_000,
+      });
+      expect(result.error).toBeUndefined();
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('outside the delegated range');
+      expect(
+        await Promise.all(snapshot.paths.map((path) => readFile(path, 'utf8'))),
+      ).toEqual(snapshot.contents);
+    },
+  );
+
   it('uses the version-bound document renderer for the product export path', () => {
     const html = toHtml(sessionData, records);
     const secondHtml = toHtml(sessionData, records);
@@ -603,11 +643,11 @@ describe('HTML export formatter', () => {
     expect(html).toContain('Hello from the document exporter.');
     expect(html).toContain("connect-src 'none'");
     expect(html).toMatch(/script-src 'nonce-[^']+';/);
-    expect(html).toContain(
-      `https://unpkg.com/@qwen-code/qwen-code@${EXPORT_TRANSCRIPT_RENDERER_VERSION.split('+')[0]}/export-transcript-document.js`,
+    expect(html).toMatch(
+      /https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/export-renderer\/sha384-[a-f0-9]{32}\/export-transcript-document\.js/,
     );
-    expect(html).toContain(
-      `https://unpkg.com/@qwen-code/qwen-code@${EXPORT_TRANSCRIPT_RENDERER_VERSION.split('+')[0]}/export-transcript-document.css`,
+    expect(html).toMatch(
+      /https:\/\/qwen-code-assets\.oss-cn-hangzhou\.aliyuncs\.com\/export-renderer\/sha384-[a-f0-9]{32}\/export-transcript-document\.css/,
     );
     expect(html).toContain('id="transcript-stylesheet"');
     expect(html).toContain('rel="stylesheet"');
@@ -617,7 +657,7 @@ describe('HTML export formatter', () => {
     // The JS renderer and the CSS stylesheet each carry their own SRI digest.
     expect(html.match(/integrity="sha384-[A-Za-z0-9+/]{64}"/g)).toHaveLength(2);
     expect(html).toContain('crossorigin="anonymous"');
-    expect(html).not.toContain('qwen-code-assets.oss-cn-hangzhou.aliyuncs.com');
+    expect(html).not.toContain('unpkg.com');
     expect(html).not.toContain('type="importmap"');
     expect(html).not.toContain('type="module"');
     expect(html.length).toBeLessThan(500_000);

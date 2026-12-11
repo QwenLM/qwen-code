@@ -1,7 +1,7 @@
 {
   "name": "@qwen-code/qwen-code",
   "private": true,
-  "version": "0.29.6",
+  "version": "0.29.9",
   "description": "Qwen Code",
   "repository": {
     "type": "git",
@@ -38,7 +38,7 @@
     "dist"
   ],
   "config": {
-    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.29.6"
+    "sandboxImageUri": "ghcr.io/qwenlm/qwen-code:0.29.9"
   },
   "dependencies": {
     "@a2a-js/sdk": "^1.1.0",
@@ -64,6 +64,8 @@
     "@qwen-code/channel-weixin": "file:../channels/weixin",
     "@qwen-code/qwen-code-core": "file:../core",
     "@qwen-code/sdk": "file:../sdk-typescript",
+    "@qwen-code/serve": "file:../serve",
+    "@qwen-code/settings": "file:../settings",
     "@qwen-code/web-templates": "file:../web-templates",
     "ansi-escapes": "^7.3.0",
     "ansi-regex": "^6.2.2",
