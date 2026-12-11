@@ -52,6 +52,7 @@ import {
   inboundTaskSourceKey,
   isInboundTaskRecord,
   isRecoverableInboundTask,
+  mergeFanoutSlots,
   pruneCommentTimes as pruneCursorCommentTimes,
   RECOVERY_YIELD_BUDGET,
   reportPrunedGroupPolicyTasks,
@@ -4813,53 +4814,50 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           task.envelope.messageId?.startsWith('watch:') !== true
         ) {
           const authorExclude = toAuthorExcludeSet(task.authorExclude);
+          const env = task.envelope;
+          const { chatId } = env;
+          const pr = task.issueNumber;
           // An unmatched event deferred while the snapshot was incomplete:
           // re-resolve it against the current map, excluding comment authors
           // before picking per-role or legacy winners.
           if (this.boundRoleAware) {
             const { targets, followed, excludedByAuthor } =
               this.resolveBoundTargets(
-                task.envelope.chatId,
-                task.issueNumber,
-                this.boundEventClass(task.envelope),
+                chatId,
+                pr,
+                this.boundEventClass(env),
                 this.boundLaneClass(task.dedupe),
                 authorExclude,
               );
-            const [first] = targets;
+            const fanout = mergeFanoutSlots(task.fanout ?? [], targets);
+            // A finished slot binds the carrier's own delivery too, not just
+            // the siblings: targets order is enumeration order, not slot state.
+            const pending = fanout.filter(
+              (t) =>
+                !t.completed &&
+                !this.boundTargetCompleted(env, t.sessionId) &&
+                !this.boundSlotAcceptancePending(env, t.role),
+            );
+            const [first] = pending;
             if (first) {
               const delivery: NonNullable<InboundTaskRecord['delivery']> = {
                 kind: 'bound-session',
                 sessionId: first.sessionId,
                 ...(first.role ? { role: first.role } : {}),
               };
-              // The slot is the ROLE: drop the mark and reconstruction
-              // re-claims a finished slot once the ring evicts its key.
-              const done = new Set(
-                (task.fanout ?? []).flatMap((s) =>
-                  s.completed ? [s.role] : [],
-                ),
-              );
-              const fanout: NonNullable<InboundTaskRecord['fanout']> =
-                targets.map((t) =>
-                  done.has(t.role) ? { ...t, completed: true } : t,
-                );
               this.transitionInboundTask(task.id, 'running', {
                 delivery,
-                // Always rewrite: a stale list outlives a single winner.
-                fanout: fanout.length > 1 ? fanout : undefined,
+                // Rewrite so no stale list survives, but keep a lone mark.
+                fanout:
+                  fanout.length > 1 || fanout.some((s) => s.completed)
+                    ? fanout
+                    : undefined,
               });
               task.delivery = delivery;
-              for (const target of fanout.slice(1)) {
-                if (
-                  target.completed === true ||
-                  this.boundTargetCompleted(task.envelope, target.sessionId) ||
-                  this.boundSlotAcceptancePending(task.envelope, target.role)
-                ) {
-                  continue;
-                }
+              for (const target of pending.slice(1)) {
                 this.claimInboundTask(
-                  task.envelope,
-                  task.issueNumber,
+                  env,
+                  pr,
                   task.dedupe,
                   {
                     kind: 'bound-session',
@@ -4873,21 +4871,23 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
                 );
               }
             } else if (
-              followed &&
+              (targets.length > 0 || followed) &&
               this.boundSnapshotTrusted &&
               !this.lastBindingsPartial &&
               !this.boundRefreshFailed
             ) {
               this.retireBoundTask(
                 task,
-                excludedByAuthor
-                  ? 'all matching bound sessions authored this comment (authorExclude)'
-                  : this.gateExcludedAllFollowers(
-                        task.envelope.chatId,
-                        task.issueNumber,
-                      )
-                    ? 'no watch-eligible bound session (requireBoundWatch)'
-                    : 'no role matched the event class (operator subscription)',
+                targets.length > 0
+                  ? 'all resolved bound fan-out slots already completed'
+                  : excludedByAuthor
+                    ? 'all matching bound sessions authored this comment (authorExclude)'
+                    : this.gateExcludedAllFollowers(
+                          task.envelope.chatId,
+                          task.issueNumber,
+                        )
+                      ? 'no watch-eligible bound session (requireBoundWatch)'
+                      : 'no role matched the event class (operator subscription)',
               );
               if (index + 1 < tasks.length) await yieldToEventLoop();
               continue;
@@ -4895,8 +4895,6 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           } else {
             // The shared legacy selector answers winner, authorship and
             // absence in ONE scan; without an exclusion the map is enough.
-            const { chatId } = task.envelope;
-            const pr = task.issueNumber;
             const resolved = authorExclude
               ? this.resolveBoundTargets(
                   chatId,

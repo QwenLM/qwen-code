@@ -24718,6 +24718,181 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         ).toHaveLength(0);
       });
 
+      it('never delivers the carrier into a completed slot that resolves first (R1-1)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        boundSessions.deliverPrompt.mockImplementation(async (id: string) => {
+          throw new BoundSessionQueueFullError(id);
+        });
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-completed-slot-first',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            fanout: [
+              { sessionId: 'old-fixer', role: 'fix', completed: true },
+              { sessionId: 'old-reviewer', role: 'review' },
+            ],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_678',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_678',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_678'] },
+          }),
+        ]);
+        // The finished role is enumerated FIRST, so targets[0] is the completed
+        // slot: picking the carrier's delivery before consulting slot state
+        // would inject the comment into fixer-F a second time.
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'fixer-F',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [makePr('fix')],
+            }),
+            makeBinding({
+              sessionId: 'reviewer-R',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [makePr('review')],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).not.toContain('fixer-F');
+        expect(
+          readInboundTasks().filter(
+            (record) =>
+              (record['delivery'] as { role?: string } | undefined)?.role ===
+              'fix',
+          ),
+        ).toHaveLength(0);
+      });
+
+      it('carries a finished mark for a role absent from this pass and never re-claims it (R1-2)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        boundSessions.deliverPrompt.mockImplementation(async (id: string) => {
+          throw new BoundSessionQueueFullError(id);
+        });
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-carried-mark',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            fanout: [
+              { sessionId: 'old-fixer', role: 'fix', completed: true },
+              { sessionId: 'old-reviewer', role: 'review' },
+            ],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_679',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_679',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_679'] },
+          }),
+        ]);
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        // Pass 1: only review resolves, so the finished fix slot is absent from
+        // targets. Its durable mark must still be persisted.
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'reviewer-R', prs: [makePr('review')] }),
+          ],
+          partial: false,
+        });
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        const carrier = readInboundTasks().find(
+          (record) => record['id'] === 'bp-carried-mark',
+        )!;
+        const kept = carrier['fanout'] as Array<Record<string, unknown>>;
+        expect(kept.find((s) => s['role'] === 'fix')?.['completed']).toBe(true);
+
+        // Pass 2: the fix binding returns while the carrier is still parked.
+        // The carried mark must stop both a sibling claim and a delivery.
+        boundSessions.deliverPrompt.mockClear();
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'reviewer-R', prs: [makePr('review')] }),
+            makeBinding({ sessionId: 'fixer-F', prs: [makePr('fix')] }),
+          ],
+          partial: false,
+        });
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).not.toContain('fixer-F');
+        expect(
+          readInboundTasks().filter(
+            (record) =>
+              (record['delivery'] as { role?: string } | undefined)?.role ===
+              'fix',
+          ),
+        ).toHaveLength(0);
+      });
+
       it('clears a stale multi-target fanout when a retarget resolves a single winner', async () => {
         await initChannel(
           {
