@@ -13198,9 +13198,10 @@ export class Session implements SessionContext {
     const automaticWorkDeferred =
       this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
       this.todoStopGuardQueuedPromptPriority;
+    let shouldAppend = true;
+    let evictedLoop = false;
     if (automaticWorkDeferred) {
       const incomingIsRelated = this.#cronContinuesTodoStopGuardWorkChain(item);
-      let shouldAppend = true;
       if (!incomingIsRelated && item.taskId) {
         const duplicateIndex = this.cronQueue.findIndex(
           (queued) =>
@@ -13228,6 +13229,7 @@ export class Session implements SessionContext {
         );
         if (evictedIndex < 0) break;
         const [evicted] = this.cronQueue.splice(evictedIndex, 1);
+        if (evicted?.source === 'loop') evictedLoop = true;
         evictedTaskIds.push(evicted?.taskId ?? 'unknown');
         unrelatedCount--;
       }
@@ -13236,11 +13238,10 @@ export class Session implements SessionContext {
           `Cron queue overflow while automatic work is deferred: evicted ${evictedTaskIds.length} unrelated task(s): ${evictedTaskIds.join(', ')}`,
         );
       }
-      if (!shouldAppend) return;
     }
 
-    this.cronQueue.push(item);
-    if (item.source === 'loop') this.#activeWorkChanged();
+    if (shouldAppend) this.cronQueue.push(item);
+    if (item.source === 'loop' || evictedLoop) this.#activeWorkChanged();
   }
 
   /**

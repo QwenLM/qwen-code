@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 import { describe, it, expect, vi } from 'vitest';
-import { CronScheduler } from '@qwen-code/qwen-code-core/services/cronScheduler.js';
+import {
+  CronScheduler,
+  type CronJob,
+} from '@qwen-code/qwen-code-core/services/cronScheduler.js';
 import { Session } from './Session.js';
 import {
   setupSessionTests,
@@ -125,5 +128,111 @@ describe('Session LoopWakeup active-work holds', () => {
     expect(getChanges()).toBeGreaterThan(changesBeforeFire);
     expect(session.isIdle()).toBe(true);
     scheduler.stop();
+  });
+
+  it('keeps holds continuous across a self-paced wakeup turn that re-arms mid-turn', async () => {
+    createReportingSession();
+    const scheduler = new CronScheduler();
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+
+    const first = scheduler.scheduleWakeup(60, 'first hop');
+    expect(session.collectActiveWorkHolds()).toContainEqual(loopHold);
+
+    mockChat.sendMessageStream = vi.fn().mockImplementation(async () => {
+      // While thinking, the running turn itself holds the session open.
+      expect(scheduler.hasPendingWakeups).toBe(false);
+      expect(session.collectActiveWorkHolds()).toContainEqual({
+        category: 'session',
+        id: 'session:active-turn',
+      });
+      // Re-arm mid-turn before the turn completes.
+      scheduler.scheduleWakeup(60, 'second hop');
+      expect(session.collectActiveWorkHolds()).toContainEqual(loopHold);
+      return createEmptyStream();
+    });
+
+    const startSpy = vi.spyOn(scheduler, 'start');
+    session.startCronScheduler();
+    await vi.waitFor(() => {
+      expect(startSpy).toHaveBeenCalledOnce();
+    });
+
+    scheduler.tick(new Date(first.scheduledFor));
+    await vi.waitFor(() => {
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    });
+    await vi.waitFor(() => {
+      expect(session.collectActiveWorkHolds()).toEqual([loopHold]);
+    });
+    expect(session.isIdle()).toBe(false);
+    scheduler.stop();
+  });
+
+  it('notifies active-work changes on deferred-queue duplicate overwrite and loop eviction', async () => {
+    const { getChanges } = createReportingSession();
+    const scheduler = new CronScheduler();
+    mockConfig.isCronEnabled = vi.fn().mockReturnValue(true);
+    mockConfig.getCronScheduler = vi.fn().mockReturnValue(scheduler);
+
+    let capturedOnFire: ((job: CronJob) => void) | null = null;
+    vi.spyOn(scheduler, 'start').mockImplementation((onFire) => {
+      capturedOnFire = onFire;
+    });
+    vi.spyOn(scheduler, 'hasPendingWork', 'get').mockReturnValue(true);
+
+    // Defer unrelated automatic turns via todoStopGuard and mark loop-1 as a
+    // pre-existing baseline wakeup so it takes the unrelated deduplication and
+    // overflow-eviction paths in #enqueueCronPrompt.
+    const internal = session as unknown as {
+      cronQueue: unknown[];
+      todoStopGuard: { readonly blocksUnrelatedAutomaticTurns: boolean };
+      todoStopGuardBackgroundBaseline: { wakeups: Set<string> };
+    };
+    vi.spyOn(
+      internal.todoStopGuard,
+      'blocksUnrelatedAutomaticTurns',
+      'get',
+    ).mockReturnValue(true);
+    internal.todoStopGuardBackgroundBaseline.wakeups.add('loop-1');
+
+    session.startCronScheduler();
+    await vi.waitFor(() => {
+      expect(capturedOnFire).not.toBeNull();
+    });
+
+    const fire = (id: string, cronExpr: string): void => {
+      const now = Date.now();
+      capturedOnFire!({
+        id,
+        cronExpr,
+        prompt: `task-${id}`,
+        recurring: cronExpr !== '@wakeup',
+        createdAt: now,
+        expiresAt: now + 60_000,
+        jitterMs: 0,
+        durable: false,
+      });
+    };
+
+    fire('loop-1', '@wakeup');
+    expect(internal.cronQueue).toHaveLength(1);
+    expect(session.collectActiveWorkHolds()).toContainEqual(loopHold);
+
+    // Duplicate overwrite takes the !shouldAppend path and must still notify.
+    const changesBeforeDup = getChanges();
+    fire('loop-1', '@wakeup');
+    expect(internal.cronQueue).toHaveLength(1);
+    expect(getChanges()).toBeGreaterThan(changesBeforeDup);
+    expect(session.collectActiveWorkHolds()).toContainEqual(loopHold);
+
+    // Overflowing the deferred unrelated queue (cap 20) with non-loop cron jobs
+    // evicts the oldest unrelated item (loop-1) and must release the hold + notify.
+    const changesBeforeEvict = getChanges();
+    for (let i = 0; i < 20; i++) {
+      fire(`cron-${i}`, '*/5 * * * *');
+    }
+    expect(session.collectActiveWorkHolds()).not.toContainEqual(loopHold);
+    expect(getChanges()).toBeGreaterThan(changesBeforeEvict);
   });
 });
