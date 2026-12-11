@@ -3651,6 +3651,51 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('requires the versioned-install target to exist and be trusted', async () => {
+    const h = await makeHarness({ secondaryTrusted: false });
+    mockExtensionManager();
+    const prepareInstall = vi.spyOn(
+      ExtensionManager.prototype,
+      'prepareExtensionInstall',
+    );
+    try {
+      const untrusted = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: 'https://example.com/demo.zip',
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+            },
+          }),
+      );
+      expect(untrusted.status).toBe(403);
+      expect(untrusted.body.code).toBe('untrusted_workspace');
+
+      const unknown = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: 'https://example.com/demo.zip',
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: 'missing-workspace-id',
+              versioned: true,
+            },
+          }),
+      );
+      expect(unknown.status).toBe(400);
+      expect(unknown.body.code).toBe('workspace_mismatch');
+      expect(prepareInstall).not.toHaveBeenCalled();
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('rejects a declaration-owned versioned install of a credentialed source', async () => {
     const h = await makeHarness();
     mockExtensionManager();

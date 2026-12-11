@@ -1086,19 +1086,31 @@ export function createExtensionsController(
               0,
               500,
             );
+          const warningWorkspace = options.warningWorkspace;
+          const targetRuntime = Array.isArray(options.refreshRuntimes)
+            ? options.refreshRuntimes[0]
+            : undefined;
           const warnings: NonNullable<ExtensionOperationStatus['warnings']> = [
             ...commitWarnings,
             {
-              workspaceCwd: boundWorkspace,
+              ...(warningWorkspace?.workspaceId
+                ? { workspaceId: warningWorkspace.workspaceId }
+                : {}),
+              workspaceCwd: warningWorkspace?.workspaceCwd ?? boundWorkspace,
               code: 'post_commit_failed',
               error,
             },
           ];
           try {
-            workspace.invalidateWorkspaceSkillsStatus();
+            (
+              targetRuntime?.workspaceService ?? workspace
+            ).invalidateWorkspaceSkillsStatus();
           } catch (invalidationError) {
             warnings.push({
-              workspaceCwd: boundWorkspace,
+              ...(warningWorkspace?.workspaceId
+                ? { workspaceId: warningWorkspace.workspaceId }
+                : {}),
+              workspaceCwd: warningWorkspace?.workspaceCwd ?? boundWorkspace,
               code: 'status_invalidation_failed',
               error: sanitizeDaemonMessage(
                 invalidationError instanceof Error
@@ -1116,7 +1128,7 @@ export function createExtensionsController(
             warnings,
           });
           try {
-            bridge.broadcastExtensionsChanged({
+            (targetRuntime?.bridge ?? bridge).broadcastExtensionsChanged({
               ...(mutationEvent
                 ? bridgeMutationEvent(mutationEvent)
                 : {
@@ -1140,7 +1152,7 @@ export function createExtensionsController(
           }
           try {
             writeStderrLine(
-              `qwen serve: [${boundWorkspace}] extensions ${operation}: ${error}`,
+              `qwen serve: [${warningWorkspace?.workspaceCwd ?? boundWorkspace}] extensions ${operation}: ${error}`,
             );
           } catch {
             // Keep queued background work from surfacing as unhandledRejection.

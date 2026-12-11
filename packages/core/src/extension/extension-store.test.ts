@@ -1133,6 +1133,23 @@ describe('ExtensionStore', () => {
     );
   });
 
+  it('rejects scoped declaration ownership for non-versioned slots', async () => {
+    const { store, identity } = await initStore('a'.repeat(64));
+    const ws = workspacePath('a');
+    await expect(store.markDeclarationOwned(identity, ws)).rejects.toThrow(
+      'Cannot scope declaration ownership of non-versioned extension',
+    );
+    // Unscoped marking still succeeds and persists the flag.
+    await store.markDeclarationOwned(identity);
+    expect(
+      (await store.readSnapshot()).extensions[identity.id]?.declarationOwned,
+    ).toBe(true);
+    // A store that already carries the unscoped flag still rejects scoping.
+    await expect(store.markDeclarationOwned(identity, ws)).rejects.toThrow(
+      'Cannot scope declaration ownership of non-versioned extension',
+    );
+  });
+
   it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
     const primary = { id: 'a'.repeat(64), name: 'Demo' };
     const versioned = {

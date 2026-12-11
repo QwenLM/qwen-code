@@ -2034,13 +2034,14 @@ export class ExtensionStore {
     workspacePath?: string,
   ): Promise<ExtensionStoreSnapshot> {
     const existing = await this.readSnapshot();
-    if (existing.extensions[identity.id]?.declarationOwned) {
-      return existing;
-    }
-    if (workspacePath && !existing.extensions[identity.id]?.versionSlot) {
+    const policy = existing.extensions[identity.id];
+    if (workspacePath && !policy?.versionSlot) {
       throw new Error(
         `Cannot scope declaration ownership of non-versioned extension "${identity.name}" to a workspace.`,
       );
+    }
+    if (policy?.declarationOwned) {
+      return existing;
     }
     const workspace = workspacePath
       ? canonicalizeWorkspacePath(workspacePath)
