@@ -478,6 +478,7 @@ export {
   DaemonStartupConfigError,
   STANDALONE_SESSION_OPTIONS_CAPABILITY,
   STANDALONE_SESSIONS_CAPABILITY,
+  SESSION_PR_REFRESH_CAPABILITY,
   isStandaloneCreationOutcomeUnknown,
   isStandaloneSessionNotFoundError,
   type CreateStandaloneSessionOptions,

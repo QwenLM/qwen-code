@@ -21,7 +21,7 @@
 ### 目标
 
 - 允许每个工作区通过 `<workspace>/.qwen/extensions.json` 自持其选用的扩展、精确 `versionKey` 与启停状态，同时继续通过本机 `<QWEN_HOME>/extension-versions/` 共享可执行产物。
-- 声明文件严格不包含密钥，只存可跨机器、跨 Git Worktree 复现的来源定位信息与确定性 `versionKey`。
+- 声明文件严格不包含密钥，只存可跨机器、跨 Git Worktree 复现的来源定位信息、确定性 `versionKey` 与可选的非敏感设置默认值。
 - 坚持 fail-closed 信任与禁止自动安装：不可信或未决工作区完全忽略 `.qwen/extensions.json`；打开可信工作区也绝不自动下载或执行缺失扩展。
 - 保持严格不回退语义：声明为禁用或本机缺失产物的扩展绝不静默回退到全局主安装。
 - 提供显式用户授权的 `qwen extensions sync` 命令安装缺失声明，并校验实际安装产物的 `versionKey` 一致性。
@@ -54,7 +54,10 @@
         "releaseTag": "2.1.0"
       },
       "versionKey": "npm:https://registry.npmjs.org:my-ext@2.1.0",
-      "enabled": true
+      "enabled": true,
+      "settings": {
+        "API_BASE_URL": "https://api.example.com"
+      }
     }
   }
 }
@@ -67,6 +70,7 @@ Schema 规则：
 - `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含凭据、查询字符串或片段的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装拒绝写入声明，继续保留在本机 `state.json`。允许常规无密码的 SSH `git` 用户名。相对 `link` 和 `local` 路径以工作区根目录解析。
 - `versionKey`：采用 `computeVersionKey()` 产出的确定性版本键，但工作区相对链接声明记录 `link:./relative/path`。先基于当前 checkout 解析链接键，再通过 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位产物。
 - `enabled`：可选布尔值（默认 `true`）。`false` 时在该工作区强制禁用该扩展，且不回退到全局主安装。省略或为 `true` 时，选中的版本槽处于激活状态：manifest 是工作区级权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
+- `settings`（可选）：扩展声明的非敏感设置，值为字符串。敏感项会被忽略。由低到高依次为用户级扩展设置、声明默认值、本机工作区覆盖。默认值在首次加载资源时生效，重装扩展时保留。
 
 ### 选择优先级与安全边界
 
@@ -102,7 +106,7 @@ Schema 规则：
 2. **PR 2 — 声明生命周期、Serve 回读与 Turn 边界刷新（`packages/core` + `packages/cli`）**：
    - 将 CLI 工作区写入接入 `.qwen/extensions.json`，提供显式同步与诊断，防止声明持有槽被回收，并让 Serve 回读和 Turn 边界刷新遵循声明。
 
-后续工作：Serve 版本化安装入口和共享产物写入租约变更需单独做 DataAgent 验收，分别覆盖另一个工作区的 Turn 进行中时绑定已缓存版本和写入新产物。可选的非敏感项目默认值也单独交付；本 PR 不改变扩展设置行为。
+后续工作：Serve 版本化安装入口和共享产物写入租约变更需单独做 DataAgent 验收，分别覆盖另一个工作区的 Turn 进行中时绑定已缓存版本和写入新产物。可选的非敏感项目默认值已在本 PR 交付，并在现有 CLI 设置列表与 ACP 设置回读中按相同优先级（用户设置、声明默认值、本机工作区覆盖）呈现。
 
 ## 约束与风险
 
@@ -117,3 +121,4 @@ Schema 规则：
 3. **Fail-Closed 信任与符号链接防逃逸**：不可信工作区完全忽略 `.qwen/extensions.json`；指向工作区外的符号链接被拒绝。
 4. **变更指纹感知**：修改 `<workspace>/.qwen/extensions.json` 后 `refreshCacheIfSourcesChanged()` 返回变更并重新加载选版。
 5. **PR 2 验收**：显式 `qwen extensions sync` 经用户确认并校验 `versionKey` 后安装缺失声明；声明写入失败保留原选版；Serve 回读和 Core 一致，不会把尚未加载的声明版本标记为已生效；文件监听触发的刷新在 Turn 边界生效，不干扰进行中的 Turn。
+6. **非敏感设置默认值**：声明的非敏感值优先于用户级设置，但低于本机工作区覆盖；声明中 `sensitive: true` 项的值永不生效。
