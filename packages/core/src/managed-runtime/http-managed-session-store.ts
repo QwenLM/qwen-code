@@ -70,6 +70,7 @@ import {
   parseHostedRecoveryResource,
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
+import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   parseManagedStatisticsEnvelope,
@@ -1761,7 +1762,7 @@ class ManagedSessionStoreHttpClient {
       );
     }
     this.baseUrl = parsed.toString().replace(/\/$/, '');
-    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.fetchFn = options.fetchFn ?? managedSessionStoreFetch;
   }
 
   async acquireWriter(): Promise<void> {
