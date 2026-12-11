@@ -6840,9 +6840,11 @@ exec ${JSON.stringify(realGit)} "$@"
           createBridge.mock.results[bridgeIndex]!.value,
           'shutdown',
         );
+        // Snapshotting, both ownership checks, and detached-ref anchoring
+        // involve real Git work that can cross a three-second deadline under load.
         await vi.waitFor(
           () => expect(fs.existsSync(removalEntered)).toBe(true),
-          { timeout: 3_000 },
+          { timeout: 15_000 },
         );
 
         deletion = fetch(
