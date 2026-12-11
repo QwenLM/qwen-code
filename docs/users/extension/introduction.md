@@ -330,12 +330,13 @@ qwen extensions settings set <extension-name> <setting-name> [--scope user|works
 qwen extensions settings list <extension-name>
 ```
 
-Settings can be configured at two levels:
+Settings can be configured at two levels, and an extension can also declare a non-sensitive default:
 
 - **User level** (default): Settings apply across all projects (`~/.qwen/.env`)
 - **Workspace level**: Settings apply only to the current project (`.qwen/.env`)
+- **Declared default**: An extension may declare a non-sensitive default in the workspace's `.qwen/extensions.json`. It is shown as `(workspace default)` in `qwen extensions settings list`, sits above the user level and below the workspace level, and is ignored for `sensitive: true` settings.
 
-Workspace settings take precedence over user settings. Sensitive settings are stored securely and never displayed in plain text.
+Workspace settings take precedence over declared defaults, which take precedence over user settings. Sensitive settings are stored securely and never displayed in plain text.
 
 When Qwen Code starts, it loads all the extensions and merges their configurations. If there are any conflicts, the workspace configuration takes precedence.
 
