@@ -6258,6 +6258,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.category.Archived': '歸檔會話',
   'settings.category.Experimental': '實驗性',
   'settings.category.Advanced': '高階',
+  'settings.category.Desktop': '桌面',
   'settings.label.general.enableAutoUpdate': '啟用自動更新',
   'settings.description.general.enableAutoUpdate': '啟動時自動檢查並安裝更新。',
   'settings.label.general.showSessionRecap': '顯示會話回顧',

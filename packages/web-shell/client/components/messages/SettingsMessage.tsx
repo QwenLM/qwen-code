@@ -1916,7 +1916,14 @@ export function SettingsMessage({
                     {Math.max(
                       1,
                       category.items.filter(
-                        (item) => item.type !== 'model-management',
+                        (item) =>
+                          item.type !== 'model-management' &&
+                          (item.type !== 'setting' ||
+                            isSettingVisibleInScope(
+                              item.setting,
+                              scope,
+                              workspaceSettingsWritable,
+                            )),
                       ).length,
                     )}
                   </span>

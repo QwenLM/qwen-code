@@ -2776,4 +2776,110 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       container.querySelector('[data-reset-setting="general.beta"]'),
     ).not.toBeNull();
   });
+
+  it('suppresses a duplicate reset for the same key while its request is in flight', async () => {
+    let resolveReset!: (value: {
+      key: string;
+      scope: 'workspace';
+      unset: boolean;
+      requiresRestart: boolean;
+    }) => void;
+    const unsetValue = vi.fn(
+      () =>
+        new Promise<{
+          key: string;
+          scope: 'workspace';
+          unset: boolean;
+          requiresRestart: boolean;
+        }>((resolve) => {
+          resolveReset = resolve;
+        }),
+    );
+    const container = renderPanel(
+      makeState(
+        [
+          {
+            key: 'general.cleanupPeriodDays',
+            type: 'number',
+            label: 'Cleanup Period (days)',
+            category: 'General',
+            requiresRestart: false,
+            default: 30,
+            values: { effective: 7, workspace: 7 },
+          },
+        ],
+        vi.fn(),
+        undefined,
+        unsetValue,
+      ),
+    );
+
+    const reset = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.cleanupPeriodDays"]',
+    );
+    expect(reset).not.toBeNull();
+    // Two activations in the same batch reach the handler before React swaps
+    // the control for a spinner, so only the in-flight key guard can dedupe them.
+    act(() => {
+      reset!.click();
+      reset!.click();
+    });
+    expect(unsetValue).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).toBeNull();
+
+    await act(async () => {
+      resolveReset({
+        key: 'general.cleanupPeriodDays',
+        scope: 'workspace',
+        unset: true,
+        requiresRestart: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(unsetValue).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('counts only rows visible in the active scope in the category nav badge', () => {
+    const generalRows: DaemonSettingDescriptor[] = [
+      outputLanguageSetting('English'),
+      {
+        key: 'general.cleanupPeriodDays',
+        type: 'number',
+        label: 'Cleanup Period (days)',
+        category: 'General',
+        requiresRestart: false,
+        default: 30,
+        values: { effective: 30 },
+      },
+    ];
+    const container = renderPanel(makeState(generalRows, vi.fn()));
+
+    const generalNav = () =>
+      Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((button) => button.textContent?.includes('General'));
+    const generalRowCount = () =>
+      container.querySelectorAll('section [data-slot="field"]').length;
+
+    // Workspace tab hides the user-only output language row, so the badge must
+    // read 1 (matching the single rendered row), not the raw 2 items.
+    expect(generalNav()?.textContent).toContain('1');
+    expect(generalNav()?.textContent).not.toContain('2');
+    expect(generalRowCount()).toBe(1);
+
+    // User tab renders both rows, so the badge follows to 2.
+    clickUserTab(container);
+    expect(generalNav()?.textContent).toContain('2');
+    expect(generalRowCount()).toBe(2);
+  });
 });
