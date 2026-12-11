@@ -360,8 +360,8 @@ case "${step}" in
     ;;
 
   apply-macos-helpers)
-    node "$(dirname "$0")/../../scripts/macos-codesign-check.mjs" apply \
-      --signed-dir "${MACOS_HELPERS_DIR:?}" \
+    node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" apply \
+      --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}" \
       --vendor-dir 'packages/core/vendor'
     ;;
 
@@ -404,8 +404,9 @@ case "${step}" in
     fi
     npm run verify:installation-release -- --dir dist/standalone ${preview_args}
     if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
-      node "$(dirname "$0")/../../scripts/macos-codesign-check.mjs" verify-standalone \
-        --dir 'dist/standalone'
+      node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" verify-standalone \
+        --dir 'dist/standalone' \
+        --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}"
     fi
     ;;
 

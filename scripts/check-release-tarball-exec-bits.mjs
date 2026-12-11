@@ -46,9 +46,10 @@ import {
   selectNativePlatformSpecsForManifest,
 } from './release-packages.mjs';
 import {
-  assertSignedMacosMachOBuffer,
+  assertHelperChecksum,
   extractTarEntryBuffer,
-} from './macos-codesign-check.mjs';
+  readHelperChecksums,
+} from './macos-native-helpers.mjs';
 
 // Vendored binaries the CLI spawns directly, one expected entry per platform
 // directory. Platform membership comes from the directory name alone: a
@@ -141,8 +142,11 @@ function declaresSplitNativePackages(packageDir) {
 function checkSplitNativePackagesExecBits(
   packageDir,
   nativeDir,
-  { requireMacosSigning = false, expectedTeamId = '' } = {},
+  { requireMacosSigning = false, macosHelpersDir = '' } = {},
 ) {
+  const expectedMacosSums = requireMacosSigning
+    ? readHelperChecksums(macosHelpersDir)
+    : null;
   const mainManifest = JSON.parse(
     readFileSync(join(packageDir, 'package.json'), 'utf8'),
   );
@@ -264,10 +268,12 @@ function checkSplitNativePackagesExecBits(
           if (requireMacosSigning && spec.os === 'darwin') {
             try {
               const binary = extractTarEntryBuffer(tarball, name);
-              assertSignedMacosMachOBuffer(binary, {
-                label: `${spec.id}:${name}`,
-                expectedTeamId,
-              });
+              assertHelperChecksum(
+                binary,
+                name.replace(/^package\/vendor\//, ''),
+                expectedMacosSums,
+                `${spec.id}:${name}`,
+              );
               verifiedMacosCount += 1;
             } catch (error) {
               problems.push(
@@ -315,7 +321,7 @@ export function checkReleaseTarballExecBits(
   packageDir = 'dist',
   {
     requireMacosSigning = process.env.QWEN_REQUIRE_MACOS_NATIVE_SIGNING === '1',
-    expectedTeamId = process.env.APPLE_TEAM_ID ?? '',
+    macosHelpersDir = process.env.QWEN_MACOS_HELPERS_DIR ?? '',
   } = {},
 ) {
   if (process.platform === 'win32') {
@@ -323,13 +329,21 @@ export function checkReleaseTarballExecBits(
       'the release tarball exec-bit gate cannot read POSIX tar entry modes on Windows',
     );
   }
+  if (requireMacosSigning && !macosHelpersDir) {
+    throw new Error(
+      'QWEN_MACOS_HELPERS_DIR is required when QWEN_REQUIRE_MACOS_NATIVE_SIGNING=1',
+    );
+  }
   if (declaresSplitNativePackages(packageDir)) {
     const nativeDir = join(dirname(resolve(packageDir)), 'dist-native');
     return checkSplitNativePackagesExecBits(packageDir, nativeDir, {
       requireMacosSigning,
-      expectedTeamId,
+      macosHelpersDir,
     });
   }
+  const expectedMacosSums = requireMacosSigning
+    ? readHelperChecksums(macosHelpersDir)
+    : null;
   const expected = expectedSpawnedEntries(packageDir);
   const destination = mkdtempSync(join(tmpdir(), 'release-tarball-exec-bits-'));
   try {
@@ -348,10 +362,12 @@ export function checkReleaseTarballExecBits(
         if (requireMacosSigning && /-darwin\//.test(name)) {
           try {
             const binary = extractTarEntryBuffer(tarball, name);
-            assertSignedMacosMachOBuffer(binary, {
-              label: name,
-              expectedTeamId,
-            });
+            assertHelperChecksum(
+              binary,
+              name.replace(/^package\/vendor\//, ''),
+              expectedMacosSums,
+              name,
+            );
             verifiedMacosCount += 1;
           } catch (error) {
             problems.push(

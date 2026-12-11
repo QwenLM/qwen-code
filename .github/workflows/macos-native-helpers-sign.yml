@@ -11,30 +11,18 @@ on:
         type: 'string'
         required: true
     secrets:
-      APPLE_CERTIFICATE:
-        required: false
-      APPLE_CERTIFICATE_PASSWORD:
-        required: false
       MAC_CSC_LINK:
-        required: false
+        required: true
       MAC_CSC_KEY_PASSWORD:
-        required: false
-      APPLE_KEYCHAIN_PASSWORD:
-        required: false
-      APPLE_API_ISSUER:
-        required: false
-      APPLE_API_KEY:
-        required: false
-      APPLE_API_KEY_P8:
-        required: false
-      APPLE_NOTARY_ISSUER_ID:
-        required: false
-      APPLE_NOTARY_KEY_ID:
-        required: false
-      APPLE_NOTARY_API_KEY_P8_BASE64:
-        required: false
+        required: true
       APPLE_TEAM_ID:
-        required: false
+        required: true
+      APPLE_NOTARY_ISSUER_ID:
+        required: true
+      APPLE_NOTARY_KEY_ID:
+        required: true
+      APPLE_NOTARY_API_KEY_P8_BASE64:
+        required: true
 
 permissions:
   contents: 'read'
@@ -65,7 +53,7 @@ jobs:
           persist-credentials: false
           sparse-checkout: |-
             /.github/scripts/sign-macos-native-helpers.sh
-            /scripts/macos-codesign-check.mjs
+            /scripts/macos-native-helpers.mjs
             /scripts/release-packages.mjs
             /scripts/workspaces.js
             /package.json
@@ -78,18 +66,12 @@ jobs:
       - name: 'Sign, notarize, and verify macOS native helpers'
         shell: 'bash'
         env:
-          APPLE_CERTIFICATE: '${{ secrets.APPLE_CERTIFICATE }}'
-          APPLE_CERTIFICATE_PASSWORD: '${{ secrets.APPLE_CERTIFICATE_PASSWORD }}'
           MAC_CSC_LINK: '${{ secrets.MAC_CSC_LINK }}'
           MAC_CSC_KEY_PASSWORD: '${{ secrets.MAC_CSC_KEY_PASSWORD }}'
-          APPLE_KEYCHAIN_PASSWORD: '${{ secrets.APPLE_KEYCHAIN_PASSWORD }}'
-          APPLE_API_ISSUER: '${{ secrets.APPLE_API_ISSUER }}'
-          APPLE_API_KEY: '${{ secrets.APPLE_API_KEY }}'
-          APPLE_API_KEY_P8: '${{ secrets.APPLE_API_KEY_P8 }}'
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
           APPLE_NOTARY_ISSUER_ID: '${{ secrets.APPLE_NOTARY_ISSUER_ID }}'
           APPLE_NOTARY_KEY_ID: '${{ secrets.APPLE_NOTARY_KEY_ID }}'
           APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
-          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
           VENDOR_DIR: 'packages/core/vendor'
           OUT_DIR: '${{ runner.temp }}/macos-native-helpers'
         run: '.release-workflow/.github/scripts/sign-macos-native-helpers.sh'
