@@ -191,6 +191,17 @@ async function getDaemonFirstPassDelay(
     : STARTUP_DELAY_MS;
 }
 
+async function runIsolatedSweep(
+  label: string,
+  fn: () => Promise<void>,
+): Promise<void> {
+  try {
+    await fn();
+  } catch (err) {
+    debugLogger.error(`daemon ${label}: sweep failed`, err);
+  }
+}
+
 export async function runDaemonHousekeepingPass(
   options: DaemonHousekeepingOptions,
   signal: AbortSignal,
@@ -219,24 +230,26 @@ export async function runDaemonHousekeepingPass(
   const globalCutoff = getCutoffDate(globalDays);
 
   if (signal.aborted) return;
-  await runThrottledOnce(
-    {
-      name: 'file-history-cleanup',
-      markerPath: join(qwenDir, FILE_HISTORY_MARKER),
-      lockPath: join(qwenDir, FILE_HISTORY_MARKER + '.lock'),
-    },
-    async () => {
-      const r = await cleanupOldFileHistoryBackups({
-        cutoffDate: globalCutoff,
-        excludeSessionIds: liveSessionIds,
-        signal,
-      });
-      debugLogger.debug(
-        `daemon file-history: removed=${r.removed} errors=${r.errors}`,
-      );
-      return signal.aborted ? false : undefined;
-    },
-  );
+  await runIsolatedSweep('file-history', async () => {
+    await runThrottledOnce(
+      {
+        name: 'file-history-cleanup',
+        markerPath: join(qwenDir, FILE_HISTORY_MARKER),
+        lockPath: join(qwenDir, FILE_HISTORY_MARKER + '.lock'),
+      },
+      async () => {
+        const r = await cleanupOldFileHistoryBackups({
+          cutoffDate: globalCutoff,
+          excludeSessionIds: liveSessionIds,
+          signal,
+        });
+        debugLogger.debug(
+          `daemon file-history: removed=${r.removed} errors=${r.errors}`,
+        );
+        return signal.aborted ? false : undefined;
+      },
+    );
+  });
 
   for (const group of runtimeGroups.values()) {
     if (signal.aborted) return;
@@ -246,25 +259,27 @@ export async function runDaemonHousekeepingPass(
         if (signal.aborted) return;
         const debugDir = Storage.getGlobalDebugDir();
         const debugMarkerPath = getDebugLogsMarkerPath(qwenDir, debugDir);
-        await runThrottledOnce(
-          {
-            name: 'debug-logs-cleanup',
-            markerPath: debugMarkerPath,
-            lockPath: debugMarkerPath + '.lock',
-          },
-          async () => {
-            const r = await cleanupOldDebugLogs({
-              cutoffDate: globalCutoff,
-              excludeSessionIds: liveSessionIds,
-              isValidSessionId: isHousekeepingDebugLogSessionStem,
-              signal,
-            });
-            debugLogger.debug(
-              `daemon debug-logs (${debugDir}): removed=${r.removed} errors=${r.errors}`,
-            );
-            return signal.aborted ? false : undefined;
-          },
-        );
+        await runIsolatedSweep(`debug-logs (${debugDir})`, async () => {
+          await runThrottledOnce(
+            {
+              name: 'debug-logs-cleanup',
+              markerPath: debugMarkerPath,
+              lockPath: debugMarkerPath + '.lock',
+            },
+            async () => {
+              const r = await cleanupOldDebugLogs({
+                cutoffDate: globalCutoff,
+                excludeSessionIds: liveSessionIds,
+                isValidSessionId: isHousekeepingDebugLogSessionStem,
+                signal,
+              });
+              debugLogger.debug(
+                `daemon debug-logs (${debugDir}): removed=${r.removed} errors=${r.errors}`,
+              );
+              return signal.aborted ? false : undefined;
+            },
+          );
+        });
 
         if (signal.aborted) return;
         const projectsDir = Storage.getProjectsDir();
@@ -273,26 +288,28 @@ export async function runDaemonHousekeepingPass(
           projectsDir,
         );
         const emptyProjectCutoff = getEmptyProjectsCutoffDate(globalDays);
-        await runThrottledOnce(
-          {
-            name: 'empty-projects-cleanup',
-            markerPath: emptyProjectsMarkerPath,
-            lockPath: emptyProjectsMarkerPath + '.lock',
-          },
-          async () => {
-            const r = await cleanupEmptyProjectDirs({
-              projectsDir,
-              cutoffDate: emptyProjectCutoff,
-              excludeProjectDirs: [...group.projectDirs],
-              excludeProjectRoots: [...group.projectRoots],
-              signal,
-            });
-            debugLogger.debug(
-              `daemon empty-projects (${projectsDir}): scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
-            );
-            return !r.completed || signal.aborted ? false : undefined;
-          },
-        );
+        await runIsolatedSweep(`empty-projects (${projectsDir})`, async () => {
+          await runThrottledOnce(
+            {
+              name: 'empty-projects-cleanup',
+              markerPath: emptyProjectsMarkerPath,
+              lockPath: emptyProjectsMarkerPath + '.lock',
+            },
+            async () => {
+              const r = await cleanupEmptyProjectDirs({
+                projectsDir,
+                cutoffDate: emptyProjectCutoff,
+                excludeProjectDirs: [...group.projectDirs],
+                excludeProjectRoots: [...group.projectRoots],
+                signal,
+              });
+              debugLogger.debug(
+                `daemon empty-projects (${projectsDir}): scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
+              );
+              return !r.completed || signal.aborted ? false : undefined;
+            },
+          );
+        });
       },
     );
   }
@@ -330,22 +347,27 @@ export async function runDaemonHousekeepingPass(
       subagentTargets.set(projectDir, { projectDir, cutoffDate: wsCutoff });
     }
 
-    if (wsSettings) {
-      const openaiTarget = resolveOpenAILogCleanupTarget(
-        wsSettings,
-        ws.workspaceCwd,
-        ws.openAILoggingDir,
-      );
-      if (openaiTarget) {
-        const key = resolve(openaiTarget.logDir);
-        const existingOpenAI = openAILogTargets.get(key);
-        if (
-          !existingOpenAI ||
-          getCutoffDate(openaiTarget.retentionDays).getTime() <
-            getCutoffDate(existingOpenAI.retentionDays).getTime()
-        ) {
-          openAILogTargets.set(key, openaiTarget);
-        }
+    const openaiTarget = resolveOpenAILogCleanupTarget(
+      wsSettings,
+      ws.workspaceCwd,
+      ws.openAILoggingDir,
+    );
+    if (openaiTarget) {
+      const key = resolve(openaiTarget.logDir);
+      const existingOpenAI = openAILogTargets.get(key);
+      const confinedToDir =
+        existingOpenAI?.confinedToDir ?? openaiTarget.confinedToDir;
+      if (
+        !existingOpenAI ||
+        getCutoffDate(openaiTarget.retentionDays).getTime() <
+          getCutoffDate(existingOpenAI.retentionDays).getTime()
+      ) {
+        openAILogTargets.set(key, {
+          ...openaiTarget,
+          ...(confinedToDir ? { confinedToDir } : {}),
+        });
+      } else if (confinedToDir && !existingOpenAI.confinedToDir) {
+        existingOpenAI.confinedToDir = confinedToDir;
       }
     }
   }
@@ -353,38 +375,38 @@ export async function runDaemonHousekeepingPass(
   for (const target of subagentTargets.values()) {
     if (signal.aborted) return;
     const markerPath = getSubagentMarkerPath(qwenDir, target.projectDir);
-    await runThrottledOnce(
-      {
-        name: 'subagent-cleanup',
-        markerPath,
-        lockPath: markerPath + '.lock',
-      },
-      async () => {
-        const r = await cleanupOldSubagentTranscripts({
-          cutoffDate: target.cutoffDate,
-          excludeSessionIds: liveSessionIds,
-          subagentsRoot: getSubagentsRootDir(target.projectDir),
-          signal,
-        });
-        debugLogger.debug(
-          `daemon subagents (${target.projectDir}): removed=${r.removed} errors=${r.errors}`,
-        );
-        return signal.aborted ? false : undefined;
-      },
-    );
+    await runIsolatedSweep(`subagents (${target.projectDir})`, async () => {
+      await runThrottledOnce(
+        {
+          name: 'subagent-cleanup',
+          markerPath,
+          lockPath: markerPath + '.lock',
+        },
+        async () => {
+          const r = await cleanupOldSubagentTranscripts({
+            cutoffDate: target.cutoffDate,
+            excludeSessionIds: liveSessionIds,
+            subagentsRoot: getSubagentsRootDir(target.projectDir),
+            signal,
+          });
+          debugLogger.debug(
+            `daemon subagents (${target.projectDir}): removed=${r.removed} errors=${r.errors}`,
+          );
+          return signal.aborted ? false : undefined;
+        },
+      );
+    });
   }
 
   for (const target of openAILogTargets.values()) {
     if (signal.aborted) return;
-    try {
+    await runIsolatedSweep(`openai-logs (${target.logDir})`, async () => {
       await runOpenAILogCleanup(
         target,
         getOpenAILogsMarkerPath(qwenDir, target.logDir),
         signal,
       );
-    } catch (err) {
-      debugLogger.error(`openai-logs (${target.logDir}): sweep failed`, err);
-    }
+    });
   }
 }
 

@@ -674,3 +674,92 @@ describe('cleanupOldDebugLogs', () => {
     },
   );
 });
+
+describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
+  let root: string;
+  let workspace: string;
+  let outside: string;
+  const staleName = 'openai-2020-01-01T00-00-00.000Z-deadbeef.json';
+  const cutoff = new Date(Date.now() - 7 * MS_PER_DAY);
+
+  beforeEach(() => {
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-toctou-')),
+    );
+    workspace = path.join(root, 'workspace');
+    outside = path.join(root, 'outside');
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('refuses cleanup when logDir is swapped to an outside symlink before opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(path.join(workspace, 'logs'), { recursive: true });
+    const outsideLog = path.join(outside, staleName);
+    fs.writeFileSync(outsideLog, 'outside-before-opendir');
+    fs.symlinkSync(outside, logDir, 'dir');
+    const opendirSpy = vi.spyOn(fsPromises, 'opendir');
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(opendirSpy).not.toHaveBeenCalled();
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+    expect(fs.existsSync(outsideLog)).toBe(true);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('outside-before-opendir');
+  });
+
+  it('refuses unlink when logDir is swapped to an outside symlink after opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    const backupDir = path.join(workspace, 'logs', 'openai.bak');
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.writeFileSync(path.join(logDir, staleName), 'in-workspace');
+    const outsideLog = path.join(outside, staleName);
+    fs.writeFileSync(outsideLog, 'outside-after-opendir');
+
+    const realOpendir = fsPromises.opendir;
+    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
+      async (dirPath, options) => {
+        const dir = await realOpendir(dirPath, options);
+        fs.renameSync(logDir, backupDir);
+        fs.symlinkSync(outside, logDir, 'dir');
+        return dir;
+      },
+    );
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r.completed).toBe(false);
+    expect(r.removed).toBe(0);
+    expect(fs.existsSync(outsideLog)).toBe(true);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('outside-after-opendir');
+  });
+
+  it('sweeps a legitimate in-workspace log when confinedToDir holds', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const inWorkspaceLog = path.join(logDir, staleName);
+    fs.writeFileSync(inWorkspaceLog, 'stale');
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
+    expect(fs.existsSync(inWorkspaceLog)).toBe(false);
+  });
+});

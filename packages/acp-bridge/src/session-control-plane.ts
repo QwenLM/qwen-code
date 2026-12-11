@@ -13160,9 +13160,9 @@ export function createSessionControlPlane(
       }
       const branchResult = (
         concurrentSideTask ? Promise.resolve() : entry.promptQueue
-      )
-        .then(async () => {
-          entry.branchSourceCapacityHoldCount++;
+      ).then(async () => {
+        entry.branchSourceCapacityHoldCount++;
+        try {
           const assertBranchReady = () => {
             if (shuttingDown)
               throw new Error('AcpSessionBridge is shutting down');
@@ -13490,12 +13490,12 @@ export function createSessionControlPlane(
               sourceCi.harness.executionEngine,
             );
           }
-        })
-        .finally(() => {
+        } finally {
           entry.branchSourceCapacityHoldCount--;
           sessionStatsCache.invalidate(entry);
           void maybeCloseIdleSession(entry, 'side_request_settled');
-        });
+        }
+      });
       if (!concurrentSideTask) {
         entry.promptQueue = branchResult.then(
           () => undefined,

@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import * as housekeepingCleanup from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
+import * as housekeepingThrottle from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import {
   cleanupOldFileHistoryBackups,
   getCutoffDate,
@@ -1237,5 +1238,74 @@ describe('daemon-housekeeping', () => {
     expect(
       fs.existsSync(getOpenAILogsMarkerPath(fakeQwenDir, overrideDir)),
     ).toBe(true);
+  });
+
+  it('isolates a non-EEXIST throttle rejection so sibling cleaners run, failed marker stays absent, and the 24h timer still re-arms', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 45 * MS_PER_DAY, 'snapshot');
+    const oldDebug = path.join(fakeQwenDir, 'debug', `${UUID_STALE}.txt`);
+    seedFileWithAge(oldDebug, 45 * MS_PER_DAY, 'debug');
+    const oldOpenAI = path.join(
+      wsA,
+      'logs',
+      'openai',
+      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+    );
+    seedFileWithAge(oldOpenAI, 45 * MS_PER_DAY, '{}');
+
+    const realRunThrottledOnce = housekeepingThrottle.runThrottledOnce;
+    vi.spyOn(housekeepingThrottle, 'runThrottledOnce').mockImplementation(
+      async (opts, task) => {
+        if (opts.name === 'file-history-cleanup') {
+          throw Object.assign(new Error('permission denied'), {
+            code: 'EACCES',
+          });
+        }
+        return realRunThrottledOnce(opts, task);
+      },
+    );
+
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    const controller = startDaemonHousekeeping({
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: true,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: () => makeSettings({}),
+    });
+
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await waitForRealIo(
+      () =>
+        !fs.existsSync(oldOpenAI) &&
+        timerSpy.mock.calls.some((call) => call[1] === RECURRING_INTERVAL_MS),
+    );
+
+    expect(fs.existsSync(oldHistory)).toBe(true);
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
+    expect(fs.existsSync(oldDebug)).toBe(false);
+    expect(
+      fs.existsSync(
+        getDebugLogsMarkerPath(fakeQwenDir, path.join(fakeQwenDir, 'debug')),
+      ),
+    ).toBe(true);
+    expect(fs.existsSync(oldOpenAI)).toBe(false);
+    expect(
+      fs.existsSync(
+        getOpenAILogsMarkerPath(fakeQwenDir, path.join(wsA, 'logs', 'openai')),
+      ),
+    ).toBe(true);
+    expect(
+      timerSpy.mock.calls.some((call) => call[1] === RECURRING_INTERVAL_MS),
+    ).toBe(true);
+
+    await controller.stop();
   });
 });

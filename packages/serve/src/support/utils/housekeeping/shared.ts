@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
-import { isAbsolute, join, relative, sep } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   DEFAULT_OPENAI_LOG_RETENTION_DAYS,
@@ -43,16 +43,18 @@ const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
   'workspace-mcp-discovery',
 ]);
 
-function canonicalizeExistingRoot(root: string): string {
+function canonicalizePath(pathname: string): string {
   try {
-    return realpathSync.native(root);
+    return realpathSync.native(pathname);
   } catch {
-    return root;
+    const parent = dirname(pathname);
+    if (parent === pathname) return pathname;
+    return join(canonicalizePath(parent), basename(pathname));
   }
 }
 
 function pathEscapesWorkspace(pathname: string, workingDir: string): boolean {
-  const rel = relative(realpathSync.native(workingDir), pathname);
+  const rel = relative(canonicalizePath(workingDir), pathname);
   return (
     rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
   );
@@ -105,6 +107,7 @@ export interface HousekeepingSettingsView {
 export interface OpenAILogCleanupTarget {
   logDir: string;
   retentionDays: number;
+  confinedToDir?: string;
 }
 
 export async function needsCatchUp(markerPath: string): Promise<boolean> {
@@ -167,7 +170,7 @@ export function resolveOpenAILogCleanupTarget(
 ): OpenAILogCleanupTarget | undefined {
   try {
     const customLogDir =
-      overrideCustomLogDir ?? settings.merged.model?.openAILoggingDir;
+      overrideCustomLogDir || settings.merged.model?.openAILoggingDir;
     const systemRetention =
       settings.system?.settings.model?.openAILogRetentionDays;
     const workspaceRetention = settings.isTrusted
@@ -193,19 +196,20 @@ export function resolveOpenAILogCleanupTarget(
         DEFAULT_OPENAI_LOG_RETENTION_DAYS)
       : (settings.merged.model?.openAILogRetentionDays ??
         DEFAULT_OPENAI_LOG_RETENTION_DAYS);
-    const canonicalWorkingDir = canonicalizeExistingRoot(workingDir);
+    const canonicalWorkingDir = canonicalizePath(workingDir);
     const nominalLogDir = resolveOpenAILogDir(
       customLogDir,
       canonicalWorkingDir,
     );
-    const logDir = canonicalizeExistingRoot(nominalLogDir);
+    const logDir = canonicalizePath(nominalLogDir);
     const customLogDirInsideWorkspace = !pathEscapesWorkspace(
       nominalLogDir,
       canonicalWorkingDir,
     );
+    const requiresWorkspaceConfinement =
+      !settings.isTrusted && (!customLogDir || customLogDirInsideWorkspace);
     if (
-      !settings.isTrusted &&
-      (!customLogDir || customLogDirInsideWorkspace) &&
+      requiresWorkspaceConfinement &&
       pathEscapesWorkspace(logDir, canonicalWorkingDir)
     ) {
       debugLogger.error(
@@ -213,7 +217,13 @@ export function resolveOpenAILogCleanupTarget(
       );
       return undefined;
     }
-    return { logDir, retentionDays };
+    return {
+      logDir,
+      retentionDays,
+      ...(requiresWorkspaceConfinement
+        ? { confinedToDir: canonicalWorkingDir }
+        : {}),
+    };
   } catch (err) {
     debugLogger.error(
       'failed to resolve OpenAI log cleanup target; skipping',
@@ -238,12 +248,15 @@ export async function runOpenAILogCleanup(
       const r = await cleanupOldOpenAILogs({
         logDir: target.logDir,
         cutoffDate: getCutoffDate(target.retentionDays),
+        ...(target.confinedToDir
+          ? { confinedToDir: target.confinedToDir }
+          : {}),
         signal,
       });
       debugLogger.debug(
         `openai-logs: removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
       );
-      return r.completed ? undefined : false;
+      return !r.completed || signal?.aborted ? false : undefined;
     },
   );
 }

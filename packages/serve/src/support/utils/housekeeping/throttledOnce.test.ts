@@ -498,4 +498,75 @@ describe('resolveOpenAILogCleanupTarget', () => {
       ),
     ).toEqual({ logDir: external, retentionDays: 7 });
   });
+
+  it('rejects a missing default log dir under an escaping intermediate symlink and enforces confinedToDir on later swaps', async () => {
+    const workspace = path.join(root, 'untrusted-ws');
+    const outside = path.join(root, 'outside-target');
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(outside, path.join(workspace, 'logs'), 'dir');
+
+    expect(
+      resolveOpenAILogCleanupTarget(settings({ trusted: false }), workspace),
+    ).toBeUndefined();
+
+    fs.rmSync(path.join(workspace, 'logs'));
+    const target = resolveOpenAILogCleanupTarget(
+      settings({ trusted: false }),
+      workspace,
+    );
+    expect(target).toEqual({
+      logDir: path.join(workspace, 'logs', 'openai'),
+      retentionDays: 7,
+      confinedToDir: workspace,
+    });
+
+    const outsideLog = seedOldLog(outside, 'must-survive-swap');
+    fs.mkdirSync(path.join(workspace, 'logs'), { recursive: true });
+    fs.symlinkSync(outside, path.join(workspace, 'logs', 'openai'), 'dir');
+    const markerPath = getOpenAILogsMarkerPath(root, target!.logDir);
+    const result = await runOpenAILogCleanup(target!, markerPath);
+
+    expect(result).toEqual({ status: 'incomplete' });
+    expect(fs.existsSync(markerPath)).toBe(false);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-swap');
+  });
+
+  it('falls back to settings openAILoggingDir when the CLI override is empty string', () => {
+    const configured = path.join(root, 'configured-openai');
+    const workspace = path.join(root, 'ws-empty-override');
+    fs.mkdirSync(configured);
+    fs.mkdirSync(workspace);
+    expect(
+      resolveOpenAILogCleanupTarget(
+        settings({ customLogDir: configured, userRetention: 14 }),
+        workspace,
+        '',
+      ),
+    ).toEqual({ logDir: configured, retentionDays: 14 });
+  });
+
+  it('does not advance the OpenAI marker when aborted during an empty-dir opendir', async () => {
+    const logDir = path.join(root, 'empty-openai');
+    fs.mkdirSync(logDir);
+    const markerPath = getOpenAILogsMarkerPath(root, logDir);
+    const controller = new AbortController();
+    const realOpendir = fsPromises.opendir;
+    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
+      async (dirPath, options) => {
+        const dir = await realOpendir(dirPath, options);
+        controller.abort();
+        return dir;
+      },
+    );
+
+    const result = await runOpenAILogCleanup(
+      { logDir, retentionDays: 7 },
+      markerPath,
+      controller.signal,
+    );
+
+    expect(result).toEqual({ status: 'incomplete' });
+    expect(fs.existsSync(markerPath)).toBe(false);
+  });
 });

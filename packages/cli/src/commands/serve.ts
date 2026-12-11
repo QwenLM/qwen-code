@@ -1291,7 +1291,8 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         profile: argv.profile,
         token: argv.token,
         openaiLoggingDir:
-          typeof argv['openai-logging-dir'] === 'string'
+          typeof argv['openai-logging-dir'] === 'string' &&
+          argv['openai-logging-dir'].length > 0
             ? argv['openai-logging-dir']
             : undefined,
         mode: 'http-bridge',

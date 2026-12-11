@@ -4,8 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { opendir, readdir, stat, rm, rmdir, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import {
+  lstat,
+  opendir,
+  readdir,
+  realpath,
+  stat,
+  rm,
+  rmdir,
+  unlink,
+} from 'node:fs/promises';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { FILE_HISTORY_DIR } from '@qwen-code/qwen-code-core/services/fileHistoryService.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
@@ -54,6 +63,8 @@ export interface OpenAILogCleanupOptions {
   cutoffDate: Date;
   /** Resolved OpenAI log directory (see resolveOpenAILogDir in core). */
   logDir: string;
+  /** Canonical root directory that `logDir` must remain strictly inside at sweep time. */
+  confinedToDir?: string;
   signal?: AbortSignal;
 }
 
@@ -156,6 +167,16 @@ export async function cleanupOldSubagentTranscripts(
 const OPENAI_LOG_FILE_PATTERN =
   /^openai-(\d{4}-\d{2}-\d{2})T\d{2}-\d{2}-\d{2}\.\d{3}Z-[a-f0-9]{8}(?:-[a-zA-Z0-9._](?:[a-zA-Z0-9._-]*[a-zA-Z0-9._])?)?\.json$/;
 
+function isPathStrictlyInsideDir(pathname: string, dir: string): boolean {
+  const rel = relative(dir, pathname);
+  return (
+    rel !== '' &&
+    rel !== '..' &&
+    !rel.startsWith(`..${sep}`) &&
+    !isAbsolute(rel)
+  );
+}
+
 // OpenAI API logs are flat files in a single dir (default
 // `<cwd>/logs/openai/`, or a custom `openAILoggingDir`), so this sweeps
 // files rather than session subdirs. The root dir is never removed: the
@@ -174,9 +195,38 @@ export async function cleanupOldOpenAILogs(
     return result;
   }
 
+  let canonicalConfinedDir: string | undefined;
+  let targetDir = opts.logDir;
+  if (opts.confinedToDir !== undefined) {
+    try {
+      canonicalConfinedDir = await realpath(opts.confinedToDir);
+    } catch (e) {
+      if (isENOENT(e)) {
+        result.completed = false;
+        return result;
+      }
+      debugLogger.error('realpath failed', e);
+      throw e;
+    }
+    try {
+      targetDir = await realpath(opts.logDir);
+    } catch (e) {
+      if (isENOENT(e)) return result;
+      debugLogger.error('realpath failed', e);
+      throw e;
+    }
+    if (!isPathStrictlyInsideDir(targetDir, canonicalConfinedDir)) {
+      debugLogger.error(
+        `OpenAI log dir ${targetDir} escapes ${canonicalConfinedDir}; refusing cleanup`,
+      );
+      result.completed = false;
+      return result;
+    }
+  }
+
   let dir;
   try {
-    dir = await opendir(opts.logDir);
+    dir = await opendir(targetDir);
   } catch (e) {
     if (isENOENT(e)) return result;
     debugLogger.error('opendir failed', e);
@@ -185,9 +235,36 @@ export async function cleanupOldOpenAILogs(
 
   const cutoffDay = opts.cutoffDate.toISOString().slice(0, 10);
   let batch: Array<Promise<void>> = [];
+  let escaped = false;
+
+  const verifyConfinedDirUnchanged = async (): Promise<boolean> => {
+    if (canonicalConfinedDir === undefined) return true;
+    try {
+      const liveDir = await realpath(targetDir);
+      if (
+        liveDir !== targetDir ||
+        !isPathStrictlyInsideDir(liveDir, canonicalConfinedDir)
+      ) {
+        escaped = true;
+        result.completed = false;
+        debugLogger.error(
+          `OpenAI log dir ${targetDir} changed or escaped ${canonicalConfinedDir} mid-sweep; refusing unlink`,
+        );
+        return false;
+      }
+      return true;
+    } catch (e) {
+      if (isENOENT(e)) {
+        escaped = true;
+        result.completed = false;
+        return false;
+      }
+      throw e;
+    }
+  };
 
   for await (const entry of dir) {
-    if (opts.signal?.aborted) {
+    if (opts.signal?.aborted || escaped) {
       result.completed = false;
       break;
     }
@@ -197,7 +274,7 @@ export async function cleanupOldOpenAILogs(
       : undefined;
     if (!filenameDate) continue;
 
-    const filePath = join(opts.logDir, entry.name);
+    const filePath = join(targetDir, entry.name);
     batch.push(
       (async () => {
         try {
@@ -205,10 +282,20 @@ export async function cleanupOldOpenAILogs(
           if (filenameDate !== cutoffDay) {
             shouldRemove = filenameDate < cutoffDay;
           } else {
-            const s = await stat(filePath);
+            if (!(await verifyConfinedDirUnchanged())) return;
+            const s =
+              canonicalConfinedDir !== undefined
+                ? await lstat(filePath)
+                : await stat(filePath);
+            if (canonicalConfinedDir !== undefined && !s.isFile()) return;
             shouldRemove = s.mtime < opts.cutoffDate;
           }
           if (shouldRemove) {
+            if (canonicalConfinedDir !== undefined) {
+              if (!(await verifyConfinedDirUnchanged())) return;
+              const entryStat = await lstat(filePath);
+              if (!entryStat.isFile()) return;
+            }
             await unlink(filePath);
             result.removed++;
           }
