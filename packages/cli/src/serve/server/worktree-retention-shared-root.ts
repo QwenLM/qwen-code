@@ -10,7 +10,10 @@ import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/s
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { collectBoundSessionIds } from '../scheduled-task-keepalive.js';
-import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { sessionLiveOnBridge } from './session-archive.js';
 import { isBridgeSessionRetirementFenced } from './session-list.js';
@@ -38,9 +41,16 @@ export interface CoordinatedSharedRootContext {
   readonly repoTop: string;
   readonly holders: readonly RetentionScopeDescriptor[];
   readonly repoSiblings: readonly RetentionScopeDescriptor[];
-  readonly siblingHolders: readonly RetentionScopeDescriptor[];
   readonly siblingSidecarDirs: readonly string[];
 }
+
+/**
+ * Single-line refusal reason for the trust veto. Kept distinct from the
+ * shared-root reason so an operator paged on "retention stopped" is not sent
+ * chasing a root collision that does not exist.
+ */
+export const UNTRUSTED_REPO_SIBLING_REASON =
+  'a sibling workspace in this repository is not trusted';
 
 export type SharedRootEvaluation =
   | { readonly kind: 'unique' }
@@ -103,6 +113,18 @@ export function collectSiblingSidecarDirs(
 }
 
 /**
+ * Trust arm of the shared fence, named so the unique-root classification and the
+ * full predicate below cannot drift apart: a sibling that lost trust drops its
+ * workspace settings layer, so its effective root can fall back to the default
+ * while its sidecars still name checkouts under a custom root.
+ */
+export function repoSiblingsTrusted(
+  repoSiblings: readonly RetentionScopeDescriptor[],
+): boolean {
+  return repoSiblings.every((sibling) => sibling.runtime.trusted);
+}
+
+/**
  * Single fail-closed fence for every shared-root admission path: scheduler
  * pre-computation, per-scope evaluation, pre-removal re-verification, and the
  * locked pre-capture sibling re-check all delegate here, so a new fence cannot
@@ -111,12 +133,14 @@ export function collectSiblingSidecarDirs(
 export function repoSiblingsSweepable(
   repoSiblings: readonly RetentionScopeDescriptor[],
 ): boolean {
-  return repoSiblings.every(
-    (sibling) =>
-      sibling.runtime.trusted &&
-      sibling.settingsError === undefined &&
-      !sibling.sharedWithNonActive &&
-      sibling.root !== undefined,
+  return (
+    repoSiblingsTrusted(repoSiblings) &&
+    repoSiblings.every(
+      (sibling) =>
+        sibling.settingsError === undefined &&
+        !sibling.sharedWithNonActive &&
+        sibling.root !== undefined,
+    )
   );
 }
 
@@ -129,6 +153,37 @@ export function rootHoldersSweepable(
     holders.length > 0 &&
     holders.every((holder) => holder.repoTop === repoTop && holder.limit > 0)
   );
+}
+
+/**
+ * Resolves each sibling's live runtime from the registry before a fence reads
+ * `trusted`. Production revokes trust by activating a replacement runtime
+ * (`trusted` is readonly), so an admission-time descriptor keeps reporting the
+ * old object's `trusted: true` forever. Returns undefined when any sibling is
+ * gone, no longer active, or guarded closed — all of which must veto.
+ */
+export function resolveLiveRepoSiblings(
+  siblings: readonly RetentionScopeDescriptor[],
+  registry: WorkspaceRegistry,
+): RetentionScopeDescriptor[] | undefined {
+  const live: RetentionScopeDescriptor[] = [];
+  for (const sibling of siblings) {
+    const entry = registry.getManagedEntryByWorkspaceId(
+      sibling.runtime.workspaceId,
+    );
+    const generation = entry?.current;
+    const liveRuntime = generation?.runtime;
+    if (
+      entry?.state !== 'active' ||
+      !generation ||
+      !liveRuntime ||
+      generation.guard.closed
+    ) {
+      return undefined;
+    }
+    live.push({ ...sibling, runtime: liveRuntime });
+  }
+  return live;
 }
 
 /**
@@ -244,12 +299,11 @@ export function evaluateSharedRootCoordination(
     // "unique" while its sidecars still name checkouts under the custom root.
     if (
       scope.repoTop !== undefined &&
-      allScopes.some(
-        (candidate) =>
-          candidate.repoTop === scope.repoTop && !candidate.runtime.trusted,
+      !repoSiblingsTrusted(
+        allScopes.filter((candidate) => candidate.repoTop === scope.repoTop),
       )
     ) {
-      return { kind: 'refused', reason: 'management root is shared' };
+      return { kind: 'refused', reason: UNTRUSTED_REPO_SIBLING_REASON };
     }
     return { kind: 'unique' };
   }
@@ -290,7 +344,6 @@ export function evaluateSharedRootCoordination(
       repoTop: scope.repoTop,
       holders,
       repoSiblings,
-      siblingHolders,
       siblingSidecarDirs: collectSiblingSidecarDirs(siblingHolders),
     },
   };

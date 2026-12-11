@@ -24,6 +24,7 @@ import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
+  type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
@@ -113,6 +114,29 @@ function writeWorkspaceWorktreeSettings(
     path.join(dir, 'settings.json'),
     JSON.stringify({ $version: 4, worktree }),
   );
+}
+
+/**
+ * Revokes trust the way the daemon does: `WorkspaceRuntime.trusted` is readonly
+ * and the only production writer is runtime replacement via the trust
+ * reconciler, so a fence that reads an admission-time descriptor never sees an
+ * in-place mutation. Tests must replace the runtime, not mutate it.
+ */
+function revokeTrustViaReplacement(
+  registry: WorkspaceRegistry,
+  target: RetentionTestRuntime,
+): void {
+  const entry = registry.getManagedEntryByWorkspaceId(
+    target.runtime.workspaceId,
+  )!;
+  const revision = `rev-untrusted-${target.runtime.workspaceId}`;
+  expect(registry.beginReplacement(entry, revision)).toBe(true);
+  const untrusted = {
+    ...target.runtime,
+    trusted: false,
+    generationGuard: createWorkspaceGenerationGuard(),
+  } as unknown as WorkspaceRuntime;
+  registry.activateReplacement(entry, untrusted, revision);
 }
 
 async function writeScheduledTaskFile(
@@ -952,14 +976,18 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
     // Losing trust drops appB's workspace settings layer, so its effective root
     // falls back to the default and appA becomes the sole holder of the custom
     // root. appB's sidecars can still name checkouts under that custom root.
-    Object.assign(appB.runtime, { trusted: false });
-
     const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    revokeTrustViaReplacement(registry, appB);
+
     const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
       sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
     );
     expect(report.removed).toEqual([]);
-    expect(report.skipped).toContain('management root is shared');
+    // Trust-specific reason: the root has a single holder, so reporting a root
+    // collision would send the operator to the wrong workspace.
+    expect(report.skipped).toContain(
+      'a sibling workspace in this repository is not trusted',
+    );
     expect(fs.existsSync(old.worktreePath)).toBe(true);
   });
 
@@ -997,7 +1025,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
       if (plan.sessionId === oldA.id) {
         oldAcquires += 1;
         if (oldAcquires === 2) {
-          Object.assign(appB.runtime, { trusted: false });
+          revokeTrustViaReplacement(registry, appB);
         }
       }
       return realAcquire(plan);
@@ -1036,6 +1064,318 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
       }
     } finally {
       await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+
+  it('vetoes a coordinated removal before capture when sibling settings become unreadable after admission', async () => {
+    const base = makeRetentionRepo(root, 'pre-capture-settings');
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+      limit: 1,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+      limit: 1,
+    });
+
+    const oldA = await makeRetainedSession(appA, {
+      slug: 'pre-capture-settings-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(appA, {
+      slug: 'pre-capture-settings-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const realAcquire = cleanupLockModule.acquireWorktreeCleanupLock;
+    let oldAcquires = 0;
+    vi.spyOn(
+      cleanupLockModule,
+      'acquireWorktreeCleanupLock',
+    ).mockImplementation(async (plan) => {
+      if (plan.sessionId === oldA.id) {
+        oldAcquires += 1;
+        if (oldAcquires === 2) {
+          // Sibling settings reads fail by throwing (`; retention is paused`),
+          // not by returning a sentinel limit, so the fence's catch arm is the
+          // only thing that keeps an unknown configuration from being swept.
+          fs.writeFileSync(
+            path.join(appB.repo, '.qwen', 'settings.json'),
+            '{not-json',
+          );
+        }
+      }
+      return realAcquire(plan);
+    });
+    const capture = vi.spyOn(snapshotService, 'captureWorktreeSnapshot');
+
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(oldAcquires).toBeGreaterThanOrEqual(2);
+          expect(cA.activeWork).toBe(false);
+          expect(cB.activeWork).toBe(false);
+        },
+        { timeout: 15_000 },
+      );
+      expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  });
+
+  it('vetoes a coordinated removal when a same-repo sibling that does not hold the root loses trust', async () => {
+    const base = makeRetentionRepo(root, 'pre-capture-third-sibling');
+    const customRoot = '.wt-shared';
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+    });
+    writeWorkspaceWorktreeSettings(appA, { root: customRoot, maxRetained: 1 });
+    writeWorkspaceWorktreeSettings(appB, { root: customRoot, maxRetained: 1 });
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+    };
+    // Third sibling stays on the default root, so it is a repo sibling but NOT a
+    // holder of the shared root being swept — narrowing the fence to holders
+    // would stop seeing it.
+    const appC = makeMonorepoSubdirWorkspace(base, root, 'app-c', {
+      primary: false,
+      limit: 1,
+    });
+
+    const oldA = await makeRetainedSession(targetA, {
+      slug: 'third-sibling-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(targetA, {
+      slug: 'third-sibling-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([
+      appA.runtime,
+      appB.runtime,
+      appC.runtime,
+    ]);
+    const realAcquire = cleanupLockModule.acquireWorktreeCleanupLock;
+    let oldAcquires = 0;
+    vi.spyOn(
+      cleanupLockModule,
+      'acquireWorktreeCleanupLock',
+    ).mockImplementation(async (plan) => {
+      if (plan.sessionId === oldA.id) {
+        oldAcquires += 1;
+        if (oldAcquires === 2) {
+          revokeTrustViaReplacement(registry, appC);
+        }
+      }
+      return realAcquire(plan);
+    });
+    const capture = vi.spyOn(snapshotService, 'captureWorktreeSnapshot');
+
+    const controllers = [appA, appB, appC].map((app) =>
+      startWorktreeRetention(
+        app.runtime,
+        registry,
+        coordinator,
+        60 * 60 * 1000,
+      ),
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(oldAcquires).toBeGreaterThanOrEqual(2);
+          for (const controller of controllers) {
+            expect(controller.activeWork).toBe(false);
+          }
+        },
+        { timeout: 20_000 },
+      );
+      expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all(controllers.map((controller) => controller.stop()));
+    }
+  });
+
+  it('preserves a unique-root checkout when a same-repo sibling loses trust during capture', async () => {
+    const base = makeRetentionRepo(root, 'unique-mid-capture-trust');
+    const customRoot = '.wt-shared';
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+    });
+    writeWorkspaceWorktreeSettings(appA, { root: customRoot, maxRetained: 1 });
+    // appB stays on the default root, so appA is the sole holder of the custom
+    // root and this really is the independent path. appB's record below still
+    // names a checkout under that custom root.
+    writeWorkspaceWorktreeSettings(appB, { maxRetained: 1 });
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+    };
+
+    const old = await makeRetainedSession(targetA, {
+      slug: 'unique-mid-capture-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(targetA, {
+      slug: 'unique-mid-capture-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    // appB's sidecar names appA's checkout, so once appB falls back to the
+    // default root the fresh sibling scan is the only thing that still sees it.
+    const siblingSidecar = appB.service.getWorktreeSessionPathForArchiveState(
+      'sibling-claims-custom-root',
+      'active',
+    );
+    await writeWorktreeSession(siblingSidecar, {
+      ...old.sidecar,
+      workspaceCwd: appB.repo,
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    let revoked = false;
+    vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
+      async (...args) => {
+        const captured = await realCapture(...args);
+        if (!revoked) {
+          revoked = true;
+          revokeTrustViaReplacement(registry, appB);
+        }
+        return captured;
+      },
+    );
+
+    // Only appA registers, so this is the independent (unique-root) path whose
+    // last gate must re-apply the trust arm and re-derive sibling sidecar dirs.
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(revoked).toBe(true);
+          expect(cA.activeWork).toBe(false);
+        },
+        { timeout: 20_000 },
+      );
+      expect(fs.existsSync(old.worktreePath)).toBe(true);
+      const after = await readWorktreeSessionStrict(old.sidecarPath);
+      expect(after.state).toBe('valid');
+      if (after.state === 'valid') {
+        expect(after.session.worktreeRemoved).toBeUndefined();
+      }
+    } finally {
+      await cA.stop();
+    }
+  });
+
+  it('preserves a unique-root checkout when a trusted sibling retargets away during capture but its sidecar still names it', async () => {
+    const base = makeRetentionRepo(root, 'unique-mid-capture-retarget');
+    const customRoot = '.wt-shared';
+    const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+      primary: true,
+    });
+    const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+      primary: false,
+    });
+    writeWorkspaceWorktreeSettings(appA, { root: customRoot, maxRetained: 1 });
+    // appB holds a different root, so appA is the sole holder of `.wt-shared`
+    // and stays trusted throughout: only the fresh sibling sidecar scan can
+    // still see that appB's record names this checkout.
+    writeWorkspaceWorktreeSettings(appB, { root: '.wt-other', maxRetained: 1 });
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+    };
+
+    const old = await makeRetainedSession(targetA, {
+      slug: 'unique-retarget-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(targetA, {
+      slug: 'unique-retarget-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const siblingSidecar = appB.service.getWorktreeSessionPathForArchiveState(
+      'sibling-still-names-custom-root',
+      'active',
+    );
+    await writeWorktreeSession(siblingSidecar, {
+      ...old.sidecar,
+      workspaceCwd: appB.repo,
+    });
+
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    let retargeted = false;
+    vi.spyOn(snapshotService, 'captureWorktreeSnapshot').mockImplementation(
+      async (...args) => {
+        const captured = await realCapture(...args);
+        if (!retargeted) {
+          retargeted = true;
+          // Stays trusted, so the trust arm passes: only the fresh sibling
+          // sidecar scan can still see that appB's record names this checkout.
+          writeWorkspaceWorktreeSettings(appB, {
+            root: '.wt-moved',
+            maxRetained: 1,
+          });
+        }
+        return captured;
+      },
+    );
+
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => {
+          expect(retargeted).toBe(true);
+          expect(cA.activeWork).toBe(false);
+        },
+        { timeout: 20_000 },
+      );
+      expect(fs.existsSync(old.worktreePath)).toBe(true);
+      const after = await readWorktreeSessionStrict(old.sidecarPath);
+      expect(after.state).toBe('valid');
+      if (after.state === 'valid') {
+        expect(after.session.worktreeRemoved).toBeUndefined();
+      }
+    } finally {
+      await cA.stop();
     }
   });
 });

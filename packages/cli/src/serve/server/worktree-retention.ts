@@ -49,12 +49,15 @@ import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
 import {
   boundSessionIdsAcrossHolders,
+  collectSiblingSidecarDirs,
   createPinnedAcrossHoldersChecker,
   evaluateSharedRootCoordination,
   isSessionLiveAcrossHolders,
   isSessionRetirementFencedAcrossHolders,
   refreshSiblingRetentionSettings,
   repoSiblingsSweepable,
+  repoSiblingsTrusted,
+  resolveLiveRepoSiblings,
   rootHoldersSweepable,
   verifyCoordinatedSharedRootUnchanged,
   type CoordinatedSharedRootContext,
@@ -874,17 +877,28 @@ async function removeRetainedCheckout(
         return 'limit-changed';
       }
       if (coordinated !== undefined) {
-        // Early veto only: this re-reads limits/trust, not roots. A retargeted
-        // `worktree.root` is caught by the fresh scope discovery in
+        // Early veto only: this re-reads live trust and limits, not roots. A
+        // retargeted `worktree.root` is caught by the fresh scope discovery in
         // beforePhysicalRemoval, which runs after binding persistence.
-        const freshSiblings = refreshSiblingRetentionSettings(
+        // Trust must come from the registry: production revokes it by activating
+        // a replacement runtime, so the admission-time descriptor would keep
+        // reporting the old object's `trusted: true`.
+        const liveSiblings = resolveLiveRepoSiblings(
           coordinated.repoSiblings,
+          registry,
+        );
+        if (!liveSiblings) {
+          return 'skipped';
+        }
+        const freshSiblings = refreshSiblingRetentionSettings(
+          liveSiblings,
           readRetentionSettings,
         );
+        const holderIds = new Set(
+          coordinated.holders.map((holder) => holder.runtime.workspaceId),
+        );
         const freshHolders = freshSiblings.filter((sibling) =>
-          coordinated.holders.some(
-            (holder) => holder.runtime === sibling.runtime,
-          ),
+          holderIds.has(sibling.runtime.workspaceId),
         );
         if (
           !repoSiblingsSweepable(freshSiblings) ||
@@ -1026,6 +1040,32 @@ async function removeRetainedCheckout(
                 )
               ) {
                 return false;
+              }
+              // The unique classification applied the same-repo trust arm, so the
+              // last gate must re-apply it: a sibling can lose trust during the
+              // capture and fall back to the default root, leaving this holder
+              // "unique" while that sibling's sidecars still name this checkout.
+              // Sibling dirs must come from the fresh scopes — the entry-time
+              // `siblingSidecarDirs` is empty on the independent path.
+              if (expectedRepoTop !== undefined) {
+                const repoSiblings = scopes.filter(
+                  (candidate) => candidate.repoTop === expectedRepoTop,
+                );
+                if (!repoSiblingsTrusted(repoSiblings)) {
+                  return false;
+                }
+                const freshSiblingDirs = collectSiblingSidecarDirs(
+                  repoSiblings.filter((sibling) => sibling.runtime !== runtime),
+                );
+                const freshOwnership = await verifyWorktreeCleanupOwnership(
+                  plan,
+                  isSessionLive,
+                  undefined,
+                  freshSiblingDirs,
+                );
+                if (!freshOwnership.ok) {
+                  return false;
+                }
               }
             }
             // These reads intentionally follow the current scope discovery, rather
