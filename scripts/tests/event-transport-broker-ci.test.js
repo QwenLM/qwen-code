@@ -207,8 +207,13 @@ describe('EventTransport broker gates CI', () => {
         preload,
         `import net from 'node:net';
 import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import fs, { writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+const existsSync = fs.existsSync;
+// This fixture drives the kernel-selected fallback rather than Linux's preferred range.
+fs.existsSync = (file) =>
+  file === '/proc/sys/net/ipv4/ip_local_port_range' ? false : existsSync(file);
+syncBuiltinESMExports();
 const createServer = net.createServer;
 const candidates = [41000, 42000, 43000, 65535, 44000];
 const allocated = [];
