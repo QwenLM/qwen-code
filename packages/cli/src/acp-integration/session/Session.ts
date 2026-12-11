@@ -460,7 +460,6 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from '../extension-skills.js';
-
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
   AcpModSession,
@@ -592,6 +591,10 @@ import {
   storedTextAttachmentReferences,
   type DrainedMidTurnMessage,
 } from './mid-turn-message-recording.js';
+import {
+  keepsUnsentMessageWhole,
+  unsentMessageToKeep,
+} from './unsent-message.js';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
 import {
   buildContinuationPromptId,
@@ -5119,11 +5122,9 @@ export class Session implements SessionContext {
     ) {
       holds.push({ category: 'session', id: 'loop-wakeup' });
     }
-    // Only conditional close needs this retention; idle/reload and active-work
-    // snapshots must keep their existing meaning. Registered durable tasks are
-    // paused/restored by session archive/unarchive and must not block archiving
-    // an idle session; only active/queued scheduled work holds the close.
     if (includeScheduledTasks && cronEnabled) {
+      // Conditional close also retains active/queued scheduled work. Durable
+      // registrations are paused/restored by archive/unarchive, not blockers.
       const hasScheduledWork =
         this.cronQueue.length > 0 ||
         this.pendingCronChildren > 0 ||
@@ -5138,7 +5139,9 @@ export class Session implements SessionContext {
 
   hasStandaloneRelocationBlockers(): boolean {
     return (
-      this.collectActiveWorkHolds().length > 0 ||
+      this.collectActiveWorkHolds().some(
+        (hold) => hold.category !== 'session' || hold.id !== 'loop-wakeup',
+      ) ||
       this.config
         .getMonitorRegistry()
         .getAll()
@@ -9079,6 +9082,7 @@ export class Session implements SessionContext {
       preparationTracker,
       keepUnsent,
     } = round;
+    const keepsWhole = keepsUnsentMessageWhole(roundType);
     let usageMetadata: GenerateContentResponseUsageMetadata | null = null;
     let streamStartTime = Date.now();
     const requestRouteKey = await this.#requestRouteKeyForModel(
@@ -9349,7 +9353,7 @@ export class Session implements SessionContext {
           if (signal.aborted) {
             markApiHistoryPrompt(message, responseCapture.turnId);
           }
-          keepUnsent(message, signal.aborted);
+          keepUnsent(message, signal.aborted || keepsWhole);
         }
         return {
           ended: await this.#endFailedModelRound(
@@ -9410,7 +9414,7 @@ export class Session implements SessionContext {
       this.todoStopGuard.suspend();
       await showBackgroundResponse();
       if (!pushed) {
-        keepUnsent(message, round.keepFullOnStop === true);
+        keepUnsent(message, round.keepFullOnStop === true || keepsWhole);
       }
       if (roundStop === 'session_token_limit') {
         return { ended: { stopReason: 'max_tokens' } };
@@ -11778,30 +11782,8 @@ export class Session implements SessionContext {
     message: Content | null,
     preserveFullMessage: boolean,
   ): void {
-    if (!message) return;
-
-    if (preserveFullMessage) {
-      this.#getCurrentChat().addHistory(message);
-      return;
-    }
-
-    const functionResponseParts =
-      message.parts?.filter(
-        (part: Part) => 'functionResponse' in part && part.functionResponse,
-      ) ?? [];
-    const droppedParts =
-      (message.parts?.length ?? 0) - functionResponseParts.length;
-    if (droppedParts > 0) {
-      debugLogger.debug(
-        `Dropping ${droppedParts} non-functionResponse part(s) from unsent ACP message after send was skipped.`,
-      );
-    }
-    if (functionResponseParts.length > 0) {
-      this.#getCurrentChat().addHistory({
-        ...message,
-        parts: functionResponseParts,
-      });
-    }
+    const kept = message && unsentMessageToKeep(message, preserveFullMessage);
+    if (kept) this.#getCurrentChat().addHistory(kept);
   }
 
   async #preserveStoppedToolRun(
