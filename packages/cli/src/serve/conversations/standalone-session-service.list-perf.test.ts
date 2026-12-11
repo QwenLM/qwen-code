@@ -12,6 +12,7 @@ import {
   SessionIdCaseConflictError,
   SessionService,
 } from '@qwen-code/qwen-code-core';
+import { SessionArchivingError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -166,6 +167,7 @@ function createHarness(pageItems = [summary()]) {
   };
   return {
     service: new StandaloneSessionService(options),
+    runtime,
     bridge,
     revision,
     deletionJournal,
@@ -341,7 +343,7 @@ describe('standalone list performance', () => {
         SessionService.prototype,
         'findSessionIdIgnoringCase',
       );
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(first.etag).toBe(
         computeSessionListBodyEtag(JSON.stringify(first.result)),
       );
@@ -369,7 +371,7 @@ describe('standalone list performance', () => {
         onLiveSessionsObserved: undefined,
       }),
     );
-    const first = await harness.service.listConditional();
+    const first = await harness.service.listConditional({}, 'W/"miss"');
     expect(
       (await harness.service.listConditional({}, first.etag)).result,
     ).toBeDefined();
@@ -402,7 +404,7 @@ describe('standalone list performance', () => {
         };
       });
 
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(primed).toBe(true);
       expect(listPage).toHaveBeenCalledTimes(2);
       expect(
@@ -424,7 +426,7 @@ describe('standalone list performance', () => {
           SessionService.prototype,
           'findSessionIdIgnoringCase',
         );
-        const first = await harness.service.listConditional();
+        const first = await harness.service.listConditional({}, 'W/"miss"');
         const lookupCalls = lookup.mock.calls.length;
         if (mutation === 'mtime') {
           const future = new Date(Date.now() + 60_000);
@@ -439,13 +441,19 @@ describe('standalone list performance', () => {
         } else if (mutation === 'delete') {
           await fs.unlink(fixture.activeFile);
         } else {
-          await fs.writeFile(
-            path.join(
-              fixture.activeDirectory,
-              `${sessionId.toUpperCase()}.jsonl`,
-            ),
-            '',
-          );
+          const originalReaddir = fs.readdir.bind(fs);
+          vi.spyOn(fs, 'readdir').mockImplementation((async (
+            dir: unknown,
+            ...args: unknown[]
+          ) => {
+            if (dir === fixture.activeDirectory) {
+              return [`${sessionId}.jsonl`, `${sessionId.toUpperCase()}.jsonl`];
+            }
+            return (originalReaddir as (...a: unknown[]) => Promise<unknown>)(
+              dir,
+              ...args,
+            );
+          }) as unknown as typeof fs.readdir);
         }
 
         const changed = await harness.service.listConditional({}, first.etag);
@@ -463,7 +471,7 @@ describe('standalone list performance', () => {
     const fixture = await createFileFixture();
     try {
       const harness = createHarness();
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       harness.setJournal([sessionId]);
       const deleted = await harness.service.listConditional({}, first.etag);
       expect(deleted.result?.sessions).toEqual([]);
@@ -508,9 +516,10 @@ describe('standalone list performance', () => {
       await fs.mkdir(fixture.archivedDirectory);
       await fs.rename(fixture.activeFile, fixture.archivedFile);
       const harness = createHarness([summary(sessionId, true)]);
-      const archived = await harness.service.listConditional({
-        archiveState: 'archived',
-      });
+      const archived = await harness.service.listConditional(
+        { archiveState: 'archived' },
+        'W/"miss"',
+      );
       expect(archived.result?.sessions).toHaveLength(1);
       expect(
         (
@@ -548,7 +557,7 @@ describe('standalone list performance', () => {
               },
         );
         const harness = createHarness();
-        const first = await harness.service.listConditional();
+        const first = await harness.service.listConditional({}, 'W/"miss"');
         expect(first.result?.sessions).toEqual([]);
         expect(
           (await harness.service.listConditional({}, first.etag)).result,
@@ -560,22 +569,18 @@ describe('standalone list performance', () => {
     },
   );
 
-  it('invalidates when retirement fencing changes for a raw page row excluded from standalone results', async () => {
+  it('does not arm when a raw page row carries worktree metadata that is never durably validated', async () => {
     const excludedId = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
     const excludedRow = {
       ...summary(excludedId),
       worktree: {},
     } as unknown as BridgeSessionSummary;
     const harness = createHarness([excludedRow]);
-    const first = await harness.service.listConditional();
+    const first = await harness.service.listConditional({}, 'W/"miss"');
     expect(first.result?.sessions).toEqual([]);
-    expect(
-      (await harness.service.listConditional({}, first.etag)).result,
-    ).toBeUndefined();
-
-    isRetirementFenced.mockImplementation((_bridge, id) => id === excludedId);
-    const changed = await harness.service.listConditional({}, first.etag);
-    expect(changed.result).toBeDefined();
+    const second = await harness.service.listConditional({}, first.etag);
+    expect(second.result).toBeDefined();
+    expect(second.result?.sessions).toEqual([]);
   });
 
   it('does not arm a conditional record when a page suppresses case conflicts', async () => {
@@ -583,7 +588,7 @@ describe('standalone list performance', () => {
       summary(sessionId),
       summary(sessionId.toUpperCase()),
     ]);
-    const first = await harness.service.listConditional();
+    const first = await harness.service.listConditional({}, 'W/"miss"');
     expect(first.result?.sessions).toEqual([]);
     expect(
       (await harness.service.listConditional({}, first.etag)).result,
@@ -654,7 +659,7 @@ describe('standalone list performance', () => {
       ).mockResolvedValue({ sourceType: 'standalone' });
 
       const harness = createHarness(ids.map((id) => summary(id)));
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(first.result?.sessions).toHaveLength(ids.length);
       expect(lookup).toHaveBeenCalledTimes(ids.length);
 
@@ -718,7 +723,7 @@ describe('standalone list performance', () => {
       ).mockResolvedValue({ sourceType: 'standalone' });
 
       const harness = createHarness([summary()]);
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(
         (await harness.service.listConditional({}, first.etag)).result,
       ).toBeUndefined();
@@ -740,7 +745,7 @@ describe('standalone list performance', () => {
     const fixture = await createFileFixture();
     try {
       const harness = createHarness();
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(
         (await harness.service.listConditional({}, first.etag)).result,
       ).toBeUndefined();
@@ -761,7 +766,7 @@ describe('standalone list performance', () => {
         path.join(fixture.activeDirectory, 'hardlinked-twin.jsonl'),
       );
       const harness = createHarness();
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(first.result?.sessions).toHaveLength(1);
       expect(
         (await harness.service.listConditional({}, first.etag)).result,
@@ -794,7 +799,7 @@ describe('standalone list performance', () => {
       });
       let now = Date.now();
       const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
-      const first = await harness.service.listConditional();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
       expect(
         (await harness.service.listConditional({}, first.etag)).result,
       ).toBeUndefined();
@@ -814,7 +819,7 @@ describe('standalone list performance', () => {
     harness.setJournal(
       Array.from({ length: 101 }, (_, index) => `deletion-${index}`),
     );
-    const unguarded = await harness.service.listConditional();
+    const unguarded = await harness.service.listConditional({}, 'W/"miss"');
     expect(
       (await harness.service.listConditional({}, unguarded.etag)).result,
     ).toBeDefined();
@@ -823,15 +828,19 @@ describe('standalone list performance', () => {
     const tags: string[] = [];
     for (let index = 0; index < 32; index++) {
       tags.push(
-        (await harness.service.listConditional({ cursor: `cursor-${index}` }))
-          .etag,
+        (
+          await harness.service.listConditional(
+            { cursor: `cursor-${index}` },
+            'W/"miss"',
+          )
+        ).etag,
       );
     }
     expect(
       (await harness.service.listConditional({ cursor: 'cursor-0' }, tags[0]))
         .result,
     ).toBeUndefined();
-    await harness.service.listConditional({ cursor: 'cursor-32' });
+    await harness.service.listConditional({ cursor: 'cursor-32' }, 'W/"miss"');
     expect(
       (await harness.service.listConditional({ cursor: 'cursor-1' }, tags[1]))
         .result,
@@ -840,5 +849,244 @@ describe('standalone list performance', () => {
       (await harness.service.listConditional({ cursor: 'cursor-0' }, tags[0]))
         .result,
     ).toBeUndefined();
+  });
+
+  it('ignores hidden agent live rows when revalidating an active page', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const agentRow = {
+        ...summary('ffffffff-ffff-4fff-8fff-ffffffffffff'),
+        sourceType: 'agent',
+      } as unknown as BridgeSessionSummary;
+      harness.setLive([agentRow]);
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+      harness.setLive([
+        {
+          ...agentRow,
+          hasActivePrompt: true,
+        } as unknown as BridgeSessionSummary,
+      ]);
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('does not prime the reverse archive scope for an unconditional list', async () => {
+    const fixture = await createFileFixture();
+    try {
+      await fs.mkdir(fixture.archivedDirectory);
+      const harness = createHarness();
+      let primed = false;
+      const list = listPage.getMockImplementation()!;
+      listPage.mockImplementation(async (...args: unknown[]) => {
+        if (
+          (args[2] as { archiveState?: string }).archiveState === 'archived'
+        ) {
+          primed = true;
+        }
+        return list(...args);
+      });
+      freshVersions.mockImplementation(async (scope) => {
+        const state = (scope as { archiveState: 'active' | 'archived' })
+          .archiveState;
+        if (state === 'archived' && !primed) return undefined;
+        return {
+          contentVersion: state === 'active' ? 1 : 2,
+          sidecarVersion: 1,
+          hasHealthyWatcher: true,
+          recordedAt: Date.now(),
+        };
+      });
+
+      const unconditional = await harness.service.listConditional();
+      expect(primed).toBe(false);
+      expect(listPage).toHaveBeenCalledTimes(1);
+      expect(unconditional.result).toBeDefined();
+
+      const conditional = await harness.service.listConditional({}, 'W/"miss"');
+      expect(conditional.result).toBeDefined();
+      expect(primed).toBe(true);
+      expect(listPage).toHaveBeenCalledTimes(3);
+      expect(
+        (await harness.service.listConditional({}, conditional.etag)).result,
+      ).toBeUndefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('omits a candidate that rejects with SessionArchivingError instead of failing the page', async () => {
+    const archivingId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const harness = createHarness([summary(), summary(archivingId)]);
+    mockDurableCandidates();
+    harness.deletionJournal.hasRecord.mockImplementation(async (id: string) => {
+      if (id === archivingId) throw new SessionArchivingError(id);
+      return false;
+    });
+    const result = await harness.service.list();
+    expect(result.sessions.map((session) => session.sessionId)).toEqual([
+      sessionId,
+    ]);
+  });
+
+  it('revalidates the deletion journal a second time after durable fingerprints', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+
+      let reads = 0;
+      harness.deletionJournal.listSessionIds.mockImplementation(async () => {
+        reads += 1;
+        return reads === 2 ? [sessionId] : [];
+      });
+      const changed = await harness.service.listConditional({}, first.etag);
+      expect(changed.result).toBeDefined();
+      expect(reads).toBeGreaterThanOrEqual(2);
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('does not arm when the deletion journal changes inside one full request', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      let reads = 0;
+      harness.deletionJournal.listSessionIds.mockImplementation(async () => {
+        reads += 1;
+        return reads === 1 ? [] : [sessionId];
+      });
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(first.result?.sessions).toHaveLength(1);
+      const second = await harness.service.listConditional({}, first.etag);
+      expect(second.result).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('bounds the durable cache at 512 entries across 513 cacheable sessions', async () => {
+    const directory = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'standalone-list-perf-lru-'),
+    );
+    const activeDirectory = path.join(directory, 'chats');
+    const archivedDirectory = path.join(activeDirectory, 'archive');
+    observedArchiveDirectory = archivedDirectory;
+    const ids = Array.from(
+      { length: 513 },
+      (_, index) =>
+        `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+    );
+    try {
+      await fs.mkdir(activeDirectory, { recursive: true });
+      for (const id of ids) {
+        await fs.writeFile(path.join(activeDirectory, `${id}.jsonl`), '{}\n');
+      }
+      vi.spyOn(
+        SessionService.prototype,
+        'getChatsDirForArchiveState',
+      ).mockImplementation((state) =>
+        state === 'active' ? activeDirectory : archivedDirectory,
+      );
+      vi.spyOn(
+        SessionService.prototype,
+        'findSessionIdIgnoringCase',
+      ).mockImplementation(async (candidate) => candidate);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue({ sourceType: 'standalone' });
+
+      const harness = createHarness(ids.map((id) => summary(id)));
+      const result = await harness.service.list();
+      expect(result.sessions).toHaveLength(ids.length);
+      const caches = (
+        harness.service as unknown as {
+          listCacheFor: (runtime: WorkspaceRuntime) => {
+            durable: Map<string, unknown>;
+          };
+        }
+      ).listCacheFor(harness.runtime);
+      expect(caches.durable.size).toBe(512);
+      expect(caches.durable.has(ids[0])).toBe(false);
+      expect(caches.durable.has(ids[ids.length - 1])).toBe(true);
+    } finally {
+      await fs.rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['truncated', 'liveMergeFailed'] as const)(
+    'does not arm a conditional record when the full result is %s',
+    async (flag) => {
+      const fixture = await createFileFixture();
+      try {
+        const harness = createHarness();
+        const list = listPage.getMockImplementation()!;
+        listPage.mockImplementation(async (...args: unknown[]) => ({
+          ...(await list(...args)),
+          [flag]: true,
+        }));
+        const first = await harness.service.listConditional({}, 'W/"miss"');
+        expect(
+          (first.result as Record<string, unknown> | undefined)?.[flag],
+        ).toBe(true);
+        expect(
+          (await harness.service.listConditional({}, first.etag)).result,
+        ).toBeDefined();
+      } finally {
+        await removeFixture(fixture);
+      }
+    },
+  );
+
+  it('does not arm when the cached persisted versions disagree with the observed catalog versions', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      versions.mockImplementation(() => ({
+        contentVersion: 999,
+        sidecarVersion: 1,
+        hasHealthyWatcher: true,
+        recordedAt: Date.now(),
+      }));
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('invalidates on a reverse-scope revision change when the archive directory already exists', async () => {
+    const fixture = await createFileFixture();
+    try {
+      await fs.mkdir(fixture.archivedDirectory);
+      const harness = createHarness();
+      const first = await harness.service.listConditional({}, 'W/"miss"');
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+      harness.setRevision(1, 3);
+      const changed = await harness.service.listConditional({}, first.etag);
+      expect(changed.result).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
   });
 });

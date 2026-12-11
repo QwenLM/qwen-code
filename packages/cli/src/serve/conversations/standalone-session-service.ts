@@ -66,6 +66,7 @@ import {
   normalizeSessionIdForLookup,
   type CallerSuppliedSessionIdParseResult,
 } from '@qwen-code/serve/support/config/session-id.js';
+import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   readLoadableConversationSession,
   type LoadableConversationSession,
@@ -436,6 +437,7 @@ interface StandaloneListObservation {
   directoryFingerprint?: string;
   pageSessionIds: readonly string[];
   hasConflictedIds: boolean;
+  hasUnvalidatedRawRows: boolean;
   validations: ReadonlyArray<DurableValidation | undefined>;
 }
 
@@ -870,18 +872,20 @@ export class StandaloneSessionService {
       const { result, observation } = await this.listObserved(runtime, options);
       const journalAfter = await this.readJournalFingerprint();
       const etag = computeSessionListBodyEtag(JSON.stringify(result));
-      await this.recordConditionalList(
-        runtime,
-        cache,
-        cacheKey,
-        etag,
-        result,
-        observation,
-        journalBefore,
-        journalAfter,
-        options.archiveState ?? 'active',
-        options.signal,
-      );
+      if (ifNoneMatch !== undefined) {
+        await this.recordConditionalList(
+          runtime,
+          cache,
+          cacheKey,
+          etag,
+          result,
+          observation,
+          journalBefore,
+          journalAfter,
+          options.archiveState ?? 'active',
+          options.signal,
+        );
+      }
       options.signal?.throwIfAborted();
       return { etag, result };
     });
@@ -910,6 +914,7 @@ export class StandaloneSessionService {
     const observation: StandaloneListObservation = {
       pageSessionIds: [],
       hasConflictedIds: false,
+      hasUnvalidatedRawRows: false,
       validations: [],
     };
     const result = await listWorkspaceSessionsForResponse(
@@ -943,13 +948,14 @@ export class StandaloneSessionService {
     const conflictedIds = new Set<string>();
     for (const raw of result.sessions) {
       const parsed = parseCallerSuppliedSessionId(raw.sessionId);
-      if (parsed.kind !== 'valid') continue;
       if (
+        parsed.kind !== 'valid' ||
         raw.sourceId !== undefined ||
         raw.parentSessionId !== undefined ||
         raw.worktree !== undefined ||
         raw.branch !== undefined
       ) {
+        observation.hasUnvalidatedRawRows = true;
         continue;
       }
       if (conflictedIds.has(parsed.sessionId)) continue;
@@ -1198,6 +1204,7 @@ export class StandaloneSessionService {
         result.liveMergeFailed ||
         result.truncated ||
         observation.hasConflictedIds ||
+        observation.hasUnvalidatedRawRows ||
         (archiveState === 'active' && observation.liveSessions === undefined) ||
         observation.persistedVersions === undefined ||
         directoryFingerprint === undefined ||
@@ -1294,11 +1301,12 @@ export class StandaloneSessionService {
       return fenced.length === 0 ? 'no-live' : `fenced:${fenced.join(',')}`;
     }
     if (liveSessions === undefined) return undefined;
+    const visible = liveSessions.filter(
+      (session) => !isHiddenCatalogSource(session.sourceType),
+    );
     const hash = createHash('sha256').update(
       JSON.stringify(
-        [...liveSessions].sort((a, b) =>
-          a.sessionId.localeCompare(b.sessionId),
-        ),
+        [...visible].sort((a, b) => a.sessionId.localeCompare(b.sessionId)),
       ),
     );
     if (fenced.length > 0) {

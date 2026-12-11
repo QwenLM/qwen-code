@@ -392,13 +392,14 @@ describe('standalone session routes', () => {
     // serves: a matching validator still answers an empty 304, and that
     // response carries the header too.
     const etag = first.headers['etag'] as string;
-    expect(etag).toBeTruthy();
+    expect(etag).toBe('W/"standalone-list"');
     const revalidated = await request(app)
       .get('/standalone/sessions')
       .set('If-None-Match', etag);
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
     expect(revalidated.headers['cache-control']).toBe('private, no-cache');
+    expect(revalidated.headers['etag']).toBe('W/"standalone-list"');
     expect(service.listConditional).toHaveBeenCalledTimes(2);
 
     service.listConditional.mockResolvedValueOnce({
@@ -411,6 +412,7 @@ describe('standalone session routes', () => {
       .expect(304);
     expect(fast.text).toBe('');
     expect(fast.headers['cache-control']).toBe('private, no-cache');
+    expect(fast.headers['etag']).toBe('W/"standalone-list"');
     expect(service.listConditional).toHaveBeenLastCalledWith(
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
       'W/"standalone-list"',
@@ -434,10 +436,18 @@ describe('standalone session routes', () => {
       approvalMode: 'default',
       state: 'idle',
     }));
-    service.listConditional.mockResolvedValue({
-      etag: 'W/"standalone-list"',
-      result: { sessions },
-    } as never);
+    service.listConditional.mockImplementation((async (
+      _options: ListStandaloneSessionsOptions,
+      ifNoneMatch?: string,
+    ) => {
+      if (ifNoneMatch === 'W/"standalone-list"') {
+        return { etag: 'W/"standalone-list"' };
+      }
+      return {
+        etag: 'W/"standalone-list"',
+        result: { sessions },
+      };
+    }) as never);
 
     const app = express();
     app.use(express.json());
@@ -455,14 +465,21 @@ describe('standalone session routes', () => {
     expect(first.status).toBe(200);
     expect(first.headers['content-encoding']).toBe('gzip');
     expect(first.headers['cache-control']).toBe('private, no-cache');
-    expect(first.headers['etag']).toBeTruthy();
+    expect(first.headers['etag']).toBe('W/"standalone-list"');
+    expect(first.headers['vary']).toContain('Accept-Encoding');
 
     const revalidated = await request(app)
       .get('/standalone/sessions')
       .set('Accept-Encoding', 'gzip')
-      .set('If-None-Match', first.headers['etag'] as string);
+      .set('If-None-Match', 'W/"standalone-list"');
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
+    expect(revalidated.headers['etag']).toBe('W/"standalone-list"');
+    expect(revalidated.headers['vary']).toContain('Accept-Encoding');
+    expect(service.listConditional).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'W/"standalone-list"',
+    );
   });
 
   it('aborts a standalone catalog scan when the request disconnects', async () => {

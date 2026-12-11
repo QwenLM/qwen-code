@@ -30,6 +30,7 @@ import {
   writeSessionExportBody,
 } from '../server/session-export.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
+import { acceptsGzip } from '../gzip-response.js';
 
 const MAX_PAGE_SIZE = 100;
 
@@ -411,6 +412,9 @@ export function registerStandaloneSessionRoutes(
         res.setHeader('Cache-Control', 'private, no-cache');
         res.setHeader('ETag', etag);
         if (result === undefined) {
+          if (acceptsGzip(req.headers['accept-encoding'])) {
+            res.vary('Accept-Encoding');
+          }
           res.status(304).end();
           return;
         }
