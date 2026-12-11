@@ -114,18 +114,29 @@ const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
 const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
 const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 
-function scanCodeLine(line) {
+// `base` is the depth already accumulated by a declaration header on earlier
+// lines. `top` reports the first delimiter that sits at the header's own top
+// level, which is what separates a body opener from a brace/paren group that
+// merely appears inside the header (`Assert<{ 4 > 0 }>: True`, `T: Fn(u32)`).
+function scanCodeLine(line, base) {
   let braces = 0;
   let parens = 0;
   let angleBrackets = 0;
   let squareBrackets = 0;
-  let hasOpenBrace = false;
-  let hasOpenParen = false;
-  let hasSemi = false;
+  const top = { brace: null, paren: null, semi: null, comma: null };
+  const b0 = base?.braces ?? 0;
+  const p0 = base?.parens ?? 0;
+  const a0 = base?.angleBrackets ?? 0;
+  const s0 = base?.squareBrackets ?? 0;
   let inStr = false;
   let esc = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
+    const atTop =
+      b0 + braces === 0 &&
+      p0 + parens === 0 &&
+      a0 + angleBrackets === 0 &&
+      s0 + squareBrackets === 0;
     if (inStr) {
       if (esc) esc = false;
       else if (ch === '\\') esc = true;
@@ -139,39 +150,36 @@ function scanCodeLine(line) {
     } else if (ch === '/' && line[i + 1] === '/') {
       break;
     } else if (ch === '{') {
+      if (atTop && top.brace === null) top.brace = i;
       braces++;
-      hasOpenBrace = true;
     } else if (ch === '}') {
       braces--;
     } else if (ch === '(') {
+      if (atTop && top.paren === null) top.paren = i;
       parens++;
-      hasOpenParen = true;
     } else if (ch === ')') {
       parens--;
     } else if (ch === '<') {
-      angleBrackets++;
+      // Inside a const-generic block `<` and `>` are comparison operators, not
+      // generic delimiters; counting them would leave the header's angle depth
+      // negative and hide the real body opener on a later line.
+      if (b0 + braces === 0) angleBrackets++;
     } else if (ch === '>' && line[i - 1] !== '-') {
       // The `>` of `->` closes nothing: counting it nets a wrapped
       // `fn() -> HashMap<` tuple field to depth 0, so its continuation lines
       // would be recorded as positional fields.
-      angleBrackets--;
+      if (b0 + braces === 0) angleBrackets--;
     } else if (ch === '[') {
       squareBrackets++;
     } else if (ch === ']') {
       squareBrackets--;
     } else if (ch === ';') {
-      hasSemi = true;
+      if (atTop && top.semi === null) top.semi = i;
+    } else if (ch === ',') {
+      if (atTop && top.comma === null) top.comma = i;
     }
   }
-  return {
-    braces,
-    parens,
-    angleBrackets,
-    squareBrackets,
-    hasOpenBrace,
-    hasOpenParen,
-    hasSemi,
-  };
+  return { braces, parens, angleBrackets, squareBrackets, top };
 }
 
 // Declarations (top-level, nested, struct/union fields, enum variants) with
@@ -193,6 +201,32 @@ function items(lines) {
     containers.push({ kind, name, braces, parens, delim, payloadDepth: 0 });
     tupleIdx = 0;
   };
+  // Open a body at `idx` inside `text` and account for the rest of that line, so
+  // a body that opens and closes on one line leaves no container behind.
+  const openBody = (kind, name, delim, text, idx) => {
+    const rest = scanCodeLine(text.slice(idx + 1));
+    const braces = (delim === 'brace' ? 1 : 0) + rest.braces;
+    const parens = (delim === 'paren' ? 1 : 0) + rest.parens;
+    if (braces > 0 || parens > 0)
+      pushContainer(kind, name, braces, parens, delim);
+  };
+  const whereIndex = (text) => {
+    const m = text.match(/\bwhere\b/);
+    return m ? m.index : -1;
+  };
+  // A `(` only opens a tuple body ahead of any `where` clause; past it, parens
+  // belong to bounds such as `T: Fn(u32)`.
+  const parenOpener = (text, top, sawWhere) => {
+    if (top.paren === null || sawWhere) return null;
+    const w = whereIndex(text);
+    return w === -1 || top.paren < w ? top.paren : null;
+  };
+  const headerDepth = (s) => ({
+    braces: s.braces,
+    parens: s.parens,
+    angleBrackets: s.angleBrackets,
+    squareBrackets: s.squareBrackets,
+  });
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].trim();
     if (l.startsWith('#[')) {
@@ -212,6 +246,55 @@ function items(lines) {
     // monolith and a module; their presence is covered by the line multiset.
     if (l.startsWith('//')) continue;
 
+    // A declaration whose body opener has not appeared yet is resolved before
+    // the enclosing container is examined: an enum variant's `{` or `(` may sit
+    // on a later line, and those lines still belong to the variant's header.
+    if (pending) {
+      const s = scanCodeLine(lines[i], pending.depth);
+      const pIdx = parenOpener(lines[i], s.top, pending.sawWhere);
+      if (s.top.brace !== null) {
+        openBody(pending.kind, pending.name, 'brace', lines[i], s.top.brace);
+        pending = null;
+        stack = [];
+        continue;
+      }
+      if (pIdx !== null) {
+        openBody(pending.kind, pending.name, 'paren', lines[i], pIdx);
+        pending = null;
+        stack = [];
+        continue;
+      }
+      if (s.top.semi !== null) {
+        // `struct S;` and `struct S<T>(u32) where T: Clone;` end here with no
+        // field body to compare.
+        pending = null;
+        stack = [];
+        continue;
+      }
+      const depth = {
+        braces: pending.depth.braces + s.braces,
+        parens: pending.depth.parens + s.parens,
+        angleBrackets: pending.depth.angleBrackets + s.angleBrackets,
+        squareBrackets: pending.depth.squareBrackets + s.squareBrackets,
+      };
+      if (
+        pending.inEnum &&
+        (s.top.comma !== null || depth.braces < 0 || VARIANT_RE.test(lines[i]))
+      ) {
+        // A unit variant ends at its comma or at the enum's own closing brace;
+        // let the container pass below see that line.
+        pending = null;
+      } else if (depth.braces < 0 || depth.parens < 0) {
+        throw new Error(
+          `declaration ${pending.kind} ${pending.name} has an unbalanced header`,
+        );
+      } else {
+        pending.depth = depth;
+        if (whereIndex(lines[i]) !== -1) pending.sawWhere = true;
+        continue;
+      }
+    }
+
     if (containers.length > 0) {
       const container = containers.at(-1);
       const { braces, parens, angleBrackets, squareBrackets } = scanCodeLine(
@@ -224,15 +307,26 @@ function items(lines) {
         if (container.kind === 'enum') {
           const vm = lines[i].match(VARIANT_RE);
           if (vm) {
-            record(`variant ${container.name}::${vm[1]}`, i + 1, '');
-            if (scanCodeLine(lines[i]).hasOpenBrace && braces > 0) {
-              pushContainer(
-                'struct',
-                `${container.name}::${vm[1]}`,
-                braces,
-                parens,
-                'brace',
-              );
+            const name = `${container.name}::${vm[1]}`;
+            record(`variant ${name}`, i + 1, '');
+            const s = scanCodeLine(lines[i]);
+            const pIdx = parenOpener(lines[i], s.top, false);
+            if (s.top.brace !== null) {
+              openBody('struct', name, 'brace', lines[i], s.top.brace);
+              continue;
+            }
+            if (pIdx !== null) {
+              openBody('struct', name, 'paren', lines[i], pIdx);
+              continue;
+            }
+            if (s.top.comma === null) {
+              pending = {
+                kind: 'struct',
+                name,
+                inEnum: true,
+                sawWhere: false,
+                depth: headerDepth(s),
+              };
               continue;
             }
           } else if (l !== '') {
@@ -271,32 +365,6 @@ function items(lines) {
       continue;
     }
 
-    if (pending) {
-      const { braces, parens, hasOpenBrace, hasOpenParen, hasSemi } =
-        scanCodeLine(lines[i]);
-      if (hasOpenBrace) {
-        if (braces > 0)
-          pushContainer(pending.kind, pending.name, braces, parens, 'brace');
-        pending = null;
-        stack = [];
-        continue;
-      }
-      // A tuple body opens only on a bare `(` line. Any other line that merely
-      // contains a paren (a where-clause bound like `T: Fn(u32),`) is still
-      // declaration header and must keep the pending declaration alive.
-      if (hasOpenParen && parens > 0 && /^\(\s*$/.test(l)) {
-        pushContainer(pending.kind, pending.name, braces, parens, 'paren');
-        pending = null;
-        stack = [];
-        continue;
-      }
-      if (hasSemi)
-        throw new Error(
-          `declaration ${pending.kind} ${pending.name} ends without a body opener`,
-        );
-      continue;
-    }
-
     const m = lines[i].match(ITEM_RE);
     if (m) {
       record(`${m[2]} ${m[3]}`, i + 1, m[1]);
@@ -304,20 +372,32 @@ function items(lines) {
         // Scan only what follows the item name: parentheses in a `pub(...)`
         // visibility group are not the tuple-struct body.
         const rest = lines[i].slice(m.index + m[0].length);
-        const { braces, parens, hasOpenBrace, hasOpenParen, hasSemi } =
-          scanCodeLine(rest);
-        if (hasOpenBrace) {
-          if (braces > 0) pushContainer(m[2], m[3], braces, parens, 'brace');
-        } else if (hasOpenParen && /^\s*\(/.test(rest)) {
-          if (parens > 0) pushContainer(m[2], m[3], braces, parens, 'paren');
-        } else if (!hasSemi) {
-          pending = { kind: m[2], name: m[3] };
+        const s = scanCodeLine(rest);
+        const pIdx = parenOpener(rest, s.top, false);
+        if (s.top.brace !== null) {
+          openBody(m[2], m[3], 'brace', rest, s.top.brace);
+        } else if (pIdx !== null) {
+          openBody(m[2], m[3], 'paren', rest, pIdx);
+        } else if (s.top.semi === null) {
+          pending = {
+            kind: m[2],
+            name: m[3],
+            inEnum: false,
+            sawWhere: whereIndex(rest) !== -1,
+            depth: headerDepth(s),
+          };
         }
       }
     } else if (l !== '') {
       stack = [];
     }
   }
+  // Fail closed: a header that never reached a classifiable body opener must
+  // not be reported as a clean comparison of fields it never indexed.
+  if (pending)
+    throw new Error(
+      `declaration ${pending.kind} ${pending.name} ends without a body opener`,
+    );
   return out;
 }
 

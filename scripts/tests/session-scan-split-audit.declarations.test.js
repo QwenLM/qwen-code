@@ -669,6 +669,141 @@ describe('session-scan split audit declarations', () => {
     }
   });
 
+  // R6-1: a header/body opener the scanner cannot classify must never leave the
+  // fields unindexed, because a swap between two unindexed fields compares clean.
+  const swapDocs = (lines) =>
+    lines
+      .join('\n')
+      .replace('/// First.', '/// __TMP__')
+      .replace('/// Second.', '/// First.')
+      .replace('/// __TMP__', '/// Second.')
+      .split('\n');
+  const attrKeys = (baseline, port) => {
+    const stats = {};
+    audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['json.rs', port]]),
+      stats,
+    });
+    return stats.records
+      .filter((r) => r.kind === 'attribute-stack')
+      .map((r) => r.key)
+      .sort();
+  };
+
+  it('opens a variant field container when its brace or paren is on the next line', () => {
+    const braceNextLine = [
+      'enum E {',
+      '    Data',
+      '    {',
+      '        #[cfg(unix)]',
+      '        a: u32,',
+      '        #[cfg(windows)]',
+      '        b: u32,',
+      '    },',
+      '}',
+    ];
+    const cfgSwapped = braceNextLine
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__TMP__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__TMP__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(attrKeys(braceNextLine, cfgSwapped)).toEqual([
+      'field E::Data::a',
+      'field E::Data::b',
+    ]);
+    expect(attrKeys(braceNextLine, braceNextLine)).toEqual([]);
+
+    for (const head of [['    A('], ['    A', '    (']]) {
+      const parenVariant = [
+        'enum E {',
+        ...head,
+        '        /// First.',
+        '        u32,',
+        '        /// Second.',
+        '        u64,',
+        '    ),',
+        '}',
+      ];
+      expect(attrKeys(parenVariant, swapDocs(parenVariant))).toEqual([
+        'field E::A::0',
+        'field E::A::1',
+      ]);
+      expect(attrKeys(parenVariant, parenVariant)).toEqual([]);
+    }
+
+    // A trailing variant without a comma ends at the enum's own closing brace.
+    const noComma = ['enum E {', '    Data', '}'];
+    expect(attrKeys(noComma, noComma)).toEqual([]);
+  });
+
+  it('keeps a balanced brace group in a header from consuming the declaration', () => {
+    const bodies = [
+      // `>` and `<` inside a const block are comparison operators; each needs
+      // its own fixture, since either guard alone nets the other one to zero.
+      ['struct S<T>', 'where', '    Assert<{ 4 > 0 }>: True,', '{'],
+      ['struct S<T>', 'where', '    Assert<{ 4 < 8 }>: True,', '{'],
+      ['struct S<T = Wrapper<{ 4 }>>', '{'],
+      ['struct S<T = Wrapper<{', '    4', '}>> {'],
+    ];
+    for (const header of bodies) {
+      const baseline = [
+        ...header,
+        '    /// First.',
+        '    a: u32,',
+        '    /// Second.',
+        '    b: u32,',
+        '}',
+      ];
+      expect(attrKeys(baseline, swapDocs(baseline))).toEqual([
+        'field S::a',
+        'field S::b',
+      ]);
+      expect(attrKeys(baseline, baseline)).toEqual([]);
+    }
+  });
+
+  it('accepts a tuple struct whose where clause follows the closed body', () => {
+    // rustfmt wraps `struct Foo<T>(PhantomData<T>) where T: Clone;` this way; a
+    // faithful port must not abort the mandated merge-forward gate.
+    for (const faithful of [
+      ['struct Foo<T>(PhantomData<T>)', 'where', '    T: Clone;'],
+      ['struct S<T> where T: Fn(u32);'],
+      // The `;` arrives while the header is still pending, unlike the two
+      // single-line forms above where it lands on the declaration line itself.
+      ['struct S<T>', 'where', '    T: Clone;'],
+      ['struct Unit;'],
+    ]) {
+      expect(attrKeys(faithful, faithful)).toEqual([]);
+    }
+
+    const wrapped = [
+      'struct S<T>(',
+      '    /// First.',
+      '    T,',
+      '    /// Second.',
+      '    u64,',
+      ')',
+      'where',
+      '    T: Clone;',
+    ];
+    expect(attrKeys(wrapped, swapDocs(wrapped))).toEqual([
+      'field S::0',
+      'field S::1',
+    ]);
+    expect(attrKeys(wrapped, wrapped)).toEqual([]);
+  });
+
+  it('fails closed on a declaration header it cannot classify', () => {
+    expect(() =>
+      attrKeys(['struct S<T>', 'where', '    T: Clone,'], []),
+    ).toThrow(/declaration struct S ends without a body opener/);
+    expect(() => attrKeys(['struct S<T>', '}', '    a: u32,'], [])).toThrow(
+      /declaration struct S has an unbalanced header/,
+    );
+  });
+
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
     const mono = [
       '/// Releases held budget on drop.',
