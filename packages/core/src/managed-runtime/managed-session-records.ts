@@ -17,7 +17,10 @@ import { createHash } from 'node:crypto';
 import { parseBranchCheckpointPayload } from '../services/branch-points.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 
-import { stripAnsiAndControl } from '../utils/textUtils.js';
+import {
+  containsControlCharacters,
+  stripAnsiAndControl,
+} from '../utils/textUtils.js';
 import { validateTranscriptRecord } from '../utils/transcript-records.js';
 
 export type ManagedSessionJsonValue =
@@ -559,29 +562,10 @@ function assertJsonValue(
     const descriptors = Object.getOwnPropertyDescriptors(value);
     const keys = Reflect.ownKeys(descriptors);
     const prototype = Object.getPrototypeOf(value) as object | null;
-    let height = 1;
-    let bytes = 2;
-    let shared = false;
-    // JSON.stringify expands every path of a shared graph, so the expanded
-    // size is what serialization will cost. A tree never reaches this bound
-    // through sharing (its size is its own), so only shared subgraphs are
-    // held to the largest budget any caller serializes into.
-    const visit = (child: unknown, childLabel: JsonLabel, keyBytes: number) => {
-      const isObject = typeof child === 'object' && child !== null;
-      const reached = isObject && shapes.has(child);
-      assertJsonValue(child, childLabel, ancestors, depth + 1, shapes);
-      const shape = isObject ? shapes.get(child) : undefined;
-      height = Math.max(height, (shape?.height ?? 0) + 1);
-      bytes +=
-        keyBytes +
-        (shape?.bytes ?? (typeof child === 'string' ? child.length + 2 : 1));
-      shared = shared || reached || shape?.shared === true;
-      if (shared && bytes > MANAGED_SESSION_LIMITS.maxTransactionBytes) {
-        fail(
-          `${labelText(label)} expands past ${MANAGED_SESSION_LIMITS.maxTransactionBytes} bytes through shared references.`,
-        );
-      }
-    };
+    // The CLI bundle keeps function names, so each named closure created here
+    // would cost a defineProperty per object or key. Labels stay anonymous and
+    // the child visit lives at module level.
+    const shape = { height: 1, bytes: 2, shared: false };
     if (Array.isArray(value)) {
       if (prototype !== Array.prototype) {
         fail(`${labelText(label)} must be a plain JSON array.`);
@@ -601,13 +585,18 @@ function assertJsonValue(
         fail(`${labelText(label)} must be a dense JSON array.`);
       }
       for (let index = 0; index < value.length; index++) {
-        visit(
+        visitJsonChild(
           descriptors[String(index)].value,
           () => `${labelText(label)}[${index}]`,
           0,
+          label,
+          shape,
+          ancestors,
+          depth,
+          shapes,
         );
       }
-      shapes.set(value, { height, bytes, shared });
+      shapes.set(value, shape);
       return;
     }
 
@@ -618,16 +607,59 @@ function assertJsonValue(
       if (typeof key !== 'string') {
         fail(`${labelText(label)} objects must not contain symbol keys.`);
       }
-      const keyLabel = () => safeErrorValue(`${labelText(label)}.${key}`);
       const descriptor = descriptors[key];
       if (!descriptor.enumerable || !('value' in descriptor)) {
-        fail(`${keyLabel()} must be an enumerable data property.`);
+        fail(
+          `${safeErrorValue(`${labelText(label)}.${key}`)} must be an enumerable data property.`,
+        );
       }
-      visit(descriptor.value, keyLabel, key.length + 3);
+      visitJsonChild(
+        descriptor.value,
+        () => safeErrorValue(`${labelText(label)}.${key}`),
+        key.length + 3,
+        label,
+        shape,
+        ancestors,
+        depth,
+        shapes,
+      );
     }
-    shapes.set(value, { height, bytes, shared });
+    shapes.set(value, shape);
   } finally {
     ancestors.delete(value);
+  }
+}
+
+// JSON.stringify expands every path of a shared graph, so the expanded size is
+// what serialization will cost. A tree never reaches this bound through sharing
+// (its size is its own), so only shared subgraphs are held to the largest
+// budget any caller serializes into.
+function visitJsonChild(
+  child: unknown,
+  childLabel: JsonLabel,
+  keyBytes: number,
+  label: JsonLabel,
+  shape: { height: number; bytes: number; shared: boolean },
+  ancestors: Set<object>,
+  depth: number,
+  shapes: Map<object, JsonShape>,
+): void {
+  const isObject = typeof child === 'object' && child !== null;
+  const reached = isObject && shapes.has(child);
+  assertJsonValue(child, childLabel, ancestors, depth + 1, shapes);
+  const childShape = isObject ? shapes.get(child) : undefined;
+  shape.height = Math.max(shape.height, (childShape?.height ?? 0) + 1);
+  shape.bytes +=
+    keyBytes +
+    (childShape?.bytes ?? (typeof child === 'string' ? child.length + 2 : 1));
+  shape.shared = shape.shared || reached || childShape?.shared === true;
+  if (
+    shape.shared &&
+    shape.bytes > MANAGED_SESSION_LIMITS.maxTransactionBytes
+  ) {
+    fail(
+      `${labelText(label)} expands past ${MANAGED_SESSION_LIMITS.maxTransactionBytes} bytes through shared references.`,
+    );
   }
 }
 
@@ -654,9 +686,7 @@ export function boundedString(
   if (Buffer.byteLength(value, 'utf8') > maxBytes) {
     fail(`${label} exceeds ${maxBytes} UTF-8 bytes.`);
   }
-  // Shared rule from textUtils: every stripped sequence holds a control
-  // character, so a changed result means control content was present.
-  if (stripAnsiAndControl(value) !== value) {
+  if (containsControlCharacters(value)) {
     fail(`${label} must not contain control characters.`);
   }
   return value;
@@ -1989,6 +2019,25 @@ export function parseManagedSessionCommitMarker(
 export function managedSessionEventsDigest(
   events: readonly ManagedSessionEvent[],
 ): string {
+  return eventsDigest(events, true);
+}
+
+/**
+ * `managedSessionEventsDigest` for events a journal reader decoded from record
+ * text. They hold only values `JSON.parse` built, and the only objects they
+ * share are interned session keys and subjects with nothing shared inside, so
+ * the walk that bounds non-JSON values and shared expansion is skipped.
+ */
+export function decodedManagedSessionEventsDigest(
+  events: readonly ManagedSessionEvent[],
+): string {
+  return eventsDigest(events, false);
+}
+
+function eventsDigest(
+  events: readonly ManagedSessionEvent[],
+  walk: boolean,
+): string {
   if (events.length === 0) {
     return fail('transaction identity must contain at least one event.');
   }
@@ -1997,7 +2046,7 @@ export function managedSessionEventsDigest(
       `transaction identity must not exceed ${MANAGED_SESSION_LIMITS.maxTransactionEvents} events.`,
     );
   }
-  assertJsonValue(events, 'events', new Set<object>(), 0);
+  if (walk) assertJsonValue(events, 'events', new Set<object>(), 0);
   const encoded = canonicalManagedSessionJson(
     events as unknown as ManagedSessionJsonValue,
   );

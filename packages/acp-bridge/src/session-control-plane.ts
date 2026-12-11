@@ -50,6 +50,7 @@ import type {
 import type {
   ApprovalMode,
   RebuiltSessionArtifactSnapshot,
+  SessionPromptReconciliationResult,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
 import {
@@ -98,6 +99,12 @@ import {
   type JournalGrowthSessionLimit,
 } from './compactionEngine.js';
 import { buildSessionEventBus } from './session-event-bus.js';
+import {
+  attachPromptTerminalReconciliation,
+  createPromptSettledCloseController,
+  promptReconciliationRequestMeta,
+  takePromptReconciliationResult,
+} from './session-detached-retention.js';
 import { createJournalGrowthPolicy } from './journalGrowthPolicy.js';
 import { summarizeReplay } from './replay-summary.js';
 import {
@@ -1141,6 +1148,7 @@ interface SessionEntry {
    * Undefined until the first running turn settles in this bridge.
    */
   lastTurnEndedAtMs?: number;
+  recencyAt?: string;
   /**
    * DAEMON-005: timestamp (Date.now()) when the last prompt settled with no
    * active subscriber attached, or `null` when no deferred close is pending.
@@ -1154,6 +1162,8 @@ interface SessionEntry {
    * is pending. Cancelled by `clearPromptSettledClose` when a subscriber
    * reconnects or the session is explicitly closed / killed. */
   promptSettledCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Last-detach grace; a successful reattach cancels and restarts this claim. */
+  detachedRetention?: true;
 }
 
 function isServeDebugLoggingEnabled(): boolean {
@@ -3255,7 +3265,7 @@ export function createSessionControlPlane(
    */
   function entryIsAutoCloseCandidate(
     entry: SessionEntry,
-    opts?: { allowChannelSubscribers?: boolean },
+    opts?: { allowChannelSubscribers?: boolean; ignoreCloseGrace?: boolean },
   ): boolean {
     if (!entryCanStartConditionalClose(entry, true)) return false;
     // A channel worker keeps one SSE pump per cached route open. That pump is
@@ -3297,15 +3307,18 @@ export function createSessionControlPlane(
     // DAEMON-005: hold the session open during the prompt-settled grace
     // window so a poll-based client can reconnect without forcing a
     // session-rebuild epoch_reset resync.
-    if (
-      entry.promptSettledAt !== null &&
-      sessionPromptSettledCloseGraceMs > 0 &&
-      Date.now() - entry.promptSettledAt < sessionPromptSettledCloseGraceMs
-    ) {
+    if (promptSettledClose.isWithinGrace(entry, opts?.ignoreCloseGrace)) {
       return false;
     }
     return !childReportsHeldWork(entry);
   }
+
+  const reclaimedSpawnRequests = new WeakSet<BridgeSpawnRequest>();
+  const activeSessionSlots = (): number =>
+    byId.size +
+    inFlightSpawns.size +
+    inFlightRestores.size +
+    abandonedNewSessionSettlements.size;
 
   /**
    * Whether this Session is off-limits to new work.
@@ -3319,93 +3332,37 @@ export function createSessionControlPlane(
     return entry.closing || entry.activeWorkCloseInFlight;
   }
 
-  /**
-   * DAEMON-005: schedule (or immediately fire) the prompt-settled auto-close.
-   *
-   * Called from `result.finally` when a prompt settles with no subscriber.
-   * When `sessionPromptSettledCloseGraceMs > 0`, stamps `promptSettledAt` and
-   * schedules a deferred `maybeCloseIdleSession` so a reconnecting poll-based
-   * client has time to cancel the timer via `subscribeEvents` →
-   * `clearPromptSettledClose`. When grace is 0, fires immediately (original
-   * behavior).
-   */
-  function schedulePromptSettledClose(entry: SessionEntry): void {
-    if (entry.promptSettledCloseTimer !== undefined) {
-      clearTimeout(entry.promptSettledCloseTimer);
-      entry.promptSettledCloseTimer = undefined;
-    }
-    entry.promptSettledAt = Date.now();
-    if (sessionPromptSettledCloseGraceMs <= 0) {
-      entry.promptSettledAt = null;
+  const promptSettledClose = createPromptSettledCloseController<SessionEntry>({
+    graceMs: sessionPromptSettledCloseGraceMs,
+    maxSessions,
+    getEntries: () => byId.values(),
+    getActiveSlots: activeSessionSlots,
+    isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
+    isShuttingDown: () => shuttingDown,
+    isClosingOrAuthorizingClose,
+    isOwnerCondemned: (entry) => {
+      const owner = channelInfoForEntry(entry);
+      return owner !== undefined && channelIsCondemned(owner);
+    },
+    isAutoCloseCandidate: (entry) =>
+      entryIsAutoCloseCandidate(entry, { ignoreCloseGrace: true }),
+    maybeCloseIdle: maybeCloseIdleSession,
+    closeForTrigger: (entry, trigger) =>
+      closeIfChildUnheld(entry, {
+        trigger,
+        closeReason: trigger,
+        allowCondemnedOwnerClose: true,
+      }),
+    onExpire: (entry) => {
       void maybeCloseIdleSession(entry, 'prompt_settled');
-      return;
-    }
-    entry.promptSettledCloseTimer = setTimeout(() => {
-      entry.promptSettledCloseTimer = undefined;
-      entry.promptSettledAt = null;
-      void maybeCloseIdleSession(entry, 'prompt_settled');
-    }, sessionPromptSettledCloseGraceMs);
-    // Node timer must not prevent process exit.
-    entry.promptSettledCloseTimer.unref?.();
-  }
-
-  /**
-   * DAEMON-005: cancel any pending prompt-settled deferred close and clear the
-   * stamp. Called when the session is explicitly closed or killed so the stale
-   * timer never fires.
-   */
-  function clearPromptSettledClose(entry: SessionEntry): void {
-    if (entry.promptSettledCloseTimer !== undefined) {
-      clearTimeout(entry.promptSettledCloseTimer);
-      entry.promptSettledCloseTimer = undefined;
-    }
-    entry.promptSettledAt = null;
-  }
-
-  /**
-   * DAEMON-005: cancel the pending timer but keep `promptSettledAt` set.
-   *
-   * Called from `subscribeEvents` when a poll-based client reconnects. Stopping
-   * the timer prevents a double-fire when the client is actively draining, but
-   * leaving the stamp in place means `entryIsAutoCloseCandidate` continues to
-   * hold the session open through the subscriber's churn (subscribe → drain →
-   * detach). `rearmPromptSettledClose` reschedules the close for the remaining
-   * grace time once the last subscriber detaches.
-   */
-  function cancelPromptSettledTimer(entry: SessionEntry): void {
-    if (entry.promptSettledCloseTimer !== undefined) {
-      clearTimeout(entry.promptSettledCloseTimer);
-      entry.promptSettledCloseTimer = undefined;
-    }
-  }
-
-  /**
-   * DAEMON-005: re-arm the grace timer after a subscriber detaches, using the
-   * time remaining from the original `promptSettledAt` stamp.
-   *
-   * Called from `detachClient` when `promptSettledAt` is still set but no timer
-   * is running — i.e. after a poll-based client subscribed (cancelling the
-   * timer via `cancelPromptSettledTimer`) and then disconnected. If the full
-   * grace window has already elapsed the session is closed immediately.
-   */
-  function rearmPromptSettledClose(entry: SessionEntry): void {
-    if (shuttingDown || isClosingOrAuthorizingClose(entry)) return;
-    if (entry.promptSettledAt === null) return;
-    if (entry.promptSettledCloseTimer !== undefined) return;
-    const elapsed = Date.now() - entry.promptSettledAt;
-    const remaining = sessionPromptSettledCloseGraceMs - elapsed;
-    if (remaining <= 0) {
-      entry.promptSettledAt = null;
-      void maybeCloseIdleSession(entry, 'prompt_settled');
-      return;
-    }
-    entry.promptSettledCloseTimer = setTimeout(() => {
-      entry.promptSettledCloseTimer = undefined;
-      entry.promptSettledAt = null;
-      void maybeCloseIdleSession(entry, 'prompt_settled');
-    }, remaining);
-    entry.promptSettledCloseTimer.unref?.();
-  }
+    },
+  });
+  const {
+    schedule: schedulePromptSettledClose,
+    clear: clearPromptSettledClose,
+    cancelTimer: cancelPromptSettledTimer,
+    rearm: rearmPromptSettledClose,
+  } = promptSettledClose;
 
   /**
    * Single decision point for "this Session is detached and has nothing left
@@ -3421,6 +3378,7 @@ export function createSessionControlPlane(
   async function maybeCloseIdleSession(
     entry: SessionEntry,
     reason: string,
+    opts?: { ignoreCloseGrace?: boolean },
   ): Promise<void> {
     // Note the asymmetry, preserved from the call sites this replaces: the
     // kill path keys off `attachCount`, the close path off `clientIds`. A
@@ -3451,7 +3409,7 @@ export function createSessionControlPlane(
       });
       return;
     }
-    if (!entryIsAutoCloseCandidate(entry)) return;
+    if (!entryIsAutoCloseCandidate(entry, opts)) return;
     if (entry.clientIds.size > 0) return;
     await closeIfChildUnheld(entry, {
       trigger: reason,
@@ -4728,6 +4686,7 @@ export function createSessionControlPlane(
       sessionId: entry.sessionId,
       workspaceCwd: entry.workspaceCwd,
       createdAt: entry.createdAt,
+      ...(entry.recencyAt !== undefined ? { recencyAt: entry.recencyAt } : {}),
       ...(entry.lastTurnEndedAtMs !== undefined
         ? { updatedAt: new Date(entry.lastTurnEndedAtMs).toISOString() }
         : {}),
@@ -4964,6 +4923,7 @@ export function createSessionControlPlane(
     entry: SessionEntry,
     requestedClientId?: string,
   ): string => {
+    promptSettledClose.clearDetachedOnAttach(entry);
     if (requestedClientId && entry.clientIds.has(requestedClientId)) {
       entry.clientIds.set(
         requestedClientId,
@@ -5280,6 +5240,16 @@ export function createSessionControlPlane(
       },
       opts.onResolveSubSessionWorkspace,
       () => staging.getDir(),
+      (reportedEntry, timestamp) => {
+        const entry = byId.get(reportedEntry.sessionId);
+        if (entry !== reportedEntry) return;
+        if (
+          Date.parse(timestamp) > Date.parse(entry.recencyAt ?? '') ||
+          entry.recencyAt === undefined
+        ) {
+          entry.recencyAt = timestamp;
+        }
+      },
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -7511,7 +7481,11 @@ export function createSessionControlPlane(
         const entry = byId.get(sessionId);
         if (!entry || entry.events !== bus) return;
         if (isClosingOrAuthorizingClose(entry)) return;
-        void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
+        void promptSettledClose.finishIdleDetach(
+          entry,
+          'last_subscriber_disconnected',
+          entry.clientIds.size === 0,
+        );
         rearmPromptSettledClose(entry);
       },
     });
@@ -7729,6 +7703,7 @@ export function createSessionControlPlane(
     options: {
       drainEarlyEvents?: boolean;
       lifecycleReason?: string;
+      recencyAt?: string;
       effectiveCwd?: string;
       parentSessionId?: string;
       sourceType?: string;
@@ -7740,11 +7715,24 @@ export function createSessionControlPlane(
   ): SessionEntry => {
     const childSnapshot = ci.harness.activeWork?.snapshot;
     const reportedChildHolds = childSnapshot?.sessions.get(sessionId);
+    const createdAt = new Date().toISOString();
+    const service = new SessionService(workspaceCwd, {
+      runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+    });
+    const recencyAt =
+      ci.harness.executionEngine === 'managed'
+        ? undefined
+        : (options.recencyAt ??
+          (options.lifecycleReason === undefined
+            ? (service.initializeSessionRecencyAt(sessionId, createdAt) ??
+              createdAt)
+            : service.readSessionRecencyAt(sessionId)));
     const entry: SessionEntry = {
       sessionId,
       workspaceCwd,
       effectiveCwd: options.effectiveCwd ?? workspaceCwd,
-      createdAt: new Date().toISOString(),
+      createdAt,
+      ...(recencyAt !== undefined ? { recencyAt } : {}),
       ...(options.parentSessionId
         ? { parentSessionId: options.parentSessionId }
         : {}),
@@ -8920,6 +8908,7 @@ export function createSessionControlPlane(
       daemonOwnedStandaloneRestore?: boolean;
       expectedExecutionEngine?: BridgeExecutionEngine;
     } = {},
+    alreadyReclaimed = false,
   ): Promise<BridgeRestoredSession> {
     function assertExpectedEngine(engine: BridgeExecutionEngine | undefined) {
       if (
@@ -9275,13 +9264,13 @@ export function createSessionControlPlane(
     }
 
     assertFreshSessionAdmissionOpen();
-    if (
-      byId.size +
-        inFlightSpawns.size +
-        inFlightRestores.size +
-        abandonedNewSessionSettlements.size >=
-      maxSessions
-    ) {
+    if (activeSessionSlots() >= maxSessions) {
+      if (
+        !alreadyReclaimed &&
+        (await promptSettledClose.reclaimForCapacity())
+      ) {
+        return restoreSessionWithReplay(action, req, options, true);
+      }
       throw new SessionLimitExceededError(maxSessions);
     }
 
@@ -9498,6 +9487,9 @@ export function createSessionControlPlane(
       let replayError: string | undefined;
       let replayHasMore: true | undefined;
       let replayAnchorRecordId: string | undefined;
+      let promptTerminalReconciliation:
+        | SessionPromptReconciliationResult
+        | undefined;
       let restoreAskUserQuestionHint = false;
       // Before the restore deadline starts; this never throws.
       await deliverRememberedUserLanguage(restoreChannel);
@@ -9550,6 +9542,9 @@ export function createSessionControlPlane(
                           : {}),
                       }
                     : {}),
+                  ...promptReconciliationRequestMeta(
+                    req.promptReconciliationTarget,
+                  ),
                   ...(hideInheritedHistory
                     ? { [LOAD_REPLAY_HIDE_INHERITED_META_KEY]: true }
                     : {}),
@@ -9702,6 +9697,12 @@ export function createSessionControlPlane(
           replayHasMore = extracted.hasMore === true ? true : undefined;
           replayAnchorRecordId = extracted.anchorRecordId;
         }
+        const extractedReconciliation = takePromptReconciliationResult(
+          state,
+          req.promptReconciliationTarget,
+        );
+        state = extractedReconciliation.state;
+        promptTerminalReconciliation = extractedReconciliation.result;
         const restoreHint = takeRestoreAskUserQuestionHint(state);
         restoreAskUserQuestionHint = restoreHint.hint;
         state = restoreHint.state;
@@ -9740,6 +9741,14 @@ export function createSessionControlPlane(
         throw err;
       }
 
+      const restoredRecencyAt =
+        ci.harness.executionEngine === 'managed'
+          ? undefined
+          : await new SessionService(workspaceKey, {
+              runtimeBaseDir: opts.artifactSnapshotRuntimeBaseDir,
+            })
+              .getSessionRecencyAt(req.sessionId)
+              .catch(() => undefined);
       if (shuttingDown) {
         restoreEvents.close();
         throw new Error('AcpSessionBridge is shutting down');
@@ -9880,6 +9889,7 @@ export function createSessionControlPlane(
         {
           drainEarlyEvents: replayUpdates.length === 0,
           lifecycleReason: action,
+          recencyAt: restoredRecencyAt,
           // Re-seed the persisted parent lineage the caller recovered from the
           // transcript, so a restored sub-session's status reports its parent.
           ...(req.parentSessionId
@@ -10032,7 +10042,7 @@ export function createSessionControlPlane(
       // joining a restored live history would surprise them.
       // `defaultEntry` is reserved for sessions created through
       // `doSpawn` under `'single'` scope.
-      return {
+      const restored = {
         sessionId: entry.sessionId,
         workspaceCwd: entry.workspaceCwd,
         attached: false,
@@ -10060,6 +10070,10 @@ export function createSessionControlPlane(
           : {}),
         ...replayFieldsFor(entry, action, liveReplayMode),
       };
+      return attachPromptTerminalReconciliation(
+        restored,
+        promptTerminalReconciliation,
+      );
     })().finally(async () => {
       if (restoreLifecycle.phase === 'abandoned') return;
       releaseAdmissionOnce();
@@ -11378,6 +11392,7 @@ export function createSessionControlPlane(
       // sent a non-canonical alias (`/work/./bound`, mixed casing on
       // case-insensitive FS, a symlinked aliased path, …) — that
       // still needs the realpath to compare correctly.
+      const originalReq = req;
       const workspaceKey = resolveWorkspaceKey(req.workspaceCwd);
       const trustedStandaloneSpawn = trustedStandaloneSpawnRequests.get(req);
       trustedStandaloneSpawnRequests.delete(req);
@@ -11665,13 +11680,20 @@ export function createSessionControlPlane(
       // `byId` yet but should still count toward the limit). Attaches
       // returned above bypass this — only NEW children are gated.
       assertFreshSessionAdmissionOpen();
-      if (
-        byId.size +
-          inFlightSpawns.size +
-          inFlightRestores.size +
-          abandonedNewSessionSettlements.size >=
-        maxSessions
-      ) {
+      if (activeSessionSlots() >= maxSessions) {
+        if (
+          !reclaimedSpawnRequests.has(originalReq) &&
+          (await promptSettledClose.reclaimForCapacity())
+        ) {
+          reclaimedSpawnRequests.add(originalReq);
+          if (trustedStandaloneSpawn) {
+            trustedStandaloneSpawnRequests.set(
+              originalReq,
+              trustedStandaloneSpawn,
+            );
+          }
+          return bridgeApi.spawnOrAttach(originalReq);
+        }
         throw new SessionLimitExceededError(maxSessions);
       }
 
@@ -13200,14 +13222,16 @@ export function createSessionControlPlane(
 
         assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
         let admission: ReturnType<typeof reserveFreshSession> | undefined;
-        if (restoreBranch || req.persistOnly) {
-          if (
-            byId.size +
-              inFlightSpawns.size +
-              inFlightRestores.size +
-              abandonedNewSessionSettlements.size >=
-            maxSessions
-          ) {
+        if (
+          (restoreBranch || req.persistOnly) &&
+          activeSessionSlots() >= maxSessions
+        ) {
+          await promptSettledClose.reclaimForCapacity();
+          if (shuttingDown || byId.get(sessionId) !== entry) {
+            throw new SessionNotFoundError(sessionId);
+          }
+          assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
+          if (activeSessionSlots() >= maxSessions) {
             throw new SessionLimitExceededError(maxSessions);
           }
         }
@@ -14659,8 +14683,8 @@ export function createSessionControlPlane(
       return out;
     },
 
-    async queryWorkspaceStatus(method, idle) {
-      return requestWorkspaceStatus(method, idle);
+    async queryWorkspaceStatus(method, idle, params) {
+      return requestWorkspaceStatus(method, idle, params);
     },
 
     async invokeWorkspaceCommand<T>(
@@ -15058,7 +15082,6 @@ export function createSessionControlPlane(
     },
 
     async getSessionTasksStatus(sessionId, reqOpts) {
-      const entry = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
         request: (p) =>
@@ -15068,8 +15091,8 @@ export function createSessionControlPlane(
             p,
           ),
         readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
-        workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
-        effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
+        lookupEntry: () => byId.get(sessionId),
+        fallbackCwd: boundWorkspace,
       });
     },
 
@@ -18196,12 +18219,16 @@ export function createSessionControlPlane(
       };
     },
 
+    async releaseDetachedRetainedSessions() {
+      await promptSettledClose.reclaimForPressure();
+    },
+
     async detachClient(sessionId, clientId) {
       // The `attachCount` race guard is monotonic — once any attach
       // bumps it, the spawn-owner's disconnect-reaper becomes a
       // permanent no-op even if the attaching client itself
       // disconnected. This is the symmetric rollback the server's
-      // `!res.writable && session.attached` path calls into.
+      // `isClientDisconnected(res) && session.attached` path calls into.
       //
       // BkwQP: detachClient decrements attachCount and unregisters the
       // client. Two close paths:
@@ -18228,19 +18255,11 @@ export function createSessionControlPlane(
       if (clientId !== undefined && !entry.clientIds.has(clientId)) {
         entry.events.closeClientSubscribers(clientId);
       }
-      // Last registered client left. Whether that means close, kill, or
-      // nothing at all lives in one place now: a pending prompt (active OR
-      // queued — `pendingPromptCount` covers the FIFO hand-off gap), an
-      // unsettled Agent, or a child that has not confirmed it is unheld all
-      // hold the session open, and the deferred close fires from whichever
-      // path settles last. The JSONL transcript on disk survives either way,
-      // so session/load can restore it later.
-      await maybeCloseIdleSession(entry, 'last_client_detached');
-      // DAEMON-005: if a poll-based client subscribed and then dropped (timer
-      // was cancelled via cancelPromptSettledTimer but stamp is still set),
-      // re-arm the grace timer for the remaining window so the session closes
-      // on schedule rather than waiting for the idle reaper.
-      rearmPromptSettledClose(entry);
+      await promptSettledClose.finishIdleDetach(
+        entry,
+        'last_client_detached',
+        entry.clientIds.size === 0,
+      );
     },
 
     killAllSync() {

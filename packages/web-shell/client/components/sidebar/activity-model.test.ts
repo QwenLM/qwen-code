@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
   activityNeedsAttention,
+  activityRecency,
   activityState,
   clearReadActivitySnapshot,
   DEFAULT_ACTIVITY_PREFERENCES as defaults,
@@ -248,4 +249,21 @@ describe('activity model', () => {
       }).recent.flatMap((group) => group.entries.map((item) => item.key)),
     ).toEqual(['newer', 'older', 'old-unread']);
   });
+});
+
+it('groups a restored session by its turn date rather than maintenance writes', () => {
+  const yesterday = now - 86400000;
+  const restored = entry('restored', {
+    recencyAt: new Date(yesterday).toISOString(),
+    updatedAt: stamp,
+  });
+  expect(activityRecency(restored)).toBe(yesterday);
+  const sections = selectActivitySections(
+    openActivitySnapshot([restored], defaults, now),
+    [restored],
+    defaults,
+  );
+  const expected = new Date(yesterday);
+  expected.setHours(0, 0, 0, 0);
+  expect(sections.recent[0].dayStart).toBe(expected.getTime());
 });

@@ -56,6 +56,7 @@ import {
   verifyWorkerTlsTrust,
   waitForRuntimeStartingForShutdown,
 } from './run-qwen-serve.js';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { countSseStream } from './sse-occupancy.js';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
@@ -7433,6 +7434,74 @@ exec ${JSON.stringify(realGit)} "$@"
       ]);
     } finally {
       await handle.close();
+    }
+  });
+
+  it('triggers detached-session reclamation from the 5s metrics sampler in observe mode but not off mode', async () => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-mp-')));
+    const baseMem = process.memoryUsage();
+    vi.spyOn(process, 'memoryUsage').mockReturnValue({
+      ...baseMem,
+      rss: 1024 * 1024 * 1024 * 1024,
+      heapUsed: baseMem.heapUsed,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const observeRelease = vi.fn(async () => {});
+      const observeBridge = {
+        ...makeRuntimeBridge(),
+        releaseDetachedRetainedSessions: observeRelease,
+      };
+      const observeHandle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          memoryPressureMode: 'observe',
+          serveWebShell: false,
+        },
+        {
+          bridge: observeBridge,
+          daemonLogBaseDir: path.join(tmpDir, 'debug-observe'),
+        },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(observeRelease).toHaveBeenCalled();
+      } finally {
+        await observeHandle.close();
+      }
+
+      const offRelease = vi.fn(async () => {});
+      const offBridge = {
+        ...makeRuntimeBridge(),
+        releaseDetachedRetainedSessions: offRelease,
+      };
+      const offHandle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          memoryPressureMode: 'off',
+          serveWebShell: false,
+        },
+        {
+          bridge: offBridge,
+          daemonLogBaseDir: path.join(tmpDir, 'debug-off'),
+        },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(offRelease).not.toHaveBeenCalled();
+      } finally {
+        await offHandle.close();
+      }
+    } finally {
+      vi.useRealTimers();
     }
   });
 });
@@ -15769,7 +15838,7 @@ describe('runQwenServe runtime startup failures', () => {
           writerIdleTimeoutMs: 60_000,
           channelIdleTimeoutMs: 0,
           sessionIdleTimeoutMs: 1_800_000,
-          sessionPromptSettledCloseGraceMs: 0,
+          sessionPromptSettledCloseGraceMs: 90_000,
           acpConnectionCap: null,
           memory: expect.objectContaining({ enforced: false }),
         },
@@ -19287,6 +19356,102 @@ describe('runQwenServe channel worker supervisor', () => {
       await handle.close();
     }
   });
+
+  it.skipIf(!inspectSessionScannerHealth().sessionScanShipped)(
+    'reports native degradation through the bootstrap daemon status with a disabled control',
+    async () => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-bootstrap-native-')),
+      );
+      vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+        enabled: false,
+        sensitiveSpanAttributeMaxLength: 1024 * 1024,
+      });
+      vi.spyOn(
+        trustedFoldersRuntime,
+        'getWorkspaceTrustStatus',
+      ).mockReturnValue({
+        effective: { state: 'trusted' },
+      } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
+      vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(() =>
+        makeFakeBridge(),
+      );
+      const helper = path.join(
+        tmpDir,
+        '不存在／全角＠scope',
+        'qwen-session-scan',
+      );
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', helper);
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      const handle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          token: 'secret',
+          serveWebShell: false,
+        },
+        {
+          resolveOnListen: true,
+          deferRuntimeUntilFirstHealth: true,
+          daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        },
+      );
+      const poll = async () =>
+        (await (
+          await fetch(`${handle.url}/daemon/status`, {
+            headers: { Authorization: 'Bearer secret' },
+          })
+        ).json()) as {
+          issues: Array<{ code: string }>;
+          runtime: {
+            nativeScanner: {
+              available: boolean;
+              disabled: boolean;
+              sessionScanShipped: boolean;
+              expectedPackage: string;
+            };
+          };
+        };
+      try {
+        const degraded = await poll();
+        expect(
+          degraded.issues.some(
+            (issue) => issue.code === 'daemon_runtime_starting',
+          ),
+        ).toBe(true);
+        expect(
+          degraded.issues.filter(
+            (issue) => issue.code === 'native_scanner_unavailable',
+          ),
+        ).toHaveLength(1);
+        expect(degraded.runtime.nativeScanner).toEqual({
+          available: false,
+          disabled: false,
+          sessionScanShipped: true,
+          expectedPackage: `@qwen-code/native-${process.platform}-${process.arch}`,
+        });
+        expect(JSON.stringify(degraded)).not.toContain(helper);
+
+        vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+        const disabled = await poll();
+        expect(
+          disabled.issues.filter(
+            (issue) => issue.code === 'native_scanner_unavailable',
+          ),
+        ).toEqual([]);
+        expect(disabled.runtime.nativeScanner).toMatchObject({
+          available: false,
+          disabled: true,
+          sessionScanShipped: true,
+        });
+      } finally {
+        await handle.close();
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it('reports the SSE admission caps and live stream occupancy on bootstrap daemon status', async () => {
     // The bootstrap window must carry the same cap/occupancy pairing as the

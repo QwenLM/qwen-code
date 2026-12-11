@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.adapters.event;
 
 import com.alibaba.qwen.code.managedagent.contracts.event.EventMessageListener;
 import com.alibaba.qwen.code.managedagent.contracts.event.EventSubscriptions;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.rocketmq.client.apis.ClientConfiguration;
@@ -65,27 +66,31 @@ public final class RocketMqEventClients {
     public EventSubscriptions owner(
             ManagedAgentSettings properties,
             EventMessageListener listener,
-            Consumer<EventSubscriptions> bind)
+            Consumer<EventSubscriptions> bind,
+            ManagedTracer tracer)
             throws ClientException {
         var config = properties.getEventTransport();
         LitePushConsumer consumer = provider.newLitePushConsumerBuilder()
                 .setClientConfiguration(clientConfiguration(config))
                 .setConsumerGroup(config.getOwnerGroup())
                 .bindTopic(config.getTopic())
-                .setMessageListener(message -> RocketMqMessages.consume(listener, message))
+                .setMessageListener(message -> RocketMqMessages.consume(listener, message, tracer,
+                        config.getOwnerGroup()))
                 .build();
         bind.accept(RocketMqMessages.subscriptions(consumer));
         return RocketMqMessages.subscriptions(consumer);
     }
 
-    public EventSubscriptions wake(ManagedAgentSettings properties, EventMessageListener listener)
+    public EventSubscriptions wake(ManagedAgentSettings properties, EventMessageListener listener,
+            ManagedTracer tracer)
             throws ClientException {
         var config = properties.getEventTransport();
         LitePushConsumer consumer = provider.newLitePushConsumerBuilder()
                 .setClientConfiguration(clientConfiguration(config))
                 .setConsumerGroup(config.getWakeBootstrapGroup())
                 .bindTopic(config.getTopic())
-                .setMessageListener(message -> RocketMqMessages.consume(listener, message))
+                .setMessageListener(message -> RocketMqMessages.consume(listener, message, tracer,
+                        config.getWakeBootstrapGroup()))
                 .build();
         try {
             consumer.subscribeLite(config.getWakeBootstrapLiteTopic());

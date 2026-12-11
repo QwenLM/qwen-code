@@ -106,6 +106,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_last_user_prompt_sort: LEGACY_ONLY(
     'no question-time sorting in Managed',
   ),
+  session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -635,6 +636,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
+  ),
+  session_pr_refresh: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request refresh',
   ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
