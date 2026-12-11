@@ -2435,6 +2435,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
   'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
+  'sidebar.sessionPrRefresh': 'تحديث',
+  'sidebar.sessionPrRefreshing': 'جارٍ التحديث…',
+  'sidebar.sessionPrRefreshFor': (v) => `تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
