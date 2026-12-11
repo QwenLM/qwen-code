@@ -205,6 +205,31 @@ describe('sidebar-workspace-priority', () => {
     ).toEqual([]);
   });
 
+  it('falls back to a pinned page when the covered workspace active page failed, but not while it is merely loading', () => {
+    const queries = buildSecondaryActiveQueries(['/work/a', '/work/b'], {
+      sortBy: 'recencyAt',
+      organizationEnabled: true,
+    });
+    const covered = new Set(['/work/a', '/work/b']);
+    const failed: SessionCatalogSnapshot[] = [
+      { loading: false, stale: true, error: new Error('unavailable') },
+      { loading: false, stale: false, page: { sessions: [] } },
+    ];
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(queries, failed, covered),
+    ).toEqual(['/work/a']);
+
+    // Negative control: a page that is still loading must not arm a pinned
+    // fetch, or every workspace would fetch pinned on the first paint.
+    const loading: SessionCatalogSnapshot[] = [
+      { loading: true, stale: false },
+      { loading: false, stale: false, page: { sessions: [] } },
+    ];
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(queries, loading, covered),
+    ).toEqual([]);
+  });
+
   it('keeps deduping covered workspaces when one listed workspace is outside live-state coverage', () => {
     // Real daemons also list Live Conversations, which live-state cannot cover.
     // An all-or-nothing coverage flag used to disable the dedupe for every

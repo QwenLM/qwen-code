@@ -143,8 +143,15 @@ export function selectSecondaryPinnedWorkspaceCwds(
       cwds.push(query.workspaceCwd);
       return;
     }
-    const page = activeSnapshots[index]?.page;
-    if (page && (page.nextCursor !== undefined || page.truncated === true)) {
+    const snapshot = activeSnapshots[index];
+    const page = snapshot?.page;
+    // A failed active page cannot carry the workspace's pins, so fall back to
+    // its own pinned page. A page that is merely still loading must not arm
+    // one, or every workspace would fetch pinned on the first paint.
+    if (
+      snapshot?.error ||
+      (page && (page.nextCursor !== undefined || page.truncated === true))
+    ) {
       cwds.push(query.workspaceCwd);
     }
   });
