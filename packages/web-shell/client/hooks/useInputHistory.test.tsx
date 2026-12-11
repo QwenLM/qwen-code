@@ -1296,3 +1296,29 @@ it('demotes an offline-pinned entry back to its recency position instead of leav
     'newer',
   ]);
 });
+
+it('keeps a demoted entry ahead of equally unstamped peers instead of at the newest tail', () => {
+  // Peers pushed through `history.push` are stamped with the real clock, so a
+  // strictly-newer peer always exists and `>` resolves like `>=`. Seed the
+  // all-unstamped population through storage to make the tie-break load-bearing.
+  const entries = ['draft-a', 'draft-b'];
+  const meta: Record<string, { count: number; lastUsedAt: number }> = {
+    'draft-a': { count: 1, lastUsedAt: 0 },
+    'draft-b': { count: 1, lastUsedAt: 0 },
+  };
+  localStorage.setItem('workspace-unpin-tie', JSON.stringify(entries));
+  localStorage.setItem('workspace-unpin-tie:meta', JSON.stringify(meta));
+  render('workspace-unpin-tie');
+
+  act(() => {
+    expect(history.setPinned('draft-a', true, 1000)).toBe(true);
+  });
+  act(() => {
+    expect(history.setPinned('draft-a', false, 2000)).toBe(true);
+  });
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'draft-a',
+    'draft-b',
+  ]);
+  expect(history.getLastEntry()).toBe('draft-b');
+});
