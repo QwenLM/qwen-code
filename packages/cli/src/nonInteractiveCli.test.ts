@@ -94,10 +94,7 @@ import { SavedWorkflowLoader } from './services/saved-workflow-loader.js';
 import { SkillCommandLoader } from './services/SkillCommandLoader.js';
 import type { ICommandLoader } from './services/types.js';
 import { frameModPrompt } from './services/mod-prompt-frame.js';
-import {
-  createSessionReferencePart,
-  SessionReferenceScope,
-} from './runtime/session-references.js';
+import { SessionReferenceScope } from './runtime/session-references.js';
 import type { ModQueuedPrompt } from '@qwen-code/qwen-code-core/mods/types.js';
 import {
   _resetCleanupFunctionsForTest,
@@ -4155,6 +4152,18 @@ describe('runNonInteractive', () => {
   });
 
   describe('continueInterrupted', () => {
+    const savedReference = [
+      '<qwen:session-references>',
+      'Use read_session with the session_id to read a referenced session before relying on its history.',
+      '[{"session_id":"550e8400-e29b-41d4-a716-446655440000"}]',
+      '</qwen:session-references>',
+    ].join('\n');
+    const promptParts = [{ text: 'do the thing' }, { text: savedReference }];
+    const expiredParts = [
+      promptParts[0],
+      { text: expect.stringContaining('These session references expired.') },
+    ];
+
     it('re-submits an orphaned trailing user prompt with Retry semantics', async () => {
       useSharedLoopWithModToolHooks();
       setupMetricsMock();
@@ -4164,11 +4173,10 @@ describe('runNonInteractive', () => {
       mockLlmClient.getChat = vi.fn(() => ({
         getDebugResponses: mockGetDebugResponses,
         getHistoryShallow: vi.fn().mockReturnValue([]),
-        getHistory: vi
-          .fn()
-          .mockReturnValue([
-            { role: 'user', parts: [{ text: 'do the thing' }] },
-          ]),
+        getHistory: vi.fn(() => [
+          { role: 'user', parts: structuredClone(promptParts) },
+        ]),
+        setHistory: vi.fn(),
       }));
       mockLlmClient.sendMessageStream.mockReturnValue(
         createStreamFromEvents([
@@ -4187,7 +4195,7 @@ describe('runNonInteractive', () => {
       });
 
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledWith(
-        [{ text: 'do the thing' }],
+        expiredParts,
         expect.any(AbortSignal),
         'prompt-c1',
         expect.objectContaining({
@@ -4196,62 +4204,6 @@ describe('runNonInteractive', () => {
         }),
       );
     });
-
-    it.each([SendMessageType.Retry, SendMessageType.ToolResult])(
-      'expires saved reference instructions when continuing with %s',
-      async (sendType) => {
-        setupMetricsMock();
-        const reference = createSessionReferencePart(mockConfig, [
-          { session_id: '550e8400-e29b-41d4-a716-446655440000' },
-        ]);
-        const history: Content[] = [
-          { role: 'user', parts: [{ text: 'What did we decide?' }, reference] },
-        ];
-        if (sendType === SendMessageType.ToolResult) {
-          history.push({
-            role: 'model',
-            parts: [{ functionCall: { id: 'call-1', name: 'read_file' } }],
-          });
-        }
-        const setHistory = vi.fn();
-        mockLlmClient.getChat = vi.fn(() => ({
-          getDebugResponses: mockGetDebugResponses,
-          getHistoryShallow: vi.fn().mockReturnValue([]),
-          getHistory: vi.fn(() => structuredClone(history)),
-          getCompletedToolCallIds: vi.fn(() => ['earlier-call']),
-          setHistory,
-        }));
-        mockLlmClient.sendMessageStream.mockReturnValue(
-          createStreamFromEvents([
-            { type: LlmEventType.Finished, value: { reason: undefined } },
-          ]),
-        );
-
-        await runNonInteractive(mockConfig, mockSettings, '', 'prompt-ref', {
-          continueInterrupted: true,
-        });
-
-        const [request, , , options] =
-          mockLlmClient.sendMessageStream.mock.calls[0]!;
-        expect(options).toEqual(expect.objectContaining({ type: sendType }));
-        const expired = expect.objectContaining({
-          text: expect.stringContaining('These session references expired.'),
-        });
-        expect(setHistory).toHaveBeenCalledWith(
-          [
-            { role: 'user', parts: [{ text: 'What did we decide?' }, expired] },
-            ...history.slice(1),
-          ],
-          ['earlier-call'],
-        );
-        expect(JSON.stringify(setHistory.mock.calls)).not.toContain(
-          'read_session',
-        );
-        if (sendType === SendMessageType.Retry) {
-          expect(request).toEqual([{ text: 'What did we decide?' }, expired]);
-        }
-      },
-    );
 
     it.each([
       { name: 'plain prompt', withSnapshot: false, withReminder: false },
@@ -4320,10 +4272,14 @@ describe('runNonInteractive', () => {
 
     it('closes dangling tool calls with synthesized ToolResult parts', async () => {
       setupMetricsMock();
+      const setHistory = vi.fn();
       mockLlmClient.getChat = vi.fn(() => ({
         getDebugResponses: mockGetDebugResponses,
         getHistoryShallow: vi.fn().mockReturnValue([]),
-        getHistory: vi.fn().mockReturnValue([
+        setHistory,
+        getCompletedToolCallIds: () => ['earlier-call'],
+        getHistory: vi.fn(() => [
+          { role: 'user', parts: structuredClone(promptParts) },
           {
             role: 'model',
             parts: [{ functionCall: { id: 'call-1', name: 'shell' } }],
@@ -4347,6 +4303,13 @@ describe('runNonInteractive', () => {
         mockLlmClient.sendMessageStream.mock.calls[0]!;
       expect(options).toEqual(
         expect.objectContaining({ type: SendMessageType.ToolResult }),
+      );
+      expect(setHistory).toHaveBeenCalledWith(
+        [
+          { role: 'user', parts: expiredParts },
+          expect.objectContaining({ role: 'model' }),
+        ],
+        ['earlier-call'],
       );
       expect(request).toEqual([
         {
