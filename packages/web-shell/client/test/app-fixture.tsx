@@ -1714,26 +1714,30 @@ const overloadPauseStub = vi.hoisted(() => ({
   healthStatus: undefined as 'ok' | 'warning' | 'error' | undefined,
   issueCount: 0,
   lastSuspended: undefined as boolean | undefined,
+  suspendedHistory: [] as Array<boolean | undefined>,
   syncSummary: vi.fn(),
 }));
 
 vi.mock('../daemon/workspace/hooks/useDaemonOverloadPause.js', () => ({
   OVERLOAD_REFUSAL_TTL_MS: 15_000,
   useDaemonOverloadPause: (options?: {
+    enabled?: boolean;
     suspended?: boolean;
     refusal?: { message: string; expiresAt: number } | null;
   }) => {
     overloadPauseStub.lastSuspended = options?.suspended;
+    overloadPauseStub.suspendedHistory.push(options?.suspended);
+    const enabled = options?.enabled !== false;
     const refusal = options?.refusal ?? null;
     const reactiveActive = refusal !== null && Date.now() < refusal.expiresAt;
     return {
-      paused: overloadPauseStub.paused || reactiveActive,
-      pollOverloaded: overloadPauseStub.pollOverloaded,
-      loadAdmission: overloadPauseStub.loadAdmission,
-      diskSpace: overloadPauseStub.diskSpace,
+      paused: (enabled && overloadPauseStub.paused) || reactiveActive,
+      pollOverloaded: enabled && overloadPauseStub.pollOverloaded,
+      loadAdmission: enabled ? overloadPauseStub.loadAdmission : undefined,
+      diskSpace: enabled ? overloadPauseStub.diskSpace : undefined,
       refusalMessage: refusal?.message ?? overloadPauseStub.refusalMessage,
-      healthStatus: overloadPauseStub.healthStatus,
-      issueCount: overloadPauseStub.issueCount,
+      healthStatus: enabled ? overloadPauseStub.healthStatus : undefined,
+      issueCount: enabled ? overloadPauseStub.issueCount : 0,
       syncSummary: overloadPauseStub.syncSummary,
     };
   },
@@ -2918,8 +2922,16 @@ vi.doMock('../components/dialogs/DaemonStatusDialog', async () => {
       overloadHintSource?: 'poll' | 'refusal';
       onSummarySync?: (update: unknown) => void;
       onPollingActiveChange?: (active: boolean) => void;
-    }) =>
-      React.createElement(
+    }) => {
+      const cbRef = React.useRef(props.onPollingActiveChange);
+      cbRef.current = props.onPollingActiveChange;
+      React.useEffect(() => {
+        cbRef.current?.(true);
+        return () => {
+          cbRef.current?.(false);
+        };
+      }, []);
+      return React.createElement(
         'div',
         {
           'data-testid': 'daemon-status-dialog',
@@ -2953,7 +2965,8 @@ vi.doMock('../components/dialogs/DaemonStatusDialog', async () => {
           type: 'button',
           onClick: () => props.onPollingActiveChange?.(true),
         }),
-      ),
+      );
+    },
     DaemonConnectionsSettings: () =>
       React.createElement('div', {
         'data-testid': 'daemon-connections-settings',
@@ -4373,6 +4386,7 @@ beforeEach(() => {
   overloadPauseStub.healthStatus = undefined;
   overloadPauseStub.issueCount = 0;
   overloadPauseStub.lastSuspended = undefined;
+  overloadPauseStub.suspendedHistory = [];
   overloadPauseStub.syncSummary.mockReset();
   testState.latestPrWatchesProps = null;
   testState.latestGoalsProps = null;

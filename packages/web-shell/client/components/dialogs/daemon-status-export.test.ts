@@ -574,6 +574,22 @@ describe('daemon-status-export', () => {
           ...base.runtime.channelWorker!,
           error: sentinels.channelWorkerError,
         },
+        channelWorkers: [
+          {
+            workspaceCwd: '/work/demo',
+            workspaceId: 'ws-1',
+            enabled: true,
+            state: 'ready',
+            channels: ['github'],
+          },
+        ],
+        nativeScanner: {
+          available: true,
+          disabled: false,
+          sessionScanShipped: true,
+          retired: false,
+          retiredReason: null,
+        },
         diskSpace: {
           enabled: true,
           level: 'warning',
@@ -664,16 +680,43 @@ describe('daemon-status-export', () => {
       overloadHint: sentinels.overloadHint,
     });
 
+    const expectedSectionLabels: Record<keyof typeof sentinels, string> = {
+      workspaceCwd: 'Workspace: Bearer [REDACTED]',
+      issueMessage: '[warning] pending_permissions: Bearer [REDACTED]',
+      runtimeError: 'Runtime error: Bearer [REDACTED]',
+      channelWorkerError: 'Channel worker:',
+      overloadHint: 'Hint: Bearer [REDACTED]',
+      probePath: 'Bearer [REDACTED] [warning]:',
+      slowRoute: 'Bearer [REDACTED] | count=3',
+      displayName: 'sess-1 "Bearer [REDACTED]"',
+      summaryValue: 'note=Bearer [REDACTED]',
+      sectionError: 'error=Bearer [REDACTED]',
+    };
     for (const [site, sentinel] of Object.entries(sentinels)) {
+      expect(text, `call site ${site} must render its redacted line`).toContain(
+        expectedSectionLabels[site as keyof typeof sentinels],
+      );
       expect(
         text,
         `call site ${site} must redact its credential`,
       ).not.toContain(sentinel);
     }
-    expect(text).toContain('[REDACTED]');
+    expect(text).toContain('Workspace channel workers: 1 group(s)');
+    expect(text).toContain(
+      'Native scanner: available=yes, disabled=no, shipped=yes',
+    );
   });
 
   it('redacts provider and registry shapes that no sibling rule covers, and the JSON/quoted/any-scheme entrances', () => {
+    const googleApiKey = ['AIzaSy', 'D-9tSrke72PouQMnMX-a7eZSW0jkFMBWY'].join(
+      '',
+    );
+    const stripeKey = ['sk_live_', '51H8xQ2LkdIwHu7ix7bWZ'].join('');
+    const pemBlock = [
+      '-----BEGIN RSA PRIVATE KEY-----',
+      'MIIEpAIBAAKCAQEAsecretPemBody123',
+      '-----END RSA PRIVATE KEY-----',
+    ].join('\n');
     // Each shape is chosen so ONLY its own rule can redact it: a bare npm token
     // (no `_authToken=` wrapper), a non-AKIA access key id, and a non-npm
     // `_authToken` value.
@@ -681,6 +724,9 @@ describe('daemon-status-export', () => {
       ['bare npm token', 'npm_abcdefghijklmnopqrstuvwx'],
       ['non-AKIA access key id', 'aws_access_key_id=ASIASHORTbutNotProvider99'],
       ['non-npm _authToken', '_authToken=plainRegistrySecret99'],
+      ['Google API key', `pasted: ${googleApiKey}`],
+      ['Stripe live key', `spent: ${stripeKey}`],
+      ['PEM private key block', pemBlock],
       ['JSON authorization', '{"authorization":"ApiKey 53cr3tK3yM4terial"}'],
       [
         'JSON proxy-authorization',
@@ -692,6 +738,16 @@ describe('daemon-status-export', () => {
         'Authorization: ApiKey "quoted-secret-value-42"',
       ],
       ['apostrophe inside quotes', '{"password":"it\'s-a-secret"}'],
+      ['dangling quoted value', 'access_token="danglingSecret99'],
+      ['JSON-escaped quotes', '\\"access_token\\":\\"escJsonSecret99\\"'],
+      [
+        'percent-encoded query param',
+        'https://h/p?foo=1%26access_token%3DpctSecret99%26bar=2',
+      ],
+      [
+        'plural and camel keys',
+        'credentials: credSec99 apiKeys=akSec99 AccountKey=accSec99',
+      ],
       ['redis userinfo', 'redis://default:s3cretPassw0rd@cache.internal:6379'],
       ['postgres userinfo', 'postgres://u:pgSecretPass99@db.internal:5432'],
       // Scheme-bearing values under the non-Authorization auth headers: the
@@ -706,7 +762,16 @@ describe('daemon-status-export', () => {
       // A JSON value with an escaped quote must be consumed whole, not truncated
       // at the escape and left with a leaking tail.
       ['escaped inner quote', '{"token":"esc\\"QuoteSecret99"}'],
-      // A credential on the line after the scheme word is still a credential,
+      // Non-scheme token followed by a newline must NOT be promoted to a scheme.
+      [
+        'AUTHORIZATION= token before newline',
+        'AUTHORIZATION=abcdef123456\nrest of dump',
+      ],
+      [
+        'Authorization raw token before status line',
+        'Authorization: dXNlcjpwYXNz\n503 Service Unavailable',
+      ],
+      // A credential on the line after a foldable scheme word is still redacted,
       // including short digit-free base64 obs-folded values (`dXNlcjpwYXNz` =
       // base64('user:pass')) and tab-folded siblings.
       ['scheme then newline', 'Authorization: Bearer\nnewlineSecret99'],
@@ -725,8 +790,7 @@ describe('daemon-status-export', () => {
       ['long compound key', 'A_B_C_D_E_F_G_H_I_J_TOKEN=elevenSegSecret99'],
       // `key => value` is the same assignment as `key = value`.
       ['arrow assignment', 'token => "arrowSecret99"'],
-      // Trailing auth params go through the same separator/value matchers, so a
-      // colon- or arrow-spelled param cannot slip past the `=`-only form.
+      // Trailing auth params inside structured auth schemes handle colon/arrow.
       [
         'digest response colon',
         'Authorization: Digest realm="x", response: "respColonSecret99"',
@@ -735,22 +799,31 @@ describe('daemon-status-export', () => {
         'digest response arrow',
         'Authorization: Digest realm="x", response => "respArrowSecret99"',
       ],
-      ['bare cnonce colon', 'cnonce: "cnonceColon99"'],
     ];
     const secrets = [
       'npm_abcdefghijklmnopqrstuvwx',
       'ASIASHORTbutNotProvider99',
       'plainRegistrySecret99',
+      googleApiKey,
+      stripeKey,
+      'MIIEpAIBAAKCAQEAsecretPemBody123',
       '53cr3tK3yM4terial',
       'S3cr3tV4lu3Abc',
       'quoted-secret-value-42',
       "it's-a-secret",
+      'danglingSecret99',
+      'escJsonSecret99',
+      'pctSecret99',
+      'credSec99',
+      'akSec99',
+      'accSec99',
       's3cretPassw0rd',
       'pgSecretPass99',
       'xApiKeySecret99',
       'xAuthTokenSecret99',
       'dtSchemeSecret99',
       'QuoteSecret99',
+      'abcdef123456',
       'newlineSecret99',
       'shortSecret',
       'dXNlcjpwYXNz',
@@ -758,7 +831,6 @@ describe('daemon-status-export', () => {
       'arrowSecret99',
       'respColonSecret99',
       'respArrowSecret99',
-      'cnonceColon99',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
@@ -766,11 +838,21 @@ describe('daemon-status-export', () => {
         expect(out, `${label} must not leak ${secret}`).not.toContain(secret);
       }
     }
-    // Prose that merely names a scheme is not a credential.
+    expect(
+      redactDiagnosticText(
+        'Authorization: dXNlcjpwYXNz\n503 Service Unavailable',
+      ),
+    ).toBe('Authorization: [REDACTED]\n503 Service Unavailable');
+    // Ordinary prose and diagnostic facts must stay byte-identical.
     for (const benign of [
       'Basic authentication failed',
       'Bearer token expired, please re-authenticate',
       'Authorization header missing from request',
+      'POST /v1/chat failed: response=503 after 3 attempts',
+      'the last response=500 from the daemon',
+      'username=alice',
+      'pwd=/work/demo',
+      'sort-key: partition42',
       'tokenizer: foo',
       'secretary=hello',
       'keyword: value',
@@ -807,7 +889,7 @@ describe('daemon-status-export', () => {
     expect(foldedExport).toContain('Authorization: Basic [REDACTED]');
   });
 
-  it('takes logging mode/health from the fresher report, not from the full report merely because it exists', () => {
+  it('takes logging mode, health, and counts from the fresher report without mixing stale full-only log fields', () => {
     const staleFull = makeSummaryReport({
       detail: 'full',
       generatedAt: '2026-12-10T10:00:00.000Z',
@@ -815,13 +897,15 @@ describe('daemon-status-export', () => {
         ...makeSummaryReport().daemon,
         logMode: 'stable',
         logHealth: 'ok',
+        logDroppedRecords: 1234,
+        logIssues: ['init_failed'],
       },
     });
     const fresherSummary = makeSummaryReport({
       generatedAt: '2026-12-10T10:05:00.000Z',
       daemon: {
         ...makeSummaryReport().daemon,
-        logMode: 'stable',
+        logMode: 'fallback',
         logHealth: 'degraded',
       },
     });
@@ -831,8 +915,140 @@ describe('daemon-status-export', () => {
       effectiveStatus: 'warning',
       issues: [],
     });
-    expect(text).toContain('Logging: mode=stable, health=degraded');
+    expect(text).toContain('Logging: mode=fallback, health=degraded');
+    expect(text).not.toContain('mode=stable');
     expect(text).not.toContain('health=ok');
+    expect(text).not.toContain('droppedRecords=1234');
+    expect(text).not.toContain('init_failed');
+  });
+
+  it('prefers the fresher summary over a stale fullReport for load admission, disk space, and slow routes', () => {
+    const GIB = 1024 ** 3;
+    const staleFull = makeSummaryReport({
+      detail: 'full',
+      generatedAt: '2026-12-10T10:00:00.000Z',
+      runtime: {
+        ...makeSummaryReport().runtime,
+        loadAdmission: {
+          enabled: true,
+          overloaded: false,
+          reason: null,
+          loadRatio: 0.1,
+          eventLoopLagP99Ms: 5,
+          sampledAtMs: Date.parse('2026-12-10T09:59:58.000Z'),
+        },
+        diskSpace: {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: Date.parse('2026-12-10T09:59:58.000Z'),
+          mounts: [
+            {
+              deviceKey: 'dev:stale',
+              probePath: '/stale-mount',
+              paths: ['/stale-mount'],
+              roles: ['workspace'],
+              level: 'ok',
+              reason: null,
+              freeBytes: 80 * GIB,
+              totalBytes: 100 * GIB,
+              freeRatio: 0.8,
+              freeInodes: null,
+              totalInodes: null,
+              freeInodeRatio: null,
+              warnEnterBytes: 5 * GIB,
+              warnExitBytes: 6 * GIB,
+              critEnterBytes: 1 * GIB,
+              critExitBytes: 1.5 * GIB,
+              warnEnterInodes: null,
+              warnExitInodes: null,
+              critEnterInodes: null,
+              critExitInodes: null,
+            },
+          ],
+        },
+        metrics: {
+          series: [],
+          slowRoutes: [
+            {
+              route: 'GET /stale-route',
+              count: 1,
+              slowCount: 1,
+              maxMs: 300,
+              avgMs: 300,
+              lastSeenAtMs: Date.parse('2026-12-10T09:59:50.000Z'),
+            },
+          ],
+        },
+      },
+    });
+    const fresherSummary = makeSummaryReport({
+      generatedAt: '2026-12-10T10:05:00.000Z',
+      runtime: {
+        ...makeSummaryReport().runtime,
+        loadAdmission: {
+          enabled: true,
+          overloaded: true,
+          reason: 'cpu_load',
+          loadRatio: 2.8,
+          eventLoopLagP99Ms: 320,
+          sampledAtMs: Date.parse('2026-12-10T10:04:58.000Z'),
+        },
+        diskSpace: {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: Date.parse('2026-12-10T10:04:58.000Z'),
+          mounts: [
+            {
+              deviceKey: 'dev:fresh',
+              probePath: '/fresh-mount',
+              paths: ['/fresh-mount'],
+              roles: ['workspace'],
+              level: 'warning',
+              reason: 'bytes',
+              freeBytes: 2 * GIB,
+              totalBytes: 100 * GIB,
+              freeRatio: 0.02,
+              freeInodes: null,
+              totalInodes: null,
+              freeInodeRatio: null,
+              warnEnterBytes: 5 * GIB,
+              warnExitBytes: 6 * GIB,
+              critEnterBytes: 1 * GIB,
+              critExitBytes: 1.5 * GIB,
+              warnEnterInodes: null,
+              warnExitInodes: null,
+              critEnterInodes: null,
+              critExitInodes: null,
+            },
+          ],
+        },
+        metrics: {
+          series: [],
+          slowRoutes: [
+            {
+              route: 'GET /fresh-route',
+              count: 4,
+              slowCount: 2,
+              maxMs: 650,
+              avgMs: 250,
+              lastSeenAtMs: Date.parse('2026-12-10T10:04:55.000Z'),
+            },
+          ],
+        },
+      },
+    });
+    const text = formatDaemonDiagnosticsSummary({
+      report: fresherSummary,
+      fullReport: staleFull,
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    expect(text).toContain('loadRatio=2.80');
+    expect(text).toContain('/fresh-mount [warning]');
+    expect(text).toContain('GET /fresh-route');
+    expect(text).not.toContain('loadRatio=0.10');
+    expect(text).not.toContain('/stale-mount');
+    expect(text).not.toContain('GET /stale-route');
   });
 
   it('marks an unsampled disk snapshot instead of presenting it as a measured host with no mounts', () => {

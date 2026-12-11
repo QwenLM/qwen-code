@@ -1282,10 +1282,9 @@ function DaemonStatusDialogInner({
     ];
   })();
   // Preserve active overload/disk issues in the clipboard export (which omits
-  // the interactive diagnostic cards) while still stripping genuinely stale
-  // recovered issues and deduplicating summary-rederived rows (including
-  // `system_overloaded` and `daemon_disk_*` when both rollup and fresher
-  // summary carry them).
+  // the interactive diagnostic cards) while stripping genuinely stale recovered
+  // issues and deduplicating summary-rederived rows (plus a forward-compat
+  // `code + section` guard for any future unknown summary issue code).
   const exportIssues = (() => {
     const baseExportIssues = rollupReport.issues.filter((issue) => {
       if (hadStaleOverloadIssue && issue.code === 'system_overloaded') {

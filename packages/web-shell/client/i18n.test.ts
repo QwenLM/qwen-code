@@ -2046,6 +2046,18 @@ describe('daemon status controls and sidebar health indicator catalog parity', (
       {},
     );
     expect(DAEMON_STATUS_CONTROLS_KEYS.length).toBeGreaterThan(0);
+    expect(
+      getTranslator('en')('sidebar.daemonStatusSummary', {
+        status: 'Warning',
+        count: 1,
+      }),
+    ).toBe('Daemon Status — Warning (1 issue)');
+    expect(
+      getTranslator('en')('sidebar.daemonStatusSummary', {
+        status: 'Warning',
+        count: 2,
+      }),
+    ).toBe('Daemon Status — Warning (2 issues)');
     for (const key of DAEMON_STATUS_CONTROLS_KEYS) {
       const vars = DAEMON_STATUS_CONTROLS_VARS[key];
       const en = getTranslator('en')(key, vars);
@@ -2058,6 +2070,16 @@ describe('daemon status controls and sidebar health indicator catalog parity', (
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+    // Count 3 renders numerically in every shipped locale (Arabic uses a dual
+    // noun without digits for 2), pinning count interpolation across all five.
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+      expect(
+        getTranslator(language)('sidebar.daemonStatusSummary', {
+          status: 'Warning',
+          count: 3,
+        }),
+      ).toContain('3');
     }
   });
 });

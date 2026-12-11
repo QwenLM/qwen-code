@@ -8,11 +8,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonStatusReport } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-const summaryReport = {
+const summaryReport: DaemonStatusReport = {
   v: 1,
   detail: 'summary',
   generatedAt: '2026-07-03T08:00:00.000Z',
@@ -41,10 +42,14 @@ const summaryReport = {
   },
   limits: {
     maxSessions: 8,
+    maxTotalSessions: 16,
     maxPendingPromptsPerSession: 5,
     listenerMaxConnections: null,
+    maxSseConnections: 204,
     eventRingSize: 1024,
-    eventRingMaxBytes: 8 * 1024 * 1024,
+    compactedReplayMaxBytes: 4 * 1024 * 1024,
+    maxJournalEvents: 10_000,
+    maxJournalBytes: 8 * 1024 * 1024,
     promptDeadlineMs: 120_000,
     writerIdleTimeoutMs: null,
     channelIdleTimeoutMs: 60_000,
@@ -84,7 +89,7 @@ const summaryReport = {
   },
 };
 
-const fullReport = {
+const fullReport: DaemonStatusReport = {
   ...summaryReport,
   detail: 'full',
   status: 'error',
@@ -113,7 +118,7 @@ const fullReport = {
         lastEventId: 42,
       },
     ],
-    acpConnections: [{ connectionId: 'conn-1' }],
+    acpConnections: [{ connectionIdPrefix: 'conn-1' }],
     workspace: {
       mcp: {
         status: 'ok',
@@ -129,7 +134,7 @@ const fullReport = {
 };
 
 type HookState = {
-  report: unknown;
+  report: DaemonStatusReport | undefined;
   loading: boolean;
   error: Error | undefined;
 };
@@ -322,6 +327,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
       expect(copiedText).toContain('Qwen Code Daemon Diagnostics');
       expect(copiedText).toContain('Version: 0.9.0');
       expect(copiedText).toContain('PID: 4242');
+      expect(copiedText).toContain('maxTotalSessions=16');
       expect(copiedText).toContain('Full diagnostics:');
       expect(copiedText).toContain('[REDACTED]');
       expect(copiedText).not.toContain('secret-token-value-1234');
@@ -682,20 +688,54 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     }
   });
 
-  it('copies a duplicated non-rederived code+section exactly once when both reports carry it', async () => {
+  it('skips an interval tick while a summary poll is outstanding and resumes after it settles', async () => {
+    vi.useFakeTimers();
+    let release!: (value: undefined) => void;
+    const outstanding = new Promise<undefined>((resolve) => {
+      release = resolve;
+    });
+    mount();
+    summaryReload.mockImplementationOnce(() => outstanding);
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+    expect(summaryReload).toHaveBeenCalledTimes(1);
+
+    // Second tick arrives while the first poll is still pending -> skipped.
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+    expect(summaryReload).toHaveBeenCalledTimes(1);
+
+    // Once the first poll settles, the next tick fires normally.
+    await act(async () => {
+      release(undefined);
+      await outstanding;
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+    expect(summaryReload).toHaveBeenCalledTimes(2);
+  });
+
+  it('copies a duplicated forward-compat summary code+section exactly once when both reports carry it', async () => {
     const writeText = vi.fn(async () => undefined);
     const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
     });
-    // `workspace_status_unavailable` is NOT summary-rederived, so only the
-    // code+section dedupe clause can stop the second copy.
+    // Synthetic unknown summary code representing a future daemon addition not
+    // yet listed in SUMMARY_REDERIVED_ISSUE_CODES.
     const sharedIssue = {
-      code: 'workspace_status_unavailable',
+      code: 'future_summary_issue',
       severity: 'warning' as const,
-      section: 'mcp',
-      message: 'mcp status is unavailable.',
+      section: 'runtime.future',
+      message: 'future summary warning.',
     };
     fullState = {
       report: {
@@ -724,7 +764,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
         await Promise.resolve();
       });
       const copied = (writeText.mock.calls[0] as unknown as [string])[0];
-      expect(copied.match(/workspace_status_unavailable/g)).toHaveLength(1);
+      expect(copied.match(/future_summary_issue/g)).toHaveLength(1);
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,

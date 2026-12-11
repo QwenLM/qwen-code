@@ -243,12 +243,43 @@ describe('GET /daemon/status lightweight metrics query option', () => {
       eventLoopLagP99Ms: 310,
       sampledAtMs: 2_000,
     };
+    const diskSpace = {
+      enabled: true,
+      level: 'ok' as const,
+      sampledAtMs: 2_000,
+      mounts: [],
+    };
+    const perfSnapshot = {
+      requestCount: 42,
+      slowRequestCount: 1,
+      recentRoutes: [],
+    };
+    const daemonLog = {
+      getDaemonId: () => 'daemon-1',
+      getLogPath: () => '/tmp/daemon.log',
+      getStatus: () => ({
+        runId: 'run-1',
+        mode: 'stable' as const,
+        health: 'ok' as const,
+        path: '/tmp/daemon.log',
+        droppedRecords: 0,
+        droppedBytes: 0,
+        issues: [],
+      }),
+    };
 
-    const lightweight = await buildDaemonStatusResponse('summary', {
+    const sharedInputs = {
       ...makeOptions(),
       getMetricsSeries,
       getSlowRoutes,
       getLoadAdmissionSnapshot: () => loadAdmission,
+      getDiskSpaceSnapshot: () => diskSpace,
+      getPerfSnapshot: () => perfSnapshot as never,
+      daemonLog: daemonLog as never,
+    };
+
+    const lightweight = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
       includeMetrics: false,
     });
     expect(getMetricsSeries).not.toHaveBeenCalled();
@@ -259,17 +290,48 @@ describe('GET /daemon/status lightweight metrics query option', () => {
       'system_overloaded',
     );
     expect(lightweight.runtime.loadAdmission).toEqual(loadAdmission);
+    expect(lightweight.runtime.diskSpace).toEqual(diskSpace);
+    expect(lightweight.runtime.perf).toEqual(perfSnapshot);
+    expect(lightweight.daemon.logMode).toBe('stable');
 
-    const standard = await buildDaemonStatusResponse('summary', {
-      ...makeOptions(),
-      getMetricsSeries,
-      getSlowRoutes,
-      getLoadAdmissionSnapshot: () => loadAdmission,
-    });
+    const standard = await buildDaemonStatusResponse('summary', sharedInputs);
     expect(getMetricsSeries).toHaveBeenCalledTimes(1);
     expect(getSlowRoutes).toHaveBeenCalledTimes(1);
     expect(standard.runtime.metrics?.series).toHaveLength(1);
     expect(standard.runtime.metrics?.slowRoutes).toHaveLength(1);
+  });
+
+  it('keeps the full section but omits runtime.metrics when detail=full and includeMetrics is false', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => [
+      METRICS_BUCKET,
+    ]);
+    const getSlowRoutes = vi.fn(() => []);
+
+    const fullLightweight = await buildDaemonStatusResponse('full', {
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+      includeMetrics: false,
+    });
+    expect(fullLightweight.detail).toBe('full');
+    expect(fullLightweight.full).toBeDefined();
+    expect(fullLightweight.runtime.metrics).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+
+    const { poll } = captureStatusRoute({
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+    });
+    const routeRes = await poll({ detail: 'full', metrics: '0' });
+    expect(routeRes.statusCode).toBe(200);
+    expect(routeRes.body['detail']).toBe('full');
+    expect(routeRes.body['full']).toBeDefined();
+    expect(
+      (routeRes.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
   });
 
   it('wires ?metrics=0/false/1/true and rejects invalid metrics on the HTTP route', async () => {

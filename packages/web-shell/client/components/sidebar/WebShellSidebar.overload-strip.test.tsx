@@ -170,7 +170,6 @@ function renderSidebar(
     daemonHealthStatus?: SidebarProps['daemonHealthStatus'];
     daemonIssueCount?: number;
     footer?: SidebarProps['footer'];
-    newSessionDisabled?: boolean;
   } = {},
   language: 'en' | 'zh-CN' = 'en',
 ) {

@@ -33,8 +33,6 @@ export interface DaemonHealthSummary {
   diskSpace: DaemonDiskSpaceSnapshot | undefined;
   /** True iff the latest fresh summary reports `loadAdmission.overloaded === true`. */
   pollOverloaded: boolean;
-  /** Latest fetched status report (undefined before first success). */
-  report: DaemonStatusReport | undefined;
   /**
    * Feeds a summary poll outcome from an active `DaemonStatusDialog` so outer
    * health and overload indicators stay live while `suspended` prevents
@@ -157,7 +155,6 @@ export function useDaemonHealthSummary(options: {
     loadAdmission,
     diskSpace,
     pollOverloaded: fresh && loadAdmission?.overloaded === true,
-    report,
     syncSummary,
   };
 }

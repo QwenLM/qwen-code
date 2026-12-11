@@ -33,24 +33,24 @@ const SENSITIVE_SUMMARY_KEY_RE =
 // delimiters, so the rules below are generated from this list rather than
 // enumerating each entrance form separately.
 const SECRET_KEY_NAMES = [
-  'access[_-]?token',
-  'refresh[_-]?token',
-  'id[_-]?token',
-  'bearer[_-]?token',
-  'auth[_-]?token',
-  'session[_-]?token',
-  'client[_-]?token',
-  'token',
-  'api[_-]?key',
-  'api[_-]?secret',
-  'client[_-]?secret',
-  'signing[_-]?secret',
-  'private[_-]?key',
-  'secret',
-  'password',
+  'access[_-]?tokens?',
+  'refresh[_-]?tokens?',
+  'id[_-]?tokens?',
+  'bearer[_-]?tokens?',
+  'auth[_-]?tokens?',
+  'session[_-]?tokens?',
+  'client[_-]?tokens?',
+  'tokens?',
+  'api[_-]?keys?',
+  'account[_-]?keys?',
+  'api[_-]?secrets?',
+  'client[_-]?secrets?',
+  'signing[_-]?secrets?',
+  'private[_-]?keys?',
+  'secrets?',
+  'passwords?',
   'passwd',
-  'pwd',
-  'credential',
+  'credentials?',
   'session[_-]?id',
   '_authToken',
   'aws[_-]?(?:secret[_-]?)?access[_-]?key(?:[_-]?id)?',
@@ -58,10 +58,10 @@ const SECRET_KEY_NAMES = [
 ].join('|');
 
 // `<prefix>_<suffix>` names (OPENAI_API_KEY, GITHUB_TOKEN, x-acs-…-access-token).
-// One bounded character class rather than a counted segment list: counting
-// segments silently exempted names longer than the cap. The length bound keeps
-// backtracking linear on hostile input.
-const COMPOUND_SECRET_KEY = String.raw`[A-Za-z][A-Za-z0-9_-]{0,120}[_-](?:key|token|secret|password|passwd|signature)`;
+// Require underscore before `key` (hyphenated secret key names like `api-key`
+// live in SECRET_KEY_NAMES) so ordinary hyphenated identifiers like `sort-key`
+// stay intact. The length bound keeps backtracking linear on hostile input.
+const COMPOUND_SECRET_KEY = String.raw`[A-Za-z][A-Za-z0-9_-]{0,120}(?:[_-](?:tokens?|secrets?|passwords?|passwd|signature)|_keys?)`;
 
 // `key: value`, `key=value` and `key => value` are the same assignment.
 const ASSIGN_SEP = String.raw`\s*[:=]>?\s*`;
@@ -70,9 +70,15 @@ const ASSIGN_SEP = String.raw`\s*[:=]>?\s*`;
 const AUTH_HEADER_NAMES =
   'authorization|proxy-authorization|x-api-key|x-auth-token|x-acs-dingtalk-access-token';
 
-// Quoted spans honour backslash escapes, so a JSON value containing `\"` is
-// consumed whole instead of stopping at the escaped quote and leaking its tail.
-const QUOTED = String.raw`(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`;
+// Only recognized auth schemes may fold onto a continuation line; allowing any
+// token to fold across `\n` turned `AUTHORIZATION=abcdef\nnext` into a scheme
+// plus next-line token instead of redacting `abcdef`.
+const FOLDABLE_AUTH_SCHEMES =
+  'bearer|basic|digest|negotiate|ntlm|oauth|hmac|token|aws4(?:-[a-z0-9-]+)?|apikey|bot|qqbot|ssws';
+
+// Quoted spans honour backslash escapes, JSON-escaped `\"...\"` pairs, and
+// truncated/dangling quotes at end-of-line so a cut-off `"s3cret` still redacts.
+const QUOTED = String.raw`(?:\\"(?:[^"\\\r\n]|\\(?!").)*(?:\\"|$)|"(?:[^"\\\r\n]|\\.)*(?:"|$)|'(?:[^'\\\r\n]|\\.)*(?:'|$))`;
 
 // One value matcher: a structured scheme's first `param="value"`, a quoted span
 // (apostrophes included), or a bare token. The `param=` alternative comes first
@@ -81,54 +87,78 @@ const QUOTED = String.raw`(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`;
 const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|[^\s,;'"}\]]+)`;
 
 const AUTH_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?:([A-Za-z][A-Za-z0-9._+-]*)([ \t]+|[ \t]*\r?\n[ \t]*))?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*))?(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
 // Cookie values are a whole `a=1; b=2` list, so an unquoted value consumes the
 // rest of the line instead of stopping at the first separator.
 const COOKIE_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:set-cookie|cookie)\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${QUOTED}|[^\r\n]+)`,
+  String.raw`(\\"|["']?)(\b(?:set-cookie|cookie)\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${QUOTED}|[^\r\n]+)`,
   'gi',
 );
 
-// Multi-parameter schemes (Digest, AWS4, OAuth) keep further credentials in
-// trailing named params that the single-credential rule does not reach. They go
-// through the same separator and value matchers as every other assignment, so a
-// colon- or arrow-spelled param cannot slip past.
+// Multi-parameter auth schemes (Digest, AWS4, OAuth) carry further credentials
+// in trailing named params. Scoped strictly to clauses starting with those
+// schemes so ordinary diagnostic text (`response=503`, `username=alice`) stays
+// intact.
+const STRUCTURED_AUTH_CLAUSE_RE =
+  /\b(?:Digest|AWS4(?:-[A-Za-z0-9-]+)?|OAuth)[ \t]+[^\r\n]+/gi;
+
 const AUTH_TRAILING_PARAM_RE = new RegExp(
-  String.raw`\b(username|response|cnonce|opaque|password|passwd|signature)(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`\b(username|response|cnonce|opaque|password|passwd|signature|oauth_token|oauth_signature|oauth_consumer_key)(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
-/** Redacts a value while keeping its surrounding quotes, so JSON stays shaped. */
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+
+/** Redacts a value while preserving balanced surrounding quotes so JSON stays shaped. */
 function redactValue(raw: string): string {
+  if (raw.startsWith('\\"')) {
+    return raw.length >= 4 && raw.endsWith('\\"')
+      ? `\\"${REDACTED}\\"`
+      : `\\"${REDACTED}`;
+  }
   const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
-  return `${quote}${REDACTED}${quote}`;
+  if (!quote) return REDACTED;
+  return raw.length >= 2 && raw.endsWith(quote)
+    ? `${quote}${REDACTED}${quote}`
+    : `${quote}${REDACTED}`;
 }
 
 /** Keeps a non-secret auth scheme word and redacts the credential after it. */
 function redactAuthValue(raw: string): string {
+  if (raw.startsWith('\\"')) {
+    const closed = raw.length >= 4 && raw.endsWith('\\"');
+    const inner = closed ? raw.slice(2, -2) : raw.slice(2);
+    const scheme = /^([A-Za-z][A-Za-z0-9._+-]*)[ \t]+/.exec(inner);
+    const kept = scheme ? `${scheme[1]} ` : '';
+    return `\\"${kept}${REDACTED}${closed ? '\\"' : ''}`;
+  }
   const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
-  const inner = quote ? raw.slice(1, -1) : raw;
+  const closed = Boolean(quote && raw.length >= 2 && raw.endsWith(quote));
+  const inner = quote ? (closed ? raw.slice(1, -1) : raw.slice(1)) : raw;
   const scheme = /^([A-Za-z][A-Za-z0-9._+-]*)[ \t]+/.exec(inner);
   const kept = scheme ? `${scheme[1]} ` : '';
-  return `${quote}${kept}${REDACTED}${quote}`;
+  return `${quote}${kept}${REDACTED}${closed ? quote : ''}`;
 }
 
 /**
- * Strips credentials, bearer/basic tokens, JWTs, query secrets, URL userinfo,
- * and common provider API keys from free-form diagnostic strings so copied
- * summaries can be shared safely in bug reports.
+ * Best-effort sanitizer for structured and recognized credential shapes
+ * (headers, cookies, URL userinfo, query secrets, JSON/env assignments, PEM
+ * private keys, JWTs, and common provider token prefixes). Arbitrary unmarked
+ * secrets in free-form strings cannot be detected heuristically.
  */
 export function redactDiagnosticText(value: string): string {
   return (
     value
+      .replace(PEM_PRIVATE_KEY_RE, REDACTED)
       // Userinfo is secret under any URL scheme (redis://, postgres://, …).
       .replace(
         /\b([a-z][a-z0-9+.-]{0,31}:\/\/)(?:[^/\s@]+@)+/gi,
@@ -150,22 +180,21 @@ export function redactDiagnosticText(value: string): string {
           quote: string,
           key: string,
           sep: string,
-          scheme: string | undefined,
-          schemeGap: string | undefined,
+          inlineScheme: string | undefined,
+          foldedScheme: string | undefined,
+          foldedGap: string | undefined,
           raw: string,
           offset: number,
           whole: string,
         ) => {
-          // A folded continuation line carries a credential unless it clearly
-          // reads as a new log field (`Header:`) or multi-word prose sentence.
-          // A digit/length heuristic misclassified short base64 Basic tokens
-          // like `dXNlcjpwYXNz`.
-          const quoted = raw.startsWith('"') || raw.startsWith("'");
-          if (scheme && schemeGap?.includes('\n') && !quoted) {
+          const scheme = inlineScheme ?? foldedScheme;
+          const quoted =
+            raw.startsWith('"') || raw.startsWith("'") || raw.startsWith('\\"');
+          if (foldedScheme && foldedGap && !quoted) {
             const rest = whole
               .slice(offset + match.length)
               .split(/\r?\n/, 1)[0];
-            const indented = /\n[ \t]+/.test(schemeGap);
+            const indented = /\n[ \t]+/.test(foldedGap);
             if (
               /:/.test(raw) ||
               (/^\s+\S/.test(rest) && (!indented || /^[a-z]+$/.test(raw)))
@@ -176,10 +205,12 @@ export function redactDiagnosticText(value: string): string {
           return `${quote}${key}${quote}${sep}${scheme ? `${scheme} ` : ''}${redactAuthValue(raw)}`;
         },
       )
-      .replace(
-        AUTH_TRAILING_PARAM_RE,
-        (_m, key: string, sep: string, raw: string) =>
-          `${key}${sep}${redactValue(raw)}`,
+      .replace(STRUCTURED_AUTH_CLAUSE_RE, (clause) =>
+        clause.replace(
+          AUTH_TRAILING_PARAM_RE,
+          (_m, key: string, sep: string, raw: string) =>
+            `${key}${sep}${redactValue(raw)}`,
+        ),
       )
       // Bare prose tokens must look like credentials: an English word after
       // "Basic"/"Bearer" ("Basic authentication failed") is not a secret.
@@ -191,7 +222,7 @@ export function redactDiagnosticText(value: string): string {
             : match,
       )
       .replace(
-        /([?&](?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|api[_-]?secret|client[_-]?secret|client[_-]?token|signing[_-]?secret|auth[_-]?token|session[_-]?token|session[_-]?id|token|secret|password|passwd|auth|key|sig|signature|x-amz-signature|x-goog-signature|x-amz-security-token)=)(?!\[REDACTED\])([^&\s'"#]+)/gi,
+        /((?:[?&]|%3f|%26)(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|api[_-]?secret|client[_-]?secret|client[_-]?token|signing[_-]?secret|auth[_-]?token|session[_-]?token|session[_-]?id|token|secret|password|passwd|auth|key|sig|signature|x-amz-signature|x-goog-signature|x-amz-security-token)(?:=|%3d))(?!\[REDACTED\])((?:(?!%26)[^&\s'"#])+)/gi,
         `$1${REDACTED}`,
       )
       .replace(
@@ -200,7 +231,7 @@ export function redactDiagnosticText(value: string): string {
           `${quote}${key}${quote}${sep}${redactValue(raw)}`,
       )
       .replace(
-        /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
+        /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{16,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
         REDACTED,
       )
   );
@@ -262,7 +293,6 @@ export function formatDaemonDiagnosticsSummary({
   overloadHint,
 }: DaemonDiagnosticsExportInput): string {
   const { daemon, runtime, security, limits } = report;
-  const fullDaemon = fullReport?.daemon;
   // Live fields must come from whichever report is newer, not from the full
   // report just because it exists — a degraded log writer shows up in the 5 s
   // summary long before the cached full report is refetched.
@@ -311,11 +341,11 @@ export function formatDaemonDiagnosticsSummary({
     const logParts = [
       logMode ? `mode=${logMode}` : null,
       logHealth ? `health=${logHealth}` : null,
-      fullDaemon?.logDroppedRecords !== undefined
-        ? `droppedRecords=${fullDaemon.logDroppedRecords}`
+      fresherDaemon.logDroppedRecords !== undefined
+        ? `droppedRecords=${fresherDaemon.logDroppedRecords}`
         : null,
-      fullDaemon?.logIssues && fullDaemon.logIssues.length > 0
-        ? `issues=${fullDaemon.logIssues.join(',')}`
+      fresherDaemon.logIssues && fresherDaemon.logIssues.length > 0
+        ? `issues=${fresherDaemon.logIssues.join(',')}`
         : null,
     ].filter(Boolean);
     lines.push(`Logging: ${logParts.join(', ')}`);

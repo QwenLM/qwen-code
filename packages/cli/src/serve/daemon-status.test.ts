@@ -2944,12 +2944,9 @@ function captureStatusRoute(base = makeOptions()) {
     getSupportedDeviceFlowProviders: () => [],
     deviceFlowRegistry: base.deviceFlowRegistry,
     sessionShellCommandEnabled: false,
-    getMetricsSeries: base.getMetricsSeries,
-    getSlowRoutes: base.getSlowRoutes,
-    getLoadAdmissionSnapshot: base.getLoadAdmissionSnapshot,
   });
   return {
-    poll: async (query: Record<string, unknown> = {}) => {
+    poll: async () => {
       let statusCode = 0;
       let body: Record<string, unknown> | undefined;
       const res = {
@@ -2962,7 +2959,7 @@ function captureStatusRoute(base = makeOptions()) {
           return this;
         },
       } as unknown as Response;
-      await routeHandler!({ query } as unknown as Request, res);
+      await routeHandler!({ query: {} } as unknown as Request, res);
       return { statusCode, body: body! };
     },
   };
