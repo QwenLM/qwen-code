@@ -99,6 +99,23 @@ describe('isDefinitelyRejectedPromptAdmission', () => {
     ).toBe(false);
   });
 
+  it('classifies explicit JSON-RPC rejections as definitely rejected', () => {
+    expect(
+      isDefinitelyRejectedPromptAdmission(
+        Object.assign(new Error('SESSION_SUBMISSION_UNRESOLVED'), {
+          rpcRejected: true,
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isDefinitelyRejectedPromptAdmission(
+        Object.assign(new Error('gateway timeout'), {
+          rpcRejected: false,
+        }),
+      ),
+    ).toBe(false);
+  });
+
   it('classifies aborts and transport errors as unknown', () => {
     expect(
       isDefinitelyRejectedPromptAdmission(

@@ -10,16 +10,15 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResul
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
+import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.ProjectedItem;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
-import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.core.RowMapper;
@@ -28,7 +27,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -320,11 +318,10 @@ final class AgentMessageProjection {
 
     List<MaterializationTarget> findMaterializationTargets(int limit) {
         return jdbc.query(
-                "SELECT s.tenant_id, s.session_id FROM ma_session s JOIN ma_event_stream p ON p.tenant_id = s.tenant_id AND p.session_id = s.session_id AND p.stream_kind = 'SESSION' AND p.stream_id = '' WHERE s.session_kind = 'PUBLIC' AND s.retired_at IS NULL AND s.status <> 'DELETED' AND p.is_projection_pending = TRUE ORDER BY p.gmt_modified ASC LIMIT ?",
-                (result, row) ->
-                        new MaterializationTarget(
-                                result.getString("tenant_id"), result.getString("session_id")),
-                limit);
+                "SELECT s.tenant_id, s.session_id FROM ma_session s JOIN ma_event_stream p ON p.tenant_id = s.tenant_id AND p.session_id = s.session_id AND p.stream_kind = 'SESSION' AND p.stream_id = '' WHERE s.session_kind = 'PUBLIC' AND s.retired_at IS NULL AND s.status <> 'DELETED' AND p.is_projection_pending = TRUE AND p.projection_due_at <= ? ORDER BY p.projection_due_at ASC, p.gmt_modified ASC LIMIT ?",
+                (result, row) -> new MaterializationTarget(
+                        result.getString("tenant_id"), result.getString("session_id")),
+                clock.millis(), limit);
     }
 
     MaterializationResult materializeNextBatch(String tenantId,
@@ -348,9 +345,10 @@ final class AgentMessageProjection {
             return new MaterializationResult(false, covered);
         }
         long expected = covered + 1;
-        Map<String, List<ItemPartRecord>> projectedParts = new LinkedHashMap<>();
+        Map<String, ProjectedItem> projectedParts = new LinkedHashMap<>();
         for (EventRecord event : events) {
             if (event.sequence() != expected) {
+                flushPending(tenantId, sessionId, projectedParts);
                 // A gap is permanent: every event appender allocates a sequence
                 // under the ma_event_stream lock this method already holds, so
                 // no missing sequence can still appear. Skipping ahead once
@@ -415,19 +413,16 @@ final class AgentMessageProjection {
         long nextCovered = events.get(events.size() - 1).sequence();
         long now = clock.millis();
         jdbc.update(
-                "UPDATE ma_event_stream SET covered_sequence = ?, gmt_modified = ?"
+                "UPDATE ma_event_stream SET covered_sequence = ?, projection_due_at = 0, gmt_modified = ?"
                     + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                nextCovered,
-                now,
-                tenantId,
-                sessionId);
+                nextCovered, now, tenantId, sessionId);
         return new MaterializationResult(true, nextCovered);
     }
 
-    void deferMaterializationTarget(String tenantId,
-            String sessionId) {
-        jdbc.update("UPDATE ma_event_stream SET gmt_modified = ? WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                clock.millis(), tenantId, sessionId);
+    void deferMaterializationTarget(String tenantId, String sessionId) {
+        long now = clock.millis();
+        jdbc.update("UPDATE ma_event_stream SET projection_due_at = ?, gmt_modified = ? WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
+                now, now, tenantId, sessionId);
     }
 
     void rebuildTurnText(String tenantId, String sessionId, String turnId, long now) {
@@ -438,25 +433,28 @@ final class AgentMessageProjection {
                         Long.class,
                         tenantId,
                         sessionId);
-        Map<String, List<ItemPartRecord>> parts = new LinkedHashMap<>();
+        Map<String, ProjectedItem> parts = new LinkedHashMap<>();
         jdbc.query(
-                "SELECT item_id, parts_json, body_resource_ref FROM ma_message WHERE tenant_id = ?"
+                "SELECT item_id, parts_json, body_resource_ref, revision FROM ma_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND item_role = 'assistant' AND"
                         + " item_type = 'message'",
                 (RowCallbackHandler)
                         row -> {
+                            String resourceRef = row.getString("body_resource_ref");
                             var retained =
                                     new ArrayList<>(
                                             readParts(
                                                     row.getString("parts_json"),
-                                                    row.getString("body_resource_ref"),
+                                                    resourceRef,
                                                     tenantId,
                                                     sessionId));
                             retained.removeIf(
                                     part ->
                                             "output_text".equals(part.type())
                                                     || "reasoning".equals(part.type()));
-                            parts.put(row.getString("item_id"), retained);
+                            parts.put(
+                                    row.getString("item_id"),
+                                    new ProjectedItem(retained, true, row.getLong("revision"), resourceRef));
                         },
                 tenantId,
                 sessionId,
@@ -487,24 +485,29 @@ final class AgentMessageProjection {
         var iterator = parts.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
-            List<ItemPartRecord> retained = entry.getValue();
+            ProjectedItem item = entry.getValue();
+            List<ItemPartRecord> retained = item.parts;
             if (retained.isEmpty()) {
-                String ownerRef = ManagedIdentityRefs.ref(
-                        ManagedIdentityRefs.OWNER_REF_BYTES,
-                        tenantId, sessionId, entry.getKey());
-                ManagedProjectionResourceCollector.release(jdbc, tenantId, sessionId, "MESSAGE", ownerRef);
-                jdbc.update(
-                        "DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ? AND owner_kind ="
-                                + " 'MESSAGE' AND owner_ref = ?",
-                        tenantId,
-                        sessionId,
-                        ManagedSchemaKeys.identity(ownerRef));
-                jdbc.update(
-                        "DELETE FROM ma_message WHERE tenant_id = ? AND session_id = ? AND item_id"
-                                + " = ?",
-                        tenantId,
-                        sessionId,
-                        entry.getKey());
+                if (item.exists) {
+                    if (item.bodyResourceRef != null) {
+                        String ownerRef = ManagedIdentityRefs.ref(
+                                ManagedIdentityRefs.OWNER_REF_BYTES,
+                                tenantId, sessionId, entry.getKey());
+                        ManagedProjectionResourceCollector.release(jdbc, tenantId, sessionId, "MESSAGE", ownerRef);
+                        jdbc.update(
+                                "DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ? AND owner_kind ="
+                                        + " 'MESSAGE' AND owner_ref = ?",
+                                tenantId,
+                                sessionId,
+                                ManagedSchemaKeys.identity(ownerRef));
+                    }
+                    jdbc.update(
+                            "DELETE FROM ma_message WHERE tenant_id = ? AND session_id = ? AND item_id"
+                                    + " = ?",
+                            tenantId,
+                            sessionId,
+                            entry.getKey());
+                }
                 iterator.remove();
                 continue;
             }
@@ -526,18 +529,7 @@ final class AgentMessageProjection {
                     default -> "failed";
                 };
             }
-            jdbc.update(
-                    "UPDATE ma_message SET first_sequence = ?, last_sequence = ?, gmt_create = ?,"
-                            + " gmt_modified = ?, item_status = ?, revision = revision + 1 WHERE"
-                            + " tenant_id = ? AND session_id = ? AND item_id = ?",
-                    first,
-                    last,
-                    created,
-                    updated,
-                    status,
-                    tenantId,
-                    sessionId,
-                    entry.getKey());
+            item.applyRebuild(turnId, first, last, created, updated, status);
         }
         flushParts(tenantId, sessionId, parts);
         jdbc.update(
@@ -549,24 +541,29 @@ final class AgentMessageProjection {
                 sessionId);
     }
 
-    void materializeEvent(EventRecord event, Map<String, List<ItemPartRecord>> projectedParts) {
+    void materializeEvent(EventRecord event, Map<String, ProjectedItem> projectedParts) {
         switch (event.type()) {
             case "turn.accepted", "item.input.added" -> materializeInput(event, projectedParts);
-            case "user_shell.completed" -> UserShellAdmission.materializeUserShellCompleted(this, event);
+            case "user_shell.completed" -> {
+                flushPending(event.tenantId(), event.sessionId(), projectedParts);
+                UserShellAdmission.materializeUserShellCompleted(this, event);
+            }
             case "item.output_text.delta" -> materializeText(event,
                     "output_text", projectedParts);
             case "item.reasoning.delta" -> materializeText(event,
                     "reasoning", projectedParts);
-            case "item.tool_call.updated", "item.tool_result.updated" -> materializeTool(event);
-            case "turn.completed", "turn.failed", "turn.cancelled" ->
-                    settleTurnItems(event);
+            case "item.tool_call.updated", "item.tool_result.updated" -> materializeTool(event, projectedParts);
+            case "turn.completed", "turn.failed", "turn.cancelled" -> {
+                flushPending(event.tenantId(), event.sessionId(), projectedParts);
+                settleTurnItems(event);
+            }
             default -> {
                 return;
             }
         }
     }
 
-    void materializeInput(EventRecord event, Map<String, List<ItemPartRecord>> projectedParts) {
+    void materializeInput(EventRecord event, Map<String, ProjectedItem> projectedParts) {
         List<Map<String, Object>> input = inputData(event.data().get("input"));
         if (input.isEmpty()) {
             input = storeRows.requireTurn(event.tenantId(), event.sessionId(),
@@ -575,6 +572,9 @@ final class AgentMessageProjection {
         String itemId = string(event.data().get("itemId"));
         if (itemId == null) {
             itemId = StoreModels.inputItemId(event.turnId());
+        }
+        if (projectedParts.containsKey(itemId)) {
+            flushPending(event.tenantId(), event.sessionId(), projectedParts);
         }
         upsertItem(event, itemId, "message", "user", "completed",
                 input.stream().anyMatch(block -> "image".equals(block.get("type")) || "resource".equals(block.get("type")))
@@ -616,7 +616,7 @@ final class AgentMessageProjection {
                 + digest.substring(0, Math.min(16, digest.length())) + ">";
     }
 
-    void materializeText(EventRecord event, String partType, Map<String, List<ItemPartRecord>> projectedParts) {
+    void materializeText(EventRecord event, String partType, Map<String, ProjectedItem> projectedParts) {
         String text = string(event.data().get("text"));
         if (text == null || text.isEmpty()) {
             return;
@@ -629,20 +629,22 @@ final class AgentMessageProjection {
         // last_sequence, whatever events sit between the two deltas — an
         // announcement row must not split an assistant message in two
         // (#13300 R3-3, symmetric with the write-side identity lookup).
-        List<ItemPartRecord> parts = projectedParts.computeIfAbsent(itemId,
-                key -> new ArrayList<>(partsForItem(event.tenantId(), event.sessionId(), key)));
-        String partId = event.contentPartId() != null ? event.contentPartId() : parts.stream()
+        ProjectedItem item = projectedParts.computeIfAbsent(itemId,
+                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key));
+        String partId = event.contentPartId() != null ? event.contentPartId() : item.parts.stream()
                 .filter(part -> partType.equals(part.type()))
                 .map(ItemPartRecord::partId).findFirst().orElseGet(() ->
                         EventIdentity.textPartId(event.turnId(), partType, event.sequence()));
-        upsertItem(event, itemId, "message", "assistant", "in_progress",
-                Map.of());
+        item.recordTextDelta(event);
         appendPart(event, itemId, partId, partType, text, projectedParts);
     }
 
-    void materializeTool(EventRecord event) {
+    void materializeTool(EventRecord event, Map<String, ProjectedItem> projectedParts) {
         String itemId = EventIdentity.toolItemId(event.turnId(),
                 event.sequence(), event.data());
+        if (projectedParts.containsKey(itemId)) {
+            flushPending(event.tenantId(), event.sessionId(), projectedParts);
+        }
         String sourceStatus = string(event.data().get("status"));
         // Protocol tokens must fold with Locale.ROOT: under a tr_TR default
         // locale "FAILED" becomes "faıled" and misses these arms.
@@ -724,19 +726,19 @@ final class AgentMessageProjection {
     }
 
     void replacePart(EventRecord event, String itemId,
-            String partId, String type, String text, Map<String, List<ItemPartRecord>> projectedParts) {
+            String partId, String type, String text, Map<String, ProjectedItem> projectedParts) {
         changePart(event, itemId, partId, type, text, false, projectedParts);
     }
 
     void appendPart(EventRecord event, String itemId,
-            String partId, String type, String text, Map<String, List<ItemPartRecord>> projectedParts) {
+            String partId, String type, String text, Map<String, ProjectedItem> projectedParts) {
         changePart(event, itemId, partId, type, text, true, projectedParts);
     }
 
     void changePart(EventRecord event, String itemId, String partId,
-            String type, String text, boolean append, Map<String, List<ItemPartRecord>> projectedParts) {
+            String type, String text, boolean append, Map<String, ProjectedItem> projectedParts) {
         List<ItemPartRecord> parts = projectedParts.computeIfAbsent(itemId,
-                key -> new ArrayList<>(partsForItem(event.tenantId(), event.sessionId(), key)));
+                key -> loadProjectedItem(event.tenantId(), event.sessionId(), key)).parts;
         int index = -1;
         for (int current = 0; current < parts.size(); current++) {
             if (partId.equals(parts.get(current).partId())) {
@@ -757,127 +759,17 @@ final class AgentMessageProjection {
         }
     }
 
-    void flushParts(
-            String tenantId, String sessionId, Map<String, List<ItemPartRecord>> projectedParts) {
-        for (var entry : projectedParts.entrySet()) {
-            String item = entry.getKey();
-            byte[] bytes =
-                    storeRows.writeJson(entry.getValue()).getBytes(StandardCharsets.UTF_8);
-            String ownerRef = ManagedIdentityRefs.ref(
-                    ManagedIdentityRefs.OWNER_REF_BYTES,
-                    tenantId, sessionId, item);
-            Map<String, Object> previous =
-                    jdbc.queryForMap(
-                            "SELECT revision, body_resource_ref FROM ma_message WHERE tenant_id = ?"
-                                    + " AND session_id = ? AND item_id = ?",
-                            tenantId,
-                            sessionId,
-                            item);
-            long revision = ((Number) previous.get("revision")).longValue();
-            if (previous.get("body_resource_ref") != null) {
-                ManagedProjectionResourceCollector.release(jdbc, tenantId, sessionId, "MESSAGE", ownerRef);
-            }
-            jdbc.update(
-                    "DELETE FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ? AND owner_kind ="
-                            + " 'MESSAGE' AND owner_ref = ?",
-                    tenantId,
-                    sessionId,
-                    ManagedSchemaKeys.identity(ownerRef));
-            String resource = null;
-            if (bytes.length > 64 * 1024) {
-                String digest = WorkspaceEvidenceResources.digest(bytes);
-                // The body resource id keeps its minted hash component: it is a
-                // bounded content identity, not an index key.
-                String ownerHash = ManagedSchemaKeys.key(
-                        ManagedSessionStore.sessionScopeKey(tenantId, sessionId), item);
-                String id = "message:" + ownerHash + ":" + revision + ":" + digest;
-                resource = ManagedIdentityRefs.resourceRef(tenantId, sessionId, id);
-                try {
-                    jdbc.update(
-                            "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create, last_verified_at) VALUES (?, ?, ?, 'managed-message-parts', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                            tenantId,
-                            sessionId,
-                            id,
-                            bytes.length,
-                            digest,
-                            bytes);
-                } catch (DuplicateKeyException duplicate) {
-                    List<Boolean> matching =
-                            jdbc.query(
-                                    "SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE",
-                                    (row, index) ->
-                                            tenantId.equals(row.getString("tenant_id"))
-                                                    && sessionId.equals(row.getString("session_id"))
-                                                    && id.equals(row.getString("resource_id"))
-                                                    && "managed-message-parts"
-                                                            .equals(row.getString("kind"))
-                                                    && row.getInt("schema_version") == 1
-                                                    && row.getLong("byte_length") == bytes.length
-                                                    && digest.equals(row.getString("sha256"))
-                                                    && Arrays.equals(
-                                                            bytes, row.getBytes("inline_bytes"))
-                                                    && "MYSQL_INLINE"
-                                                            .equals(row.getString("storage_kind"))
-                                                    && "REFERENCED".equals(row.getString("state"))
-                                                    && row.getString("deletion_operation_ref")
-                                                            == null
-                                                    && row.getString("publication_id") == null
-                                                    && row.getString("object_key") == null
-                                                    && row.getString("object_version_id") == null
-                                                    && row.getString("encryption_key_id") == null,
-                                    tenantId,
-                                    sessionId,
-                                    id);
-                    if (matching.size() != 1 || !matching.getFirst()) {
-                        throw new IllegalStateException(
-                                "Immutable message body identity differs.", duplicate);
-                    }
-                }
-                // The minted id embeds this Session's scope hash, so the same id
-                // under another scope means the immutable row was moved: the raw
-                // unique key no longer conflicts, but the identity still differs.
-                Integer foreign = jdbc.queryForObject(
-                        "SELECT COUNT(*) FROM ma_resource WHERE resource_id = ?"
-                                + " AND (tenant_id <> ? OR session_id <> ?)",
-                        Integer.class, id, tenantId, sessionId);
-                if (foreign != null && foreign > 0) {
-                    throw new IllegalStateException("Immutable message body identity differs.");
-                }
-                jdbc.update(
-                        "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id, resource_id, gmt_create) VALUES ('MESSAGE', ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
-                        ManagedSchemaKeys.identity(ownerRef),
-                        revision,
-                        tenantId,
-                        sessionId,
-                        id);
-            }
-            int changed =
-                    jdbc.update(
-                            "UPDATE ma_message SET parts_json = ?, body_resource_ref = ?"
-                                    + " WHERE tenant_id = ? AND session_id = ? AND item_id = ?",
-                            resource == null
-                                    ? new String(bytes, StandardCharsets.UTF_8)
-                                    : "[]",
-                            resource == null ? null : ManagedSchemaKeys.identity(resource),
-                            tenantId,
-                            sessionId,
-                            item);
-            if (changed != 1) {
-                throw new IllegalStateException("Message disappeared during locked projection.");
-            }
-        }
+    private void flushPending(String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
+        ProjectedMessageParts.flushPending(jdbc, storeRows, tenantId, sessionId, projectedParts);
     }
 
-    List<ItemPartRecord> partsForItem(String tenantId, String sessionId, String itemId) {
-        List<List<ItemPartRecord>> rows =
-                jdbc.query(
-                        "SELECT parts_json, body_resource_ref FROM ma_message WHERE tenant_id = ?"
-                                + " AND session_id = ? AND item_id = ?",
-                        (row, index) -> readParts(row.getString(1), row.getString(2), tenantId, sessionId),
-                        tenantId,
-                        sessionId,
-                        itemId);
-        return rows.isEmpty() ? List.of() : rows.getFirst();
+    void flushParts(
+            String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
+        ProjectedMessageParts.flush(jdbc, storeRows, tenantId, sessionId, projectedParts);
+    }
+
+    private ProjectedItem loadProjectedItem(String tenantId, String sessionId, String itemId) {
+        return ProjectedMessageParts.load(jdbc, this, tenantId, sessionId, itemId);
     }
 
     List<ItemPartRecord> readParts(String value, String resourceRef, String tenantId, String sessionId) {
