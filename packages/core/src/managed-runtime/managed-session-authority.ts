@@ -643,6 +643,7 @@ export class LocalManagedSessionAuthority {
     | {
         readonly key: string;
         readonly marker: ManagedSessionCommitMarker;
+        readonly commitDigest: string;
         readonly events: readonly ManagedSessionEvent[];
         readonly records: readonly unknown[];
         readonly branches: ReadonlySet<string>;
@@ -4090,10 +4091,8 @@ export class LocalManagedSessionAuthority {
       encoded.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8'), 0),
     );
 
-    const { marker, records, lastRecordUuid } = this.encodeTransaction(
-      command,
-      events,
-    );
+    const { marker, commitDigest, records, lastRecordUuid } =
+      this.encodeTransaction(command, events);
 
     for (const event of events) {
       await this.assertReaderFacingBody(event);
@@ -4104,7 +4103,11 @@ export class LocalManagedSessionAuthority {
     // Events first, marker last: a crash before the marker leaves the
     // transaction invisible rather than half applied.
     try {
-      await this.journal.appendTransaction(records);
+      await this.journal.appendTransaction(records, {
+        events,
+        marker,
+        commitDigest,
+      });
       this.lastRecordUuid = lastRecordUuid;
     } catch (cause) {
       if (
@@ -4134,6 +4137,7 @@ export class LocalManagedSessionAuthority {
         this.unsettledAppend = {
           key,
           marker,
+          commitDigest,
           events,
           records,
           branches,
@@ -4152,6 +4156,7 @@ export class LocalManagedSessionAuthority {
     return this.applyCommitted(
       key,
       marker,
+      commitDigest,
       events,
       branches,
       lastRecordUuid,
@@ -4167,6 +4172,7 @@ export class LocalManagedSessionAuthority {
   private applyCommitted(
     key: string,
     marker: ManagedSessionCommitMarker,
+    commitDigest: string,
     events: readonly ManagedSessionEvent[],
     branches: ReadonlySet<string>,
     lastRecordUuid: string,
@@ -4186,10 +4192,7 @@ export class LocalManagedSessionAuthority {
       this.recordRecoveryFacts(event, branches.has(event.eventId));
     }
     this.committed = marker.lastSequence;
-    this.lastMarkerDigest = managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    );
+    this.lastMarkerDigest = commitDigest;
     const receipt: ManagedSessionCommitReceipt = {
       transactionId: marker.transactionId,
       commandId: marker.commandId,
@@ -4345,7 +4348,11 @@ export class LocalManagedSessionAuthority {
     }
     if (outcome === 'absent') {
       try {
-        await this.journal.appendTransaction(pending.records);
+        await this.journal.appendTransaction(pending.records, {
+          events: pending.events,
+          marker: pending.marker,
+          commitDigest: pending.commitDigest,
+        });
       } catch (cause) {
         if (cause instanceof ManagedSessionAppendUnsettledError) throw cause;
         this.unsettledAppend = undefined;
@@ -4359,6 +4366,7 @@ export class LocalManagedSessionAuthority {
     return this.applyCommitted(
       pending.key,
       pending.marker,
+      pending.commitDigest,
       pending.events,
       pending.branches,
       pending.lastRecordUuid,
@@ -5068,6 +5076,11 @@ export class LocalManagedSessionAuthority {
       );
     }
 
+    const commitDigest = managedToolDigest(
+      marker,
+      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
+    );
+
     const records: unknown[] = [];
     let lastRecordUuid = this.lastRecordUuid;
     for (const event of events) {
@@ -5085,7 +5098,7 @@ export class LocalManagedSessionAuthority {
       lastRecordUuid,
     );
     records.push(final.record);
-    return { marker, records, lastRecordUuid: final.uuid };
+    return { marker, commitDigest, records, lastRecordUuid: final.uuid };
   }
 
   private createRecord(
