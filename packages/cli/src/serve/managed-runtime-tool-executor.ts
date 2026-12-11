@@ -933,8 +933,9 @@ export class ManagedToolExecutor {
 
   /**
    * Reads a single bounded chunk of a regular file inside the Session's
-   * Workspace directory without following symlinks or blocking on special
-   * files, for streaming deliverable uploads to the Session Store.
+   * Workspace directory for streaming deliverable uploads to the Session Store.
+   * Intentionally rejects any symlinked ancestor directory or target (stricter
+   * than the write path) and never blocks on special files.
    */
   async readDeliverableFileChunk(
     sessionId: string,
@@ -3176,7 +3177,12 @@ export class ManagedToolExecutor {
         const candidate = buildWorkspaceArtifactCandidateForDir(
           directory,
           params['file_path'],
-          { sizeBytes },
+          {
+            sizeBytes,
+            ...(typeof params['recordAsArtifact'] === 'boolean'
+              ? { recordAsArtifact: params['recordAsArtifact'] }
+              : {}),
+          },
         );
         if (candidate) {
           result = { ...result, artifacts: [candidate] };

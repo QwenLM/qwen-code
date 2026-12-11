@@ -550,4 +550,93 @@ describe('hosted-deliverable-publisher', () => {
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0]!.toString('utf8')).toBe('abc');
   });
+
+  it('handles tracked empty workspace files on updateOnly probes based on stored content_status and digest', async () => {
+    const emptySha = createHash('sha256').update(Buffer.alloc(0)).digest('hex');
+    let storedStatus: 'available' | 'none' = 'available';
+    let storedSha: string | undefined = emptySha;
+    const uploaded: Buffer[] = [];
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables() {
+        return {
+          turnId: 'turn-1',
+          deliverables: [
+            {
+              id: 'deliv_empty',
+              revision: 1,
+              storage: 'workspace',
+              content_status: storedStatus,
+              workspace_path: 'notes/empty.txt',
+              ...(storedSha ? { sha256: storedSha } : {}),
+            },
+          ],
+        };
+      },
+      async uploadDeliverableContent(req) {
+        const bytes = await collectBody(req.body);
+        uploaded.push(bytes);
+        storedStatus = 'available';
+        storedSha = createHash('sha256').update(bytes).digest('hex');
+        return {
+          id: req.deliverableId,
+          revision: 1,
+          storage: 'workspace',
+          content_status: 'available',
+          size_bytes: bytes.byteLength,
+          sha256: storedSha,
+        };
+      },
+    };
+    const readChunk: HostedDeliverableChunkReader = async (input) => ({
+      status: 'ok',
+      workspacePath: input.path,
+      sizeBytes: 0,
+      offset: 0,
+      bytesBase64: '',
+      eof: true,
+      fingerprint: 'fp-empty',
+    });
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    // Already available with matching empty-file sha256 -> skips redundant re-upload.
+    await publisher.publish(
+      {
+        promptId: 'prompt-1',
+        toolCallId: 'call-1',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [
+        {
+          title: 'empty.txt',
+          storage: 'workspace',
+          workspacePath: 'notes/empty.txt',
+          updateOnly: true,
+        },
+      ],
+    );
+    expect(uploaded).toHaveLength(0);
+
+    // Metadata-only row (content_status='none') -> uploads the 0-byte payload.
+    storedStatus = 'none';
+    storedSha = undefined;
+    await publisher.publish(
+      {
+        promptId: 'prompt-2',
+        toolCallId: 'call-2',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [
+        {
+          title: 'empty.txt',
+          storage: 'workspace',
+          workspacePath: 'notes/empty.txt',
+          updateOnly: true,
+        },
+      ],
+    );
+    expect(uploaded).toHaveLength(1);
+    expect(uploaded[0]!.byteLength).toBe(0);
+  });
 });
