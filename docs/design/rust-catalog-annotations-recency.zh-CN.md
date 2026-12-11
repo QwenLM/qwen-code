@@ -48,9 +48,9 @@
 
 ### 原生 catalog
 
-- 仅移除 annotation 触发的 `Err(())`，其他 fallback 条件保持不变。
-- 在 catalog 条目中携带原始 annotations，不在 Rust 实现其显示语义。
-- 在现有 `read_dir` 中按 session ID 记录 recency sidecar 候选。在现有原生 worker 中用 `open_regular_nofollow` 打开已发现的 sidecar，要求是不超过 4096 字节的常规文件，解析 `version: 1`，并且只接受可原样 round-trip 的 24 字符规范 ISO 时间戳。非法、超大、软链、缺失或不可读的 sidecar 都省略 `recencyAt`，不让整个转录条目失败。
+- 仅移除 annotation 触发的 `Err(())`；全空白 annotated prompt（可能投影为空串并继续读取后续用户记录或 title sidecar）、`inputAnnotations` 中含原始非法 UTF-8 字节，以及既有超 64 KiB 初始窗口单条记录等情况继续回退到 TypeScript。
+- 在 catalog 条目中携带合法 UTF-8 的原始 annotations，不在 Rust 实现其显示语义。
+- 在现有 `read_dir` 中按 session ID 记录 recency sidecar 候选。在现有原生 worker 中用 `open_regular_nofollow` 打开已发现的 sidecar，要求是不超过 4096 字节的常规文件，按数值 `version === 1` 校验并用迭代式 JSON 跳过器解析（支持 4096 字节内任意合法嵌套以及 `turnId`/未知键中的孤立代理，对齐 `JSON.parse`），并且只接受可原样 round-trip 的 24 字符规范 ECMAScript UTC ISO 时间戳（`0000`–`9999`，含闰年 `0000-02-29`）。非法、超大、软链、缺失或不可读的 sidecar 都省略 `recencyAt`，不让整个转录条目失败。
 
 ### TypeScript 原生适配层
 
@@ -66,7 +66,7 @@
 
 ## 兼容性与失败行为
 
-新增原生输出字段和 `SessionListItem.recencyAt` 都是可选的。缺失或畸形 recency 元数据等价于当前没有 sidecar。现有 TypeScript helper 会忽略的畸形 annotation 值不再强迫转录回退。recency sidecar 打开或解析失败绝不使本来合法的 catalog 行失效。
+新增原生输出字段和 `SessionListItem.recencyAt` 都是可选且增量的。在 S6 中，`SessionListItem.recencyAt` 有意仅由原生 catalog 路径填充（JavaScript 列表路径保持不变，留待 S1 消费）。Annotated 条目会使原生 stdout JSON 负载按原始 `displayText` 与 `inputAnnotations` 大小同比例增长，受既有头部扫描窗口约束，且在 `SessionListItem.prompt` 上仍截断回 200 code point。缺失或畸形 recency 元数据等价于当前没有 sidecar。合法 UTF-8 数组中可被现有 TypeScript helper 忽略的畸形 annotation 元素不再强迫转录回退；含非 UTF-8 字节的 annotations、全空白 annotated prompt 以及超出 64 KiB 初始窗口的记录保留既有回退行为。recency sidecar 打开或解析失败绝不使本来合法的 catalog 行失效。
 
 ## 验证计划
 

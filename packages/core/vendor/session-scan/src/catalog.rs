@@ -111,11 +111,16 @@ fn parse_system_payload(p: &mut JsonParser<'_>) -> Result<SystemPayloadFields, (
                 let start = p.i;
                 p.skip_value(2)?;
                 let annotations = &p.b[start..p.i];
-                out.input_annotations = (annotations.starts_with(b"[")
+                let non_empty_array = annotations.starts_with(b"[")
                     && annotations[1..annotations.len() - 1]
                         .iter()
-                        .any(|byte| !byte.is_ascii_whitespace()))
-                .then(|| annotations.to_vec());
+                        .any(|byte| !byte.is_ascii_whitespace());
+                if non_empty_array {
+                    std::str::from_utf8(annotations).map_err(|_| ())?;
+                    out.input_annotations = Some(annotations.to_vec());
+                } else {
+                    out.input_annotations = None;
+                }
             }
             _ => p.skip_value(2)?,
         }
@@ -570,6 +575,83 @@ fn is_recency_timestamp(value: &str) -> bool {
     day <= days[(month - 1) as usize]
 }
 
+fn is_json_number_one(raw: &[u8]) -> bool {
+    matches!(raw.first(), Some(b'-' | b'0'..=b'9'))
+        && std::str::from_utf8(raw)
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            == Some(1.0)
+}
+
+fn skip_json_value_iterative(p: &mut JsonParser<'_>) -> Result<(), ()> {
+    let mut stack: Vec<u8> = Vec::new();
+    'value: loop {
+        p.skip_ws();
+        match p.peek() {
+            Some(b'"') => p.skip_string()?,
+            Some(b'-' | b'0'..=b'9') => p.skip_number()?,
+            Some(b't') if p.b[p.i..].starts_with(b"true") => p.i += 4,
+            Some(b'f') if p.b[p.i..].starts_with(b"false") => p.i += 5,
+            Some(b'n') if p.b[p.i..].starts_with(b"null") => p.i += 4,
+            Some(b'[') => {
+                p.i += 1;
+                p.skip_ws();
+                if p.peek() == Some(b']') {
+                    p.i += 1;
+                } else {
+                    stack.push(b']');
+                    continue 'value;
+                }
+            }
+            Some(b'{') => {
+                p.i += 1;
+                p.skip_ws();
+                if p.peek() == Some(b'}') {
+                    p.i += 1;
+                } else {
+                    p.skip_string()?;
+                    p.expect_byte(b':')?;
+                    stack.push(b'}');
+                    continue 'value;
+                }
+            }
+            _ => return Err(()),
+        }
+        while let Some(&close) = stack.last() {
+            p.skip_ws();
+            match p.peek() {
+                Some(b',') => {
+                    p.i += 1;
+                    if close == b'}' {
+                        p.skip_string()?;
+                        p.expect_byte(b':')?;
+                    }
+                    continue 'value;
+                }
+                Some(c) if c == close => {
+                    p.i += 1;
+                    stack.pop();
+                }
+                _ => return Err(()),
+            }
+        }
+        return Ok(());
+    }
+}
+
+fn parse_recency_key(p: &mut JsonParser<'_>) -> Result<Option<String>, ()> {
+    p.skip_ws();
+    let start = p.i;
+    match p.parse_key() {
+        Ok(key) => Ok(Some(key)),
+        Err(()) => {
+            p.i = start;
+            p.skip_string()?;
+            Ok(None)
+        }
+    }
+}
+
 fn read_recency_sidecar(path: &Path) -> Option<String> {
     let (file, meta) = match open_regular_nofollow(path) {
         SafeOpen::Opened(file, meta) => (file, meta),
@@ -599,33 +681,41 @@ fn read_recency_sidecar(path: &Path) -> Option<String> {
         return None;
     }
     loop {
-        let key = p.parse_key().ok()?;
+        let key = parse_recency_key(&mut p).ok()?;
         p.expect_byte(b':').ok()?;
         p.skip_ws();
-        match key.as_str() {
-            "version" => {
+        match key.as_deref() {
+            Some("version") => {
                 let start = p.i;
-                p.skip_value(1).ok()?;
-                version_ok = trim_ascii(&bytes[start..p.i]) == b"1";
+                skip_json_value_iterative(&mut p).ok()?;
+                version_ok = is_json_number_one(trim_ascii(&bytes[start..p.i]));
             }
-            "recencyAt" => {
+            Some("recencyAt") => {
                 if p.peek() == Some(b'"') {
-                    recency_at = Some(p.parse_string().ok()?);
+                    let start = p.i;
+                    match p.parse_string() {
+                        Ok(s) => recency_at = Some(s),
+                        Err(()) => {
+                            p.i = start;
+                            p.skip_string().ok()?;
+                            recency_at = None;
+                        }
+                    }
                 } else {
                     recency_at = None;
-                    p.skip_value(1).ok()?;
+                    skip_json_value_iterative(&mut p).ok()?;
                 }
             }
-            "turnId" => {
+            Some("turnId") => {
                 if p.peek() == Some(b'"') {
-                    p.parse_string().ok()?;
+                    p.skip_string().ok()?;
                     turn_id_valid = true;
                 } else {
                     turn_id_valid = false;
-                    p.skip_value(1).ok()?;
+                    skip_json_value_iterative(&mut p).ok()?;
                 }
             }
-            _ => p.skip_value(1).ok()?,
+            _ => skip_json_value_iterative(&mut p).ok()?,
         }
         p.skip_ws();
         match p.peek() {
@@ -709,6 +799,12 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<(Option<String>, Opt
                 if !dt.is_empty() {
                     let annotations = rec.system_payload.input_annotations.clone();
                     let text = if annotations.is_some() {
+                        // A whitespace-only annotated prompt can project to "" in
+                        // TypeScript, which advances to a later user record or title
+                        // sidecar; fall back so the JS authority decides.
+                        if dt.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}') {
+                            return Err(());
+                        }
                         dt.clone()
                     } else {
                         cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)
@@ -1570,6 +1666,65 @@ mod tests {
         ] {
             fs::write(&path, contents).unwrap();
             assert_eq!(read_recency_sidecar(&path), None);
+        }
+    }
+
+    #[test]
+    fn whitespace_only_annotated_prompt_falls_back() {
+        let annotations = r#"[{"type":"reference","start":0,"end":3,"text":"   ","reference":{"id":"   "}}]"#;
+        for ws in ["   ", "\u{00A0}\u{FEFF}"] {
+            let line = format!(
+                r#"{{"type":"user","systemPayload":{{"displayText":"{ws}","inputAnnotations":{annotations}}}}}"#,
+            );
+            let records = vec![parse_record_line(line.as_bytes()).unwrap()];
+            assert!(extract_first_prompt(&records).is_err(), "{ws:?}");
+        }
+    }
+
+    #[test]
+    fn invalid_utf8_in_input_annotations_falls_back() {
+        let mut line = Vec::new();
+        line.extend_from_slice(
+            br#"{"type":"user","systemPayload":{"displayText":"hi","inputAnnotations":[{"label":""#,
+        );
+        line.extend_from_slice(&[0xff, 0xfe]);
+        line.extend_from_slice(br#""}]}}"#);
+        assert!(parse_record_line(&line).is_err());
+    }
+
+    #[test]
+    fn recency_reader_matches_js_json_version_nesting_and_surrogates() {
+        let dir = TestDir::new("recency-json-parity");
+        let path = dir.join("session.recency.json");
+        let ts = "2026-01-01T00:00:00.000Z";
+        let deep = format!(
+            r#"{{"version":1,"recencyAt":"{ts}","x":{}{}}}"#,
+            "[".repeat(300),
+            "]".repeat(300),
+        );
+        for valid in [
+            format!(r#"{{"version":1.0,"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":1e0,"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":1.00E+0,"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":0.1e1,"recencyAt":"{ts}"}}"#),
+            deep,
+            format!(r#"{{"version":1,"recencyAt":"{ts}","turnId":"\uD800"}}"#),
+            format!(r#"{{"\uD800":1,"version":1,"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":1,"recencyAt":"\uD800","recencyAt":"{ts}"}}"#),
+        ] {
+            fs::write(&path, &valid).unwrap();
+            assert_eq!(read_recency_sidecar(&path).as_deref(), Some(ts), "{valid}");
+        }
+        for invalid in [
+            format!(r#"{{"version":"1","recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":[1],"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":1,"recencyAt":"{ts}","x":[1,]}}"#),
+            format!(r#"{{"version":1,"recencyAt":"{ts}","x":{{"a":1,}}}}"#),
+            format!(r#"{{"version":1,"recencyAt":"{ts}","x":[1}}"#),
+            format!(r#"{{"version":1,"recencyAt":"{ts}","recencyAt":"\uD800"}}"#),
+        ] {
+            fs::write(&path, &invalid).unwrap();
+            assert_eq!(read_recency_sidecar(&path), None, "{invalid}");
         }
     }
 

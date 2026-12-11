@@ -273,5 +273,154 @@ describe.skipIf(!hasLocalScanner)(
         expect(rust.catalogReadFallbacks).toBe(0);
       },
     );
+
+    it('falls back on whitespace-only annotated prompts so later prompts and title sidecars match JS', async () => {
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const wsAnnotations = [reference('   ', 0, { id: '   ' })];
+
+      const twoPromptId = '22222222-1111-4111-8111-111111111111';
+      fs.writeFileSync(
+        path.join(chatsDir, `${twoPromptId}.jsonl`),
+        [
+          {
+            type: 'user',
+            uuid: 'u1',
+            parentUuid: null,
+            cwd: root,
+            sessionId: twoPromptId,
+            timestamp: '2026-12-03T00:00:00.000Z',
+            systemPayload: {
+              displayText: '   ',
+              inputAnnotations: wsAnnotations,
+            },
+          },
+          {
+            type: 'user',
+            uuid: 'u2',
+            parentUuid: 'u1',
+            cwd: root,
+            sessionId: twoPromptId,
+            timestamp: '2026-12-03T00:00:01.000Z',
+            systemPayload: { displayText: 'Second user prompt' },
+          },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join('\n') + '\n',
+      );
+
+      const titledId = '33333333-1111-4111-8111-111111111111';
+      fs.writeFileSync(
+        path.join(chatsDir, `${titledId}.jsonl`),
+        [
+          {
+            type: 'user',
+            uuid: 'u1',
+            parentUuid: null,
+            cwd: root,
+            sessionId: titledId,
+            timestamp: '2026-12-03T00:00:02.000Z',
+            systemPayload: {
+              displayText: '   ',
+              inputAnnotations: wsAnnotations,
+            },
+          },
+          {
+            type: 'system',
+            subtype: 'custom_title',
+            uuid: 's1',
+            parentUuid: 'u1',
+            cwd: root,
+            sessionId: titledId,
+            timestamp: '2026-12-03T00:00:03.000Z',
+            systemPayload: { customTitle: 'Explicit Title', source: 'manual' },
+          },
+        ]
+          .map((record) => JSON.stringify(record))
+          .join('\n') + '\n',
+      );
+      fs.writeFileSync(
+        path.join(chatsDir, `${titledId}.title.json`),
+        JSON.stringify({
+          version: 1,
+          displayName: 'Sidecar Prompt Label',
+          source: 'prompt',
+          updatedAt: '2026-12-03T00:00:04.000Z',
+        }),
+      );
+
+      const js = await listWithMode(false);
+      const rust = await listWithMode(true);
+      expectExistingFieldsToMatch(js, rust);
+      expect(rust.catalogReadFallbacks).toBe(2);
+      expect(
+        rust.items.find((item) => item.sessionId === twoPromptId)?.prompt,
+      ).toBe('Second user prompt');
+      expect(
+        rust.items.find((item) => item.sessionId === titledId)?.prompt,
+      ).toBe('Sidecar Prompt Label');
+    });
+
+    it('falls back cleanly when raw invalid UTF-8 appears inside inputAnnotations', async () => {
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const sessionId = '44444444-1111-4111-8111-111111111111';
+      const prefix = Buffer.from(
+        `{"type":"user","uuid":"u1","parentUuid":null,"cwd":${JSON.stringify(root)},"sessionId":"${sessionId}","timestamp":"2026-12-03T00:00:00.000Z","systemPayload":{"displayText":"hello","inputAnnotations":[{"type":"reference","start":0,"end":5,"text":"hello","reference":{"id":"x","label":"bad`,
+        'utf8',
+      );
+      const suffix = Buffer.from('"}}]}}\n', 'utf8');
+      fs.writeFileSync(
+        path.join(chatsDir, `${sessionId}.jsonl`),
+        Buffer.concat([prefix, Buffer.from([0xff, 0xfe]), suffix]),
+      );
+
+      const native = await scanCatalogWithRust(chatsDir, { maxFiles: 100 });
+      expect(native?.entries[0]?.status).toBe('fallback');
+
+      const js = await listWithMode(false);
+      const rust = await listWithMode(true);
+      expectExistingFieldsToMatch(js, rust);
+      expect(rust.catalogReadFallbacks).toBe(1);
+    });
+
+    it.each([
+      ['numeric 1.0', `{"version":1.0,"recencyAt":"${RECENCY_AT}"}`],
+      ['numeric 1e0', `{"version":1e0,"recencyAt":"${RECENCY_AT}"}`],
+      ['numeric 1.00E+0', `{"version":1.00E+0,"recencyAt":"${RECENCY_AT}"}`],
+      [
+        'deeply nested unknown field (300 levels)',
+        `{"version":1,"recencyAt":"${RECENCY_AT}","x":${'['.repeat(300)}${']'.repeat(300)}}`,
+      ],
+      [
+        'lone surrogate in turnId',
+        `{"version":1,"recencyAt":"${RECENCY_AT}","turnId":"\\uD800"}`,
+      ],
+      [
+        'lone surrogate in unknown key',
+        `{"\\uD800":1,"version":1,"recencyAt":"${RECENCY_AT}"}`,
+      ],
+      [
+        'overwritten lone-surrogate recencyAt',
+        `{"version":1,"recencyAt":"\\uD800","recencyAt":"${RECENCY_AT}"}`,
+      ],
+    ])(
+      'matches JS JSON.parse recency acceptance for %s',
+      async (_label, contents) => {
+        const sessionId = '55555555-1111-4111-8111-111111111111';
+        writeSession(sessionId, { displayText: 'recency-json-parity' });
+        const chatsDir = service.getChatsDirForArchiveState('active');
+        fs.writeFileSync(
+          path.join(chatsDir, `${sessionId}.recency.json`),
+          contents,
+        );
+
+        const js = await listWithMode(false);
+        const rust = await listWithMode(true);
+        expectExistingFieldsToMatch(js, rust);
+        expect(rust.items[0]?.recencyAt).toBe(RECENCY_AT);
+        expect(rust.catalogReadFallbacks).toBe(0);
+      },
+    );
   },
 );

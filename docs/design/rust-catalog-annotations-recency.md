@@ -48,9 +48,9 @@ This is additive to the native protocol: older JavaScript consumers still see th
 
 ### Native catalog
 
-- Remove only the annotation-triggered `Err(())`. Other fallback conditions remain unchanged.
-- Carry raw annotations through the catalog entry without implementing their display semantics in Rust.
-- During the existing `read_dir` pass, remember recency sidecar candidates by session ID. In the existing native worker, open a discovered sidecar with `open_regular_nofollow`, require a regular file no larger than 4096 bytes, parse `version: 1`, and accept only a canonical 24-character ISO timestamp whose round trip is identical. Invalid, oversized, symlink, missing, or unreadable sidecars omit `recencyAt` rather than failing the transcript entry.
+- Remove only the annotation-triggered `Err(())`, while continuing to fall back on whitespace-only annotated prompts (which can project to `""` and advance to a later user prompt or title sidecar), raw non-UTF-8 bytes inside `inputAnnotations`, and existing oversized single-record windows (> 64 KiB initial window).
+- Carry valid UTF-8 raw annotations through the catalog entry without implementing their display semantics in Rust.
+- During the existing `read_dir` pass, remember recency sidecar candidates by session ID. In the existing native worker, open a discovered sidecar with `open_regular_nofollow`, require a regular file no larger than 4096 bytes, parse numeric `version === 1` with iterative JSON skipping (supporting arbitrary valid nesting within 4096 bytes and lone surrogates in `turnId`/unknown keys like `JSON.parse`), and accept only a canonical 24-character ECMAScript UTC ISO timestamp (`0000`–`9999`, including leap year `0000-02-29`) whose `Date.parse`/`toISOString` round trip is identical. Invalid, oversized, symlink, missing, or unreadable sidecars omit `recencyAt` rather than failing the transcript entry.
 
 ### Native TypeScript adapter
 
@@ -66,7 +66,7 @@ This is additive to the native protocol: older JavaScript consumers still see th
 
 ## Compatibility and failure behavior
 
-The new native output fields and `SessionListItem.recencyAt` are optional. Missing or malformed recency metadata is equivalent to today's absent sidecar. A malformed annotation value that the existing TypeScript helper would ignore does not force a transcript fallback. Failure to open or parse a recency sidecar never invalidates an otherwise valid catalog row.
+The new native output fields and `SessionListItem.recencyAt` are optional and additive. In S6, `SessionListItem.recencyAt` is intentionally populated only on the native catalog path (the JavaScript list path remains unchanged until S1 consumes it). Annotated entries increase the native stdout JSON payload proportionally to their raw `displayText` and `inputAnnotations`, bounded by the existing head scan window and truncated back to 200 code points on `SessionListItem.prompt`. Missing or malformed recency metadata is equivalent to today's absent sidecar. A malformed annotation element inside a valid UTF-8 array that the existing TypeScript helper would ignore does not force a transcript fallback; non-UTF-8 annotation bytes, whitespace-only annotated prompts, and records exceeding the 64 KiB initial window retain their fallback behavior. Failure to open or parse a recency sidecar never invalidates an otherwise valid catalog row.
 
 ## Validation plan
 
