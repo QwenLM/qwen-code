@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,12 +32,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 class JournalLockContractTest {
-    private static final String TENANT = "journal-tenant";
-    private static final String SESSION = "journal-session";
-    private static final String TOKEN = "a".repeat(32);
+    static final String TENANT = "journal-tenant";
+    static final String SESSION = "journal-session";
+    static final String TOKEN = "a".repeat(32);
     protected StoreLockTrace trace;
     private JdbcManagedSessionStore raw;
-    private JdbcManagedSessionStore proxy;
+    JdbcManagedSessionStore proxy;
     private TransactionTemplate transactions;
     private int notifications;
 
@@ -144,6 +145,7 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
     }
 
     @Test
@@ -193,6 +195,7 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
     }
 
     @Test
@@ -212,18 +215,148 @@ class JournalLockContractTest {
     }
 
     @Test
-    void approvalSelectionLocksItsSessionRowOnce() {
+    void approvalSelectionReadsOneStatementWithoutATransaction() {
         var jdbc = new ManagedSchemaJdbcTemplate(trace);
         jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace' WHERE tenant_id = ?", TENANT);
         trace.clear();
         var selection = proxy.approvalSelection(TENANT, SESSION, TOKEN,
                 new AuthorizeLifecycleRequest("workspace", "writer", 1));
         assertThat(selection).containsEntry("mode", "yolo").containsEntry("revision", 0L);
-        var statements = trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
-                .map(StoreLockTrace.Event::sql).toList();
-        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session ") && sql.contains("for update"))
-                .hasSize(1);
-        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .singleElement().satisfies(event -> {
+                    assertThat(event.autoCommit()).isTrue();
+                    assertThat(event.sql()).doesNotContain("for update");
+                });
+    }
+
+    @Test
+    void readOnlyAuthorizationAuthenticatesInOneStatementWithoutATransaction() {
+        proxy.authorizeOrdinaryReadOnly(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(trace.events()).noneMatch(event -> event.phase() == StoreLockTrace.Phase.BEGIN);
+        assertThat(trace.events()).filteredOn(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .singleElement().satisfies(event -> {
+                    assertThat(event.autoCommit()).isTrue();
+                    assertThat(event.sql()).doesNotContain("for update");
+                });
+
+        trace.clear();
+        assertThatThrownBy(() -> proxy.authorizeOrdinaryReadOnly(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1, "legacy-close")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("invalid_managed_session_store_request"));
+        assertThat(trace.events()).isEmpty();
+    }
+
+    @Test
+    void readOnlyAuthorizationChecksPlacementClaimDrainConfigRetirementHeadAndWriter() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace', retired_at = 1"
+                + " WHERE tenant_id = ?", TENANT);
+        place(jdbc, "ACTIVE");
+        jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, operation_id, operation_kind,"
+                + " tenant_id, session_id, target_kind, target_id, request_digest, lifecycle_protocol_version,"
+                + " request_json, state, phase, gmt_create, gmt_modified) VALUES (?, 'SESSION', ?, 'op-v2', 'CLOSE',"
+                + " ?, ?, 'SESSION', ?, 'digest', 2, '{}', 'RUNNING', 'DRAINING', 1, 1)",
+                ManagedSchemaKeys.identity("op-v2"), ManagedSchemaKeys.identity(SESSION),
+                TENANT, SESSION, ManagedSchemaKeys.identity(SESSION));
+        jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, domain, record_id, revision,"
+                + " record_resource_id, gmt_create, record_kind, settled_at) VALUES (?, 'workspace', ?,"
+                + " 'config_install', ?, 1, 'res-config', 1, 'DOMAIN', NULL)",
+                TENANT, SESSION, ManagedMcpSettings.RECORD_ID);
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING', workspace_id = 'other', writer_lease_until = 1"
+                + " WHERE tenant_id = ?", TENANT);
+
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "writer_credential_invalid");
+        jdbc.update("UPDATE ma_session SET harness_instance_id = NULL, harness_owner_boot_id = NULL,"
+                + " harness_placement_epoch = 0, harness_placement_state = 'UNASSIGNED' WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "workspace_lifecycle_claim_fenced");
+        jdbc.update("DELETE FROM ma_operation WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "managed_session_lifecycle_active");
+        jdbc.update("UPDATE ma_session_head SET head_kind = 'HARNESS', journal_revision = NULL,"
+                + " committed_sequence = NULL, writer_generation = NULL, activation_epoch = NULL"
+                + " WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "managed_session_lifecycle_active");
+        jdbc.update("UPDATE ma_session_head SET phase = 'OPEN' WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "session_config_recovery_required");
+        jdbc.update("UPDATE ma_session_record SET settled_at = 2 WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "tool_output_session_retired");
+        jdbc.update("UPDATE ma_session SET retired_at = NULL WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "managed_session_not_found");
+        jdbc.update("UPDATE ma_session_head SET head_kind = 'MANAGED_SESSION', journal_revision = 0,"
+                + " committed_sequence = 0, writer_generation = 1, activation_epoch = 0 WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "managed_session_not_found");
+        jdbc.update("UPDATE ma_session_head SET workspace_id = 'workspace' WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "writer", "managed_session_writer_conflict");
+        jdbc.update("UPDATE ma_session_head SET writer_lease_until = " + ManagedSchemaTime.SQL_NOW
+                + " + 60000 WHERE tenant_id = ?", TENANT);
+        readOnlyAndApprovalRefused(proxy, TOKEN, "other", "managed_session_writer_conflict");
+
+        proxy.authorizeOrdinaryReadOnly(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(proxy.approvalSelection(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1)))
+                .containsEntry("mode", "yolo").containsEntry("revision", 0L);
+    }
+
+    @Test
+    void approvalSelectionHandlesMissingSessionRowAndPermissionRules() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace',"
+                + " selected_approval_mode = 'auto-edit', approval_revision = 2,"
+                + " permission_rules_json = ? WHERE tenant_id = ?",
+                "{\"allow\":[\"Read\"],\"ask\":[],\"deny\":[]}", TENANT);
+        var selection = proxy.approvalSelection(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(selection).containsEntry("mode", "auto-edit").containsEntry("revision", 2L)
+                .containsKey("permissionRules");
+
+        jdbc.update("UPDATE ma_session SET permission_rules_json = '{bad' WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(() -> proxy.approvalSelection(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("approval_selection_conflict"));
+
+        jdbc.update("DELETE FROM ma_session WHERE tenant_id = ?", TENANT);
+        trace.clear();
+        assertThat(proxy.approvalSelection(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1))).isNull();
+        proxy.authorizeOrdinaryReadOnly(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session WHERE tenant_id = ?",
+                Integer.class, TENANT)).isZero();
+    }
+
+    @Test
+    void readOnlyAuthorizationRequiresTheCurrentPlacement() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace' WHERE tenant_id = ?", TENANT);
+        var properties = new ManagedAgentProperties();
+        properties.getSessionStore().setBindingKey("k".repeat(32));
+        var credentials = new WriterCredentialPolicy(properties);
+        var bound = VerificationFixtures.managedSessionStore(jdbc, new JdbcManagedExtensionRecordStore(jdbc),
+                null, null, null, null, null, null, credentials);
+        String token = credentials.issue(TENANT, "workspace", SESSION, "instance", "writer", 3);
+        jdbc.update("UPDATE ma_session_head SET lease_token_hash = ? WHERE tenant_id = ?",
+                JournalFencing.tokenHash(token), TENANT);
+
+        readOnlyAndApprovalRefused(bound, token, "writer", "harness_placement_changed");
+        place(jdbc, "ACTIVE");
+        bound.authorizeOrdinaryReadOnly(TENANT, SESSION, token,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(bound.approvalSelection(TENANT, SESSION, token,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1))).containsEntry("mode", "yolo");
+        readOnlyAndApprovalRefused(bound, token, "other", "harness_placement_changed");
+        readOnlyAndApprovalRefused(bound, credentials.issue(TENANT, "workspace", SESSION, "instance", "writer", 2),
+                "writer", "writer_credential_invalid");
+        place(jdbc, "QUIESCING");
+        bound.authorizeOrdinaryReadOnly(TENANT, SESSION, token,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(bound.approvalSelection(TENANT, SESSION, token,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1))).containsEntry("mode", "yolo");
+        place(jdbc, "RELEASED");
+        readOnlyAndApprovalRefused(bound, token, "writer", "harness_placement_released");
     }
 
     @Test
@@ -481,6 +614,17 @@ class JournalLockContractTest {
 
     private static long authenticateIngest(JdbcManagedSessionStore store, String token, String writer, boolean sealed) {
         return store.authenticateEventIngest(TENANT, SESSION, token, "workspace", writer, 1, sealed);
+    }
+
+    private static void readOnlyAndApprovalRefused(JdbcManagedSessionStore store, String token, String writer,
+            String code) {
+        var request = new AuthorizeLifecycleRequest("workspace", writer, 1);
+        assertThatThrownBy(() -> store.authorizeOrdinaryReadOnly(TENANT, SESSION, token, request))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(code));
+        assertThatThrownBy(() -> store.approvalSelection(TENANT, SESSION, token, request))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(code));
     }
 
     private static void ingestRefused(JdbcManagedSessionStore store, String token, String writer, boolean sealed,

@@ -19,7 +19,10 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
-import { encodeSessionTranscriptCursor } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+  encodeSessionTranscriptCursor,
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { SessionTranscriptCursorState } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   APPROVAL_MODES,
@@ -71,7 +74,10 @@ import {
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
-import type { SessionArtifactInput } from '@qwen-code/acp-bridge/sessionArtifacts';
+import {
+  normalizeSessionArtifactListFilter,
+  type SessionArtifactInput,
+} from '@qwen-code/acp-bridge/sessionArtifacts';
 import {
   SESSION_ATTACHMENT_CHUNK_BYTES,
   SessionAttachmentUploadError,
@@ -158,7 +164,10 @@ import {
   BtwStreamRequests,
   streamBtwSnapshots,
 } from '../btw-stream.js';
-import type { SendBridgeError } from '../server/error-response.js';
+import {
+  errorMessage,
+  type SendBridgeError,
+} from '../server/error-response.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import {
   registerAgentTranscriptRoute,
@@ -9575,14 +9584,27 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        res
-          .status(200)
-          .json(
-            await runtime.bridge.getSessionArtifacts(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-            ),
-          );
+        try {
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: req.query['turnId'],
+            turnIds: req.query['turnIds'],
+          });
+          res
+            .status(200)
+            .json(
+              await runtime.bridge.getSessionArtifacts(
+                sessionId,
+                clientId !== undefined ? { clientId } : undefined,
+                filter,
+              ),
+            );
+        } catch (err) {
+          if (sendArtifactValidationError(res, err)) return;
+          sendBridgeError(res, err, {
+            route: 'GET /session/:id/artifacts',
+            sessionId,
+          });
+        }
       },
       { cwdBound: true },
     ),
@@ -9660,6 +9682,7 @@ export function registerSessionRoutes(
             clientRetained: body[
               'clientRetained'
             ] as SessionArtifactInput['clientRetained'],
+            turnId: body['turnId'] as SessionArtifactInput['turnId'],
           };
           const result = await runtime.bridge.addSessionArtifact(
             sessionId,
@@ -12838,7 +12861,12 @@ export function registerSessionRoutes(
               daemonLog,
               materializeLiveConversationDirectory:
                 deps.materializeLiveConversationDirectory,
-              historyPageSize: undefined,
+              // Request a bounded recent replay page rather than unpaged
+              // full-history replay: unpaged loads reject transcripts above the
+              // 256 MiB all-replay cap even though this route returns no replay
+              // payload, while a bounded page still seeds recent history and a
+              // pagination anchor for clients attaching during continuation.
+              historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
               liveReplayMode: undefined,
               compactedReplayMode: undefined,
               clientId: undefined,
@@ -13026,7 +13054,7 @@ export function registerSessionRoutes(
             };
           }
           daemonLog?.error(
-            error instanceof Error ? error.message : String(error),
+            errorMessage(error),
             error instanceof Error ? error : undefined,
             {
               route,

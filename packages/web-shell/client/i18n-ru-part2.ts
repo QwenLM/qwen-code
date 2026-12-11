@@ -759,7 +759,7 @@ export const RU_PART2: Record<
   'daemon.runtime.channelDown': 'недоступен',
   'daemon.runtime.startingUp': 'Runtime запускается...',
   'daemon.runtime.startFailed': 'Не удалось запустить Runtime',
-  'daemon.runtime.channelWorker': 'Воркер канала',
+  'daemon.runtime.channelWorker': 'Воркер каналов сообщений',
   'daemon.runtime.channelWorkerRestarts': 'Перезапуски воркера',
   'daemon.runtime.memory': 'Память (RSS / куча)',
   'daemon.transport.title': 'Транспорт',
@@ -840,6 +840,12 @@ export const RU_PART2: Record<
   'daemon.charts.tokensIn': 'Вход',
   'daemon.charts.tokensOut': 'Выход',
   'daemon.charts.peak': 'пик',
+  'daemon.charts.syncBarLabel': 'Синхронизированная шкала времени',
+  'daemon.charts.syncLive': 'В реальном времени',
+  'daemon.charts.syncComparing': 'Сравнение',
+  'daemon.charts.syncPinned': 'Закреплено',
+  'daemon.charts.syncHint': 'Наведите или коснитесь графика для синхронизации',
+  'daemon.charts.syncClear': 'Сбросить',
   'daemon.charts.concurrency.help':
     'Живая нагрузка на каждой выборке: промпты, которые выполняются сейчас, промпты в очереди (приняты, но ещё не отправлены) и активные сессии. Рост очереди выше активных — это обратное давление.',
   'daemon.charts.requests.help':

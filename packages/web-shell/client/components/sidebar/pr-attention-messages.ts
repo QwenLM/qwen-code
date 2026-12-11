@@ -34,6 +34,8 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrBehindBase': 'Branch behind base',
   'sidebar.sessionPrMergeBlocked': 'Blocked by merge rules',
   'sidebar.sessionPrApproved': 'Approved',
+  'sidebar.sessionPrApprovedCount': (v) => `Approved (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrApprovedMore': (v) => `+${v?.['count'] ?? 0} more`,
   'sidebar.sessionPrChangesRequested': 'Changes requested',
   'sidebar.sessionPrReviewRequired': 'Review required',
   'sidebar.sessionPrNewComment': 'New comment',
@@ -48,6 +50,9 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrRemoteUpdate': 'Remote commits updated',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `Remote head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `Synced ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'Other PRs',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `Merged / closed PRs (${v?.['count'] ?? 0})`,
 };
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -73,6 +78,8 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrBehindBase': '分支落后于目标分支',
   'sidebar.sessionPrMergeBlocked': '被合并规则阻断',
   'sidebar.sessionPrApproved': '已批准',
+  'sidebar.sessionPrApprovedCount': (v) => `已批准（${v?.['count'] ?? 0}）`,
+  'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.['count'] ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待评审',
   'sidebar.sessionPrNewComment': '有新评论',
@@ -85,6 +92,9 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRemoteUpdate': '远端有新提交',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `远端提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `同步于 ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': '其他 PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `已合入 / 已关闭 PR（${v?.['count'] ?? 0}）`,
 };
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -111,6 +121,8 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrBehindBase': 'Ветка отстаёт от базовой',
   'sidebar.sessionPrMergeBlocked': 'Заблокировано правилами слияния',
   'sidebar.sessionPrApproved': 'Одобрено',
+  'sidebar.sessionPrApprovedCount': (v) => `Одобрено (${v?.['count'] ?? 0})`,
+  'sidebar.sessionPrApprovedMore': (v) => `и ещё ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrChangesRequested': 'Требуются правки',
   'sidebar.sessionPrReviewRequired': 'Требуется ревью',
   'sidebar.sessionPrNewComment': 'Новый комментарий',
@@ -127,4 +139,7 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `Удалённый head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `Синхронизировано ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'Другие PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `Слитые и закрытые PR (${v?.['count'] ?? 0})`,
 };
