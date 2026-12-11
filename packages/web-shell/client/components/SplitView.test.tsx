@@ -533,8 +533,9 @@ describe('SplitView', () => {
       pendingButton.textContent,
     );
     expect(
-      container!.querySelector('[data-testid="split-view-pending-status"]')
-        ?.textContent,
+      container!.querySelector(
+        '[role="status"][data-testid="split-view-pending-status"]',
+      )?.textContent,
     ).toBe('2 awaiting input');
     act(() => pendingButton.click());
     expect(panes()[1].getAttribute('data-maximized')).toBe('true');
@@ -716,8 +717,9 @@ describe('SplitView', () => {
       panes()[1].closest('[data-pane-session-id]'),
     );
     expect(
-      container!.querySelector('[data-testid="split-view-pending-status"]')
-        ?.textContent,
+      container!.querySelector(
+        '[role="status"][data-testid="split-view-pending-status"]',
+      )?.textContent,
     ).toBe('');
   });
 
@@ -743,8 +745,9 @@ describe('SplitView', () => {
       )?.textContent,
     ).toBe('1 awaiting input');
     expect(
-      container!.querySelector('[data-testid="split-view-pending-status"]')
-        ?.textContent,
+      container!.querySelector(
+        '[role="status"][data-testid="split-view-pending-status"]',
+      )?.textContent,
     ).toBe('1 awaiting input');
     expect(onPendingPanesChange).toHaveBeenLastCalledWith(['s1']);
   });

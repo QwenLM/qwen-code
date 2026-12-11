@@ -280,4 +280,50 @@ describe('useSplitLayout hook', () => {
     act(() => hook.latest().resetWeights());
     expect(hook.latest().weights).toEqual({ s1: 1, s2: 1, s3: 1 });
   });
+
+  it('re-applies the pane floor when a pane is added after a floor drag', () => {
+    const hook = mountHook(['s1', 's2']);
+    // Park the right pane exactly on the 300px floor before the third arrives.
+    act(() => hook.latest().jumpDividerExtreme(0, 'max', 1180));
+    expect(hook.latest().weights.s2).toBeLessThan(1);
+
+    hook.rerender(['s1', 's2', 's3']);
+    const added = hook.latest().weights;
+    for (const id of ['s1', 's2', 's3']) {
+      expect(Number.isFinite(added[id])).toBe(true);
+      expect((added[id]! / 3) * 1180).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+    expect((added.s1 ?? 0) + (added.s2 ?? 0) + (added.s3 ?? 0)).toBeCloseTo(
+      3,
+      6,
+    );
+
+    // Mirror case: removing a tuned pane cannot strand a survivor below floor.
+    act(() => hook.latest().jumpDividerExtreme(1, 'min', 1180));
+    hook.rerender(['s1', 's3']);
+    const removed = hook.latest().weights;
+    for (const id of ['s1', 's3']) {
+      expect((removed[id]! / 2) * 1180).toBeGreaterThanOrEqual(
+        SPLIT_MIN_PANE_WIDTH_PX,
+      );
+    }
+  });
+
+  it('narrows the left pane on a negative keyboard nudge direction', () => {
+    const hook = mountHook(['s1', 's2', 's3']);
+    act(() => hook.latest().nudgeDivider(0, 1, 1220));
+    const widened = hook.latest().weights;
+    expect(widened.s1).toBeGreaterThan(1);
+    expect(widened.s2).toBeLessThan(1);
+
+    const negative = mountHook(['s1', 's2', 's3']);
+    act(() => negative.latest().nudgeDivider(0, -1, 1220));
+    const narrowed = negative.latest().weights;
+    expect(narrowed.s1).toBeLessThan(1);
+    expect(narrowed.s2).toBeGreaterThan(1);
+    expect(narrowed.s1).toBeCloseTo(2 - widened.s1!, 6);
+    expect(narrowed.s2).toBeCloseTo(2 - widened.s2!, 6);
+  });
 });

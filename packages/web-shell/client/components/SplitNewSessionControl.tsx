@@ -69,6 +69,14 @@ export function SplitNewSessionControl({
 
   return (
     <div className={styles.wrap}>
+      <span
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        data-testid="split-new-session-status"
+      >
+        {creating ? label : ''}
+      </span>
       <DropdownMenu open={menuOpen && !disabled} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
@@ -77,8 +85,10 @@ export function SplitNewSessionControl({
             data-testid="split-new-session"
             disabled={disabled}
             aria-busy={creating || undefined}
-            aria-label={t('splitView.newSessionSelectWorkspace')}
-            title={t('splitView.newSessionSelectWorkspace')}
+            aria-label={
+              creating ? label : t('splitView.newSessionSelectWorkspace')
+            }
+            title={creating ? label : t('splitView.newSessionSelectWorkspace')}
           >
             <SquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
             <span>{label}</span>

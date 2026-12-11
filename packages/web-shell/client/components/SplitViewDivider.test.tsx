@@ -124,13 +124,25 @@ describe('SplitViewDivider', () => {
     expect(onResizeEnd).not.toHaveBeenCalled();
     expect(divider.hasAttribute('data-dragging')).toBe(true);
 
-    // Active pointerId 1 moves and finishes cleanly.
+    // Active pointerId 1 moves and finishes cleanly. Deltas must accumulate
+    // from the drag-start point, not from the previous event: a running-startX
+    // implementation would report only the last step here.
     act(() => {
       window.dispatchEvent(
         makePointerEvent('pointermove', { clientX: 145, pointerId: 1 }),
       );
     });
     expect(onResize).toHaveBeenLastCalledWith(45, undefined);
+    act(() => {
+      window.dispatchEvent(
+        makePointerEvent('pointermove', { clientX: 160, pointerId: 1 }),
+      );
+      window.dispatchEvent(
+        makePointerEvent('pointermove', { clientX: 200, pointerId: 1 }),
+      );
+    });
+    expect(onResize).toHaveBeenLastCalledWith(100, undefined);
+    expect(onResize).not.toHaveBeenCalledWith(40, undefined);
 
     act(() => {
       window.dispatchEvent(

@@ -183,4 +183,29 @@ describe('SplitNewSessionControl', () => {
     expect(button.getAttribute('aria-busy')).toBe('true');
     expect(button.textContent).toContain('Creating…');
   });
+
+  it('announces the creating state in the multi-workspace accessible name and live region', () => {
+    const workspaces = [ws('/work/a', { primary: true }), ws('/work/b')];
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitNewSessionControl
+            workspaces={workspaces}
+            disabled
+            creating
+            onCreateSession={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    expect(button.getAttribute('aria-label')).toBe('Creating…');
+    expect(
+      container.querySelector(
+        '[role="status"][data-testid="split-new-session-status"]',
+      )?.textContent,
+    ).toBe('Creating…');
+  });
 });

@@ -33,7 +33,7 @@ The existing Web Shell Split View renders all open panes in a single equal-width
 - **Slice 1 concerns** (untouched): `LocalControlQrButton` placement, `handleSplitExit` return target, `Cmd/Ctrl+\` toggle, maximized tab strip, and picker search.
 - **Slice 3 concerns** (untouched): SSE transport layer and outer `DaemonSessionProvider` connection lifecycle.
 - **Optional item 7 — docked right Artifact Panel in split mode (deferred by design)**:
-  - `packages/web-shell/client/App.tsx` (31,350 / 31,354 lines) and `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx` (5,751 / 5,751 lines — zero headroom) are both strictly pinned by `scripts/ts-file-size-ratchet.json`.
+  - `packages/web-shell/client/App.tsx` (31,282 / 31,354 lines) and `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx` (5,751 / 5,751 lines — zero headroom) are both strictly pinned by `scripts/ts-file-size-ratchet.json`.
   - Existing tests (`AppRuntimeAndPanels.test.tsx`) explicitly assert floating-drawer portal rendering for right-panel tabs opened from Split View.
   - Properly docking a shared multi-session right panel requires source-session provenance chrome inside `ArtifactPanel` and refactoring `ArtifactPanel` below its ratchet ceiling first. Keeping Split View right-panel rendering as the floating drawer keeps `App.tsx` and `ArtifactPanel.tsx` safe and minimizes merge conflicts with parallel slices; docked multi-pane right panel should be handled in a dedicated follow-up after `ArtifactPanel.tsx` modularization.
 
@@ -114,6 +114,8 @@ To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.
 
 ### 3.7 Toolbar Live Regions And Escape Layering
 
+The multi-workspace new-session trigger also announces creation through its accessible name and an sr-only `role="status"` region (`split-new-session-status`), so choosing a workspace is audibly confirmed even though the trigger's visible text changes.
+
 The split toolbar hosts two independent, always-mounted `role="status"` live regions, each addressable by its own test id so assertions state which region they mean instead of relying on DOM order:
 
 | Region              | Test id                     | Announces                                                             |
@@ -124,6 +126,12 @@ The split toolbar hosts two independent, always-mounted `role="status"` live reg
 An unscoped `role="status"` locator inside the split header is therefore ambiguous under Playwright strict mode; both the smoke spec and the unit tests scope each region explicitly.
 
 Escape is layered: while a pane is maximized, the first Escape dismisses the open workspace menu (or session picker) and must leave the pane maximized; a subsequent Escape restores the tiled layout. The workspace menu is a Radix dismissable layer that consumes Escape before `SplitView`'s bubble-phase listener runs, so no extra open-menu state is tracked for it; `SplitView` only defers to its own custom session picker and to editable/dialog targets. The layering contract is pinned in a real browser by `web-shell.split-escape-layering.spec.ts` (`@smoke`).
+
+### 3.8 Follow-up Hardening (Second Review Pass)
+
+- **Share-link routed hashes**: `buildShareableSplitUrl` also strips `token` (any casing, percent-encoded) from slash-routed fragments such as `#/?token=x` and `#/session/s1?token=x`, parsing only the routed query instead of feeding the whole fragment to `URLSearchParams`. Benign routed links are never re-serialized.
+- **Pane floor on membership change**: `reconcilePaneWeights` alone would re-divide a user-tuned ratio after adding or removing a pane, landing a floor-dragged pane below the CSS `min-width: 300px` clamp while `aria-valuenow` still reported the model. `enforcePaneWidthFloor` re-applies the same `minBound` derivation as the drag path and redistributes the deficit from panes above the floor, using the last container width seen by resize/nudge/jump; with no measured width, or when the row cannot satisfy the floor, it degrades to equal widths. A pair-local reset cannot satisfy the reset tests because they skew the third pane first.
+- **Test-if-true pins strengthened**: transcript-stub parity now compares export key sets and requires every stub value to be empty; the pending-input region keeps a `role="status"` selector next to its test id; divider asserts accumulate two further pointer moves; the real ChatPane handle dispatches `dragstart`/`dragend`; the negative keyboard direction is exercised.
 
 ## 4. Accessibility, i18n, and CSS Conventions
 

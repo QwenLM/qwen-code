@@ -221,6 +221,45 @@ describe('buildShareableSplitUrl', () => {
     );
     expect(url).toBe('https://host:7777/?split=a%2Cb');
   });
+
+  it('strips tokens from slash-routed hashes instead of keying the whole route', () => {
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/?token=router-root-secret&view=grid',
+      ),
+    ).toBe('https://host:7777/?split=s1#/?view=grid');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?token=router-nested-secret&view=grid',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1?view=grid');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?%74oken=router-encoded-secret&view=grid',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1?view=grid');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?token=only-secret',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1');
+  });
+
+  it('leaves a benign routed fragment byte-identical', () => {
+    expect(
+      buildShareableSplitUrl(
+        ['s1'],
+        'https://host:7777/#/session/s1?view=grid&next=a%20b',
+      ),
+    ).toBe('https://host:7777/?split=s1#/session/s1?view=grid&next=a%20b');
+  });
 });
 
 describe('split layout mode storage', () => {

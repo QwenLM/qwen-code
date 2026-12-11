@@ -361,6 +361,15 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(w1).toBeLessThan(1);
     expect(w2).toBeCloseTo(1, 5);
 
+    // Skew pane 3 before resetting: without this the third pane is already ~1,
+    // so a pair-local reset would also satisfy the assertion below.
+    act(() => {
+      dividers[1]!.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    expect(Number(paneSlots()[2]!.style.flexGrow)).not.toBeCloseTo(1, 5);
+
     // Double-click restores equal proportions.
     act(() => {
       dividers[0]!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
@@ -393,6 +402,13 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     });
     expect(Number(paneSlots()[0]!.style.flexGrow)).toBeGreaterThan(1);
     expect(Number(paneSlots()[2]!.style.flexGrow)).toBeCloseTo(1, 5);
+
+    act(() => {
+      dividers[1]!.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
+      );
+    });
+    expect(Number(paneSlots()[2]!.style.flexGrow)).not.toBeCloseTo(1, 5);
 
     act(() => {
       dividers[0]!.dispatchEvent(

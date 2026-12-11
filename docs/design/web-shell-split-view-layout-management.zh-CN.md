@@ -33,7 +33,7 @@
 - **切片 1 负责项**（不改动）：`LocalControlQrButton` 位置、`handleSplitExit` 返回目标、`Cmd/Ctrl+\` 快捷键切换、最大化 Tab Strip、选择器搜索。
 - **切片 3 负责项**（不改动）：SSE 传输层与外层 `DaemonSessionProvider` 连接生命周期。
 - **可选增强第 7 项——宽屏/最大化态右侧 Artifact 面板停靠（审慎取舍，延后独立切片）**：
-  - `packages/web-shell/client/App.tsx`（31,350 / 31,354 行）与 `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`（5,751 / 5,751 行，零余量）均受 `scripts/ts-file-size-ratchet.json` 严格锁定。
+  - `packages/web-shell/client/App.tsx`（31,282 / 31,354 行）与 `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx`（5,751 / 5,751 行，零余量）均受 `scripts/ts-file-size-ratchet.json` 严格锁定。
   - 既有测试（`AppRuntimeAndPanels.test.tsx`）明确断言分屏态下打开的右面板以浮层抽屉 portal 形式渲染。
   - 在多窗格场景下正确停靠共享右侧面板，需要在 `ArtifactPanel` 内增加源会话归属标识，并先拆分降低 `ArtifactPanel.tsx` 行数。保持分屏下右面板沿用浮层抽屉，可将 `App.tsx` 改动压到最小、避免触及行数棘轮并减少与并行切片的合并冲突；停靠增强留待 `ArtifactPanel.tsx` 模块化之后以独立切片落地。
 
@@ -109,8 +109,10 @@
 
 ### 3.6 分屏链接分享安全边界
 
-- **复制分屏链接**：调用 `buildShareableSplitUrl(paneIds, window.location.href)`，该函数在复用 `buildSplitUrl` 且不传 token 的基础上显式清除 query 与 hash 中的任意 `token` 参数，保证写入剪贴板的分享 URL 绝不泄露 daemon bearer token（即使当前地址栏曾带 token）。
+- **复制分屏链接**：调用 `buildShareableSplitUrl(paneIds, window.location.href)`，该函数在复用 `buildSplitUrl` 且不传 token 的基础上显式清除 query 与 hash 中的任意 `token` 参数，保证写入剪贴板的分享 URL 绝不泄露 daemon bearer token（即使当前地址栏曾带 token）；斜杠路由 hash 按其路由后 query 单独清理，详见 §3.8。
 - **在新标签页打开分屏**：沿用 `SessionOverviewPanel` 既有受控方式 `buildSplitUrl(paneIds, window.location.href, getDaemonToken())`，以 `window.open(url, '_blank', 'noopener,noreferrer')` 打开，仅将 token 放入本地新标签页的 URL fragment（`#token=...`）。
+
+多工作区触发器在创建会话时会同步改变可访问名，并播报 sr-only `role="status"`（`split-new-session-status`），让用户选择工作区后能明确听到创建已开始。
 
 ### 3.7 工具栏 live region 与 Escape 分层
 
@@ -124,6 +126,12 @@
 因此在分屏头部使用未限定作用域的 `role="status"` 定位器在 Playwright strict mode 下是二义的；smoke 用例与单测均按各自 test id 显式限定。
 
 Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭打开的工作区菜单（或会话选择器）并保持最大化，后续 Escape 才恢复平铺。工作区菜单是 Radix dismissable layer，会在 `SplitView` 的冒泡阶段监听器之前消费 Escape，因此无需为它额外维护打开态；`SplitView` 只对自建的会话选择器以及可编辑/对话框目标让位。该分层契约由真实浏览器用例 `web-shell.split-escape-layering.spec.ts`（`@smoke`）钉住。
+
+### 3.8 后续加固（第二轮评审）
+
+- **分享链接的斜杠路由 hash**：`buildShareableSplitUrl` 也会清除 `#/?token=x`、`#/session/s1?token=x` 这类斜杠路由 hash 中的 `token`（任意大小写及编码形式），只解析路由后的 query，而非把整个 fragment 交给 `URLSearchParams`（否则键名会变成 `/session/s1?token`）。不含 token 的良性路由链接不做重新序列化，逐字节保持不变。
+- **窗格集合变化时重套下限**：仅按比例归一化会在增删窗格后把一个此前已拖到 300px 下限的窗格重新分到 CSS `min-width: 300px` 钳制线以下，而 `aria-valuenow` 仍报告旧模型。`enforcePaneWidthFloor` 复用拖拽路径的 `minBound` 推导并从上超下限的窗格按比例补回缺口，宽度取最近一次 resize/nudge/jump 实测；未测得宽度或整行无法满足下限时退回等宽。重置用例先给第三栏加偏移，pair-local reset 无法满足该断言。
+- **断言真正承重**：transcript stub 对齐改为比较导出键集且逐值为空对象；待输入区域在 test id 之外保留 `role="status"` 选择器；分割线补两次后续 pointermove 累计位移；真实 ChatPane 手柄派发 `dragstart`/`dragend`；键盘微调补负方向用例。
 
 ## 4. 无障碍、i18n 与 CSS 规范
 

@@ -3585,6 +3585,43 @@ describe('ChatPane', () => {
     expect(controls().some(Boolean)).toBe(false);
   });
 
+  it('forwards drag start and end from the real ChatPane header handle', () => {
+    const onPaneDragStart = vi.fn();
+    const onPaneDragEnd = vi.fn();
+    render({
+      paneOrderIndex: 0,
+      paneOrderCount: 2,
+      onMovePane: vi.fn(),
+      onPaneDragStart,
+      onPaneDragEnd,
+    });
+    const handle = testid('pane-drag-handle')!;
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      payload: new Map<string, string>(),
+      get types() {
+        return [...this.payload.keys()];
+      },
+      setData(type: string, data: string) {
+        this.payload.set(type, data);
+      },
+      getData(type: string) {
+        return this.payload.get(type) ?? '';
+      },
+    };
+    const drag = (type: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      return event;
+    };
+    act(() => handle.dispatchEvent(drag('dragstart')));
+    expect(onPaneDragStart).toHaveBeenCalledOnce();
+    expect(onPaneDragStart.mock.calls[0]?.[0].type).toBe('dragstart');
+    act(() => handle.dispatchEvent(drag('dragend')));
+    expect(onPaneDragEnd).toHaveBeenCalledOnce();
+  });
+
   it('renders host header actions scoped to the pane session', () => {
     const renderHeaderActions = vi.fn(
       (info: { sessionId: string; workspaceCwd?: string }) => (

@@ -33,6 +33,7 @@ import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-me
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 import * as splitViewStub from './components/split-view-messages.transcript-stub';
+import * as splitViewReal from './components/split-view-messages';
 import { SPLIT_VIEW_MESSAGES_EN } from './components/split-view-messages';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
@@ -2223,13 +2224,15 @@ describe('split view slice 2 catalog parity', () => {
     expect(Object.keys(SPLIT_VIEW_MESSAGES_EN).sort()).toEqual(
       SPLIT_SLICE2_KEYS.map((entry) => entry.key).sort(),
     );
-    expect(splitViewStub).toMatchObject({
-      SPLIT_VIEW_MESSAGES_EN: {},
-      SPLIT_VIEW_MESSAGES_ZH: {},
-      SPLIT_VIEW_MESSAGES_ZH_TW: {},
-      SPLIT_VIEW_MESSAGES_RU: {},
-      SPLIT_VIEW_MESSAGES_AR: {},
-    });
+    // toMatchObject({ name: {} }) only proves the export exists, so a stub that
+    // re-exported the real catalogs would pass while the transcript entry
+    // swallowed 19 keys x 5 locales. Derive both export sets from the modules.
+    expect(Object.keys(splitViewStub).sort()).toEqual(
+      Object.keys(splitViewReal).sort(),
+    );
+    for (const value of Object.values(splitViewStub)) {
+      expect(value).toEqual({});
+    }
     for (const { key, vars } of SPLIT_SLICE2_KEYS) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);

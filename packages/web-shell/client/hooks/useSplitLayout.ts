@@ -74,6 +74,76 @@ export function resetPaneWeights(
   return equal;
 }
 
+export interface EnforcePaneWidthFloorParams {
+  paneIds: readonly string[];
+  weights: Readonly<Record<string, number>>;
+  containerWidth: number;
+  minPaneWidth?: number;
+  dividerWidth?: number;
+}
+
+/**
+ * Re-apply the pane-width floor after the pane set changes. Normalizing alone
+ * would re-divide the user's tuned ratio, so a pane that had been dragged to
+ * the 300px floor would land below it once another pane is added — the CSS
+ * `min-width` clamp then renders a different split than `aria-valuenow`
+ * reports, and the next drag starts from the stale model.
+ *
+ * Every pane is raised to the same `minBound` the drag path derives, and the
+ * deficit is taken proportionally from the panes that still sit above the
+ * floor. Falls back to equal widths when the row cannot satisfy the floor.
+ */
+export function enforcePaneWidthFloor({
+  paneIds,
+  weights,
+  containerWidth,
+  minPaneWidth = SPLIT_MIN_PANE_WIDTH_PX,
+  dividerWidth = SPLIT_DIVIDER_WIDTH_PX,
+}: EnforcePaneWidthFloorParams): Record<string, number> {
+  const reconciled = reconcilePaneWeights(paneIds, weights);
+  if (
+    paneIds.length === 0 ||
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 0
+  ) {
+    return reconciled;
+  }
+
+  const totalWeight = paneIds.length;
+  const dividerCount = Math.max(0, paneIds.length - 1);
+  const effectiveWidth = Math.max(
+    1,
+    containerWidth - dividerCount * dividerWidth,
+  );
+  const minBound = Math.max(
+    SPLIT_MIN_WEIGHT_FLOOR,
+    (minPaneWidth / effectiveWidth) * totalWeight,
+  );
+  if (!(minBound * totalWeight < totalWeight)) {
+    return resetPaneWeights(paneIds);
+  }
+
+  let deficit = 0;
+  let available = 0;
+  for (const id of paneIds) {
+    const weight = reconciled[id]!;
+    if (weight < minBound) deficit += minBound - weight;
+    else available += weight - minBound;
+  }
+  if (deficit === 0) return reconciled;
+  if (available <= deficit) return resetPaneWeights(paneIds);
+
+  const next: Record<string, number> = {};
+  for (const id of paneIds) {
+    const weight = reconciled[id]!;
+    next[id] =
+      weight < minBound
+        ? minBound
+        : weight - (deficit * (weight - minBound)) / available;
+  }
+  return next;
+}
+
 export interface ResizeAdjacentPanesParams {
   paneIds: readonly string[];
   weights: Readonly<Record<string, number>>;
@@ -258,11 +328,25 @@ export function useSplitLayout(
     loadSplitLayoutMode(),
   );
   const [rawWeights, setRawWeights] = useState<Record<string, number>>({});
+  const lastContainerWidthRef = useRef<number | null>(null);
+  const previousPaneIdsRef = useRef<readonly string[]>(paneIds);
 
-  const weights = useMemo(
-    () => reconcilePaneWeights(paneIds, rawWeights),
-    [paneIds, rawWeights],
-  );
+  const weights = useMemo(() => {
+    const reconciled = reconcilePaneWeights(paneIds, rawWeights);
+    const previous = previousPaneIdsRef.current;
+    previousPaneIdsRef.current = paneIds;
+    const membershipChanged =
+      paneIds.length !== previous.length ||
+      paneIds.some((id) => !previous.includes(id));
+    if (!membershipChanged) return reconciled;
+    const width = lastContainerWidthRef.current;
+    if (width === null) return reconciled;
+    return enforcePaneWidthFloor({
+      paneIds,
+      weights: reconciled,
+      containerWidth: width,
+    });
+  }, [paneIds, rawWeights]);
 
   const paneIdsRef = useRef(paneIds);
   paneIdsRef.current = paneIds;
@@ -301,6 +385,7 @@ export function useSplitLayout(
         return;
       }
       const base = dragBaseWeightsRef.current ?? weightsRef.current;
+      lastContainerWidthRef.current = containerWidth;
       const next = resizeAdjacentPanes({
         paneIds: paneIdsRef.current,
         weights: base,
@@ -326,6 +411,7 @@ export function useSplitLayout(
 
   const nudgeDivider = useCallback(
     (leftIndex: number, direction: -1 | 1, containerWidth: number) => {
+      lastContainerWidthRef.current = containerWidth;
       const effectiveWidth =
         Number.isFinite(containerWidth) && containerWidth > 0
           ? containerWidth
@@ -347,6 +433,7 @@ export function useSplitLayout(
 
   const jumpDividerExtreme = useCallback(
     (leftIndex: number, extreme: 'min' | 'max', containerWidth: number) => {
+      lastContainerWidthRef.current = containerWidth;
       const effectiveWidth =
         Number.isFinite(containerWidth) && containerWidth > 0
           ? containerWidth
