@@ -192,8 +192,16 @@ import {
   type InboundPolicy,
   SessionSourceService,
   SessionSourceError,
+  prepareTurnSkillSnapshot,
+  hasTurnResourceWork,
+  UnsupportedTurnExtensionComponentError,
+  runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import {
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationTarget,
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
 import {
   GeneratedUiStateError,
   GeneratedUiStateService,
@@ -370,17 +378,14 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
-import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import {
+  copyModelPreferences,
+  getModelPreferenceKey,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
 import { TurnSkillLeases } from './session/turn-skill-leases.js';
-import {
-  prepareTurnSkillSnapshot,
-  hasTurnResourceWork,
-  UnsupportedTurnExtensionComponentError,
-  runWithTurnSkillSnapshot,
-} from '@qwen-code/qwen-code-core';
 import { ActiveWorkReporter } from './active-work-reporter.js';
 import {
   shouldProbeChildHeap,
@@ -413,6 +418,8 @@ import {
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
+  applyHotReloadModelSwitch,
+  resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
@@ -455,6 +462,7 @@ import {
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
   parseSessionExternalRecordParams,
 } from './session-external-record-params.js';
+import { handleSessionModelUsage } from './session-model-usage.js';
 import { ACP_ERROR_CODES } from './errorCodes.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
@@ -1219,13 +1227,23 @@ function loadRestoreOptions(
   params: LoadSessionRequest,
 ): SelectiveSessionRestoreOptions {
   const hideInheritedHistory = shouldHideInheritedHistory(params);
-  if (!isBulkLoadReplayRequest(params)) {
-    return { replay: { kind: 'all', hideInheritedHistory } };
-  }
-  const limit = getLoadReplayPageSize(params);
-  return limit === undefined
-    ? { replay: { kind: 'all', hideInheritedHistory } }
-    : { replay: { kind: 'recent', limit, hideInheritedHistory } };
+  const limit = isBulkLoadReplayRequest(params)
+    ? getLoadReplayPageSize(params)
+    : undefined;
+  const options = {
+    replay:
+      limit === undefined
+        ? ({ kind: 'all', hideInheritedHistory } as const)
+        : ({ kind: 'recent', limit, hideInheritedHistory } as const),
+  };
+  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
+  const promptReconciliation = meta?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
+  return {
+    ...options,
+    ...(isSessionPromptReconciliationTarget(promptReconciliation)
+      ? { promptReconciliation }
+      : {}),
+  };
 }
 
 const RESUME_RESTORE_OPTIONS: SelectiveSessionRestoreOptions = {
@@ -1728,6 +1746,7 @@ type QwenHookConfig = {
   env?: Record<string, string>;
   async?: boolean;
   once?: boolean;
+  if?: string;
   statusMessage?: string;
   shell?: 'bash' | 'powershell';
 };
@@ -2820,6 +2839,7 @@ function normalizeHookConfig(
     config.allowedEnvVars = normalizeStringArray(input['allowedEnvVars']);
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
+  if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -6816,7 +6836,19 @@ class QwenAgent implements Agent {
             ...(projection?.runtime.artifactSnapshot
               ? { artifactSnapshot: projection.runtime.artifactSnapshot }
               : {}),
-            ...(replayMeta ? { _meta: replayMeta } : {}),
+            ...(replayMeta || projection?.promptReconciliation
+              ? {
+                  _meta: {
+                    ...replayMeta,
+                    ...(projection?.promptReconciliation
+                      ? {
+                          [SESSION_PROMPT_RECONCILIATION_META_KEY]:
+                            projection.promptReconciliation,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
           } as LoadSessionResponse;
           assertLoadResponseFitsFrame(sessionId, result);
           return result;
@@ -8221,16 +8253,22 @@ class QwenAgent implements Agent {
           settings: settingDefs.map((setting) => {
             const userValue = userEnv[setting.envVar];
             const workspaceValue = workspaceEnv[setting.envVar];
+            const projectDefaults = pathOptions.projectDefaults;
+            const declaredValue =
+              !setting.sensitive &&
+              projectDefaults &&
+              Object.hasOwn(projectDefaults, setting.envVar)
+                ? projectDefaults[setting.envVar]
+                : undefined;
             const hasWorkspaceValue = workspaceValue !== undefined;
             const hasUserValue = userValue !== undefined;
-            const effectiveValue = hasWorkspaceValue
-              ? workspaceValue
-              : userValue;
-            const effectiveScope = hasWorkspaceValue
-              ? 'workspace'
-              : hasUserValue
-                ? 'user'
-                : undefined;
+            const effectiveValue = workspaceValue ?? declaredValue ?? userValue;
+            const effectiveScope =
+              hasWorkspaceValue || declaredValue !== undefined
+                ? 'workspace'
+                : hasUserValue
+                  ? 'user'
+                  : undefined;
             return {
               name: setting.name,
               description: setting.description,
@@ -9292,12 +9330,21 @@ class QwenAgent implements Agent {
 
   private buildWorkspaceProvidersStatus(
     config: Config,
+    workspaceModelPreferences: boolean,
   ): ServeWorkspaceProvidersStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
       // Sole caller passes the daemon-level config, so both coordinates would
       // be the same directory: the guard could never take its foreign branch.
       const settings = loadSettingsCached(workspaceCwd);
+      const preferences =
+        workspaceModelPreferences &&
+        settings.isTrusted &&
+        this.isTrustedManagedParent() &&
+        !this.conversationsRuntimeProvenance &&
+        this.hostExecutionEngine !== 'managed'
+          ? settings.merged.model?.preferences
+          : undefined;
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
       const currentModelId = activeRuntimeSnapshot
@@ -9376,6 +9423,16 @@ class QwenAgent implements Agent {
           reasoningSnapshot,
           reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
         };
+        const savedReasoning =
+          model.authType === AuthType.QWEN_SUBSCRIPTION && !model.visionOnly
+            ? preferences?.[
+                getModelPreferenceKey(
+                  authType,
+                  model.id,
+                  QWEN_SUBSCRIPTION_BASE_URL,
+                )
+              ]?.reasoning
+            : undefined;
         const configOptions = model.isRuntimeModel
           ? undefined
           : buildModelReasoningRoutePreview(
@@ -9383,7 +9440,7 @@ class QwenAgent implements Agent {
               resolveReasoningForModel(undefined, generation),
               settings.merged.model?.reasoningEffort,
               modelId.startsWith(ACP_ROUTE_ID_PREFIX),
-              undefined,
+              savedReasoning,
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
@@ -11229,6 +11286,7 @@ class QwenAgent implements Agent {
       case SERVE_STATUS_EXT_METHODS.workspaceProviders:
         return this.buildWorkspaceProvidersStatus(
           this.config,
+          params['workspaceModelPreferences'] === true,
         ) as unknown as Record<string, unknown>;
       case SERVE_STATUS_EXT_METHODS.workspacePreflight:
         return (await this.buildAcpPreflightCells(
@@ -13443,6 +13501,8 @@ class QwenAgent implements Agent {
         );
         return { sessionId, persisted: transcript.length };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
+        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -13907,9 +13967,10 @@ class QwenAgent implements Agent {
             );
           }
           const relativeTarget = path.relative(canonicalRoot, canonicalPath);
-          // The shared escape test is defensive symmetry here: managed
-          // conversation directories are named `conversation-<sha256 hex>`, so
-          // a `..name` child cannot occur on this path today.
+          // The shared escape test keeps this gate consistent with the other
+          // containment sites. Conversation directories are system-named
+          // `conversation-<sha256 hex>`; the escape test also covers the generic
+          // managed-relocation branch, which admits any owner-only direct child.
           if (
             !isOwnerOnlyDirectory(targetBefore) ||
             !isOwnerOnlyDirectory(targetAfter) ||
@@ -14943,6 +15004,9 @@ class QwenAgent implements Agent {
               job.cronExpr === '@wakeup'
                 ? scheduler!.cancelWakeup(taskId)
                 : scheduler!.cancelSessionCron(taskId);
+            if (deleted && job.cronExpr === '@wakeup') {
+              this.activeWorkReporter?.notifyChanged();
+            }
             debugLogger.info(
               `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
             );
@@ -16918,15 +16982,14 @@ class QwenAgent implements Agent {
               );
             }
 
-            const newModelName = newMerged.model?.name;
-            if (
-              changed.has('model') &&
-              newModelName &&
-              newModelName !== config.getModel() &&
-              authType
-            ) {
+            const reloadSwitch = resolveHotReloadModelSwitch(
+              changed,
+              newMerged,
+              config,
+            );
+            if (reloadSwitch) {
               try {
-                await config.switchModel(authType, newModelName);
+                await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
               } catch (err) {
                 debugLogger.warn(

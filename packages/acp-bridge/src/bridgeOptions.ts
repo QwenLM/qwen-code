@@ -311,11 +311,10 @@ export interface BridgeOptions {
     ): BridgeExecutionEngine | Promise<BridgeExecutionEngine>;
   };
   /**
-   * How long a quarantined channel of a paired Bridge may drain before its
-   * running turns are cancelled and it is terminated. Measured once from the
-   * start of the quarantine and never extended by activity. Defaults to five
-   * minutes. Validated on every Bridge, but only a Bridge with
-   * `executionEngines` quarantines this way.
+   * How long a quarantined channel may drain before its running turns are
+   * cancelled and it is terminated. Measured once from the start of the
+   * quarantine and never extended by activity. Defaults to five minutes.
+   * Applies to both paired and single-factory (`http-bridge`) Bridges.
    */
   quarantineDrainTimeoutMs?: number;
   /** Workspace-scoped epoch source shared across Bridge replacement. */
@@ -707,17 +706,19 @@ export interface BridgeOptions {
    * (e.g. `60_000` for a 12 s poll cycle) defers the close until the
    * reconnecting subscriber can cancel the timer via `subscribeEvents`.
    *
-   * `0` (the default) preserves the original behavior: close fires
-   * immediately when the session is idle at prompt-settle time. Library
-   * consumers embedding the bridge directly are unaffected unless they opt
-   * in by setting this value. For `qwen serve`, pass
-   * `--session-prompt-settled-close-grace-ms 60000` (or similar) to enable
-   * protection for poll-based clients.
+   * `0` (the default for direct bridge embedders) preserves the original
+   * behavior: close fires immediately when the session is idle. Library
+   * consumers embedding the bridge directly are unaffected unless they opt in
+   * by setting this value. `qwen serve` defaults this to `90000` (90 s) for
+   * both prompt-settle and last-client-detach retention (at most four
+   * detached-retained entries per workspace runtime); pass
+   * `--session-prompt-settled-close-grace-ms 0` to restore immediate close.
    *
-   * The grace hold lives in `entryIsAutoCloseCandidate`, which gates every
-   * automatic close path — including `last_client_detached` and
-   * `idle_timeout` — so during the window none of those triggers close the
-   * session either. Only explicit close, kill, and shutdown bypass the hold.
+   * The grace hold lives in `entryIsAutoCloseCandidate`, which gates
+   * automatic close triggers during the window. Explicit close, kill,
+   * shutdown, worktree reset, condemned-channel drain, `maxSessions`
+   * admission eviction, and hard/critical memory-pressure reclamation bypass
+   * the hold for detached-retained entries.
    */
   sessionPromptSettledCloseGraceMs?: number;
   /**

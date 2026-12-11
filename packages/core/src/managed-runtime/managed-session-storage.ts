@@ -12,14 +12,16 @@ import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   createManagedSessionEventInterner,
-  managedSessionEventsDigest,
+  decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarker,
   parseManagedSessionEvent,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
+  type ManagedSessionEventInterner,
   type ManagedSessionHeader,
   type ManagedSessionKey,
 } from './managed-session-records.js';
@@ -144,6 +146,16 @@ export interface ManagedSessionWakeStamp {
 }
 
 /**
+ * The bodies the authority parsed for a transaction it appends: the records
+ * carry these same objects, so a store need not parse them again.
+ */
+export interface ManagedSessionParsedTransaction {
+  readonly events: readonly ManagedSessionEvent[];
+  readonly marker: ManagedSessionCommitMarker;
+  readonly commitDigest: string;
+}
+
+/**
  * Physical writer for one Managed Session journal.
  *
  * A semantic transaction is handed to the store as one batch. The local JSONL
@@ -152,7 +164,10 @@ export interface ManagedSessionWakeStamp {
  */
 export interface ManagedSessionJournalHandle
   extends ManagedSessionJournalReader {
-  appendTransaction(records: readonly unknown[]): Promise<void>;
+  appendTransaction(
+    records: readonly unknown[],
+    parsed?: ManagedSessionParsedTransaction,
+  ): Promise<void>;
   /**
    * Reads committed events after `afterSequence` (up to `limit`) directly from
    * the durable store. Present when the store can serve evicted events (such as
@@ -303,6 +318,7 @@ export function scanManagedSessionJournal(
   const lines = text.split('\n');
   const tornTail = lines[lines.length - 1] !== '' ? 1 : 0;
   lines.pop();
+  const intern = createManagedSessionEventInterner(sessionKey);
   return scanJournalLines(
     lines.length,
     (index) => {
@@ -312,13 +328,7 @@ export function scanManagedSessionJournal(
           `session log line ${index + 1} is blank.`,
         );
       }
-      return {
-        byteLength: Buffer.byteLength(line, 'utf8'),
-        record: parseManagedSessionRecordJson(
-          line,
-          MANAGED_SESSION_LIMITS.maxEventBytes,
-        ),
-      };
+      return decodeManagedSessionJournalLine(line, intern);
     },
     sessionKey,
     Buffer.byteLength(text, 'utf8'),
@@ -326,14 +336,84 @@ export function scanManagedSessionJournal(
   );
 }
 
-/** One complete journal line, already parsed by `parseManagedSessionRecordJson`. */
+declare const decodedLine: unique symbol;
+
+/**
+ * One complete journal line, decoded by `decodeManagedSessionJournalLine`.
+ * Readers trust the typed values it carries, so nothing else can make one.
+ */
 export interface ManagedSessionJournalLine {
+  readonly [decodedLine]: true;
   readonly record: unknown;
   readonly byteLength: number;
+  /** Set exactly when the record is the Managed header. */
+  readonly header?: ManagedSessionHeader;
+  /** Set exactly when the record is a Managed event. */
+  readonly event?: ManagedSessionEvent;
+  /** Set, with its digest, exactly when the record is a commit marker. */
+  readonly marker?: ManagedSessionCommitMarker;
+  readonly commitDigest?: string;
 }
 
 /**
- * The same scan over complete lines a reader has already parsed, so a reader
+ * Decodes one journal line: the record JSON, then the typed body of a Managed
+ * header, event or commit marker. Bodies of other subtypes stay unparsed.
+ */
+export function decodeManagedSessionJournalLine(
+  text: string,
+  intern: ManagedSessionEventInterner,
+): ManagedSessionJournalLine {
+  const byteLength = Buffer.byteLength(text, 'utf8');
+  const record = parseManagedSessionRecordJson(
+    text,
+    MANAGED_SESSION_LIMITS.maxEventBytes,
+  );
+  const envelope =
+    record !== null && typeof record === 'object' && !Array.isArray(record)
+      ? record
+      : undefined;
+  const subtype = envelope?.['subtype'];
+  const body = envelope?.['managedSession'];
+  if (subtype === MANAGED_SESSION_HEADER_SUBTYPE) {
+    // The line kind is only known after the generic parse, so the reader's
+    // own stricter header cap applies here: the value is spec-pinned in
+    // managed-session-record-foundation.md, but no shared contract or writer
+    // enforces it.
+    if (byteLength > MANAGED_SESSION_LIMITS.maxHeaderBytes) {
+      throw new ManagedSessionRecordError(
+        `record exceeds ${MANAGED_SESSION_LIMITS.maxHeaderBytes} UTF-8 bytes.`,
+      );
+    }
+    return {
+      record,
+      byteLength,
+      header: parseManagedSessionHeader(body),
+    } as ManagedSessionJournalLine;
+  }
+  if (subtype === MANAGED_SESSION_EVENT_SUBTYPE) {
+    return {
+      record,
+      byteLength,
+      event: parseManagedSessionEvent(body, intern),
+    } as ManagedSessionJournalLine;
+  }
+  if (subtype === MANAGED_SESSION_COMMIT_SUBTYPE) {
+    const marker = parseManagedSessionCommitMarker(body);
+    return {
+      record,
+      byteLength,
+      marker,
+      commitDigest: managedToolDigest(
+        marker,
+        MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
+      ),
+    } as ManagedSessionJournalLine;
+  }
+  return { record, byteLength } as ManagedSessionJournalLine;
+}
+
+/**
+ * The same scan over complete lines a reader has already decoded, so a reader
  * that checked each transaction's records does not parse them again.
  */
 export function scanManagedSessionJournalLines(
@@ -359,7 +439,6 @@ function scanJournalLines(
   tornTail: number,
 ): ManagedSessionJournalScan {
   let header: ManagedSessionHeader | undefined;
-  const intern = createManagedSessionEventInterner(sessionKey);
   const events: ManagedSessionEvent[] = [];
   const transactions = new Map<string, ManagedSessionCommittedTransaction>();
   let committed = 0;
@@ -374,7 +453,8 @@ function scanJournalLines(
   let pending: ManagedSessionEvent[] = [];
 
   for (let index = 0; index < count; index++) {
-    const { record, byteLength } = lineAt(index);
+    const line = lineAt(index);
+    const { record, byteLength } = line;
     scanned += byteLength + 1;
     if (
       record === null ||
@@ -404,23 +484,13 @@ function scanJournalLines(
       if (subtype === 'session_execution_engine') engineRecords++;
       continue;
     }
-    const body = envelope['managedSession'];
     if (subtype === MANAGED_SESSION_HEADER_SUBTYPE) {
       if (header !== undefined) {
         throw new ManagedSessionRecordError(
           `session log line ${index + 1} repeats the Managed header.`,
         );
       }
-      // The line kind is only known after the generic parse, so the
-      // reader's own stricter header cap applies here: the value is
-      // spec-pinned in managed-session-record-foundation.md, but no
-      // shared contract or writer enforces it.
-      if (byteLength > MANAGED_SESSION_LIMITS.maxHeaderBytes) {
-        throw new ManagedSessionRecordError(
-          `record exceeds ${MANAGED_SESSION_LIMITS.maxHeaderBytes} UTF-8 bytes.`,
-        );
-      }
-      header = parseManagedSessionHeader(body);
+      header = line.header!;
       headerBytes = scanned;
       if (!managedSessionKeysEqual(header.sessionKey, sessionKey)) {
         throw new ManagedSessionRecordError(
@@ -435,7 +505,7 @@ function scanJournalLines(
       );
     }
     if (subtype === MANAGED_SESSION_EVENT_SUBTYPE) {
-      const event = parseManagedSessionEvent(body, intern);
+      const event = line.event!;
       if (!managedSessionKeysEqual(event.sessionKey, sessionKey)) {
         throw new ManagedSessionRecordError(
           `session log line ${index + 1} belongs to a different session.`,
@@ -450,7 +520,7 @@ function scanJournalLines(
       pending.push(event);
       continue;
     }
-    const marker = parseManagedSessionCommitMarker(body);
+    const marker = line.marker!;
     if (marker.previousCommitDigest !== lastMarkerDigest) {
       throw new ManagedSessionRecordError(
         `session log line ${index + 1} does not chain to the previous commit.`,
@@ -465,7 +535,7 @@ function scanJournalLines(
         `session log line ${index + 1} does not cover the preceding events.`,
       );
     }
-    if (marker.eventsDigest !== managedSessionEventsDigest(pending)) {
+    if (marker.eventsDigest !== decodedManagedSessionEventsDigest(pending)) {
       throw new ManagedSessionRecordError(
         `session log line ${index + 1} does not match the preceding event content.`,
       );
@@ -486,10 +556,7 @@ function scanJournalLines(
     }
     committed = marker.lastSequence;
     committedBytes = scanned;
-    lastMarkerDigest = managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    );
+    lastMarkerDigest = line.commitDigest!;
     transactions.set(
       managedSessionCommandKey(marker.operation, marker.commandId),
       {

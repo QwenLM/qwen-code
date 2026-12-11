@@ -85,7 +85,7 @@ final class JournalCommit {
         // read, so lifecycle and placement cannot change it mid-commit. Cleanup
         // commits already hold placement; lifecycle authority holds both guards
         // (design 2026-11-03-managed-journal-commit-tenant-guard).
-        JdbcHarnessPlacementStore.SessionRoot root = fencing.lockCommitRoot(tenantId, sessionId);
+        JdbcHarnessPlacementStore.SessionRoot root = fencing.lockRegisteredRoot(tenantId, sessionId);
         JdbcHarnessPlacementStore.Placement placement = fencing.requirePlacement(root, tenantId, request.workspaceId(),
                 sessionId, writerToken, request.writerId());
         boolean activityDiagnostics = ManagedModelDiagnosticProjection.hasActivityDiagnostics(records, validated.resources());
@@ -111,7 +111,7 @@ final class JournalCommit {
         } else {
             fencing.requireSessionStorageOpen(tenantId, request.workspaceId(), sessionId);
         }
-        JournalStoreRows.HeadRow head = fencing.requireCommitHead(root, tenantId, sessionId);
+        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         if (head.activityDiagnostics()) {
             JsonNode activity = extensionRecords.findActivityStatistics(tenantId, sessionId);
@@ -119,16 +119,15 @@ final class JournalCommit {
                 throw JournalStoreRows.conflict("managed_activity_rebuilding", "Session diagnostics are being restored before writer admission.");
             }
         }
-        if (authority == null) {
-            fencing.requireNoLifecycleClaim(tenantId, sessionId);
-        }
-        Timestamp now = storeRows.databaseNow();
+        Timestamp now = authority == null
+                ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
+                : storeRows.databaseNow();
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(),
                 writerToken, now, true);
         validateHead(head, request);
         long revision = JournalStoreRows.increment(head.journalRevision(),
                 "journal revision");
-        resourceWrites.commitResources(tenantId, sessionId, request, revision,
+        var heldResources = resourceWrites.commitResources(tenantId, sessionId, request, revision,
                 now, validated.resources());
         Set<String> declaredResources = new HashSet<>();
         for (var resource : request.resources() == null ? List.<CommitResource>of() : request.resources()) {
@@ -137,7 +136,8 @@ final class JournalCommit {
         var resourceCache = new HashMap<String, StoredResource>();
         var hostedReferences = new HashMap<String, JsonNode>();
         Function<String, StoredResource> reader = resourceId -> resourceCache.computeIfAbsent(resourceId,
-                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id));
+                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
+                        heldResources.get(id)));
         ManagedHostedRecoveryRecords.HistoricalResources closureReader = new ManagedHostedRecoveryRecords.HistoricalResources() {
             @Override
             public StoredResource apply(String resourceId) {
