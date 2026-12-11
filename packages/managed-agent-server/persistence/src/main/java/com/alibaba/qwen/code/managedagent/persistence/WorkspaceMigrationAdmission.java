@@ -11,6 +11,8 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.util.Map;
+
 final class WorkspaceMigrationAdmission {
     private WorkspaceMigrationAdmission() {
     }
@@ -85,7 +87,9 @@ final class WorkspaceMigrationAdmission {
         if (storage == null) {
             return;
         }
-        var aliases = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, storage_id, physical_id, storage_kind, registration_state, fence_operation_id FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
+        var aliases = WorkspaceOperations.rows(jdbc, "SELECT tenant_id, storage_id, physical_id, storage_kind,"
+                        + " registration_state, registration_revision, registration_json, fence_operation_id"
+                        + " FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
                 + lock, tenant, storage);
         if (aliases.isEmpty()) {
             return;
@@ -102,7 +106,7 @@ final class WorkspaceMigrationAdmission {
             throw WorkspaceExecutionStore.unavailable();
         }
         if (java.util.Set.of("EXTERNAL", "EPHEMERAL").contains(alias.get("storage_kind"))) {
-            requireExternalPhysicalOpen(jdbc, tenant, storage, lock);
+            requireExternalPhysicalOpen(jdbc, tenant, storage, alias, lock);
             return;
         }
         if (alias.get("physical_id") == null || "CSI".equals(alias.get("storage_kind"))) {
@@ -115,33 +119,29 @@ final class WorkspaceMigrationAdmission {
         }
     }
 
-    private static void requireExternalPhysicalOpen(JdbcTemplate jdbc, String tenant, String storage, String lock) {
-        var registrations = jdbc.query("SELECT registration_json, registration_revision, physical_id, storage_kind FROM ma_storage"
-                + " WHERE tenant_id = ? AND storage_id = ? AND storage_kind IN ('EXTERNAL', 'EPHEMERAL') AND registration_state = 'REGISTERED'"
-                + lock, (row, index) -> {
-                    ExternalStorageRegistry.RegisteredExternalStorage registered;
-                    try {
-                        registered = ExternalStorageRegistry
-                                .decodeRegistration(row.getString("registration_json"));
-                    } catch (RuntimeException unreadable) {
-                        // A registration this build cannot decode cannot prove that
-                        // the mount is safe. Refuse the admission with the stable
-                        // Workspace verdict instead of leaking a mapper 400/500.
-                        throw WorkspaceExecutionStore.unavailable();
-                    }
-                    if (!registered.storageKind().equals(row.getString("storage_kind"))
-                            || registered.ephemeral() && !tenant.equals(registered.ephemeralTenantId())
-                            || !storage.equals(registered.tenantWorkspaceId())
-                            || !registered.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
-                            || registered.registrationRevision() != row.getLong("registration_revision")) {
-                        throw WorkspaceExecutionStore.unavailable();
-                    }
-                    return registered;
-                }, tenant, storage);
-        if (registrations.size() != 1) {
+    private static void requireExternalPhysicalOpen(JdbcTemplate jdbc, String tenant, String storage,
+            Map<String, Object> alias, String lock) {
+        if (!"REGISTERED".equals(alias.get("registration_state"))
+                || !(alias.get("registration_json") instanceof String registrationJson)
+                || !(alias.get("registration_revision") instanceof Number registrationRevision)) {
             throw WorkspaceExecutionStore.unavailable();
         }
-        var registered = registrations.getFirst();
+        ExternalStorageRegistry.RegisteredExternalStorage registered;
+        try {
+            registered = ExternalStorageRegistry.decodeRegistration(registrationJson);
+        } catch (RuntimeException unreadable) {
+            // A registration this build cannot decode cannot prove that
+            // the mount is safe. Refuse the admission with the stable
+            // Workspace verdict instead of leaking a mapper 400/500.
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        if (!registered.storageKind().equals(alias.get("storage_kind"))
+                || registered.ephemeral() && !tenant.equals(registered.ephemeralTenantId())
+                || !storage.equals(registered.tenantWorkspaceId())
+                || !registered.ownerKey().equals(alias.get("physical_id"))
+                || registered.registrationRevision() != registrationRevision.longValue()) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
         var owners = jdbc.query("SELECT * FROM ma_storage_owner WHERE physical_id = ?" + lock,
                 (row, index) -> registered.ownerKey().equals(ManagedSchemaRows.identity(row, "physical_id"))
                         && registered.storageKind().equals(row.getString("storage_kind"))

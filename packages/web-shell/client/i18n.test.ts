@@ -1217,6 +1217,16 @@ describe('web-shell ru locale', () => {
     expect(t('session.new')).toBe('Новая сессия');
     expect(t('sidebar.project')).toBe('Рабочие области');
     expect(t('settings.category.General')).toBe('Общие');
+    expect(t('settings.category.Review')).toBe('Ревью');
+    expect(t('settings.localControl.openDaemonStatus')).toBe(
+      'Состояние демона',
+    );
+    expect(t('settings.localControl.openConnections')).toBe(
+      'Удалённый доступ и подключения',
+    );
+    expect(t('settings.localControl.openInSettings')).toBe(
+      'Открыть Local Control в настройках',
+    );
     expect(t('settings.label.ui.theme')).toBe('Тема');
     expect(t('hooks.status.success')).toBe('Успешно');
     expect(t('hooks.status.running')).not.toBe(en('hooks.status.running'));
@@ -1442,6 +1452,30 @@ describe('touch follow-up catalog parity', () => {
     }
     for (const key of MOBILE_COLLAPSE_KEYS) {
       const en = getTranslator('en')(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+const SETTINGS_NAV_KEYS = [
+  'settings.category.Review',
+  'settings.localControl.openDaemonStatus',
+  'settings.localControl.openConnections',
+  'settings.localControl.openInSettings',
+] as const;
+
+describe('settings navigation catalog parity', () => {
+  it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
+    for (const key of SETTINGS_NAV_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key);
         expect(translated).not.toBe(key);
