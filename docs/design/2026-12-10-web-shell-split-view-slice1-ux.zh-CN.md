@@ -106,7 +106,7 @@ Web Shell 的 Split View 允许用户并排监控并操作最多 `MAX_SPLIT_PANE
 
 ## 4. 约束与风险
 
-- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `packages/web-shell/client/App.tsx` 受严格行数上限约束（`31414`，当前 `31400`，剩余 14 行余量）。所有新组件和快捷键 hook 均拆到独立文件，使 `App.tsx` 仅小幅增长（本切片净增 +23 行）。
+- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `packages/web-shell/client/App.tsx` 受严格行数上限约束（`31414`，当前 `31412`）。所有新组件和 hook（含负责 `?split=` 初始化与 `sessionStorage` 持久化的 `useSplitViewPersistence.ts`）均拆到独立文件，使 `App.tsx` 相对 `origin/main`（`639ca792b13`）净减 `12` 行并稳居棘轮上限以内。
 - **`position: fixed` 包含块风险：** 若将 `container-type: inline-size` 加在 `ChatPane` 祖先节点上，会劫持 `MessageList` 和 `ChatEditor` 中的 `position: fixed` 定位。通过将其严格限定在 `.toolbar` 上彻底规避。
 - **键盘焦点与审批安全：** 跳往待审批窗格时只聚焦窗格外层容器（`[data-pane-session-id]`），绝不自动聚焦审批按钮，防止误触 `Enter`/`Escape` 自动确认。
 - **i18n 多语言一致性：** `packages/web-shell/client/i18n.test.ts` 按显式枚举的功能分组做一致性校验，而非全局扫描全部词表键。本切片补充了独立的 `splitView slice 1 catalog parity` 测试，显式校验 10 个新增 `splitView.*` 键在全部 5 套语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中的完整性及 `zh-TW` 字形规范。

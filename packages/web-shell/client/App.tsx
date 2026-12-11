@@ -442,14 +442,10 @@ import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceAr
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
+import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
   clearSplitSessions,
-  loadSplitReturnTarget,
-  loadSplitSessions,
   MAX_SPLIT_PANES,
-  parseSplitSessionIds,
-  saveSplitReturnTarget,
-  saveSplitSessions,
   type SplitReturnTarget,
 } from './utils/splitUrl';
 import { ScheduledTasksDialog } from './components/dialogs/ScheduledTasksDialog';
@@ -13276,46 +13272,15 @@ export function App({
   );
   const resolvedPaneHeaderActions =
     renderPaneHeaderActions ?? defaultPaneHeaderActions;
-  const splitBootstrapHandledRef = useRef(false);
-  // A `?split=a,b` URL (opened in a new tab from the overview) enters the split
-  // view with those sessions on load. Consume the param once so a later reload
-  // or exit doesn't force the split back on.
-  useEffect(() => {
-    if (!workspace.capabilities || splitBootstrapHandledRef.current) return;
-    splitBootstrapHandledRef.current = true;
-    const ids = parseSplitSessionIds(window.location.search);
-    if (ids.length > 0) {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('split');
-      window.history.replaceState(window.history.state, '', url);
-      if (!externalSplitControlled) {
-        openSplitView(ids, 'sessions');
-      }
-      return;
-    }
-    // No `?split=` deep link: restore the in-window split the user had before a
-    // refresh, when one was persisted for this tab. sessionStorage is per-tab,
-    // so a fresh tab (or a controlled host, which owns its own lifecycle)
-    // restores nothing.
-    if (externalSplitControlled) return;
-    const saved = loadSplitSessions();
-    if (saved.length > 0) {
-      openSplitView(saved, loadSplitReturnTarget() ?? 'sessions');
-      return;
-    }
-    setSplitViewSettled(true);
-  }, [externalSplitControlled, openSplitView, workspace.capabilities]);
-  // Mirror the live split session set to per-tab storage while the split is the
-  // active view, so a refresh restores exactly these panes. Not written when the
-  // split is merely folded by a shrink (mainView flips to 'chat' transiently) —
-  // the saved set is kept so growing back, or refreshing mid-fold, still restores.
-  useEffect(() => {
-    if (externalSplitControlled) return;
-    if (mainView === 'split' && splitSessionIds.length > 0) {
-      saveSplitSessions(splitSessionIds);
-      saveSplitReturnTarget(splitReturnTargetRef.current);
-    }
-  }, [mainView, splitSessionIds, externalSplitControlled]);
+  useSplitViewPersistence({
+    capabilitiesReady: Boolean(workspace.capabilities),
+    externalSplitControlled,
+    mainView,
+    splitSessionIds,
+    splitReturnTargetRef,
+    openSplitView,
+    setSplitViewSettled,
+  });
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink

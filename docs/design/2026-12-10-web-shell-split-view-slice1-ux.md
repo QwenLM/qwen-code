@@ -106,7 +106,7 @@ Web Shell Split View lets users monitor and interact with up to `MAX_SPLIT_PANES
 
 ## 4. Constraints & Risks
 
-- **TS file size ratchet (`scripts/ts-file-size-ratchet.json`):** `packages/web-shell/client/App.tsx` has a strict line ceiling (`31414`, currently `31400`, i.e. 14 lines of headroom). All new UI components and shortcut hooks live in dedicated files so `App.tsx` grows only slightly (net +23 lines in this slice).
+- **TS file size ratchet (`scripts/ts-file-size-ratchet.json`):** `packages/web-shell/client/App.tsx` has a strict line ceiling (`31414`, currently `31412`). All new UI components and hooks (including `useSplitViewPersistence.ts` for `?split=` URL bootstrap and `sessionStorage` mirroring) live in dedicated files so `App.tsx` shrinks net `-12` lines relative to `origin/main` (`639ca792b13`) and stays within the ratchet ceiling.
 - **Fixed-overlay containment risk:** Applying `container-type: inline-size` to an ancestor of `ChatPane` would break `position: fixed` overlays in `MessageList` and `ChatEditor`. Mitigated by scoping `container-type: inline-size` strictly to `.toolbar`.
 - **Keyboard focus / approval safety:** Jumping to pending panes focuses the pane wrapper (`[data-pane-session-id]`), never approval buttons, preventing accidental confirmation on `Enter`/`Escape`.
 - **i18n parity:** `packages/web-shell/client/i18n.test.ts` checks key parity for the feature groups it enumerates rather than globally across all catalog keys. This slice adds an explicit `splitView slice 1 catalog parity` test verifying all 10 new `splitView.*` keys across all 5 locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) plus `zh-TW` glyph checks.
