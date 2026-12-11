@@ -187,18 +187,16 @@ describe('isDesktopMacPlatform', () => {
     expect(isDesktopMacPlatform()).toBe(false);
   });
 
-  it('does not guess a phone from ARM, touch and missing picker inputs', () => {
+  it('keeps ambiguous ARM touch input in the Local files defaults', () => {
     stubNavigator(ARM_WITHOUT_UA_CH);
-    vi.stubGlobal('showDirectoryPicker', undefined);
     expect(isMobilePlatform()).toBe(false);
     expect(
       resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
     ).toEqual(['localFiles', 'collapse']);
   });
 
-  it('keeps an ARM desktop with a directory picker in the Local files defaults', () => {
+  it('does not classify ambiguous ARM touch input as desktop macOS', () => {
     stubNavigator(ARM_WITHOUT_UA_CH);
-    vi.stubGlobal('showDirectoryPicker', vi.fn());
     expect(isMobilePlatform()).toBe(false);
     expect(isDesktopMacPlatform()).toBe(false);
     expect(

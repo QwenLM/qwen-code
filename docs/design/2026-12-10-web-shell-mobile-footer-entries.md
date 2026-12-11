@@ -286,9 +286,11 @@ renders an iPhone profile with `mobile={false}` and asserts desktop guidance,
 and a standalone control test asserts the actual not-connected phone tooltip.
 
 Separate fixtures now cover a mobile UA-CH flag with no other identifying
-signal, a macOS UA with a blank platform, and an ARM desktop with a picker.
-Deleting the independent hint or Mac fallback, or dropping the tooltip
-argument, produces an observed assertion failure. The three directly affected
+signal, a macOS UA with a blank platform, and ambiguous ARM touch input kept
+in the desktop defaults. The directory-picker capability is exercised by the
+local-files capability suite, not by these resolver fixtures. Deleting the
+independent hint or Mac fallback, or dropping the tooltip argument, produces
+an observed assertion failure. The three directly affected
 test files pass **159 tests** with this boundary. Browser coverage also
 includes ordinary and explicitly insecure ambiguous-ARM profiles, preserving
 native desktop recovery and SSH copy affordances instead of asserting an
