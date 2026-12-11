@@ -3523,50 +3523,59 @@ describe('DaemonStatusDialog', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
   });
 
-  it('clears a stale native_scanner_unavailable full warning once a fresher summary recovers', () => {
-    fullState = {
-      report: {
-        ...summaryReport,
-        detail: 'full',
-        generatedAt: '2026-12-01T09:10:00.000Z',
-        status: 'warning',
-        issues: [
-          {
-            code: 'native_scanner_unavailable',
-            severity: 'warning',
-            message:
-              'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
-          },
-        ],
-      },
-      loading: false,
-      error: undefined,
-    };
-    summaryState = {
-      report: {
-        ...summaryReport,
-        generatedAt: '2026-12-01T09:20:00.000Z',
-        status: 'ok',
-        issues: [],
-      },
-      loading: false,
-      error: undefined,
-    };
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => {
-      root!.render(
-        <StandaloneContext.Provider value>
-          <I18nProvider language="en">
-            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
-          </I18nProvider>
-        </StandaloneContext.Provider>,
+  it.each([
+    [
+      'native_scanner_unavailable',
+      'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
+      'Native session-scan helper',
+    ],
+    [
+      'acp_channel_quarantined',
+      'ACP channel for /work/app is quarantined (restore_settlement_overdue); new sessions are refused until it settles or drains.',
+      'restore_settlement_overdue',
+    ],
+  ])(
+    'clears a stale %s full warning once a fresher summary recovers',
+    (code, message, needle) => {
+      fullState = {
+        report: {
+          ...summaryReport,
+          detail: 'full',
+          generatedAt: '2026-12-01T09:10:00.000Z',
+          status: 'warning',
+          issues: [{ code, severity: 'warning', message }],
+        },
+        loading: false,
+        error: undefined,
+      };
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-01T09:20:00.000Z',
+          status: 'ok',
+          issues: [],
+        },
+        loading: false,
+        error: undefined,
+      };
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+      expect(container.textContent).not.toContain(needle);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        'OK',
       );
-    });
-    expect(container.textContent).not.toContain('Native session-scan helper');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
-  });
+    },
+  );
 
   it('drops the error badge once its only cause recovers, but keeps a retained full-only error (R9-2)', () => {
     const acpDown = {
@@ -3903,6 +3912,33 @@ describe('DaemonStatusDialog', () => {
     renderDialog(4);
     expect(container.textContent).toContain('GET /full-only');
     expect(container.textContent).not.toContain('GET /poll-fresh');
+  });
+
+  it.each([
+    ['status', DaemonStatusDialog, true],
+    ['connections', DaemonConnectionsSettings, true],
+    ['status', DaemonStatusDialog, false],
+  ] as const)('wires the Local Control link (%s, cb=%s)', (_, View, hasCb) => {
+    const fn = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <View onOpenDaemonSettings={hasCb ? fn : undefined} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      ),
+    );
+    const link = Array.from(container.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('Open Local Control in Settings'),
+    );
+    if (!hasCb) return expect(link).toBeUndefined();
+    expect(link).toBeTruthy();
+    act(() => link!.click());
+    expect(fn).toHaveBeenCalledTimes(1);
   });
 
   it('renders DiskSpaceDiagnosticsCard, suppresses duplicate daemon_disk_* issues, copies diagnostics, and clears when fresher summary recovers', async () => {

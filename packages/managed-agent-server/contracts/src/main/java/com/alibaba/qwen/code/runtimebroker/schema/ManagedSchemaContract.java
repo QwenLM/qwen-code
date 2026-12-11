@@ -31,6 +31,8 @@ public final class ManagedSchemaContract {
                     "ma_request_receipt",
                     "ma_memory_store",
                     "ma_memory_entry",
+                    "ma_user_instructions",
+                    "ma_default_user_instructions",
                     "ma_side_query",
                     "ma_operation",
                     "ma_operation_work",
