@@ -131,7 +131,6 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     'curl -s https://example.invalid/api | jq .name',
     'git config user.name',
     'git config --list',
-    'eval "$X"',
     'python -c "print(1)"',
     'node -e "console.log(1)"',
     'cat <<EOF\nrm file\nEOF',
@@ -316,8 +315,14 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     });
   });
 
-  it('requires review when shell parsing fails under an explicit allow', async () => {
-    expect(await review('echo "unfinished', { explicitAllow: true })).toEqual({
+  it.each([
+    'echo "unfinished',
+    'eval "$PROJECT_ACTION"',
+    'env --unsupported echo hello',
+    'xargs -e echo hello',
+    `${'env '.repeat(17)}echo hello`,
+  ])('requires review when parsing cannot resolve %s', async (command) => {
+    expect(await review(command, { explicitAllow: true })).toEqual({
       shouldReview: true,
       reason: 'parse_error',
     });

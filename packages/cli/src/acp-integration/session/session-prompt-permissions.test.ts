@@ -2107,29 +2107,42 @@ describe('Session', () => {
       });
     });
 
-    it('reviews a project test command before ACP execution in AUTO mode', async () => {
-      pinLegacyLoop();
-      const { execute, generateJson } = configureAutoModeShellFallback({
-        callId: 'auto-review-project-test',
-        command: 'npm test',
-        denialState: {
-          consecutiveBlock: 0,
-          consecutiveUnavailable: 0,
-          totalBlock: 0,
-          totalUnavailable: 0,
-        },
-        classifierResults: [{ shouldBlock: false }],
-      });
+    it.each([false, true])(
+      'reviews a project test command in ACP AUTO (explicit allow=%s)',
+      async (explicitAllow) => {
+        pinLegacyLoop();
+        const { execute, generateJson } = configureAutoModeShellFallback({
+          callId: 'auto-review-project-test',
+          command: 'npm test',
+          denialState: {
+            consecutiveBlock: 0,
+            consecutiveUnavailable: 0,
+            totalBlock: 0,
+            totalUnavailable: 0,
+          },
+          classifierResults: [{ shouldBlock: false }],
+        });
+        if (explicitAllow) {
+          const pm = new core.PermissionManager({
+            getPermissionsAllow: () => ['Bash(npm test)'],
+            getPermissionsAsk: () => [],
+            getPermissionsDeny: () => [],
+            getApprovalMode: () => ApprovalMode.AUTO,
+          });
+          pm.initialize();
+          mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
+        }
 
-      await session.prompt({
-        sessionId: 'test-session-id',
-        prompt: [{ type: 'text', text: 'run the project tests' }],
-      });
+        await session.prompt({
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'run the project tests' }],
+        });
 
-      expect(generateJson).toHaveBeenCalledOnce();
-      expect(mockClient.requestPermission).not.toHaveBeenCalled();
-      expect(execute).toHaveBeenCalledOnce();
-    });
+        expect(generateJson).toHaveBeenCalledOnce();
+        expect(mockClient.requestPermission).not.toHaveBeenCalled();
+        expect(execute).toHaveBeenCalledOnce();
+      },
+    );
 
     it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
       pinLegacyLoop();

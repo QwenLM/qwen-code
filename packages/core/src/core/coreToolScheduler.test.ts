@@ -11531,11 +11531,11 @@ describe('CoreToolScheduler Plan shell routing', () => {
     );
   });
 
-  it('preserves the Auto PM-allow fast path for unknown Plan shell calls', async () => {
-    runSideQueryMock.mockClear();
+  it('reviews explicitly allowed unknown Plan shell calls when Plan inherits AUTO', async () => {
+    runSideQueryMock.mockClear().mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('ok'));
     const permissionManager = new PermissionManager({
-      getPermissionsAllow: () => ['Bash(*)'],
+      getPermissionsAllow: () => ['Bash(python *)'],
       getPermissionsAsk: () => [],
       getPermissionsDeny: () => [],
       getCoreTools: () => undefined,
@@ -11554,8 +11554,8 @@ describe('CoreToolScheduler Plan shell routing', () => {
       request('auto-pm-allow', PYTHON),
     );
     expect(completed[0].status).toBe('success');
-    expect(evaluate).toHaveBeenCalled();
-    expect(runSideQueryMock).not.toHaveBeenCalled();
+    expect(evaluate).toHaveResolvedWith('allow');
+    expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(execute).toHaveBeenCalledOnce();
   });
 

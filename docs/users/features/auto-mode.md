@@ -13,10 +13,9 @@ For an introduction, see the
 When you're in Auto Mode, Qwen Code checks tool permissions before invoking
 the classifier.
 
-1. **Non-shell fast-path** — Ordinary in-workspace built-in non-shell tool calls
-   (reads, searches, in-workspace edits, notebook edits, web tools, sub-agent
-   spawns, skills) are auto-approved without invoking the classifier.
-   **Exceptions:**
+1. **Non-shell fast path** — Built-in file reads and searches, selected
+   metadata tools, and ordinary in-workspace file and notebook edits can skip
+   the classifier.
    - Edits/writes targeting outside the workspace (`external_write`) and shell
      calls whose working directory is outside the workspace
      (`external_directory`) fall back to manual approval.
@@ -24,17 +23,15 @@ the classifier.
      tool-level `permissions.allow` rule applies. In a trusted workspace,
      tools from a server marked `trust: true` still go through the classifier
      even with that rule.
-   - Delegation and coordination (`create_sub_session`, `send_message`,
-     `request_shutdown`), scheduling (`cron_create`, `loop_wakeup`), workflow
-     runs (`workflow`), skill invocation (`skill`), artifact publication
-     (`artifact`), PR automation (`autofix_pr`), MCP resource reads
-     (`read_mcp_resource`), and worktree removal (`exit_worktree`) go through
-     the classifier when the tool asks for approval and no explicit allow
-     rule applies. Cross-workspace `create_sub_session` calls require review
+   - Pending sub-agent launches, web requests, task changes, media processing,
+     scheduling, skill invocations, and artifact publication go through the
+     classifier. Cross-workspace `create_sub_session` calls require review
      even when an explicit allow rule applies.
    - Writes targeting protected configuration, instruction, or persistence
      surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
-     filenames, `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
+     filenames, `package.json`, `Makefile`, `GNUmakefile`, `justfile`,
+     `.justfile`, `Taskfile.yml`, `Taskfile.yaml`, `.github/workflows/`,
+     `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
      `.gitconfig`, `.gitmodules`, `.ripgreprc`, shell rc/profile files, global
      `~/.qwen/` / `QWEN_HOME` config and extensibility directories, and
      project `.qwen/` configuration including `commands/`, `agents/`, and
@@ -47,12 +44,12 @@ the classifier.
    for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,
    `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
    `git commit --amend` on executable command heads (ignoring inert text in
-   quotes, comments, and data heredocs). By default, only commands recognized
-   as read-only can skip the classifier. Project scripts such as `npm test`
-   go through review unless a matching explicit permission allows them.
-   A compound command can retain that permission when each other segment
-   is explicitly allowed or recognized as read-only. Commands and redirections
-   on a heredoc header still count toward the read-only decision.
+   quotes, comments, and data heredocs when the shell can be resolved).
+   Only commands recognized as read-only can skip the classifier.
+   Project scripts such as `npm test` go through review even when
+   `permissions.allow` matches. Every segment of a compound command,
+   including redirections on a heredoc header, contributes to the read-only
+   decision.
    The following conditions can require review for an otherwise allowed call.
    - Writes, redirections (including `$HOME`/`${HOME}`), `git config` writes,
      heredocs/herestrings, or interpreter/archive commands targeting protected
@@ -108,11 +105,9 @@ runs:
 
 - `permissions.deny` rules block the action with the rule's reason. The
   classifier never sees it.
-- `permissions.allow` rules with specific specifiers (e.g. `Bash(chmod +x *)`,
-  `Read(./docs/**)`) auto-allow without the classifier — **except** when the
-  call targets a protected path, accesses known credentials, matches a
-  dangerous shell command or critical removal, or fails shell parsing.
-  Setting `classifyAllShell` also forces review.
+- `permissions.allow` can authorize ordinary tool calls. Shell calls still
+  need a read-only decision and must pass the risk checks. A matching allow
+  rule can waive the Shell risk flag or advisory presets.
 - `permissions.ask` rules force manual confirmation even in Auto Mode.
 
 ## Over-broad allow rules are stripped while in Auto Mode
@@ -203,8 +198,8 @@ de-duplicated.
 ### Classify all shell commands
 
 In-workspace commands that Qwen Code recognizes as read-only, such as a
-routine `git status`, can skip the classifier. Other commands, such as
-`npm test`, usually require review unless an explicit allow rule applies.
+routine `git status`, can skip the classifier. Project scripts such as
+`npm test` still require review under an explicit allow rule.
 Set `classifyAllShell` to `true` to send shell commands that would otherwise
 be approved to the classifier.
 
@@ -227,9 +222,7 @@ that require review fall back to manual approval.
 > [!note]
 >
 > `classifyAllShell` only affects shell commands (`run_shell_command` and
-> `monitor`). Built-in non-shell tools (`read_file`, `edit`, `web_fetch`, etc.)
-> are unaffected and still follow the non-shell fast-path (except writes to
-> protected paths), while MCP tools continue to be reviewed by the classifier.
+> `monitor`). Non-shell calls follow the rules described above.
 
 ## Reading the decision
 

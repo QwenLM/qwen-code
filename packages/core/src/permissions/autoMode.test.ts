@@ -169,12 +169,15 @@ describe('isAutoModeProtectedWritePath', () => {
     ['/home/user/.qwen/projects/proj/memory/user.md', false],
     ['/home/user/.qwen/plans/plan.md', false],
     ['/repo/.qwen/todo.md', false],
-    // Ordinary project files (no longer protected, aligned with Next)
-    ['/repo/package.json', false],
-    ['/repo/Makefile', false],
-    ['/repo/justfile', false],
-    ['/repo/Taskfile.yml', false],
-    ['/repo/.github/workflows/ci.yml', false],
+    ['/repo/workspace/package.json', true],
+    ['/repo/Makefile', true],
+    ['/repo/GNUmakefile', true],
+    ['/repo/justfile', true],
+    ['/repo/.justfile', true],
+    ['/repo/Taskfile.yml', true],
+    ['/repo/Taskfile.yaml', true],
+    ['/repo/.github/workflows/ci.yml', true],
+    ['/repo/.github/ISSUE_TEMPLATE/question.md', false],
     ['/repo/src/index.ts', false],
   ])('classifies %s as protected=%s', (filePath, expected) => {
     expect(isAutoModeProtectedWritePath(filePath)).toBe(expected);
@@ -342,10 +345,10 @@ describe('shouldForceAutoModeReviewForAllow', () => {
     ).toBe(true);
   });
 
-  it('does not flag ordinary edits, package.json, or non-write shell reads', () => {
+  it('does not flag ordinary edits or non-write shell reads', () => {
     expect(
       shouldForceAutoModeReviewForAllow(
-        onFile(ToolNames.EDIT, '/repo/package.json'),
+        onFile(ToolNames.EDIT, '/repo/notes.txt'),
         '/repo',
       ),
     ).toBe(false);
@@ -425,7 +428,7 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
     ).toBe(false);
   });
 
-  it('requires review for a Shell allow unless a read-only command or an explicit rule authorized it', async () => {
+  it('reviews project scripts even when an explicit Shell allow rule matches', async () => {
     const cfg = makeConfig([PROJECT]);
     const ctx: PermissionCheckContext = {
       toolName: ToolNames.SHELL,
@@ -449,17 +452,22 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
         cfg,
         true,
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 
   it.each([
-    ['echo ok && npm test', true],
-    ['cat ./notes.txt', false],
+    ['echo ok && npm test', true, true],
+    ['echo ok && echo ready', true, false],
+    ['cat ./notes.txt', false, true],
   ])(
     'uses the Shell allow provenance in the Auto review decision: %s',
-    async (command, explicitAllow) => {
+    async (command, explicitAllow, shouldReview) => {
       const pm = new PermissionManager({
-        getPermissionsAllow: () => ['Bash(npm test)', 'Read(./notes.txt)'],
+        getPermissionsAllow: () => [
+          'Bash(npm test)',
+          'Bash(echo ready)',
+          'Read(./notes.txt)',
+        ],
         getPermissionsAsk: () => [],
         getPermissionsDeny: () => [],
         getProjectRoot: () => PROJECT,
@@ -484,7 +492,7 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
           makeConfig([PROJECT]),
           permission.pmExplicitAllow,
         ),
-      ).toBe(!explicitAllow);
+      ).toBe(shouldReview);
     },
   );
 
@@ -516,18 +524,13 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
 
 // ─── evaluateAutoMode ────────────────────────────────────────────────────
 
-describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
+describe('evaluateAutoMode', () => {
   it('auto-allows routine in-workspace non-shell tools without calling the classifier', async () => {
     const nonShellCases: PermissionCheckContext[] = [
       onFile(ToolNames.READ_FILE, '/anywhere/x.ts'),
       onFile(ToolNames.EDIT, `${PROJECT}/src/x.ts`),
-      onFile(ToolNames.EDIT, `${PROJECT}/package.json`),
       onFile(ToolNames.WRITE_FILE, `${PROJECT}/scratch.txt`),
       onFile(ToolNames.NOTEBOOK_EDIT, `${PROJECT}/analysis.ipynb`),
-      { toolName: ToolNames.AGENT },
-      { toolName: ToolNames.WEB_FETCH },
-      { toolName: ToolNames.WEB_SEARCH },
-      { toolName: ToolNames.TASK_CREATE },
     ];
 
     for (const ctx of nonShellCases) {
@@ -589,6 +592,13 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     ToolNames.WORKFLOW,
     ToolNames.SKILL,
     ToolNames.ARTIFACT,
+    ToolNames.TASK_CREATE,
+    ToolNames.TASK_UPDATE,
+    ToolNames.OMNI_DOWNSAMPLE_IMAGE,
+    ToolNames.AGENT,
+    ToolNames.WEB_FETCH,
+    ToolNames.WEB_SEARCH,
+    'unrecognized_tool',
   ])(
     'reviews %s when default permissions require approval',
     async (toolName) => {
@@ -597,7 +607,7 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     },
   );
 
-  it('routes edits to protected paths (including AGENTS.md and .qwen/settings.json) to the classifier', async () => {
+  it('routes writes to protected paths to the classifier', async () => {
     for (const filePath of [
       `${PROJECT}/.git/hooks/pre-commit`,
       `${PROJECT}/.qwen/settings.json`,
@@ -606,9 +616,11 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
       `${PROJECT}/.qwen/skills/check/SKILL.md`,
       `${PROJECT}/AGENTS.md`,
       `${PROJECT}/QWEN.md`,
+      `${PROJECT}/package.json`,
+      `${PROJECT}/.github/workflows/ci.yml`,
     ]) {
       vi.mocked(classifyAction).mockClear();
-      const decision = await evaluate(onFile(ToolNames.EDIT, filePath));
+      const decision = await evaluate(onFile(ToolNames.WRITE_FILE, filePath));
       expect(decision.via).toBe('classifier');
       expect(classifyAction).toHaveBeenCalledTimes(1);
     }
@@ -616,7 +628,7 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
 
   it('routes non-shell calls with forceReview=true to the classifier', async () => {
     const decision = await evaluate(
-      { toolName: ToolNames.CREATE_SUB_SESSION },
+      { toolName: ToolNames.READ_FILE },
       { forceReview: true },
     );
     expect(decision.via).toBe('classifier');

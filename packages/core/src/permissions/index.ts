@@ -29,6 +29,8 @@ export {
   type AutoModeOutcome,
   type EvaluateAutoModeInput,
   type PermissionDeniedReason,
+  SAFE_TOOL_ALLOWLIST,
+  isInSafeToolAllowlist,
   isAutoModeProtectedWritePath,
   shouldFirePermissionDeniedForAutoMode,
   shouldClassifyAllShellForAutoMode,

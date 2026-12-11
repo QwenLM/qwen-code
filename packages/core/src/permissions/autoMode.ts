@@ -73,23 +73,27 @@ const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.MONITOR,
 ]);
 
-/**
- * Built-in non-shell tools that still require classification when their
- * permission decision is `ask`.
- */
-const NON_SHELL_REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
-  ToolNames.SEND_MESSAGE,
-  ToolNames.CRON_CREATE,
-  ToolNames.LOOP_WAKEUP,
-  ToolNames.READ_MCP_RESOURCE,
-  ToolNames.EXIT_WORKTREE,
-  ToolNames.AUTOFIX_PR,
-  ToolNames.CREATE_SUB_SESSION,
-  ToolNames.REQUEST_SHUTDOWN,
-  ToolNames.WORKFLOW,
-  ToolNames.SKILL,
-  ToolNames.ARTIFACT,
+/** Built-in tools eligible to bypass classification while awaiting approval. */
+export const SAFE_TOOL_ALLOWLIST: ReadonlySet<string> = new Set<string>([
+  ToolNames.READ_FILE,
+  ToolNames.ZOOM_IMAGE,
+  ToolNames.GREP,
+  ToolNames.GLOB,
+  ToolNames.LS,
+  ToolNames.LSP,
+  ToolNames.TOOL_SEARCH,
+  ToolNames.TODO_WRITE,
+  ToolNames.STRUCTURED_OUTPUT,
+  ToolNames.ASK_USER_QUESTION,
+  ToolNames.EXIT_PLAN_MODE,
+  ToolNames.ENTER_PLAN_MODE,
+  ToolNames.CRON_LIST,
+  ToolNames.TASK_STOP,
 ]);
+
+export function isInSafeToolAllowlist(toolName: string): boolean {
+  return SAFE_TOOL_ALLOWLIST.has(toolName);
+}
 
 /**
  * Predicate for whether the AUTO mode L5 branch should run for a given call.
@@ -110,8 +114,8 @@ export function shouldRunAutoModeForCall(
 
 /**
  * Leaf filenames protected from auto-approval because modifying them can
- * redirect shell startup, git behavior, or MCP tool execution. Aligned with
- * Qwen Code Next's `DANGEROUS_FILES`.
+ * affect later execution. Includes Qwen Code Next's `DANGEROUS_FILES` and
+ * Core's existing build and task configuration.
  */
 const DANGEROUS_FILES: ReadonlySet<string> = new Set([
   '.gitconfig',
@@ -127,6 +131,13 @@ const DANGEROUS_FILES: ReadonlySet<string> = new Set([
   'qwen.md',
   'agents.md',
   'qwen.local.md',
+  'package.json',
+  'makefile',
+  'gnumakefile',
+  '.justfile',
+  'justfile',
+  'taskfile.yaml',
+  'taskfile.yml',
 ]);
 
 /**
@@ -252,6 +263,7 @@ function matchesDangerousPath(normalizedPath: string): boolean {
 
   for (let i = 0; i < segments.length - 1; i++) {
     const segment = segments[i]!;
+    if (segment === '.github' && segments[i + 1] === 'workflows') return true;
     if (!DANGEROUS_DIRECTORIES.has(segment)) continue;
     if (segment === '.qwen') {
       const relativePath = segments.slice(i + 1).join('/');
@@ -345,38 +357,33 @@ export async function shouldRequireAutoModeReviewForAllow(
     return true;
   }
 
+  if (!SHELL_LIKE_TOOL_NAMES.has(toolName)) {
+    return shouldForceAutoModeReviewForAllow(ctx);
+  }
+  if (!ctx.command) return true;
+
+  const cwd = ctx.cwd ?? config.getCwd();
+  const command =
+    toolName === ToolNames.MONITOR
+      ? normalizeMonitorCommand(ctx.command).safetyCommand
+      : ctx.command;
+  // A negative risk scan cannot establish that an explicitly allowed command
+  // is safe. An allow rule only waives the advisory risk flag and presets.
   if (
-    PROTECTED_WRITE_TOOL_NAMES.has(ctx.toolName) &&
-    ctx.filePath &&
-    isAutoModeProtectedWritePath(ctx.filePath)
+    (await classifyShellCommandSafetyInDirectory(command, cwd)) !== 'read-only'
   ) {
     return true;
   }
-
-  if (SHELL_LIKE_TOOL_NAMES.has(toolName) && ctx.command) {
-    const cwd = ctx.cwd ?? config.getCwd();
-    const review = await evaluateShellAutoReview({
-      toolName,
-      command: ctx.command,
-      cwd,
-      risk: ctx.toolParams?.['risk'] === true,
-      explicitAllow: pmExplicitAllow,
-      classifyAllShell: shouldClassifyAllShellForAutoMode(toolName, config),
-      isProtectedWritePath: isAutoModeProtectedWritePath,
-    });
-    if (review.shouldReview || pmExplicitAllow) return review.shouldReview;
-
-    const command =
-      toolName === ToolNames.MONITOR
-        ? normalizeMonitorCommand(ctx.command).safetyCommand
-        : ctx.command;
-    return (
-      (await classifyShellCommandSafetyInDirectory(command, cwd)) !==
-      'read-only'
-    );
-  }
-
-  return false;
+  const review = await evaluateShellAutoReview({
+    toolName,
+    command: ctx.command,
+    cwd,
+    risk: ctx.toolParams?.['risk'] === true,
+    explicitAllow: pmExplicitAllow,
+    classifyAllShell: shouldClassifyAllShellForAutoMode(toolName, config),
+    isProtectedWritePath: isAutoModeProtectedWritePath,
+  });
+  return review.shouldReview;
 }
 
 export async function confirmAutomaticReviewOnAllow(
@@ -803,9 +810,8 @@ export function prepareAutoModeEvaluation(
 
 /**
  * Resolve a tool call still awaiting approval in AUTO mode.
- * - Built-in non-shell calls auto-allow directly unless matching an explicit
- *   `permissions.ask` rule, targeting a protected write path, or opting into
- *   review; third-party MCP tools continue to route through the classifier.
+ * - Allowlisted built-ins and ordinary workspace writes can skip review.
+ *   Pending MCP calls and tools that opt into review use the classifier.
  * - Shell-like calls (`run_shell_command`, `monitor`) preserve deterministic
  *   destructive-command and `git commit --amend` guards on executable heads
  *   before the classifier evaluates the pending command.
@@ -819,25 +825,20 @@ export async function evaluateAutoMode(
     if (input.pmForcedAsk) {
       return { via: 'fallback', reason: 'ask_rule' };
     }
+    const filePath = PROTECTED_WRITE_TOOL_NAMES.has(input.ctx.toolName)
+      ? input.ctx.filePath
+      : undefined;
     if (
-      PROTECTED_WRITE_TOOL_NAMES.has(input.ctx.toolName) &&
-      input.ctx.filePath &&
-      !input.config
-        .getWorkspaceContext()
-        .isPathWithinWorkspace(input.ctx.filePath)
+      filePath &&
+      !input.config.getWorkspaceContext().isPathWithinWorkspace(filePath)
     ) {
       return { via: 'fallback', reason: 'external_write' };
     }
-    const needsProtectedWriteReview =
-      PROTECTED_WRITE_TOOL_NAMES.has(input.ctx.toolName) &&
-      Boolean(
-        input.ctx.filePath && isAutoModeProtectedWritePath(input.ctx.filePath),
-      );
     if (
       !input.forceReview &&
       !isMcpToolCall(input.ctx) &&
-      !NON_SHELL_REVIEW_TOOL_NAMES.has(input.ctx.toolName) &&
-      !needsProtectedWriteReview
+      (isInSafeToolAllowlist(input.ctx.toolName) ||
+        (filePath && !isAutoModeProtectedWritePath(filePath)))
     ) {
       return { via: 'fast-path:non-shell' };
     }

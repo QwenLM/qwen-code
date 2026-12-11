@@ -331,11 +331,8 @@ const XARGS_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-a',
   '-d',
   '-E',
-  '-e',
   '-I',
-  '-i',
   '-L',
-  '-l',
   '-n',
   '-P',
   '-R',
@@ -343,9 +340,6 @@ const XARGS_VALUE_FLAGS: ReadonlySet<string> = new Set([
   '-s',
   '--arg-file',
   '--delimiter',
-  '--eof',
-  '--replace',
-  '--max-lines',
   '--max-args',
   '--max-procs',
   '--max-chars',
@@ -534,7 +528,7 @@ export async function collectShellCommandHeads(
     if (tree.rootNode.hasError) {
       parseFailed = true;
     }
-    const state = { hasRemotePipeToInterpreter: false };
+    const state = { hasRemotePipeToInterpreter: false, parseFailed };
     walkAstForCommands(
       tree.rootNode,
       heads,
@@ -544,6 +538,7 @@ export async function collectShellCommandHeads(
       state,
     );
     hasRemotePipeToInterpreter = state.hasRemotePipeToInterpreter;
+    parseFailed = state.parseFailed;
   } catch {
     parseFailed = true;
     for (const segment of splitCompoundCommand(command)) {
@@ -631,7 +626,7 @@ function walkAstForCommands(
   nestedScripts: string[],
   scriptPayloads: string[],
   fileRedirects: ShellFileRedirect[],
-  state: { hasRemotePipeToInterpreter: boolean },
+  state: { hasRemotePipeToInterpreter: boolean; parseFailed: boolean },
 ): void {
   if (node.type === 'pipeline') {
     let sawRemoteFetcher = false;
@@ -707,7 +702,9 @@ function walkAstForCommands(
     const tokens = extractCommandTokens(node);
     if (tokens.length > 0) {
       const commandHeads: ShellCommandHead[] = [];
-      unwrapTokens(tokens, commandHeads, nestedScripts);
+      if (!unwrapTokens(tokens, commandHeads, nestedScripts)) {
+        state.parseFailed = true;
+      }
       out.push(...commandHeads);
       collectInterpreterRedirects(
         node,
@@ -777,19 +774,21 @@ function unwrapTokens(
   rawTokens: readonly string[],
   out: ShellCommandHead[],
   nestedScripts: string[],
-): void {
-  let tokens = [...rawTokens];
-  for (let step = 0; step < MAX_WRAPPER_UNWRAP_STEPS; step++) {
+  budget = MAX_WRAPPER_UNWRAP_STEPS,
+): boolean {
+  let tokens: string[] | null = [...rawTokens];
+  let step = 0;
+  for (; step < budget; step++) {
+    if (!tokens) return false;
     while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]!)) {
       tokens.shift();
     }
-    if (tokens.length === 0) return;
+    if (tokens.length === 0) return true;
+    if (/[$`*?[\]{}]/.test(tokens[0]!)) return false;
 
     const base = normalizeExecutableName(tokens[0]!);
     if (base === 'env') {
-      const next = unwrapEnv(tokens.slice(1));
-      if (!next) return;
-      tokens = next;
+      tokens = unwrapEnv(tokens.slice(1));
       continue;
     }
     if (base === 'sudo') {
@@ -807,7 +806,7 @@ function unwrapTokens(
     if (base === 'timeout') {
       const rest = skipFlagsAndEnv(tokens.slice(1), TIMEOUT_VALUE_FLAGS, false);
       // First positional after timeout options is the duration.
-      tokens = rest.slice(1);
+      tokens = rest?.slice(rest[1] === '--' ? 2 : 1) ?? null;
       continue;
     }
     if (base === 'nice') {
@@ -832,7 +831,7 @@ function unwrapTokens(
     }
     if (base === 'command') {
       const rest = tokens.slice(1);
-      if (rest.some((t) => t === '-v' || t === '-V')) return;
+      if (rest[0] === '-v' || rest[0] === '-V') return true;
       tokens = skipFlagsAndEnv(rest, new Set(), false);
       continue;
     }
@@ -847,7 +846,7 @@ function unwrapTokens(
     break;
   }
 
-  if (tokens.length === 0) return;
+  if (!tokens || step === budget) return false;
 
   const base = normalizeExecutableName(tokens[0]!);
   const args = tokens.slice(1);
@@ -856,6 +855,8 @@ function unwrapTokens(
     const script = extractShellDashCScript(args);
     if (script !== undefined) {
       nestedScripts.push(script);
+    } else if (args.some((arg) => /^-[A-Za-z]*c[A-Za-z]*$/.test(arg))) {
+      return false;
     }
   } else if (base === 'eval') {
     const evalArgs = args[0] === '--' ? args.slice(1) : args;
@@ -867,13 +868,17 @@ function unwrapTokens(
 
   if (base === 'find') {
     out.push({ name: tokens[0]!, args });
+    let resolved = true;
     for (const innerTokens of extractFindExecCommands(args)) {
-      unwrapTokens(innerTokens, out, nestedScripts);
+      if (!unwrapTokens(innerTokens, out, nestedScripts, budget - step - 1)) {
+        resolved = false;
+      }
     }
-    return;
+    return resolved;
   }
 
   out.push({ name: tokens[0]!, args });
+  return true;
 }
 
 function unwrapEnv(args: readonly string[]): string[] | null {
@@ -901,13 +906,15 @@ function unwrapEnv(args: readonly string[]): string[] | null {
       token === '--unset' ||
       token === '--chdir'
     ) {
+      if (i + 1 >= args.length) return null;
       i += 2;
       continue;
     }
-    if (token.startsWith('-')) {
+    if (token === '-i' || token === '--ignore-environment') {
       i++;
       continue;
     }
+    if (token.startsWith('-')) return null;
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       i++;
       continue;
@@ -921,7 +928,7 @@ function skipFlagsAndEnv(
   args: readonly string[],
   valueFlags: ReadonlySet<string>,
   skipEnvAssignments: boolean,
-): string[] {
+): string[] | null {
   let i = 0;
   while (i < args.length) {
     const token = args[i]!;
@@ -930,12 +937,21 @@ function skipFlagsAndEnv(
       break;
     }
     if (valueFlags.has(token)) {
+      if (i + 1 >= args.length) return null;
       i += 2;
       continue;
     }
     if (token.startsWith('-')) {
-      i++;
-      continue;
+      const equals = token.indexOf('=');
+      if (
+        token.startsWith('--') &&
+        equals !== -1 &&
+        valueFlags.has(token.slice(0, equals))
+      ) {
+        i++;
+        continue;
+      }
+      return null;
     }
     if (skipEnvAssignments && /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       i++;
