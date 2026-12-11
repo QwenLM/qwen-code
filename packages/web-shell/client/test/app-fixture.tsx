@@ -2214,6 +2214,7 @@ vi.mock('../components/dialogs/ModelFallbacksDialog', async () => {
   const React = await import('react');
   return {
     ModelFallbacksDialog: (props: {
+      models?: Array<{ baseId: string; label: string }>;
       current?: string[];
       onConfirm: (ids: string[]) => void;
     }) =>
@@ -2222,6 +2223,7 @@ vi.mock('../components/dialogs/ModelFallbacksDialog', async () => {
         {
           'data-testid': 'fallbacks-confirm',
           'data-current-fallbacks': JSON.stringify(props.current ?? []),
+          'data-models': JSON.stringify(props.models ?? []),
           type: 'button',
           onClick: () => props.onConfirm(['fast-model-x']),
         },

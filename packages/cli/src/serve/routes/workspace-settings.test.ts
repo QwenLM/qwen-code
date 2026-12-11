@@ -2330,20 +2330,23 @@ describe('tighten-only workspace writes', () => {
     );
   });
 
-  it('rejects a workspace write that only repeats the value already in force', async () => {
+  it('allows clearing a workspace tightening back to the default when user scope has not tightened it', async () => {
     const { app, persistSetting } = makeApp();
-    seedScopes({ user: { tools: { workflowNameOnly: true } } });
+    seedScopes({ workspace: { tools: { workflowNameOnly: true } } });
 
     const res = await request(app).post('/workspace/settings').send({
       scope: 'workspace',
       key: 'tools.workflowNameOnly',
-      value: true,
+      value: false,
     });
 
-    expect(res.status).toBe(400);
-    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
-    expect(res.body.error).toContain('would not make the setting stricter');
-    expect(persistSetting).not.toHaveBeenCalled();
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'tools.workflowNameOnly',
+      false,
+    );
   });
 
   it('rejects any workspace write when System scope sets the key', async () => {

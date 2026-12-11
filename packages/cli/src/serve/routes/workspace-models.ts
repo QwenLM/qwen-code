@@ -265,11 +265,16 @@ export function registerWorkspaceModelsRoutes(
     });
   }
 
-  app.get('/workspace/models', (_req, res) => {
+  const listModels = (
+    res: Response,
+    workspaceCwd: string,
+    trusted: boolean | undefined,
+    assertOpen: () => void,
+    routeLabel: string,
+  ) => {
     try {
-      deps.captureGenerationAssertion?.()?.();
-      const trusted = deps.isWorkspaceTrusted?.();
-      const loaded = loadSettings(boundWorkspace, {
+      assertOpen();
+      const loaded = loadSettings(workspaceCwd, {
         skipLoadEnvironment: true,
         skipWorkspaceSettings: trusted === false,
         workspaceTrusted: trusted,
@@ -277,10 +282,37 @@ export function registerWorkspaceModelsRoutes(
       res.json({ models: listModelConfigurations(loaded) });
     } catch (error) {
       if (sendGenerationClosedError(res, error)) return;
-      writeStderrLine('qwen serve: GET /workspace/models failed');
+      writeStderrLine(`qwen serve: ${routeLabel} failed`);
       res.status(500).json({ error: 'Unable to load model configurations' });
     }
+  };
+  app.get('/workspace/models', (_req, res) => {
+    const assertOpen = deps.captureGenerationAssertion?.() ?? (() => {});
+    listModels(
+      res,
+      boundWorkspace,
+      deps.isWorkspaceTrusted?.(),
+      assertOpen,
+      'GET /workspace/models',
+    );
   });
+  if (deps.workspaceRegistry) {
+    app.get('/workspaces/:workspace/models', (req, res) => {
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry!,
+        req,
+        res,
+      );
+      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
+      listModels(
+        res,
+        runtime.workspaceCwd,
+        runtime.trusted,
+        () => runtime.generationGuard?.assertOpen(),
+        'GET /workspaces/:workspace/models',
+      );
+    });
+  }
 
   app.patch('/workspace/models', mutate({ strict: true }), async (req, res) => {
     const assertGenerationOpen =

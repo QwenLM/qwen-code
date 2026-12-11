@@ -215,13 +215,15 @@ function rejectWorkspaceRestrictedWrite(
 }
 
 /**
- * Refuse a workspace-scope tighten-only write the merge would strip anyway.
+ * Refuse a workspace-scope tighten-only write that would loosen an operator
+ * value or collide with System scope.
  *
- * The descriptor advertises `tighten-only`, so accepting a value the strip
- * drops persists a committable dead key and answers 200 while GET serves
- * `workspace: false` beside `effective: true` — the control paints the lock as
- * off directly above the tighten-only hint while it stays on. Shares the
- * merge's own verdict, so the guard and the strip cannot disagree.
+ * `verdict.reason === 'same'` is intentionally allowed: if a user tightened a
+ * setting at workspace scope (e.g. `tools.workflowNameOnly: true` while User
+ * is unset), toggling it back to `false` matches the default (`reason: 'same'`)
+ * and must succeed so the workspace override can be cleared instead of locking
+ * the control on forever. Only `looser` and `system-sets` produce a dead write
+ * that conflicts with the effective value.
  *
  * Returns true when the request was answered and the caller must stop.
  */
@@ -240,13 +242,11 @@ function rejectWorkspaceLooseningWrite(
     systemDefaults: loaded.systemDefaults.settings,
     user: loaded.user.settings,
   });
-  if (!verdict || verdict.kept) return false;
+  if (!verdict || verdict.kept || verdict.reason === 'same') return false;
   const reason =
     verdict.reason === 'system-sets'
       ? 'System scope settings also set it'
-      : verdict.reason === 'looser'
-        ? `it would loosen the ${verdict.against} value`
-        : 'it would not make the setting stricter';
+      : `it would loosen the ${verdict.against} value`;
   res.status(400).json({
     error: `Setting "${key}" is tighten-only at workspace scope: ${reason}. A workspace may only make this setting stricter.`,
     code: 'workspace_tighten_only_setting',

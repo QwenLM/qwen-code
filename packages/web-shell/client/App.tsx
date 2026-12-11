@@ -16740,6 +16740,15 @@ export function App({
     : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
+  const settingsModelConfigurations = useModelConfigurations(
+    projectFeaturesAvailable &&
+      modelDialogMode === 'advisor' &&
+      modelSettingWorkspaceCwd !== undefined,
+    modelSettingWorkspaceCwd,
+  );
+  const pickerModelConfigurations = modelSettingWorkspaceCwd
+    ? settingsModelConfigurations
+    : modelConfigurations;
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     modelSettingWorkspaceCwd ?? activeWorkspaceCwd,
@@ -17095,9 +17104,9 @@ export function App({
     [modelSettingWorkspaceCwd, pickerProvidersState.providers],
   );
   const roleModelsReady =
-    !modelConfigurations.loading &&
-    !modelConfigurations.error &&
-    modelConfigurations.data !== undefined;
+    !pickerModelConfigurations.loading &&
+    !pickerModelConfigurations.error &&
+    pickerModelConfigurations.data !== undefined;
   const advisorModels: ModelDialogModel[] =
     roleModelsReady &&
     !pickerProvidersState.loading &&
@@ -17111,7 +17120,7 @@ export function App({
                 !isVisibleComposerModel({ id: model.modelId })
               )
                 return [];
-              const configuration = modelConfigurations.models.find(
+              const configuration = pickerModelConfigurations.models.find(
                 (entry) => entry.key === model.configurationKey,
               );
               const id =
@@ -17235,9 +17244,12 @@ export function App({
     // dedupe here — multiple endpoints can expose the same base model id.
     const seen = new Set<string>();
     const options: Array<{ baseId: string; label: string }> = [];
-    for (const m of (connection.models ?? [])
-      .filter(isVisibleComposerModel)
-      .filter((m) => !m.isRuntime)) {
+    const source = modelSettingWorkspaceCwd
+      ? settingsWorkspacePickerModels
+      : (connection.models ?? [])
+          .filter(isVisibleComposerModel)
+          .filter((m) => !m.isRuntime);
+    for (const m of source) {
       const baseId = m.baseModelId ?? extractBareModelId(m.id);
       if (seen.has(baseId)) continue;
       seen.add(baseId);
@@ -17247,7 +17259,11 @@ export function App({
       });
     }
     return options;
-  }, [connection.models]);
+  }, [
+    connection.models,
+    modelSettingWorkspaceCwd,
+    settingsWorkspacePickerModels,
+  ]);
 
   // Settings-resolved values are reported to the host through refs, keyed on
   // the setting value itself — an inline host handler must not re-fire the
@@ -27272,7 +27288,7 @@ export function App({
                 loading={
                   modelDialogMode === 'advisor'
                     ? pickerProvidersState.loading ||
-                      modelConfigurations.loading
+                      pickerModelConfigurations.loading
                     : modelSettingWorkspaceCwd !== undefined &&
                       (modelDialogMode === 'fast' ||
                         modelDialogMode === 'vision') &&
@@ -27280,7 +27296,8 @@ export function App({
                 }
                 error={
                   modelDialogMode === 'advisor'
-                    ? (pickerProvidersState.error ?? modelConfigurations.error)
+                    ? (pickerProvidersState.error ??
+                      pickerModelConfigurations.error)
                     : modelSettingWorkspaceCwd !== undefined &&
                         (modelDialogMode === 'fast' ||
                           modelDialogMode === 'vision')
@@ -28821,8 +28838,10 @@ export function App({
                                   secondarySettingsWorkspaceCwd,
                                 );
                                 if (key === 'advisorModel') {
-                                  void reloadModelConfigurations();
-                                  void reloadProviders();
+                                  if (!secondarySettingsWorkspaceCwd) {
+                                    void reloadModelConfigurations();
+                                    void reloadProviders();
+                                  }
                                   setModelDialogMode('advisor');
                                 } else if (key === 'imageModel') {
                                   setModelDialogMode('image');

@@ -103,6 +103,16 @@ describe('App Settings workspace routing', () => {
         },
       ],
     });
+    const secondaryModelConfigurations = vi.fn().mockResolvedValue({
+      models: [
+        {
+          key: 'cfg-1',
+          modelId: 'advisor-pro',
+          authType: 'openai',
+          advisorModel: 'openai:advisor-pro',
+        },
+      ],
+    });
     const baseWorkspaceByCwd =
       mockWorkspace.client.workspaceByCwd.getMockImplementation();
     mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
@@ -115,17 +125,14 @@ describe('App Settings workspace routing', () => {
         cwd === '/work/secondary'
           ? secondaryImageModelConfigurations
           : vi.fn().mockResolvedValue({ models: [] }),
+      modelConfigurations:
+        cwd === '/work/secondary'
+          ? secondaryModelConfigurations
+          : vi.fn().mockResolvedValue({ models: [] }),
     }));
 
     mockWorkspace.client.modelConfigurations = vi.fn().mockResolvedValue({
-      models: [
-        {
-          key: 'cfg-1',
-          modelId: 'advisor-pro',
-          authType: 'openai',
-          advisorModel: 'openai:advisor-pro',
-        },
-      ],
+      models: [],
     });
     testState.providers = [
       {
@@ -593,7 +600,14 @@ describe('App Settings workspace routing', () => {
         kind: 'model_provider',
         authType: 'openai',
         current: true,
-        models: [{ modelId: 'primary-only(openai)', name: 'Primary Only' }],
+        models: [
+          {
+            modelId: 'primary-only(openai)',
+            baseModelId: 'primary-only',
+            name: 'Primary Only',
+            configurationKey: 'cfg-primary',
+          },
+        ],
       } as unknown as (typeof testState.providers)[number],
     ];
     testState.providersByWorkspace['/work/secondary'] = [
@@ -601,9 +615,45 @@ describe('App Settings workspace routing', () => {
         kind: 'model_provider',
         authType: 'openai',
         current: true,
-        models: [{ modelId: 'secondary-only(openai)', name: 'Secondary Only' }],
+        models: [
+          {
+            modelId: 'secondary-only(openai)',
+            baseModelId: 'secondary-only',
+            name: 'Secondary Only',
+            configurationKey: 'cfg-secondary',
+          },
+        ],
       } as unknown as (typeof testState.providers)[number],
     ];
+    mockWorkspace.client.modelConfigurations = vi.fn().mockResolvedValue({
+      models: [
+        {
+          key: 'cfg-primary',
+          modelId: 'primary-only',
+          authType: 'openai',
+          advisorModel: 'openai:primary-only',
+        },
+      ],
+    });
+    const secondaryModelConfigs = vi.fn().mockResolvedValue({
+      models: [
+        {
+          key: 'cfg-secondary',
+          modelId: 'secondary-only',
+          authType: 'openai',
+          advisorModel: 'openai:secondary-only',
+        },
+      ],
+    });
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      modelConfigurations:
+        cwd === '/work/secondary'
+          ? secondaryModelConfigs
+          : vi.fn().mockResolvedValue({ models: [] }),
+    }));
 
     const { container } = renderApp();
     await flush();
@@ -619,6 +669,7 @@ describe('App Settings workspace routing', () => {
     act(() => workspaceSelect.props.onValueChange('/work/secondary'));
     await flush();
 
+    // Fast Model picker offers the secondary-only model and excludes primary-only.
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
@@ -639,5 +690,50 @@ describe('App Settings workspace routing', () => {
     ).map((model) => model.id);
     expect(offered).toContain('secondary-only(openai)');
     expect(offered).not.toContain('primary-only(openai)');
+
+    // Model Fallbacks picker derives its candidates from the secondary catalog too.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-modelFallbacks-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    const fallbacksDialog = container.querySelector<HTMLButtonElement>(
+      '[data-testid="fallbacks-confirm"]',
+    );
+    const fallbackIds = (
+      JSON.parse(
+        fallbacksDialog?.getAttribute('data-models') ?? '[]',
+      ) as Array<{
+        baseId: string;
+      }>
+    ).map((model) => model.baseId);
+    expect(fallbackIds).toContain('secondary-only');
+    expect(fallbackIds).not.toContain('primary-only');
+
+    // Advisor Model picker loads secondary modelConfigurations so secondary-only
+    // configurationKey resolves instead of being dropped.
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-advisorModel-user"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(secondaryModelConfigs).toHaveBeenCalled();
+    const advisorPicker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    const advisorIds = (
+      JSON.parse(advisorPicker?.getAttribute('data-models') ?? '[]') as Array<{
+        id: string;
+      }>
+    ).map((model) => model.id);
+    expect(advisorIds).toContain('openai:secondary-only');
+    expect(advisorIds).not.toContain('openai:primary-only');
   });
 });
