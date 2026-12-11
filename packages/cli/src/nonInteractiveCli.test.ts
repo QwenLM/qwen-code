@@ -22,6 +22,7 @@ import type {
   WorkflowRunCompletionCallback,
 } from '@qwen-code/qwen-code-core';
 import type { CLIMessage, CLIUserMessage } from './nonInteractive/types.js';
+import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
 import {
   executeToolCall,
   isTelemetrySdkInitialized,
@@ -6959,6 +6960,48 @@ describe('runNonInteractive', () => {
       for (const call of recordToolResult.mock.calls) {
         expect(call[2]).toBeUndefined();
       }
+    });
+
+    it('adds the retry directive when a call fails validation three rounds in a row', async () => {
+      setupMetricsMock();
+      const probe = new MockTool({
+        name: 'fetch_probe',
+        params: {
+          type: 'object',
+          properties: { url: { type: 'string' } },
+          required: ['url'],
+          additionalProperties: false,
+        },
+      });
+      vi.mocked(mockToolRegistry.getTool).mockReturnValue(probe);
+      mockToolRegistry.ensureTool = vi.fn().mockResolvedValue(probe);
+      Object.assign(mockConfig, {
+        getMessageBus: () => undefined,
+        getDisableAllHooks: () => true,
+      });
+      mockLlmClient.sendMessageStream
+        .mockReturnValueOnce(
+          createStreamFromEvents(toolCallEvents(['r-1'], 'fetch_probe', 'p-r')),
+        )
+        .mockReturnValueOnce(
+          createStreamFromEvents(toolCallEvents(['r-2'], 'fetch_probe', 'p-r')),
+        )
+        .mockReturnValueOnce(
+          createStreamFromEvents(toolCallEvents(['r-3'], 'fetch_probe', 'p-r')),
+        )
+        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
+
+      await runNonInteractive(mockConfig, mockSettings, 'fetch it', 'p-r');
+
+      const sent = mockLlmClient.sendMessageStream.mock.calls.map(([message]) =>
+        JSON.stringify(message),
+      );
+      expect(sent.map((m) => m.includes('RETRY LOOP DETECTED'))).toEqual([
+        false,
+        false,
+        false,
+        true,
+      ]);
     });
 
     it('degrades a malformed string-arguments envelope without throwing', async () => {

@@ -154,6 +154,18 @@ interface CallState {
   cancelMessage?: string;
 }
 
+const retryCountsBySession = new WeakMap<SessionContext, Map<string, number>>();
+
+/** A session's retry counts, kept so a retry loop spans its batches. */
+function sessionRetryCounts(ctx: SessionContext): Map<string, number> {
+  let counts = retryCountsBySession.get(ctx);
+  if (!counts) {
+    counts = new Map();
+    retryCountsBySession.set(ctx, counts);
+  }
+  return counts;
+}
+
 /**
  * Runs one tool batch of an ACP prompt turn on the shared loop's batch, in
  * the `runAgentLoop` call of the round that requested it: one
@@ -668,6 +680,7 @@ export async function runAcpToolBatch(
       toolSignal: tools.signal,
       ...(managed && { getPendingToolSettlement }),
       executor: createSchedulerExecutor(config, {
+        validationRetryCounts: sessionRetryCounts(host.ctx),
         onManagedRuntimeOutcomeUnknown: (error, callId) => {
           runtimeBatchError ??= error;
           closed = true;
