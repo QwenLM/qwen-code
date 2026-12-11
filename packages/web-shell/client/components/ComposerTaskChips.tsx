@@ -8,7 +8,9 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BotIcon,
   CalendarClockIcon,
@@ -56,6 +58,14 @@ export interface ComposerTaskChipsProps {
   activeScheduledCount?: number;
   /** Opens the environment panel's scheduled-tasks section. */
   onOpenScheduledTasks?: () => void;
+  /**
+   * Optional full-width slot above a shared status row for the expanded list.
+   * The slot must be mounted before the chips render: while `current` is null
+   * the list falls back to rendering inside the chip root, which is also the
+   * only case where it omits `data-web-shell-composer-task-chips` (inside the
+   * root, ancestor queries already find that attribute).
+   */
+  listContainerRef?: RefObject<HTMLElement | null>;
 }
 
 const LABEL_KEYS: Record<ComposerTaskChipKind, [string, string]> = {
@@ -163,6 +173,7 @@ export const ComposerTaskChips = forwardRef<
     onReturnToInput,
     activeScheduledCount = 0,
     onOpenScheduledTasks,
+    listContainerRef,
   },
   ref,
 ) {
@@ -241,12 +252,21 @@ export const ComposerTaskChips = forwardRef<
   }, [groups, openKind, onReturnToInput, showScheduledChip]);
 
   const listOpen = Boolean(openGroup);
+  const containsNode = (node: Node | null): boolean =>
+    Boolean(
+      node &&
+        (rootRef.current?.contains(node) || listRef.current?.contains(node)),
+    );
 
   // The list closes on a click anywhere outside the chip row.
   useEffect(() => {
     if (!listOpen) return;
     const closeOnOutsidePointerDown = (event: PointerEvent) => {
-      if (rootRef.current && event.composedPath().includes(rootRef.current)) {
+      const path = event.composedPath();
+      if (
+        (rootRef.current && path.includes(rootRef.current)) ||
+        (listRef.current && path.includes(listRef.current))
+      ) {
         return;
       }
       pointerDownInsideRef.current = false;
@@ -258,7 +278,7 @@ export const ComposerTaskChips = forwardRef<
       pointerDownInsideRef.current = false;
       const activeElement =
         getShadowAwareActiveElement(rootRef.current) ?? document.activeElement;
-      if (rootRef.current?.contains(activeElement)) return;
+      if (containsNode(activeElement)) return;
       focusedElementRef.current = null;
       setOpenKind(null);
     };
@@ -419,6 +439,52 @@ export const ComposerTaskChips = forwardRef<
     });
   };
 
+  const listPortalTarget = listContainerRef?.current ?? null;
+  const listNode = openGroup ? (
+    <div
+      ref={listRef}
+      className={styles.list}
+      role="group"
+      aria-label={groupLabel(openGroup)}
+      // Keep Escape-handling ancestor queries working when the list portals out
+      // of `rootRef` into a full-width slot above a shared status row.
+      data-web-shell-composer-task-chips={listPortalTarget ? '' : undefined}
+      data-testid="composer-task-list"
+    >
+      <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
+      {openGroup.tasks.map((task) => (
+        <div
+          key={`${task.kind}:${task.id}`}
+          className={styles.listRow}
+          data-testid="composer-task-row"
+        >
+          <button
+            type="button"
+            className={styles.listRowMain}
+            data-testid="composer-task-open"
+            onClick={() => selectTask(task, openGroup.kind)}
+            onKeyDown={handleListKeyDown}
+          >
+            {kindIcon(openGroup.kind) && (
+              <span className={styles.rowIcon}>{kindIcon(openGroup.kind)}</span>
+            )}
+            <span className={styles.rowLabel} title={taskLabel(task)}>
+              {taskLabel(task)}
+            </span>
+            <TaskStatus task={task} now={now} />
+          </button>
+          {onExplainTask &&
+            isChildTask(task) &&
+            explainButton(
+              task,
+              `${styles.explainButton} ${styles.rowExplain}`,
+              handleListKeyDown,
+            )}
+        </div>
+      ))}
+    </div>
+  ) : null;
+
   return (
     <div
       ref={rootRef}
@@ -442,7 +508,7 @@ export const ComposerTaskChips = forwardRef<
           (pointerDownInsideRef.current &&
             !(event.relatedTarget instanceof Node)) ||
           (event.relatedTarget instanceof Node &&
-            event.currentTarget.contains(event.relatedTarget))
+            containsNode(event.relatedTarget))
         ) {
           return;
         }
@@ -450,49 +516,10 @@ export const ComposerTaskChips = forwardRef<
         setOpenKind(null);
       }}
     >
-      {openGroup && (
-        <div
-          ref={listRef}
-          className={styles.list}
-          role="group"
-          aria-label={groupLabel(openGroup)}
-          data-testid="composer-task-list"
-        >
-          <div className={styles.listTitle}>{groupLabel(openGroup)}</div>
-          {openGroup.tasks.map((task) => (
-            <div
-              key={`${task.kind}:${task.id}`}
-              className={styles.listRow}
-              data-testid="composer-task-row"
-            >
-              <button
-                type="button"
-                className={styles.listRowMain}
-                data-testid="composer-task-open"
-                onClick={() => selectTask(task, openGroup.kind)}
-                onKeyDown={handleListKeyDown}
-              >
-                {kindIcon(openGroup.kind) && (
-                  <span className={styles.rowIcon}>
-                    {kindIcon(openGroup.kind)}
-                  </span>
-                )}
-                <span className={styles.rowLabel} title={taskLabel(task)}>
-                  {taskLabel(task)}
-                </span>
-                <TaskStatus task={task} now={now} />
-              </button>
-              {onExplainTask &&
-                isChildTask(task) &&
-                explainButton(
-                  task,
-                  `${styles.explainButton} ${styles.rowExplain}`,
-                  handleListKeyDown,
-                )}
-            </div>
-          ))}
-        </div>
-      )}
+      {listNode &&
+        (listPortalTarget
+          ? createPortal(listNode, listPortalTarget)
+          : listNode)}
       <div
         className={styles.chips}
         role="toolbar"

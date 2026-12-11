@@ -26,8 +26,11 @@ import {
   type WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import {
+  WorktreeSnapshotBoundExceededError,
+  anchorDetachedSnapshotCommit,
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
+  type WorktreeSnapshotMeta,
   type WorktreeSnapshotPaths,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { runGit } from '@qwen-code/qwen-code-core/utils/git-branches.js';
@@ -389,6 +392,82 @@ export async function worktreeAllowedRoots(
 
 const SIDECAR_SUFFIX = '.worktree.json';
 
+export interface WorktreeSidecarIndexEntry {
+  resolvedPath: string;
+  entry: string;
+  session: WorktreeSession;
+}
+
+export interface WorktreeSidecarIndex {
+  scannedDirs: ReadonlySet<string>;
+  scanErrors: ReadonlyMap<string, string>;
+  invalidFiles: ReadonlyMap<string, { filePath: string; dir: string }>;
+  byLockKey: ReadonlyMap<string, WorktreeSidecarIndexEntry[]>;
+  referencedArchiveKeys: ReadonlySet<string>;
+}
+
+/**
+ * Single-pass O(S) sidecar index across active and archived chat directories,
+ * allowing retention candidate screening to check sibling ownership in O(1)
+ * per candidate instead of re-reading every historical `.worktree.json` O(E*S)
+ * times per sweep. Final deletion still runs an unindexed fresh disk scan.
+ */
+export async function buildWorktreeSidecarIndex(
+  directories: readonly string[],
+): Promise<WorktreeSidecarIndex> {
+  const scannedDirs = new Set<string>();
+  const scanErrors = new Map<string, string>();
+  const invalidFiles = new Map<string, { filePath: string; dir: string }>();
+  const byLockKey = new Map<string, WorktreeSidecarIndexEntry[]>();
+  const referencedArchiveKeys = new Set<string>();
+
+  for (const rawDir of directories) {
+    const dir = path.resolve(rawDir);
+    if (scannedDirs.has(dir)) continue;
+    scannedDirs.add(dir);
+    let entries: string[];
+    try {
+      entries = await fsp.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      scanErrors.set(
+        dir,
+        `sidecar scan failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
+      const filePath = path.join(dir, entry);
+      const resolvedPath = path.resolve(filePath);
+      const other = await readWorktreeSessionStrict(filePath);
+      if (other.state === 'missing') continue;
+      if (other.state === 'invalid') {
+        invalidFiles.set(resolvedPath, { filePath, dir });
+        continue;
+      }
+      if (other.session.worktreeRemoved?.archiveKey) {
+        referencedArchiveKeys.add(other.session.worktreeRemoved.archiveKey);
+      }
+      const lockKey = canonicalPath(other.session.worktreePath);
+      let bucket = byLockKey.get(lockKey);
+      if (!bucket) {
+        bucket = [];
+        byLockKey.set(lockKey, bucket);
+      }
+      bucket.push({ resolvedPath, entry, session: other.session });
+    }
+  }
+
+  return {
+    scannedDirs,
+    scanErrors,
+    invalidFiles,
+    byLockKey,
+    referencedArchiveKeys,
+  };
+}
+
 /**
  * Full ownership verification, called under the cleanup lock before the
  * record is deleted or archived. The sidecar is re-read because the pre-read was
@@ -404,6 +483,8 @@ const SIDECAR_SUFFIX = '.worktree.json';
 export async function verifyWorktreeCleanupOwnership(
   plan: WorktreeCleanupPlan,
   isSessionLive: (sessionId: string) => boolean,
+  sidecarIndex?: WorktreeSidecarIndex,
+  additionalSidecarDirs?: readonly string[],
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const { sessionId, sidecar } = plan;
   const locked = await readWorktreeSessionStrict(plan.sidecarPath);
@@ -468,59 +549,94 @@ export async function verifyWorktreeCleanupOwnership(
     return { ok: false, reason: 'checkout outside workspace worktree roots' };
   }
   const currentDir = path.dirname(plan.sidecarPath);
+  const ownDirs = new Set([path.resolve(currentDir)]);
   const directories = new Set([currentDir]);
   if (plan.otherStateSidecarDir !== undefined) {
+    ownDirs.add(path.resolve(plan.otherStateSidecarDir));
     directories.add(plan.otherStateSidecarDir);
+  }
+  for (const extraDir of additionalSidecarDirs ?? []) {
+    directories.add(extraDir);
   }
   const ownFile = path.resolve(plan.sidecarPath);
   const tombstoneIds = new Set<string>();
   let olderTombstone = false;
-  for (const directory of directories) {
-    let entries: string[];
-    try {
-      entries = await fsp.readdir(directory);
-    } catch (error) {
-      if (
-        directory !== currentDir &&
-        (error as NodeJS.ErrnoException).code === 'ENOENT'
-      ) {
-        continue;
+  const resolvedDirs = [...directories].map((d) => path.resolve(d));
+  const useIndex =
+    sidecarIndex !== undefined &&
+    resolvedDirs.every((d) => sidecarIndex.scannedDirs.has(d));
+  if (useIndex) {
+    for (const dir of resolvedDirs) {
+      const scanError = sidecarIndex.scanErrors.get(dir);
+      if (scanError !== undefined) {
+        return { ok: false, reason: scanError };
       }
+    }
+    const dirSet = new Set(resolvedDirs);
+    for (const [resolvedPath, invalid] of sidecarIndex.invalidFiles) {
+      if (resolvedPath === ownFile || !dirSet.has(invalid.dir)) continue;
       return {
         ok: false,
-        reason: `sidecar scan failed: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
+        reason: `unreadable sibling sidecar ${path.relative(
+          path.dirname(currentDir),
+          invalid.filePath,
+        )}`,
       };
     }
-    for (const entry of entries) {
-      if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
-      const filePath = path.join(directory, entry);
-      if (path.resolve(filePath) === ownFile) continue;
-      const other = await readWorktreeSessionStrict(filePath);
-      if (other.state === 'missing') continue;
-      if (other.state === 'invalid') {
+    for (const other of sidecarIndex.byLockKey.get(plan.lockKey) ?? []) {
+      if (other.resolvedPath === ownFile) continue;
+      const otherDir = path.dirname(other.resolvedPath);
+      if (!dirSet.has(otherDir)) continue;
+      if (!ownDirs.has(otherDir) || other.session.supersededBy === undefined) {
+        return { ok: false, reason: `checkout shared with ${other.entry}` };
+      }
+      tombstoneIds.add(other.entry.slice(0, -SIDECAR_SUFFIX.length));
+      if (other.session.supersededBy !== sessionId) olderTombstone = true;
+    }
+  } else {
+    for (const directory of directories) {
+      const isOwnDir = ownDirs.has(path.resolve(directory));
+      let entries: string[];
+      try {
+        entries = await fsp.readdir(directory);
+      } catch (error) {
+        if (
+          directory !== currentDir &&
+          (error as NodeJS.ErrnoException).code === 'ENOENT'
+        ) {
+          continue;
+        }
         return {
           ok: false,
-          reason: `unreadable sibling sidecar ${path.relative(
-            path.dirname(currentDir),
-            filePath,
-          )}`,
+          reason: `sidecar scan failed: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
         };
       }
-      if (canonicalPath(other.session.worktreePath) !== plan.lockKey) continue;
-      // A tombstone (a session that handed the checkout on in a reset)
-      // legitimately names the same checkout; it is evidence of the
-      // transfer, not sharing. It cannot own the checkout while the marker,
-      // read above under the ownership lock every reset also takes, names
-      // this session. The link is not followed: each reset rewrites only the
-      // pair it transfers between, so after several resets older tombstones
-      // name sessions that may since have been deleted or archived.
-      if (other.session.supersededBy === undefined) {
-        return { ok: false, reason: `checkout shared with ${entry}` };
+      for (const entry of entries) {
+        if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
+        const filePath = path.join(directory, entry);
+        if (path.resolve(filePath) === ownFile) continue;
+        const other = await readWorktreeSessionStrict(filePath);
+        if (other.state === 'missing') continue;
+        if (other.state === 'invalid') {
+          return {
+            ok: false,
+            reason: `unreadable sibling sidecar ${path.relative(
+              path.dirname(currentDir),
+              filePath,
+            )}`,
+          };
+        }
+        if (canonicalPath(other.session.worktreePath) !== plan.lockKey) {
+          continue;
+        }
+        if (!isOwnDir || other.session.supersededBy === undefined) {
+          return { ok: false, reason: `checkout shared with ${entry}` };
+        }
+        tombstoneIds.add(entry.slice(0, -SIDECAR_SUFFIX.length));
+        if (other.session.supersededBy !== sessionId) olderTombstone = true;
       }
-      tombstoneIds.add(entry.slice(0, -SIDECAR_SUFFIX.length));
-      if (other.session.supersededBy !== sessionId) olderTombstone = true;
     }
   }
   // With only the direct predecessor, the one-reset rule discounts it
@@ -793,15 +909,9 @@ export async function executeWorktreeCleanup(
   const beforeDigest = await checkoutChangeDigest(plan.lockKey);
   let needsSnapshot =
     options.requireSnapshot === true ||
-    (await worktreeHasWork(plan.lockKey, sidecar.carriedEntries));
-  // A pristine carried-only checkout reads clean, but collecting it WITHOUT an
-  // archive is safe only while the source checkout still holds the overlay —
-  // the overlay is a copy of the source's dirty state, and the source may have
-  // moved on (R5-2). Verify the source side; if it no longer holds the overlay
-  // (or cannot be read), snapshot instead of deleting bare. The source is the
-  // checkout the carry came FROM (carriedFrom), which a /cd into a sibling
-  // checkout makes differ from originalCwd — verifying originalCwd there
-  // could authorize deleting the overlay's last copy (R5-14).
+    (await worktreeHasWork(plan.lockKey, sidecar.carriedEntries, {
+      worktreeRoot: plan.worktreeRoot,
+    }));
   if (
     !needsSnapshot &&
     sidecar.carriedEntries &&
@@ -814,36 +924,34 @@ export async function executeWorktreeCleanup(
   ) {
     needsSnapshot = true;
   }
-  // A bare carried-only path has no archive; its checked source gate applies.
   let checkoutMatchesCapture = true;
+  let capturedMeta:
+    | Omit<WorktreeSnapshotMeta, 'version' | 'createdAt'>
+    | undefined;
   if (needsSnapshot) {
-    // P6 U3: a managed session worktree with genuine work is snapshotted then
-    // deleted instead of preserved forever — the archive preserves the work
-    // and reopening the chat offers restore (D7). A capture failure falls
-    // back to the conservative preserve: never delete without a durable
-    // snapshot. Tool/agent worktrees are not cleaned here, so their refusal
-    // semantics are unchanged.
     try {
       const meta = await buildWorktreeSnapshotMeta(plan.lockKey, {
         sessionId,
         slug: sidecar.slug,
         baseCommit: sidecar.worktreeBase || sidecar.originalHeadCommit,
       });
+      capturedMeta = meta;
       snapshot = await captureWorktreeSnapshot({
         worktreePath: plan.lockKey,
         snapshotDir: path.dirname(plan.sidecarPath),
         meta,
+        worktreeRoot: plan.worktreeRoot,
       });
       checkoutMatchesCapture = snapshot.checkoutMatchesCapture;
-      // Name the archive so the snapshot is discoverable after the record and
-      // sidecar are gone. It is keyed by sessionId in the chats dir; the
-      // reopen-restore affordance (P6 U5) reads it back by that key, and the
-      // retention sweep (P6 U4) prunes it.
       logWorktreeCleanupSnapshot(sessionId, snapshot.snapshotPath);
     } catch (error) {
+      const label =
+        error instanceof WorktreeSnapshotBoundExceededError
+          ? 'snapshot bound exceeded'
+          : 'snapshot failed';
       logWorktreeCleanupPreserve(
         sessionId,
-        `snapshot failed: ${error instanceof Error ? error.message : String(error)}`,
+        `${label}: ${error instanceof Error ? error.message : String(error)}`,
       );
       return preserved(undefined, true);
     }
@@ -927,6 +1035,7 @@ export async function executeWorktreeCleanup(
           worktreePath: plan.lockKey,
           snapshotPath: selected.snapshotPath,
           meta: selected.meta,
+          worktreeRoot: plan.worktreeRoot,
         }))
       ) {
         logWorktreeCleanupPreserve(
@@ -983,10 +1092,13 @@ export async function executeWorktreeCleanup(
       return preserved(undefined, true);
     }
   }
-  // originalCwd is the root the creating worktree service used; the
-  // sidecar contract reserves it for exactly this resolution, and the
-  // locked verification asserted this derived target is the verified
-  // checkout.
+  if (snapshot !== undefined && capturedMeta && capturedMeta.branch === '') {
+    await anchorDetachedSnapshotCommit(
+      sidecar.originalCwd,
+      sessionId,
+      capturedMeta.headCommit,
+    );
+  }
   const result = await new GitWorktreeService(sidecar.originalCwd, {
     worktreeRoot: plan.worktreeRoot,
   }).removeUserWorktree(sidecar.slug, {

@@ -1,0 +1,75 @@
+# Active-First Session PR Ordering and Multi-PR Summary in Web Shell
+
+[English](2026-12-11-web-shell-active-pr-priority.md) | [简体中文](2026-12-11-web-shell-active-pr-priority.zh-CN.md)
+
+**Status:** Implemented
+**Date:** 2026-12-11
+
+## Problem and current state
+
+A session sidecar (`<chatsDir>/<sessionId>.pr.json`) stores bound pull requests in ascending binding order (oldest first, newest last). Web Shell previously projected that list strictly by position:
+
+1. Compact summary badges (`SessionPrBadge` on sidebar session rows, `SessionOverviewPanel` cards, and `SessionRow` picker dialogs) always selected the last openable entry (`openable[openable.length - 1]`).
+2. When the newest bound PR became `merged` or `closed` while an earlier PR in the same session was still open, the badge switched to the merged/closed PR, hid all attention signals (because `derivePrAttention` clears signals on terminal states), suppressed the autofix watch indicator (guarded by `isPrOpenForAutofix(latest.state)`), and opened the already-finished PR on click.
+3. The badge hover tooltip displayed only the selected PR and did not summarize the other bound PRs when `multiple` was true.
+4. `SessionDetailsContent` (shared by the desktop details popover and the mobile `SessionActionSheet`) and the sidebar autofix PR menu simply reversed `session.prs`, placing finished PRs above open PRs and forcing users—especially on mobile screens—to scroll past terminal PRs before reaching active work.
+
+## Goals
+
+1. Keep sidecar persistence order unchanged (oldest-first binding order remains the storage contract).
+2. Promote active (non-terminal) bound PRs ahead of terminal (`merged` / `closed`) PRs across Web Shell summary badges, details popovers/sheets, and sidebar autofix menus via one shared ordering helper.
+3. Restore visibility of attention signals, watch indicators, and direct click-through for remaining open PRs once the latest bound PR merges or closes.
+4. Keep multi-PR inspection concise: summarize other PRs inside the badge tooltip and collapse multiple terminal PRs in `SessionDetailsContent` when active PRs are present.
+
+## Non-goals
+
+- No change to `session-pr-service.ts` sidecar storage order, cap eviction, or daemon catalog serialization.
+- No dynamic reordering by attention severity (avoiding unpredictable badge number jumps as checks or comment acknowledgements change).
+- No change to `ChangeOverviewPanel` (`useChangeOverview.ts`), which represents chronological delivery artifacts rather than active PR monitoring.
+- No clickable links inside the Radix badge tooltip (it remains a read-only summary; interactive links, refresh, and autofix controls live in `SessionDetailsContent`).
+
+## Proposed behavior
+
+### 1. Shared display ordering and primary PR selection
+
+Export three pure helpers from `packages/web-shell/client/components/SessionPrBadge.tsx`:
+
+- `isTerminalSessionPr(pr)`: returns `true` for `state === 'merged' || state === 'closed'`. Both `'open'` (including drafts) and `undefined` (newly bound, not yet refreshed) are treated as active, matching `isPrOpenForAutofix`, `derivePrAttention`, and `canRefreshPr`.
+- `partitionSessionPrsForDisplay(prs)`: filters via `openableSessionPrs`, traverses in reverse binding order, and partitions into `{ active, terminal }`, preserving newest-bound-first order inside each group.
+- `orderSessionPrsForDisplay(prs)`: returns `[...active, ...terminal]`, so index `0` is always the newest active PR when any exists, or the newest terminal PR otherwise.
+
+Why newest-bound-first inside the active group: when a session with an open PR `#101` creates a new PR `#102`, the badge immediately reflects `#102` as expected; once `#102` merges, the badge automatically falls back to `#101`.
+
+### 2. Compact PR badge and hover tooltip summary
+
+- `SessionPrBadge` partitions via `partitionSessionPrsForDisplay(prs)`, forms `ordered = [...active, ...terminal]`, and selects `primary = ordered[0]`.
+- Link target, icon, `#N (+M)` label, `aria-label`, click acknowledgement, attention signals, and the `isPrOpenForAutofix(primary.state)` watch guard all bind to `primary`. When all bound PRs are terminal, `isPrOpenForAutofix(primary.state)` remains `false`, preventing stale watches from ever announcing a merged/closed PR as watching.
+- When `ordered.length > 1`, the tooltip appends an "Other PRs" section listing `otherPrs = ordered.slice(1)`:
+  - Every remaining active PR is listed individually with its state icon, `#number`, and its highest-priority signal (`selectPrimaryPrAttentionItem(described) ?? described.items[0]`) or state label (such as `Draft`).
+  - Remaining terminal PRs are listed individually when there are at most 2 (`TOOLTIP_MAX_INDIVIDUAL_TERMINAL_PRS = 2`), and otherwise collapsed into one count line (`Merged / closed PRs (N)`).
+
+### 3. Session details popover / mobile sheet ordering and terminal collapse
+
+- `SessionDetailsContent` builds `newestFirstEntries` by pairing each openable catalog PR with its resolved refresh override (`{ catalogPr, pr }`) before partitioning into `activeEntries` and `terminalEntries` via `isTerminalSessionPr(entry.pr)`.
+- Keeping `{ catalogPr, pr }` paired prevents index misalignment when an active PR moves ahead of a terminal PR and is refreshed in place.
+- Closing-issue deduplication continues to iterate `newestFirstEntries` (newest binding first) so a newer terminal PR's `completed` issue status is not shadowed by an older active PR's stale `open` snapshot, and issues closed by collapsed terminal PRs stay visible.
+- `shouldCollapseTerminalPrs = activeEntries.length > 0 && terminalEntries.length > 1`:
+  - A single terminal PR alongside active PRs stays inline at the bottom (1 row), avoiding replacing one link row with a one-row toggle button that adds an extra tap without saving vertical space.
+  - Two or more terminal PRs alongside active PRs collapse by default behind a toggle button (`aria-expanded`, `min-height: 44px` in `variant="sheet"`), expanding in place without closing the popover/sheet.
+  - All-terminal sessions never collapse.
+  - Expansion state resets whenever `session.sessionId` or `resetSignal` changes.
+- `WebShellSidebar` reuses `orderSessionPrsForDisplay` for the session action menu's autofix PR entries and row action-width reservation.
+
+### 4. Localization
+
+Add `sidebar.sessionPrOtherHeading` and `sidebar.sessionPrCompletedCount` across all five supported locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) while keeping `pr-attention-messages.transcript-stub.ts` empty.
+
+## Validation plan and acceptance criteria
+
+- Unit tests in `SessionPrBadge.test.tsx`, `SessionDetailsTooltip.test.tsx`, and `i18n.test.ts` cover:
+  - active-first partitioning, newest-within-group order, draft/stateless handling, all-terminal fallback, and invalid-URL filtering;
+  - badge promotion, signal visibility, and autofix watch dot behavior when the latest PR merges vs. when all PRs are terminal;
+  - tooltip "Other PRs" listing for 0, 1–2, and 3+ other terminal PRs plus active signal tones;
+  - details ordering, `terminal === 1` inline vs. `terminal >= 2` collapsed toggle, all-terminal non-collapse, reopen/session-switch reset, issue deduplication precedence, and post-reorder single-PR refresh pairing;
+  - five-locale parity and `zh-TW` glyph checks.
+- Typecheck, lint, format check, `ts-file-size-ratchet.mjs`, and full `packages/web-shell` unit + Playwright mobile/desktop verification pass.

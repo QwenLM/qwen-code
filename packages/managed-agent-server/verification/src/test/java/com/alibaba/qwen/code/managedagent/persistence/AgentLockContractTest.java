@@ -60,7 +60,12 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         var locks = trace.successful(TENANT, sessionId).stream()
                 .filter(event -> event.sql().contains("for update"))
                 .map(event -> event.root() ? "root" : event.turn() ? "turn" : "stream").toList();
-        assertThat(locks.subList(0, 3)).containsExactly("root", "stream", "turn");
+        boolean locksStream = List.of("continuation", "retract", "events").contains(route);
+        assertThat(locks.subList(0, locksStream ? 3 : 2))
+                .containsExactlyElementsOf(locksStream ? List.of("root", "stream", "turn") : List.of("root", "turn"));
+        if (!locksStream) {
+            assertThat(locks).doesNotContain("stream");
+        }
         assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.COMMIT);
     }
 
