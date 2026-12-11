@@ -10,7 +10,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getShellContextEnvVars } from './shellContextEnv.js';
 import { runWithAgentContext } from '../agents/runtime/agent-context.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import {
   sessionIdContext,
   registerSessionProjectDir,
@@ -46,6 +49,7 @@ describe('getShellContextEnvVars', () => {
     'QWEN_CODE_PROJECT_DIR',
     'QWEN_CODE_MODEL',
     'QWEN_CODE_MODEL_IDENTITY',
+    'QWEN_CODE_TOOL_CALL_ID',
   ];
   const originals: Record<string, string | undefined> = {};
 
@@ -249,15 +253,55 @@ describe('getShellContextEnvVars', () => {
     expect(env['QWEN_CODE_PROMPT_ID']).toBe('prompt-abc');
   });
 
+  it('omits QWEN_CODE_TOOL_CALL_ID when absent and no inherited value exists', () => {
+    expect('QWEN_CODE_TOOL_CALL_ID' in getShellContextEnvVars()).toBe(false);
+  });
+
+  it('returns QWEN_CODE_TOOL_CALL_ID when called within tool call context', () => {
+    const env = toolCallIdContext.run('call-123', () =>
+      getShellContextEnvVars(),
+    );
+    expect(env['QWEN_CODE_TOOL_CALL_ID']).toBe('call-123');
+  });
+
+  it('blanks inherited QWEN_CODE_TOOL_CALL_ID when no tool call context is active', () => {
+    process.env['QWEN_CODE_TOOL_CALL_ID'] = 'stale-parent-call';
+    const env = getShellContextEnvVars();
+    expect(env['QWEN_CODE_TOOL_CALL_ID']).toBe('');
+    expect({ ...process.env, ...env }['QWEN_CODE_TOOL_CALL_ID']).toBe('');
+  });
+
+  it('isolates prompt and tool call IDs across concurrent async contexts', async () => {
+    const run = (promptId: string, toolCallId: string) =>
+      promptIdContext.run(promptId, () =>
+        toolCallIdContext.run(toolCallId, async () => {
+          await new Promise((r) => setTimeout(r, 10));
+          return getShellContextEnvVars();
+        }),
+      );
+
+    const [a, b] = await Promise.all([
+      run('turn-A', 'call-A'),
+      run('turn-B', 'call-B'),
+    ]);
+    expect(a['QWEN_CODE_PROMPT_ID']).toBe('turn-A');
+    expect(a['QWEN_CODE_TOOL_CALL_ID']).toBe('call-A');
+    expect(b['QWEN_CODE_PROMPT_ID']).toBe('turn-B');
+    expect(b['QWEN_CODE_TOOL_CALL_ID']).toBe('call-B');
+  });
+
   it('returns all vars when all contexts are active', async () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'sess-uuid';
     const env = await runWithAgentContext('agent-xyz', async () =>
-      promptIdContext.run('prompt-456', () => getShellContextEnvVars()),
+      promptIdContext.run('prompt-456', () =>
+        toolCallIdContext.run('call-789', () => getShellContextEnvVars()),
+      ),
     );
     expect(env).toEqual({
       QWEN_CODE_SESSION_ID: 'sess-uuid',
       QWEN_CODE_AGENT_ID: 'agent-xyz',
       QWEN_CODE_PROMPT_ID: 'prompt-456',
+      QWEN_CODE_TOOL_CALL_ID: 'call-789',
       QWEN_CODE_MODEL_IDENTITY: '',
     });
   });

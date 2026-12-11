@@ -149,6 +149,7 @@ import { escapeSystemReminderTags } from '../utils/xml.js';
 import {
   promptIdContext,
   todoWorkChainContext,
+  toolCallIdContext,
 } from '../utils/promptIdContext.js';
 import {
   isToolResultBoundaryDiagnosticsEnabled,
@@ -4980,16 +4981,20 @@ export class CoreToolScheduler {
                       shouldAllow: true,
                       updatedPermissions: permissionRequestGrant,
                     }
-                  : await this.withToolApiTiming(reqInfo, () =>
-                      runInRequestGoalContext(reqInfo, () =>
-                        firePermissionRequestHook(
-                          messageBus,
-                          canonicalName,
-                          (reqInfo.args as Record<string, unknown>) || {},
-                          permissionMode,
-                          undefined,
-                          signal,
-                          this.hookOwners.get(reqInfo.callId),
+                  : await promptIdContext.run(reqInfo.prompt_id, () =>
+                      toolCallIdContext.run(reqInfo.callId, () =>
+                        this.withToolApiTiming(reqInfo, () =>
+                          runInRequestGoalContext(reqInfo, () =>
+                            firePermissionRequestHook(
+                              messageBus,
+                              canonicalName,
+                              (reqInfo.args as Record<string, unknown>) || {},
+                              permissionMode,
+                              undefined,
+                              signal,
+                              this.hookOwners.get(reqInfo.callId),
+                            ),
+                          ),
                         ),
                       ),
                     );
@@ -6385,43 +6390,47 @@ export class CoreToolScheduler {
       this.sessionPreToolUseHookIds(callId, canonicalName),
     );
     const toolSpan = this.openToolSpan(reqInfo, tool, batchState);
-    const result = await runInToolSpanContext(toolSpan, () =>
-      runInRequestGoalContext(reqInfo, () =>
-        this.withHookSpan(
-          { hookEvent: 'PreToolUse', toolName: canonicalName, toolUseId },
-          () =>
-            this.withToolApiTiming(reqInfo, () =>
-              firePreToolUseHook(
-                messageBus,
-                canonicalName,
-                toolInput,
-                toolUseId,
-                this.config.getApprovalMode(),
-                signal,
-                callId, // Original API call ID (e.g., call_xxx)
-                this.hookOwners.get(callId),
-              ),
+    const result = await promptIdContext.run(reqInfo.prompt_id, () =>
+      toolCallIdContext.run(callId, () =>
+        runInToolSpanContext(toolSpan, () =>
+          runInRequestGoalContext(reqInfo, () =>
+            this.withHookSpan(
+              { hookEvent: 'PreToolUse', toolName: canonicalName, toolUseId },
+              () =>
+                this.withToolApiTiming(reqInfo, () =>
+                  firePreToolUseHook(
+                    messageBus,
+                    canonicalName,
+                    toolInput,
+                    toolUseId,
+                    this.config.getApprovalMode(),
+                    signal,
+                    callId, // Original API call ID (e.g., call_xxx)
+                    this.hookOwners.get(callId),
+                  ),
+                ),
+              (r) =>
+                r.hookError
+                  ? {
+                      success: false,
+                      error: r.hookError,
+                      // Hook transport failures do NOT block tool execution
+                      // (firePreToolUseHook returns shouldProceed:true with a
+                      // hookError). Surface that on the span too so operators
+                      // see the same allow-on-failure semantics the runtime
+                      // applies (#4321 review-2 DeepSeek Suggestion).
+                      shouldProceed: true,
+                    }
+                  : {
+                      success: true,
+                      shouldProceed: r.shouldProceed,
+                      // Propagate the actual blockType ('denied' / 'ask' / 'stop')
+                      // instead of collapsing every block to 'denied'.
+                      blockType: r.shouldProceed ? undefined : r.blockType,
+                      hasAdditionalContext: !!r.additionalContext,
+                    },
             ),
-          (r) =>
-            r.hookError
-              ? {
-                  success: false,
-                  error: r.hookError,
-                  // Hook transport failures do NOT block tool execution
-                  // (firePreToolUseHook returns shouldProceed:true with a
-                  // hookError). Surface that on the span too so operators
-                  // see the same allow-on-failure semantics the runtime
-                  // applies (#4321 review-2 DeepSeek Suggestion).
-                  shouldProceed: true,
-                }
-              : {
-                  success: true,
-                  shouldProceed: r.shouldProceed,
-                  // Propagate the actual blockType ('denied' / 'ask' / 'stop')
-                  // instead of collapsing every block to 'denied'.
-                  blockType: r.shouldProceed ? undefined : r.blockType,
-                  hasAdditionalContext: !!r.additionalContext,
-                },
+          ),
         ),
       ),
     );
@@ -6971,95 +6980,105 @@ export class CoreToolScheduler {
         };
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
-            // Keep this transition and execution span at the invocation
-            // boundary so setup failures remain not_started.
-            executionStartedAt = performance.now();
-            this.setStatusInternal(callId, 'executing');
-            execSpan = startToolExecutionSpan({
-              toolName: canonicalName,
-              callId,
-            });
-            executionStatus = 'error';
-            const execute = () => {
-              startInvocation();
-              return invocation.execute(
-                execSignal,
-                liveOutputCallback,
-                shellExecutionConfig,
-                setPidCallback,
-                setPromoteAbortControllerCallback,
-                canPromoteForegroundShell,
-                undefined,
-                { originalCommand: originalShellCommand },
-              );
-            };
-            return scheduledCall.request.name === ToolNames.EXEC
-              ? runWithToolCallRuntime(
-                  {
-                    parentCallId: callId,
-                    allowedToolNames:
-                      scheduledCall.request.codeModeAllowedToolNames,
-                    dispatch: (name, args, nestedSignal, onResult) =>
-                      this.dispatchCodeModeTool(
-                        name,
-                        args,
-                        scheduledCall.request,
-                        batch,
-                        nestedSignal,
-                        onResult,
-                      ),
-                  },
-                  execute,
-                )
-              : scheduledCall.request.source === 'code_mode'
-                ? runWithToolCallSource({ kind: 'code_mode', signal }, execute)
-                : execute();
-          }),
+          promptIdContext.run(scheduledCall.request.prompt_id, () =>
+            toolCallIdContext.run(callId, () => {
+              // Keep this transition and execution span at the invocation
+              // boundary so setup failures remain not_started.
+              executionStartedAt = performance.now();
+              this.setStatusInternal(callId, 'executing');
+              execSpan = startToolExecutionSpan({
+                toolName: canonicalName,
+                callId,
+              });
+              executionStatus = 'error';
+              const execute = () => {
+                startInvocation();
+                return invocation.execute(
+                  execSignal,
+                  liveOutputCallback,
+                  shellExecutionConfig,
+                  setPidCallback,
+                  setPromoteAbortControllerCallback,
+                  canPromoteForegroundShell,
+                  undefined,
+                  { originalCommand: originalShellCommand },
+                );
+              };
+              return scheduledCall.request.name === ToolNames.EXEC
+                ? runWithToolCallRuntime(
+                    {
+                      parentCallId: callId,
+                      allowedToolNames:
+                        scheduledCall.request.codeModeAllowedToolNames,
+                      dispatch: (name, args, nestedSignal, onResult) =>
+                        this.dispatchCodeModeTool(
+                          name,
+                          args,
+                          scheduledCall.request,
+                          batch,
+                          nestedSignal,
+                          onResult,
+                        ),
+                    },
+                    execute,
+                  )
+                : scheduledCall.request.source === 'code_mode'
+                  ? runWithToolCallSource(
+                      { kind: 'code_mode', signal },
+                      execute,
+                    )
+                  : execute();
+            }),
+          ),
         );
       } else {
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
-            // Keep this transition and execution span at the invocation
-            // boundary so setup failures remain not_started.
-            executionStartedAt = performance.now();
-            this.setStatusInternal(callId, 'executing');
-            execSpan = startToolExecutionSpan({
-              toolName: canonicalName,
-              callId,
-            });
-            executionStatus = 'error';
-            const execute = () => {
-              startInvocation();
-              return invocation.execute(
-                execSignal,
-                liveOutputCallback,
-                shellExecutionConfig,
-              );
-            };
-            return scheduledCall.request.name === ToolNames.EXEC
-              ? runWithToolCallRuntime(
-                  {
-                    parentCallId: callId,
-                    allowedToolNames:
-                      scheduledCall.request.codeModeAllowedToolNames,
-                    dispatch: (name, args, nestedSignal, onResult) =>
-                      this.dispatchCodeModeTool(
-                        name,
-                        args,
-                        scheduledCall.request,
-                        batch,
-                        nestedSignal,
-                        onResult,
-                      ),
-                  },
-                  execute,
-                )
-              : scheduledCall.request.source === 'code_mode'
-                ? runWithToolCallSource({ kind: 'code_mode', signal }, execute)
-                : execute();
-          }),
+          promptIdContext.run(scheduledCall.request.prompt_id, () =>
+            toolCallIdContext.run(callId, () => {
+              // Keep this transition and execution span at the invocation
+              // boundary so setup failures remain not_started.
+              executionStartedAt = performance.now();
+              this.setStatusInternal(callId, 'executing');
+              execSpan = startToolExecutionSpan({
+                toolName: canonicalName,
+                callId,
+              });
+              executionStatus = 'error';
+              const execute = () => {
+                startInvocation();
+                return invocation.execute(
+                  execSignal,
+                  liveOutputCallback,
+                  shellExecutionConfig,
+                );
+              };
+              return scheduledCall.request.name === ToolNames.EXEC
+                ? runWithToolCallRuntime(
+                    {
+                      parentCallId: callId,
+                      allowedToolNames:
+                        scheduledCall.request.codeModeAllowedToolNames,
+                      dispatch: (name, args, nestedSignal, onResult) =>
+                        this.dispatchCodeModeTool(
+                          name,
+                          args,
+                          scheduledCall.request,
+                          batch,
+                          nestedSignal,
+                          onResult,
+                        ),
+                    },
+                    execute,
+                  )
+                : scheduledCall.request.source === 'code_mode'
+                  ? runWithToolCallSource(
+                      { kind: 'code_mode', signal },
+                      execute,
+                    )
+                  : execute();
+            }),
+          ),
         );
       }
 
@@ -7325,28 +7344,34 @@ export class CoreToolScheduler {
         if (cancelIfFinished(cancelMessage)) return;
         let failureHookArtifacts: ToolArtifact[] | undefined;
         if (hooksEnabled && messageBus) {
-          const failureHookResult = await this.withHookSpan(
-            {
-              hookEvent: 'PostToolUseFailure',
-              toolName: canonicalName,
-              toolUseId,
-              isInterrupt: true,
-            },
+          const failureHookResult = await promptIdContext.run(
+            scheduledCall.request.prompt_id,
             () =>
-              safelyFirePostToolUseFailureHook(
-                messageBus,
-                toolUseId,
-                canonicalName,
-                toolInput,
-                cancelMessage,
-                true,
-                signal,
-                this.config.getApprovalMode(),
-                callId,
-                elapsedExecutionMs(),
-                this.hookOwners.get(callId),
+              toolCallIdContext.run(callId, () =>
+                this.withHookSpan(
+                  {
+                    hookEvent: 'PostToolUseFailure',
+                    toolName: canonicalName,
+                    toolUseId,
+                    isInterrupt: true,
+                  },
+                  () =>
+                    safelyFirePostToolUseFailureHook(
+                      messageBus,
+                      toolUseId,
+                      canonicalName,
+                      toolInput,
+                      cancelMessage,
+                      true,
+                      signal,
+                      this.config.getApprovalMode(),
+                      callId,
+                      elapsedExecutionMs(),
+                      this.hookOwners.get(callId),
+                    ),
+                  this.postToolUseFailureEndMeta,
+                ),
               ),
-            this.postToolUseFailureEndMeta,
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -7452,49 +7477,62 @@ export class CoreToolScheduler {
             returnDisplay: toolResult.returnDisplay,
           };
           const permissionMode = this.config.getApprovalMode();
-          const postHookResult = await this.withHookSpan(
-            { hookEvent: 'PostToolUse', toolName: canonicalName, toolUseId },
+          const postHookResult = await promptIdContext.run(
+            scheduledCall.request.prompt_id,
             () =>
-              waitForPostToolHook<PostToolHookResult<PostToolUseHookResult>>(
-                signal,
-                {
-                  shouldStop: false,
-                  waitInterrupted: true,
-                },
-                (hookSignal) =>
-                  firePostToolUseHook(
-                    messageBus,
-                    canonicalName,
-                    toolInput,
-                    toolResponse,
+              toolCallIdContext.run(callId, () =>
+                this.withHookSpan(
+                  {
+                    hookEvent: 'PostToolUse',
+                    toolName: canonicalName,
                     toolUseId,
-                    permissionMode,
-                    hookSignal,
-                    callId,
-                    elapsedExecutionMs(),
-                    this.hookOwners.get(callId),
-                  ),
+                  },
+                  () =>
+                    waitForPostToolHook<
+                      PostToolHookResult<PostToolUseHookResult>
+                    >(
+                      signal,
+                      {
+                        shouldStop: false,
+                        waitInterrupted: true,
+                      },
+                      (hookSignal) =>
+                        firePostToolUseHook(
+                          messageBus,
+                          canonicalName,
+                          toolInput,
+                          toolResponse,
+                          toolUseId,
+                          permissionMode,
+                          hookSignal,
+                          callId,
+                          elapsedExecutionMs(),
+                          this.hookOwners.get(callId),
+                        ),
+                    ),
+                  (r) => {
+                    if (r.waitInterrupted) return { waitInterrupted: true };
+                    return r.hookError
+                      ? {
+                          success: false,
+                          error: r.hookError,
+                          // Hook transport failures do NOT halt the post-execution
+                          // flow (firePostToolUseHook returns shouldStop:false with
+                          // a hookError). Mirror the PreToolUse fix so the span
+                          // matches runtime semantics (#4321 review-2 DeepSeek
+                          // Suggestion).
+                          shouldStop: false,
+                        }
+                      : {
+                          success: true,
+                          shouldStop: r.shouldStop || r.endsTurn === true,
+                          hasAdditionalContext: !!r.additionalContext,
+                          blockType:
+                            r.shouldStop || r.endsTurn ? 'stop' : undefined,
+                        };
+                  },
+                ),
               ),
-            (r) => {
-              if (r.waitInterrupted) return { waitInterrupted: true };
-              return r.hookError
-                ? {
-                    success: false,
-                    error: r.hookError,
-                    // Hook transport failures do NOT halt the post-execution
-                    // flow (firePostToolUseHook returns shouldStop:false with
-                    // a hookError). Mirror the PreToolUse fix so the span
-                    // matches runtime semantics (#4321 review-2 DeepSeek
-                    // Suggestion).
-                    shouldStop: false,
-                  }
-                : {
-                    success: true,
-                    shouldStop: r.shouldStop || r.endsTurn === true,
-                    hasAdditionalContext: !!r.additionalContext,
-                    blockType: r.shouldStop || r.endsTurn ? 'stop' : undefined,
-                  };
-            },
           );
           if (cancelIfFinished()) return;
           if (postHookResult.endsTurn) {
@@ -8043,28 +8081,34 @@ export class CoreToolScheduler {
         let failureHookAdditionalContext: string | undefined;
         let failureHookArtifacts: ToolArtifact[] | undefined;
         if (hooksEnabled && messageBus) {
-          const failureHookResult = await this.withHookSpan(
-            {
-              hookEvent: 'PostToolUseFailure',
-              toolName: canonicalName,
-              toolUseId,
-              isInterrupt: false,
-            },
+          const failureHookResult = await promptIdContext.run(
+            scheduledCall.request.prompt_id,
             () =>
-              safelyFirePostToolUseFailureHook(
-                messageBus,
-                toolUseId,
-                canonicalName,
-                toolInput,
-                failureMessage,
-                false,
-                signal,
-                this.config.getApprovalMode(),
-                callId,
-                elapsedExecutionMs(),
-                this.hookOwners.get(callId),
+              toolCallIdContext.run(callId, () =>
+                this.withHookSpan(
+                  {
+                    hookEvent: 'PostToolUseFailure',
+                    toolName: canonicalName,
+                    toolUseId,
+                    isInterrupt: false,
+                  },
+                  () =>
+                    safelyFirePostToolUseFailureHook(
+                      messageBus,
+                      toolUseId,
+                      canonicalName,
+                      toolInput,
+                      failureMessage,
+                      false,
+                      signal,
+                      this.config.getApprovalMode(),
+                      callId,
+                      elapsedExecutionMs(),
+                      this.hookOwners.get(callId),
+                    ),
+                  this.postToolUseFailureEndMeta,
+                ),
               ),
-            this.postToolUseFailureEndMeta,
           );
           if (cancelIfFinished()) return;
           if (failureHookResult.endsTurn) {
@@ -8480,28 +8524,34 @@ export class CoreToolScheduler {
         let failureMessage = cancelMessage;
         let failureHookArtifacts: ToolArtifact[] | undefined;
         if (hooksEnabled && messageBus) {
-          const failureHookResult = await this.withHookSpan(
-            {
-              hookEvent: 'PostToolUseFailure',
-              toolName: canonicalName,
-              toolUseId,
-              isInterrupt: true,
-            },
+          const failureHookResult = await promptIdContext.run(
+            scheduledCall.request.prompt_id,
             () =>
-              safelyFirePostToolUseFailureHook(
-                messageBus,
-                toolUseId,
-                canonicalName,
-                toolInput,
-                failureMessage,
-                true,
-                signal,
-                this.config.getApprovalMode(),
-                callId,
-                elapsedExecutionMs(),
-                this.hookOwners.get(callId),
+              toolCallIdContext.run(callId, () =>
+                this.withHookSpan(
+                  {
+                    hookEvent: 'PostToolUseFailure',
+                    toolName: canonicalName,
+                    toolUseId,
+                    isInterrupt: true,
+                  },
+                  () =>
+                    safelyFirePostToolUseFailureHook(
+                      messageBus,
+                      toolUseId,
+                      canonicalName,
+                      toolInput,
+                      failureMessage,
+                      true,
+                      signal,
+                      this.config.getApprovalMode(),
+                      callId,
+                      elapsedExecutionMs(),
+                      this.hookOwners.get(callId),
+                    ),
+                  this.postToolUseFailureEndMeta,
+                ),
               ),
-            this.postToolUseFailureEndMeta,
           );
           if (cancelIfFinished(cancelMessage)) return;
 
@@ -8532,28 +8582,34 @@ export class CoreToolScheduler {
         let exceptionErrorMessage = errorMessage;
         let failureHookArtifacts: ToolArtifact[] | undefined;
         if (hooksEnabled && messageBus) {
-          const failureHookResult = await this.withHookSpan(
-            {
-              hookEvent: 'PostToolUseFailure',
-              toolName: canonicalName,
-              toolUseId,
-              isInterrupt: false,
-            },
+          const failureHookResult = await promptIdContext.run(
+            scheduledCall.request.prompt_id,
             () =>
-              safelyFirePostToolUseFailureHook(
-                messageBus,
-                toolUseId,
-                canonicalName,
-                toolInput,
-                errorMessage,
-                false,
-                signal,
-                this.config.getApprovalMode(),
-                callId,
-                elapsedExecutionMs(),
-                this.hookOwners.get(callId),
+              toolCallIdContext.run(callId, () =>
+                this.withHookSpan(
+                  {
+                    hookEvent: 'PostToolUseFailure',
+                    toolName: canonicalName,
+                    toolUseId,
+                    isInterrupt: false,
+                  },
+                  () =>
+                    safelyFirePostToolUseFailureHook(
+                      messageBus,
+                      toolUseId,
+                      canonicalName,
+                      toolInput,
+                      errorMessage,
+                      false,
+                      signal,
+                      this.config.getApprovalMode(),
+                      callId,
+                      elapsedExecutionMs(),
+                      this.hookOwners.get(callId),
+                    ),
+                  this.postToolUseFailureEndMeta,
+                ),
               ),
-            this.postToolUseFailureEndMeta,
           );
           if (cancelIfFinished(cancelMessage)) return;
           if (failureHookResult.endsTurn) {

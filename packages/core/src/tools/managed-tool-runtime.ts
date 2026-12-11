@@ -21,7 +21,10 @@ import {
   type PostToolUseHookResult,
   type PostToolUseFailureHookResult,
 } from '../core/toolHookTriggers.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import { runWithInvocationContext } from '../utils/invocation-context.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import {
@@ -306,13 +309,15 @@ export class ManagedToolRuntime {
         : captureHookExecutionOwner(this.config);
     return runWithHookExecutionOwner(owner, () =>
       promptIdContext.run(identity.promptId, () =>
-        runWithInvocationContext(
-          {
-            version: 1,
-            sessionId: identity.sessionId,
-            promptId: identity.promptId,
-          },
-          action,
+        toolCallIdContext.run(identity.callId, () =>
+          runWithInvocationContext(
+            {
+              version: 1,
+              sessionId: identity.sessionId,
+              promptId: identity.promptId,
+            },
+            action,
+          ),
         ),
       ),
     );
