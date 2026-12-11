@@ -405,7 +405,7 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   pre-fan-out single-runtime limitation; it now describes the cross-runtime
   fan-out. The probe flag semantics, the session read-only scope, and the
   daemon-environment PATH advisory are documented.
-- **Verification at b3773cbfd04.** Full build and typecheck exit 0; CLI
+- **Verification at 73b32aab4a8.** Full build and typecheck exit 0; CLI
   six-file battery 1687/1687; Web Shell six-suite battery 802/802; SDK hooks
   client 4/4; production file-size ratchet 9/9; diff-scoped test-file-size gate
   15 files within limits; managed-host bundle 0/8 daemon markers with all four
