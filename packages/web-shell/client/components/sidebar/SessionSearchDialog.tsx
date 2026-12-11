@@ -13,6 +13,7 @@ import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { useSessionSearch } from './use-session-search';
+import sidebarStyles from './WebShellSidebar.module.css';
 
 type SearchOptions = Parameters<typeof useSessionSearch>[0];
 type SearchEntry = ReturnType<typeof useSessionSearch>['entries'][number];
@@ -309,7 +310,10 @@ export function SessionSearchDialog({
             </>
           )}
         </div>
-        <div className="flex min-h-10 shrink-0 items-center gap-4 border-t border-border/60 px-5 text-[11px] text-muted-foreground">
+        <div
+          className={`flex min-h-10 shrink-0 items-center gap-4 border-t border-border/60 px-5 text-[11px] text-muted-foreground ${sidebarStyles.searchDialogKeyboardHints}`}
+          data-web-shell-search-shortcuts=""
+        >
           {customContent === undefined && (
             <>
               <span className="flex items-center gap-1">

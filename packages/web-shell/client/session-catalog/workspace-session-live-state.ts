@@ -129,6 +129,39 @@ function groupCatalogsEqual(
   );
 }
 
+const SESSION_LIVE_STATE_RECONCILE_CONCURRENCY = 3;
+
+async function runWithConcurrency<T>(
+  items: readonly T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+): Promise<void> {
+  if (items.length === 0) return;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  let nextIndex = 0;
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIndex < items.length) {
+        const index = nextIndex;
+        nextIndex += 1;
+        await worker(items[index]!);
+      }
+    }),
+  );
+}
+
+function buildPriorityOrderMap(
+  workspaceCwds: readonly string[],
+): ReadonlyMap<string, number> {
+  const order = new Map<string, number>();
+  for (const cwd of workspaceCwds) {
+    if (cwd && !order.has(cwd)) {
+      order.set(cwd, order.size);
+    }
+  }
+  return order;
+}
+
 export function useWorkspaceSessionLiveState(
   client: DaemonClient,
   {
@@ -148,6 +181,10 @@ export function useWorkspaceSessionLiveState(
   batchEnabledRef.current = batchEnabled;
   const onCatalogVersionChangeRef = useRef(onCatalogVersionChange);
   onCatalogVersionChangeRef.current = onCatalogVersionChange;
+  const preferredOrderRef = useRef<ReadonlyMap<string, number>>(
+    buildPriorityOrderMap(workspaceCwds),
+  );
+  preferredOrderRef.current = buildPriorityOrderMap(workspaceCwds);
   const catalogStore = useMemo(() => getSessionCatalogStore(client), [client]);
   const pollIntervalMs = resolveSessionLiveStatePollInterval(
     configuredPollIntervalMs,
@@ -167,6 +204,7 @@ export function useWorkspaceSessionLiveState(
   useEffect(() => {
     groupTargetsRef.current = groupTargets;
   }, [groupTargets]);
+  const previousGroupTargetsRef = useRef<ReadonlySet<string> | null>(null);
   const [groupCatalogs, setGroupCatalogs] = useState<
     ReadonlyMap<string, DaemonSessionGroupCatalog>
   >(() => new Map());
@@ -192,12 +230,18 @@ export function useWorkspaceSessionLiveState(
       }
       return next;
     });
-    // Group-membership growth (e.g. toggling the session source back to
-    // Tasks) must fetch groups for newly covered workspaces; the polling
-    // loop below intentionally does not restart on groupTargets changes.
-    if (!enabled) return;
+    // Group-membership growth (e.g. expanding a collapsed workspace or
+    // toggling the session source back to Tasks) must fetch groups for newly
+    // covered workspaces without re-refreshing already-loaded workspaces.
+    if (!enabled) {
+      previousGroupTargetsRef.current = null;
+      return;
+    }
+    const previous = previousGroupTargetsRef.current;
+    previousGroupTargetsRef.current = groupTargets;
+    if (!previous) return;
     for (const cwd of groupTargets) {
-      if (activeTargets.has(cwd)) {
+      if (activeTargets.has(cwd) && !previous.has(cwd)) {
         catalogStore.requestWorkspaceLiveStateRefresh(cwd);
       }
     }
@@ -221,6 +265,65 @@ export function useWorkspaceSessionLiveState(
       invalidationRequested: false,
       invalidationReconcileAt: Number.NEGATIVE_INFINITY,
     }));
+
+    let activeReconciles = 0;
+    const reconcileWaiters: Array<{
+      cwd: string;
+      resolve: (granted: boolean) => void;
+    }> = [];
+    const acquireReconcileSlot = async (cwd: string): Promise<boolean> => {
+      if (disposed || !availableRef.current) return false;
+      if (activeReconciles < SESSION_LIVE_STATE_RECONCILE_CONCURRENCY) {
+        activeReconciles += 1;
+        return true;
+      }
+      return await new Promise<boolean>((resolve) => {
+        reconcileWaiters.push({ cwd, resolve });
+      });
+    };
+    const releaseReconcileSlot = (): void => {
+      if (disposed || !availableRef.current) {
+        activeReconciles = Math.max(0, activeReconciles - 1);
+        while (reconcileWaiters.length > 0) {
+          reconcileWaiters.shift()?.resolve(false);
+        }
+        return;
+      }
+      if (reconcileWaiters.length === 0) {
+        activeReconciles = Math.max(0, activeReconciles - 1);
+        return;
+      }
+      const priorityOrder = preferredOrderRef.current;
+      let bestIndex = 0;
+      let bestRank =
+        priorityOrder.get(reconcileWaiters[0]!.cwd) ?? Number.MAX_SAFE_INTEGER;
+      for (let i = 1; i < reconcileWaiters.length; i += 1) {
+        const rank =
+          priorityOrder.get(reconcileWaiters[i]!.cwd) ??
+          Number.MAX_SAFE_INTEGER;
+        if (rank < bestRank) {
+          bestRank = rank;
+          bestIndex = i;
+        }
+      }
+      const [next] = reconcileWaiters.splice(bestIndex, 1);
+      // Transfer the active slot directly to the next waiter so slots can
+      // never be over-allocated or stranded across microtasks.
+      next?.resolve(true);
+    };
+    const scheduleReconcile = async (
+      state: WorkspacePollState,
+      liveA: DaemonWorkspaceSessionLiveState,
+      allowTrailing: boolean,
+    ): Promise<void> => {
+      if (!(await acquireReconcileSlot(state.workspaceCwd))) return;
+      try {
+        if (disposed || !availableRef.current) return;
+        await reconcile(state, liveA, allowTrailing);
+      } finally {
+        releaseReconcileSlot();
+      }
+    };
 
     const publishGroups = (
       workspaceCwd: string,
@@ -502,7 +605,7 @@ export function useWorkspaceSessionLiveState(
         if (state.invalidationRequested && !state.reconcileRequested) {
           state.invalidationReconcileAt = Date.now();
         }
-        await reconcile(state, live, true);
+        await scheduleReconcile(state, live, true);
         state.reconcileRetryAt = 0;
       } catch (error) {
         if (
@@ -555,7 +658,11 @@ export function useWorkspaceSessionLiveState(
             for (const ctx of contexts) finishPoll(ctx.state);
             return;
           }
-          await Promise.all(contexts.map((ctx) => pollSingleContext(ctx)));
+          await runWithConcurrency(
+            contexts,
+            SESSION_LIVE_STATE_RECONCILE_CONCURRENCY,
+            pollSingleContext,
+          );
           return;
         }
         await Promise.all(
@@ -652,13 +759,28 @@ export function useWorkspaceSessionLiveState(
       }
       if (contexts.length === 0) return;
 
+      const priorityOrder = preferredOrderRef.current;
+      if (contexts.length > 1 && priorityOrder.size > 0) {
+        contexts.sort(
+          (left, right) =>
+            (priorityOrder.get(left.state.workspaceCwd) ??
+              Number.MAX_SAFE_INTEGER) -
+            (priorityOrder.get(right.state.workspaceCwd) ??
+              Number.MAX_SAFE_INTEGER),
+        );
+      }
+
       const useBatch =
         contexts.length > 1 &&
         batchEnabledRef.current &&
         !batchDisabled &&
         typeof client.getSessionsLiveState === 'function';
       if (!useBatch) {
-        for (const ctx of contexts) void pollSingleContext(ctx);
+        void runWithConcurrency(
+          contexts,
+          SESSION_LIVE_STATE_RECONCILE_CONCURRENCY,
+          pollSingleContext,
+        );
         return;
       }
 
@@ -704,6 +826,9 @@ export function useWorkspaceSessionLiveState(
     pollStates(states);
     return () => {
       disposed = true;
+      while (reconcileWaiters.length > 0) {
+        reconcileWaiters.shift()?.resolve(false);
+      }
       pollAllRef.current = undefined;
       stopWake();
       if (typeof document !== 'undefined') {

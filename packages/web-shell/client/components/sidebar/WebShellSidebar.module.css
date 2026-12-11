@@ -3417,3 +3417,172 @@ button.livePendingSession:hover {
   background: none;
   color: inherit;
 }
+
+.sessionDetailsSheet .sessionDetailsRow a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 6px 4px;
+  margin: -4px -4px;
+  border-radius: 6px;
+}
+
+.sessionDetailsSheet .sessionDetailsRowActions {
+  gap: 6px;
+}
+
+.sessionDetailsSheet
+  .sessionDetailsRow
+  button:not(.sessionDetailsCopyButtonSheet),
+.sessionDetailsSheet .sessionDetailsRowActions button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.sidebar.mobileOpen .projectsHeader {
+  height: auto;
+  min-height: 40px;
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.sidebar.mobileOpen .projectsHeaderToggle {
+  min-height: 40px;
+  flex: 1 0 auto;
+  white-space: nowrap;
+}
+
+.sidebar.mobileOpen .projectsHeaderActions {
+  flex: 0 0 auto;
+  gap: 4px;
+  opacity: 1;
+}
+
+.sidebar.mobileOpen .projectsHeaderAction,
+.sidebar.mobileOpen .projectsHeaderActions .workspaceHeaderAction {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+  flex: 0 0 40px;
+  border-radius: 8px;
+}
+
+.sidebar.mobileOpen
+  .workspaceHeaderActions[data-workspace-actions]
+  .workspaceHeaderAction {
+  width: 40px;
+  height: 40px;
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.sidebar.mobileOpen .showAllSessions {
+  align-self: stretch;
+  width: 100%;
+  min-height: 40px;
+  margin: 2px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: start;
+  display: flex;
+  align-items: center;
+}
+
+.sidebar.mobileOpen .sessionRow .sessionTreeToggle,
+.sidebar.mobileOpen[data-narrow] .sessionRow .sessionTreeToggle {
+  inset-inline-start: 14px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  border-radius: 8px;
+  z-index: 1;
+}
+
+.sidebar.mobileOpen .sessionRow .sessionTreeToggle::after,
+.sidebar.mobileOpen[data-narrow] .sessionRow .sessionTreeToggle::after {
+  content: '';
+  position: absolute;
+  inset: -4px 0 -4px -4px;
+}
+
+@media (pointer: coarse) {
+  .projectsHeader {
+    height: auto;
+    min-height: 40px;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .projectsHeaderToggle {
+    min-height: 40px;
+    flex: 1 0 auto;
+    white-space: nowrap;
+  }
+
+  .projectsHeaderActions {
+    flex: 0 0 auto;
+    gap: 4px;
+    opacity: 1;
+  }
+
+  .projectsHeaderAction,
+  .projectsHeaderActions .workspaceHeaderAction {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    flex: 0 0 40px;
+    border-radius: 8px;
+  }
+
+  .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .showAllSessions {
+    align-self: stretch;
+    width: 100%;
+    min-height: 40px;
+    margin: 2px 0;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    line-height: 20px;
+    text-align: start;
+    display: flex;
+    align-items: center;
+  }
+
+  .sessionTreeToggle {
+    inset-inline-start: 14px;
+    width: 36px;
+    height: 36px;
+    min-width: 36px;
+    min-height: 36px;
+    border-radius: 8px;
+    z-index: 1;
+  }
+
+  .sessionTreeToggle::after {
+    content: '';
+    position: absolute;
+    inset: -4px 0 -4px -4px;
+  }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  .searchDialogKeyboardHints {
+    display: none;
+  }
+}

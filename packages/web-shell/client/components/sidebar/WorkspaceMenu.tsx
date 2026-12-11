@@ -49,6 +49,7 @@ import {
   type WorkspaceMenuManagementTarget,
   type WorkspaceOverviewSnapshot,
 } from './workspaceOverviewModel';
+import { WorkspaceMenuSheet } from './WorkspaceMenuSheet';
 
 /**
  * Every action is optional: the sidebar passes only what the workspace's
@@ -168,13 +169,25 @@ export function WorkspaceMenu({
   );
   if (!hasWorkspaceMenuActions(actions)) return null;
 
-  const itemClass = touchFriendly ? 'min-h-11 gap-2 px-3 py-2' : undefined;
+  if (touchFriendly) {
+    return (
+      <WorkspaceMenuSheet
+        workspace={workspace}
+        actions={actions}
+        overview={overview}
+        summary={summary}
+        disabled={disabled}
+        triggerClassName={triggerClassName}
+        onOpenChange={onOpenChange}
+      />
+    );
+  }
+
   const sections: ReactNode[][] = [];
   if (actions.trust) {
     sections.push([
       <DropdownMenuItem
         key="trust"
-        className={itemClass}
         disabled={actions.trustPending}
         onSelect={actions.trust}
       >
@@ -188,11 +201,7 @@ export function WorkspaceMenu({
   const primary: ReactNode[] = [];
   if (actions.rename) {
     primary.push(
-      <DropdownMenuItem
-        key="rename"
-        className={itemClass}
-        onSelect={actions.rename}
-      >
+      <DropdownMenuItem key="rename" onSelect={actions.rename}>
         <PencilIcon />
         {t('sidebar.renameWorkspace')}
       </DropdownMenuItem>,
@@ -200,11 +209,7 @@ export function WorkspaceMenu({
   }
   if (actions.copyPath) {
     primary.push(
-      <DropdownMenuItem
-        key="copy"
-        className={itemClass}
-        onSelect={actions.copyPath}
-      >
+      <DropdownMenuItem key="copy" onSelect={actions.copyPath}>
         <CopyIcon />
         {t('sidebar.copyWorkspacePath')}
       </DropdownMenuItem>,
@@ -212,11 +217,7 @@ export function WorkspaceMenu({
   }
   if (actions.openFolder) {
     primary.push(
-      <DropdownMenuItem
-        key="open-folder"
-        className={itemClass}
-        onSelect={actions.openFolder}
-      >
+      <DropdownMenuItem key="open-folder" onSelect={actions.openFolder}>
         <FolderOpenIcon />
         {t('sidebar.openWorkspaceFolder')}
       </DropdownMenuItem>,
@@ -224,11 +225,7 @@ export function WorkspaceMenu({
   }
   if (actions.openTerminal) {
     primary.push(
-      <DropdownMenuItem
-        key="open-terminal"
-        className={itemClass}
-        onSelect={actions.openTerminal}
-      >
+      <DropdownMenuItem key="open-terminal" onSelect={actions.openTerminal}>
         <TerminalIcon />
         {t('sidebar.openWorkspaceTerminal')}
       </DropdownMenuItem>,
@@ -236,11 +233,7 @@ export function WorkspaceMenu({
   }
   if (actions.newSession) {
     primary.push(
-      <DropdownMenuItem
-        key="new"
-        className={itemClass}
-        onSelect={actions.newSession}
-      >
+      <DropdownMenuItem key="new" onSelect={actions.newSession}>
         <SquarePenIcon />
         {t('sidebar.newTask')}
       </DropdownMenuItem>,
@@ -248,11 +241,7 @@ export function WorkspaceMenu({
   }
   if (actions.newWorktreeSession) {
     primary.push(
-      <DropdownMenuItem
-        key="worktree"
-        className={itemClass}
-        onSelect={actions.newWorktreeSession}
-      >
+      <DropdownMenuItem key="worktree" onSelect={actions.newWorktreeSession}>
         <GitForkIcon />
         {t('sidebar.newWorktreeTask')}
       </DropdownMenuItem>,
@@ -260,11 +249,7 @@ export function WorkspaceMenu({
   }
   if (actions.createGroup) {
     primary.push(
-      <DropdownMenuItem
-        key="create-group"
-        className={itemClass}
-        onSelect={actions.createGroup}
-      >
+      <DropdownMenuItem key="create-group" onSelect={actions.createGroup}>
         <PlusIcon />
         {t('sidebar.groupCreate')}
       </DropdownMenuItem>,
@@ -272,11 +257,7 @@ export function WorkspaceMenu({
   }
   if (actions.moveUp) {
     primary.push(
-      <DropdownMenuItem
-        key="move-up"
-        className={itemClass}
-        onSelect={actions.moveUp}
-      >
+      <DropdownMenuItem key="move-up" onSelect={actions.moveUp}>
         <ArrowUpIcon />
         {t('sidebar.moveWorkspaceUp')}
       </DropdownMenuItem>,
@@ -284,11 +265,7 @@ export function WorkspaceMenu({
   }
   if (actions.moveDown) {
     primary.push(
-      <DropdownMenuItem
-        key="move-down"
-        className={itemClass}
-        onSelect={actions.moveDown}
-      >
+      <DropdownMenuItem key="move-down" onSelect={actions.moveDown}>
         <ArrowDownIcon />
         {t('sidebar.moveWorkspaceDown')}
       </DropdownMenuItem>,
@@ -313,7 +290,6 @@ export function WorkspaceMenu({
         return (
           <DropdownMenuItem
             key={target}
-            className={itemClass}
             onSelect={() => openManagement(target)}
           >
             <Icon />
@@ -333,11 +309,7 @@ export function WorkspaceMenu({
 
   if (actions.reload) {
     sections.push([
-      <DropdownMenuItem
-        key="reload"
-        className={itemClass}
-        onSelect={actions.reload}
-      >
+      <DropdownMenuItem key="reload" onSelect={actions.reload}>
         <RefreshCwIcon />
         {t('sidebar.reloadWorkspace')}
       </DropdownMenuItem>,
@@ -349,7 +321,6 @@ export function WorkspaceMenu({
       <DropdownMenuItem
         key="remove"
         variant="destructive"
-        className={itemClass}
         aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd}`}
         onSelect={actions.remove}
       >
@@ -392,12 +363,12 @@ export function WorkspaceMenu({
               className="flex flex-col gap-1 px-2.5 py-2 text-xs text-muted-foreground"
               data-web-shell-workspace-menu-summary
             >
-              <div className="flex items-start gap-1.5">
+              <div className="flex items-center gap-1.5">
                 <FolderClosedIcon
-                  className="mt-0.5 size-3.5 shrink-0"
+                  className="size-3.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span className="min-w-0 break-all" title={summary.path}>
+                <span className="min-w-0 truncate" title={summary.path}>
                   {summary.path}
                 </span>
               </div>

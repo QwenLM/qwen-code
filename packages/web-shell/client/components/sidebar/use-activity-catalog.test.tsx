@@ -19,6 +19,14 @@ import { ActivityPreviewTooLargeError } from './activity-preview';
 const fixtures = vi.hoisted(() => ({
   snapshots: [] as SessionCatalogSnapshot[],
   queries: [] as readonly SessionCatalogQuery[],
+  lastOptions: undefined as
+    | {
+        enabled?: boolean;
+        autoLoad?: boolean;
+        pollIntervalMs?: number;
+        pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
+      }
+    | undefined,
   pollIntervals: [] as Array<number | undefined>,
   byCursor: undefined as Map<string, SessionCatalogSnapshot> | undefined,
   patch: vi.fn(),
@@ -30,11 +38,14 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
     _client: unknown,
     queries: readonly SessionCatalogQuery[],
     options?: {
+      enabled?: boolean;
+      autoLoad?: boolean;
       pollIntervalMs?: number;
       pollQueries?: (query: SessionCatalogQuery, index: number) => boolean;
     },
   ) => {
     fixtures.queries = queries;
+    fixtures.lastOptions = options;
     fixtures.pollIntervals = queries.map((query, index) =>
       options?.pollQueries?.(query, index) === false
         ? undefined
@@ -242,7 +253,44 @@ describe('activity controller', () => {
     ]);
     open = false;
     await render();
-    expect(fixtures.queries).toHaveLength(1);
+    expect(fixtures.queries).toHaveLength(0);
+  });
+
+  it('subscribes zero catalog queries while closed and loads on demand when opened', async () => {
+    const client = { workspaceByCwd: vi.fn() } as unknown as DaemonClient;
+    let open = false;
+    function Probe() {
+      useActivityCatalog({
+        client,
+        workspaceCwds: ['/w1', '/w2'],
+        enabled: true,
+        open,
+        liveStateEnabled: true,
+        recencySortSupported: true,
+        onArchivedCurrent: vi.fn(),
+      });
+      return null;
+    }
+
+    const render = async () => {
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+      });
+    };
+
+    await render();
+    expect(fixtures.queries).toHaveLength(0);
+    expect(fixtures.lastOptions).toEqual(
+      expect.objectContaining({ enabled: false, autoLoad: false }),
+    );
+
+    open = true;
+    await render();
+    expect(fixtures.queries).toHaveLength(2);
+    expect(fixtures.lastOptions).toEqual(
+      expect.objectContaining({ enabled: true, autoLoad: true }),
+    );
   });
   it('polls root queries without polling healthy historical pages', async () => {
     liveStateEnabled = false;

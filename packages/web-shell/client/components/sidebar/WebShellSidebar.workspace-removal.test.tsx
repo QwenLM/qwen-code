@@ -1515,6 +1515,18 @@ describe('WebShellSidebar workspace removal', () => {
           : options?.sourceType === 'default',
       ),
     ).toBe(true);
+    const closedActivityCalls = listSecondarySessions.mock.calls.filter(
+      ([options]) => options?.pageSize === 100,
+    );
+    expect(closedActivityCalls).toHaveLength(0);
+    const activityButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(activityButton).not.toBeNull();
+    await act(async () => {
+      click(activityButton!);
+      await Promise.resolve();
+    });
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );

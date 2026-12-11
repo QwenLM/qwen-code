@@ -68,6 +68,7 @@ import { partitionSessionsByColor } from './sessionColorGroups';
 import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
+import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
   summarizeSessions,
@@ -1250,9 +1251,18 @@ export function WorkspaceSection({
     onExpandedChange?.(nextExpanded);
   };
 
+  const headerSticky = headerExpanded && !hideHeader && !disabled;
   const headerRow = (
     <div
-      className={cx(styles.headerRow, disabled && styles.headerDisabled)}
+      className={cx(
+        styles.headerRow,
+        disabled && styles.headerDisabled,
+        isTouchActions && styles.headerRowTouch,
+        renderSessions && headerSticky && styles.stickyHeader,
+      )}
+      data-web-shell-workspace-header-sticky={
+        renderSessions && headerSticky ? '' : undefined
+      }
       onClick={(event) => {
         if (event.target === event.currentTarget) toggleExpanded();
       }}
@@ -1347,7 +1357,15 @@ export function WorkspaceSection({
     </div>
   );
   return (
-    <div className={styles.section}>
+    <div
+      className={cx(
+        styles.section,
+        !renderSessions && headerSticky && styles.stickyHeader,
+      )}
+      data-web-shell-workspace-header-sticky={
+        !renderSessions && headerSticky ? '' : undefined
+      }
+    >
       {hideHeader ? null : overviewEnabled && !renderHeader && !disabled ? (
         <WorkspaceDetailsTooltip
           label={workspaceLabel(workspace)}
@@ -1436,12 +1454,17 @@ export function WorkspaceSection({
                     (section) => section.sessions.length > 0,
                   ))
               ) ? (
-              // A source switch swaps the query key; until the new source's
-              // page settles there is no data yet, so the "no sessions" notice
-              // would flash for a whole fetch round-trip.
-              pendingSession ||
-              (sessionsLoading &&
-                sessionsPage === undefined) ? null : hideHeader ? (
+              // A source switch or initial live-state catalog sync leaves
+              // sessionsPage undefined until the first page settles; render an
+              // accessible skeleton instead of a blank void or empty notice.
+              pendingSession ? null : sessionsPage === undefined &&
+                !loadError &&
+                (sessionsLoading ||
+                  (sessionLiveStateEnabled &&
+                    available &&
+                    sessionCatalogRequestsEnabled)) ? (
+                <WorkspaceSessionsSkeleton />
+              ) : hideHeader ? (
                 <Empty className="gap-2 py-8">
                   <EmptyMedia className="mb-0 text-muted-foreground/40">
                     <InboxIcon size={40} strokeWidth={1} aria-hidden="true" />

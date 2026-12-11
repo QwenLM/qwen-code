@@ -377,3 +377,12 @@ it('forwards queries to custom content without taking over its selection', async
   await key('Enter');
   expect(props.onSelect).not.toHaveBeenCalled();
 });
+
+it('marks the desktop keyboard-shortcut footer for touch hiding via CSS', async () => {
+  await render();
+  const shortcuts = portal.querySelector<HTMLElement>(
+    '[data-web-shell-search-shortcuts]',
+  );
+  expect(shortcuts).not.toBeNull();
+  expect(shortcuts?.className).toContain('searchDialogKeyboardHints');
+});

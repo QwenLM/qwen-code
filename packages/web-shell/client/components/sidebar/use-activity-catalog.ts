@@ -127,20 +127,21 @@ export function useActivityCatalog({
       index < initialQueries.length,
     [initialQueries.length],
   );
+  const queriesActive = enabled && open;
   const snapshots = useSessionCatalogQueries(
     client,
-    enabled ? queries : EMPTY_QUERIES,
+    queriesActive ? queries : EMPTY_QUERIES,
     {
-      enabled,
-      autoLoad: enabled,
-      ...(!liveStateEnabled && enabled
+      enabled: queriesActive,
+      autoLoad: queriesActive,
+      ...(!liveStateEnabled && queriesActive
         ? { pollIntervalMs: 30_000, pollQueries }
         : {}),
     },
   );
   useEffect(() => {
     const reachable: SessionCatalogQuery[] = [];
-    if (enabled && open) {
+    if (queriesActive) {
       for (const root of initialQueries) {
         let query = root;
         const visited = new Set<string>();
@@ -163,18 +164,17 @@ export function useActivityCatalog({
       setPages({ client, scope, queries: reachable });
   }, [
     client,
-    enabled,
     extraQueries,
     initialQueries,
-    open,
     queries,
+    queriesActive,
     scope,
     snapshots,
   ]);
 
   const entries = useMemo(() => {
     const byKey = new Map<string, ActivityEntry>();
-    if (!enabled) return [];
+    if (!queriesActive) return [];
     snapshots.forEach((snapshot, index) => {
       const cwd = queries[index]?.workspaceCwd;
       if (!cwd) return;
@@ -195,7 +195,7 @@ export function useActivityCatalog({
       }
     });
     return [...byKey.values()];
-  }, [enabled, queries, snapshots]);
+  }, [queries, queriesActive, snapshots]);
 
   const mutateArchive = useCallback(
     async (items: ActivityEntry[], undo: boolean) => {
@@ -293,22 +293,27 @@ export function useActivityCatalog({
     });
   }, [client, initialQueries.length, queries, scope, snapshots, store]);
   const loading =
-    enabled && snapshots.some((snapshot) => !snapshot.page && !snapshot.error);
-  const unavailable = snapshots.some(
-    (snapshot) =>
-      Boolean(snapshot.error) ||
-      snapshot.page?.truncated ||
-      snapshot.page?.liveMergeFailed,
-  );
-  const hasMore = snapshots.some(
-    (snapshot, index) =>
-      snapshot.page?.nextCursor &&
-      !queries.some(
-        (query) =>
-          query.workspaceCwd === queries[index]?.workspaceCwd &&
-          query.options.cursor === snapshot.page?.nextCursor,
-      ),
-  );
+    queriesActive &&
+    snapshots.some((snapshot) => !snapshot.page && !snapshot.error);
+  const unavailable =
+    queriesActive &&
+    snapshots.some(
+      (snapshot) =>
+        Boolean(snapshot.error) ||
+        snapshot.page?.truncated ||
+        snapshot.page?.liveMergeFailed,
+    );
+  const hasMore =
+    queriesActive &&
+    snapshots.some(
+      (snapshot, index) =>
+        snapshot.page?.nextCursor &&
+        !queries.some(
+          (query) =>
+            query.workspaceCwd === queries[index]?.workspaceCwd &&
+            query.options.cursor === snapshot.page?.nextCursor,
+        ),
+    );
   return {
     entries,
     loading,

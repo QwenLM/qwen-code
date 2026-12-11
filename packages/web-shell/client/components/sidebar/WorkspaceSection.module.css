@@ -236,4 +236,66 @@
   .sessionItemReadOnly:hover .sessionNameInner {
     animation: none;
   }
+
+  .skeletonBar {
+    animation: none;
+  }
+}
+
+.stickyHeader {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--sidebar-background);
+}
+
+.headerRowTouch {
+  min-height: 44px;
+}
+
+.headerRowTouch .header {
+  min-height: 44px;
+  padding-block: 8px;
+}
+
+@media (pointer: coarse) {
+  .headerRow {
+    min-height: 44px;
+  }
+
+  .header {
+    min-height: 44px;
+    padding-block: 8px;
+  }
+}
+
+.skeletonList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 10px 8px 26px;
+}
+
+.skeletonRow {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+.skeletonBar {
+  display: block;
+  height: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--muted-foreground) 16%, transparent);
+  animation: workspaceSkeletonPulse 1.4s ease-in-out infinite;
+}
+
+@keyframes workspaceSkeletonPulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.9;
+  }
 }
