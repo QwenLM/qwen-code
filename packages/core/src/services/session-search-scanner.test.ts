@@ -33,9 +33,11 @@ import {
   getRustSessionSearchMinFiles,
   isRustSessionSearchDisabled,
   resetSessionSearchScannerForTesting,
+  resetSessionSearchTextBuildForTesting,
   searchSessionContentInDir,
   searchSessionsWithRust,
   setSessionSearchSpawnForTesting,
+  setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
 import {
@@ -116,12 +118,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     cwd = path.join(runtimeBaseDir, 'workspace');
     fs.mkdirSync(cwd, { recursive: true });
     service = new SessionService(cwd, { runtimeBaseDir });
+    // Detached background builds have their own test suite; keep the dual-track
+    // search-parity suite deterministic with zero unawaited background spawns.
+    setSessionSearchTextBuildForTesting(false);
   });
 
   afterEach(() => {
     vi.unstubAllEnvs();
     resetSessionScannerCacheForTesting();
     resetSessionSearchScannerForTesting();
+    resetSessionSearchTextBuildForTesting();
   });
 
   function chatsDir(): string {
@@ -215,11 +221,6 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       args: readonly string[],
       spawnOpts: SpawnOptions,
     ) => {
-      // The detached projection builder is a separate background concern with
-      // its own suite; this harness pins the search attempt's spawn and stream.
-      if (args[0] !== 'search-sessions' && args[0] !== 'search-sessions-text') {
-        return spawn(command, args, spawnOpts);
-      }
       spawnCount += 1;
       const child = spawn(command, args, spawnOpts);
       const origKill = child.kill.bind(child);

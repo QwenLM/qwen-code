@@ -5,13 +5,15 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import {
+  afterAll,
   afterEach,
   beforeAll,
-  afterAll,
   beforeEach,
   describe,
   expect,
@@ -27,6 +29,7 @@ import {
 import {
   resetSessionSearchScannerForTesting,
   resetSessionSearchTextBuildForTesting,
+  searchSessionContentInDir,
   setSessionSearchSpawnForTesting,
   setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
@@ -34,8 +37,9 @@ import {
 import {
   pruneSessionSearchTextCache,
   resetSessionSearchTextCacheForTesting,
+  resolveSessionSearchTextCacheDir,
   sessionSearchTextCacheDir,
-  SESSION_SEARCH_TEXT_CACHE_MAX_FILES,
+  SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
 import { SessionService } from './sessionService.js';
 
@@ -80,11 +84,15 @@ describe.skipIf(!hasLocalScanner)(
       cwd = path.join(runtimeBaseDir, 'workspace');
       fs.mkdirSync(cwd, { recursive: true });
       service = new SessionService(cwd, { runtimeBaseDir });
-      // Small fixtures must still reach the native track, otherwise every
-      // cache assertion below would silently exercise the JS reader instead.
+      // Ensure ambient disable env vars never mask the native track, and zero
+      // thresholds so small fixtures exercise the real helper binary.
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '0');
-      // The detached builder would race the explicit buildCache() calls below.
+      resetSessionScannerCacheForTesting();
+      // Tests that assert builder scheduling opt back in explicitly so detached
+      // builds never race synchronous `buildCache()` calls.
       setSessionSearchTextBuildForTesting(false);
       spawnArgs = [];
       const realSpawn: SessionSearchSpawn = spawn;
@@ -99,6 +107,7 @@ describe.skipIf(!hasLocalScanner)(
     });
 
     afterEach(() => {
+      vi.useRealTimers();
       vi.unstubAllEnvs();
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
@@ -195,6 +204,7 @@ describe.skipIf(!hasLocalScanner)(
       built: number;
       bytes: number;
       extracted: number;
+      oversize: number;
     } {
       // TypeScript owns cache-directory creation; the helper only writes into it.
       fs.mkdirSync(cacheDir(), { recursive: true });
@@ -258,14 +268,63 @@ describe.skipIf(!hasLocalScanner)(
       );
     }
 
-    it('answers a cold search from the legacy matcher and schedules a background build', async () => {
+    it('answers cold search from legacy matcher, schedules one throttled build, and deduplicates in-flight builds', async () => {
       seedThreeSessions();
       setSessionSearchTextBuildForTesting(true);
+
+      const builderChildren: Array<
+        EventEmitter & {
+          kill: ReturnType<typeof vi.fn>;
+          unref: ReturnType<typeof vi.fn>;
+        }
+      > = [];
+      const realSpawn: SessionSearchSpawn = spawn;
+      setSessionSearchSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: Parameters<SessionSearchSpawn>[2],
+      ) => {
+        spawnArgs.push([...args]);
+        if (args[0] === 'build-search-text') {
+          const fake = Object.assign(new EventEmitter(), {
+            kill: vi.fn(),
+            unref: vi.fn(),
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+          });
+          builderChildren.push(fake);
+          return fake as unknown as ReturnType<SessionSearchSpawn>;
+        }
+        return realSpawn(cmd, args, opts);
+      }) as SessionSearchSpawn);
+
       const cold = await search('needle');
       expect(cold.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
       expect(spawnArgs[0][0]).toBe('search-sessions-text');
-      // The search itself never writes; the detached builder owns construction.
-      expect(spawnArgs.some((a) => a[0] === 'build-search-text')).toBe(true);
+      expect(builderChildren).toHaveLength(1);
+      expect(builderChildren[0].unref).toHaveBeenCalledTimes(1);
+
+      // Inside the 60s throttle window, a second search must not start another build.
+      await search('needle');
+      expect(builderChildren).toHaveLength(1);
+
+      // Even after the throttle window elapses, an in-flight build still
+      // deduplicates concurrent triggers until it settles.
+      const nowSpy = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(Date.now() + 120_000);
+      await search('needle');
+      expect(builderChildren).toHaveLength(1);
+
+      // Once the in-flight child closes, a new search past the throttle starts
+      // the next build.
+      builderChildren[0].emit('close', 0, null);
+      await search('needle');
+      expect(builderChildren).toHaveLength(2);
+      builderChildren[1].emit('close', 0, null);
+      nowSpy.mockRestore();
+
       setSessionSearchTextBuildForTesting(false);
       expect(await jsReference('needle')).toEqual(cold);
     });
@@ -295,15 +354,12 @@ describe.skipIf(!hasLocalScanner)(
       buildCache();
       const rawPath = path.join(chatsDir(), `${SID(1)}.jsonl`);
       const before = fs.readFileSync(rawPath);
-      // Pin mtime to an exact millisecond boundary so it can be restored with
-      // identical nanoseconds; the identity check compares nanosecond precision.
       const exact = new Date(1_700_000_000_000);
       fs.utimesSync(rawPath, exact, exact);
       buildCache();
 
-      // Identity unchanged but the bytes no longer contain the needle. The
-      // projection still proposes the old offset; TypeScript's confirmation must
-      // reject it rather than report a false positive.
+      // Identity unchanged but bytes no longer contain the needle. TypeScript
+      // confirmation must reject the stale offset rather than return a false hit.
       fs.writeFileSync(rawPath, Buffer.alloc(before.length, 0x41));
       fs.utimesSync(rawPath, exact, exact);
       const stale = await search('needle');
@@ -343,68 +399,101 @@ describe.skipIf(!hasLocalScanner)(
       expect(await jsReference('needle')).toEqual(hits);
     });
 
-    it('rebuilds after truncation, replacement, and an in-place prefix rewrite', async () => {
+    it('rebuilds on truncation, inode swap, sub-second mtime change, and same-length prefix rewrite', async () => {
       seedThreeSessions();
-      buildCache();
+      expect(buildCache().built).toBe(3);
       const a = SID(1);
       const b = SID(2);
-      const filePath = path.join(chatsDir(), `${a}.jsonl`);
-      const original = fs.readFileSync(filePath, 'utf8');
-
-      // Truncation drops session 2's trailing match.
+      const aPath = path.join(chatsDir(), `${a}.jsonl`);
       const bPath = path.join(chatsDir(), `${b}.jsonl`);
+      const aOriginal = fs.readFileSync(aPath, 'utf8');
       const bOriginal = fs.readFileSync(bPath, 'utf8');
+
+      // 1. Truncation drops session 2's trailing match and forces a rebuild.
       fs.truncateSync(bPath, Math.floor(bOriginal.length / 2));
-      buildCache();
+      const truncBuild = buildCache();
+      expect(truncBuild.built).toBe(1);
       expect((await search('needle')).map((h) => h.sessionId)).toEqual([a]);
       fs.writeFileSync(bPath, bOriginal);
+      const bTime = new Date('2026-12-02T00:00:00Z');
+      fs.utimesSync(bPath, bTime, bTime);
+      expect(buildCache().built).toBe(1);
 
-      // Replacement through a new inode with identical bytes must still rebuild.
-      const tmp = `${filePath}.swap`;
-      fs.writeFileSync(tmp, original);
-      fs.renameSync(tmp, filePath);
-      buildCache();
-      expect((await search('needle')).map((h) => h.sessionId)).toEqual([a, b]);
-
-      // An in-place rewrite of the prefix that also grows the file must not be
-      // mistaken for an append: the old needle is gone, the new one is found.
-      const stat = fs.statSync(filePath);
-      const rewritten = original.replace(
+      // 2. Inode swap keeping the EXACT same byte size and exact same
+      // nanosecond mtime (different content): pins the `h.ino == i` guard.
+      const exactMs = Date.UTC(2026, 11, 4, 0, 0, 0);
+      const exactTs = new Date(exactMs);
+      fs.utimesSync(aPath, exactTs, exactTs);
+      expect(buildCache().built).toBe(1);
+      const sameLenNoNeedle = aOriginal.replace(
         'hello NEEDLE world',
-        'hello gone world',
+        'hello ABSENT world',
       );
-      fs.writeFileSync(filePath, rewritten);
-      fs.utimesSync(filePath, stat.atime, new Date(stat.mtimeMs + 5000));
-      fs.appendFileSync(
-        filePath,
-        `${textRecord(a, 'u9', 'fresh NEEDLE line')}\n`,
+      expect(Buffer.byteLength(sameLenNoNeedle)).toBe(
+        Buffer.byteLength(aOriginal),
       );
-      buildCache();
+      const swapTmp = `${aPath}.swap`;
+      fs.writeFileSync(swapTmp, sameLenNoNeedle, 'utf8');
+      fs.utimesSync(swapTmp, exactTs, exactTs);
+      fs.renameSync(swapTmp, aPath);
+      expect((await search('needle')).map((h) => h.sessionId)).toEqual([b]);
+      expect(buildCache().built).toBe(1);
+
+      // 3. Same dev, same inode, same byte length, same mtime seconds — only
+      // sub-second nanoseconds change: pins the `mtime_nanos` guard.
+      const subSecTs = new Date(exactMs + 250);
+      fs.writeFileSync(aPath, aOriginal, 'utf8');
+      fs.utimesSync(aPath, subSecTs, subSecTs);
+      expect((await search('needle')).map((h) => h.sessionId)).toEqual([a, b]);
+      expect(buildCache().built).toBe(1);
+
+      // 4. Same-length in-place prefix rewrite + growth: `ends_with_line_break`
+      // at cachedSize is TRUE, so ONLY the SHA-256 prefix hash rejects Append
+      // and forces a full rebuild (`extracted === newSize`).
+      const beforeRewriteSize = fs.statSync(aPath).size;
+      const appendedLine = `${textRecord(a, 'u9', 'fresh NEEDLE line')}\n`;
+      const forgedBody = sameLenNoNeedle + appendedLine;
+      expect(Buffer.byteLength(sameLenNoNeedle)).toBe(beforeRewriteSize);
+      fs.writeFileSync(aPath, forgedBody, 'utf8');
+      fs.utimesSync(
+        aPath,
+        new Date(subSecTs.getTime() + 5000),
+        new Date(subSecTs.getTime() + 5000),
+      );
+      const forgedBuild = buildCache();
+      expect(forgedBuild.built).toBe(1);
+      expect(forgedBuild.extracted).toBe(Buffer.byteLength(forgedBody));
       const hits = await search('needle');
       expect(hits.map((h) => h.sessionId)).toEqual([a, b]);
       expect(hits[0].snippet).toContain('fresh NEEDLE line');
       expect(await jsReference('needle')).toEqual(hits);
     });
 
-    it('recovers from a corrupt sidecar and never writes through a planted symlink', async () => {
+    it('recovers and repairs a corrupt sidecar and never writes through a planted symlink', async () => {
       seedThreeSessions();
       buildCache();
       const victim = path.join(cacheDir(), `${SID(2)}.qst`);
-      const bytes = fs.readFileSync(victim);
-      bytes[Math.floor(bytes.length / 2)] ^= 0xff;
-      fs.writeFileSync(victim, bytes);
-      buildCache();
+      const corruptBytes = Buffer.from(fs.readFileSync(victim));
+      corruptBytes[Math.floor(corruptBytes.length / 2)] ^= 0xff;
+      fs.writeFileSync(victim, corruptBytes);
+
+      const repaired = buildCache();
+      expect(repaired.built).toBe(1);
+      expect(fs.readFileSync(victim).equals(corruptBytes)).toBe(false);
+      // Confirm the repaired sidecar is actually valid and hit on warm search.
+      const repairedIno = fs.statSync(victim).ino;
       expect((await search('needle')).map((h) => h.sessionId)).toEqual([
         SID(1),
         SID(2),
       ]);
+      expect(fs.statSync(victim).ino).toBe(repairedIno);
 
       const transcript = path.join(chatsDir(), `${SID(1)}.jsonl`);
       const transcriptBefore = fs.readFileSync(transcript);
       const planted = path.join(cacheDir(), `${SID(1)}.qst`);
       fs.rmSync(planted);
       fs.symlinkSync(transcript, planted);
-      buildCache();
+      expect(buildCache().built).toBe(1);
       expect((await search('needle')).map((h) => h.sessionId)).toEqual([
         SID(1),
         SID(2),
@@ -413,7 +502,70 @@ describe.skipIf(!hasLocalScanner)(
       expect(fs.lstatSync(planted).isSymbolicLink()).toBe(false);
     });
 
-    it('never creates or writes a cache on a read-only runtime', async () => {
+    it.skipIf(process.platform === 'win32')(
+      'refuses symlinked cache directories and realpath escapes',
+      async () => {
+        const outside = fs.mkdtempSync(path.join(tmpRoot, 'outside-'));
+        const chats = chatsDir();
+
+        // 1. Top-level `cache` is a symlink pointing outside runtimeBaseDir.
+        const rt1 = fs.mkdtempSync(path.join(tmpRoot, 'rt-sym1-'));
+        fs.symlinkSync(outside, path.join(rt1, 'cache'));
+        expect(
+          await resolveSessionSearchTextCacheDir(rt1, chats, {
+            allowWrite: true,
+          }),
+        ).toBeUndefined();
+
+        // 2. `cache/search-text` is a symlink pointing outside runtimeBaseDir,
+        // and inside `outside` lies a real directory matching the hashed leaf:
+        // under `allowWrite: false`, `lstat(leaf)` sees a real directory, so
+        // ONLY the realpath containment check rejects this escape.
+        const rt2 = fs.mkdtempSync(path.join(tmpRoot, 'rt-sym2-'));
+        const expectedLeaf = path.basename(
+          sessionSearchTextCacheDir(rt2, chats),
+        );
+        fs.mkdirSync(path.join(outside, expectedLeaf), { recursive: true });
+        fs.mkdirSync(path.join(rt2, 'cache'), { recursive: true });
+        fs.symlinkSync(outside, path.join(rt2, 'cache', 'search-text'));
+        expect(
+          await resolveSessionSearchTextCacheDir(rt2, chats, {
+            allowWrite: false,
+          }),
+        ).toBeUndefined();
+        expect(
+          await resolveSessionSearchTextCacheDir(rt2, chats, {
+            allowWrite: true,
+          }),
+        ).toBeUndefined();
+
+        // 3. Leaf directory itself is a symlink or a regular file.
+        const rt3 = fs.mkdtempSync(path.join(tmpRoot, 'rt-sym3-'));
+        const leafPath = sessionSearchTextCacheDir(rt3, chats);
+        fs.mkdirSync(path.dirname(leafPath), { recursive: true });
+        fs.symlinkSync(outside, leafPath);
+        expect(
+          await resolveSessionSearchTextCacheDir(rt3, chats, {
+            allowWrite: false,
+          }),
+        ).toBeUndefined();
+        expect(
+          await resolveSessionSearchTextCacheDir(rt3, chats, {
+            allowWrite: true,
+          }),
+        ).toBeUndefined();
+
+        fs.rmSync(leafPath);
+        fs.writeFileSync(leafPath, 'not a dir');
+        expect(
+          await resolveSessionSearchTextCacheDir(rt3, chats, {
+            allowWrite: true,
+          }),
+        ).toBeUndefined();
+      },
+    );
+
+    it('never creates or writes a cache on a read-only runtime (with trusted control)', async () => {
       seedThreeSessions();
       buildCache();
       const entries = cacheEntries();
@@ -421,10 +573,35 @@ describe.skipIf(!hasLocalScanner)(
         (f) => fs.statSync(path.join(cacheDir(), f)).ino,
       );
 
+      // Enable the detached builder so the negative assertion is non-vacuous.
+      setSessionSearchTextBuildForTesting(true);
+      const realSpawn: SessionSearchSpawn = spawn;
+      const builderSpawns: string[][] = [];
+      setSessionSearchSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: Parameters<SessionSearchSpawn>[2],
+      ) => {
+        spawnArgs.push([...args]);
+        if (args[0] === 'build-search-text') {
+          builderSpawns.push([...args]);
+          const fake = Object.assign(new EventEmitter(), {
+            kill: vi.fn(),
+            unref: vi.fn(),
+            killed: false,
+            exitCode: 0,
+            signalCode: null,
+          });
+          queueMicrotask(() => fake.emit('close', 0, null));
+          return fake as unknown as ReturnType<SessionSearchSpawn>;
+        }
+        return realSpawn(cmd, args, opts);
+      }) as SessionSearchSpawn);
+
       spawnArgs = [];
       const readOnly = await search('needle', { allowSidecarWrite: false });
       expect(readOnly.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
-      expect(spawnArgs.some((a) => a[0] === 'build-search-text')).toBe(false);
+      expect(builderSpawns).toHaveLength(0);
       expect(
         entries.map((f) => fs.statSync(path.join(cacheDir(), f)).ino),
       ).toEqual(inodes);
@@ -435,17 +612,24 @@ describe.skipIf(!hasLocalScanner)(
       const coldReadOnly = await search('needle', { allowSidecarWrite: false });
       expect(coldReadOnly.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
       expect(fs.existsSync(cacheDir())).toBe(false);
-      expect(spawnArgs.some((a) => a[0] === 'build-search-text')).toBe(false);
+      expect(builderSpawns).toHaveLength(0);
       expect(spawnArgs.at(-1)?.[0]).toBe('search-sessions');
+
+      // Trusted control in the same test proves builder spawning is armed.
+      const trusted = await search('needle', { allowSidecarWrite: true });
+      expect(trusted.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
+      expect(fs.existsSync(cacheDir())).toBe(true);
+      expect(builderSpawns).toHaveLength(1);
     });
 
-    it('matches the JavaScript reader on CJK, sigma, displayText and hookContext', async () => {
+    it('matches the JavaScript reader on CJK, sigma, Kelvin sign, displayText and hookContext', async () => {
       const s = SID(7);
       const hookBody = 'hook secret NEEDLE';
       const lines = [
         textRecord(s, 'u1', '中文搜索 needle 混合'),
         textRecord(s, 'u2', 'ΣΤΟς final sigma'),
-        textRecord(s, 'u3', 'İstanbul Kelvin K'),
+        // Actual Unicode KELVIN SIGN U+212A (folds to 'k').
+        textRecord(s, 'u3', 'İstanbul Kelvin \u212A'),
         JSON.stringify(
           record(s, {
             uuid: 'u4',
@@ -489,6 +673,7 @@ describe.skipIf(!hasLocalScanner)(
         'ΣΤΟΣ',
         'istanbul',
         'kelvin k',
+        'kelvin \u212a',
         'visible prompt',
         'hook secret',
         'projected display',
@@ -503,16 +688,17 @@ describe.skipIf(!hasLocalScanner)(
       }
     });
 
-    it('prunes sidecars whose transcript is gone and evicts beyond the caps', async () => {
+    it('prunes ENOENT orphans, preserves entries on EACCES, sweeps aged .tmp, and evicts oldest transcripts first by count and bytes', async () => {
       seedThreeSessions();
       buildCache();
       expect(cacheEntries()).toHaveLength(3);
+
+      // 1. Orphan pruning removes missing-transcript sidecars (ENOENT) and is throttled.
       fs.rmSync(path.join(chatsDir(), `${SID(3)}.jsonl`));
       resetSessionSearchTextCacheForTesting();
       await pruneSessionSearchTextCache(chatsDir(), cacheDir());
       expect(cacheEntries()).toEqual([`${SID(1)}.qst`, `${SID(2)}.qst`]);
 
-      // Orphan pruning is throttled: a second call inside the window is a no-op.
       fs.writeFileSync(path.join(cacheDir(), `${SID(9)}.qst`), 'stale');
       await pruneSessionSearchTextCache(chatsDir(), cacheDir());
       expect(cacheEntries()).toContain(`${SID(9)}.qst`);
@@ -520,26 +706,88 @@ describe.skipIf(!hasLocalScanner)(
       await pruneSessionSearchTextCache(chatsDir(), cacheDir());
       expect(cacheEntries()).not.toContain(`${SID(9)}.qst`);
 
-      // Beyond the entry cap the oldest entries are evicted first.
-      const base = Date.now();
-      for (let i = 0; i < SESSION_SEARCH_TEXT_CACHE_MAX_FILES + 4; i++) {
-        const p = path.join(cacheDir(), `${SID(1000 + i)}.qst`);
-        fs.writeFileSync(p, 'x');
-        const t = new Date(base + i * 1000);
-        fs.utimesSync(p, t, t);
+      // 2. Transient EACCES on chatsDir must NOT wipe valid sidecars (R1-8).
+      if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+        fs.chmodSync(chatsDir(), 0o000);
+        try {
+          resetSessionSearchTextCacheForTesting();
+          await pruneSessionSearchTextCache(chatsDir(), cacheDir());
+          expect(cacheEntries()).toEqual([`${SID(1)}.qst`, `${SID(2)}.qst`]);
+        } finally {
+          fs.chmodSync(chatsDir(), 0o700);
+        }
       }
+
+      // 3. Stranded `.tmp` sweep removes files older than the build deadline
+      // while leaving a fresh `.tmp` and live `.qst` files untouched (R1-4).
+      const agedTmp = path.join(cacheDir(), `.${SID(1)}-12345-0.tmp`);
+      const freshTmp = path.join(cacheDir(), `.${SID(2)}-12345-1.tmp`);
+      fs.writeFileSync(agedTmp, 'stranded');
+      fs.writeFileSync(freshTmp, 'in-flight');
+      const oldTime = new Date(
+        Date.now() - SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS - 60_000,
+      );
+      fs.utimesSync(agedTmp, oldTime, oldTime);
       resetSessionSearchTextCacheForTesting();
       await pruneSessionSearchTextCache(chatsDir(), cacheDir());
-      const left = cacheEntries();
-      expect(left.length).toBeLessThanOrEqual(
-        SESSION_SEARCH_TEXT_CACHE_MAX_FILES,
-      );
-      expect(left).not.toContain(`${SID(1000)}.qst`);
+      expect(fs.existsSync(agedTmp)).toBe(false);
+      expect(fs.existsSync(freshTmp)).toBe(true);
+      expect(cacheEntries()).toEqual([`${SID(1)}.qst`, `${SID(2)}.qst`]);
+      fs.rmSync(freshTmp);
+
+      // 4. Cap eviction sorts by TRANSCRIPT mtime, not sidecar write time
+      // (R1-3 & R1-10): seed real transcripts for 5 sessions, give the NEWEST
+      // transcript the OLDEST sidecar mtime (mirroring newest-first build
+      // order), then assert count-cap and byte-cap eviction both keep the
+      // newest transcripts and drop the oldest.
+      const rtEvict = fs.mkdtempSync(path.join(tmpRoot, 'rt-evict-'));
+      const evictChats = path.join(rtEvict, 'chats');
+      const evictCache = path.join(rtEvict, 'cache');
+      fs.mkdirSync(evictChats, { recursive: true });
+      fs.mkdirSync(evictCache, { recursive: true });
+      const baseMs = Date.UTC(2026, 11, 1, 0, 0, 0);
+      for (let rank = 0; rank < 5; rank++) {
+        // rank 0 = newest transcript, rank 4 = oldest transcript.
+        const sid = SID(5000 + rank);
+        const tPath = path.join(evictChats, `${sid}.jsonl`);
+        const sPath = path.join(evictCache, `${sid}.qst`);
+        fs.writeFileSync(tPath, 't');
+        fs.writeFileSync(sPath, Buffer.alloc(100, 0x61));
+        const transcriptTime = new Date(baseMs + (5 - rank) * 60_000);
+        // Deliberately invert sidecar write time (newest transcript written first).
+        const sidecarTime = new Date(baseMs + rank * 60_000);
+        fs.utimesSync(tPath, transcriptTime, transcriptTime);
+        fs.utimesSync(sPath, sidecarTime, sidecarTime);
+      }
+
+      // Count cap = 3 => keep ranks 0, 1, 2 (newest transcripts), drop 3, 4.
+      resetSessionSearchTextCacheForTesting();
+      await pruneSessionSearchTextCache(evictChats, evictCache, undefined, {
+        maxFiles: 3,
+        maxTotalBytes: 10_000,
+      });
+      expect(fs.readdirSync(evictCache).sort()).toEqual([
+        `${SID(5000)}.qst`,
+        `${SID(5001)}.qst`,
+        `${SID(5002)}.qst`,
+      ]);
+
+      // Byte cap = 200 (each sidecar is 100 B) => keep ranks 0, 1, drop rank 2.
+      resetSessionSearchTextCacheForTesting();
+      await pruneSessionSearchTextCache(evictChats, evictCache, undefined, {
+        maxFiles: 100,
+        maxTotalBytes: 200,
+      });
+      expect(fs.readdirSync(evictCache).sort()).toEqual([
+        `${SID(5000)}.qst`,
+        `${SID(5001)}.qst`,
+      ]);
     });
 
-    it('reaches sessions past the legacy 200-file ceiling once they are cached', async () => {
+    it('resumes bounded builds across invocations until coverage passes the legacy 200-file ceiling', async () => {
       const total = 250;
       const targetIndex = 230;
+      let sampleSize = 0;
       for (let i = 0; i < total; i++) {
         const sid = SID(2000 + i);
         const body =
@@ -551,13 +799,26 @@ describe.skipIf(!hasLocalScanner)(
           body,
           new Date(Date.UTC(2026, 11, 1, 0, 0, total - i)),
         );
+        sampleSize = Math.max(sampleSize, Buffer.byteLength(body));
       }
 
-      // Cold: the raw-scan budget is the legacy 200, so the deep session is not
-      // reached yet — the worst case stays exactly today's work.
+      // Cold: raw-scan budget is 200, so rank 230 is not reached yet.
       expect(await search('deep needle')).toEqual([]);
 
-      buildCache();
+      // Multi-round bounded builds (each budget fits ~100 files, NOT all 250):
+      // pins R1-1 — already-current files consume zero budget so subsequent
+      // builds continue where the previous budget stopped.
+      const budget = sampleSize * 100;
+      const r1 = buildCache(['--max-bytes', String(budget)]);
+      expect(r1.built).toBeGreaterThanOrEqual(80);
+      expect(r1.built).toBeLessThan(total);
+      const r2 = buildCache(['--max-bytes', String(budget)]);
+      expect(r2.built).toBeGreaterThanOrEqual(80);
+      const r3 = buildCache(['--max-bytes', String(budget)]);
+      expect(r1.built + r2.built + r3.built).toBe(total);
+      expect(buildCache(['--max-bytes', String(budget)]).built).toBe(0);
+
+      // Warm: cached files cost no raw budget, so rank 230 is now found.
       const warm = await search('deep needle');
       expect(warm.map((h) => h.sessionId)).toEqual([SID(2000 + targetIndex)]);
       expect(warm[0].snippet).toContain('deep NEEDLE beyond the ceiling');
@@ -585,12 +846,89 @@ describe.skipIf(!hasLocalScanner)(
       expect(fs.existsSync(cacheDir())).toBe(false);
     });
 
-    it('bounds the raw-scan budget and the background build byte budget', async () => {
+    it('disables only search-sessions-text on exit code 2 without retiring legacy search-sessions', async () => {
+      seedThreeSessions();
+      setSessionSearchTextBuildForTesting(true);
+      const realSpawn: SessionSearchSpawn = spawn;
+      setSessionSearchSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: Parameters<SessionSearchSpawn>[2],
+      ) => {
+        spawnArgs.push([...args]);
+        if (args[0] === 'search-sessions-text') {
+          // Simulate an older helper binary that rejects the new subcommand with exit 2.
+          const fake = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            kill: vi.fn(),
+            unref: vi.fn(),
+            killed: false,
+            exitCode: 2,
+            signalCode: null,
+          });
+          queueMicrotask(() => {
+            fake.stdout.end();
+            fake.emit('close', 2, null);
+          });
+          return fake as unknown as ReturnType<SessionSearchSpawn>;
+        }
+        return realSpawn(cmd, args, opts);
+      }) as SessionSearchSpawn);
+
+      const first = await search('needle');
+      expect(first.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
+      expect(spawnArgs.map((a) => a[0])).toEqual([
+        'search-sessions-text',
+        'search-sessions',
+      ]);
+
+      // Second search must go straight to legacy search-sessions (NOT JS
+      // fallback, NOT search-sessions-text, and NO build-search-text).
+      spawnArgs = [];
+      const second = await search('needle');
+      expect(second.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
+      expect(spawnArgs.map((a) => a[0])).toEqual(['search-sessions']);
+    });
+
+    it('falls straight through to JS on a non-exit-2 text failure without spawning legacy search-sessions twice', async () => {
+      seedThreeSessions();
+      setSessionSearchSpawnForTesting(((
+        _cmd: string,
+        args: readonly string[],
+      ) => {
+        spawnArgs.push([...args]);
+        const fake = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: vi.fn(),
+          unref: vi.fn(),
+          killed: false,
+          exitCode: 1,
+          signalCode: null,
+        });
+        queueMicrotask(() => {
+          fake.stdout.end();
+          fake.emit('close', 1, null);
+        });
+        return fake as unknown as ReturnType<SessionSearchSpawn>;
+      }) as SessionSearchSpawn);
+
+      const hits = await search('needle');
+      expect(hits.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
+      // Must spawn ONLY once (`search-sessions-text`), never double-spawning
+      // legacy `search-sessions` on the same request.
+      expect(spawnArgs.map((a) => a[0])).toEqual(['search-sessions-text']);
+    });
+
+    it('bounds raw-scan slots and build byte budget and reports single-file oversize', async () => {
       for (let i = 0; i < 40; i++) {
         const sid = SID(3000 + i);
         writeSession(
           sid,
-          `${textRecord(sid, 'u1', `budget NEEDLE ${i}`)}\n`,
+          `${textRecord(sid, 'u1', `budget NEEDLE ${String(i).padStart(2, '0')}`)}\n`,
           new Date(Date.UTC(2026, 11, 1, 0, 0, 40 - i)),
         );
       }
@@ -600,24 +938,72 @@ describe.skipIf(!hasLocalScanner)(
       expect(args[args.indexOf('--max-raw-files') + 1]).toBe('200');
       expect(args[args.indexOf('--max-files') + 1]).toBe('40');
 
-      // A tiny byte budget must leave most files unbuilt rather than overshoot.
+      // Budget equal to 1 file builds 1 on run 1 and 1 more on run 2 (R1-1).
       const one = fs.statSync(path.join(chatsDir(), `${SID(3000)}.jsonl`)).size;
-      const result = buildCache(['--max-bytes', String(one)]);
-      expect(result.built).toBe(1);
-      expect(cacheEntries()).toHaveLength(1);
+      const r1 = buildCache(['--max-bytes', String(one)]);
+      expect(r1.built).toBe(1);
+      expect(r1.oversize).toBe(0);
+      const r2 = buildCache(['--max-bytes', String(one)]);
+      expect(r2.built).toBe(1);
+      expect(cacheEntries()).toHaveLength(2);
+
+      // Budget strictly smaller than a single file reports oversize (R1-7).
+      const tiny = buildCache(['--max-bytes', String(one - 1)]);
+      expect(tiny.built).toBe(0);
+      expect(tiny.oversize).toBe(38);
     });
 
-    it('aborts mid-search without creating a cache', async () => {
+    it('cancels an in-flight search cleanly on AbortSignal without scheduling a build', async () => {
       seedThreeSessions();
+      setSessionSearchTextBuildForTesting(true);
       const controller = new AbortController();
-      controller.abort(new DOMException('cancelled', 'AbortError'));
+      let killed = false;
+      const realSpawn: SessionSearchSpawn = spawn;
+
+      setSessionSearchSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: Parameters<SessionSearchSpawn>[2],
+      ) => {
+        spawnArgs.push([...args]);
+        if (args[0] === 'search-sessions-text') {
+          const stdout = new PassThrough();
+          const fake = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout,
+            stderr: new PassThrough(),
+            kill: vi.fn(() => {
+              killed = true;
+              stdout.end();
+              fake.emit('close', null, 'SIGTERM');
+              return true;
+            }),
+            unref: vi.fn(),
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+          });
+          // Emit header, then abort while the search stream is actively in flight.
+          queueMicrotask(() => {
+            stdout.write('{"version":1,"type":"header"}\n');
+            setTimeout(() => {
+              controller.abort(new DOMException('cancelled', 'AbortError'));
+            }, 5);
+          });
+          return fake as unknown as ReturnType<SessionSearchSpawn>;
+        }
+        return realSpawn(cmd, args, opts);
+      }) as SessionSearchSpawn);
+
       await expect(
         search('needle', { signal: controller.signal }),
       ).rejects.toThrow();
+      expect(killed).toBe(true);
+      expect(spawnArgs.some((a) => a[0] === 'build-search-text')).toBe(false);
       expect(cacheEntries()).toEqual([]);
     });
 
-    it('does not let a secondary runtime write into the primary cache', async () => {
+    it('isolates caches across distinct runtimeBaseDirs even for the same chatsDir', async () => {
       seedThreeSessions();
       buildCache();
       const primaryEntries = cacheEntries();
@@ -625,26 +1011,33 @@ describe.skipIf(!hasLocalScanner)(
         (f) => fs.statSync(path.join(cacheDir(), f)).ino,
       );
 
-      const otherBase = fs.mkdtempSync(path.join(tmpRoot, 'other-'));
-      const otherService = new SessionService(cwd, {
+      // Pass the EXACT SAME `chatsDir()` with a second `runtimeBaseDir`: if
+      // `runtimeBaseDir` were ignored, both would map to the same directory.
+      const otherBase = fs.mkdtempSync(path.join(tmpRoot, 'other-rt-'));
+      const otherDir = sessionSearchTextCacheDir(otherBase, chatsDir());
+      expect(otherDir).not.toBe(cacheDir());
+
+      const hits = await searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        query: 'needle',
+        belongsToProject: async () => true,
         runtimeBaseDir: otherBase,
       });
-      type Privates = { getChatsDirForState: (s: 'active') => string };
-      const otherChats = (
-        otherService as unknown as Privates
-      ).getChatsDirForState('active');
-      fs.mkdirSync(otherChats, { recursive: true });
-      for (const name of fs.readdirSync(chatsDir())) {
-        const from = path.join(chatsDir(), name);
-        const to = path.join(otherChats, name);
-        fs.copyFileSync(from, to);
-        const st = fs.statSync(from);
-        fs.utimesSync(to, st.atime, st.mtime);
-      }
-      const otherHits = await otherService.searchSessionContent('needle');
-      expect(otherHits.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
-      const otherDir = sessionSearchTextCacheDir(otherBase, otherChats);
-      expect(otherDir).not.toBe(cacheDir());
+      expect(hits.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
+      expect(fs.existsSync(otherDir)).toBe(true);
+
+      // Build into `otherBase`'s cache and assert primary's cache is untouched.
+      execFileSync(resolveSessionScanner()!, [
+        'build-search-text',
+        chatsDir(),
+        '--text-cache-dir',
+        otherDir,
+        '--max-files',
+        '100',
+      ]);
+      expect(
+        fs.readdirSync(otherDir).filter((f) => f.endsWith('.qst')),
+      ).toHaveLength(3);
       expect(cacheEntries()).toEqual(primaryEntries);
       expect(
         primaryEntries.map((f) => fs.statSync(path.join(cacheDir(), f)).ino),

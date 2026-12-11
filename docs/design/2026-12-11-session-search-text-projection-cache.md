@@ -47,14 +47,17 @@ Two consequences follow:
 ## Goals
 
 - Search an unchanged transcript without reading its raw bytes.
-- Update a grown transcript by reading only the appended region.
+- Update a grown transcript by parsing only the appended region (while
+  sequentially re-hashing the cached prefix to detect in-place rewrites).
 - Never produce a false negative or a false positive relative to the
   authoritative TypeScript search.
 - Never write cache files on a read-only runtime.
-- Never make a search slower than it is today, including the first search on a
-  cold store.
-- Expand content-search coverage beyond 200 sessions without making the worst
-  case colder or slower than today.
+- Never regress cold-disk search latency, including the first search on a cold
+  store (while documenting the small warm-page-cache early-exit overhead on
+  ubiquitous terms).
+- Expand content-search coverage beyond 200 sessions up to the cache's
+  saturation caps (`4096` entries / `512 MiB`, retaining the most recently
+  modified transcripts) without making the worst case slower than today.
 
 ## Non-goals
 
@@ -97,30 +100,45 @@ allocates a string per record.
 
 ### Search path
 
-For each candidate, in the same mtime-desc / name-asc order as `search-sessions`:
+For each candidate, in the same mtime-desc / name-asc order as `search-sessions`
+(shared via `enumerate_search_candidates`):
 
 1. Open the transcript with `open_regular_nofollow` and stat it. No byte is read.
-2. If a sidecar exists and its `dev`/`ino`/`size`/`mtime_secs`/`mtime_nanos` all
-   equal the transcript's, search its entries and report the first match. The
+2. If a `QST1` sidecar exists and its `dev`/`ino`/`size`/`mtime_secs`/`mtime_nanos`
+   all equal the transcript's, search its entries and report the first match. The
    reported `lineOffset`/`lineLength` are confirmed by the existing TypeScript
    `readAndConfirmMatchedLine`, exactly as for `search-sessions`.
-3. Otherwise consume one raw-scan slot and answer with `scan_one_search_file`.
-   When the slots are exhausted the remaining uncached files are skipped, which
-   is exactly today's truncation behavior.
+3. Otherwise record a cache miss at `file_idx`. Raw-scan slots are assigned
+   strictly in mtime-desc candidate order through a contiguous classification
+   watermark (never raced by whichever worker finishes first). The first
+   `max_raw_files` misses are scanned by the unchanged legacy matcher (reusing
+   one `SearchWorkerScratch` per worker, and fanning out uncached transcripts at
+   or above 8 MiB via the shared `probe_large_search_file` /
+   `run_tail_chunk_task` pool on Unix); misses beyond `max_raw_files` emit
+   `NoMatch`, matching today's truncation behavior. Cache hits consume zero raw
+   slots.
 
-Because step 3 is the unchanged legacy matcher, a cold search costs what it costs
-today — including the O(1) discard of a non-matching giant line and the
-early-exit before a glued line.
+Because step 3 reuses the unchanged legacy matcher and large-file fan-out, a
+cold search costs what it costs today — including the O(1) discard of a
+non-matching giant line, early-exit before a glued line, and multi-thread
+chunking of large transcripts. If an older helper binary rejects
+`search-sessions-text` with exit code 2, TypeScript disables only the text
+subcommand for that binary and falls back to legacy `search-sessions` without
+retiring the binary or penalizing its gate.
 
 ### Builder path
 
-`build-search-text` walks the same ordered candidates and classifies each:
+`build-search-text` walks the same ordered candidates. For each candidate it
+opens the file once with `open_regular_nofollow`, inspects its `fstat` identity,
+and skips already-current `QST1` projections and `QSS1` skip markers **before**
+reserving any byte budget:
 
-| Condition                                                                                                                      | Action                                                                              |
-| ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
-| `dev`/`ino`/`size`/`mtime` all equal                                                                                           | Nothing to do.                                                                      |
-| `dev`/`ino` equal, `size` grew, byte at `cachedSize-1` is a line break, and `sha256([0, cachedSize))` equals the stored digest | Extract only `[cachedSize, size)`, extend the retained entries, rewrite atomically. |
-| anything else (missing, truncated, replaced, inode swap, rewritten prefix, corrupt sidecar)                                    | Rebuild from the raw transcript.                                                    |
+| Condition                                                                                                                      | Action                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `dev`/`ino`/`size`/`mtime` matches an existing `QST1` sidecar or `QSS1` skip marker                                            | Nothing to do; zero byte budget consumed.                                                       |
+| single transcript `size > max_bytes`                                                                                           | Count in `oversize` (never fits in this budget); zero byte budget consumed.                     |
+| `dev`/`ino` equal, `size` grew, byte at `cachedSize-1` is a line break, and `sha256([0, cachedSize))` equals the stored digest | Reserve full `fstat` size, parse only `[cachedSize, size)`, extend entries, rewrite atomically. |
+| anything else (missing, truncated, replaced, inode swap, rewritten prefix, corrupt sidecar)                                    | Reserve full `fstat` size, rebuild from the raw transcript.                                     |
 
 The append check re-hashes the cached prefix. That is a sequential
 memory-bandwidth pass with no JSON parsing, and the live hasher is carried into
@@ -128,14 +146,24 @@ the extraction so the new prefix digest costs no second pass. Skipping it would
 let an in-place rewrite that also grows the file serve stale text, which is a
 false negative.
 
-A file holding a line the projection cannot represent — glued objects, a
-depth-limited record, or a line over `MAX_SEARCH_LINE_BYTES` (64 MiB) — is left
-uncached, so the legacy matcher keeps answering it.
+Extraction enforces `MAX_PROJECTION_BYTES` (16 MiB), `MAX_PROJECTION_ENTRIES`
+(2,000,000), and `MAX_OWNER_BYTES` (64 KiB) incrementally as lines are parsed,
+aborting immediately if exceeded instead of buffering unbounded memory. When a
+file cannot be projected — glued objects, a depth-limited record, a line over
+`MAX_SEARCH_LINE_BYTES` (64 MiB), or a projection exceeding the caps — the
+builder atomically writes an 80-byte `QSS1` skip marker carrying its identity
+and SHA-256 trailer. `parse_header` refuses `QSS1`, so searches always fall back
+to the raw matcher (zero false negatives), while subsequent builds skip the
+unchanged file without re-reading or charging budget.
 
 The build is bounded twice: `--max-files` candidates and `--max-bytes` of raw
-transcript (default 1 GiB). A whole file's size is reserved before it is read, so
-the budget is never overshot by a partially-read large transcript. Later
-invocations continue where the budget stopped.
+transcript read across uncached/updated files (default 1 GiB). A whole file's
+opened `fstat` size is reserved before reading any byte (and reading stops at
+`stamp.size`), so the budget is never overshot by a partially-read or growing
+transcript. Because already-current entries consume zero budget, later
+invocations continue where the previous budget stopped; single files larger than
+the whole `--max-bytes` are reported in the `done` summary's `oversize` field
+and answered by the raw scan.
 
 ### Cache location, writes and lifecycle
 
@@ -148,13 +176,18 @@ invocations continue where the budget stopped.
   against the runtime base dir. TypeScript owns creation; the helper only writes
   into an existing directory.
 - Writes are `O_CREAT | O_EXCL | O_NOFOLLOW` with mode `0600` into a unique temp
-  name, then `rename`. A planted symlink is replaced, never written through.
-  `O_NOFOLLOW` is taken from `platform.rs` because its value differs on arm64
-  Linux.
-- Sidecars above 16 MiB are not cached; the raw scan stays correct.
-- TypeScript prunes best-effort after a successful cached search, throttled to
-  once per 5 minutes per directory: entries whose transcript is gone are removed,
-  then oldest-first eviction enforces 4096 entries and 512 MiB total.
+  name, then `rename`. A planted symlink at the temp path is refused; a planted
+  symlink at the final path is replaced, never written through. `O_NOFOLLOW` is
+  taken from `platform.rs` because its value differs on arm64 Linux.
+- Sidecars above 16 MiB are not cached (`QSS1` skip marker written instead); the
+  raw scan stays correct.
+- TypeScript prunes best-effort asynchronously after a successful cached search,
+  throttled to once per 5 minutes per directory: entries whose transcript fails
+  `lstat` with `ENOENT` are removed (transient errors like `EACCES`/`EIO` leave
+  the sidecar untouched), stranded `.tmp` files older than the 5-minute build
+  deadline are swept, and oldest-transcript-first eviction (keyed on the
+  transcript's `mtimeMs`, not the sidecar's write time) enforces `4096` entries
+  and `512 MiB` total.
 
 ### Read-only trust boundary
 
@@ -174,16 +207,19 @@ When it is defaulted, the cached native path considers **every** session
 (`--max-files <sessionFileCount>`) while `--max-raw-files` stays at the legacy
 default of 200. Cache hits consume no raw budget, so:
 
-- cold, the worst case is exactly today's work — at most 200 raw transcript scans;
-- as the background builder warms the cache, each search reaches deeper, until
-  all sessions are covered;
+- cold, the worst case is exactly today's work — at most 200 raw transcript scans
+  in deterministic mtime-desc order;
+- as the background builder warms the cache, each search reaches deeper up to
+  the cache's saturation caps (`4096` sessions / `512 MiB`, retaining the newest
+  transcripts);
 - the JavaScript fallback and the legacy native path keep the 200-file slice, so
   a disabled or unavailable helper never turns into an unbounded scan.
 
 `AbortSignal` is honored throughout: the existing helper watchdog, the in-order
-emission merge, and the mid-loop yields are unchanged. The detached builder has
-its own deadline and never inherits the caller's signal, so a cancelled request
-cannot cancel it and it cannot outlive its budget.
+emission merge, and the mid-loop yields are unchanged. The detached builder uses
+`unrefSessionScannerChild` and `terminateSessionScannerChild` with an idempotent
+settlement guard on its 5-minute deadline, never inherits the caller's signal,
+and ignores exit codes so it never gates or retires the helper binary.
 
 ## Design decisions and rationale
 
@@ -228,9 +264,10 @@ cannot cancel it and it cannot outlive its budget.
 - The helper stream protocol is unchanged (`header` / `match` / `fallback` /
   `done`), so the TypeScript consumer, gate, cooldown and watchdog are reused
   verbatim.
-- The existing parity harnesses pin "one native search spawn per search". They now
-  scope that count to the search subcommands, because the detached builder is a
-  separate background spawn with its own suite.
+- The existing parity harnesses pin "one native search spawn per search". They
+  disable the detached builder via `setSessionSearchTextBuildForTesting(false)`
+  so every spawn is counted verbatim and no unawaited background helper runs
+  during parity tests; the detached builder has its own dedicated suite.
 
 ## Risks
 
@@ -254,30 +291,47 @@ cannot cancel it and it cannot outlive its budget.
 
 - Rust unit tests: sidecar round trip plus every single-byte flip and every
   truncation rejected; entries escaping the snapshot rejected; exact offsets for
-  LF, CRLF, lone CR and an unterminated tail; first-hit retention with full
-  extraction; non-searchable and subtype records skipped; hit/append/truncate/
-  inode-swap/in-place-rewrite classification; planted symlink replaced without
-  touching its target; oversized projection not cached.
+  LF, CRLF, lone CR, unterminated tail, records spanning multiple 256 KiB reads,
+  and CRLF split across the exact `READ_BUF - 1` / `READ_BUF` boundary;
+  first-hit retention with full extraction; non-searchable and subtype records
+  skipped; hit/append/mid-line-boundary/truncate/inode-swap/in-place-rewrite
+  classification; `create_new_nofollow` refusing existing files and symlinks
+  planted at the predictable temp path; planted symlink at `.qst` replaced
+  without touching its target; oversized projections and owners > 64 KiB
+  refused; incremental 16 MiB cap abort writing `QSS1` skip markers that
+  `parse_header` refuses while `build-search-text` skips with 0 bytes; build
+  budget skipping current entries and resuming across runs; single-file
+  `oversize` reporting; deterministic mtime-desc raw-slot assignment under
+  parallel workers.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
-  subtype, multi-part) every match the raw fold reports survives in the projection
-  fold, with anti-vacuity guards on the number of checks, hits and distinct
-  hitting queries.
+  subtype, multi-part, and cross-part queries) every match the raw fold reports
+  survives in the projection fold, with anti-vacuity guards on the number of
+  checks, hits, distinct hitting queries, and explicit cross-part hits.
 - TypeScript tests: cold search answers from the legacy matcher and schedules a
-  build; warm search reuses the projection without rewriting it (sidecar inode
-  stability); stale-candidate rejection; append extension reading only the
-  appended region; truncation, replacement and in-place prefix rewrite; corrupt
-  sidecar recovery; planted symlink safety; read-only no-write and no-create
-  guarantee; Unicode and projection parity against the JavaScript reader; orphan
-  pruning, throttle and cap eviction; coverage past the 200-file ceiling; explicit
-  `maxFiles` honored; kill switch; raw-scan and build byte budgets; abort;
-  secondary-runtime isolation.
+  throttled, in-flight-deduplicated detached build; warm search reuses the
+  projection without rewriting it (sidecar inode stability); stale-candidate
+  rejection; append extension parsing only the appended region; truncation,
+  same-size/same-mtime inode swap, sub-second nanosecond mtime change, and
+  same-length in-place prefix rewrite all verified to rebuild (`built === 1`,
+  full `extracted`); corrupt sidecar repair and warm reuse; planted symlink
+  safety and `resolveSessionSearchTextCacheDir` symlink + realpath containment
+  refusal; read-only no-write and no-create guarantee with trusted control;
+  Unicode (including real `\u212A` Kelvin sign) and projection parity against
+  the JavaScript reader; `ENOENT`-only orphan pruning with `EACCES`
+  preservation, throttle, aged `.tmp` sweep, and transcript-mtime-ordered count
+  and byte-cap eviction; multi-run bounded build warming past the 200-file
+  ceiling; explicit `maxFiles` honored; kill switch; exit-2 text-subcommand
+  fallback without retiring legacy `search-sessions`; single-file `oversize`;
+  real mid-flight `AbortSignal` cancellation; secondary-runtime isolation on the
+  same `chatsDir`.
 - A route-level test searches an untrusted secondary workspace over HTTP and
   asserts correct results with no cache directory created, with a trusted control
   in the same test so the assertion is not vacuous.
 - Existing suites must stay green: `session-search-scanner.test.ts`,
   `sessionService.search.test.ts`, `session-search-probe-deadline.test.ts`,
-  `session-scanner.test.ts`.
+  `session-scanner.test.ts`, `session-scan-gate.test.ts`,
+  `scripts/tests/session-scan-build.test.js`.
 - Real-corpus A/B against the merge-base helper on a frozen copy of the newest 200
   transcripts, with explicit `posix_fadvise(DONTNEED)` eviction so cold is real,
   and exact match-event parity.
@@ -346,20 +400,24 @@ on either arm.
 
 ## Acceptance criteria
 
-- A search never writes a cache file, and never costs more than the legacy search
-  on a cold store.
+- A search never writes a cache file, and never regresses cold-disk search
+  latency (including large uncached transcripts via shared tail-chunk fan-out).
 - An unchanged transcript is searched from its sidecar; the sidecar is not
   rewritten and no raw transcript byte is read for the match decision.
-- An appended transcript is updated from the appended region only, and an
-  in-place prefix rewrite that also grows the file forces a rebuild.
-- Truncation, replacement, inode swap, sidecar corruption and a planted symlink
-  all recover without a wrong answer.
+- An appended transcript is updated by parsing only the appended region (with a
+  sequential prefix re-hash), and a same-length in-place prefix rewrite that
+  also grows the file forces a full rebuild.
+- Truncation, inode swap, sub-second mtime change, sidecar corruption, and a
+  planted symlink all recover without a wrong answer.
 - A read-only runtime never creates a cache directory, sidecar or temp file, and
   never fires the builder.
 - Cached results are identical to the authoritative JavaScript reader on the
   Unicode and projection corpus, and to the merge-base helper on the real corpus.
-- With the cache warm, content search reaches sessions beyond index 200; with the
-  cache cold, raw scanning stays bounded by the legacy 200-file budget.
+- Bounded background builds skip already-current entries and continue across
+  invocations up to the cache's saturation caps (`4096` entries / `512 MiB`,
+  evicting oldest transcripts first); with the cache warm, content search
+  reaches sessions beyond index 200, and with the cache cold, raw scanning stays
+  bounded by the legacy 200-file budget in deterministic mtime-desc order.
 - Explicit `maxFiles` is honored exactly as before.
 - `npm run build`, `npm run typecheck`, `npm run lint`,
   `node scripts/ts-file-size-ratchet.mjs` and the helper parity battery pass.

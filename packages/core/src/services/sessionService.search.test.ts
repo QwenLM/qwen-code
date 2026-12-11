@@ -35,7 +35,9 @@ import {
 } from './session-scanner.js';
 import {
   resetSessionSearchScannerForTesting,
+  resetSessionSearchTextBuildForTesting,
   setSessionSearchSpawnForTesting,
+  setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
 
@@ -227,12 +229,16 @@ describe.each(SEARCH_MODES)(
       }
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
+      // Detached background builds have their own test suite; disable them here
+      // so parity tests never launch unawaited background helpers.
+      setSessionSearchTextBuildForTesting(false);
     });
 
     afterEach(() => {
       vi.unstubAllEnvs();
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
+      resetSessionSearchTextBuildForTesting();
     });
 
     it('returns no hits for an empty query or a missing chats dir', async () => {
@@ -254,14 +260,7 @@ describe.each(SEARCH_MODES)(
         args: readonly string[],
         spawnOpts: SpawnOptions,
       ) => {
-        // The detached projection builder is a separate background concern;
-        // this pins the search attempt's own spawn count.
-        if (
-          args[0] === 'search-sessions' ||
-          args[0] === 'search-sessions-text'
-        ) {
-          spawnCount += 1;
-        }
+        spawnCount += 1;
         return spawn(command, args, spawnOpts);
       }) as unknown as SessionSearchSpawn);
 
@@ -334,14 +333,7 @@ describe.each(SEARCH_MODES)(
         args: readonly string[],
         spawnOpts: SpawnOptions,
       ) => {
-        // The detached projection builder is a separate background concern;
-        // this pins the search attempt's own spawn count.
-        if (
-          args[0] === 'search-sessions' ||
-          args[0] === 'search-sessions-text'
-        ) {
-          spawnCount += 1;
-        }
+        spawnCount += 1;
         return spawn(command, args, spawnOpts);
       }) as unknown as SessionSearchSpawn);
 

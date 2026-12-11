@@ -15,11 +15,22 @@ const CACHE_SUBDIR = path.join('cache', 'search-text');
 const DISABLE_ENV_VAR = 'QWEN_DISABLE_SESSION_SEARCH_TEXT_CACHE';
 /** Sidecar name the native helper writes: `<sessionId>.qst`. */
 const CACHE_ENTRY_SUFFIX = '.qst';
+/** Temporary file written by the helper before atomic rename: `.<id>-<pid>-<seq>.tmp`. */
+const TMP_ENTRY_SUFFIX = '.tmp';
 const SESSION_FILE_SUFFIX = '.jsonl';
 const PRUNE_INTERVAL_MS = 5 * 60_000;
+/** Shared deadline for detached projection builds and stranded `.tmp` reclamation. */
+export const SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS = 5 * 60_000;
 export const SESSION_SEARCH_TEXT_CACHE_MAX_FILES = 4096;
 export const SESSION_SEARCH_TEXT_CACHE_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 
+export interface PruneSessionSearchTextCacheOptions {
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  tmpMaxAgeMs?: number;
+}
+
+const PRUNE_THROTTLE_MAX_ENTRIES = 256;
 const lastPruneAt = new Map<string, number>();
 
 export function isSessionSearchTextCacheDisabled(): boolean {
@@ -115,20 +126,35 @@ export async function resolveSessionSearchTextCacheDir(
 }
 
 /**
- * Drops entries whose transcript is gone, then evicts oldest-first until the
- * entry count and total bytes are back under their caps. Best-effort and
- * throttled: the transcript is always authoritative, so a failed prune only
- * costs disk space.
+ * Drops entries whose transcript is gone (`ENOENT` only — transient stat errors
+ * leave the sidecar intact), reclaims stranded `.tmp` files older than the
+ * build deadline, and evicts oldest-transcript-first until the entry count and
+ * total bytes are back under their caps. Best-effort and throttled: the
+ * transcript is always authoritative, so a failed prune only costs disk space.
  */
 export async function pruneSessionSearchTextCache(
   chatsDir: string,
   cacheDir: string,
   signal?: AbortSignal,
+  options?: PruneSessionSearchTextCacheOptions,
 ): Promise<void> {
   const now = Date.now();
   const previous = lastPruneAt.get(cacheDir);
   if (previous !== undefined && now - previous < PRUNE_INTERVAL_MS) return;
+  if (
+    !lastPruneAt.has(cacheDir) &&
+    lastPruneAt.size >= PRUNE_THROTTLE_MAX_ENTRIES
+  ) {
+    const oldest = lastPruneAt.keys().next().value;
+    if (oldest !== undefined) lastPruneAt.delete(oldest);
+  }
   lastPruneAt.set(cacheDir, now);
+
+  const maxFiles = options?.maxFiles ?? SESSION_SEARCH_TEXT_CACHE_MAX_FILES;
+  const maxTotalBytes =
+    options?.maxTotalBytes ?? SESSION_SEARCH_TEXT_CACHE_MAX_TOTAL_BYTES;
+  const tmpMaxAgeMs =
+    options?.tmpMaxAgeMs ?? SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS;
 
   let names: string[];
   try {
@@ -136,48 +162,66 @@ export async function pruneSessionSearchTextCache(
   } catch {
     return;
   }
-  const entries: Array<{ name: string; mtimeMs: number; size: number }> = [];
+  const entries: Array<{
+    name: string;
+    transcriptMtimeMs: number;
+    size: number;
+  }> = [];
   let totalBytes = 0;
   for (const name of names) {
     signal?.throwIfAborted();
+    if (name.startsWith('.') && name.endsWith(TMP_ENTRY_SUFFIX)) {
+      const fullPath = path.join(cacheDir, name);
+      try {
+        const st = await fsp.lstat(fullPath);
+        if (
+          st.isFile() &&
+          !st.isSymbolicLink() &&
+          now - st.mtimeMs >= tmpMaxAgeMs
+        ) {
+          await fsp.rm(fullPath, { force: true });
+        }
+      } catch {
+        // Best-effort: leave entries we cannot inspect alone.
+      }
+      continue;
+    }
     if (!name.endsWith(CACHE_ENTRY_SUFFIX)) continue;
     const sessionId = name.slice(0, -CACHE_ENTRY_SUFFIX.length);
     const fullPath = path.join(cacheDir, name);
     try {
       const st = await fsp.lstat(fullPath);
       if (!st.isFile() || st.isSymbolicLink()) continue;
-      let exists = true;
+      let transcriptMtimeMs: number;
       try {
-        await fsp.lstat(
+        const transcriptStat = await fsp.lstat(
           path.join(chatsDir, `${sessionId}${SESSION_FILE_SUFFIX}`),
         );
-      } catch {
-        exists = false;
-      }
-      if (!exists) {
+        transcriptMtimeMs = transcriptStat.mtimeMs;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException | undefined)?.code !== 'ENOENT') {
+          continue;
+        }
         await fsp.rm(fullPath, { force: true });
         continue;
       }
-      entries.push({ name, mtimeMs: st.mtimeMs, size: st.size });
+      entries.push({ name, transcriptMtimeMs, size: st.size });
       totalBytes += st.size;
     } catch {
       // Best-effort: leave entries we cannot inspect alone.
     }
   }
 
-  if (
-    entries.length <= SESSION_SEARCH_TEXT_CACHE_MAX_FILES &&
-    totalBytes <= SESSION_SEARCH_TEXT_CACHE_MAX_TOTAL_BYTES
-  ) {
+  if (entries.length <= maxFiles && totalBytes <= maxTotalBytes) {
     return;
   }
-  entries.sort((a, b) => a.mtimeMs - b.mtimeMs || a.name.localeCompare(b.name));
+  entries.sort(
+    (a, b) =>
+      a.transcriptMtimeMs - b.transcriptMtimeMs || a.name.localeCompare(b.name),
+  );
   let count = entries.length;
   for (const entry of entries) {
-    if (
-      count <= SESSION_SEARCH_TEXT_CACHE_MAX_FILES &&
-      totalBytes <= SESSION_SEARCH_TEXT_CACHE_MAX_TOTAL_BYTES
-    ) {
+    if (count <= maxFiles && totalBytes <= maxTotalBytes) {
       break;
     }
     signal?.throwIfAborted();

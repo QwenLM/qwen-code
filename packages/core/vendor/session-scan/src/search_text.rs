@@ -1,7 +1,7 @@
 // Copyright 2026 Qwen Team
 // SPDX-License-Identifier: Apache-2.0
 
-//! Subcommand: search-sessions-text
+//! Subcommands: `search-sessions-text` and `build-search-text`
 //!
 //! Content search over a compact per-session projection of the searchable
 //! `user`/`assistant` text. Real transcripts are ~99.5% tool results, telemetry
@@ -11,28 +11,41 @@
 //! single raw byte. TypeScript still re-reads and confirms every reported line
 //! against the real transcript, so the projection is a coarse filter only.
 
-use std::collections::BTreeMap;
+#[cfg(unix)]
+use std::collections::BinaryHeap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::thread;
 
 use crate::json::trim_js_line_bytes;
 use crate::platform::{
-    create_new_nofollow, file_dev_ino, file_stamp, is_session_file_name, open_regular_nofollow,
-    read_chunk_exact_or_eof, system_time_to_ms, FileStamp, SafeOpen,
+    create_new_nofollow, file_dev_ino, file_stamp, open_regular_nofollow, read_chunk_exact_or_eof,
+    FileStamp, SafeOpen,
 };
 use crate::search::{
-    emit_search_file_result, fold_search_record_text, line_has_complete_top_level_object,
-    normalize_search_query, parse_search_record, scan_one_search_file,
-    try_fast_skip_non_searchable, FileSearchResult, ParseSearchErr, QueryPrefilter,
-    SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
+    emit_search_file_result, enumerate_search_candidates, fold_search_record_text,
+    line_has_complete_top_level_object, normalize_search_query, parse_search_record,
+    scan_one_search_file, try_fast_skip_non_searchable, FileSearchResult, ParseSearchErr,
+    QueryPrefilter, SearchWorkerScratch, MAX_SEARCH_LINE_BYTES,
+};
+#[cfg(unix)]
+use crate::search::{
+    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, TailChunkTask,
+    SEARCH_PARALLEL_FILE_MIN_BYTES,
 };
 use crate::sha256::Sha256;
 
 const MAGIC: &[u8; 4] = b"QST1";
+/// Skip marker written for transcripts that cannot be projected (e.g. folded
+/// text exceeds `MAX_PROJECTION_BYTES`, owner exceeds `MAX_OWNER_BYTES`, or an
+/// unprojectable line). `parse_header` rejects this magic so search ALWAYS
+/// falls through to the raw scan (zero false negatives), while `build-search-text`
+/// skips unchanged markers without re-reading or spending budget.
+const MAGIC_SKIP: &[u8; 4] = b"QSS1";
 const VERSION: u32 = 1;
 const SUFFIX: &str = ".qst";
 const READ_BUF: usize = 256 * 1024;
@@ -42,6 +55,14 @@ const MAX_PROJECTION_ENTRIES: u32 = 2_000_000;
 const MAX_OWNER_BYTES: u32 = 64 * 1024;
 /// magic, version, dev, ino, size, mtime secs, mtime nanos, prefix sha256.
 const HEADER_BYTES: usize = 4 + 4 + 8 + 8 + 8 + 8 + 8 + 32;
+/// Skip marker layout: magic(4) + version(4) + dev(8) + ino(8) + size(8) +
+/// mtime_secs(8) + mtime_nanos(8) + sha256(32).
+const SKIP_MARKER_BODY_BYTES: usize = 4 + 4 + 8 + 8 + 8 + 8 + 8;
+const SKIP_MARKER_TOTAL_BYTES: usize = SKIP_MARKER_BODY_BYTES + 32;
+/// Trailer SHA-256 size appended to both projections and skip markers.
+const TRAILER_BYTES: u64 = 32;
+/// Per-entry serialized overhead: offset(8) + length(4) + text_len(4).
+const ENTRY_OVERHEAD_BYTES: u64 = 16;
 
 pub(crate) struct TextCacheOptions {
     pub(crate) dir: PathBuf,
@@ -105,6 +126,11 @@ fn digest(body: &[u8]) -> [u8; 32] {
     h.finalize()
 }
 
+fn serialized_base_bytes(session_id_len: usize, cwd_len: usize) -> u64 {
+    // HEADER_BYTES + sid_len(4) + sid + cwd_len(4) + cwd + entry_count(4) + trailer(32)
+    (HEADER_BYTES as u64) + 12 + (session_id_len as u64) + (cwd_len as u64) + TRAILER_BYTES
+}
+
 fn serialize(p: &Projection) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER_BYTES + 1024);
     out.extend_from_slice(MAGIC);
@@ -123,6 +149,20 @@ fn serialize(p: &Projection) -> Vec<u8> {
         put_u32(&mut out, e.length);
         put_str(&mut out, &e.text);
     }
+    let sum = digest(&out);
+    out.extend_from_slice(&sum);
+    out
+}
+
+fn serialize_skip_marker(dev: u64, ino: u64, stamp: &FileStamp) -> Vec<u8> {
+    let mut out = Vec::with_capacity(SKIP_MARKER_TOTAL_BYTES);
+    out.extend_from_slice(MAGIC_SKIP);
+    put_u32(&mut out, VERSION);
+    put_u64(&mut out, dev);
+    put_u64(&mut out, ino);
+    put_u64(&mut out, stamp.size);
+    put_u64(&mut out, stamp.mtime_secs as u64);
+    put_u64(&mut out, stamp.mtime_nanos as u64);
     let sum = digest(&out);
     out.extend_from_slice(&sum);
     out
@@ -215,6 +255,45 @@ fn parse_header(raw: &[u8]) -> Option<Header<'_>> {
     })
 }
 
+/// Checks whether `raw` is a valid `QSS1` skip marker matching the exact
+/// transcript identity. Never accepted by `parse_header`.
+fn matches_skip_marker(raw: &[u8], dev: u64, ino: u64, stamp: &FileStamp) -> bool {
+    if raw.len() != SKIP_MARKER_TOTAL_BYTES {
+        return false;
+    }
+    let (body, trailer) = raw.split_at(SKIP_MARKER_BODY_BYTES);
+    if digest(body) != trailer {
+        return false;
+    }
+    let mut c = Cursor { b: body, i: 0 };
+    let (Some(magic), Some(ver), Some(d), Some(i), Some(size), Some(ms), Some(mn)) = (
+        c.take(4),
+        c.u32(),
+        c.u64(),
+        c.u64(),
+        c.u64(),
+        c.u64(),
+        c.u64(),
+    ) else {
+        return false;
+    };
+    magic == MAGIC_SKIP
+        && ver == VERSION
+        && d == dev
+        && i == ino
+        && size == stamp.size
+        && (ms as i64) == stamp.mtime_secs
+        && (mn as i64) == stamp.mtime_nanos
+}
+
+fn identity_matches(h: &Header<'_>, dev: u64, ino: u64, stamp: &FileStamp) -> bool {
+    h.dev == dev
+        && h.ino == ino
+        && h.stamp.size == stamp.size
+        && h.stamp.mtime_secs == stamp.mtime_secs
+        && h.stamp.mtime_nanos == stamp.mtime_nanos
+}
+
 /// One borrowed entry: exact source offset/length plus the folded text bytes.
 struct BorrowedEntry<'a> {
     offset: u64,
@@ -269,15 +348,39 @@ impl<'a> Iterator for EntryIter<'a> {
 
 /// First entry whose folded text contains the folded query. Byte slices are
 /// validated as UTF-8 per entry, so no String is allocated for the whole file.
-fn find_in_entries(raw: &[u8], h: &Header<'_>, folded_query: &str) -> Option<(u64, u32)> {
-    for e in EntryIter::new(raw, h) {
-        if let Ok(text) = std::str::from_utf8(e.text) {
-            if text.contains(folded_query) {
-                return Some((e.offset, e.length));
-            }
+/// Fails closed (`Err(())`) on any framing, bounds, UTF-8, or trailing-byte
+/// defect so a malformed sidecar falls through to the raw scan instead of
+/// silently returning `NoMatch`.
+fn find_in_entries(
+    raw: &[u8],
+    h: &Header<'_>,
+    folded_query: &str,
+) -> Result<Option<(u64, u32)>, ()> {
+    let mut iter = EntryIter::new(raw, h);
+    let mut seen = 0u32;
+    for e in iter.by_ref() {
+        seen += 1;
+        let text = std::str::from_utf8(e.text).map_err(|_| ())?;
+        if text.contains(folded_query) {
+            return Ok(Some((e.offset, e.length)));
         }
     }
-    None
+    if seen != h.count || iter.c.i != h.body_len {
+        return Err(());
+    }
+    Ok(None)
+}
+
+fn validate_entries_framing(raw: &[u8], h: &Header<'_>) -> bool {
+    let mut iter = EntryIter::new(raw, h);
+    let mut seen = 0u32;
+    for e in iter.by_ref() {
+        seen += 1;
+        if std::str::from_utf8(e.text).is_err() {
+            return false;
+        }
+    }
+    seen == h.count && iter.c.i == h.body_len
 }
 
 fn materialize_entries(raw: &[u8], h: &Header<'_>) -> Option<(Vec<Entry>, usize)> {
@@ -313,11 +416,7 @@ fn load_sidecar(dir: &Path, name: &str) -> Option<Vec<u8>> {
 
 static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
 
-fn write_projection(dir: &Path, name: &str, p: &Projection) -> bool {
-    let bytes = serialize(p);
-    if bytes.len() as u64 > MAX_PROJECTION_BYTES {
-        return false;
-    }
+fn write_atomic_bytes(dir: &Path, name: &str, bytes: &[u8]) -> bool {
     let final_path = cache_path(dir, name);
     let tmp_path = dir.join(format!(
         ".{}-{}-{}.tmp",
@@ -329,13 +428,32 @@ fn write_projection(dir: &Path, name: &str, p: &Projection) -> bool {
         Some(f) => f,
         None => return false,
     };
-    let written = file.write_all(&bytes).and_then(|()| file.sync_all()).is_ok();
+    let written = file.write_all(bytes).and_then(|()| file.sync_all()).is_ok();
     drop(file);
     if !written || fs::rename(&tmp_path, &final_path).is_err() {
         let _ = fs::remove_file(&tmp_path);
         return false;
     }
     true
+}
+
+fn write_projection(dir: &Path, name: &str, p: &Projection) -> bool {
+    if p.session_id.len() > MAX_OWNER_BYTES as usize
+        || p.cwd.len() > MAX_OWNER_BYTES as usize
+        || p.entries.len() > MAX_PROJECTION_ENTRIES as usize
+    {
+        return false;
+    }
+    let bytes = serialize(p);
+    if bytes.len() as u64 > MAX_PROJECTION_BYTES {
+        return false;
+    }
+    write_atomic_bytes(dir, name, &bytes)
+}
+
+fn write_skip_marker(dir: &Path, name: &str, dev: u64, ino: u64, stamp: &FileStamp) -> bool {
+    let bytes = serialize_skip_marker(dev, ino, stamp);
+    write_atomic_bytes(dir, name, &bytes)
 }
 
 // ---------- Raw prefix hashing (append verification) ----------
@@ -372,9 +490,20 @@ fn ends_with_line_break(file: &mut File, size: u64) -> bool {
 
 // ---------- Extraction ----------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExtractErr {
+    /// Deterministic structural or cap refusal (glued line, depth limit, >64 MiB
+    /// line, owner > MAX_OWNER_BYTES, or projection > MAX_PROJECTION_BYTES /
+    /// MAX_PROJECTION_ENTRIES). Eligible for a durable `QSS1` skip marker.
+    Unprojectable,
+    /// Transient I/O error or short read while the file moved concurrently. Do
+    /// not write a skip marker; retry on a later build.
+    Io,
+}
+
 /// Appends the folded searchable text of one physical line and reports whether
-/// it matches, so the caller keeps the first hit while still extracting the
-/// rest of the file for the cache.
+/// it matches, enforcing the projection's byte, entry, and owner caps as lines
+/// arrive so an oversized transcript aborts immediately instead of spiking RAM.
 #[allow(clippy::too_many_arguments)]
 fn extract_line(
     line_bytes: &[u8],
@@ -386,7 +515,8 @@ fn extract_line(
     first_cwd: &mut Option<String>,
     folded: &mut String,
     entries: &mut Vec<Entry>,
-) -> Result<bool, ()> {
+    projected_bytes: &mut u64,
+) -> Result<bool, ExtractErr> {
     let Some(trimmed) = trim_js_line_bytes(line_bytes) else {
         return Ok(false);
     };
@@ -395,25 +525,43 @@ fn extract_line(
     }
     let rec = match parse_search_record(trimmed) {
         Ok(rec) => rec,
-        Err(ParseSearchErr::DepthLimit) => return Err(()),
+        Err(ParseSearchErr::DepthLimit) => return Err(ExtractErr::Unprojectable),
         Err(ParseSearchErr::Malformed) => {
             if *first_found && !line_has_complete_top_level_object(trimmed) {
                 return Ok(false);
             }
-            return Err(());
+            return Err(ExtractErr::Unprojectable);
         }
     };
     if !*first_found {
         let (Some(sid), Some(cwd)) = (rec.session_id.clone(), rec.cwd.clone()) else {
-            return Err(());
+            return Err(ExtractErr::Unprojectable);
         };
+        if sid.len() > MAX_OWNER_BYTES as usize || cwd.len() > MAX_OWNER_BYTES as usize {
+            return Err(ExtractErr::Unprojectable);
+        }
+        let base = serialized_base_bytes(sid.len(), cwd.len());
+        if base > MAX_PROJECTION_BYTES {
+            return Err(ExtractErr::Unprojectable);
+        }
+        *projected_bytes = base;
         *first_sid = Some(sid);
         *first_cwd = Some(cwd);
         *first_found = true;
     }
-    if !fold_search_record_text(&rec, folded)? {
+    if !fold_search_record_text(&rec, folded).map_err(|()| ExtractErr::Unprojectable)? {
         return Ok(false);
     }
+    if entries.len() >= MAX_PROJECTION_ENTRIES as usize {
+        return Err(ExtractErr::Unprojectable);
+    }
+    let next_bytes = projected_bytes
+        .saturating_add(ENTRY_OVERHEAD_BYTES)
+        .saturating_add(folded.len() as u64);
+    if next_bytes > MAX_PROJECTION_BYTES {
+        return Err(ExtractErr::Unprojectable);
+    }
+    *projected_bytes = next_bytes;
     let matched = folded.contains(folded_query);
     entries.push(Entry {
         offset: line_offset,
@@ -440,12 +588,13 @@ fn extract_range(
     first_cwd: &mut Option<String>,
     scratch: &mut Scratch,
     entries: &mut Vec<Entry>,
+    projected_bytes: &mut u64,
     hasher: &mut Sha256,
-) -> Result<Option<(u64, u32)>, ()> {
-    file.seek(SeekFrom::Start(start)).map_err(|_| ())?;
+) -> Result<Option<(u64, u32)>, ExtractErr> {
+    file.seek(SeekFrom::Start(start))
+        .map_err(|_| ExtractErr::Io)?;
     let mut file_pos = start;
     let mut line_start = start;
-    let mut pending_cr = false;
     let mut first_hit: Option<(u64, u32)> = None;
     scratch.line_buf.clear();
 
@@ -454,20 +603,13 @@ fn extract_range(
             break;
         }
         let want = (end - file_pos).min(scratch.read_buf.len() as u64) as usize;
-        let n = read_chunk_exact_or_eof(file, &mut scratch.read_buf[..want]).map_err(|_| ())?;
+        let n = read_chunk_exact_or_eof(file, &mut scratch.read_buf[..want])
+            .map_err(|_| ExtractErr::Io)?;
         if n == 0 {
-            return Err(());
+            return Err(ExtractErr::Io);
         }
         hasher.update(&scratch.read_buf[..n]);
         let mut i = 0usize;
-        if pending_cr {
-            pending_cr = false;
-            if scratch.read_buf[0] == b'\n' {
-                file_pos += 1;
-                line_start = file_pos;
-                i = 1;
-            }
-        }
         while i < n {
             let seg_start = i;
             while i < n && scratch.read_buf[i] != b'\n' && scratch.read_buf[i] != b'\r' {
@@ -477,7 +619,7 @@ fn extract_range(
             if i < n {
                 let term = scratch.read_buf[i];
                 if scratch.line_buf.len() + seg.len() > MAX_SEARCH_LINE_BYTES {
-                    return Err(());
+                    return Err(ExtractErr::Unprojectable);
                 }
                 let was_empty = scratch.line_buf.is_empty();
                 let line_slice: &[u8] = if was_empty {
@@ -498,27 +640,27 @@ fn extract_range(
                     first_cwd,
                     &mut scratch.folded,
                     entries,
+                    projected_bytes,
                 )? && first_hit.is_none()
                 {
                     first_hit = Some((offset, len));
                 }
                 scratch.line_buf.clear();
-                let mut delim = 1usize;
-                if term == b'\r' {
-                    if i + 1 < n {
-                        if scratch.read_buf[i + 1] == b'\n' {
-                            delim = 2;
-                        }
-                    } else {
-                        pending_cr = true;
-                    }
-                }
+                // Fast-skip LF inside the same buffer; a CRLF split across two
+                // reads naturally leaves an empty slice at byte 0 of the next
+                // chunk, which `trim_js_line_bytes` ignores with identical
+                // byte offsets.
+                let delim = if term == b'\r' && i + 1 < n && scratch.read_buf[i + 1] == b'\n' {
+                    2
+                } else {
+                    1
+                };
                 i += delim;
                 file_pos += (seg.len() + delim) as u64;
                 line_start = file_pos;
             } else {
                 if scratch.line_buf.len() + seg.len() > MAX_SEARCH_LINE_BYTES {
-                    return Err(());
+                    return Err(ExtractErr::Unprojectable);
                 }
                 scratch.line_buf.extend_from_slice(seg);
                 file_pos += seg.len() as u64;
@@ -539,6 +681,7 @@ fn extract_range(
             first_cwd,
             &mut scratch.folded,
             entries,
+            projected_bytes,
         )? && first_hit.is_none()
         {
             first_hit = Some((offset, len));
@@ -547,15 +690,31 @@ fn extract_range(
     Ok(first_hit)
 }
 
-// ---------- Per-file search ----------
+// ---------- Per-file classification & build ----------
 
 enum Loaded {
-    /// Identity matches exactly: the projection is current, nothing to build.
+    /// Identity matches exactly (either a current projection or a current skip
+    /// marker): nothing to read or write.
     Hit,
     /// Same inode, grown, boundary and prefix verified: reuse the entries and
     /// extend the live prefix hasher with the appended tail.
     Append(Projection, Sha256),
     Miss,
+}
+
+/// Fast sidecar-only check before any raw transcript byte is read or any build
+/// byte budget is reserved. Returns `true` when the file already has a current
+/// projection or skip marker for `(dev, ino, stamp)`.
+fn sidecar_is_current(raw: Option<&[u8]>, dev: u64, ino: u64, stamp: &FileStamp) -> bool {
+    let Some(raw) = raw else {
+        return false;
+    };
+    if matches_skip_marker(raw, dev, ino, stamp) {
+        return true;
+    }
+    parse_header(raw)
+        .map(|h| identity_matches(&h, dev, ino, stamp) && validate_entries_framing(raw, &h))
+        .unwrap_or(false)
 }
 
 fn classify(
@@ -569,10 +728,13 @@ fn classify(
     let Some(raw) = raw else {
         return Loaded::Miss;
     };
-    let Some(h) = parse_header(raw) else {
+    let (Some(d), Some(i)) = (dev, ino) else {
         return Loaded::Miss;
     };
-    let (Some(d), Some(i)) = (dev, ino) else {
+    if matches_skip_marker(raw, d, i, stamp) {
+        return Loaded::Hit;
+    }
+    let Some(h) = parse_header(raw) else {
         return Loaded::Miss;
     };
     if h.dev != d || h.ino != i {
@@ -592,9 +754,12 @@ fn classify(
     }
     match hash_prefix(file, h.stamp.size, &mut scratch.read_buf) {
         Some(hasher) if hasher.clone().finalize() == h.prefix_sha256 => {
-            let Some(entries) = materialize_entries(raw, &h).map(|(e, _)| e) else {
+            let Some((entries, end)) = materialize_entries(raw, &h) else {
                 return Loaded::Miss;
             };
+            if end != h.body_len {
+                return Loaded::Miss;
+            }
             Loaded::Append(
                 Projection {
                     stamp: h.stamp,
@@ -612,24 +777,6 @@ fn classify(
     }
 }
 
-fn take_raw_slot(budget: &AtomicUsize) -> bool {
-    let mut current = budget.load(Ordering::Relaxed);
-    loop {
-        if current == 0 {
-            return false;
-        }
-        match budget.compare_exchange_weak(
-            current,
-            current - 1,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
-            Ok(_) => return true,
-            Err(observed) => current = observed,
-        }
-    }
-}
-
 /// Reserves a whole file's byte cost before reading it, so the build budget is
 /// never overshot by a partially-read large transcript.
 fn reserve_bytes(budget: &AtomicUsize, size: usize) -> bool {
@@ -638,12 +785,7 @@ fn reserve_bytes(budget: &AtomicUsize, size: usize) -> bool {
         let Some(next) = current.checked_sub(size) else {
             return false;
         };
-        match budget.compare_exchange_weak(
-            current,
-            next,
-            Ordering::Relaxed,
-            Ordering::Relaxed,
-        ) {
+        match budget.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
             Ok(_) => return true,
             Err(observed) => current = observed,
         }
@@ -674,108 +816,141 @@ fn finish(
     }
 }
 
-/// Answers one file. A projection whose identity matches exactly is searched
-/// without reading a raw byte; anything else is answered by the legacy matcher,
-/// so a search never pays for projection construction. `build-search-text` owns
-/// that work off the request path.
-fn search_one_file(
+enum ClassifySearchOutcome {
+    /// Answered without reading any raw transcript byte (cache hit, empty file,
+    /// skipped non-regular file, or open fallback). Consumes zero raw slots.
+    Resolved(FileSearchResult),
+    /// Sidecar missing, stale, corrupt, or a `QSS1` skip marker: needs a raw
+    /// scan if a raw slot is available in mtime-desc candidate order.
+    NeedsRaw,
+}
+
+/// Checks whether one candidate can be answered purely from its projection.
+/// Performs no write and reads zero raw transcript bytes.
+fn classify_search_file(
     chats_dir: &Path,
     name: String,
     folded_query: &str,
-    prefilter: &QueryPrefilter,
-    cache: &TextCacheOptions,
-    raw_budget: &AtomicUsize,
-    stop: &AtomicBool,
-) -> FileSearchResult {
-    if stop.load(Ordering::Relaxed) {
-        return FileSearchResult::NoMatch;
-    }
+    cache_dir: &Path,
+) -> ClassifySearchOutcome {
     let (file, meta) = match open_regular_nofollow(&chats_dir.join(&name)) {
         SafeOpen::Opened(f, m) => (f, m),
-        SafeOpen::Skip => return FileSearchResult::NoMatch,
-        SafeOpen::Fallback => return FileSearchResult::Fallback { name },
+        SafeOpen::Skip => return ClassifySearchOutcome::Resolved(FileSearchResult::NoMatch),
+        SafeOpen::Fallback => {
+            return ClassifySearchOutcome::Resolved(FileSearchResult::Fallback { name });
+        }
     };
     let stamp = file_stamp(&meta);
     if stamp.size == 0 {
-        return FileSearchResult::NoMatch;
+        return ClassifySearchOutcome::Resolved(FileSearchResult::NoMatch);
     }
     let (dev, ino) = file_dev_ino(&meta);
     drop(file);
 
     if let (Some(d), Some(i)) = (dev, ino) {
-        if let Some(raw) = load_sidecar(&cache.dir, &name) {
+        if let Some(raw) = load_sidecar(cache_dir, &name) {
             if let Some(h) = parse_header(&raw) {
-                if h.dev == d
-                    && h.ino == i
-                    && h.stamp.size == stamp.size
-                    && h.stamp.mtime_secs == stamp.mtime_secs
-                    && h.stamp.mtime_nanos == stamp.mtime_nanos
-                {
-                    let hit = find_in_entries(&raw, &h, folded_query);
-                    return finish(
-                        hit,
-                        name,
-                        h.session_id.to_owned(),
-                        h.cwd.to_owned(),
-                        stamp.size,
-                        dev,
-                        ino,
-                    );
+                if identity_matches(&h, d, i, &stamp) {
+                    if let Ok(hit) = find_in_entries(&raw, &h, folded_query) {
+                        return ClassifySearchOutcome::Resolved(finish(
+                            hit,
+                            name,
+                            h.session_id.to_owned(),
+                            h.cwd.to_owned(),
+                            stamp.size,
+                            dev,
+                            ino,
+                        ));
+                    }
                 }
             }
         }
     }
-
-    if !take_raw_slot(raw_budget) {
-        return FileSearchResult::NoMatch;
-    }
-    scan_one_search_file(
-        chats_dir,
-        name,
-        folded_query,
-        prefilter,
-        stop,
-        &mut SearchWorkerScratch::new(),
-    )
+    ClassifySearchOutcome::NeedsRaw
 }
 
-/// Builds or extends one projection. Returns `(raw bytes read, bytes parsed for
-/// new entries)`: an append re-hashes the cached prefix but only parses the
-/// tail, so the two numbers differ. `None` means no work or not projectable.
+enum BuildOutcome {
+    Built { read: u64, extracted: u64 },
+    Oversize,
+    Skipped,
+}
+
+/// Builds or extends one projection.
+///
+/// The file is opened once with `open_regular_nofollow` and checked for an
+/// already-current projection (or `QSS1` skip marker) *before* reserving any
+/// byte budget, so already-warmed newest sessions consume zero budget and later
+/// invocations continue where the previous budget stopped. Budget is reserved
+/// from the opened descriptor's `fstat` size (whole-file, covering prefix
+/// re-hash plus tail on append) before reading any transcript byte.
+#[allow(clippy::too_many_arguments)]
 fn build_one_file(
     chats_dir: &Path,
     name: &str,
     cache_dir: &Path,
+    max_bytes: u64,
+    budget: &AtomicUsize,
     use_avx2: bool,
     scratch: &mut Scratch,
-) -> Option<(u64, u64)> {
+) -> BuildOutcome {
     let (mut file, meta) = match open_regular_nofollow(&chats_dir.join(name)) {
         SafeOpen::Opened(f, m) => (f, m),
-        _ => return None,
+        _ => return BuildOutcome::Skipped,
     };
     let stamp = file_stamp(&meta);
     if stamp.size == 0 {
-        return None;
+        return BuildOutcome::Skipped;
     }
     let (dev, ino) = file_dev_ino(&meta);
     let (Some(d), Some(i)) = (dev, ino) else {
-        return None;
+        return BuildOutcome::Skipped;
     };
 
     let sidecar = load_sidecar(cache_dir, name);
-    let (mut entries, mut first_sid, mut first_cwd, start, mut hasher) =
+    if sidecar_is_current(sidecar.as_deref(), d, i, &stamp) {
+        return BuildOutcome::Skipped;
+    }
+
+    // A single transcript larger than the entire invocation budget can never
+    // fit in any later invocation with the same budget; report it explicitly
+    // rather than silently dropping it as a remaining-budget miss.
+    if stamp.size > max_bytes {
+        return BuildOutcome::Oversize;
+    }
+    let Ok(reserve_len) = usize::try_from(stamp.size) else {
+        return BuildOutcome::Oversize;
+    };
+    if !reserve_bytes(budget, reserve_len) {
+        return BuildOutcome::Skipped;
+    }
+
+    let (mut entries, mut first_sid, mut first_cwd, start, mut projected_bytes, mut hasher) =
         match classify(sidecar.as_deref(), &mut file, &stamp, dev, ino, scratch) {
-            Loaded::Hit => return None,
+            Loaded::Hit => return BuildOutcome::Skipped,
             Loaded::Append(p, h) => {
                 let start = p.stamp.size;
-                (p.entries, Some(p.session_id), Some(p.cwd), start, h)
+                let existing_bytes: u64 =
+                    serialized_base_bytes(p.session_id.len(), p.cwd.len()).saturating_add(
+                        p.entries
+                            .iter()
+                            .map(|e| ENTRY_OVERHEAD_BYTES + e.text.len() as u64)
+                            .sum::<u64>(),
+                    );
+                (
+                    p.entries,
+                    Some(p.session_id),
+                    Some(p.cwd),
+                    start,
+                    existing_bytes,
+                    h,
+                )
             }
-            Loaded::Miss => (Vec::new(), None, None, 0, Sha256::new()),
+            Loaded::Miss => (Vec::new(), None, None, 0, 0, Sha256::new()),
         };
 
     let mut first_found = first_sid.is_some();
     // An empty query only builds; no hit is sought.
-    if extract_range(
+    match extract_range(
         &mut file,
         start,
         stamp.size,
@@ -786,16 +961,22 @@ fn build_one_file(
         &mut first_cwd,
         scratch,
         &mut entries,
+        &mut projected_bytes,
         &mut hasher,
-    )
-    .is_err()
-    {
-        // A line the projection cannot represent: leave no entry behind so the
-        // legacy matcher keeps answering this file.
-        return None;
+    ) {
+        Ok(_) => {}
+        Err(ExtractErr::Unprojectable) => {
+            // Persist a skip marker so subsequent builds do not re-read this
+            // unchanged transcript. `parse_header` refuses `QSS1`, so searches
+            // keep answering this file via the authoritative raw matcher.
+            let _ = write_skip_marker(cache_dir, name, d, i, &stamp);
+            return BuildOutcome::Skipped;
+        }
+        Err(ExtractErr::Io) => return BuildOutcome::Skipped,
     }
     if !first_found {
-        return None;
+        let _ = write_skip_marker(cache_dir, name, d, i, &stamp);
+        return BuildOutcome::Skipped;
     }
 
     let p = Projection {
@@ -807,13 +988,19 @@ fn build_one_file(
         cwd: first_cwd.unwrap_or_default(),
         entries,
     };
+    // Caps (MAX_PROJECTION_BYTES / MAX_PROJECTION_ENTRIES / MAX_OWNER_BYTES)
+    // were already enforced in `extract_line`; a write failure here is a
+    // transient disk/temp error, so do NOT write a `QSS1` skip marker.
     if !write_projection(cache_dir, name, &p) {
-        return None;
+        return BuildOutcome::Skipped;
     }
-    Some((stamp.size, stamp.size - start))
+    BuildOutcome::Built {
+        read: stamp.size,
+        extracted: stamp.size - start,
+    }
 }
 
-// ---------- Subcommand ----------
+// ---------- Subcommands ----------
 
 /// Emits an empty result stream. The stdout lock must be released before the
 /// worker pool starts: workers write through their own `io::stdout()` handle.
@@ -824,43 +1011,262 @@ fn write_empty_stream() -> io::Result<()> {
     out.flush()
 }
 
-/// Session files ordered exactly like `search-sessions`: mtime desc, name asc.
-/// `None` means the chats directory does not exist.
-fn enumerate_candidates(
+/// Core parallel search engine over `candidates`, shared between the CLI
+/// subcommand and unit tests.
+///
+/// Raw-scan slots are assigned strictly in mtime-desc candidate order through
+/// `classify_watermark` so scheduling never decides which uncached sessions get
+/// scanned. Cache hits consume zero raw slots, each worker reuses one
+/// `SearchWorkerScratch`, and on Unix uncached files at or above
+/// `SEARCH_PARALLEL_FILE_MIN_BYTES` fan out across the worker pool via
+/// `probe_large_search_file` / `run_tail_chunk_task` just like `search-sessions`.
+fn run_search_sessions_text(
     chats_dir: &Path,
-    max_files: usize,
-) -> io::Result<Option<Vec<(String, f64)>>> {
-    let read_dir = match fs::read_dir(chats_dir) {
-        Ok(rd) => rd,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
+    candidates: &[(String, f64, u64)],
+    folded_query: &str,
+    threads: usize,
+    cache: &TextCacheOptions,
+    emit: &(dyn Fn(usize, FileSearchResult) + Sync),
+    stop: &AtomicBool,
+) {
+    let total = candidates.len();
+    if total == 0 {
+        return;
+    }
+
+    let prefilter = QueryPrefilter::from_folded_query(folded_query);
+    let max_raw_files = cache.max_raw_files.max(1);
+
+    #[cfg(unix)]
+    let has_large_file = threads > 1
+        && candidates
+            .iter()
+            .any(|(_, _, sz)| *sz >= SEARCH_PARALLEL_FILE_MIN_BYTES);
+    #[cfg(not(unix))]
+    let has_large_file = false;
+
+    let worker_count = if has_large_file {
+        threads.max(1)
+    } else {
+        threads.max(1).min(total.max(1))
     };
-    let mut candidates: Vec<(String, f64)> = Vec::new();
-    for entry in read_dir {
-        let Ok(entry) = entry else { continue };
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if !is_session_file_name(&name) {
-            continue;
-        }
-        let Ok(lmeta) = fs::symlink_metadata(chats_dir.join(&name)) else {
-            continue;
-        };
-        if lmeta.file_type().is_symlink() || !lmeta.is_file() {
-            continue;
-        }
-        let Ok(modified) = lmeta.modified() else {
-            continue;
-        };
-        candidates.push((name, system_time_to_ms(modified)));
+
+    struct TextSearchQueue {
+        next_classify: usize,
+        active_classify: usize,
+        classify_watermark: usize,
+        classified: BTreeMap<usize, ClassifySearchOutcome>,
+        raw_slots_used: usize,
+        raw_ready: BTreeSet<usize>,
+        #[cfg(unix)]
+        active_probes: usize,
+        #[cfg(unix)]
+        continuations: BinaryHeap<TailChunkTask>,
     }
-    candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let limit = max_files.max(1);
-    if candidates.len() > limit {
-        candidates.truncate(limit);
+
+    impl TextSearchQueue {
+        /// Advances `classify_watermark` across the contiguous classified
+        /// prefix, assigning raw slots in exact candidate order and collecting
+        /// any immediately resolved results (cache hits or budget-skipped
+        /// misses) for emission outside the queue lock.
+        fn drain_watermark(&mut self, max_raw_files: usize) -> Vec<(usize, FileSearchResult)> {
+            let mut ready_emit = Vec::new();
+            while let Some(outcome) = self.classified.remove(&self.classify_watermark) {
+                let idx = self.classify_watermark;
+                self.classify_watermark += 1;
+                match outcome {
+                    ClassifySearchOutcome::Resolved(res) => ready_emit.push((idx, res)),
+                    ClassifySearchOutcome::NeedsRaw => {
+                        if self.raw_slots_used < max_raw_files {
+                            self.raw_slots_used += 1;
+                            self.raw_ready.insert(idx);
+                        } else {
+                            ready_emit.push((idx, FileSearchResult::NoMatch));
+                        }
+                    }
+                }
+            }
+            ready_emit
+        }
+
+        fn is_drained(&self, total: usize) -> bool {
+            #[cfg(unix)]
+            let probes_idle = self.active_probes == 0 && self.continuations.is_empty();
+            #[cfg(not(unix))]
+            let probes_idle = true;
+            self.next_classify >= total
+                && self.active_classify == 0
+                && self.raw_ready.is_empty()
+                && probes_idle
+        }
     }
-    Ok(Some(candidates))
+
+    enum Task {
+        #[cfg(unix)]
+        TailChunk(TailChunkTask),
+        #[cfg(unix)]
+        LargeProbe(usize),
+        WholeRaw(usize),
+        Classify(usize),
+    }
+
+    let queue_mu = Mutex::new(TextSearchQueue {
+        next_classify: 0,
+        active_classify: 0,
+        classify_watermark: 0,
+        classified: BTreeMap::new(),
+        raw_slots_used: 0,
+        raw_ready: BTreeSet::new(),
+        #[cfg(unix)]
+        active_probes: 0,
+        #[cfg(unix)]
+        continuations: BinaryHeap::new(),
+    });
+    let queue_cv = Condvar::new();
+
+    thread::scope(|s| {
+        for _ in 0..worker_count {
+            let dir_ref = chats_dir;
+            let candidates_ref = candidates;
+            let query_ref = folded_query;
+            let prefilter_ref = &prefilter;
+            let cache_dir_ref = cache.dir.as_path();
+            let queue_mu_ref = &queue_mu;
+            let queue_cv_ref = &queue_cv;
+            let stop_ref = stop;
+            s.spawn(move || {
+                let mut scratch = SearchWorkerScratch::new();
+                loop {
+                    let task = {
+                        let mut q = queue_mu_ref.lock().unwrap();
+                        loop {
+                            if stop_ref.load(Ordering::Relaxed) {
+                                break None;
+                            }
+                            #[cfg(unix)]
+                            if let Some(tc) = q.continuations.pop() {
+                                break Some(Task::TailChunk(tc));
+                            }
+                            if let Some(&file_idx) = q.raw_ready.iter().next() {
+                                q.raw_ready.remove(&file_idx);
+                                #[cfg(unix)]
+                                if threads > 1
+                                    && candidates_ref[file_idx].2 >= SEARCH_PARALLEL_FILE_MIN_BYTES
+                                {
+                                    q.active_probes += 1;
+                                    break Some(Task::LargeProbe(file_idx));
+                                }
+                                break Some(Task::WholeRaw(file_idx));
+                            }
+                            if q.next_classify < total {
+                                let idx = q.next_classify;
+                                q.next_classify += 1;
+                                q.active_classify += 1;
+                                break Some(Task::Classify(idx));
+                            }
+                            if q.is_drained(total) {
+                                break None;
+                            }
+                            q = queue_cv_ref.wait(q).unwrap();
+                        }
+                    };
+
+                    let Some(task) = task else {
+                        break;
+                    };
+
+                    match task {
+                        Task::Classify(file_idx) => {
+                            let name = candidates_ref[file_idx].0.clone();
+                            let outcome = if stop_ref.load(Ordering::Relaxed) {
+                                ClassifySearchOutcome::Resolved(FileSearchResult::NoMatch)
+                            } else {
+                                classify_search_file(dir_ref, name, query_ref, cache_dir_ref)
+                            };
+                            let ready_emit = {
+                                let mut q = queue_mu_ref.lock().unwrap();
+                                q.active_classify -= 1;
+                                q.classified.insert(file_idx, outcome);
+                                let emit_list = q.drain_watermark(max_raw_files);
+                                if !q.raw_ready.is_empty() || q.is_drained(total) {
+                                    queue_cv_ref.notify_all();
+                                }
+                                emit_list
+                            };
+                            for (idx, res) in ready_emit {
+                                emit(idx, res);
+                            }
+                        }
+                        Task::WholeRaw(file_idx) => {
+                            let name = candidates_ref[file_idx].0.clone();
+                            let res = scan_one_search_file(
+                                dir_ref,
+                                name,
+                                query_ref,
+                                prefilter_ref,
+                                stop_ref,
+                                &mut scratch,
+                            );
+                            emit(file_idx, res);
+                        }
+                        #[cfg(unix)]
+                        Task::LargeProbe(file_idx) => {
+                            let name = candidates_ref[file_idx].0.clone();
+                            let outcome = probe_large_search_file(
+                                dir_ref,
+                                file_idx,
+                                name,
+                                query_ref,
+                                prefilter_ref,
+                                stop_ref,
+                                &mut scratch,
+                            );
+                            let immediate_res = match outcome {
+                                LargeProbeOutcome::Immediate(res) => {
+                                    let mut q = queue_mu_ref.lock().unwrap();
+                                    q.active_probes -= 1;
+                                    if q.is_drained(total) {
+                                        queue_cv_ref.notify_all();
+                                    }
+                                    Some(res)
+                                }
+                                LargeProbeOutcome::Tail(tasks) => {
+                                    let mut q = queue_mu_ref.lock().unwrap();
+                                    q.active_probes -= 1;
+                                    for tc in tasks {
+                                        q.continuations.push(tc);
+                                    }
+                                    queue_cv_ref.notify_all();
+                                    None
+                                }
+                            };
+                            if let Some(res) = immediate_res {
+                                emit(file_idx, res);
+                            }
+                        }
+                        #[cfg(unix)]
+                        Task::TailChunk(tc) => {
+                            if let Some((file_idx, res)) = run_tail_chunk_task(
+                                tc,
+                                query_ref,
+                                prefilter_ref,
+                                stop_ref,
+                                &mut scratch,
+                            ) {
+                                emit(file_idx, res);
+                            }
+                        }
+                    }
+
+                    if stop_ref.load(Ordering::Relaxed) {
+                        let _q = queue_mu_ref.lock().unwrap();
+                        queue_cv_ref.notify_all();
+                        break;
+                    }
+                }
+            });
+        }
+    });
 }
 
 pub(crate) fn cmd_search_sessions_text(
@@ -881,13 +1287,12 @@ pub(crate) fn cmd_search_sessions_text(
     let folded_query = normalize_search_query(&raw_query);
 
     let chats_dir = PathBuf::from(dir);
-    let Some(candidates) = enumerate_candidates(&chats_dir, max_files)? else {
+    let Some(candidates) = enumerate_search_candidates(&chats_dir, max_files)? else {
         return write_empty_stream();
     };
     if folded_query.is_empty() {
         return write_empty_stream();
     }
-    let total = candidates.len();
 
     let out_state = Mutex::new((
         BufWriter::with_capacity(64 * 1024, io::stdout()),
@@ -908,47 +1313,18 @@ pub(crate) fn cmd_search_sessions_text(
         }
     }
 
-    let prefilter = QueryPrefilter::from_folded_query(&folded_query);
     let stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
-    let raw_budget = AtomicUsize::new(cache.max_raw_files.max(1));
-    let next_file = AtomicUsize::new(0);
-    let worker_count = threads.max(1).min(total.max(1));
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let dir_ref = &chats_dir;
-            let candidates_ref = &candidates;
-            let query_ref = folded_query.as_str();
-            let prefilter_ref = &prefilter;
-            let cache_ref = &cache;
-            let stop_ref = &stop;
-            let out_ref = &out_state;
-            let err_ref = &write_error;
-            let budget_ref = &raw_budget;
-            let next_ref = &next_file;
-            s.spawn(move || loop {
-                if stop_ref.load(Ordering::Relaxed) {
-                    break;
-                }
-                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= total {
-                    break;
-                }
-                let name = candidates_ref[idx].0.clone();
-                let res = search_one_file(
-                    dir_ref,
-                    name,
-                    query_ref,
-                    prefilter_ref,
-                    cache_ref,
-                    budget_ref,
-                    stop_ref,
-                );
-                emit_search_file_result(out_ref, stop_ref, err_ref, idx, res);
-            });
-        }
-    });
+    run_search_sessions_text(
+        &chats_dir,
+        &candidates,
+        &folded_query,
+        threads,
+        &cache,
+        &|idx, res| emit_search_file_result(&out_state, &stop, &write_error, idx, res),
+        &stop,
+    );
 
     let mut guard = out_state.lock().unwrap();
     if let Err(e) = guard
@@ -966,46 +1342,51 @@ pub(crate) fn cmd_search_sessions_text(
     Ok(())
 }
 
-/// Builds projections off the request path. Bounded by `max_files` candidates
-/// and `max_bytes` of raw transcript read, so one invocation can never turn into
-/// an unbounded disk walk. Emits one summary line.
-pub(crate) fn cmd_build_search_text(
-    dir: &str,
+#[derive(Debug, PartialEq, Eq)]
+struct BuildSummary {
+    built: usize,
+    bytes: usize,
+    extracted: usize,
+    oversize: usize,
+}
+
+fn run_build_search_text(
+    chats_dir: &Path,
+    candidates: &[(String, f64, u64)],
     threads: usize,
-    max_files: usize,
     max_bytes: u64,
-    cache_dir: PathBuf,
-) -> io::Result<()> {
-    let chats_dir = PathBuf::from(dir);
-    let Some(candidates) = enumerate_candidates(&chats_dir, max_files)? else {
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
-        out.write_all(
-            b"{\"version\":1,\"type\":\"done\",\"built\":0,\"bytes\":0,\"extracted\":0}\n",
-        )?;
-        return out.flush();
-    };
+    cache_dir: &Path,
+) -> BuildSummary {
     let total = candidates.len();
+    if total == 0 {
+        return BuildSummary {
+            built: 0,
+            bytes: 0,
+            extracted: 0,
+            oversize: 0,
+        };
+    }
+
     #[cfg(target_arch = "x86_64")]
     let use_avx2 = std::is_x86_feature_detected!("avx2");
     #[cfg(not(target_arch = "x86_64"))]
     let use_avx2 = false;
+
     let budget = AtomicUsize::new(max_bytes.min(usize::MAX as u64) as usize);
     let built = AtomicUsize::new(0);
     let consumed = AtomicUsize::new(0);
     let extracted = AtomicUsize::new(0);
+    let oversize = AtomicUsize::new(0);
     let next_file = AtomicUsize::new(0);
     let worker_count = threads.max(1).min(total.max(1));
 
     thread::scope(|s| {
         for _ in 0..worker_count {
-            let dir_ref = &chats_dir;
-            let candidates_ref = &candidates;
-            let cache_ref = &cache_dir;
             let budget_ref = &budget;
             let built_ref = &built;
             let consumed_ref = &consumed;
             let extracted_ref = &extracted;
+            let oversize_ref = &oversize;
             let next_ref = &next_file;
             s.spawn(move || {
                 let mut scratch = Scratch::new();
@@ -1014,40 +1395,70 @@ pub(crate) fn cmd_build_search_text(
                     if idx >= total {
                         break;
                     }
-                    // Reserve the whole file before reading it: a file larger
-                    // than the remaining budget is left for a later invocation.
-                    let Ok(lmeta) = fs::symlink_metadata(dir_ref.join(&candidates_ref[idx].0))
-                    else {
-                        continue;
-                    };
-                    let size = lmeta.len() as usize;
-                    if !reserve_bytes(budget_ref, size) {
-                        continue;
-                    }
-                    if let Some((read, extracted)) = build_one_file(
-                        dir_ref,
-                        &candidates_ref[idx].0,
-                        cache_ref,
+                    match build_one_file(
+                        chats_dir,
+                        &candidates[idx].0,
+                        cache_dir,
+                        max_bytes,
+                        budget_ref,
                         use_avx2,
                         &mut scratch,
                     ) {
-                        built_ref.fetch_add(1, Ordering::Relaxed);
-                        consumed_ref.fetch_add(read as usize, Ordering::Relaxed);
-                        extracted_ref.fetch_add(extracted as usize, Ordering::Relaxed);
+                        BuildOutcome::Built {
+                            read,
+                            extracted: ext,
+                        } => {
+                            built_ref.fetch_add(1, Ordering::Relaxed);
+                            consumed_ref.fetch_add(read as usize, Ordering::Relaxed);
+                            extracted_ref.fetch_add(ext as usize, Ordering::Relaxed);
+                        }
+                        BuildOutcome::Oversize => {
+                            oversize_ref.fetch_add(1, Ordering::Relaxed);
+                        }
+                        BuildOutcome::Skipped => {}
                     }
                 }
             });
         }
     });
 
+    BuildSummary {
+        built: built.load(Ordering::Relaxed),
+        bytes: consumed.load(Ordering::Relaxed),
+        extracted: extracted.load(Ordering::Relaxed),
+        oversize: oversize.load(Ordering::Relaxed),
+    }
+}
+
+/// Builds projections off the request path. Bounded by `max_files` candidates
+/// and `max_bytes` of raw transcript read across uncached/updated files; already
+/// current projections (and current `QSS1` skip markers) consume zero budget so
+/// later invocations continue where the previous budget stopped. A single
+/// transcript larger than `max_bytes` cannot fit in any invocation with that
+/// budget and is counted in `oversize`.
+pub(crate) fn cmd_build_search_text(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    max_bytes: u64,
+    cache_dir: PathBuf,
+) -> io::Result<()> {
+    let chats_dir = PathBuf::from(dir);
+    let Some(candidates) = enumerate_search_candidates(&chats_dir, max_files)? else {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
+        out.write_all(
+            b"{\"version\":1,\"type\":\"done\",\"built\":0,\"bytes\":0,\"extracted\":0,\"oversize\":0}\n",
+        )?;
+        return out.flush();
+    };
+    let summary = run_build_search_text(&chats_dir, &candidates, threads, max_bytes, &cache_dir);
     let stdout = io::stdout();
     let mut out = BufWriter::new(stdout.lock());
     writeln!(
         out,
-        "{{\"version\":1,\"type\":\"done\",\"built\":{},\"bytes\":{},\"extracted\":{}}}",
-        built.load(Ordering::Relaxed),
-        consumed.load(Ordering::Relaxed),
-        extracted.load(Ordering::Relaxed)
+        "{{\"version\":1,\"type\":\"done\",\"built\":{},\"bytes\":{},\"extracted\":{},\"oversize\":{}}}",
+        summary.built, summary.bytes, summary.extracted, summary.oversize
     )?;
     out.flush()
 }
@@ -1086,6 +1497,10 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    fn sid(n: usize) -> String {
+        format!("{n:08x}-1111-4111-8111-111111111111")
     }
 
     fn sample_projection() -> Projection {
@@ -1130,6 +1545,7 @@ mod tests {
         let mut first_found = false;
         let mut sid = None;
         let mut cwd = None;
+        let mut projected_bytes = 0u64;
         let mut hasher = Sha256::new();
         let hit = extract_range(
             &mut file,
@@ -1142,6 +1558,7 @@ mod tests {
             &mut cwd,
             &mut scratch,
             &mut entries,
+            &mut projected_bytes,
             &mut hasher,
         )
         .expect("extraction succeeds");
@@ -1218,6 +1635,35 @@ mod tests {
         let mut zero = sample_projection();
         zero.entries[0].length = 0;
         assert!(deserialize(&serialize(&zero)).is_none());
+
+        // Even with a valid SHA-256 trailer, `find_in_entries` and
+        // `sidecar_is_current` must fail closed (Err / false) on bad framing
+        // or trailing bytes so search falls back to raw scan instead of NoMatch.
+        let bad_bytes = serialize(&zero);
+        let h = parse_header(&bad_bytes).expect("header parses");
+        assert!(find_in_entries(&bad_bytes, &h, "absent").is_err());
+        assert!(!sidecar_is_current(
+            Some(&bad_bytes),
+            zero.dev,
+            zero.ino,
+            &zero.stamp
+        ));
+
+        let good = sample_projection();
+        let mut with_trailing = serialize(&good);
+        let body_end = with_trailing.len() - 32;
+        with_trailing.truncate(body_end);
+        with_trailing.push(0xAA);
+        let re_signed_digest = digest(&with_trailing);
+        with_trailing.extend_from_slice(&re_signed_digest);
+        let h2 = parse_header(&with_trailing).expect("header parses");
+        assert!(find_in_entries(&with_trailing, &h2, "absent").is_err());
+        assert!(!sidecar_is_current(
+            Some(&with_trailing),
+            good.dev,
+            good.ino,
+            &good.stamp
+        ));
     }
 
     #[test]
@@ -1236,7 +1682,11 @@ mod tests {
             let mut pos = 0usize;
             for (i, line) in [a.as_str(), b.as_str(), c.as_str()].iter().enumerate() {
                 assert_eq!(entries[i].offset, pos as u64, "sep={sep:?} line={i}");
-                assert_eq!(entries[i].length, line.len() as u32, "sep={sep:?} line={i}");
+                assert_eq!(
+                    entries[i].length,
+                    line.len() as u32,
+                    "sep={sep:?} line={i}"
+                );
                 assert_eq!(&bytes[pos..pos + line.len()], line.as_bytes());
                 pos += line.len() + sep.len();
             }
@@ -1244,6 +1694,53 @@ mod tests {
             assert_eq!(entries[0].text, "alpha needle");
             assert_eq!(entries[2].text, "gamma needle");
         }
+    }
+
+    #[test]
+    fn extract_handles_records_spanning_read_buffers_and_crlf_on_boundary() {
+        let sid = "11111111-1111-4111-8111-111111111111";
+        // Part 1: position the first line so its `\r` lands at READ_BUF - 1
+        // and its `\n` lands at byte 0 of the next read (`pending_cr` arm).
+        let template = record(sid, "user", "pad ");
+        let pad_len = (READ_BUF - 1) - template.len();
+        let line1 = record(sid, "user", &format!("pad {}", "a".repeat(pad_len)));
+        assert_eq!(line1.len(), READ_BUF - 1);
+
+        // Part 2: a record spanning more than two full READ_BUF chunks (>520 KiB)
+        // exercises `line_buf` multi-chunk accumulation.
+        let big_payload = format!("start {} end", "b".repeat(READ_BUF * 2 + 1234));
+        let line2 = record(sid, "assistant", &big_payload);
+        assert!(line2.len() > READ_BUF * 2);
+
+        let line3 = record(sid, "user", "after big needle");
+        let body = format!("{line1}\r\n{line2}\n{line3}\n");
+        let bytes = body.as_bytes();
+        assert_eq!(bytes[READ_BUF - 1], b'\r');
+        assert_eq!(bytes[READ_BUF], b'\n');
+
+        let (entries, _, _, hit) = extract(bytes, "after big needle");
+        assert_eq!(entries.len(), 3);
+
+        let off1 = 0usize;
+        let off2 = line1.len() + 2; // exact READ_BUF + 1
+        assert_eq!(off2, READ_BUF + 1);
+        let off3 = off2 + line2.len() + 1;
+
+        assert_eq!(entries[0].offset, off1 as u64);
+        assert_eq!(entries[0].length, line1.len() as u32);
+        assert_eq!(&bytes[off1..off1 + line1.len()], line1.as_bytes());
+
+        assert_eq!(entries[1].offset, off2 as u64);
+        assert_eq!(entries[1].length, line2.len() as u32);
+        assert_eq!(&bytes[off2..off2 + line2.len()], line2.as_bytes());
+        assert!(entries[1].text.starts_with("start b"));
+        assert!(entries[1].text.ends_with("b end"));
+
+        assert_eq!(entries[2].offset, off3 as u64);
+        assert_eq!(entries[2].length, line3.len() as u32);
+        assert_eq!(&bytes[off3..off3 + line3.len()], line3.as_bytes());
+        assert_eq!(entries[2].text, "after big needle");
+        assert_eq!(hit, Some((off3 as u64, line3.len() as u32)));
     }
 
     #[test]
@@ -1271,11 +1768,14 @@ mod tests {
         let (entries, _, _, hit) = extract(body.as_bytes(), "needle");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].text, "needle real");
-        assert_eq!(hit, Some(((noise.len() + 1 + sub.len() + 1) as u64, real.len() as u32)));
+        assert_eq!(
+            hit,
+            Some(((noise.len() + 1 + sub.len() + 1) as u64, real.len() as u32))
+        );
     }
 
     #[test]
-    fn classify_distinguishes_hit_append_truncate_and_inode_swap() {
+    fn classify_distinguishes_hit_append_truncate_boundary_and_inode_swap() {
         let dir = temp_dir("classify");
         let path = dir.join("t.jsonl");
         let sid = "11111111-1111-4111-8111-111111111111";
@@ -1322,6 +1822,41 @@ mod tests {
             other => panic!("expected append, got {}", kind_name(&other)),
         }
 
+        // Mid-line boundary guard: cached snapshot did not end on `\n`/`\r`,
+        // so growth must rebuild even when the prefix bytes match exactly.
+        let no_nl = record(sid, "user", "unterminated");
+        fs::write(&path, &no_nl).unwrap();
+        let no_nl_meta = file.metadata().unwrap();
+        let no_nl_stamp = file_stamp(&no_nl_meta);
+        let (ndev, nino) = file_dev_ino(&no_nl_meta);
+        let no_nl_proj = Projection {
+            stamp: no_nl_stamp,
+            dev: ndev.unwrap(),
+            ino: nino.unwrap(),
+            prefix_sha256: digest(no_nl.as_bytes()),
+            session_id: sid.to_owned(),
+            cwd: "/proj".to_owned(),
+            entries: vec![Entry {
+                offset: 0,
+                length: no_nl.len() as u32,
+                text: "unterminated".to_owned(),
+            }],
+        };
+        let no_nl_bytes = serialize(&no_nl_proj);
+        fs::write(&path, format!("{no_nl}\n{tail}")).unwrap();
+        let grown_no_nl = file_stamp(&file.metadata().unwrap());
+        assert!(matches!(
+            classify(
+                Some(no_nl_bytes.as_slice()),
+                &mut file,
+                &grown_no_nl,
+                ndev,
+                nino,
+                &mut scratch
+            ),
+            Loaded::Miss
+        ));
+
         // Truncation: smaller than the snapshot must rebuild.
         fs::write(&path, "short").unwrap();
         let meta = file.metadata().unwrap();
@@ -1357,7 +1892,8 @@ mod tests {
             Loaded::Miss
         ));
 
-        // A growth whose prefix was rewritten in place must rebuild, not append.
+        // A growth whose prefix was rewritten in place (keeping the line break
+        // at cachedSize - 1!) must rebuild, not append.
         let mut forged = head.clone();
         forged.replace_range(0..4, "XXXX");
         forged.push_str(&tail);
@@ -1398,13 +1934,332 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn oversized_projections_are_not_cached() {
+    fn create_new_nofollow_refuses_existing_file_and_planted_temp_symlink() {
+        let dir = temp_dir("nofollow");
+        let existing = dir.join("existing.tmp");
+        fs::write(&existing, b"keep-me").unwrap();
+        assert!(create_new_nofollow(&existing).is_none());
+        assert_eq!(fs::read(&existing).unwrap(), b"keep-me");
+
+        let victim = dir.join("victim.jsonl");
+        fs::write(&victim, b"untouched").unwrap();
+        let link = dir.join("planted.tmp");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(create_new_nofollow(&link).is_none());
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+
+        // Plant a symlink at the exact predictable temp path the next
+        // `write_projection` call will attempt: the write must fail closed and
+        // leave the symlink target untouched.
+        let name = "22222222-2222-4222-8222-222222222222.jsonl";
+        let next_seq = TMP_SEQ.load(Ordering::Relaxed);
+        let predicted_tmp = dir.join(format!(
+            ".{}-{}-{}.tmp",
+            name.trim_end_matches(".jsonl"),
+            std::process::id(),
+            next_seq
+        ));
+        std::os::unix::fs::symlink(&victim, &predicted_tmp).unwrap();
+        assert!(!write_projection(&dir, name, &sample_projection()));
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_projections_and_oversized_owners_are_not_cached() {
         let dir = temp_dir("oversize");
         let mut p = sample_projection();
         p.entries[0].text = "x".repeat(MAX_PROJECTION_BYTES as usize + 1);
         assert!(!write_projection(&dir, "t.jsonl", &p));
+
+        // Owner strings over MAX_OWNER_BYTES would be rejected by parse_header
+        // on read, so write_projection must refuse them up front.
+        let mut big_owner = sample_projection();
+        big_owner.cwd = "a".repeat(MAX_OWNER_BYTES as usize + 1);
+        assert!(!write_projection(&dir, "t.jsonl", &big_owner));
+        let mut big_sid = sample_projection();
+        big_sid.session_id = "s".repeat(MAX_OWNER_BYTES as usize + 1);
+        assert!(!write_projection(&dir, "t.jsonl", &big_sid));
+
         assert!(fs::read_dir(&dir).unwrap().next().is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_budget_skips_already_current_files_and_continues_on_next_run() {
+        let dir = temp_dir("budget-resume");
+        let chats = dir.join("chats");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let mut file_size = 0u64;
+        for i in 0..6 {
+            let id = sid(i + 1);
+            let p = chats.join(format!("{id}.jsonl"));
+            let body = format!("{}\n", record(&id, "user", &format!("session {i:02} body")));
+            fs::write(&p, &body).unwrap();
+            file_size = body.len() as u64;
+        }
+        let candidates = enumerate_search_candidates(&chats, 100).unwrap().unwrap();
+        assert_eq!(candidates.len(), 6);
+
+        // Budget fits exactly one file per run: 6 consecutive runs must build
+        // 1 file each, and the 7th must build 0 without reading anything.
+        for run in 0..6 {
+            let s = run_build_search_text(&chats, &candidates, 4, file_size, &cache);
+            assert_eq!(s.built, 1, "run {run} should continue and build 1 file");
+            assert_eq!(s.bytes, file_size as usize);
+            assert_eq!(s.oversize, 0);
+        }
+        let idle = run_build_search_text(&chats, &candidates, 4, file_size, &cache);
+        assert_eq!(
+            idle,
+            BuildSummary {
+                built: 0,
+                bytes: 0,
+                extracted: 0,
+                oversize: 0,
+            }
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn build_reports_single_file_exceeding_budget_as_oversize_without_blocking_sibling() {
+        let dir = temp_dir("budget-oversize");
+        let chats = dir.join("chats");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let big_id = sid(1);
+        let small_id = sid(2);
+        let big_body = format!("{}\n", record(&big_id, "user", &"x".repeat(4000)));
+        let small_body = format!("{}\n", record(&small_id, "user", "small ok"));
+        fs::write(chats.join(format!("{big_id}.jsonl")), &big_body).unwrap();
+        fs::write(chats.join(format!("{small_id}.jsonl")), &small_body).unwrap();
+
+        let candidates = enumerate_search_candidates(&chats, 100).unwrap().unwrap();
+        let budget = big_body.len() as u64 - 1;
+        let s = run_build_search_text(&chats, &candidates, 2, budget, &cache);
+        assert_eq!(s.oversize, 1);
+        assert_eq!(s.built, 1);
+        assert_eq!(s.bytes, small_body.len());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unprojectable_transcript_writes_skip_marker_that_never_hides_matches() {
+        let dir = temp_dir("skip-marker");
+        let chats = dir.join("chats");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        // Glued JSON objects make the file unprojectable while the first line
+        // is still searchable via the raw fallback matcher.
+        let id = sid(1);
+        let name = format!("{id}.jsonl");
+        let body = format!(
+            "{}\n{}{}\n",
+            record(&id, "user", "visible skip-marker needle"),
+            record(&id, "user", "glued a"),
+            record(&id, "user", "glued b"),
+        );
+        fs::write(chats.join(&name), &body).unwrap();
+        let candidates = enumerate_search_candidates(&chats, 10).unwrap().unwrap();
+
+        let s1 = run_build_search_text(&chats, &candidates, 1, 1024 * 1024, &cache);
+        assert_eq!(s1.built, 0);
+        let marker = fs::read(cache_path(&cache, &name)).expect("QSS1 skip marker written");
+        assert_eq!(&marker[..4], MAGIC_SKIP);
+        // `parse_header` must reject QSS1 so search never answers NoMatch from it.
+        assert!(parse_header(&marker).is_none());
+
+        // Second build must skip before touching budget or reading bytes.
+        let s2 = run_build_search_text(&chats, &candidates, 1, 1, &cache);
+        assert_eq!(s2.oversize, 0, "QSS1 skip must happen before size/budget checks");
+        assert_eq!(s2.built, 0);
+        assert_eq!(s2.bytes, 0);
+
+        // Search must still find the needle via the raw scan path.
+        let hits = Mutex::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        run_search_sessions_text(
+            &chats,
+            &candidates,
+            "skip-marker needle",
+            2,
+            &TextCacheOptions {
+                dir: cache.clone(),
+                max_raw_files: 10,
+            },
+            &|_idx, res| {
+                if let FileSearchResult::Match { session_id, .. } = res {
+                    hits.lock().unwrap().push(session_id);
+                }
+            },
+            &stop,
+        );
+        assert_eq!(*hits.lock().unwrap(), vec![id]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oversized_folded_projection_aborts_early_writes_skip_marker_and_still_matches() {
+        let dir = temp_dir("oversize-proj");
+        let chats = dir.join("chats");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let id = sid(77);
+        let name = format!("{id}.jsonl");
+        // 35 x 512 KiB searchable records => ~17.5 MiB folded text (> 16 MiB cap),
+        // with the target needle on the very last line past the 16 MiB mark.
+        let chunk = "q".repeat(512 * 1024);
+        let mut body = String::with_capacity(19 * 1024 * 1024);
+        for _ in 0..34 {
+            body.push_str(&record(&id, "user", &chunk));
+            body.push('\n');
+        }
+        body.push_str(&record(&id, "assistant", "tail past 16mb needle"));
+        body.push('\n');
+        let file_size = body.len() as u64;
+        fs::write(chats.join(&name), &body).unwrap();
+        let candidates = enumerate_search_candidates(&chats, 10).unwrap().unwrap();
+
+        let s1 = run_build_search_text(&chats, &candidates, 1, file_size + 1024, &cache);
+        assert_eq!(s1.built, 0);
+        let marker = fs::read(cache_path(&cache, &name)).expect("QSS1 skip marker written");
+        assert_eq!(&marker[..4], MAGIC_SKIP);
+        assert_eq!(marker.len(), SKIP_MARKER_TOTAL_BYTES);
+
+        // Second build must skip the unchanged oversized transcript with 0 bytes.
+        let s2 = run_build_search_text(&chats, &candidates, 1, file_size + 1024, &cache);
+        assert_eq!(s2.built, 0);
+        assert_eq!(s2.bytes, 0);
+        assert_eq!(s2.extracted, 0);
+
+        // Search must still find the needle past 16 MiB via raw fallback scan.
+        let hits = Mutex::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        run_search_sessions_text(
+            &chats,
+            &candidates,
+            "tail past 16mb needle",
+            2,
+            &TextCacheOptions {
+                dir: cache.clone(),
+                max_raw_files: 10,
+            },
+            &|_idx, res| {
+                if let FileSearchResult::Match { session_id, .. } = res {
+                    hits.lock().unwrap().push(session_id);
+                }
+            },
+            &stop,
+        );
+        assert_eq!(*hits.lock().unwrap(), vec![id]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn raw_slots_are_assigned_in_strict_candidate_order_under_parallel_workers() {
+        let dir = temp_dir("raw-slot-order");
+        let chats = dir.join("chats");
+        let cache = dir.join("cache");
+        fs::create_dir_all(&chats).unwrap();
+        fs::create_dir_all(&cache).unwrap();
+
+        let total = 24usize;
+        let max_raw = 6usize;
+        let target_rank = max_raw - 1;
+        let mut candidates = Vec::with_capacity(total);
+        for i in 0..total {
+            let id = sid(100 + i);
+            let name = format!("{id}.jsonl");
+            let text = if i == target_rank {
+                "ordered raw-slot needle"
+            } else {
+                "ordinary filler text"
+            };
+            // Vary filler sizes slightly so threads finish open/stat out of order.
+            let pad = "p".repeat((total - i) * 512);
+            let body = format!("{}\n", record(&id, "user", &format!("{text} {pad}")));
+            fs::write(chats.join(&name), &body).unwrap();
+            candidates.push((name, (total - i) as f64 * 1000.0, body.len() as u64));
+        }
+
+        // Run 20 times with 8 worker threads: every single run must scan rank
+        // `target_rank` (inside newest `max_raw`) and find the needle.
+        for run in 0..20 {
+            let matched = Mutex::new(Vec::new());
+            let stop = AtomicBool::new(false);
+            run_search_sessions_text(
+                &chats,
+                &candidates,
+                "ordered raw-slot needle",
+                8,
+                &TextCacheOptions {
+                    dir: cache.clone(),
+                    max_raw_files: max_raw,
+                },
+                &|idx, res| {
+                    if let FileSearchResult::Match { session_id, .. } = res {
+                        matched.lock().unwrap().push((idx, session_id));
+                    }
+                },
+                &stop,
+            );
+            assert_eq!(
+                *matched.lock().unwrap(),
+                vec![(target_rank, sid(100 + target_rank))],
+                "run {run} missed target rank {target_rank}"
+            );
+        }
+
+        // Now cache ranks 0..target_rank (making them Hits that consume zero
+        // raw slots) and put a second needle at rank `target_rank + max_raw`
+        // (11): it must now be reached within the `max_raw` uncached slots.
+        let cached_prefix = &candidates[..target_rank];
+        let s = run_build_search_text(&chats, cached_prefix, 4, 10 * 1024 * 1024, &cache);
+        assert_eq!(s.built, target_rank);
+
+        let deeper_rank = target_rank + max_raw - 1; // 5 + 6 - 1 = 10 -> 6th uncached miss
+        let deeper_id = sid(100 + deeper_rank);
+        let deeper_body = format!("{}\n", record(&deeper_id, "user", "deeper uncached needle"));
+        fs::write(chats.join(format!("{deeper_id}.jsonl")), &deeper_body).unwrap();
+        let matched = Mutex::new(Vec::new());
+        let stop = AtomicBool::new(false);
+        run_search_sessions_text(
+            &chats,
+            &candidates,
+            "deeper uncached needle",
+            8,
+            &TextCacheOptions {
+                dir: cache.clone(),
+                max_raw_files: max_raw,
+            },
+            &|idx, res| {
+                if let FileSearchResult::Match { session_id, .. } = res {
+                    matched.lock().unwrap().push((idx, session_id));
+                }
+            },
+            &stop,
+        );
+        assert_eq!(
+            *matched.lock().unwrap(),
+            vec![(deeper_rank, deeper_id)]
+        );
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
