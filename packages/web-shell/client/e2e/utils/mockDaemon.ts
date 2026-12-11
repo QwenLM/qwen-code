@@ -176,6 +176,8 @@ export interface WebShellDaemonScenario {
   gitLog?: unknown;
   /** Response for `POST /session/:id/btw`. */
   btwAnswer?: string;
+  /** Text streamed back by `POST /session/:id/generate`. */
+  generationAnswer?: string;
   goalSnapshot: GoalSnapshotV2;
   /**
    * Per-workspace goal listings for `GET /workspaces/:id/goals`, keyed by
@@ -315,6 +317,17 @@ export function applyScenarioCurrentModel(
   };
 }
 
+export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
+  'session_events',
+  'permission_vote',
+  'session_permission_vote',
+  'session_scope_override',
+  'session_source_metadata',
+  'session_btw_stream',
+  'workspace_settings',
+  'workspace_voice',
+] as const;
+
 export function createWebShellDaemonScenario(
   overrides: ScenarioOverrides = {},
 ): WebShellDaemonScenario {
@@ -352,16 +365,7 @@ export function createWebShellDaemonScenario(
   const capabilities: DaemonCapabilities = {
     v: 1,
     mode: 'http-bridge',
-    features: [
-      'session_events',
-      'permission_vote',
-      'session_permission_vote',
-      'session_scope_override',
-      'session_source_metadata',
-      'session_btw_stream',
-      'workspace_settings',
-      'workspace_voice',
-    ],
+    features: [...DEFAULT_DAEMON_CAPABILITIES_FEATURES],
     modelServices: ['qwen-test'],
     transports: ['rest-sse'],
     workspaceCwd,
@@ -554,6 +558,7 @@ export function createWebShellDaemonScenario(
     gitDiff: overrides.gitDiff,
     gitLog: overrides.gitLog,
     btwAnswer: overrides.btwAnswer,
+    generationAnswer: overrides.generationAnswer,
     goalSnapshot: overrides.goalSnapshot ?? {
       v: 2,
       goal: null,
@@ -975,7 +980,7 @@ function isDaemonPath(path: string): boolean {
     /^\/session\/[^/]+\/mid-turn-message\/?$/.test(path) ||
     /^\/session\/[^/]+\/mid-turn-messages(?:\/[^/]+)?\/?$/.test(path) ||
     /^\/session\/[^/]+\/btw\/stream(?:\/[^/]+)?\/?$/.test(path) ||
-    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw)\/?$/.test(
+    /^\/session\/[^/]+\/(load|resume|branch|prompt|permission\/[^/]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)\/?$/.test(
       path,
     )
   );
@@ -1136,6 +1141,8 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && /^\/workspace\/github\/prs\/create\/?$/.test(path))
     return true;
   if (method === 'POST' && /^\/session\/[^/]+\/btw(?:\/stream)?\/?$/.test(path))
+    return true;
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path))
     return true;
   if (
     method === 'DELETE' &&
@@ -2230,6 +2237,20 @@ async function handleDaemonRoute(
       { url: 'https://github.com/example/repo/pull/42', number: 42 },
       201,
     );
+    return;
+  }
+  if (method === 'POST' && /^\/session\/[^/]+\/generate\/?$/.test(path)) {
+    const requestId = 'generation-e2e';
+    const text = scenario.generationAnswer ?? '{"suggestion":"none"}';
+    const events = [
+      `event: delta\ndata: ${JSON.stringify({ v: 1, type: 'delta', requestId, seq: 0, text })}\n\n`,
+      `event: done\ndata: ${JSON.stringify({ v: 1, type: 'done', requestId, model: 'qwen-test', modelSource: 'fast' })}\n\n`,
+    ];
+    await route.fulfill({
+      status: 200,
+      contentType: 'text/event-stream',
+      body: events.join(''),
+    });
     return;
   }
   if (method === 'POST' && /^\/session\/[^/]+\/btw\/stream\/?$/.test(path)) {
