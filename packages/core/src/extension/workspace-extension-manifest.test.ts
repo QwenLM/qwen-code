@@ -17,9 +17,16 @@ import {
   type ExtensionStoreSnapshot,
 } from './extension-store.js';
 import {
+  ExtensionSettingScope,
+  getEnvContents,
+  getScopedEnvContents,
+  updateSetting,
+} from './extensionSettings.js';
+import {
   ExtensionManager,
   SettingScope,
   resolveDeclaredExtensionId,
+  type ExtensionConfig,
 } from './extensionManager.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
@@ -92,6 +99,7 @@ describe('workspace-extension-manifest', () => {
           },
           versionKey: 'npm:https://registry.npmjs.org:my-ext@2.1.0',
           enabled: true,
+          settings: { API_BASE_URL: 'https://api.example.com' },
         },
       },
     };
@@ -226,6 +234,21 @@ describe('workspace-extension-manifest', () => {
         },
       }),
     ).toThrow(/Duplicate extension declaration/);
+  });
+
+  it('rejects non-string settings values in a workspace declaration', () => {
+    expect(() =>
+      validateWorkspaceExtensionsManifest({
+        version: 1,
+        extensions: {
+          foo: {
+            source: { type: 'npm', source: '@acme/foo' },
+            versionKey: 'npm:default:foo@1.0.0',
+            settings: { API_BASE_URL: 123 },
+          },
+        },
+      }),
+    ).toThrow(/must be a string/);
   });
 
   it('rejects a manifest symlink that escapes the workspace root', async () => {
@@ -818,6 +841,39 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrUntrusted.getLoadedExtensions()[0]!.id).toBe(v1.id);
   });
 
+  it('does not expose declared settings for a foreign workspace directory', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const src = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+
+    const mgr = await makeManager(wsMain);
+    const installed = await install(mgr, wsMain, src);
+
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: { API_BASE_URL: 'https://project.example.com' },
+        },
+      },
+    });
+    await mgr.refreshCache();
+
+    const ext = mgr.getLoadedExtensions()[0]!;
+    // The trusted, current workspace reads back its declared defaults.
+    expect(
+      mgr.getExtensionSettingsPathOptions(ext, wsMain).projectDefaults,
+    ).toEqual({ API_BASE_URL: 'https://project.example.com' });
+    // A foreign workspace directory must not read back those defaults even
+    // though the manager's cached manifest still carries them.
+    expect(
+      mgr.getExtensionSettingsPathOptions(ext, wsWorktree).projectDefaults,
+    ).toBeUndefined();
+  });
+
   it('fails closed on an invalid manifest instead of falling back to the global primary', async () => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();
@@ -1163,10 +1219,9 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const policies = Object.values(
       (await mgrWorktree.getExtensionStoreSnapshot()).extensions,
     );
-    // Roll back the mismatched install, but still sync later declarations.
-    const tampered = policies.find(({ name }) => name === 'bar');
-    expect(tampered?.workspaceOverrides).toEqual({});
-    expect(tampered?.declarationOwned).toBeUndefined();
+    // The tampered `bar` artifact fails identity validation before commit, so
+    // no policy is written; the later `baz` declaration still syncs.
+    expect(policies.find(({ name }) => name === 'bar')).toBeUndefined();
     expect(policies.find(({ name }) => name === 'baz')?.declarationOwned).toBe(
       true,
     );
@@ -1471,6 +1526,317 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     ).toBeUndefined();
   });
 
+  it('layers non-sensitive .qwen/extensions.json settings between user and host workspace overrides while ignoring sensitive keys', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const src = path.join(sourcesDir, 'cfg-ext');
+    await fs.mkdir(src, { recursive: true });
+    await fs.writeFile(
+      path.join(src, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'cfg-ext',
+        version: '1.0.0',
+        settings: [
+          {
+            name: 'Base URL',
+            description: 'API base',
+            envVar: 'API_BASE_URL',
+            sensitive: false,
+          },
+          {
+            name: 'Mode',
+            description: 'Mode',
+            envVar: 'MODE',
+            sensitive: false,
+          },
+          {
+            name: 'Region',
+            description: 'Region',
+            envVar: 'REGION',
+            sensitive: false,
+          },
+          {
+            name: 'Secret',
+            description: 'Token',
+            envVar: 'API_TOKEN',
+            sensitive: true,
+          },
+        ],
+      }),
+    );
+
+    const mgr = await makeManager(wsMain, true);
+    const installed = await mgr.installExtension(
+      { type: 'local', source: src },
+      undefined,
+      async (setting) => `prompted-${setting.envVar}`,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'cfg-ext': {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: {
+            API_BASE_URL: 'https://project.example.com',
+            MODE: 'project-mode',
+            API_TOKEN: 'leaked-in-repo',
+          },
+        },
+      },
+    });
+    await mgr.refreshCache();
+    const ext = mgr.getLoadedExtensions()[0]!;
+    const pathOpts = mgr.getExtensionSettingsPathOptions(ext, wsMain);
+
+    // Clear workspace env from initial install prompt so we observe pure layering.
+    if (pathOpts.workspaceEnvFilePath) {
+      await fs.rm(pathOpts.workspaceEnvFilePath, { force: true });
+    }
+    await updateSetting(
+      ext.config,
+      ext.id,
+      'API_BASE_URL',
+      async () => 'https://user.example.com',
+      ExtensionSettingScope.USER,
+      pathOpts,
+    );
+    await updateSetting(
+      ext.config,
+      ext.id,
+      'MODE',
+      async () => 'host-workspace-override',
+      ExtensionSettingScope.WORKSPACE,
+      pathOpts,
+    );
+    await updateSetting(
+      ext.config,
+      ext.id,
+      'REGION',
+      async () => 'eu-west',
+      ExtensionSettingScope.USER,
+      pathOpts,
+    );
+
+    const env = await getEnvContents(ext.config, ext.id, pathOpts);
+    // Project default beats user setting.
+    expect(env['API_BASE_URL']).toBe('https://project.example.com');
+    // Host-local workspace override beats project default.
+    expect(env['MODE']).toBe('host-workspace-override');
+    // A user-scope setting without a declared default survives alongside the
+    // declared defaults: dropping the user layer from the merge would lose it.
+    expect(env['REGION']).toBe('eu-west');
+    // Sensitive key declared in .qwen/extensions.json is never applied.
+    expect(env['API_TOKEN']).not.toBe('leaked-in-repo');
+  });
+
+  it('ignores sensitive keys declared in project defaults', async () => {
+    const ws = await makeTempDir('qwen-ws-decl-sensitive-');
+    const config: ExtensionConfig = {
+      name: 'decl-defaults',
+      version: '1.0.0',
+      settings: [
+        {
+          name: 'Plain',
+          description: 'plain',
+          envVar: 'PLAIN',
+          sensitive: false,
+        },
+        {
+          name: 'Secret',
+          description: 'secret',
+          envVar: 'SECRET',
+          sensitive: true,
+        },
+      ],
+    };
+    const env = await getEnvContents(config, 'decl-defaults-id', {
+      workspaceDir: ws,
+      extensionDir: ws,
+      userSettingsDir: ws,
+      workspaceEnvFilePath: path.join(ws, 'ws.env'),
+      projectDefaults: { PLAIN: 'declared', SECRET: 'leaked-in-repo' },
+    });
+    expect(env['PLAIN']).toBe('declared');
+    // The sensitive declared default is skipped, never leaked into runtime
+    // settings even when no host-local value shadows it.
+    expect(Object.hasOwn(env, 'SECRET')).toBe(false);
+  });
+
+  it('does not inject undefined for settings without a declared default', async () => {
+    const ws = await makeTempDir('qwen-ws-decl-undeclared-');
+    const config: ExtensionConfig = {
+      name: 'decl-defaults',
+      version: '1.0.0',
+      settings: [
+        {
+          name: 'Declared',
+          description: 'declared',
+          envVar: 'DECLARED',
+          sensitive: false,
+        },
+        {
+          name: 'Undeclared',
+          description: 'undeclared',
+          envVar: 'UNDECLARED',
+          sensitive: false,
+        },
+      ],
+    };
+    const env = await getEnvContents(config, 'decl-defaults-id', {
+      workspaceDir: ws,
+      extensionDir: ws,
+      userSettingsDir: ws,
+      workspaceEnvFilePath: path.join(ws, 'ws.env'),
+      projectDefaults: { DECLARED: 'declared' },
+    });
+    expect(env['DECLARED']).toBe('declared');
+    // A setting without a declared default is left untouched, not overridden
+    // with `undefined` in the merged result.
+    expect(Object.hasOwn(env, 'UNDECLARED')).toBe(false);
+  });
+
+  it('hydrates MCP runtime settings from declaration defaults on the first refresh', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const src = path.join(sourcesDir, 'mcp-ext');
+    await fs.mkdir(src, { recursive: true });
+    await fs.writeFile(
+      path.join(src, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'mcp-ext',
+        version: '1.0.0',
+        settings: [
+          {
+            name: 'Base URL',
+            description: 'API base',
+            envVar: 'API_BASE_URL',
+            sensitive: false,
+          },
+        ],
+        mcpServers: { primary: { url: '${API_BASE_URL}/v1' } },
+      }),
+    );
+
+    const seed = await makeManager(wsMain, true);
+    const installed = await seed.installExtension(
+      { type: 'local', source: src },
+      undefined,
+      async (setting) => `prompted-${setting.envVar}`,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    // Drop the host-local workspace override written at install time so only
+    // the declaration default can supply the value on the cold refresh.
+    const seedExt = seed.getLoadedExtensions()[0]!;
+    const seedPathOpts = seed.getExtensionSettingsPathOptions(seedExt, wsMain);
+    if (seedPathOpts.workspaceEnvFilePath) {
+      await fs.rm(seedPathOpts.workspaceEnvFilePath, { force: true });
+    }
+
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'mcp-ext': {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: { API_BASE_URL: 'https://declared.example.com' },
+        },
+      },
+    });
+
+    // A cold manager's first refresh must hydrate MCP servers from the newly
+    // read declaration, not the pre-load (empty) manifest.
+    const cold = await makeManager(wsMain, true);
+    const ext = cold.getLoadedExtensions()[0]!;
+    expect(ext.id).toBe(installed.id);
+    expect(cold.getRuntimeMcpServers(ext)?.['primary']?.url).toBe(
+      'https://declared.example.com/v1',
+    );
+  });
+
+  it('hydrates the details snapshot from a declaration that appears after the last refresh', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const src = path.join(sourcesDir, 'mcp-detail-ext');
+    await fs.mkdir(src, { recursive: true });
+    await fs.writeFile(
+      path.join(src, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'mcp-detail-ext',
+        version: '1.0.0',
+        settings: [
+          {
+            name: 'Base URL',
+            description: 'API base',
+            envVar: 'API_BASE_URL',
+            sensitive: false,
+          },
+        ],
+        mcpServers: { primary: { url: '${API_BASE_URL}/v1' } },
+      }),
+    );
+
+    const seed = await makeManager(wsMain, true);
+    const installed = await seed.installExtension(
+      { type: 'local', source: src },
+      undefined,
+      async (setting) => `prompted-${setting.envVar}`,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    // Drop the host-local workspace override written at install time so only
+    // the declaration default can supply the value on the details refresh.
+    const seedExt = seed.getLoadedExtensions()[0]!;
+    const seedPathOpts = seed.getExtensionSettingsPathOptions(seedExt, wsMain);
+    if (seedPathOpts.workspaceEnvFilePath) {
+      await fs.rm(seedPathOpts.workspaceEnvFilePath, { force: true });
+    }
+
+    // A declaration with settings appears after the manager's last cache
+    // refresh. The details refresh must hydrate from the freshly read
+    // declaration, not the manager's stale cached manifest.
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'mcp-detail-ext': {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: { API_BASE_URL: 'https://declared.example.com' },
+        },
+      },
+    });
+
+    const { extension } =
+      await seed.refreshExtensionDetailsSnapshot('mcp-detail-ext');
+    expect(seed.getRuntimeMcpServers(extension!)?.['primary']?.url).toBe(
+      'https://declared.example.com/v1',
+    );
+  });
+
   it('keeps the current activation until the workspace turn lease is released', async () => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
     const source = await createLocalSource(sourcesDir, 'foo', '1.0.0');
@@ -1597,5 +1963,83 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       /Cannot update.*symlink/i,
     );
     expect((await mgr.getExtensionStoreSnapshot()).extensions).toEqual({});
+  });
+
+  it('does not re-prompt a declared default on reinstall but still prompts for an unsupplied setting', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV1 = path.join(sourcesDir, 'prompt-ext-v1');
+    const srcV2 = path.join(sourcesDir, 'prompt-ext-v2');
+    for (const [dir, version] of [
+      [srcV1, '1.0.0'],
+      [srcV2, '2.0.0'],
+    ] as const) {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, 'qwen-extension.json'),
+        JSON.stringify({
+          name: 'prompt-ext',
+          version,
+          settings: [
+            {
+              name: 'Base URL',
+              description: 'API base',
+              envVar: 'API_BASE_URL',
+              sensitive: false,
+            },
+            {
+              name: 'Mode',
+              description: 'Runtime mode',
+              envVar: 'MODE',
+              sensitive: false,
+            },
+          ],
+        }),
+      );
+    }
+
+    const mgr = await makeManager(wsMain);
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'prompt-ext': {
+          source: { type: 'local', source: srcV1 },
+          versionKey: 'local:placeholder-v1',
+          enabled: true,
+          settings: { API_BASE_URL: 'https://declared.example.com' },
+        },
+      },
+    });
+
+    const requestSetting = vi.fn().mockResolvedValue('prompted-override');
+    const v2 = await mgr.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      requestSetting,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    expect(requestSetting).toHaveBeenCalledTimes(1);
+    expect(requestSetting).toHaveBeenCalledWith(
+      expect.objectContaining({ envVar: 'MODE' }),
+    );
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['prompt-ext']
+        ?.settings,
+    ).toEqual({ API_BASE_URL: 'https://declared.example.com' });
+    const workspaceOnly = await getScopedEnvContents(
+      v2.config,
+      v2.id,
+      ExtensionSettingScope.WORKSPACE,
+      mgr.getExtensionSettingsPathOptions(v2),
+    );
+    expect(workspaceOnly['API_BASE_URL']).toBeUndefined();
+    expect(workspaceOnly['MODE']).toBe('prompted-override');
   });
 });

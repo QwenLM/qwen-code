@@ -8252,16 +8252,22 @@ class QwenAgent implements Agent {
           settings: settingDefs.map((setting) => {
             const userValue = userEnv[setting.envVar];
             const workspaceValue = workspaceEnv[setting.envVar];
+            const projectDefaults = pathOptions.projectDefaults;
+            const declaredValue =
+              !setting.sensitive &&
+              projectDefaults &&
+              Object.hasOwn(projectDefaults, setting.envVar)
+                ? projectDefaults[setting.envVar]
+                : undefined;
             const hasWorkspaceValue = workspaceValue !== undefined;
             const hasUserValue = userValue !== undefined;
-            const effectiveValue = hasWorkspaceValue
-              ? workspaceValue
-              : userValue;
-            const effectiveScope = hasWorkspaceValue
-              ? 'workspace'
-              : hasUserValue
-                ? 'user'
-                : undefined;
+            const effectiveValue = workspaceValue ?? declaredValue ?? userValue;
+            const effectiveScope =
+              hasWorkspaceValue || declaredValue !== undefined
+                ? 'workspace'
+                : hasUserValue
+                  ? 'user'
+                  : undefined;
             return {
               name: setting.name,
               description: setting.description,
@@ -14995,6 +15001,9 @@ class QwenAgent implements Agent {
               job.cronExpr === '@wakeup'
                 ? scheduler!.cancelWakeup(taskId)
                 : scheduler!.cancelSessionCron(taskId);
+            if (deleted && job.cronExpr === '@wakeup') {
+              this.activeWorkReporter?.notifyChanged();
+            }
             debugLogger.info(
               `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
             );
