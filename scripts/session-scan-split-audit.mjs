@@ -198,6 +198,17 @@ function items(lines) {
     stack = [];
   };
   const pushContainer = (kind, name, braces, parens, delim) => {
+    // Fields are only indexed at the container's own body depth. A body opener
+    // that shares its line with nested content (`enum E { Data {`) leaves the
+    // container deeper than that, so nothing inside it would be compared.
+    const indexable =
+      delim === 'brace'
+        ? braces === 1 && parens === 0
+        : braces === 0 && parens === 1;
+    if (!indexable)
+      throw new Error(
+        `declaration ${kind} ${name} opens its body on a line that nests further content`,
+      );
     containers.push({ kind, name, braces, parens, delim, payloadDepth: 0 });
     tupleIdx = 0;
   };

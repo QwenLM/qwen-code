@@ -802,6 +802,13 @@ describe('session-scan split audit declarations', () => {
     expect(() => attrKeys(['struct S<T>', '}', '    a: u32,'], [])).toThrow(
       /declaration struct S has an unbalanced header/,
     );
+    // A body opener sharing its line with nested content leaves the container
+    // below its own field depth, where nothing inside it would be compared.
+    expect(() =>
+      attrKeys(['enum E { Data {', '    /// First.', '    a: u32,', '} }'], []),
+    ).toThrow(
+      /declaration enum E opens its body on a line that nests further content/,
+    );
   });
 
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
