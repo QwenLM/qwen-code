@@ -1728,6 +1728,21 @@ describe('DaemonClient', () => {
         },
         body: null,
       });
+
+      await expect(
+        client.listSessionArtifacts('session/1', 'client-1', {
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        }),
+      ).resolves.toEqual(envelope);
+      expect(calls[1]).toMatchObject({
+        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3',
+        method: 'GET',
+        headers: {
+          'x-qwen-client-id': 'client-1',
+        },
+        body: null,
+      });
     });
 
     it('adds session artifacts with client identity and JSON body', async () => {
@@ -1746,6 +1761,7 @@ describe('DaemonClient', () => {
       const artifact = {
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-client-1',
       };
 
       await expect(
