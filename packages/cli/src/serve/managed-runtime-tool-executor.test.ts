@@ -14,6 +14,7 @@ import {
   readFile,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
@@ -3774,6 +3775,29 @@ describe.skipIf(process.platform === 'win32')(
         );
         expect(escaped.executionStatus).toBe('error');
         expect(escaped.artifacts).toBeUndefined();
+
+        // Worker result payload clamps metadata entries to the 64-entry Java transport limit.
+        const oversizedMeta: Record<string, string> = {};
+        for (let i = 0; i < 70; i++) {
+          oversizedMeta[`k${i}`] = `v${i}`;
+        }
+        const boundedMeta = await exec.execute(
+          ref('rec-meta', {
+            title: 'Bounded Meta',
+            workspacePath: 'report.csv',
+            metadata: oversizedMeta,
+          }),
+          'record_artifact',
+          {
+            title: 'Bounded Meta',
+            workspacePath: 'report.csv',
+            metadata: oversizedMeta,
+          },
+        );
+        expect(boundedMeta.executionStatus).toBe('success');
+        expect(
+          Object.keys(boundedMeta.artifacts?.[0]?.metadata ?? {}).length,
+        ).toBeLessThanOrEqual(64);
       } finally {
         await exec.close();
       }
@@ -3843,6 +3867,55 @@ describe.skipIf(process.platform === 'win32')(
           expectedFingerprint: first.fingerprint,
         });
         expect(changed).toEqual({ status: 'changed' });
+
+        // Same-size rewrite with updated mtime must also trip fingerprint mismatch.
+        const sameSizeTarget = path.join(workspace, 'sub', 'same-size.bin');
+        await writeFile(sameSizeTarget, 'aaaaaaaaaa');
+        const beforeRewrite = await exec.readDeliverableFileChunk(
+          'session-deliv',
+          {
+            kind: 'deliverable-file-chunk',
+            path: 'sub/same-size.bin',
+            offset: 0,
+            maxBytes: 5,
+            maxTotalBytes: 1024,
+          },
+        );
+        expect(beforeRewrite.status).toBe('ok');
+        if (beforeRewrite.status !== 'ok') throw new Error('expected ok');
+        await writeFile(sameSizeTarget, 'bbbbbbbbbb');
+        await utimes(
+          sameSizeTarget,
+          new Date(2_000_000_000_000),
+          new Date(2_000_000_000_000),
+        );
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: 'sub/same-size.bin',
+            offset: 5,
+            maxBytes: 5,
+            maxTotalBytes: 1024,
+            expectedFingerprint: beforeRewrite.fingerprint,
+          }),
+        ).toEqual({ status: 'changed' });
+
+        // Case-folded reserved directories (.GIT, .Qwen-Managed-*, .Qwen-Child-Workspaces) are rejected.
+        for (const reserved of [
+          '.GIT/config',
+          '.Qwen-Managed-tmp/secret.txt',
+          '.Qwen-Child-Workspaces/child/file.txt',
+        ]) {
+          expect(
+            await exec.readDeliverableFileChunk('session-deliv', {
+              kind: 'deliverable-file-chunk',
+              path: reserved,
+              offset: 0,
+              maxBytes: 10,
+              maxTotalBytes: 1024,
+            }),
+          ).toEqual({ status: 'outside_workspace' });
+        }
 
         expect(
           await exec.readDeliverableFileChunk('session-deliv', {

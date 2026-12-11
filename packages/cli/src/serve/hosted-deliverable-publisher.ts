@@ -23,6 +23,7 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+  MANAGED_DELIVERABLE_MAX_TOTAL_BYTES,
   type DeliverableFileChunkOperation,
   type DeliverableFileChunkResult,
 } from './managed-runtime-provider-protocol.js';
@@ -37,6 +38,9 @@ export const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
 export const HOSTED_DELIVERABLE_CHUNK_BYTES =
   MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
 export const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
+// Reserve 1 slot below the 64-entry Java transport/server cap for core
+// RecordArtifactTool derived markers (derivedFromTitle / expandedFromDirectory).
+export const HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS = 63;
 
 const RECORD_ARTIFACT_KINDS = new Set([
   'file',
@@ -79,13 +83,13 @@ export function hostedDeliverableMaxContentBytes(explicit?: number): number {
     Number.isSafeInteger(explicit) &&
     explicit > 0
   ) {
-    return explicit;
+    return Math.min(explicit, MANAGED_DELIVERABLE_MAX_TOTAL_BYTES);
   }
   const raw = process.env['QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES'];
   if (raw) {
     const parsed = Number(raw);
     if (Number.isSafeInteger(parsed) && parsed > 0) {
-      return parsed;
+      return Math.min(parsed, MANAGED_DELIVERABLE_MAX_TOTAL_BYTES);
     }
   }
   return DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES;
@@ -374,6 +378,14 @@ export function checkHostedRecordArtifactInput(raw: Record<string, unknown>): {
           'Hosted record_artifact "metadata" must be an object of primitive values.',
       };
     }
+    if (
+      Object.keys(metadata).length > HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS
+    ) {
+      return {
+        input: { ...raw },
+        error: `Hosted record_artifact "metadata" must contain at most ${HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS} entries.`,
+      };
+    }
   }
   const input: Record<string, unknown> = {
     title,
@@ -509,13 +521,27 @@ export class HostedDeliverablePublisher {
       return;
     }
 
-    // Probe updateOnly workspace edits before reading disk chunks so untracked
-    // source edits incur zero worker RPC or file-I/O overhead.
+    // Probe updateOnly workspace edits with a minimal locator-only payload
+    // before reading disk chunks so untracked source edits incur zero worker
+    // RPC or file-I/O overhead, and tracked rows never get sizeBytes, mimeType,
+    // description, metadata, or revision mutated before new bytes are uploaded.
     let probed: ManagedDeliverableRecord | undefined;
     if (baseItem.updateOnly === true) {
+      const probeItem: ManagedDeliverableRecordItem = {
+        title: baseItem.title,
+        storage: 'workspace',
+        source: baseItem.source,
+        workspacePath: baseItem.workspacePath,
+        toolName: baseItem.toolName,
+        toolCallId: baseItem.toolCallId,
+        ...(baseItem.hookEventName
+          ? { hookEventName: baseItem.hookEventName }
+          : {}),
+        updateOnly: true,
+      };
       const recorded = await this.store.recordDeliverables({
         promptId: context.promptId,
-        deliverables: [baseItem],
+        deliverables: [probeItem],
       });
       probed = recorded.deliverables[0];
       if (!probed) {
@@ -550,11 +576,12 @@ export class HostedDeliverablePublisher {
     }
 
     if (first.status !== 'ok') {
+      const { sizeBytes: _staleSize, ...withoutSize } = baseItem;
       await this.store.recordDeliverables({
         promptId: context.promptId,
         deliverables: [
           {
-            ...baseItem,
+            ...withoutSize,
             contentStatus: 'unavailable',
           },
         ],
@@ -565,13 +592,16 @@ export class HostedDeliverablePublisher {
     const effectiveMimeType = baseItem.mimeType ?? first.mimeType;
     let saved = probed;
     if (!saved) {
+      // Defer sizeBytes until attachContent commits the uploaded bytes so an
+      // existing available row never exposes a new size with old object bytes
+      // or increments revision twice for one file write.
+      const { sizeBytes: _deferredSize, ...metadataOnlyItem } = baseItem;
       const recorded = await this.store.recordDeliverables({
         promptId: context.promptId,
         deliverables: [
           {
-            ...baseItem,
+            ...metadataOnlyItem,
             workspacePath: first.workspacePath,
-            sizeBytes: first.sizeBytes,
             ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
           },
         ],
@@ -626,8 +656,19 @@ export class HostedDeliverablePublisher {
           return;
         }
         if (cause.status === 501) {
-          // Deployment has no deliverable object store configured; keep
-          // metadata intact without failing the tool call.
+          // Deployment has no deliverable object store configured; persist
+          // observed size/mime metadata without failing the tool call.
+          await this.store.recordDeliverables({
+            promptId: context.promptId,
+            deliverables: [
+              {
+                ...baseItem,
+                workspacePath: first.workspacePath,
+                sizeBytes: first.sizeBytes,
+                ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
+              },
+            ],
+          });
           return;
         }
       }

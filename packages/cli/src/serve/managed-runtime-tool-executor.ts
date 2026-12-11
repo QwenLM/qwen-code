@@ -938,8 +938,9 @@ export class ManagedToolExecutor {
   /**
    * Reads a single bounded chunk of a regular file inside the Session's
    * Workspace directory for streaming deliverable uploads to the Session Store.
-   * Intentionally rejects any symlinked ancestor directory or target (stricter
-   * than the write path) and never blocks on special files.
+   * Intentionally rejects symlinked ancestor directories and targets
+   * (`O_NOFOLLOW` on POSIX; pre-open `lstat` on platforms without `O_NOFOLLOW`,
+   * stricter than the write path) and never blocks on special files.
    */
   async readDeliverableFileChunk(
     sessionId: string,
@@ -984,15 +985,17 @@ export class ManagedToolExecutor {
     }
     const segments = normalized.split('/');
     if (
-      segments.some(
-        (part) =>
+      segments.some((part) => {
+        const lower = part.toLowerCase();
+        return (
           !part ||
           part === '.' ||
           part === '..' ||
-          part === '.git' ||
-          part === '.qwen-child-workspaces' ||
-          part.startsWith('.qwen-managed-'),
-      )
+          lower === '.git' ||
+          lower === '.qwen-child-workspaces' ||
+          lower.startsWith('.qwen-managed-')
+        );
+      })
     ) {
       return { status: 'outside_workspace' };
     }
@@ -1022,7 +1025,7 @@ export class ManagedToolExecutor {
         return { status: 'outside_workspace' };
       }
       const samePath =
-        process.platform === 'darwin'
+        process.platform === 'darwin' || process.platform === 'win32'
           ? resolvedDir.toLowerCase() === current.toLowerCase()
           : resolvedDir === current;
       if (
@@ -1038,6 +1041,23 @@ export class ManagedToolExecutor {
       }
     }
     const target = path.join(current, segments.at(-1)!);
+    if (!fsConstants.O_NOFOLLOW) {
+      let targetStat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        targetStat = await fs.lstat(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          return { status: 'not_found' };
+        }
+        return { status: 'outside_workspace' };
+      }
+      if (targetStat.isSymbolicLink()) {
+        return { status: 'outside_workspace' };
+      }
+      if (!targetStat.isFile()) {
+        return { status: 'not_regular_file' };
+      }
+    }
     let handle: Awaited<ReturnType<typeof fs.open>>;
     try {
       const flags =
@@ -3238,12 +3258,7 @@ export class ManagedToolExecutor {
         const candidate = buildWorkspaceArtifactCandidateForDir(
           directory,
           params['file_path'],
-          {
-            sizeBytes,
-            ...(typeof params['recordAsArtifact'] === 'boolean'
-              ? { recordAsArtifact: params['recordAsArtifact'] }
-              : {}),
-          },
+          { sizeBytes },
         );
         if (candidate) {
           result = { ...result, artifacts: [candidate] };
@@ -3764,6 +3779,33 @@ export async function realpathDeepestExisting(
 }
 
 const MANAGED_TOOL_RESULT_MAX_ARTIFACTS = 20;
+const MANAGED_TOOL_RESULT_MAX_METADATA_KEYS = 64;
+
+function sanitizeManagedToolArtifactMetadata(
+  raw: ToolArtifact['metadata'],
+): ToolArtifact['metadata'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  const bounded: Record<string, string | number | boolean | null> = {};
+  let count = 0;
+  for (const [key, value] of entries) {
+    if (count >= MANAGED_TOOL_RESULT_MAX_METADATA_KEYS) break;
+    if (
+      value !== null &&
+      typeof value !== 'string' &&
+      typeof value !== 'boolean' &&
+      !(typeof value === 'number' && Number.isFinite(value))
+    ) {
+      continue;
+    }
+    bounded[key] = value;
+    count++;
+  }
+  return count > 0 ? bounded : undefined;
+}
 
 function sanitizeManagedToolArtifacts(
   raw: readonly ToolArtifact[] | undefined,
@@ -3773,6 +3815,7 @@ function sanitizeManagedToolArtifacts(
   for (const item of raw) {
     if (result.length >= MANAGED_TOOL_RESULT_MAX_ARTIFACTS) break;
     if (!isToolArtifactLike(item) || !item.title.trim()) continue;
+    const metadata = sanitizeManagedToolArtifactMetadata(item.metadata);
     const sanitized: ToolArtifact = {
       title: item.title,
       ...(item.kind !== undefined ? { kind: item.kind } : {}),
@@ -3787,7 +3830,7 @@ function sanitizeManagedToolArtifacts(
       ...(item.url !== undefined ? { url: item.url } : {}),
       ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
       ...(item.sizeBytes !== undefined ? { sizeBytes: item.sizeBytes } : {}),
-      ...(item.metadata !== undefined ? { metadata: item.metadata } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
       ...(typeof item.updateOnly === 'boolean'
         ? { updateOnly: item.updateOnly }
         : {}),

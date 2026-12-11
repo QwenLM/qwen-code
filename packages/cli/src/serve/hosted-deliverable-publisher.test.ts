@@ -15,9 +15,12 @@ import {
 import {
   checkHostedRecordArtifactInput,
   HostedDeliverablePublisher,
+  hostedDeliverableMaxContentBytes,
+  HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS,
   isHostedRecordArtifactEnabled,
   type HostedDeliverableChunkReader,
 } from './hosted-deliverable-publisher.js';
+import { MANAGED_DELIVERABLE_MAX_TOTAL_BYTES } from './managed-runtime-provider-protocol.js';
 
 async function collectBody(
   body: Uint8Array | ReadableStream<Uint8Array>,
@@ -47,6 +50,22 @@ describe('hosted-deliverable-publisher', () => {
     expect(isHostedRecordArtifactEnabled()).toBe(true);
     expect(isHostedRecordArtifactEnabled(false)).toBe(false);
     expect(isHostedRecordArtifactEnabled(true)).toBe(true);
+  });
+
+  it('clamps deliverableMaxContentBytes to the 128 MiB chunk protocol ceiling', () => {
+    vi.stubEnv('QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES', '');
+    expect(
+      hostedDeliverableMaxContentBytes(MANAGED_DELIVERABLE_MAX_TOTAL_BYTES * 4),
+    ).toBe(MANAGED_DELIVERABLE_MAX_TOTAL_BYTES);
+    vi.stubEnv(
+      'QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES',
+      String(MANAGED_DELIVERABLE_MAX_TOTAL_BYTES * 2),
+    );
+    expect(hostedDeliverableMaxContentBytes()).toBe(
+      MANAGED_DELIVERABLE_MAX_TOTAL_BYTES,
+    );
+    vi.stubEnv('QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES', '1048576');
+    expect(hostedDeliverableMaxContentBytes()).toBe(1048576);
   });
 
   it('validates record_artifact inputs strictly', () => {
@@ -101,6 +120,18 @@ describe('hosted-deliverable-publisher', () => {
         url: 'https://example.com/a',
       }).error,
     ).toContain('exactly one');
+
+    const tooManyMetadata: Record<string, string> = {};
+    for (let i = 0; i <= HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS; i++) {
+      tooManyMetadata[`k${i}`] = 'v';
+    }
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Too many keys',
+        workspacePath: 'a.md',
+        metadata: tooManyMetadata,
+      }).error,
+    ).toContain(`at most ${HOSTED_RECORD_ARTIFACT_MAX_METADATA_KEYS}`);
   });
 
   it('streams multi-chunk workspace deliverables without buffering whole file upfront', async () => {
@@ -210,9 +241,9 @@ describe('hosted-deliverable-publisher', () => {
       toolName: 'run_shell_command',
       toolCallId: 'call-1',
       workspacePath: 'reports/chart.png',
-      sizeBytes: 28,
       mimeType: 'image/png',
     });
+    expect(recordedCalls[0]![0]!.sizeBytes).toBeUndefined();
     expect(recordedCalls[1]![0]).toMatchObject({
       source: 'hook',
       storage: 'external_url',
@@ -638,5 +669,176 @@ describe('hosted-deliverable-publisher', () => {
     );
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0]!.byteLength).toBe(0);
+  });
+
+  it('keeps updateOnly probe non-mutating on size/mime/revision when chunk read is outside_workspace or upload fails, and advances revision once on success', async () => {
+    const oldBytes = Buffer.from('0123456789abcdefghi'); // 19 bytes
+    const newBytes = Buffer.from('0123456789abcdefghijklmno'); // 25 bytes
+    const oldSha = createHash('sha256').update(oldBytes).digest('hex');
+    const newSha = createHash('sha256').update(newBytes).digest('hex');
+
+    // Stateful mock faithfully mirroring JdbcManagedDeliverableStore.applyUpsert + attachContent.
+    const row = {
+      id: 'deliv_notes',
+      title: 'Important Notes',
+      storage: 'workspace',
+      content_status: 'available',
+      workspace_path: 'notes.txt',
+      size_bytes: oldBytes.byteLength,
+      mime_type: 'text/plain',
+      sha256: oldSha,
+      revision: 1,
+    };
+    const updatedEvents: Array<{
+      revision: number;
+      sizeBytes: number;
+      sha256: string;
+    }> = [];
+    const probePayloads: ManagedDeliverableRecordItem[] = [];
+    let failUpload = false;
+
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        const item = req.deliverables[0]!;
+        probePayloads.push(item);
+        const nextSize = item.sizeBytes ?? row.size_bytes;
+        const nextMime = item.mimeType ?? row.mime_type;
+        const nextStatus =
+          item.contentStatus === 'oversized' ||
+          item.contentStatus === 'unavailable'
+            ? item.contentStatus
+            : row.content_status;
+        const materialChanged =
+          nextSize !== row.size_bytes ||
+          nextMime !== row.mime_type ||
+          nextStatus !== row.content_status ||
+          item.description !== undefined ||
+          item.metadata !== undefined;
+        if (materialChanged) {
+          row.revision += 1;
+          row.size_bytes = nextSize;
+          row.mime_type = nextMime;
+          row.content_status = nextStatus;
+          updatedEvents.push({
+            revision: row.revision,
+            sizeBytes: row.size_bytes,
+            sha256: row.sha256,
+          });
+        }
+        return { turnId: 'turn-2', deliverables: [{ ...row }] };
+      },
+      async uploadDeliverableContent(req) {
+        if (failUpload) {
+          throw new Error('transient upload error');
+        }
+        const bytes = await collectBody(req.body);
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        if (digest !== row.sha256) {
+          row.revision += 1;
+          row.size_bytes = bytes.byteLength;
+          row.sha256 = digest;
+          row.content_status = 'available';
+          if (req.mimeType) row.mime_type = req.mimeType;
+          updatedEvents.push({
+            revision: row.revision,
+            sizeBytes: row.size_bytes,
+            sha256: row.sha256,
+          });
+        }
+        return { ...row };
+      },
+    };
+
+    let chunkBehavior: 'outside_workspace' | 'ok' = 'outside_workspace';
+    const readChunk: HostedDeliverableChunkReader = async (input) => {
+      if (chunkBehavior === 'outside_workspace') {
+        return { status: 'outside_workspace' };
+      }
+      return {
+        status: 'ok',
+        workspacePath: input.path,
+        sizeBytes: newBytes.byteLength,
+        offset: 0,
+        bytesBase64: newBytes.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-notes-v2',
+        mimeType: 'text/plain',
+      };
+    };
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    const candidate = {
+      title: 'notes.txt',
+      storage: 'workspace' as const,
+      workspacePath: 'notes.txt',
+      sizeBytes: newBytes.byteLength,
+      mimeType: 'text/markdown',
+      description: 'should not leak in probe',
+      metadata: { extra: 'ignored' },
+      updateOnly: true,
+    };
+
+    // Case 1: outside_workspace after probe -> row stays untouched at rev 1 / 19 bytes / oldSha.
+    await publisher.publish(
+      {
+        promptId: 'prompt-2',
+        toolCallId: 'call-outside',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [candidate],
+    );
+    expect(probePayloads[0]!.sizeBytes).toBeUndefined();
+    expect(probePayloads[0]!.mimeType).toBeUndefined();
+    expect(probePayloads[0]!.description).toBeUndefined();
+    expect(probePayloads[0]!.metadata).toBeUndefined();
+    expect(row).toMatchObject({
+      revision: 1,
+      size_bytes: 19,
+      sha256: oldSha,
+      content_status: 'available',
+    });
+    expect(updatedEvents).toHaveLength(0);
+
+    // Case 2: chunk ok but upload fails -> row still stays untouched at rev 1 / 19 bytes / oldSha.
+    chunkBehavior = 'ok';
+    failUpload = true;
+    await publisher.publish(
+      {
+        promptId: 'prompt-2',
+        toolCallId: 'call-fail',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [candidate],
+    );
+    expect(row).toMatchObject({
+      revision: 1,
+      size_bytes: 19,
+      sha256: oldSha,
+      content_status: 'available',
+    });
+    expect(updatedEvents).toHaveLength(0);
+
+    // Case 3: upload succeeds -> exactly ONE revision bump (1 -> 2) and ONE updated event.
+    failUpload = false;
+    await publisher.publish(
+      {
+        promptId: 'prompt-2',
+        toolCallId: 'call-ok',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [candidate],
+    );
+    expect(row).toMatchObject({
+      revision: 2,
+      size_bytes: 25,
+      sha256: newSha,
+      content_status: 'available',
+    });
+    expect(updatedEvents).toEqual([
+      { revision: 2, sizeBytes: 25, sha256: newSha },
+    ]);
   });
 });
