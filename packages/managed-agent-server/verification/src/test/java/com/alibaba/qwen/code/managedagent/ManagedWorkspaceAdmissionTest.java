@@ -2495,7 +2495,86 @@ class ManagedWorkspaceAdmissionTest {
                 "session_not_found");
         assertRefused(() -> service.handoverSession(tenant, "actor-a", "key", session, "operator2"),
                 "handover_recipient_forbidden");
+        register(tenant, "ws-b", "storage-b");
+        grant(tenant, "ws-b", "operator2", true);
+        assertHandoverRefusedWithoutMutation(tenant, session, "handover_recipient_forbidden");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "approval, turn_active",
+        "operation, session_context_busy",
+        "queued-input, session_context_busy",
+        "turn-recovery, session_context_busy",
+        "retained-runtime, session_context_busy"
+    })
+    void handoverRefusesUnsettledWork(String state, String expectedCode) {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+
+        switch (state) {
+            case "approval" -> jdbc.update("INSERT INTO ma_session_record (tenant_id,session_id,domain,record_id,"
+                    + "revision,gmt_create,record_kind,state,action_id,action_version,options_json)"
+                    + " VALUES (?,?,'action','approval',1,1,'ACTION','requested','approval',1,?)",
+                    tenant, session, "{\"expiresAt\":" + (System.currentTimeMillis() + 100_000) + "}");
+            case "operation" -> LegacyCwdOperations.seed(jdbc, store, tenant, session, "actor-a", "actor-digest",
+                    "pending-cwd", "digest", "child", 1);
+            case "queued-input" -> jdbc.update("INSERT INTO ma_user_message (tenant_id,session_id,message_id,"
+                    + "sequence_number,revision,actor_id,input_json,state)"
+                    + " VALUES (?,?,'queued-input',1,1,'actor-a','[]','queued')", tenant, session);
+            case "turn-recovery" -> jdbc.update("INSERT INTO ma_turn (tenant_id,session_id,turn_id,prompt_id,"
+                    + "input_json,payload_digest,status,gmt_create,gmt_modified)"
+                    + " VALUES (?,?,'recovery-turn','recovery-prompt','[]','digest','RECOVERY_BLOCKED',1,1)",
+                    tenant, session);
+            case "retained-runtime" -> jdbc.update("INSERT INTO ma_runtime_session (scope_id,runtime_session_id,"
+                    + "tenant_id,workspace_id,workspace_generation,canonical_cwd,capability_digest,isolation_class,"
+                    + "harness_session_id,turn_kind,binding_id,runtime_generation,session_state,record_version,last_active_at)"
+                    + " VALUES (?,'retained',?,'ws-a',1,'/tmp/retained','digest','session',?,"
+                    + "'bootstrap','binding',1,'READY',0,1)", "d".repeat(64), tenant, session);
+            default -> throw new AssertionError("Unrecognized handover fixture " + state);
+        }
+
+        assertHandoverRefusedWithoutMutation(tenant, session, expectedCode);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"private", "shell", "mcp", "child", "parent"})
+    void handoverRefusesOutOfScopeSessions(String shape) {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+
+        switch (shape) {
+            case "private" -> jdbc.update("UPDATE ma_session SET owner_only = TRUE WHERE tenant_id = ? AND session_id = ?",
+                    tenant, session);
+            case "shell", "mcp" -> jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id = ? AND session_id = ?",
+                    "shell".equals(shape) ? WorkspaceToolProfiles.SHELL : WorkspaceToolProfiles.MCP, tenant, session);
+            case "child", "parent" -> {
+                String other = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                        .tenantId(tenant).actorId("actor-a").idempotencyKey("lineage-session").requestDigest("digest")
+                        .agentId("qwen-code").selection(new WorkspaceSelection("ws-a", ".")).build()).sessionId();
+                String parent = "child".equals(shape) ? other : session;
+                String child = "child".equals(shape) ? session : other;
+                jdbc.update("UPDATE ma_session SET parent_session_id = ?, root_session_id = ?,"
+                        + " parent_child_run_id = 'child-run', child_depth = 1 WHERE tenant_id = ? AND session_id = ?",
+                        parent, parent, tenant, child);
+            }
+            default -> throw new AssertionError("Unrecognized handover fixture " + shape);
+        }
+
+        assertHandoverRefusedWithoutMutation(tenant, session, "handover_unsupported");
+    }
+
+    private void assertHandoverRefusedWithoutMutation(String tenant, String session, String code) {
+        assertRefused(() -> service.handoverSession(tenant, "actor-a", "transfer", session, "operator2"), code);
         assertThat(registry.isSessionOwner(tenant, "actor-a", session)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT execution_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isNull();
+        assertThat(jdbc.queryForList("SELECT receipt_key FROM ma_request_receipt WHERE tenant_id = ?"
+                + " AND session_id = ? AND operation = 'HANDOVER_SESSION'", String.class, tenant, session)).isEmpty();
     }
 
     @Test
