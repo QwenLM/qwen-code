@@ -286,6 +286,35 @@ describe('createSharedSessionReaper', () => {
     }
   });
 
+  it('evicts a participant that goes idle without notifyIdle and stops the shared timer on the next tick', async () => {
+    vi.useFakeTimers();
+    const reaper = createSharedSessionReaper({ writeLine: () => {} });
+    let active = true;
+    const reap = vi.fn();
+    const participant: SessionReaperParticipant = {
+      intervalMs: 1_000,
+      idleTimeoutMs: 5_000,
+      hasSessions: () => active,
+      reap,
+    };
+    reaper.register(participant);
+    reaper.notifyActive(participant);
+    expect(reaper.activeCount).toBe(1);
+    expect(reaper.timerActive).toBe(true);
+    expect(vi.getTimerCount()).toBe(1);
+
+    // The owner goes idle without any notify call (e.g. it is shutting down),
+    // so the tick itself is the only thing that can retire the participant.
+    active = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(reap).not.toHaveBeenCalled();
+    expect(reaper.activeCount).toBe(0);
+    expect(reaper.timerActive).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+
+    reaper.dispose();
+  });
+
   it('unrefs every armed interval so an idle daemon can still exit', () => {
     // Fake timers make unref a silent no-op, so stub the factory and observe the
     // call instead of reading ref-ness off the handle.

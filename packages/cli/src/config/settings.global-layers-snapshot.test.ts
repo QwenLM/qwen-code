@@ -668,5 +668,74 @@ describe('Settings global layers snapshot', () => {
         | undefined;
       expect(seedArg?.security?.folderTrust?.enabled).toBe(true);
     });
+
+    it('recomputes the trust-check seed from live resolution after a post-capture home .env edit', () => {
+      const userPath = getUserSettingsPath();
+      const systemDefaultsPath = getSystemDefaultsPath();
+      const homeEnvPath = path.join(path.dirname(userPath), '.env');
+      const saved = process.env['SETTINGS_SNAP_TRUST_SEED_VAR'];
+      delete process.env['SETTINGS_SNAP_TRUST_SEED_VAR'];
+      const files = new Map<string, string>([
+        [
+          systemDefaultsPath,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            security: { folderTrust: { enabled: true } },
+          }),
+        ],
+        [
+          userPath,
+          JSON.stringify({
+            [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+            general: { preferredEditor: '$SETTINGS_SNAP_TRUST_SEED_VAR' },
+          }),
+        ],
+        [homeEnvPath, 'SETTINGS_SNAP_TRUST_SEED_VAR=first\n'],
+      ]);
+      (mockFsExistsSync as Mock).mockImplementation((p: fs.PathLike) =>
+        files.has(String(p)),
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          const hit = files.get(String(p));
+          if (hit === undefined) {
+            throw Object.assign(new Error(`ENOENT: ${String(p)}`), {
+              code: 'ENOENT',
+            });
+          }
+          return hit;
+        },
+      );
+      const seedOf = () =>
+        vi.mocked(isWorkspaceTrusted).mock.calls.at(-1)?.[0] as
+          | Settings
+          | undefined;
+
+      try {
+        const snapshot = readGlobalSettingsLayersSnapshot();
+        loadSettings(MOCK_WORKSPACE_DIR, {
+          skipLoadEnvironment: true,
+          globalLayersSnapshot: snapshot,
+        });
+        // The seed is the whole merged trust-check object, so every value in it
+        // must come from the live resolution pass, not the captured copy.
+        expect(seedOf()?.general?.preferredEditor).toBe('first');
+        expect(seedOf()?.security?.folderTrust?.enabled).toBe(true);
+
+        files.set(homeEnvPath, 'SETTINGS_SNAP_TRUST_SEED_VAR=second\n');
+        loadSettings(MOCK_WORKSPACE_DIR, {
+          skipLoadEnvironment: true,
+          globalLayersSnapshot: snapshot,
+        });
+        expect(seedOf()?.general?.preferredEditor).toBe('second');
+        expect(seedOf()?.security?.folderTrust?.enabled).toBe(true);
+      } finally {
+        if (saved === undefined) {
+          delete process.env['SETTINGS_SNAP_TRUST_SEED_VAR'];
+        } else {
+          process.env['SETTINGS_SNAP_TRUST_SEED_VAR'] = saved;
+        }
+      }
+    });
   });
 });
