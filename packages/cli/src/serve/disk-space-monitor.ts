@@ -318,11 +318,16 @@ export function createDiskSpaceMonitor(
       group.roles.add(target.role);
     }
 
-    const activeDevices = new Set<string>();
+    const attemptedDevices = new Set<string>();
     const mounts: DiskSpaceMountSnapshot[] = [];
 
     for (const [deviceKey, group] of groups) {
       if (disposed) return latest;
+      // Attempted, not necessarily sampled: a still-monitored device keeps its
+      // hysteresis when this tick's probe rejects the read, so a transient EIO
+      // or malformed reading cannot silently clear established warning/
+      // critical state on the next successful tick. Prune only departed targets.
+      attemptedDevices.add(deviceKey);
       let reading: DiskSpaceStatFsReading;
       try {
         reading = await statfsFn(group.probePath);
@@ -382,7 +387,6 @@ export function createDiskSpaceMonitor(
       }
 
       deviceStates.set(deviceKey, state);
-      activeDevices.add(deviceKey);
 
       const level = highestLevel(state.bytes, state.inodes);
       const reason = resolveMountReason(state.bytes, state.inodes);
@@ -417,7 +421,7 @@ export function createDiskSpaceMonitor(
     if (disposed) return latest;
 
     for (const key of deviceStates.keys()) {
-      if (!activeDevices.has(key)) {
+      if (!attemptedDevices.has(key)) {
         deviceStates.delete(key);
       }
     }
@@ -533,6 +537,8 @@ export function createDaemonDiskSpaceMonitor(input: {
 }
 
 function formatBytesSummary(bytes: number): string {
+  // Compact alert precision matching Web Shell's shared `formatDiskBytes`;
+  // duplicated here because the CLI serve graph cannot import Web Shell code.
   const safe = Math.max(0, bytes);
   if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
   if (safe >= 1024 ** 2) return `${Math.round(safe / 1024 ** 2)} MB`;

@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-状态：提案 / 实现中（2026-12-10）。
+状态：已随 #19842 合入（2026-12-10）；合入后评审加固（2026-12-11）。
 
 ## 问题
 
@@ -44,7 +44,7 @@
 
 ### 阈值与滞回
 
-每个挂载点按 `deviceKey` 独立维护字节与 inode 两套三态滞回状态机（`ok` | `warning` | `critical`），每次采样结束后清理已移除设备键：
+每个挂载点按 `deviceKey` 独立维护字节与 inode 两套三态滞回状态机（`ok` | `warning` | `critical`）。每次采样结束后只清理已离开当前目标集合的设备键；探测抛错或返回被拒绝读数的设备保留先前状态，避免瞬态 IO 失败静默清除或降低既有告警：
 
 - **字节空间**（`freeBytes = bavail * bsize`，`totalBytes = blocks * bsize`；`totalBytes <= 0` 或非有限数时跳过该挂载点）：
   - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
@@ -132,6 +132,26 @@
 - 移动端抽屉收起时，顶栏菜单按钮显示琥珀黄或红色角标圆点并附无障碍告警标签；打开抽屉后可看到完整提示条。
 - 点击磁盘警示条打开 `DaemonStatusDialog`，展示本地化「磁盘空间诊断」卡片（含各挂载点路径、角色、字节/inode 读数、阈值与兼容纯 HTTP 的一键复制），并抑制重复的原始 `daemon_disk_*` issue 行。
 - 清理空间跨过滞回退出线后，警示条、移动端角标、诊断卡片与状态 issue 自动清除；省略 `runtime.diskSpace` 的旧版 daemon 行为不受影响。
+
+## 合入后评审加固（2026-12-11）
+
+原始实现已随 #19842 合入。本跟进处理其 APPROVED 评审中的六条非阻塞项：
+
+- 只有设备离开当前目标集合时才清理其逐设备滞回状态；瞬态 `statfs` 异常与被拒绝的 bsize/block 读数不再重置已建立的 warning/critical 状态。
+- bootstrap `/daemon/status` 的错误严重度聚合由专门的 bootstrap app 测试直接覆盖：磁盘危急快照产生 `status: 'error'` 与 `daemon_disk_critical`，健康或缺失快照保持既有仅 warning 启动态。
+- summary 更新但其磁盘快照从未完成首次采样（`sampledAtMs === 0`）时，不再清除 full 报告保留的磁盘 issue 或降低徽章等级；`hadStaleDiskIssue` 与 summary 重推导行过滤都要求真实采样证据。
+- 磁盘告警继续在侧栏提示条、诊断卡片、Runtime 磁盘行和复制文本间共享同一紧凑格式化器；注释明确区分它与内存图表使用的更高精度 `formatBytes`，避免两种独立展示契约意外漂移。
+- 收集目标测试现在覆盖仅带 `live-conversation` provenance 的暂存工作区排除，并断言当 internal runtime 是注册表唯一候选时仍回退绑定工作区。
+- 生产侧零阻断契约现在通过真实 `POST /session`（磁盘危急、默认准入路径）直接验证：创建成功且确实调用 bridge 创建会话。
+
+### 本轮验证计数
+
+- `disk-space-monitor.test.ts`：12 个用例，包括两条瞬态探测滞回用例，以及 provenance-only internal 工作区排除与回退。
+- `run-qwen-serve.bootstrap-disk-status.test.ts`：2 个 bootstrap 聚合用例（危急升级与仅 warning 非回归）。
+- `server-default-bridge-wiring.test.ts`：21 个用例，包括磁盘危急且走默认准入路径时的真实会话创建。
+- `daemon-disk-copy.test.ts`：4 个用例，包括提示条、Runtime 值与复制诊断共用格式化器的一致性断言。
+- `DaemonStatusDialog.test.tsx`：81 个用例，包括未采样快照判别用例与更晚且真正完成采样的恢复对照臂。
+- 生产变异见证：恢复为仅成功采样记录 attempted 后，两条滞回用例分别以 `warning -> ok` 和 `critical -> warning` 失败；把 bootstrap 严重度退化为仅 runtime 失败后，危急升级用例失败；移除未采样保护后出现假恢复；移除 internal provenance 析取后暂存工作区候选被错误采入。
 
 ## 开放问题
 

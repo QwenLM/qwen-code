@@ -328,6 +328,71 @@ describe('createDiskSpaceMonitor', () => {
     expect(s3.level).toBe('ok');
     monitor.dispose();
   });
+
+  it('preserves hysteresis across a transient probe failure for a device still monitored', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 2 * GIB;
+    let failure: Error | undefined;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev: 1 }),
+      statfs: async () => {
+        if (failure) throw failure;
+        return statFsBytes(freeBytes, 200 * GIB);
+      },
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+
+    // One transient EIO must not restart hysteresis at ok for a device that is
+    // still part of the target set, even though that tick omits its reading.
+    failure = Object.assign(new Error('EIO'), { code: 'EIO' });
+    await monitor.refresh();
+    failure = undefined;
+
+    // 5.5 GiB is inside [warnEnter, warnExit): only an already-established
+    // warning survives; a reset state would read ok here.
+    freeBytes = 5.5 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('warning');
+    expect(afterRecovery.mounts[0]?.level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('preserves critical level across a rejected reading and does not downgrade to warning', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 500 * 1024 ** 2;
+    let rejection: Error | undefined;
+    let invalidReading = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev: 1 }),
+      statfs: async () => {
+        if (rejection) throw rejection;
+        if (invalidReading) {
+          return { bsize: 0, blocks: 0, bavail: 0, files: 0, ffree: 0 };
+        }
+        return statFsBytes(freeBytes, 200 * GIB);
+      },
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    // The bsize/blocks guard takes the same skip path as a thrown EIO.
+    invalidReading = true;
+    await monitor.refresh();
+    invalidReading = false;
+
+    // 1.2 GiB is inside [critExit, warnEnter): a preserved critical state stays
+    // critical; wiping it would restart at ok and report warning instead.
+    freeBytes = 1.2 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('critical');
+    expect(afterRecovery.mounts[0]?.level).toBe('critical');
+    monitor.dispose();
+  });
 });
 
 describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
@@ -338,6 +403,12 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
       fallbackWorkspaceCwd: '/fallback',
       getWorkspaces: () => [
         { workspaceCwd: '/internal/live', internal: true },
+        // Provenance-only live-conversation candidate: carries no `internal`
+        // flag, so this exercises the isInternalWorkspaceRuntime disjunct.
+        {
+          workspaceCwd: '/internal/provenance',
+          provenance: 'live-conversation',
+        },
         { workspaceCwd: '/repo/one', internal: false },
         { workspaceCwd: '/repo/two' },
       ],
@@ -356,6 +427,27 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
       getWorkspaces: () => [{ workspaceCwd: '/internal/live', internal: true }],
     });
     expect(withFallback).toEqual([
+      { path: '/home/u/.qwen', role: 'qwen_home' },
+      { path: '/fallback', role: 'workspace' },
+      { path: '/tmp', role: 'tmpdir' },
+    ]);
+
+    const provenanceOnlyFallback = collectDaemonDiskSpaceTargets({
+      qwenHomeDir: '/home/u/.qwen',
+      tmpDir: '/tmp',
+      fallbackWorkspaceCwd: '/fallback',
+      // Registry candidates keep provenance rather than an internal flag;
+      // excluding them must still allow the bound-workspace fallback.
+      getWorkspaceRegistry: () => ({
+        listAll: () => [
+          {
+            workspaceCwd: '/internal/only',
+            provenance: 'live-conversation',
+          },
+        ],
+      }),
+    });
+    expect(provenanceOnlyFallback).toEqual([
       { path: '/home/u/.qwen', role: 'qwen_home' },
       { path: '/fallback', role: 'workspace' },
       { path: '/tmp', role: 'tmpdir' },

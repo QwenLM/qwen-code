@@ -170,4 +170,21 @@ describe('daemon-disk-copy', () => {
     expect(text).toContain('[warning:bytes] /home/dev (qwen_home, workspace)');
     expect(text).toContain('paths: /home/dev/.qwen, /home/dev/repo');
   });
+
+  it('uses one compact formatter across the strip, runtime row, and copied diagnostics', () => {
+    // All disk-facing surfaces share the same rounded MB / 1-decimal GB
+    // presentation; a future change must update these together rather than
+    // showing two precisions for the same value on one dialog.
+    const snapshot = sampleSnapshot();
+    const formatted = formatDiskBytes(snapshot.mounts[0]!.freeBytes);
+    expect(formatted).toBe('2.1 GB');
+    expect(formatDiskStripSummary(snapshot, 'en')?.label).toContain(formatted);
+    expect(formatDiskRuntimeValue(snapshot, 'en')).toContain(formatted);
+    expect(formatDiskDiagnosticsText(snapshot)).toContain(formatted);
+
+    const mbBytes = 420 * MIB + 256 * 1024;
+    // Alert text deliberately rounds MB instead of the memory chart's one
+    // decimal place (420.3 MB), keeping strip and copied text identical.
+    expect(formatDiskBytes(mbBytes)).toBe('420 MB');
+  });
 });

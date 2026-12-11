@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Proposed / Implementing (2026-12-10).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening (2026-12-11).
 
 ## Problem
 
@@ -44,7 +44,7 @@ Web Shell currently alerts the user in the top-left sidebar when the daemon is C
 
 ### Thresholds & Hysteresis
 
-Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey` (pruning vanished device keys after each tick):
+Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey`. After each tick, only devices that left the current target set are pruned; a device whose probe throws or returns a rejected reading keeps its prior state, so transient IO failures cannot silently clear or downgrade established alerts:
 
 - **Bytes** (`freeBytes = bavail * bsize`, `totalBytes = blocks * bsize`; skipped if `totalBytes <= 0` or non-finite):
   - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
@@ -132,6 +132,26 @@ Each mount independently tracks byte state and inode state (`ok` | `warning` | `
 - When the mobile drawer is closed, the top-bar menu button displays an amber or red corner dot with an accessible alert label; opening the drawer reveals the full strip.
 - Clicking the disk strip opens `DaemonStatusDialog` showing the localized Disk Space Diagnostics card with per-mount paths, roles, byte/inode figures, thresholds, and working plain-HTTP clipboard copy, while suppressing duplicate raw `daemon_disk_*` issue rows.
 - Recovery past hysteresis exits clears the strip, badge, diagnostics card, and status issue automatically; older daemons omitting `runtime.diskSpace` remain unaffected.
+
+## Post-merge Review Hardening (2026-12-11)
+
+The original implementation landed in #19842. Its six approved non-blocking review items are addressed in this follow-up:
+
+- Per-device hysteresis is now pruned only when a device leaves the target set; transient `statfs` exceptions and rejected bsize/block readings no longer reset established warning/critical state.
+- The bootstrap `/daemon/status` error-severity rollup is covered directly by a dedicated bootstrap app test: a critical disk snapshot produces `status: 'error'` and `daemon_disk_critical`, while a healthy or missing snapshot preserves the existing warning-only startup state.
+- A fresher summary whose disk snapshot has never completed its first sample (`sampledAtMs === 0`) can no longer clear a retained full-report disk issue or downgrade its badge; `hadStaleDiskIssue` and the summary re-derived row filter both require real sampling evidence.
+- Disk alerting intentionally shares one compact formatter across the sidebar strip, diagnostics card, Runtime disk row, and copied text. Comments explicitly distinguish it from the memory chart's more precise `formatBytes`, avoiding accidental drift between the two distinct presentation contracts.
+- Collection tests now exclude provenance-only `live-conversation` scratch workspaces and assert that the bound-workspace fallback still applies when such an internal runtime is the only registry candidate.
+- The producer-side advisory contract is now exercised through an actual `POST /session` against a default admission app reporting critical disk pressure; creation succeeds and the bridge spawn is called.
+
+### Follow-up validation counts
+
+- `disk-space-monitor.test.ts`: 12 tests, including two transient-probe hysteresis cases and provenance-only internal workspace exclusion with fallback.
+- `run-qwen-serve.bootstrap-disk-status.test.ts`: 2 bootstrap rollup tests (critical promotion and warning-only non-regression).
+- `server-default-bridge-wiring.test.ts`: 21 tests, including actual session creation under a critical disk snapshot with load admission enabled on its default path.
+- `daemon-disk-copy.test.ts`: 4 tests, including a shared-formatter consistency assertion across the strip, runtime value, and copied diagnostics.
+- `DaemonStatusDialog.test.tsx`: 81 tests, including the never-sampled snapshot discriminator and a fresher, genuinely sampled recovery arm.
+- Production mutation witnesses: restoring successful-sample-only pruning kills both hysteresis tests with `warning -> ok` and `critical -> warning`; collapsing bootstrap severity to runtime-failure alone kills the critical promotion test; removing the never-sampled protections produces the false all-clear; dropping the internal-provenance disjunct exposes the scratch workspace candidate.
 
 ## Open Questions
 

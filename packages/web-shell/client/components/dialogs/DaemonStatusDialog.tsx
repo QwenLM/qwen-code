@@ -138,6 +138,10 @@ function formatBytes(bytes: number): string {
   // Adaptive unit: sub-MB windows (idle-pipe keep-alive traffic) would read a
   // misleading "0.0 MB", so drop to KB/B and show a nonzero value. RSS/heap are
   // always ≥ 1 MB, so those charts stay in MB/GB unchanged.
+  // Chart-oriented precision (2 decimal GB, 1 decimal MB) intentionally differs
+  // from the compact alert-facing `formatDiskBytes` in daemon-disk-copy.ts
+  // (1 decimal GB, rounded MB) used by the Disk space row below; aligning these
+  // values would change the established memory-chart formatting.
   const kb = bytes / 1024;
   if (kb < 1) return `${Math.round(bytes)} B`;
   const mb = kb / 1024;
@@ -1389,6 +1393,10 @@ function DaemonStatusDialogInner({
   const hadStaleDiskIssue =
     liveDiskSpace?.enabled === true &&
     liveDiskSpace.level === 'ok' &&
+    // Before its first completed tick the monitor reports enabled/level ok
+    // with sampledAtMs 0, which is not recovery evidence: retain the cached
+    // full-report disk rows until a real sample says healthy.
+    liveDiskSpace.sampledAtMs > 0 &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
   // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
@@ -1421,9 +1429,17 @@ function DaemonStatusDialogInner({
       return baseDisplayedIssues;
     }
     return [
-      ...baseDisplayedIssues.filter(
-        (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
-      ),
+      ...baseDisplayedIssues.filter((issue) => {
+        if (!SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code)) return true;
+        // A fresh summary before the first disk sample is not evidence that
+        // recovery happened, so unlike other runtime rows these disk rows
+        // must stay visible alongside the stale full report.
+        return (
+          liveDiskSpace?.enabled === true &&
+          liveDiskSpace.sampledAtMs === 0 &&
+          isDiskIssueCode(issue.code)
+        );
+      }),
       ...overloadReport.issues.filter(
         (issue) =>
           issue.code !== 'system_overloaded' &&

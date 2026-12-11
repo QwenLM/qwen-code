@@ -3946,4 +3946,105 @@ describe('DaemonStatusDialog', () => {
       container.querySelector('[role="status"]')?.getAttribute('aria-label'),
     ).toContain('正常');
   });
+
+  it('does not treat a never-sampled disk snapshot as recovery evidence', async () => {
+    const neverSampledDisk = {
+      enabled: true,
+      level: 'ok' as const,
+      sampledAtMs: 0,
+      mounts: [],
+    };
+    // Read the retained issue row on the Diagnostics tab; Overview only
+    // carries summary cards and cannot witness row suppression.
+    const staleIssue = {
+      code: 'daemon_disk_critical',
+      severity: 'error' as const,
+      message: 'Disk space critically low on /home/dev (420 MB free).',
+    };
+    fullState = {
+      report: {
+        ...fullReport,
+        generatedAt: '2026-12-10T08:00:00.000Z',
+        status: 'error',
+        issues: [staleIssue],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-10T08:01:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          diskSpace: neverSampledDisk,
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderView = (key = 1) => {
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog
+                initialTab="diagnostics"
+                tabRequestKey={key}
+              />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    };
+    renderView(1);
+
+    // Before its first completed sample the monitor only has an initial
+    // ok/0 snapshot: that cannot clear a real full-report critical reading.
+    expect(container.textContent).toContain(staleIssue.message);
+    expect(
+      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+    ).toContain('Error');
+
+    // The only thing changing here is a real completed sample timestamp; that
+    // is the evidence required to clear the stale row and downgrade the badge.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        // A fresher summary AND a completed sample are both required; changing
+        // only sampledAtMs would leave the full report as the fresher source.
+        generatedAt: '2026-12-10T08:02:00.000Z',
+        runtime: {
+          ...summaryReport.runtime,
+          diskSpace: {
+            ...neverSampledDisk,
+            sampledAtMs: Date.parse('2026-12-10T08:02:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    act(() => {
+      root!.unmount();
+    });
+    container!.remove();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    renderView(2);
+    expect(container.textContent).not.toContain(staleIssue.message);
+    expect(
+      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+    )
+      // Other retained full-only warnings are independent of the recovered
+      // disk reading and must still downgrade the badge from critical Error.
+      .toContain('Warning');
+  });
 });

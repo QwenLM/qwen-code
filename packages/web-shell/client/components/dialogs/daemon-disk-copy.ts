@@ -64,6 +64,10 @@ function ltr(value: string): string {
 }
 
 export function formatDiskBytes(bytes: number): string {
+  // One compact alert formatter shared by the sidebar strip, diagnostic card,
+  // Runtime disk row, and copied text (1 decimal GB, rounded MB). Its precision
+  // intentionally differs from DaemonStatusDialog's chart-oriented
+  // `formatBytes` (2 decimal GB, 1 decimal MB) used for memory figures.
   const safe = Number.isFinite(bytes) && bytes > 0 ? bytes : 0;
   if (safe >= 1024 ** 4) return `${(safe / 1024 ** 4).toFixed(1)} TB`;
   if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
