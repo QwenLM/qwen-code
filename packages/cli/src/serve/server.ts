@@ -304,11 +304,9 @@ import {
   type TotalSessionAdmissionSnapshot,
 } from './total-session-admission.js';
 import {
-  createLoadAdmissionMonitor,
-  DISABLED_LOAD_ADMISSION_SNAPSHOT,
-  type LoadAdmissionMonitor,
-  type LoadAdmissionSnapshot,
-} from './load-admission.js';
+  createServeHealthMonitors,
+  type ServeHealthMonitorDeps,
+} from './server/health-monitors.js';
 import {
   sendBridgeError as sendBridgeErrorResponse,
   sendPermissionVoteError as sendPermissionVoteErrorResponse,
@@ -623,16 +621,11 @@ function getRuntimeEffectiveEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-export interface ServeAppDeps {
+export interface ServeAppDeps extends ServeHealthMonitorDeps {
   managedLocalWeb?: ManagedLocalWebOptions;
   restartForUpdate?: (launcher: string) => Promise<void>;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
-  /**
-   * Load-monitor factory; tests inject a stub so constructing an app does
-   * not leak a real host sampler (histogram + interval) per test app.
-   */
-  createLoadAdmissionMonitor?: () => LoadAdmissionMonitor;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -759,7 +752,6 @@ export interface ServeAppDeps {
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
-  getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   managedChildProcesses?: {
     registry: ProcessRegistry;
@@ -837,6 +829,7 @@ export interface ServeAppDeps {
    * wiring is assertable on headless hosts too.
    */
   localTerminalOpenAvailable?: boolean;
+  gitWorkspaceCloneAvailable?: boolean;
   /**
    * Reverse tool channel (issue #5626, Phase 2). Shared sender registry that
    * bridges the daemon WS (per-connection `ClientMcpRegistrar`) and the ACP
@@ -1300,6 +1293,9 @@ export function createServeApp(
   // registered, so enabling it for the first time still needs a
   // daemon restart — the setting keeps `requiresRestart: true` for that case.
   let standaloneSessionsAvailable = false;
+  const gitWorkspaceCloneAvailable =
+    deps.createWorkspaceRuntime !== undefined &&
+    (deps.gitWorkspaceCloneAvailable ?? isGitAvailable());
   const { languageCodes, currentServeFeatures, invalidateServeFeaturesCache } =
     createServeFeatures({
       opts,
@@ -1427,17 +1423,12 @@ export function createServeApp(
               deps.managedScratchRoot!.canonicalRoot,
             ),
           ),
-      gitWorkspaceCloneAvailable:
-        deps.createWorkspaceRuntime !== undefined && isGitAvailable(),
+      gitWorkspaceCloneAvailable,
       // `realtime_voice` keeps meaning "a native Host can attach": shipped
-      // clients answer it with a macOS install prompt.
-      realtimeVoiceEnabled: () =>
-        liveNativeHostAvailable &&
-        (app.locals as { liveVoiceEnabled?: boolean }).liveVoiceEnabled ===
-          true,
-      realtimeVoiceWebEnabled: () =>
-        (app.locals as { liveVoiceEnabled?: boolean }).liveVoiceEnabled ===
-        true,
+      // clients answer it with a macOS install prompt. `appLocals` also feeds
+      // dynamic capabilities installed after boot (e.g. `session_pr_refresh`).
+      appLocals: app.locals,
+      liveNativeHostAvailable,
       standaloneSessionsAvailable: () => standaloneSessionsAvailable,
       acpHttpEnabled: acpHttpEnabledAtBoot,
       workspaceRuntimeRemovalAvailable:
@@ -1542,18 +1533,21 @@ export function createServeApp(
   const managedLocalJava = deps.managedLocalWeb
     ? parseManagedLocalJavaUrl(deps.managedLocalWeb.javaUrl)
     : undefined;
-  const loadAdmissionMonitor =
-    !deps.bridge && !injectedWorkspaceRegistry && opts.loadAdmission !== false
-      ? (deps.createLoadAdmissionMonitor ?? createLoadAdmissionMonitor)()
-      : undefined;
+  const healthMonitors = createServeHealthMonitors(
+    !deps.bridge && !injectedWorkspaceRegistry,
+    opts.loadAdmission !== false,
+    deps,
+    app.locals,
+    boundWorkspace,
+  );
   const totalSessionAdmission =
     !deps.bridge && !injectedWorkspaceRegistry
       ? createTotalSessionAdmissionController({
           maxTotalSessions: opts.maxTotalSessions,
           getBridges: () =>
             defaultBridgeForAdmission ? [defaultBridgeForAdmission] : [],
-          ...(loadAdmissionMonitor
-            ? { loadAdmission: loadAdmissionMonitor }
+          ...(healthMonitors.loadAdmission
+            ? { loadAdmission: healthMonitors.loadAdmission }
             : {}),
         })
       : undefined;
@@ -1681,7 +1675,7 @@ export function createServeApp(
         clientMcpSender: clientMcpSenderRegistry.lookup,
       });
   } catch (error) {
-    loadAdmissionMonitor?.dispose();
+    healthMonitors.dispose();
     throw error;
   }
   if (!injectedWorkspaceRegistry && !deps.bridge) {
@@ -3102,10 +3096,8 @@ export function createServeApp(
     getSlowRoutes: deps.getSlowRoutes,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
-    getLoadAdmissionSnapshot:
-      deps.getLoadAdmissionSnapshot ??
-      (() =>
-        loadAdmissionMonitor?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
+    getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -3601,10 +3593,9 @@ export function createServeApp(
   });
 
   // Dynamic workspace registration.
-  const workspaceGitCloner =
-    deps.createWorkspaceRuntime !== undefined && isGitAvailable()
-      ? createWorkspaceGitCloner()
-      : undefined;
+  const workspaceGitCloner = gitWorkspaceCloneAvailable
+    ? createWorkspaceGitCloner()
+    : undefined;
   const workspaceManagementHandle = registerWorkspaceManagementRoutes(app, {
     maxRegisteredWorkspaces,
     workspaceRegistry,
@@ -3967,10 +3958,7 @@ export function createServeApp(
     },
     mutate,
     sendBridgeError,
-    getLoadAdmissionSnapshot:
-      deps.getLoadAdmissionSnapshot ??
-      (() =>
-        loadAdmissionMonitor?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
+    getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
@@ -4891,10 +4879,9 @@ export function createServeApp(
     ]);
   };
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
-  if (loadAdmissionMonitor) {
-    const monitor = loadAdmissionMonitor;
+  if (healthMonitors.loadAdmission || healthMonitors.diskSpace) {
     serveAppLifecycle.addAppDrain(async () => {
-      monitor.dispose();
+      healthMonitors.dispose();
     });
   }
   if (drainHostedHarness) {

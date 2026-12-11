@@ -5,6 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
+import type { InputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
 import type {
   DaemonAgentMutationResult,
   DaemonAuthProviderId,
@@ -142,11 +143,28 @@ export interface ResourceResult<T> extends ResourceState<T> {
 
 // ── Workspace Provider ──────────────────────────────────────────────
 
+/**
+ * Pre-fetched `/capabilities` snapshot supplied by an embedding host to skip
+ * the initial mount request while keeping subsequent refreshes live.
+ */
+export interface DaemonInitialCapabilities {
+  /** Daemon base URL that produced `data` (normalized before comparison). */
+  baseUrl: string;
+  /** Raw `GET /capabilities` payload returned by that daemon. */
+  data: DaemonCapabilities;
+}
+
 export interface DaemonWorkspaceProviderProps {
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
   autoConnect?: boolean;
+  /**
+   * Synchronous, one-shot `/capabilities` snapshot used to bootstrap the
+   * initial mount for the matching `baseUrl` without waiting on a Promise or
+   * blocking subsequent live refreshes.
+   */
+  initialCapabilities?: DaemonInitialCapabilities;
   sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When
@@ -583,15 +601,18 @@ export type DaemonAutofixPrWatchBatchEntry =
 /** Input history kinds persisted per workspace on the daemon. */
 export type DaemonInputHistoryKind = 'prompt' | 'shell';
 
+/** Authoritative snapshot returned by workspace input-history endpoints. */
+export interface DaemonInputHistorySnapshot {
+  kind: DaemonInputHistoryKind;
+  entries: string[];
+  items?: InputHistoryItem[];
+  revision: string;
+}
+
 /** Result of `GET /workspace/input-history` (or workspace-qualified). */
 export type DaemonInputHistoryResult =
   | { notModified: true }
-  | {
-      notModified: false;
-      kind: DaemonInputHistoryKind;
-      entries: string[];
-      revision: string;
-    };
+  | ({ notModified: false } & DaemonInputHistorySnapshot);
 
 /** One entry of a Channel's event journal (`GET .../channels/events`). */
 export type DaemonChannelEventEntry = DaemonChannelEvent;
@@ -896,7 +917,17 @@ export interface DaemonWorkspaceActions
     kind: DaemonInputHistoryKind;
     entry: string;
     workspaceId?: string;
+    recordUsage?: boolean;
   }): Promise<void>;
+  setInputHistoryPinned?(opts: {
+    entry: string;
+    pinned: boolean;
+    workspaceId?: string;
+  }): Promise<DaemonInputHistorySnapshot>;
+  deleteInputHistoryEntry?(opts: {
+    entry: string;
+    workspaceId?: string;
+  }): Promise<DaemonInputHistorySnapshot>;
 
   /** The provider workspace's Channel event journal, newest last. A scoped
    * workspace reads its own through its client. */

@@ -56,6 +56,13 @@ export default defineConfig({
           '../acp-bridge/src/session-source.ts',
         ),
       },
+      {
+        find: '@qwen-code/acp-bridge/ndJsonStream',
+        replacement: path.resolve(
+          __dirname,
+          '../acp-bridge/src/ndJsonStream.ts',
+        ),
+      },
     ],
   },
   test: {
