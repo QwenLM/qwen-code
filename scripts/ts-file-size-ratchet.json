@@ -1,6 +1,6 @@
 {
   "largeFileThreshold": 5000,
-  "globalMaxLines": 31414,
+  "globalMaxLines": 31354,
   "pins": {
     "packages/acp-bridge/src/session-control-plane.ts": 18396,
     "packages/channels/base/src/ChannelBase.ts": 8599,
@@ -13,7 +13,7 @@
     "packages/cli/src/serve/acp-http/dispatch.ts": 6755,
     "packages/cli/src/serve/hosted-workspace-tool-turn.ts": 11186,
     "packages/cli/src/serve/routes/session.ts": 14212,
-    "packages/cli/src/serve/run-qwen-serve.ts": 12343,
+    "packages/cli/src/serve/run-qwen-serve.ts": 11878,
     "packages/cli/src/serve/server.ts": 5001,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
     "packages/cli/src/ui/hooks/use-llm-stream.ts": 8587,
@@ -21,7 +21,6 @@
     "packages/core/src/core/client.ts": 6915,
     "packages/core/src/core/coreToolScheduler.ts": 9591,
     "packages/core/src/core/llm-chat.ts": 8530,
-    "packages/core/src/extension/extensionManager.ts": 5003,
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
     "packages/core/src/services/chatRecordingService.ts": 5912,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
@@ -31,7 +30,7 @@
     "packages/core/src/tools/shell.ts": 7311,
     "packages/sdk-typescript/src/daemon/DaemonClient.ts": 11149,
     "packages/sdk-typescript/src/daemon/types.ts": 6991,
-    "packages/web-shell/client/App.tsx": 31414,
+    "packages/web-shell/client/App.tsx": 31354,
     "packages/web-shell/client/components/ChatEditor.tsx": 6100,
     "packages/web-shell/client/components/MessageList.tsx": 7324,
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5751,
