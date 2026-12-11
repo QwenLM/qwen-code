@@ -22,7 +22,7 @@ import type {
   WorkflowRunCompletionCallback,
 } from '@qwen-code/qwen-code-core';
 import type { CLIMessage, CLIUserMessage } from './nonInteractive/types.js';
-import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
+import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import {
   executeToolCall,
   isTelemetrySdkInitialized,
@@ -6964,44 +6964,26 @@ describe('runNonInteractive', () => {
 
     it('adds the retry directive when a call fails validation three rounds in a row', async () => {
       setupMetricsMock();
-      const probe = new MockTool({
-        name: 'fetch_probe',
-        params: {
-          type: 'object',
-          properties: { url: { type: 'string' } },
-          required: ['url'],
-          additionalProperties: false,
-        },
-      });
-      vi.mocked(mockToolRegistry.getTool).mockReturnValue(probe);
-      mockToolRegistry.ensureTool = vi.fn().mockResolvedValue(probe);
-      Object.assign(mockConfig, {
-        getMessageBus: () => undefined,
-        getDisableAllHooks: () => true,
-      });
-      mockLlmClient.sendMessageStream
-        .mockReturnValueOnce(
-          createStreamFromEvents(toolCallEvents(['r-1'], 'fetch_probe', 'p-r')),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents(toolCallEvents(['r-2'], 'fetch_probe', 'p-r')),
-        )
-        .mockReturnValueOnce(
-          createStreamFromEvents(toolCallEvents(['r-3'], 'fetch_probe', 'p-r')),
-        )
-        .mockReturnValueOnce(createStreamFromEvents(finishTurn));
-
-      await runNonInteractive(mockConfig, mockSettings, 'fetch it', 'p-r');
-
-      const sent = mockLlmClient.sendMessageStream.mock.calls.map(([message]) =>
-        JSON.stringify(message),
+      const tool = new ReadFileTool(mockConfig);
+      vi.mocked(mockToolRegistry.getTool).mockReturnValue(tool);
+      mockToolRegistry.ensureTool = vi.fn().mockResolvedValue(tool);
+      mockConfig.getMessageBus = () => undefined;
+      mockConfig.getDisableAllHooks = () => true;
+      for (const id of ['r-1', 'r-2', 'r-3']) {
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
+          createStreamFromEvents(toolCallEvents([id], tool.name, 'p-r')),
+        );
+      }
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents(finishTurn),
       );
-      expect(sent.map((m) => m.includes('RETRY LOOP DETECTED'))).toEqual([
-        false,
-        false,
-        false,
-        true,
-      ]);
+
+      await runNonInteractive(mockConfig, mockSettings, 'read it', 'p-r');
+
+      const warned = mockLlmClient.sendMessageStream.mock.calls.map(
+        ([message]) => JSON.stringify(message).includes('RETRY LOOP DETECTED'),
+      );
+      expect(warned).toEqual([false, false, false, true]);
     });
 
     it('degrades a malformed string-arguments envelope without throwing', async () => {
