@@ -2189,7 +2189,9 @@ describe('App session callbacks', () => {
     // depends on instead. Without `listContainerRef` the component silently
     // renders the expanded list inside its own root and no browser-free test
     // would notice.
-    const slot = testState.latestTaskChipsListContainerRef?.current;
+    // `?? null` matters: `expect(undefined).not.toBeNull()` passes, so without
+    // it a dropped prop would crash on the next line instead of failing here.
+    const slot = testState.latestTaskChipsListContainerRef?.current ?? null;
     expect(slot).not.toBeNull();
     expect(slot!.nextElementSibling).toBe(row);
     expect(row!.contains(slot!)).toBe(false);
