@@ -625,9 +625,10 @@ describe('purgeSingleScopeOrphans', () => {
     router: unknown,
     overrides: Record<string, unknown> = {},
     bridge: unknown = {},
+    name = 'test-bot',
   ): QQChannelInstance {
     return new QQChannel(
-      'test-bot',
+      name,
       {
         type: 'qq',
         token: '',
@@ -2117,20 +2118,34 @@ describe('purgeSingleScopeOrphans', () => {
     expect(records[1].routes[0].sessionId).toBe('user-era-1');
   });
 
-  it('caps the rescue file at MAX_PURGE_RECORDS, dropping the oldest record', () => {
-    const cap = (QQChannel as unknown as { MAX_PURGE_RECORDS: number })
-      .MAX_PURGE_RECORDS;
-    // Seed exactly at the cap: the next purge appends one more, so the oldest
-    // record must roll off and the new record must survive as the last entry.
-    const prior = Array.from({ length: cap }, (_v, i) => ({
+  it('keeps the last 20 purges per channel and preserves untagged records', () => {
+    // Both names map to the same file. Only qa:pilot is at its limit.
+    const prior = Array.from({ length: 20 }, (_v, i) => ({
+      channelName: 'qa:pilot',
       purgedAt: new Date(i).toISOString(),
       sessionScope: 'thread',
       routes: [{ kind: 'user', sessionId: `prior-${i}` }],
     }));
-    const files = new Map<string, string>([
+    const legacy = { routes: [{ sessionId: 'legacy' }] };
+    const sibling = {
+      channelName: 'qa_pilot',
+      routes: [{ sessionId: 'other' }],
+    };
+    const path = join(
+      '/tmp/test-qwen',
+      'channels',
+      'qa_pilot-sessions-purged.json',
+    );
+    const files = new Map([
       [
-        join('/tmp/test-qwen', 'channels', 'test-bot-sessions-purged.json'),
-        JSON.stringify(prior),
+        path,
+        JSON.stringify([
+          legacy,
+          prior[0],
+          prior[1],
+          sibling,
+          ...prior.slice(2),
+        ]),
       ],
     ]);
     vi.mocked(writeFileSync).mockImplementation(((
@@ -2155,26 +2170,33 @@ describe('purgeSingleScopeOrphans', () => {
     const router = {
       getAll: () => [
         {
-          key: 'test-bot:u1:c1',
+          key: 'qa:pilot:u1:c1',
           sessionId: 'user-era-1',
-          target: { channelName: 'test-bot', senderId: 'u1', chatId: 'c1' },
+          target: { channelName: 'qa:pilot', senderId: 'u1', chatId: 'c1' },
         },
       ],
       removeSessionId,
     };
-    callPurge(makeChannelWithRouter(router, { purgeLegacySessions: true }));
-
-    const records = JSON.parse(
-      files.get(
-        join('/tmp/test-qwen', 'channels', 'test-bot-sessions-purged.json'),
-      ) as string,
-    ) as Array<{ routes: Array<{ sessionId: string }> }>;
-    expect(records).toHaveLength(cap);
-    expect(records[0].routes[0].sessionId).toBe('prior-1');
-    expect(records.at(-1)!.routes[0].sessionId).toBe('user-era-1');
-    expect(records.some((r) => r.routes[0].sessionId === 'prior-0')).toBe(
-      false,
+    callPurge(
+      makeChannelWithRouter(
+        router,
+        { purgeLegacySessions: true },
+        {},
+        'qa:pilot',
+      ),
     );
+
+    const records: unknown[] = JSON.parse(files.get(path) as string);
+    expect(records.slice(0, -1)).toEqual([
+      legacy,
+      prior[1],
+      sibling,
+      ...prior.slice(2),
+    ]);
+    expect(records.at(-1)).toMatchObject({
+      channelName: 'qa:pilot',
+      routes: [{ sessionId: 'user-era-1' }],
+    });
   });
 });
 
