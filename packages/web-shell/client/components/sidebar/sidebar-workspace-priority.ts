@@ -124,20 +124,31 @@ export function buildSecondaryPinnedQueries(
   }));
 }
 
+/**
+ * Snapshots are positional against *their own* queries, never against a
+ * separately ordered workspace list, so the owning cwd is read off the query.
+ *
+ * Coverage is decided per workspace: a sidebar that also lists a workspace
+ * live-state cannot cover (Live Conversations, an untrusted entry) must still
+ * dedupe the covered ones instead of falling back for the whole list.
+ */
 export function selectSecondaryPinnedWorkspaceCwds(
-  secondaryWorkspaceCwds: readonly string[],
-  secondaryActiveSnapshots: readonly SessionCatalogSnapshot[],
-  liveStateEnabled: boolean,
+  activeQueries: readonly SessionCatalogQuery[],
+  activeSnapshots: readonly SessionCatalogSnapshot[],
+  liveStateWorkspaceCwds: ReadonlySet<string>,
 ): string[] {
-  if (!liveStateEnabled) return [...secondaryWorkspaceCwds];
-  const truncatedCwds: string[] = [];
-  for (let i = 0; i < secondaryWorkspaceCwds.length; i += 1) {
-    const page = secondaryActiveSnapshots[i]?.page;
-    if (page && (page.nextCursor !== undefined || page.truncated === true)) {
-      truncatedCwds.push(secondaryWorkspaceCwds[i]!);
+  const cwds: string[] = [];
+  activeQueries.forEach((query, index) => {
+    if (!liveStateWorkspaceCwds.has(query.workspaceCwd)) {
+      cwds.push(query.workspaceCwd);
+      return;
     }
-  }
-  return truncatedCwds;
+    const page = activeSnapshots[index]?.page;
+    if (page && (page.nextCursor !== undefined || page.truncated === true)) {
+      cwds.push(query.workspaceCwd);
+    }
+  });
+  return cwds;
 }
 
 export interface LoadedActivityAttentionInput {

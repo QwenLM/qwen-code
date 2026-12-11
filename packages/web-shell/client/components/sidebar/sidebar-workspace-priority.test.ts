@@ -102,6 +102,10 @@ describe('sidebar-workspace-priority', () => {
 
   it('omits secondary pinned queries on live-state daemons unless the active page is truncated', () => {
     const cwds = ['/work/a', '/work/b', '/work/c', '/work/d'];
+    const queries = buildSecondaryActiveQueries(cwds, {
+      sortBy: 'recencyAt',
+      organizationEnabled: true,
+    });
     const snapshots: SessionCatalogSnapshot[] = [
       { loading: false, stale: false, page: { sessions: [] } },
       {
@@ -117,19 +121,125 @@ describe('sidebar-workspace-priority', () => {
       { loading: true, stale: true, page: undefined },
     ];
 
-    expect(selectSecondaryPinnedWorkspaceCwds(cwds, snapshots, true)).toEqual([
-      '/work/b',
-      '/work/c',
-    ]);
-    expect(selectSecondaryPinnedWorkspaceCwds(cwds, snapshots, false)).toEqual(
-      cwds,
-    );
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(queries, snapshots, new Set(cwds)),
+    ).toEqual(['/work/b', '/work/c']);
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(queries, snapshots, new Set()),
+    ).toEqual(cwds);
     expect(
       buildSecondaryPinnedQueries(
-        selectSecondaryPinnedWorkspaceCwds(cwds, snapshots, true),
+        selectSecondaryPinnedWorkspaceCwds(queries, snapshots, new Set(cwds)),
         'default',
       ).map((q) => q.workspaceCwd),
     ).toEqual(['/work/b', '/work/c']);
+  });
+
+  it('attributes a truncated page to its own query cwd when the query order differs from the workspace list', () => {
+    // Only the middle workspace is truncated, and the queries are deliberately
+    // ordered unlike the sidebar's workspace list. Reading the cwd off a
+    // parallel workspace array would name the wrong workspace here.
+    const queries = buildSecondaryActiveQueries(
+      ['/work/z', '/work/m', '/work/a'],
+      { sortBy: 'recencyAt', organizationEnabled: true },
+    );
+    const snapshots: SessionCatalogSnapshot[] = [
+      { loading: false, stale: false, page: { sessions: [] } },
+      {
+        loading: false,
+        stale: false,
+        page: { sessions: [], nextCursor: 'more' },
+      },
+      { loading: false, stale: false, page: { sessions: [] } },
+    ];
+
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(
+        queries,
+        snapshots,
+        new Set(['/work/z', '/work/m', '/work/a']),
+      ),
+    ).toEqual(['/work/m']);
+    // Negative control: with no truncated page nothing is subscribed, so the
+    // assertion above is not satisfied by an always-subscribe implementation.
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(
+        queries,
+        snapshots.map(() => ({
+          loading: false,
+          stale: false,
+          page: { sessions: [] },
+        })),
+        new Set(['/work/z', '/work/m', '/work/a']),
+      ),
+    ).toEqual([]);
+  });
+
+  it('skips workspaces whose snapshot has not arrived instead of shifting later pages onto them', () => {
+    const queries = buildSecondaryActiveQueries(
+      ['/work/a', '/work/b', '/work/c'],
+      { sortBy: 'recencyAt', organizationEnabled: true },
+    );
+    // A short snapshot array must not let index 1's truncated page be credited
+    // to a workspace whose snapshot is missing.
+    const shortSnapshots: SessionCatalogSnapshot[] = [
+      {
+        loading: false,
+        stale: false,
+        page: { sessions: [], nextCursor: 'more' },
+      },
+    ];
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(
+        queries,
+        shortSnapshots,
+        new Set(['/work/a', '/work/b', '/work/c']),
+      ),
+    ).toEqual(['/work/a']);
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(
+        queries,
+        [],
+        new Set(['/work/a', '/work/b', '/work/c']),
+      ),
+    ).toEqual([]);
+  });
+
+  it('keeps deduping covered workspaces when one listed workspace is outside live-state coverage', () => {
+    // Real daemons also list Live Conversations, which live-state cannot cover.
+    // An all-or-nothing coverage flag used to disable the dedupe for every
+    // workspace as soon as that one entry appeared.
+    const queries = buildSecondaryActiveQueries(
+      ['/work/a', '/conversations', '/work/c'],
+      { sortBy: 'recencyAt', organizationEnabled: true },
+    );
+    const snapshots: SessionCatalogSnapshot[] = [
+      { loading: false, stale: false, page: { sessions: [] } },
+      { loading: false, stale: false, page: { sessions: [] } },
+      {
+        loading: false,
+        stale: false,
+        page: { sessions: [], nextCursor: 'more' },
+      },
+    ];
+    const covered = new Set(['/work/a', '/work/c']);
+
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(queries, snapshots, covered),
+    ).toEqual(['/conversations', '/work/c']);
+    // Negative control: with full coverage and no truncation nothing is
+    // subscribed, so the result above is not an always-subscribe artifact.
+    expect(
+      selectSecondaryPinnedWorkspaceCwds(
+        queries,
+        snapshots.map(() => ({
+          loading: false,
+          stale: false,
+          page: { sessions: [] },
+        })),
+        new Set(['/work/a', '/conversations', '/work/c']),
+      ),
+    ).toEqual([]);
   });
 
   it('detects activity attention from already-loaded primary and secondary sessions without extra queries', () => {

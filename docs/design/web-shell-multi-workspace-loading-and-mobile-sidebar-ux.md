@@ -137,14 +137,23 @@ Furthermore:
 3. **Derive pinned sessions from loaded active pages (`WebShellSidebar.tsx`)**:
    - Merge `secondaryActiveSessions` with `{ requirePinned: true }` into
      `pinnedSessions` alongside primary `sessions`.
-   - When `secondaryWorkspaceSessionLiveStateEnabled` is true, omit
-     `secondaryPinnedQueries` by default and subscribe `group: 'pinned'` (with
-     `autoLoad: true`) only for workspaces whose loaded active page reports
-     `nextCursor !== undefined || truncated === true` (>1000 active sessions).
+   - Coverage is decided **per workspace**, not for the whole list: a workspace
+     present in `liveStateWorkspaceCwdSet` skips `group: 'pinned'` unless its own
+     loaded active page reports `nextCursor !== undefined || truncated === true`.
+     A workspace live-state cannot cover keeps its own pinned page.
+   - The owning cwd is read off the active **query**, never off a parallel
+     workspace array, so a filtered pinned subset can never be attributed to a
+     different workspace.
    - Apply the same truncation-gated rule to `primaryPinnedSessions` when
      `primaryWorkspaceSessionLiveStateEnabled` is true.
    - Keep legacy (non-live-state) behavior intact so existing non-live-state
      daemons and pinned mock contracts continue working unchanged.
+
+   Real-daemon note: an all-or-nothing coverage flag was measured to disable the
+   dedupe for **every** workspace as soon as the sidebar also listed Live
+   Conversations (which live-state cannot cover). Per-workspace coverage is what
+   makes the reduction hold on a real daemon.
+
 4. **Visual-order priority loading and collapsed group skipping
    (`WebShellSidebar.tsx`, `workspace-session-live-state.ts`)**:
    - Order `liveStateWorkspaceCwds` by priority: active/selected workspace
@@ -157,11 +166,14 @@ Furthermore:
      refreshing all already-expanded workspaces.
    - Preserve set-based `targetsKey` stability in `useWorkspaceSessionLiveState`
      (so reordering or toggling expansion never tears down polling state) while
-     storing current priority order in a ref, sorting poll batches and reconcile
-     execution by that priority order, and bounding concurrent workspace
-     reconciliations (concurrency cap = 3) so the first visible workspaces
-     commit and render immediately instead of waiting behind 20+ off-screen
-     `listSessionGroups` and `/sessions` calls.
+     storing the current priority order in a ref and sorting each poll batch by
+     it, so earlier workspaces' requests are issued first.
+   - No additional reconcile concurrency cap is imposed. Network concurrency
+     stays bounded by the catalog store's own queue and the browser's per-host
+     connection limit. A measured cap of 3 was rejected: on a real 24-workspace
+     daemon in default capabilities order it delayed a late-listed workspace's
+     first session (median 8.1s vs 6.7s baseline), while removing it kept the
+     request reduction and improved the same median to 5.9s.
 5. **Loading skeleton (`WorkspaceSessionsSkeleton.tsx`, `WorkspaceSection.tsx`,
    `WebShellSidebar.tsx`)**:
    - Render a lightweight accessible skeleton (`role="status"`,

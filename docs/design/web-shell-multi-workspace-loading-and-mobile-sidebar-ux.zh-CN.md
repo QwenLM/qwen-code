@@ -64,13 +64,18 @@
    - 在 `secondaryActiveQueries` 中补传 `...(sessionSortSupported ? { sortBy: sessionSort } : {})`，使其 `getSessionCatalogQueryKey` 与 `WorkspaceSection.sessionsQuery` 完全一致，两路消费者共享同一份 `SessionCatalogStore` 缓存页。
 3. **从活跃会话页派生 Pinned 会话（`WebShellSidebar.tsx`）**：
    - 在 `pinnedSessions` 合并逻辑中纳入 `secondaryActiveSessions`（带 `{ requirePinned: true }`），与主 workspace 的 `sessions` 一致。
-   - 当 `secondaryWorkspaceSessionLiveStateEnabled` 为真时，默认不订阅 `secondaryPinnedQueries`，仅在某个 workspace 的已加载活跃页存在分页截断（`nextCursor !== undefined || truncated === true`，即活跃会话超过 1000 条）时按需启用 `group: 'pinned'`（且带 `autoLoad: true`）。
+   - 覆盖判定**按单个 workspace**而非整批：位于 `liveStateWorkspaceCwdSet` 中的 workspace 默认不订阅 `group: 'pinned'`，仅当它自己的已加载活跃页出现分页截断（`nextCursor !== undefined || truncated === true`）时才按需启用（且带 `autoLoad: true`）；live-state 无法覆盖的 workspace 保留自己的置顶页。
+   - 归属 cwd 一律取自活跃 **query** 本身，绝不取自平行的 workspace 数组，因此过滤后的 pinned 子集不可能被算到别的 workspace 头上。
    - 当 `primaryWorkspaceSessionLiveStateEnabled` 为真时，对 `primaryPinnedSessions` 应用同样的截断回退门控。
    - 保留旧版无 `live-state` daemon 的原有 `pinned` 订阅行为，100% 兼容既有非 `live-state` 契约与测试。
 4. **视觉顺序优先调度与跳过折叠分组（`WebShellSidebar.tsx`、`workspace-session-live-state.ts`）**：
    - 按优先级构造 `liveStateWorkspaceCwds`：当前激活/选中 workspace 优先 → 按 `orderedProjectWorkspaces` 视觉顺序排列的展开 workspace → 折叠 workspace。
    - `liveStateGroupWorkspaceCwds` 仅包含展开状态的 workspace（折叠时不拉 `session-groups`）。在 `useWorkspaceSessionLiveState` 中记录上一次的 `groupTargets`，当单个 workspace 被展开时仅对新增的 cwd 请求刷新，避免误触发全部已展开 workspace 重刷。
-   - `useWorkspaceSessionLiveState` 保留基于集合的 `targetsKey` 稳定性（重排或折叠不重启轮询状态机），同时用 ref 持有最新优先顺序，按该优先顺序分批轮询并限制并发 `reconcile` 上限（并发数 = 3），让靠前可见 workspace 率先提交并渲染，不被后面二十余个屏外/折叠 workspace 堵死。
+   - `useWorkspaceSessionLiveState` 保留基于集合的 `targetsKey` 稳定性（重排或折叠不重启轮询状态机），同时用 ref 持有最新优先顺序，并按该顺序排列每批轮询，使靠前 workspace 的请求先发出。
+   - 不额外施加 `reconcile` 并发上限：网络并发仍由目录存储自身的队列与浏览器每域连接上限约束。实测否决了「上限 3」方案——在真实 24-workspace daemon 的默认 capabilities 顺序下，它把排位靠后的 workspace 首条会话拖慢（中位 8.1s，基线 6.7s）；去掉该上限后请求收敛保持不变，同一中位改善到 5.9s。
+
+   真实 daemon 注记：曾采用「全有或全无」的覆盖判定，实测发现只要侧栏同时列出 live-state 无法覆盖的 Live Conversations，就会把**所有** workspace 的去重一并关闭。按 workspace 判定才是让收敛在真实 daemon 上成立的前提。
+
 5. **加载骨架（`WorkspaceSessionsSkeleton.tsx`、`WorkspaceSection.tsx`、`WebShellSidebar.tsx`）**：
    - 当展开的 workspace 满足 `sessionsPage === undefined && !loadError && !pendingSession` 且处于加载中或等待 `live-state` 首次回填时，渲染轻量无障碍骨架组件（`role="status"`、`aria-busy="true"`、`aria-label={t('common.loading')}`、`data-web-shell-workspace-sessions-loading=""`，3 条柔和脉冲占位条，支持 `prefers-reduced-motion: reduce`，无可见文本节点）。
 

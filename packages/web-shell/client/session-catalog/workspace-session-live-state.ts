@@ -129,27 +129,6 @@ function groupCatalogsEqual(
   );
 }
 
-const SESSION_LIVE_STATE_RECONCILE_CONCURRENCY = 3;
-
-async function runWithConcurrency<T>(
-  items: readonly T[],
-  limit: number,
-  worker: (item: T) => Promise<void>,
-): Promise<void> {
-  if (items.length === 0) return;
-  const workerCount = Math.min(Math.max(1, limit), items.length);
-  let nextIndex = 0;
-  await Promise.all(
-    Array.from({ length: workerCount }, async () => {
-      while (nextIndex < items.length) {
-        const index = nextIndex;
-        nextIndex += 1;
-        await worker(items[index]!);
-      }
-    }),
-  );
-}
-
 function buildPriorityOrderMap(
   workspaceCwds: readonly string[],
 ): ReadonlyMap<string, number> {
@@ -265,65 +244,6 @@ export function useWorkspaceSessionLiveState(
       invalidationRequested: false,
       invalidationReconcileAt: Number.NEGATIVE_INFINITY,
     }));
-
-    let activeReconciles = 0;
-    const reconcileWaiters: Array<{
-      cwd: string;
-      resolve: (granted: boolean) => void;
-    }> = [];
-    const acquireReconcileSlot = async (cwd: string): Promise<boolean> => {
-      if (disposed || !availableRef.current) return false;
-      if (activeReconciles < SESSION_LIVE_STATE_RECONCILE_CONCURRENCY) {
-        activeReconciles += 1;
-        return true;
-      }
-      return await new Promise<boolean>((resolve) => {
-        reconcileWaiters.push({ cwd, resolve });
-      });
-    };
-    const releaseReconcileSlot = (): void => {
-      if (disposed || !availableRef.current) {
-        activeReconciles = Math.max(0, activeReconciles - 1);
-        while (reconcileWaiters.length > 0) {
-          reconcileWaiters.shift()?.resolve(false);
-        }
-        return;
-      }
-      if (reconcileWaiters.length === 0) {
-        activeReconciles = Math.max(0, activeReconciles - 1);
-        return;
-      }
-      const priorityOrder = preferredOrderRef.current;
-      let bestIndex = 0;
-      let bestRank =
-        priorityOrder.get(reconcileWaiters[0]!.cwd) ?? Number.MAX_SAFE_INTEGER;
-      for (let i = 1; i < reconcileWaiters.length; i += 1) {
-        const rank =
-          priorityOrder.get(reconcileWaiters[i]!.cwd) ??
-          Number.MAX_SAFE_INTEGER;
-        if (rank < bestRank) {
-          bestRank = rank;
-          bestIndex = i;
-        }
-      }
-      const [next] = reconcileWaiters.splice(bestIndex, 1);
-      // Transfer the active slot directly to the next waiter so slots can
-      // never be over-allocated or stranded across microtasks.
-      next?.resolve(true);
-    };
-    const scheduleReconcile = async (
-      state: WorkspacePollState,
-      liveA: DaemonWorkspaceSessionLiveState,
-      allowTrailing: boolean,
-    ): Promise<void> => {
-      if (!(await acquireReconcileSlot(state.workspaceCwd))) return;
-      try {
-        if (disposed || !availableRef.current) return;
-        await reconcile(state, liveA, allowTrailing);
-      } finally {
-        releaseReconcileSlot();
-      }
-    };
 
     const publishGroups = (
       workspaceCwd: string,
@@ -605,7 +525,7 @@ export function useWorkspaceSessionLiveState(
         if (state.invalidationRequested && !state.reconcileRequested) {
           state.invalidationReconcileAt = Date.now();
         }
-        await scheduleReconcile(state, live, true);
+        await reconcile(state, live, true);
         state.reconcileRetryAt = 0;
       } catch (error) {
         if (
@@ -658,11 +578,7 @@ export function useWorkspaceSessionLiveState(
             for (const ctx of contexts) finishPoll(ctx.state);
             return;
           }
-          await runWithConcurrency(
-            contexts,
-            SESSION_LIVE_STATE_RECONCILE_CONCURRENCY,
-            pollSingleContext,
-          );
+          await Promise.all(contexts.map((ctx) => pollSingleContext(ctx)));
           return;
         }
         await Promise.all(
@@ -776,11 +692,7 @@ export function useWorkspaceSessionLiveState(
         !batchDisabled &&
         typeof client.getSessionsLiveState === 'function';
       if (!useBatch) {
-        void runWithConcurrency(
-          contexts,
-          SESSION_LIVE_STATE_RECONCILE_CONCURRENCY,
-          pollSingleContext,
-        );
+        for (const ctx of contexts) void pollSingleContext(ctx);
         return;
       }
 
@@ -826,9 +738,6 @@ export function useWorkspaceSessionLiveState(
     pollStates(states);
     return () => {
       disposed = true;
-      while (reconcileWaiters.length > 0) {
-        reconcileWaiters.shift()?.resolve(false);
-      }
       pollAllRef.current = undefined;
       stopWake();
       if (typeof document !== 'undefined') {

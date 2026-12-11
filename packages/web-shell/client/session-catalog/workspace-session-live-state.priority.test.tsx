@@ -51,8 +51,8 @@ afterEach(() => {
   container.remove();
 });
 
-describe('useWorkspaceSessionLiveState priority ordering and bounded concurrency', () => {
-  it('reconciles workspaces in caller priority order with bounded concurrency and skips redundant refreshes on reorder or single-group growth', async () => {
+describe('useWorkspaceSessionLiveState priority ordering', () => {
+  it('reconciles workspaces in caller priority order and skips redundant refreshes on reorder or single-group growth', async () => {
     const priorityCwds = [
       '/work/z-first',
       '/work/m-second',
@@ -122,9 +122,9 @@ describe('useWorkspaceSessionLiveState priority ordering and bounded concurrency
     expect(getSessionsLiveState).toHaveBeenCalledWith({
       workspaces: priorityCwds,
     });
-    // At most 3 reconciles run concurrently, starting with the top 3 in priority order.
-    expect(peakReconciles).toBeLessThanOrEqual(3);
+    // Reconciles start in caller priority order, not alphabetical order.
     expect(reconcileStartOrder.slice(0, 3)).toEqual(priorityCwds.slice(0, 3));
+    expect(peakReconciles).toBeGreaterThan(0);
 
     // Drain all 5 initial expanded workspaces.
     for (let round = 0; round < 5 && pendingGroups.size > 0; round += 1) {

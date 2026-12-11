@@ -24,6 +24,8 @@ import {
 export const ACTIVE_SESSION_POLL_INTERVAL_MS = 2000;
 export const IDLE_SESSION_POLL_INTERVAL_MS = 30_000;
 
+const EMPTY_LIVE_STATE_CWDS: ReadonlySet<string> = new Set();
+
 export interface UseSidebarSecondaryCatalogsOptions {
   client: DaemonClient;
   displayedWorkspaces: readonly DaemonWorkspaceCapability[];
@@ -150,20 +152,27 @@ export function useSidebarSecondaryCatalogs({
   if (secondaryActiveRunningNow !== secondaryActiveRunning) {
     setSecondaryActiveRunning(secondaryActiveRunningNow);
   }
+  const pinnedCoveredCwds = useMemo(
+    () =>
+      workspaceSessionLiveStateEnabled
+        ? liveStateWorkspaceCwdSet
+        : EMPTY_LIVE_STATE_CWDS,
+    [liveStateWorkspaceCwdSet, workspaceSessionLiveStateEnabled],
+  );
   const secondaryPinnedQueries = useMemo(
     () =>
       buildSecondaryPinnedQueries(
         selectSecondaryPinnedWorkspaceCwds(
-          secondaryWorkspaceCwds,
+          secondaryActiveQueries,
           secondaryActiveSnapshots,
-          secondaryWorkspaceSessionLiveStateEnabled,
+          pinnedCoveredCwds,
         ),
         selectedSessionSource,
       ),
     [
+      pinnedCoveredCwds,
+      secondaryActiveQueries,
       secondaryActiveSnapshots,
-      secondaryWorkspaceCwds,
-      secondaryWorkspaceSessionLiveStateEnabled,
       selectedSessionSource,
     ],
   );
