@@ -188,6 +188,51 @@ describe('OutputLanguageCombobox IME, Escape index, and shared option list', () 
     }
   });
 
+  it('ignores a legacy keyCode-229 Escape on the popover layer while composing', () => {
+    // Some engines report an IME keystroke as keyCode 229 with isComposing false.
+    // The input handler already has a 229 arm; this pins the popover layer's own
+    // arm, which is reached without ever passing through the input handler.
+    // The draft deliberately differs from the saved value so a missing guard is
+    // observable twice: the list would close and the draft would be discarded.
+    const onCommit = vi.fn();
+    const { portalRoot, input } = mountCombo(onCommit);
+    try {
+      typeDraft(input, 'Chi');
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+
+      act(() => {
+        const event = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+          isComposing: false,
+        });
+        Object.defineProperty(event, 'keyCode', { get: () => 229 });
+        document.dispatchEvent(event);
+      });
+
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+      expect(input.value).toBe('Chi');
+      expect(onCommit).not.toHaveBeenCalled();
+
+      // Positive control: an ordinary Escape on the same route still closes and
+      // restores, so the guard is not simply disabling the layer handler.
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
+      expect(input.value).toBe('French');
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
   it('resolves Enter through the same normalized list the listbox renders', () => {
     const onCommit = vi.fn();
     const { portalRoot, input } = mountCombo(onCommit);
