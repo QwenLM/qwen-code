@@ -607,6 +607,66 @@ describe('qwen-realtime-session', () => {
     );
   });
 
+  it('normalizes empty-string response.id to missing for anonymous VAD cancellations and stale duplicates', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+      onError: vi.fn(),
+      onResponseDone: vi.fn(),
+      onIgnoredEvent: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    await connect(socket, callbacks);
+
+    socket.message({
+      type: 'response.done',
+      event_id: 'vad-empty-id',
+      response: {
+        id: '',
+        status: 'cancelled',
+        status_details: { type: 'cancelled', reason: 'turn_detected' },
+        usage: { input_tokens: 10, output_tokens: 0, total_tokens: 10 },
+      },
+    });
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'vad-empty-id',
+        reason: 'cancelled_response',
+      }),
+    );
+    expect(callbacks.onUsage).toHaveBeenCalledTimes(1);
+    expect(callbacks.onUsage.mock.calls[0]![0].usage.totalTokens).toBe(10);
+
+    responseCreated(socket, 'resp-1');
+    socket.message({
+      type: 'response.done',
+      event_id: 'resp-1-done',
+      response: {
+        id: 'resp-1',
+        status: 'completed',
+        usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+      },
+    });
+    socket.message({
+      type: 'response.done',
+      event_id: 'resp-1-dup-empty-id',
+      response: {
+        id: '',
+        status: 'completed',
+        usage: { input_tokens: 5, output_tokens: 3, total_tokens: 8 },
+      },
+    });
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        eventId: 'resp-1-dup-empty-id',
+        reason: 'stale_response',
+      }),
+    );
+    expect(callbacks.onUsage).toHaveBeenCalledTimes(2);
+    expect(socket.readyState).toBe(1);
+  });
+
   it('uses the active response for idless completions in successive direct turns', async () => {
     const socket = new FakeSocket();
     const callbacks = {

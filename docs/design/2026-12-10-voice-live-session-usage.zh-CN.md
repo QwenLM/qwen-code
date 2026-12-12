@@ -85,7 +85,7 @@ bridge 新增 `recordSessionModelUsage(sessionId, usage)`，与
 解析后的用量，以及距该回复 `response.created` 的时间。Live coordinator 通过
 bridge 转给 coordinator 会话，尽力而为：失败只记日志，不影响通话。上游换
 `event_id` 重发终帧时，同一个 response ID 也只累计一次。已有完成回复后，缺少
-response ID 的重复 `completed` 终帧遵循既有 stale 事件判重；匿名 VAD cancellation
+response ID 的非 VAD 终帧遵循既有 stale 事件判重，不重复计费也不提前结束当前活动回复；匿名 VAD cancellation
 仍按原有语义上报。
 
 ### 语音听写

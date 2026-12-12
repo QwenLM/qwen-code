@@ -6547,10 +6547,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       eventEpoch: generatedUiEventEpoch,
       captureOwner() {
         const owner = ownerGuardValue.capture({ includeRecovery: true });
+        const rev = generatedUiRevocations.current.get(appSession);
         return {
           isCurrent: () =>
-            // The owner guard rejects later recovery. Do not also pin the
-            // render generation: sending a prompt advances it, not the policy.
+            // Owner rejects later recovery; rev rejects ABA policy flips.
             owner.isCurrent() &&
             !manualSessionClearRef.current &&
             generatedUiScopeRef.current === generatedUiScope &&
@@ -6559,6 +6559,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             appSession.eventEpoch === generatedUiEventEpoch &&
             connectionRef.current.status === 'connected' &&
             connectionRef.current.sessionId === appSession.sessionId &&
+            generatedUiRevocations.current.get(appSession) === rev &&
             isGeneratedUiCurrent(generatedUi, appSession.session.generatedUi),
         };
       },

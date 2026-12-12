@@ -271,15 +271,21 @@ export function mountHostedHarnessRoutes(
     resolveHostedHarnessWorkUrl(input.configuredWorkUrl!);
   }
 
+  let stopped = false;
   let mountedPromise:
-    | Promise<{
-        router: Router;
-        mounted: MountedHostedHarnessSubsystem;
-      }>
+    | Promise<
+        | {
+            router: Router;
+            mounted: MountedHostedHarnessSubsystem;
+          }
+        | undefined
+      >
     | undefined;
   const ensureMounted = () => {
+    if (stopped) return undefined;
     mountedPromise ??= import('../hosted-harness-mount.js')
       .then(({ mountHostedHarnessSubsystem }) => {
+        if (stopped) return undefined;
         const router = express.Router();
         Object.defineProperty(router, 'locals', {
           get: () => app.locals,
@@ -299,7 +305,7 @@ export function mountHostedHarnessRoutes(
     return mountedPromise;
   };
   if (eagerPullMode) {
-    void ensureMounted().catch((err: unknown) => {
+    void ensureMounted()?.catch((err: unknown) => {
       writeStderrLine(
         `qwen serve: hosted harness eager mount failed; pull start will retry on a harness request: ${
           err instanceof Error ? err.message : String(err)
@@ -308,16 +314,19 @@ export function mountHostedHarnessRoutes(
     });
   }
   const stopHostedPackagePreparation = async (): Promise<void> => {
+    stopped = true;
     if (!mountedPromise) return;
     const resolved = await mountedPromise.catch(() => undefined);
     await resolved?.mounted.stopHostedPackagePreparation?.();
   };
   const stopHostedWorkPoll = async (): Promise<void> => {
+    stopped = true;
     if (!mountedPromise) return;
     const resolved = await mountedPromise.catch(() => undefined);
     await resolved?.mounted.stopHostedWorkPoll?.();
   };
   const drainHostedHarness = async (): Promise<void> => {
+    stopped = true;
     if (!mountedPromise) return;
     const resolved = await mountedPromise.catch(() => undefined);
     if (!resolved) return;
@@ -337,14 +346,29 @@ export function mountHostedHarnessRoutes(
       }
     }
   };
+  const sendDraining = (res: express.Response) => {
+    res.status(503).json({
+      error: 'Hosted harness is shutting down.',
+      code: 'hosted_harness_draining',
+    });
+  };
   app.use((req, res, next) => {
     if (req.path === '/capabilities' || req.path === '/health') {
       next();
       return;
     }
-    ensureMounted()
-      .then(({ router }) => {
-        router(req, res, (err) => {
+    const pending = mountedPromise ?? ensureMounted();
+    if (!pending) {
+      sendDraining(res);
+      return;
+    }
+    pending
+      .then((resolved) => {
+        if (!resolved) {
+          sendDraining(res);
+          return;
+        }
+        resolved.router(req, res, (err) => {
           if (err) next(err);
           else res.sendStatus(404);
         });

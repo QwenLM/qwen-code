@@ -725,7 +725,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(fallback.text).toBe('Not Found');
     });
 
-    it('logs and retries a rejected startup mount after cleanup', async () => {
+    it('logs and retries a rejected eager startup mount on a harness request, and refuses mounting after drain', async () => {
       const stderrSpy = vi
         .spyOn(process.stderr, 'write')
         .mockImplementation(() => true);
@@ -741,12 +741,11 @@ describe('lazy-route lifecycle and safety primitives', () => {
         configuredWorkUrl: 'http://127.0.0.1:9999',
         sseAdmissionCaps: {} as never,
       });
-      await mounted.drainHostedHarness?.();
-      await mounted.stopHostedPackagePreparation?.();
-      await mounted.stopHostedWorkPoll?.();
-      expect(
-        stderrSpy.mock.calls.map(([chunk]) => String(chunk)).join(''),
-      ).toContain('hosted mount exploded');
+      await vi.waitFor(() => {
+        expect(
+          stderrSpy.mock.calls.map(([chunk]) => String(chunk)).join(''),
+        ).toContain('hosted mount exploded');
+      });
 
       mockState.hostedMountSubsystem.mockImplementationOnce(
         ({ routeTarget }: { routeTarget: express.Application }) => {
@@ -759,6 +758,52 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(
         (await request(app).get('/internal/hosted-harness/v1/instance')).status,
       ).toBe(200);
+      expect(mockState.hostedMountSubsystem).toHaveBeenCalledTimes(2);
+      await mounted.drainHostedHarness?.();
+      await mounted.stopHostedPackagePreparation?.();
+      await mounted.stopHostedWorkPoll?.();
+
+      // Idle drain must prevent late HTTP requests from mounting the subsystem.
+      const drainedApp = express();
+      const drainedMounted = mountHostedHarnessRoutes(drainedApp, {
+        hostedHarness: { instanceId: 'h2', bootId: 'b2' } as never,
+        opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+        getPort: () => 0,
+        primaryBoundWorkspace: '/ws',
+        configuredWorkUrl: undefined,
+        sseAdmissionCaps: {} as never,
+      });
+      await drainedMounted.drainHostedHarness?.();
+      const lateRes = await request(drainedApp).get(
+        '/internal/hosted-harness/v1/instance',
+      );
+      expect(lateRes.status).toBe(503);
+      expect(lateRes.body).toMatchObject({ code: 'hosted_harness_draining' });
+      expect(mockState.hostedMountSubsystem).toHaveBeenCalledTimes(2);
+
+      // Draining during an in-flight lazy import also skips mounting the subsystem.
+      const inFlightApp = express();
+      const gate = deferred();
+      mockState.hostedMountGate = gate.promise;
+      const inFlightMounted = mountHostedHarnessRoutes(inFlightApp, {
+        hostedHarness: { instanceId: 'h3', bootId: 'b3' } as never,
+        opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+        getPort: () => 0,
+        primaryBoundWorkspace: '/ws',
+        configuredWorkUrl: undefined,
+        sseAdmissionCaps: {} as never,
+      });
+      const pendingReq = request(inFlightApp)
+        .get('/internal/hosted-harness/v1/instance')
+        .then((res) => res);
+      await Promise.resolve();
+      const draining = inFlightMounted.drainHostedHarness?.();
+      gate.resolve();
+      const [inFlightRes] = await Promise.all([pendingReq, draining]);
+      expect(inFlightRes.status).toBe(503);
+      expect(inFlightRes.body).toMatchObject({
+        code: 'hosted_harness_draining',
+      });
       expect(mockState.hostedMountSubsystem).toHaveBeenCalledTimes(2);
       stderrSpy.mockRestore();
     });

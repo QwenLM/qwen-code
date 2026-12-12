@@ -98,9 +98,10 @@ usage and the time since that response's `response.created`. The Live
 coordinator forwards it to the coordinator session through the bridge,
 best effort: a failure is logged and never affects the call. A retried terminal
 frame is billed only once per response ID, even when it uses a fresh
-`event_id`. An idless repeated terminal `completed` event after a completed
-response follows the existing stale-event guard; anonymous VAD cancellations
-retain their existing reporting semantics.
+`event_id`. Any non-VAD idless terminal event after a completed response
+follows the existing stale-event guard without double-billing or ending the
+active response; anonymous VAD cancellations retain their existing reporting
+semantics.
 
 ### Voice dictation
 

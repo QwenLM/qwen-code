@@ -21057,6 +21057,45 @@ describe('DaemonSessionProvider', () => {
         expect(captured.isCurrent()).toBe(false);
       });
 
+      it('keeps owner revoked across an enabled-disabled-enabled ABA policy flip', async () => {
+        let enabled = true;
+        const sessionContext = vi.fn(async () => ({
+          v: 1 as const,
+          sessionId: 'session-a',
+          workspaceCwd: providerProps.workspaceCwd,
+          state: {
+            _meta: {
+              generatedUi: { version: 1, enabled },
+            },
+          },
+        }));
+        await useSdkContextReader(sessionContext);
+        await renderWithProvider(<Probe name="main" />, providerProps);
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        const captured = requireActions(
+          probes.main.owner?.source,
+        ).captureOwner();
+        expect(captured.isCurrent()).toBe(true);
+
+        enabled = false;
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        expect(captured.isCurrent()).toBe(false);
+
+        enabled = true;
+        await act(async () => {
+          await probes.main.actions.getContext();
+        });
+        expect(probes.main.receipt?.status).toMatchObject({
+          version: 1,
+          enabled: true,
+        });
+        expect(captured.isCurrent()).toBe(false);
+      });
+
       it('observes a disabled SDK load receipt before an enabled metadata read', async () => {
         await renderWithProvider(<Probe name="main" />, providerProps);
         const entry = park('main');

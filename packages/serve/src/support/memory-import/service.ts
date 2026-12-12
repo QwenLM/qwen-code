@@ -459,8 +459,8 @@ export class MemoryImportService {
           return publicTask(task);
         }
         signal.throwIfAborted();
+        this.options.assertActive();
         await privateDirectory(dir, this.base);
-        signal.throwIfAborted();
         await writeJson(path.join(dir, 'source.json'), { sections: selected });
         const now = new Date().toISOString();
         const task: StoredTask = {
@@ -482,7 +482,6 @@ export class MemoryImportService {
             status: 'pending',
           })),
         };
-        signal.throwIfAborted();
         await writeJson(path.join(dir, 'task.json'), task);
         this.kick(id);
         return publicTask(task);
@@ -615,7 +614,6 @@ export class MemoryImportService {
           }
         task.status = 'queued';
         task.updatedAt = new Date().toISOString();
-        signal.throwIfAborted();
         await writeJson(path.join(dir, 'task.json'), task);
         return publicTask(task);
       },
