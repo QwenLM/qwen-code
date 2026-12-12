@@ -305,7 +305,6 @@ describe('subscribe guard across a conditional close', () => {
       });
       await vi.advanceTimersByTimeAsync(ACTIVE_WORK_CLOSE_TIMEOUT_MS);
       await probing;
-      expect(closeCalls).toBe(1);
 
       // The refused probe must re-evaluate the expired grace once instead of
       // stranding the session until the idle-TTL reaper.
@@ -313,6 +312,9 @@ describe('subscribe guard across a conditional close', () => {
       await vi.waitFor(() => {
         expect(bridge.sessionCount).toBe(0);
       });
+      // Exactly one re-evaluation: the timed-out probe, the re-evaluation's
+      // granted probe, and the agent close. A re-probe loop would exceed this.
+      expect(closeCalls).toBe(3);
     } finally {
       firstProbe.resolve();
       await bridge.shutdown();
