@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 for (const width of [1280, 390]) {
   test(`Managed remote Workspace registration preserves its request at ${width}px @smoke`, async ({
