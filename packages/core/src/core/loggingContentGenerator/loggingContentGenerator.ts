@@ -379,6 +379,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           true,
           undefined,
           subagentIdentityContext.getStore()?.id,
+          model,
         );
       this._logApiError(
         executionId,
@@ -417,6 +418,7 @@ export class LoggingContentGenerator implements ContentGenerator {
           false,
           usageMetadata,
           subagentIdentityContext.getStore()?.id,
+          model,
         );
       this._logApiResponse(
         executionId,
@@ -1027,6 +1029,7 @@ export class LoggingContentGenerator implements ContentGenerator {
                 true,
                 undefined,
                 subagentIdentityContext.getStore()?.id,
+                model,
               );
             }
             spanEndedByTimeout = true;

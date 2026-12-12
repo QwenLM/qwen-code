@@ -65,13 +65,6 @@
   stroke: var(--trend-grid);
   stroke-width: 1;
 }
-.axisLabel,
-.axisUnit {
-  fill: var(--trend-ink);
-  font-family: ui-monospace, monospace;
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
 
 .line {
   fill: none;

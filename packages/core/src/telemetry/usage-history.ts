@@ -125,6 +125,7 @@ export class UsageHistory {
     endMs: number,
     promptId?: string,
     agentId = subagentIdentityContext.getStore()?.id,
+    label?: string,
   ) {
     if (
       !Number.isFinite(startMs) ||
@@ -135,6 +136,7 @@ export class UsageHistory {
       return undefined;
     const turn = promptId ? this.turns.get(promptId) : undefined;
     if (turn && kind === 'tool') turn.tools++;
+    const normalizedLabel = label?.trim() || undefined;
     this.spans.push({
       id: String(++this.sequence),
       kind,
@@ -142,6 +144,7 @@ export class UsageHistory {
       endMs,
       turnId: turn?.turnId,
       agentId,
+      ...(normalizedLabel ? { label: normalizedLabel } : {}),
     });
     if (this.spans.length > 200) this.spans.shift();
     return turn;
@@ -154,10 +157,11 @@ export class UsageHistory {
     failed: boolean,
     usage?: GenerateContentResponseUsageMetadata,
     agentId?: string,
+    label?: string,
   ) {
     const endMs = startMs + durationMs;
     if (!Number.isFinite(endMs) || durationMs < 0 || startMs <= 0) return;
-    const turn = this.span('model', startMs, endMs, promptId, agentId);
+    const turn = this.span('model', startMs, endMs, promptId, agentId, label);
     if (turn) {
       turn.requests++;
       if (failed) turn.errors++;

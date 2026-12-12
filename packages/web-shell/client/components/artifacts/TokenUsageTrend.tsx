@@ -9,6 +9,8 @@ import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
 import {
   binCount,
+  formatChange,
+  formatTrendClock,
   quantile,
   ranges,
   sampleSpeed,
@@ -18,25 +20,8 @@ import {
 } from './usageTrend';
 import styles from './TokenUsageTrend.module.css';
 
-function clock(at: number, span: number) {
-  return new Date(at).toLocaleString([], {
-    ...(span >= 86400000 ? { month: 'numeric', day: 'numeric' } : {}),
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-    ...(span < 60000 ? { fractionalSecondDigits: 3 } : {}),
-  });
-}
-
 function display(value?: number) {
   return value === undefined ? '—' : value.toFixed(value < 1 ? 3 : 1);
-}
-
-function formatChange(change: number | undefined): string {
-  if (change === undefined) return '—';
-  const fixed = Math.abs(change) < 0.05 ? '0.0' : change.toFixed(1);
-  return `${fixed !== '0.0' && change > 0 ? '+' : ''}${fixed}%`;
 }
 
 const x = (index: number) => (index + 0.5) * 10;
@@ -71,7 +56,9 @@ function line(values: Array<number | undefined>, max: number, color?: string) {
 }
 
 export function TokenUsageTrend({ series }: { series: TrendSeries[] }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const clock = (at: number, span: number) =>
+    formatTrendClock(at, span, language);
   const [range, setRange] = useState<keyof typeof ranges>('All');
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   const [active, setActive] = useState<number | null>(null);

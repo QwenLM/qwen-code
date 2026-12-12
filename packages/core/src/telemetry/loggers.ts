@@ -370,6 +370,8 @@ export function logToolCall(config: Config, event: ToolCallEvent): void {
         event.started_at_ms,
         event.started_at_ms + event.duration_ms,
         event.prompt_id,
+        undefined,
+        normalizedEvent.function_name,
       );
     uiTelemetryService.addEvent(uiEvent, config.getSessionId());
   });

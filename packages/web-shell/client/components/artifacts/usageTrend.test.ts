@@ -5,7 +5,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { usageTrend, type TrendSeries } from './usageTrend';
+import {
+  formatChange,
+  formatTrendClock,
+  usageTrend,
+  type TrendSeries,
+} from './usageTrend';
 
 const sample = (at: number, generationMs = 1000, outputTokens = 20) => ({
   at,
@@ -134,5 +139,32 @@ describe('usage trends', () => {
     );
     expect(view.models[0]!.bins[0]!.samples).toHaveLength(1);
     expect(view.models[0]!.bins[29]!.samples).toHaveLength(1);
+  });
+  it('formats near-zero percentage deltas without a sign', () => {
+    const cases: Array<[number | undefined, string]> = [
+      [undefined, '—'],
+      [0, '0.0%'],
+      [-0, '0.0%'],
+      [-0.01, '0.0%'],
+      [0.01, '0.0%'],
+      [-0.049, '0.0%'],
+      [0.049, '0.0%'],
+      [-0.05, '-0.1%'],
+      [0.05, '+0.1%'],
+      [18.5, '+18.5%'],
+      [-23.1, '-23.1%'],
+    ];
+    for (const [input, expected] of cases) {
+      expect(formatChange(input)).toBe(expected);
+    }
+  });
+  it('formats trend clocks with app locale and h23 midnight', () => {
+    const midnight = new Date(2026, 11, 12, 0, 5, 9).getTime();
+    for (const lang of ['en', 'ja', 'ar', 'ru', 'zh-TW']) {
+      expect(formatTrendClock(midnight, 300000, lang)).toContain(':05:09');
+      expect(formatTrendClock(midnight, 300000, lang)).not.toContain('24:');
+    }
+    expect(formatTrendClock(midnight, 86400000, 'en')).toContain('12/12');
+    expect(formatTrendClock(midnight, 30000, 'en')).toBe('00:05:09.000');
   });
 });

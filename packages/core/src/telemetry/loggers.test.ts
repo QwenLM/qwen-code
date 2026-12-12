@@ -1550,6 +1550,7 @@ describe('loggers', () => {
       const history = new UsageHistory(config, config.getSessionId());
       history.beginTurn('p');
       const event = rawEvent({
+        function_name: 'read_file',
         prompt_id: 'p',
         function_args: { command: 'secret-command' },
         error: 'secret-error',
@@ -1558,7 +1559,14 @@ describe('loggers', () => {
       logToolCall(config, { ...event, started_at_ms: undefined });
       logToolCall(config, { ...event, started_at_ms: 300 });
       expect(history.snapshot().executionSpans).toEqual([
-        { id: '1', kind: 'tool', startMs: 300, endMs: 325, turnId: 'p' },
+        {
+          id: '1',
+          kind: 'tool',
+          startMs: 300,
+          endMs: 325,
+          turnId: 'p',
+          label: 'read_file',
+        },
       ]);
       expect(JSON.stringify(history.snapshot())).not.toContain('secret');
     });

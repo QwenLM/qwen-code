@@ -28,6 +28,23 @@ export const ranges = { '5m': 300000, '15m': 900000, '1h': 3600000, All: 0 };
 export const binCount = 30;
 export type Metric = 'effective' | 'generation' | 'ttft';
 
+export function formatTrendClock(at: number, span: number, language: string) {
+  return new Intl.DateTimeFormat(language, {
+    ...(span >= 86400000 ? { month: 'numeric', day: 'numeric' } : {}),
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hourCycle: 'h23',
+    ...(span < 60000 ? { fractionalSecondDigits: 3 } : {}),
+  }).format(at);
+}
+
+export function formatChange(change: number | undefined): string {
+  if (change === undefined) return '—';
+  const fixed = Math.abs(change) < 0.05 ? '0.0' : change.toFixed(1);
+  return `${fixed !== '0.0' && change > 0 ? '+' : ''}${fixed}%`;
+}
+
 export function sampleSpeed(sample: TimingSample, legacy = false) {
   if (legacy && sample.generationMs < 100) return undefined;
   return tokensPerSecond(

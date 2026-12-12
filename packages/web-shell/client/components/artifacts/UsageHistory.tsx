@@ -7,8 +7,12 @@ type Status = Pick<
   DaemonSessionStatsStatus,
   'sessionId' | 'workspaceCwd' | 'usageHistory'
 >;
+export type UsageNavigationResolver = (
+  status: Status,
+  promptId: string,
+) => (() => void) | undefined;
 export const UsageNavigation = createContext<
-  ((status: Status, promptId: string) => (() => void) | undefined) | undefined
+  UsageNavigationResolver | undefined
 >(undefined);
 
 const EVENT_KEYS = {
