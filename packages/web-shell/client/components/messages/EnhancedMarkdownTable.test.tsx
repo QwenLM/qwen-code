@@ -2808,7 +2808,7 @@ describe('EnhancedMarkdownTable', () => {
     expect(container.textContent).not.toContain('Custom filter');
   });
 
-  it('collapses long cells with a tooltip and expands them from the toolbar', () => {
+  it('shows long cells in full by default and toggles overflow tooltips', () => {
     vi.useFakeTimers();
     const longText =
       'This is a long operational note with enough content to exceed the table preview threshold and prove that the full value remains available.';
@@ -2825,6 +2825,8 @@ describe('EnhancedMarkdownTable', () => {
       </tbody>,
     ]);
     const cell = dataCell(container, 0, 0);
+    expect(cell.querySelector('[data-overflow-tooltip]')).toBeNull();
+    click(textButton(container, 'Collapse text'));
     const cellText = cell.querySelector<HTMLElement>(
       '[data-overflow-tooltip="cell"]',
     )!;
@@ -2909,6 +2911,8 @@ describe('EnhancedMarkdownTable', () => {
       </tbody>,
     ]);
     const cell = dataCell(container, 0, 0);
+    expect(cell.querySelector('[data-overflow-tooltip]')).toBeNull();
+    click(textButton(container, 'Collapse text'));
     const cellText = cell.querySelector<HTMLElement>(
       '[data-overflow-tooltip="cell"]',
     )!;
@@ -3079,7 +3083,7 @@ describe('EnhancedMarkdownTable', () => {
       </tbody>,
     ]);
 
-    expect(textButton(container, 'Expand text')).toBeDefined();
+    expect(textButton(container, 'Collapse text')).toBeDefined();
 
     click(button(container, 'Filter Team'));
     selectValue(
@@ -3097,7 +3101,7 @@ describe('EnhancedMarkdownTable', () => {
     click(textButton(container, 'Confirm'));
 
     expect(rowTexts(container)).toEqual(['Short|ok']);
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toContain('Collapse text');
   });
 
   it('only shows the long text toolbar action for visible columns', () => {
@@ -3118,12 +3122,12 @@ describe('EnhancedMarkdownTable', () => {
       </tbody>,
     ]);
 
-    expect(textButton(container, 'Expand text')).toBeDefined();
+    expect(textButton(container, 'Collapse text')).toBeDefined();
 
     toggleTableColumn(container, 'Note');
 
     expect(rowTexts(container)).toEqual(['Alpha']);
-    expect(container.textContent).not.toContain('Expand text');
+    expect(container.textContent).not.toContain('Collapse text');
   });
 
   it.each(['Copy', 'Table density'])(
@@ -3191,8 +3195,7 @@ describe('EnhancedMarkdownTable', () => {
   });
 
   it('renders compact row details with blank values and globally expandable long values', () => {
-    const longText =
-      'First line\nSecond line\nThird line\nFourth line for the detail panel preview.';
+    const longText = 'First line\nSecond line\nThird line\nFourth line';
     const container = renderTableContent([
       <thead key="head">
         <tr>
@@ -3212,10 +3215,14 @@ describe('EnhancedMarkdownTable', () => {
 
     expect(container.textContent).toContain('Row details');
     expect(container.textContent).toContain('(blank)');
-    expect(textButton(container, 'Expand text')).toBeDefined();
+    expect(
+      container.querySelector('[data-overflow-tooltip="detail-value"]'),
+    ).toBeNull();
 
-    click(textButton(container, 'Expand text'));
-    expect(textButton(container, 'Collapse text')).toBeDefined();
+    click(textButton(container, 'Collapse text'));
+    expect(
+      container.querySelector('[data-overflow-tooltip="detail-value"]'),
+    ).not.toBeNull();
   });
 
   it('keeps the opened row anchored when the table scroller expands', () => {
@@ -4033,6 +4040,7 @@ describe('EnhancedMarkdownTable', () => {
         </tr>
       </tbody>,
     ]);
+    click(textButton(container, 'Collapse text'));
     click(button(container, 'View details for row 2'));
     const detail = container.querySelector(
       '[data-overflow-tooltip="detail-value"]',
@@ -4395,11 +4403,11 @@ describe('EnhancedMarkdownTable', () => {
 
     expect(container.textContent).toContain('复制');
     expect(container.textContent).toContain('标准密度');
-    expect(container.textContent).toContain('展开文本');
+    expect(container.textContent).toContain('收起文本');
     expect(container.textContent).toContain('详情');
 
-    click(textButton(container, '展开文本'));
-    expect(container.textContent).toContain('收起文本');
+    click(textButton(container, '收起文本'));
+    expect(container.textContent).toContain('展开文本');
     click(button(container, '查看第 2 行详情'));
     expect(container.textContent).toContain('(空白)');
 
@@ -4470,6 +4478,7 @@ describe('EnhancedMarkdownTable', () => {
           </tr>
         </tbody>,
       ]);
+      click(textButton(container, 'Collapse text'));
       const cell = container.querySelector<HTMLElement>(
         '[data-overflow-tooltip="cell"]',
       )!;
@@ -4581,6 +4590,7 @@ describe('EnhancedMarkdownTable', () => {
         </tbody>,
       ]);
 
+      click(textButton(container, 'Collapse text'));
       expect(
         container.querySelector('[data-overflow-tooltip-anchor]'),
       ).toBeNull();
@@ -4613,6 +4623,7 @@ describe('EnhancedMarkdownTable', () => {
         </tbody>,
       ]);
 
+      click(textButton(container, 'Collapse text'));
       const headerText = container.querySelector<HTMLElement>(
         '[data-overflow-tooltip="header"]',
       )!;
@@ -4677,6 +4688,7 @@ describe('EnhancedMarkdownTable', () => {
         </tbody>,
       ]);
       click(button(container, 'Sort by Team'));
+      click(textButton(container, 'Collapse text'));
       expect(
         container.querySelector('[data-row-index="0"][data-column-index="0"]')
           ?.textContent,
@@ -4755,6 +4767,7 @@ describe('EnhancedMarkdownTable', () => {
         </tbody>,
       ]);
 
+      click(textButton(container, 'Collapse text'));
       const cells = container.querySelectorAll<HTMLElement>(
         '[data-overflow-tooltip="cell"]',
       );
@@ -4843,6 +4856,7 @@ describe('EnhancedMarkdownTable', () => {
         { shadowPortal: true },
       );
 
+      click(textButton(container, 'Collapse text'));
       const portal = shadowPortalRoot(container);
       const cellText = container.querySelector<HTMLElement>(
         '[data-overflow-tooltip="cell"]',
@@ -4922,6 +4936,7 @@ describe('EnhancedMarkdownTable', () => {
         </tbody>,
       ]);
 
+      click(textButton(container, 'Collapse text'));
       const cell = dataCell(container, 0, 0);
       const cellText = cell.querySelector<HTMLElement>(
         '[data-overflow-tooltip="cell"]',

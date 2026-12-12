@@ -133,6 +133,9 @@ test.describe('enhanced table fullscreen', () => {
     page,
   }, testInfo) => {
     await openFixture(page, testInfo);
+    await page
+      .getByRole('button', { name: 'Collapse text', exact: true })
+      .click();
     await page.locator('tbody [data-overflow-tooltip="cell"]').first().hover();
     await expect(
       page.locator('[data-overflow-tooltip-content]'),
@@ -163,6 +166,9 @@ test.describe('enhanced table fullscreen', () => {
         width: 1000,
         markdown: tooltipFixture,
       });
+      await page
+        .getByRole('button', { name: 'Collapse text', exact: true })
+        .click();
       const button = page.getByRole('button', { name: control });
       await expect(button).toHaveAttribute('aria-expanded', 'false');
       await page.locator(target).hover();
@@ -182,6 +188,9 @@ test.describe('enhanced table fullscreen', () => {
       width: 1000,
       markdown: tooltipFixture,
     });
+    await page
+      .getByRole('button', { name: 'Collapse text', exact: true })
+      .click();
     const target = page.locator(
       'td[data-row-index="2"] [data-overflow-tooltip="cell"]',
     );
@@ -582,7 +591,7 @@ test.describe('enhanced table fullscreen', () => {
         'Copy text',
         'Table density',
         'Custom columns',
-        'Expand text',
+        'Collapse text',
         'Copy',
       ]) {
         await expect(
@@ -626,20 +635,20 @@ test.describe('enhanced table fullscreen', () => {
     const copy = page
       .locator('[data-selection-copy-table]')
       .getByRole('button', { name: 'Copy', exact: true });
-    const expand = page.getByRole('button', {
-      name: 'Expand text',
+    const collapse = page.getByRole('button', {
+      name: 'Collapse text',
       exact: true,
     });
     await expect(copy.locator('span')).toBeHidden();
-    await expect(expand.locator('span')).toBeHidden();
+    await expect(collapse.locator('span')).toBeHidden();
     await expect(copy.locator('svg').first()).toBeVisible();
-    await expect(expand.locator('svg')).toBeVisible();
-    await expand.click();
+    await expect(collapse.locator('svg')).toBeVisible();
+    await collapse.click();
     await expect(
-      page.getByRole('button', { name: 'Collapse text', exact: true }),
+      page.getByRole('button', { name: 'Expand text', exact: true }),
     ).toBeVisible();
     await page
-      .getByRole('button', { name: 'Collapse text', exact: true })
+      .getByRole('button', { name: 'Expand text', exact: true })
       .click();
     await page.screenshot({
       path: testInfo.outputPath('table-toolbar-narrow-inline.png'),
@@ -651,7 +660,7 @@ test.describe('enhanced table fullscreen', () => {
     });
     await expect(dialog).toBeVisible();
     await expect(copy.locator('span')).toBeHidden();
-    await expect(expand.locator('span')).toBeHidden();
+    await expect(collapse.locator('span')).toBeHidden();
     const bounds = await dialog.boundingBox();
     expect(bounds!.x).toBeCloseTo(0, 0);
     expect(bounds!.y).toBeCloseTo(0, 0);
@@ -760,7 +769,7 @@ test.describe('enhanced table fullscreen', () => {
     await openFixture(page, testInfo);
     await expect(
       page
-        .getByRole('button', { name: 'Expand text', exact: true })
+        .getByRole('button', { name: 'Collapse text', exact: true })
         .locator('svg'),
     ).toBeVisible();
     await page
