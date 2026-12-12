@@ -49,6 +49,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
@@ -94,6 +95,7 @@ public class HarnessPoolConnector implements HarnessConnector {
     private long lastAwaitsSyncAtNanos;
     private volatile boolean closed;
     private volatile Runnable demandListener = () -> {};
+    private volatile Consumer<String> requestListener = boot -> {};
     private volatile LinkedPackagePreparation linkedPreparation;
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile ManagedMetrics metrics = ManagedMetrics.NOOP;
@@ -351,7 +353,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                 return verifiedChannel(existing);
             }
             var transport = new HarnessRequestChannel(owner.instanceId(), owner.bootId(), placements, requests, waits,
-                    () -> demandListener.run(), () -> polledCapabilities(owner), tracer, metrics);
+                    () -> requestListener.accept(owner.bootId()), () -> polledCapabilities(owner), tracer, metrics);
             HostedHarnessClient unownedClient = null;
             try {
                 HostedHarnessClient client = transport.forSession(placement.sessionId(),
@@ -662,6 +664,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     @Override
     public void onClaimDemand(Runnable listener) {
         demandListener = listener;
+    }
+
+    @Override
+    public void onRequestQueued(Consumer<String> listener) {
+        requestListener = listener;
     }
 
     @Override

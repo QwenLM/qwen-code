@@ -565,11 +565,14 @@ class HarnessPoolConnectorTest {
         try (var sdk = mockStatic(HostedHarnessClient.class, CALLS_REAL_METHODS);
                 var pool = pool(placements, store, () -> channelLeaf)) {
             sdk.when(HostedHarnessClient::builder).thenReturn(builder);
+            List<String> queued = new ArrayList<>();
+            pool.onRequestQueued(queued::add);
 
             pool.recoverForWake("tenant", "session");
 
             verify(store).enqueue(eq(held), anyString(), argThat(exchange -> "/session".equals(exchange.path())),
                     anyLong());
+            assertThat(queued).containsExactly(boot);
             assertThat(outcome.get()).isInstanceOf(HttpTimeoutException.class);
         }
     }
