@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DaemonAttachmentUploadError } from '../../src/daemon/DaemonAttachmentUploadError.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import { DaemonTransportClosedError } from '../../src/daemon/DaemonTransport.js';
 
@@ -13,6 +14,21 @@ const operations: Array<[string, (client: DaemonClient) => Promise<unknown>]> =
     [
       'native REST',
       (client) => client.requestRest('/workspace/notify', { method: 'POST' }),
+    ],
+    [
+      'workspace artifact stream',
+      (client) =>
+        client.workspaceById('primary').artifactLibraryStream().next(),
+    ],
+    ['session title', (client) => client.suggestSessionTitle('session-1')],
+    [
+      'standalone title',
+      (client) => client.suggestStandaloneSessionTitle('session-1'),
+    ],
+    [
+      'workspace title',
+      (client) =>
+        client.workspaceById('primary').suggestSessionTitle('session-1'),
     ],
     [
       'blob upload',
@@ -207,7 +223,7 @@ describe('DaemonClient disposal', () => {
         'large.bin',
         'application/octet-stream',
       ),
-    ).rejects.toThrow();
+    ).rejects.toBeInstanceOf(DaemonAttachmentUploadError);
 
     const cleanup = fetch.mock.calls.filter(
       ([, init]) => init?.method === 'DELETE',

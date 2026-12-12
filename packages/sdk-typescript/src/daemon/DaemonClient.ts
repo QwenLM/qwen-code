@@ -1409,6 +1409,7 @@ export class DaemonClient {
     workspaceSelector: string,
     opts: { signal?: AbortSignal; clientId?: string } = {},
   ): AsyncGenerator<DaemonWorkspaceArtifactLibraryStreamEvent> {
+    if (this.disposed) throw new DaemonTransportClosedError();
     const label = 'GET /workspaces/:workspace/artifact-library';
     const res = await this._fetch(
       `${this.baseUrl}/workspaces/${workspaceSelector}/artifact-library`,
@@ -5245,7 +5246,10 @@ export class DaemonClient {
   restPostContext() {
     return {
       baseUrl: this.baseUrl,
-      fetch: this._fetch,
+      fetch: async (url: string, init: RequestInit) => {
+        if (this.disposed) throw new DaemonTransportClosedError();
+        return this._fetch(url, init);
+      },
       headers: this.headers.bind(this),
       failOnError: this.failOnError.bind(this),
     };
