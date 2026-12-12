@@ -53,6 +53,16 @@ describe('mergeSessionSummary', () => {
     expect(kept.worktree).toEqual(prev.worktree);
     expect(kept.branch).toEqual(prev.branch);
 
+    // When `prev` already carries `prsUnreadable: true` and a later catalog row
+    // omits both `prs` and `prsUnreadable`, the fallback keeps the warning set.
+    const keptFallback = mergeSessionSummary(
+      kept,
+      makeSummary('s1', { prs: undefined, prsUnreadable: undefined }),
+      'catalog',
+    );
+    expect(keptFallback.prs).toEqual(prev.prs);
+    expect(keptFallback.prsUnreadable).toBe(true);
+
     // An explicit empty array is an authoritative unbind and clears prsUnreadable.
     const explicitUnbind = makeSummary('s1', {
       displayName: undefined,
@@ -223,8 +233,22 @@ describe('mergeSessionSummary', () => {
       skewA.prs?.[0]?.activity?.unresolvedReviewThreadsTruncated,
     ).toBeUndefined();
 
-    // Case B (mirror): the newer observation saw 2 threads; dropping them would
-    // hide a real warning.
+    // Case B (mirror): the newer observation saw 2 threads and truncation; both
+    // the count and the truncated flag must be transplanted onto the base.
+    const threadSkewBaseUntruncated = makeSummary('s1', {
+      prs: [
+        {
+          number: 60,
+          url: 'https://github.com/example/repo/pull/60',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:40:00.000Z',
+            commentsObservedAt: '2026-12-10T06:20:00.000Z',
+            unresolvedReviewThreads: 1,
+          },
+        },
+      ],
+    });
     const threadSkewNewerWithCount = makeSummary('s1', {
       prs: [
         {
@@ -235,19 +259,102 @@ describe('mergeSessionSummary', () => {
             observedAt: '2026-12-10T06:30:00.000Z',
             commentsObservedAt: '2026-12-10T06:30:00.000Z',
             unresolvedReviewThreads: 2,
+            unresolvedReviewThreadsTruncated: true,
           },
         },
       ],
     });
     const skewB = mergeSessionSummary(
-      threadSkewBase,
+      threadSkewBaseUntruncated,
       threadSkewNewerWithCount,
       'status',
     );
     expect(skewB.prs?.[0]?.activity?.unresolvedReviewThreads).toBe(2);
+    expect(skewB.prs?.[0]?.activity?.unresolvedReviewThreadsTruncated).toBe(
+      true,
+    );
+
+    // Mirror arm of mergePrActivity (`usedPrevBase = false`): `/status` carries
+    // a strictly newer `observedAt` (and checks/issues) while `prev` holds a
+    // strictly newer `commentsObservedAt` with comment + thread counts.
+    const mirrorPrev = makeSummary('s1', {
+      prs: [
+        {
+          number: 61,
+          url: 'https://github.com/example/repo/pull/61',
+          state: 'open',
+          issues: [
+            { number: 1, url: 'https://github.com/example/repo/issues/1' },
+          ],
+          activity: {
+            observedAt: '2026-12-10T06:10:00.000Z',
+            commentsObservedAt: '2026-12-10T06:50:00.000Z',
+            checks: 'pending',
+            latestComment: {
+              id: 'c-prev-newer',
+              author: 'alice',
+              createdAt: '2026-12-10T06:49:00.000Z',
+            },
+            unresolvedReviewThreads: 4,
+            unresolvedReviewThreadsTruncated: true,
+          },
+        },
+      ],
+    });
+    const mirrorNext = makeSummary('s1', {
+      prs: [
+        {
+          number: 61,
+          url: 'https://github.com/example/repo/pull/61',
+          state: 'open',
+          issues: [
+            { number: 2, url: 'https://github.com/example/repo/issues/2' },
+          ],
+          activity: {
+            observedAt: '2026-12-10T06:40:00.000Z',
+            commentsObservedAt: '2026-12-10T06:20:00.000Z',
+            checks: 'passing',
+            unresolvedReviewThreads: 0,
+          },
+        },
+      ],
+    });
+    const mirrorMerged = mergeSessionSummary(mirrorPrev, mirrorNext, 'status');
+    expect(mirrorMerged.prs?.[0]?.activity?.checks).toBe('passing');
+    expect(mirrorMerged.prs?.[0]?.activity?.commentsObservedAt).toBe(
+      '2026-12-10T06:50:00.000Z',
+    );
+    expect(mirrorMerged.prs?.[0]?.activity?.latestComment?.id).toBe(
+      'c-prev-newer',
+    );
+    expect(mirrorMerged.prs?.[0]?.activity?.unresolvedReviewThreads).toBe(4);
     expect(
-      skewB.prs?.[0]?.activity?.unresolvedReviewThreadsTruncated,
-    ).toBeUndefined();
+      mirrorMerged.prs?.[0]?.activity?.unresolvedReviewThreadsTruncated,
+    ).toBe(true);
+    // `issues` follows the winning observation base (`next` here; `prev` when
+    // `usedPrevBase = true`), falling back when the winning side omits `issues`.
+    expect(mirrorMerged.prs?.[0]?.issues?.map((i) => i.number)).toEqual([2]);
+    const prevWinsIssues = mergeSessionSummary(
+      mirrorNext,
+      mirrorPrev,
+      'status',
+    );
+    expect(prevWinsIssues.prs?.[0]?.issues?.map((i) => i.number)).toEqual([2]);
+    const fallbackIssues = mergeSessionSummary(
+      makeSummary('s1', {
+        prs: [
+          {
+            number: 61,
+            url: 'https://github.com/example/repo/pull/61',
+            state: 'open',
+            activity: { observedAt: '2026-12-10T06:40:00.000Z' },
+          },
+        ],
+      }),
+      mirrorPrev,
+      'status',
+    );
+    expect(fallbackIssues.prs?.[0]?.issues?.map((i) => i.number)).toEqual([1]);
 
     // A merged PR with no activity stamp must never reopen when /status carries
     // a bind-time open snapshot with an activity timestamp.
@@ -574,6 +681,226 @@ describe('mergeSessionSummary', () => {
     const merged = mergeSessionSummary(closedPrev, reopenedNext, 'status');
     expect(merged.prs?.[0]?.state).toBe('open');
     expect(merged.prs?.[0]?.activity?.checks).toBe('pending');
+  });
+
+  it('prevents a stale or activity-less /status closed snapshot from overwriting a fresher open or merged binding', () => {
+    const openFresher = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:30:00.000Z',
+            checks: 'failing',
+            unresolvedReviewThreads: 2,
+          },
+        },
+      ],
+    });
+    const closedOlder = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'closed',
+          activity: { observedAt: '2026-12-10T06:10:00.000Z' },
+        },
+      ],
+    });
+    const closedNoActivity = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'closed',
+        },
+      ],
+    });
+    const closedNewer = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'closed',
+          activity: { observedAt: '2026-12-10T06:45:00.000Z' },
+        },
+      ],
+    });
+    const mergedPrev = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'merged',
+          activity: { observedAt: '2026-12-10T06:30:00.000Z' },
+        },
+      ],
+    });
+    const mergedNoActivity = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'merged',
+        },
+      ],
+    });
+
+    // R6-1: a stale closed /status (whether carrying an older stamp or none at
+    // all, as live bridge projections do) must not turn a fresher open PR back
+    // into closed and zero out its failing CI / thread attention signals.
+    const keptOpenOlder = mergeSessionSummary(
+      openFresher,
+      closedOlder,
+      'status',
+    );
+    expect(keptOpenOlder.prs?.[0]?.state).toBe('open');
+    expect(keptOpenOlder.prs?.[0]?.activity?.checks).toBe('failing');
+    expect(keptOpenOlder.prs?.[0]?.activity?.unresolvedReviewThreads).toBe(2);
+
+    expect(
+      mergeSessionSummary(openFresher, closedNoActivity, 'status').prs?.[0]
+        ?.state,
+    ).toBe('open');
+
+    // Positive controls: a strictly newer closed observation does close it, and
+    // merged is irreversible in both directions (never demoted to closed, and a
+    // merged status always supersedes open).
+    expect(
+      mergeSessionSummary(openFresher, closedNewer, 'status').prs?.[0]?.state,
+    ).toBe('closed');
+    expect(
+      mergeSessionSummary(mergedPrev, closedNewer, 'status').prs?.[0]?.state,
+    ).toBe('merged');
+    expect(
+      mergeSessionSummary(openFresher, mergedNoActivity, 'status').prs?.[0]
+        ?.state,
+    ).toBe('merged');
+
+    // When prev carries an observation stamp but no state yet, the guard must
+    // still fall back to /status's state instead of returning undefined.
+    const statelessPrev = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          activity: { observedAt: '2026-12-10T06:30:00.000Z' },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(
+        statelessPrev,
+        makeSummary('s1', {
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/example/repo/pull/42',
+              state: 'open',
+            },
+          ],
+        }),
+        'status',
+      ).prs?.[0]?.state,
+    ).toBe('open');
+  });
+
+  it('keys status merges by (number, canonicalUrl) so same-numbered bindings from different repos neither duplicate nor drop', () => {
+    const pr = (
+      number: number,
+      repo: string,
+      observedAt?: string,
+      checks?: 'passing' | 'failing',
+    ) => ({
+      number,
+      url: `https://github.com/example/${repo}/pull/${number}`,
+      state: 'open' as const,
+      ...(observedAt
+        ? { activity: { observedAt, ...(checks ? { checks } : {}) } }
+        : {}),
+    });
+
+    // Appending two distinct same-numbered bindings below the cap keeps both.
+    const appendedBoth = mergeSessionSummary(
+      makeSummary('s1', { prs: [pr(43, 'repo-a')] }),
+      makeSummary('s1', { prs: [pr(42, 'repo-a'), pr(42, 'repo-b')] }),
+      'status',
+    );
+    expect(appendedBoth.prs?.map((entry) => entry.url)).toEqual([
+      'https://github.com/example/repo-a/pull/43',
+      'https://github.com/example/repo-a/pull/42',
+      'https://github.com/example/repo-b/pull/42',
+    ]);
+
+    // Twin bindings in the catalog merged with one matching URL update only
+    // that twin and leave the other repository's binding untouched.
+    const twoTwins = makeSummary('s1', {
+      prs: [
+        pr(42, 'repo-a', '2026-12-10T06:10:00.000Z', 'failing'),
+        pr(42, 'repo-b', '2026-12-10T06:10:00.000Z', 'failing'),
+      ],
+    });
+    const matchedOne = mergeSessionSummary(
+      twoTwins,
+      makeSummary('s1', {
+        prs: [pr(42, 'repo-a', '2026-12-10T06:30:00.000Z', 'passing')],
+      }),
+      'status',
+    );
+    expect(matchedOne.prs?.map((entry) => entry.url)).toEqual([
+      'https://github.com/example/repo-a/pull/42',
+      'https://github.com/example/repo-b/pull/42',
+    ]);
+    expect(matchedOne.prs?.[0]?.activity?.checks).toBe('passing');
+    expect(matchedOne.prs?.[1]?.activity?.checks).toBe('failing');
+
+    // A newer third repository with the same PR number must not overwrite both
+    // twins into duplicate copies; below the cap all three distinct rows live.
+    const withThirdRepo = mergeSessionSummary(
+      twoTwins,
+      makeSummary('s1', {
+        prs: [pr(42, 'repo-c', '2026-12-10T06:40:00.000Z', 'passing')],
+      }),
+      'status',
+    );
+    expect(withThirdRepo.prs?.map((entry) => entry.url)).toEqual([
+      'https://github.com/example/repo-a/pull/42',
+      'https://github.com/example/repo-b/pull/42',
+      'https://github.com/example/repo-c/pull/42',
+    ]);
+
+    // Identical duplicate keys within /status itself fold into one row.
+    const dupInStatus = mergeSessionSummary(
+      makeSummary('s1', { prs: [pr(43, 'repo-a')] }),
+      makeSummary('s1', {
+        prs: [
+          pr(42, 'repo-a', '2026-12-10T06:10:00.000Z', 'failing'),
+          pr(42, 'repo-a', '2026-12-10T06:20:00.000Z', 'passing'),
+        ],
+      }),
+      'status',
+    );
+    expect(dupInStatus.prs?.map((entry) => entry.url)).toEqual([
+      'https://github.com/example/repo-a/pull/43',
+      'https://github.com/example/repo-a/pull/42',
+    ]);
+    expect(dupInStatus.prs?.[1]?.activity?.checks).toBe('passing');
+
+    // A rejected single-entry cross-repo rebind must stay consumed so the
+    // append pass below the cap cannot leak the stale URL beside the rebound one.
+    const rejectedRebind = mergeSessionSummary(
+      makeSummary('s1', {
+        prs: [pr(42, 'repo-new', '2026-12-10T06:30:00.000Z', 'passing')],
+      }),
+      makeSummary('s1', {
+        prs: [pr(42, 'repo-old', '2026-12-10T06:10:00.000Z', 'failing')],
+      }),
+      'status',
+    );
+    expect(rejectedRebind.prs?.map((entry) => entry.url)).toEqual([
+      'https://github.com/example/repo-new/pull/42',
+    ]);
   });
 
   it('returns the previous reference only when every summary field is unchanged, and propagates titleSource / waiting-state updates', () => {

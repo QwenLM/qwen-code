@@ -134,20 +134,23 @@ describe('SessionCatalogStore PR summary ranking', () => {
     expect(pageListener).toHaveBeenCalledTimes(1);
 
     // Volatile live-state updates must not fire workspace page listeners
-    // either (otherwise unrelated active sessions would re-render App every 2s).
+    // either (otherwise unrelated active sessions would re-render App on every
+    // live-state poll tick).
     store.applyLiveState('/work', [
       {
         sessionId: 's1',
-        workspaceCwd: '/work',
         clientCount: 2,
         hasActivePrompt: true,
+        isWaitingForPermission: false,
+        isWaitingForUserQuestion: false,
         updatedAt: '2026-12-10T06:05:00.000Z',
       },
     ]);
     expect(pageListener).toHaveBeenCalledTimes(1);
 
-    // Fresh non-stale pages take precedence over retained stale pages even when
-    // the stale page carries a strictly newer timestamp.
+    // Commit-sequence ranking: this later-committed pageSize-20 page carries a
+    // higher commit sequence than the earlier pageSize-1000 page, so it wins
+    // regardless of the older page's stale state.
     const freshTarget: SessionCatalogQuery = {
       ...query('/work'),
       options: { ...query('/work').options, pageSize: 20 },

@@ -365,9 +365,12 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
     </SessionDetailsTooltip>
   );
 
-  // The sheet lives outside the compact branch so crossing the breakpoint
-  // closes it through a real open→false transition (vaul then restores focus)
-  // instead of destroying an open drawer mid-commit.
+  // Keeping the sheet outside the compact branch lets a caller that toggles
+  // `compact` on the same instance close the drawer through a real open→false
+  // transition (so vaul restores focus). In App.tsx the desktop and mobile
+  // triggers sit in separate header slots (`secondaryContent` vs
+  // `renderLeadingAction`), so crossing the breakpoint unmounts the old
+  // instance instead and hands focus off via the `presentationOpenRef` cleanup.
   return (
     <>
       {trigger}

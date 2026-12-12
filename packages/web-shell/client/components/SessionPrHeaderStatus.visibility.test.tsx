@@ -63,38 +63,29 @@ function makeSession(prs: DaemonSessionPrInfo[]): DaemonSessionSummary {
   };
 }
 
-function renderStatus(overrides: Partial<HeaderStatusProps> = {}) {
+function renderStatus(
+  overrides: Pick<HeaderStatusProps, 'session'> & { compact?: boolean },
+) {
   const container = document.createElement('div');
   const portalRoot = document.createElement('div');
   document.body.append(container, portalRoot);
   const root = createRoot(container);
   mountedRoots.push(root);
-  const initialProps: HeaderStatusProps = {
-    session: makeSession([makePr(42)]),
-    label: 'Ship PR status in the conversation',
-    compact: false,
-    onOpen: vi.fn(),
-    ...overrides,
-  };
-  const render = (props: HeaderStatusProps) => {
+  act(() => {
     root.render(
       <I18nProvider language="en">
         <WebShellPortalRootContext.Provider value={portalRoot}>
-          <SessionPrHeaderStatus {...props} />
+          <SessionPrHeaderStatus
+            label="Ship PR status in the conversation"
+            compact={false}
+            onOpen={vi.fn()}
+            {...overrides}
+          />
         </WebShellPortalRootContext.Provider>
       </I18nProvider>,
     );
-  };
-  act(() => render(initialProps));
-  return {
-    container,
-    portalRoot,
-    onOpen: initialProps.onOpen,
-    rerender(nextOverrides: Partial<HeaderStatusProps>) {
-      const nextProps = { ...initialProps, ...nextOverrides };
-      act(() => render(nextProps));
-    },
-  };
+  });
+  return { container };
 }
 
 function summary(container: HTMLElement): HTMLButtonElement {

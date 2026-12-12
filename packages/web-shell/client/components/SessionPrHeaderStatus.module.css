@@ -35,6 +35,13 @@
   outline-offset: 2px;
 }
 
+@media (pointer: coarse) {
+  .summary {
+    min-height: 32px;
+    padding: 4px 10px;
+  }
+}
+
 .summaryTerminal {
   border-color: color-mix(in srgb, var(--border) 55%, transparent);
   background: transparent;

@@ -84,33 +84,47 @@ function mergePrActivity(
   return { activity: base, usedPrevBase };
 }
 
+function sessionPrIdentityKey(pr: DaemonSessionPrInfo): string {
+  return `${pr.number}\0${canonicalSessionPrUrl(pr.url)}`;
+}
+
 function mergeSingleStatusPr(
   prev: DaemonSessionPrInfo,
   next: DaemonSessionPrInfo,
 ): DaemonSessionPrInfo {
   const prevObsMs = parseTimestampMs(prev.activity?.observedAt);
   const nextObsMs = parseTimestampMs(next.activity?.observedAt);
+  const hasPrevObs = Number.isFinite(prevObsMs);
+  const hasNextObs = Number.isFinite(nextObsMs);
   // Same-number rebind to another repository: a frozen /status response still
   // pointing at the replaced URL must not overwrite the catalog's rebound PR
   // unless /status carries a provably newer activity stamp.
   if (canonicalSessionPrUrl(prev.url) !== canonicalSessionPrUrl(next.url)) {
-    return prev.activity && next.activity && nextObsMs > prevObsMs
-      ? next
-      : prev;
+    return hasPrevObs && hasNextObs && nextObsMs > prevObsMs ? next : prev;
   }
   const { activity, usedPrevBase } = mergePrActivity(
     prev.activity,
     next.activity,
   );
-  // A merged PR cannot reopen on GitHub; a closed PR reopens only when both
-  // sides carry observedAt stamps and /status is strictly newer.
-  const state =
-    (prev.state === 'merged' && next.state === 'open') ||
+  // State non-regression is symmetric across open/closed and absolute for
+  // merged:
+  // 1. `merged` is irreversible on GitHub (neither `open` nor `closed` can
+  //    supersede it; conversely a `merged` status always wins).
+  // 2. When `prev` carries a valid observation and `/status` is either
+  //    strictly older or carries no observation at all (a bind-time-frozen
+  //    live projection), `prev.state` wins — so a stale `/status` `closed`
+  //    cannot overwrite a fresher catalog `open` (nor vice versa).
+  // 3. A `closed` PR still only reopens when both sides carry valid
+  //    `observedAt` stamps and `/status` is strictly newer.
+  const keepPrevState =
+    prev.state === 'merged' ||
+    (next.state !== 'merged' &&
+      hasPrevObs &&
+      (!hasNextObs || prevObsMs > nextObsMs)) ||
     (prev.state === 'closed' &&
       next.state === 'open' &&
-      (!next.activity || !prev.activity || prevObsMs >= nextObsMs))
-      ? prev.state
-      : (next.state ?? prev.state);
+      !(hasPrevObs && hasNextObs && nextObsMs > prevObsMs));
+  const state = keepPrevState ? prev.state : (next.state ?? prev.state);
   const source = usedPrevBase
     ? (prev.source ?? next.source)
     : (next.source ?? prev.source);
@@ -142,17 +156,59 @@ function mergeNonRegressingStatusPrs(
   if (!nextPrs || nextPrs.length === 0) {
     return [...prevPrs];
   }
-  const nextByNumber = new Map(nextPrs.map((pr) => [pr.number, pr]));
-  const seen = new Set<number>();
+  // Key by `(number, canonicalUrl)` so same-numbered bindings from different
+  // repositories never collide or duplicate. Fold any duplicate identical keys
+  // within `/status` itself through the same non-regressing rule.
+  const nextByKey = new Map<string, DaemonSessionPrInfo>();
+  for (const pr of nextPrs) {
+    const key = sessionPrIdentityKey(pr);
+    const existing = nextByKey.get(key);
+    nextByKey.set(key, existing ? mergeSingleStatusPr(existing, pr) : pr);
+  }
+  const prevCountByNumber = new Map<number, number>();
+  for (const pr of prevPrs) {
+    prevCountByNumber.set(
+      pr.number,
+      (prevCountByNumber.get(pr.number) ?? 0) + 1,
+    );
+  }
+  const nextByNumber = new Map<number, DaemonSessionPrInfo[]>();
+  for (const pr of nextByKey.values()) {
+    const bucket = nextByNumber.get(pr.number);
+    if (bucket) {
+      bucket.push(pr);
+    } else {
+      nextByNumber.set(pr.number, [pr]);
+    }
+  }
+  const consumedNextKeys = new Set<string>();
   const merged: DaemonSessionPrInfo[] = [];
   for (const prev of prevPrs) {
-    const next = nextByNumber.get(prev.number);
-    seen.add(prev.number);
-    merged.push(next ? mergeSingleStatusPr(prev, next) : prev);
+    const key = sessionPrIdentityKey(prev);
+    const exactNext = nextByKey.get(key);
+    if (exactNext) {
+      consumedNextKeys.add(key);
+      merged.push(mergeSingleStatusPr(prev, exactNext));
+      continue;
+    }
+    // Single-entry same-number rebind: only when neither side holds multiple
+    // distinct URLs for this number can a cross-URL `/status` entry represent
+    // a rebind rather than a twin binding.
+    const sameNumberNext = nextByNumber.get(prev.number);
+    if (
+      prevCountByNumber.get(prev.number) === 1 &&
+      sameNumberNext?.length === 1
+    ) {
+      const soleNext = sameNumberNext[0]!;
+      consumedNextKeys.add(sessionPrIdentityKey(soleNext));
+      merged.push(mergeSingleStatusPr(prev, soleNext));
+      continue;
+    }
+    merged.push(prev);
   }
   // Mirrors the daemon's own `mergeSummaryPrs`: the gate is the size of the
   // authoritative list, not a timestamp comparison. Below the cap an unseen
-  // /status number is genuinely the newest binding; at the cap it is either
+  // /status binding is genuinely the newest binding; at the cap it is either
   // that or a binding the server already evicted, and the two are
   // indistinguishable from the response — the server evicts by provenance
   // authority (`capSessionPrListByAuthority`), so no positional or observation
@@ -160,9 +216,8 @@ function mergeNonRegressingStatusPrs(
   // evicted PR and drop the session's own created binding; the authoritative
   // catalog page, which the bind route invalidates, delivers the new number.
   if (prevPrs.length < SESSION_PR_LIST_LIMIT) {
-    for (const next of nextPrs) {
-      if (seen.has(next.number)) continue;
-      seen.add(next.number);
+    for (const [key, next] of nextByKey) {
+      if (consumedNextKeys.has(key)) continue;
       merged.push(next);
     }
   }

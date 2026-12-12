@@ -570,7 +570,7 @@ describe('SessionPrHeaderStatus', () => {
     ).toBe('Merged');
   });
 
-  it('restores focus to the current summary when the PR list updates while the sheet is open', async () => {
+  it('restores focus to the trigger button after closing the sheet following a PR list update', async () => {
     const { container, portalRoot, rerender } = renderStatus({
       compact: true,
     });
@@ -580,6 +580,8 @@ describe('SessionPrHeaderStatus', () => {
       portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
     ).not.toBeNull();
 
+    // React keeps the same trigger element across the PR-list update; closing
+    // the sheet must still restore focus to that updated trigger.
     rerender({ compact: true, session: makeSession([makePr(43)]) });
     const current = summary(container);
     expect(current.getAttribute('aria-label')).toContain('#43');

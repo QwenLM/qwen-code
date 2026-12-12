@@ -316,15 +316,34 @@ test('keeps each conversation on its own bindings when switching sessions @smoke
   await expect(details).not.toContainText('#200');
 });
 
-test('mock status answers an allocated session with its own null display name', async ({
+test('mock status answers allocated and listed sessions with their own identity', async ({
   page,
 }, testInfo) => {
   const workspaceCwd = '/tmp/session-pr-header-desktop';
   const secondaryCwd = '/tmp/session-pr-header-secondary';
+  const listedId = 'session-pr-listed-secondary';
   const scenario = createWebShellDaemonScenario({
     workspaceCwd,
     sessionId: 'session-pr-header-desktop',
     displayName: 'Primary identity',
+    sessions: [
+      {
+        sessionId: 'session-pr-header-desktop',
+        displayName: 'Primary identity',
+        workspaceCwd,
+        clientCount: 1,
+        hasActivePrompt: false,
+        updatedAt: new Date().toISOString(),
+      },
+      {
+        sessionId: listedId,
+        displayName: 'Listed secondary',
+        workspaceCwd: secondaryCwd,
+        clientCount: 0,
+        hasActivePrompt: false,
+        updatedAt: new Date().toISOString(),
+      },
+    ],
     capabilities: {
       workspaces: [
         { id: 'ws-primary', cwd: workspaceCwd, primary: true, trusted: true },
@@ -341,21 +360,40 @@ test('mock status answers an allocated session with its own null display name', 
     baseURL: String(testInfo.project.use.baseURL),
   });
   await page.goto('/?lang=en');
-  const body = await page.evaluate(async (cwd) => {
-    const created = await fetch('/session', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ cwd }),
-    });
-    const allocation = (await created.json()) as { sessionId: string };
-    const status = await fetch(`/session/${allocation.sessionId}/status`);
-    return (await status.json()) as {
-      sessionId: string;
-      displayName: string | null;
-    };
-  }, secondaryCwd);
+  const result = await page.evaluate(
+    async ({ cwd, secondarySessionId }) => {
+      const created = await fetch('/session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cwd }),
+      });
+      const allocation = (await created.json()) as { sessionId: string };
+      const allocatedStatus = (await (
+        await fetch(`/session/${allocation.sessionId}/status`)
+      ).json()) as {
+        sessionId: string;
+        workspaceCwd: string;
+        displayName: string | null;
+      };
+      const listedStatus = (await (
+        await fetch(`/session/${secondarySessionId}/status`)
+      ).json()) as {
+        sessionId: string;
+        workspaceCwd: string;
+        displayName: string | null;
+      };
+      return { allocatedStatus, listedStatus };
+    },
+    { cwd: secondaryCwd, secondarySessionId: listedId },
+  );
   // A null displayName is legitimate for a freshly allocated session; falling
   // through to the scenario name would label it with another session's title.
-  expect(body.sessionId).toBe('sess-alloc-1');
-  expect(body.displayName).toBeNull();
+  expect(result.allocatedStatus.sessionId).toBe('sess-alloc-1');
+  expect(result.allocatedStatus.workspaceCwd).toBe(secondaryCwd);
+  expect(result.allocatedStatus.displayName).toBeNull();
+  // A listed non-primary session must likewise answer its own identity rather
+  // than the scenario's primary fields.
+  expect(result.listedStatus.sessionId).toBe(listedId);
+  expect(result.listedStatus.workspaceCwd).toBe(secondaryCwd);
+  expect(result.listedStatus.displayName).toBe('Listed secondary');
 });

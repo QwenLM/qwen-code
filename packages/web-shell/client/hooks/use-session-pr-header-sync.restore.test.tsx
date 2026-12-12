@@ -13,7 +13,10 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
+import {
+  getSessionCatalogStore,
+  loadSessionCatalogOnce,
+} from '../session-catalog/session-catalog-store';
 import { restoreSessionStatusSummary } from './use-session-pr-header-sync';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
@@ -152,20 +155,36 @@ describe('restoreSessionStatusSummary', () => {
         },
       ],
     });
-    const listPage = vi.fn().mockResolvedValue({
-      sessions: [
-        makeSummary('s1', {
-          displayName: 'Catalog title',
-          prs: [
-            {
-              number: 11,
-              url: 'https://github.com/example/repo/pull/11',
-              state: 'open',
-            },
-          ],
-        }),
-      ],
-    } satisfies DaemonSessionListPage);
+    const listPage = vi
+      .fn()
+      .mockResolvedValueOnce({
+        sessions: [
+          makeSummary('s1', {
+            displayName: 'Stale cached title',
+            prs: [
+              {
+                number: 9,
+                url: 'https://github.com/example/repo/pull/9',
+                state: 'open',
+              },
+            ],
+          }),
+        ],
+      } satisfies DaemonSessionListPage)
+      .mockResolvedValueOnce({
+        sessions: [
+          makeSummary('s1', {
+            displayName: 'Catalog title',
+            prs: [
+              {
+                number: 11,
+                url: 'https://github.com/example/repo/pull/11',
+                state: 'open',
+              },
+            ],
+          }),
+        ],
+      } satisfies DaemonSessionListPage);
     const args = makeArgs();
     const client = args.client as unknown as {
       sessionStatus: ReturnType<typeof vi.fn>;
@@ -174,6 +193,15 @@ describe('restoreSessionStatusSummary', () => {
     client.sessionStatus.mockResolvedValue(statusSummary);
     client.listWorkspaceSessionsPage = listPage;
 
+    // Warm the exact catalog query first so dropping `{ fresh: true }` would
+    // serve the stale cached PR #9 instead of fetching the fresh PR #11.
+    await loadSessionCatalogOnce(args.client, {
+      routeKind: 'legacy',
+      workspaceCwd: '/repo/demo',
+      options: { pageSize: 200 },
+    });
+    expect(listPage).toHaveBeenCalledTimes(1);
+
     restoreSessionStatusSummary(args);
     await act(async () => {
       await Promise.resolve();
@@ -181,18 +209,19 @@ describe('restoreSessionStatusSummary', () => {
       await Promise.resolve();
     });
 
+    expect(listPage).toHaveBeenCalledTimes(2);
     expect(args.setSessionWorktree).toHaveBeenCalledWith(worktree);
     expect(args.setSessionBranch).toHaveBeenCalledWith(statusSummary.branch);
     expect(args.setWorktreeResolvedSessionId).toHaveBeenCalledWith('s1');
-    // Display-name seeding: the status snapshot name first, then the catalog
-    // row's title overriding it. Deleting either write must turn this red.
+    // Display-name seeding: pass non-undefined previous titles so reversing
+    // `next ?? prev` precedence turns this red, while still verifying both writes.
     const nameSetter = args.setSessionStatusDisplayName as ReturnType<
       typeof vi.fn
     >;
     expect(nameSetter.mock.calls.length).toBe(2);
-    expect(nameSetter.mock.calls[0][0](undefined)).toBe('Session s1');
-    expect(nameSetter.mock.calls[1][0](undefined)).toBe('Catalog title');
-    // The catalog row wins over the status snapshot for the PR list.
+    expect(nameSetter.mock.calls[0][0]('Earlier title')).toBe('Session s1');
+    expect(nameSetter.mock.calls[1][0]('Session s1')).toBe('Catalog title');
+    // The fresh catalog row wins over both the cached page (#9) and status (#10).
     const merged = applied(args.setCurrentSessionSummary, statusSummary);
     expect(merged?.prs?.map((pr) => pr.number)).toEqual([11]);
     expect(merged?.displayName).toBe('Catalog title');

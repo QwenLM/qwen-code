@@ -319,7 +319,9 @@ describe('useSessionPrHeaderSync', () => {
     roots.push(root);
     act(() => root.render(<Harness sid="sA" keyId="key-A" />));
 
-    // 1) In-flight session A request followed by switching to session B.
+    // 1) Isolate the `worktreeSessionKeyRef` conjunct: advance only the key ref
+    // (without bumping `requestRef`) so dropping the key guard alone fails here;
+    // arms (2) and (3) isolate `sessionStatusRequestRef` and `owner.isCurrent()`.
     act(() => triggerRefresh?.());
     keyRef.current = 'key-B';
     act(() => {
