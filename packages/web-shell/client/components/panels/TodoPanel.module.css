@@ -133,7 +133,10 @@
   left: 50%;
   z-index: 30;
   display: flex;
-  width: min(560px, calc(100vw - 48px));
+  /* The cqw term only wins inside a split-pane container (ChatPane
+     .bottomPanels, container-type: inline-size); with no container ancestor
+     it resolves to the small viewport and stays above calc(100vw - 48px). */
+  width: min(560px, calc(100vw - 48px), calc(100cqw - 24px));
   max-height: min(42vh, 360px);
   flex-direction: column;
   gap: 8px;
