@@ -435,9 +435,16 @@ export function runYamllint() {
 // eslint-config-prettier, which turns formatting rules off rather than
 // enforcing them. `npm run format` remains the way to fix what this
 // reports.
+export const PRETTIER_CACHE_LOCATION =
+  'node_modules/.cache/prettier-cli-cache.json';
+
 export function runPrettier() {
   console.log('\nRunning Prettier...');
-  if (!runCommand('prettier --experimental-cli --check .')) {
+  if (
+    !runCommand(
+      `prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}`,
+    )
+  ) {
     process.exit(1);
   }
 }

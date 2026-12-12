@@ -201,6 +201,130 @@ describe('verify-pr-vm-runner backend selection (fail-closed)', () => {
         kvmAvailable: true,
       }),
     ).toEqual({ backend: 'firecracker', error: null });
+
+    // Opt-in bwrap lightweight backend succeeds only on Linux with bwrapAvailable for trusted-shared-kernel
+    expect(
+      selectBackend({
+        executionClass: 'trusted-shared-kernel',
+        preferredBackend: 'bwrap',
+        platform: 'linux',
+        bwrapAvailable: true,
+      }),
+    ).toEqual({ backend: 'bwrap', error: null });
+
+    const bwrapUnavailable = selectBackend({
+      executionClass: 'trusted-shared-kernel',
+      preferredBackend: 'bwrap',
+      platform: 'linux',
+      bwrapAvailable: false,
+    });
+    expect(bwrapUnavailable.backend).toBeNull();
+    expect(bwrapUnavailable.error).toMatch(/refusing downgrade/);
+
+    const bwrapOnMac = selectBackend({
+      executionClass: 'trusted-shared-kernel',
+      preferredBackend: 'bwrap',
+      platform: 'darwin',
+      bwrapAvailable: true,
+    });
+    expect(bwrapOnMac.backend).toBeNull();
+    expect(bwrapOnMac.error).toMatch(/refusing downgrade/);
+
+    // bwrap is never permitted for hardware-isolated rounds
+    const bwrapHardware = selectBackend({
+      executionClass: 'hardware-isolated',
+      preferredBackend: 'bwrap',
+      platform: 'linux',
+      bwrapAvailable: true,
+      kvmAvailable: true,
+    });
+    expect(bwrapHardware.backend).toBeNull();
+    expect(bwrapHardware.error).toMatch(/not permitted/);
+
+    // Real CLI `select --backend bwrap --bwrap` wiring and `--probe --bwrap` conflict
+    const cliDir = makeTmpDir('verify-pr-select-bwrap-');
+    const trustedCtx = join(cliDir, 'trusted.json');
+    writeFileSync(
+      trustedCtx,
+      JSON.stringify({
+        trustClassification: {
+          prTrust: 'collaborator',
+          executionClass: 'trusted-shared-kernel',
+          escalationReasons: [],
+        },
+      }),
+    );
+    const cliOk = spawnSync(
+      process.execPath,
+      [
+        RUNNER_SCRIPT,
+        'select',
+        '--context',
+        trustedCtx,
+        '--backend',
+        'bwrap',
+        '--bwrap',
+      ],
+      { encoding: 'utf8' },
+    );
+    if (process.platform === 'linux') {
+      expect(cliOk.status).toBe(0);
+      expect(JSON.parse(cliOk.stdout).backend).toBe('bwrap');
+    } else {
+      expect(cliOk.status).toBe(1);
+      expect(`${cliOk.stdout}\n${cliOk.stderr}`).toMatch(
+        /bwrap backend requested but Linux bubblewrap with unprivileged user namespaces is unavailable \(refusing downgrade\)/,
+      );
+    }
+    const cliBwrapWithoutBackend = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--bwrap'],
+      { encoding: 'utf8' },
+    );
+    expect(cliBwrapWithoutBackend.status).toBe(2);
+    expect(cliBwrapWithoutBackend.stderr).toMatch(
+      /--bwrap requires --backend bwrap/,
+    );
+    const cliBackendBwrapWithoutFlag = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--backend', 'bwrap'],
+      { encoding: 'utf8' },
+    );
+    expect(cliBackendBwrapWithoutFlag.status).toBe(2);
+    expect(cliBackendBwrapWithoutFlag.stderr).toMatch(
+      /--backend bwrap requires --bwrap/,
+    );
+    const cliConflict = spawnSync(
+      process.execPath,
+      [RUNNER_SCRIPT, 'select', '--context', trustedCtx, '--probe', '--bwrap'],
+      { encoding: 'utf8' },
+    );
+    expect(cliConflict.status).toBe(2);
+    expect(cliConflict.stderr).toMatch(/--probe cannot be combined/);
+
+    // R1-18: `--probe --backend bwrap` exits 2 with guidance instead of a false "unavailable" verdict, and `--help` lists `[--bwrap]`.
+    const cliProbeBwrap = spawnSync(
+      process.execPath,
+      [
+        RUNNER_SCRIPT,
+        'select',
+        '--context',
+        trustedCtx,
+        '--backend',
+        'bwrap',
+        '--probe',
+      ],
+      { encoding: 'utf8' },
+    );
+    expect(cliProbeBwrap.status).toBe(2);
+    expect(cliProbeBwrap.stderr).toMatch(
+      /--probe does not probe bubblewrap.*--bwrap.*--preflight/,
+    );
+    const cliHelp = spawnSync(process.execPath, [RUNNER_SCRIPT, '--help'], {
+      encoding: 'utf8',
+    });
+    expect(cliHelp.status).toBe(0);
+    expect(cliHelp.stdout).toContain('--bwrap');
   });
 });
 

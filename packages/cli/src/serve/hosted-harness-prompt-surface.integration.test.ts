@@ -136,7 +136,10 @@ it('uses the five Hosted declarations to filter the prompt sent to the model', a
   const { wire, system } = await request(hostedTools);
   expect(wire.tools?.map((tool) => tool.function.name)).toEqual(hostedTools);
   expect
-    .soft(system.includes("To read files use 'read_file'"), 'read guidance')
+    .soft(
+      system.includes('**Prefer Dedicated Tools:**'),
+      'dedicated tool guidance',
+    )
     .toBe(true);
   expect
     .soft(system.includes('**Monitor Processes:**'), 'monitor guidance')
@@ -172,8 +175,8 @@ it('omits tool-specific guidance and worked calls from a no-tool request', async
   expect(wire.tools ?? []).toEqual([]);
   expect
     .soft(
-      system.includes("To read files use 'read_file'"),
-      'unavailable read guidance',
+      system.includes('**Prefer Dedicated Tools:**'),
+      'unavailable dedicated tool guidance',
     )
     .toBe(false);
   expect

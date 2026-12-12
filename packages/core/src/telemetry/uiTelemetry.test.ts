@@ -1797,6 +1797,38 @@ describe('UiTelemetryService.getTotalOutputTokens', () => {
     expect(service.getTotalOutputTokens('never-seen')).toBe(0);
   });
 
+  it('keeps replayed voice and live output in model totals and out of the workflow count', () => {
+    const service = new UiTelemetryService();
+    const sessionId = 'session-a';
+    service.addEvent(
+      apiResponse('shared-model', 10, [5, 120, 125, 0, 0], {
+        prompt_id: 'voice',
+        response_id: 'provider-response',
+      }),
+      sessionId,
+    );
+    service.addReplayedEvent(
+      apiResponse('shared-model', 10, [5, 30, 35, 0, 0], {
+        prompt_id: 'voice',
+        response_id: 'voice-2ce2a22d-4079-46ea-93e4-350242173bc5',
+      }),
+      sessionId,
+    );
+    service.addReplayedEvent(
+      apiResponse('live-model', 10, [5, 40, 45, 0, 0], {
+        prompt_id: 'live',
+        response_id: 'live-8238d2d5-5b9c-4c22-a129-2a0bd5598fa0',
+      }),
+      sessionId,
+    );
+
+    expect(service.getTotalOutputTokens(sessionId)).toBe(120);
+    expect(service.getMetricsForSession(sessionId).statsModels).toMatchObject({
+      'shared-model': { tokens: { candidates: 150, total: 160 } },
+      'live-model': { tokens: { candidates: 40, total: 45 } },
+    });
+  });
+
   it('starts again from zero after the session is reset', () => {
     const service = new UiTelemetryService();
     service.addEvent(response('qwen-a', 120), 'session-a');

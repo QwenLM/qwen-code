@@ -49,6 +49,7 @@ describe('managed chat capability map', () => {
       btw: true,
       recap: true,
       terminal: true,
+      userShell: true,
       clientFiles: true,
     };
     const keys: ManagedCapabilityKey[] = Object.keys(

@@ -23,11 +23,19 @@ import '../styles/globals.css';
 import '../styles/standalone.css';
 
 const params = new URLSearchParams(location.search);
+const compactModels = params.has('compactModels');
 const alpha = 'model-alpha(openai)';
 const beta = 'model-beta(anthropic)';
 const gamma = 'model-gamma(openai)';
 const models = [
   { id: alpha, label: 'Example Alpha' },
+  ...(compactModels
+    ? [
+        'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context',
+        'qwen3.5-max-preview-thinking-2026-06-15-0930-extended-context',
+        'qwen3.5-max-preview-thinking-2026-07-30-2215-extended-context',
+      ].map((label) => ({ id: `${label}(openai)`, label }))
+    : []),
   ...(params.has('manyModels')
     ? Array.from({ length: 12 }, (_, index) => ({
         id: `model-extra-${index}(openai)`,
@@ -342,6 +350,7 @@ function Demo() {
                       attachmentsEnabled={false}
                       workspaceFeaturesEnabled={false}
                       disableLegacyHistoryFallback
+                      compactOverlays={compactModels}
                       composerScopeKey={`demo-${name}`}
                       modelPickerScope={{
                         sessionId: `demo-${name}`,

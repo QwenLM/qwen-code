@@ -1,0 +1,275 @@
+# 避免通过 ACP stdio 管道内联传输超大（>256 KiB）负载
+
+[English](daemon-oversized-acp-pipe-frames.md) | [简体中文](daemon-oversized-acp-pipe-frames.zh-CN.md)
+
+- **Issue:** [#19599](https://github.com/QwenLM/qwen-code/issues/19599)
+- **PR：** [#19622](https://github.com/QwenLM/qwen-code/pull/19622)（已合入）
+- **状态：** 已实现
+- **日期：** 2026-12-09
+
+## 问题背景
+
+本机 40 小时真实 `qwen serve` Daemon 日志记录了 2,440 次超过 256 KiB 的超大
+ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio NDJSON 管道。
+数百 KiB 至数 MiB 的负载以单行 JSON 内联传输会带来：
+
+- 双端进程频繁出现 `Buffer` 分配、UTF-8 编解码及 `JSON.stringify`/`JSON.parse`
+  CPU 尖峰；
+- 阻塞复用到同一子进程通道上的其他会话（队头阻塞）；
+- 当超大帧滞留在内存 `EventBus` 重放环时抬高老生代内存占用。
+
+## 真实 Daemon 日志普查归因
+
+对 40 小时 Daemon 日志中 `large-pipe-frame-observer` 记录的全部 2,440 条超
+256 KiB 帧（含 PR #19454 合入后的最新 `daemon.log`）做逐条归因，100% 落在
+以下五类来源：
+
+| 帧来源                                                                           | 40h 次数 |       占比（#19454 后） | 中位 / 最大字节数   | 根因                                                                                                                                                                                    |
+| -------------------------------------------------------------------------------- | -------: | ----------------------: | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SERVE_STATUS_EXT_METHODS.sessionTasks`（`GET /session/:id/tasks`）              |     ~808 | 33.7%（最新日志占 90%） | 820 KiB / 909 KiB   | 每 4 秒轮询都会在子进程内调用 `session.refreshWorkflowHistory()`，读取最多 30 个落盘 `wf_*.json`，将约 813 KiB（`dispatches[].prompt` 537 KiB + `events[]` 131 KiB）内联经 stdio 发回。 |
+| `SERVE_STATUS_EXT_METHODS.sessionTranscript`（热附着 `session load (attached)`） |     ~735 |                   30.7% | 459 KiB / 1.92 MiB  | `session-control-plane.ts` 中的 `refreshedReplayFieldsFor` 通过 ACP stdio 拉取 100 条记录的回放页，尽管同机 `qwen serve` 在 `GET /session/:id/transcript` 已实现本地直读磁盘。          |
+| `fs/write_text_file`（`AcpFileSystemService.writeTextFile`）                     |      722 |                   30.1% | 485 KiB / 2.07 MiB  | 同机 `qwen serve` 刻意保留 `fs.writeTextFile: true` 以经由 `WorkspaceFileSystem` 执行信任门禁、符号链接校验、原子写、大小上限与审计，因此大文件写入全文经 JSON 转义后内联过 stdio。     |
+| `load_session_bulk_replay_response`（冷加载 `session/load`）                     |      131 |                    5.5% | 415 KiB / 1.20 MiB  | 冷加载 `session/load` 将最多 100 条回放更新（含 `tool_call_update` 的 `content` + `rawOutput`）打包进单个内联 `LOAD_REPLAY` 响应帧。                                                    |
+| `available_commands_update`                                                      |       44 |  0%（已由 #19454 修复） | 1.10 MiB / 1.10 MiB | PR #19454 移除技能正文后已归零（最新 `daemon.log` 为 0 次）。                                                                                                                           |
+
+此外，`large-pipe-frame-observer` 将 `sessionTasks` 与 `sessionTranscript`
+响应均归为不透明的 `sourceClass=jsonrpc_response`，掩盖了前两大真实热点。
+
+## 目标
+
+1. 在同机 `qwen serve` Daemon 场景下，消除上述全部四类活跃超大（>256 KiB）
+   内联 ACP stdio 帧，同时不削弱任何安全、信任、审计或协议语义。
+2. 保持远程/SSH 工作区与外部通用 ACP 客户端（IDE、Java SDK、Zed 等）100%
+   兼容现有内联 ACP 线协议。
+3. 限制超大（>256 KiB）帧在内存 `EventBus` 重放环中的留存时长与总字节预算，
+   同时严格保持事件 ID 连续性与重连语义。
+4. 完善 `large-pipe-frame-observer` 响应分类，明确识别 `session_tasks_response`
+   与 `session_transcript_response`。
+
+## 范围边界
+
+- **范围内：** 同机 ACP bridge 对大 `fs/write_text_file` 与大 `LOAD_REPLAY`
+  信封的私有 staging 传输；同机热附着本地直读 transcript 与零负载 `flushOnly`
+  屏障；同机 `GET /session/:id/tasks` 本地合并落盘 workflow 历史；`EventBus`
+  超大帧事件环留存上限与 TTL 淘汰；`large-pipe-frame-observer` 响应归因。
+- **范围外：** 修改公共 ACP 协议 schema 或外部客户端线契约；裁掉 Web Shell /
+  SDK 消费方依赖的 `rawOutput` 字段；改动 SSH 远程工作区执行语义。
+
+## 方案设计
+
+### 1. 大 `fs/write_text_file` 与大 `LOAD_REPLAY` 的同机私有 Staging
+
+新增共享模块 `packages/acp-bridge/src/same-host-staging.ts`，仅通过
+`AcpBridgeOptions.stageLargeSameHostWrites?: boolean` 显式开启（默认 `false`，
+仅本地非 SSH `qwen serve` 运行时启用）：
+
+- **握手能力：** 开启后，bridge 懒创建一个 `0o700` 私有目录
+  （`fs.mkdtemp(path.join(os.tmpdir(), 'qwen-acp-stage-'))`、`chmod(0o700)`、
+  `realpath`），在 `bridge.shutdown()` 时递归清理，并在 `initialize` 中通过
+  `clientCapabilities._meta.qwenSameHostStaging = { v: 1, dir, thresholdBytes: 131072 }`
+  向子进程通告。
+- **子进程 `fs/write_text_file`（`AcpFileSystemService`）：** 仅当父进程为可信托管
+  父进程（`isTrustedManagedParent()`）且通告了 `qwenSameHostStaging` 时，若
+  `finalContent` 达到阈值（按 UTF-8 字节长度或通过 `jsonStringPayloadByteLength`
+  计算 JSON 转义字节长度判断），子进程先用 `lstat` 确认 `stagingDir` 为同 UID
+  的非符号链接目录，以独占方式（`O_CREAT | O_EXCL`、`0o600`）写入随机
+  `/^[0-9a-f]{32}\.txt$/` 文件，发送 `content: ''` 且携带
+  `_meta.qwenStagedWrite = { v: 1, fileName, byteLength }` 的 `fs/write_text_file`
+  请求，并在 `finally` 中 `unlink`。若发送 RPC 前本地暂存失败，则回退为内联发送。
+- **Daemon `BridgeClient.writeTextFile`：**
+  - 若当前 bridge 未启用 staging 却收到 `_meta.qwenStagedWrite`，必须
+    fail-closed 抛出 `RequestError.invalidParams`，绝不静默写入空串 `content: ''`
+    截断目标文件。
+  - 校验 `params.content === ''`、`v === 1`、平坦十六进制 `fileName` 以及
+    `0 <= byteLength <= STAGED_WRITE_MAX_BYTES`（16 MiB，保留 WFS 自身 5 MiB
+    `MAX_WRITE_BYTES` 策略与 `file_too_large` 审计事件）。
+  - 通过 `openNoFollow(..., { nonBlocking: true })` 打开，校验 `isFile()`、
+    POSIX `nlink === 1`、同 UID 及 `stat.size === byteLength`，读出字节并在
+    `finally` 立即 `unlink`，剥离 `_meta.qwenStagedWrite` 后把还原的 `content`
+    原样交回既有 `BridgeFileSystem` / `WorkspaceFileSystem` 管线。
+- **冷加载 `session/load` 批量回放（`LOAD_REPLAY`）：** 复用同一 staging 目录与
+  安全校验逻辑。当 `acpAgent.ts` 构造的 `BridgeLoadReplayEnvelope` 序列化字节数
+  达到 `thresholdBytes`（且不超过 `DAEMON_ACP_NDJSON_LIMITS.maxFrameBytes`）时，
+  写入 `<32-hex>.json` 并在 `LoadSessionResponse._meta` 中携带
+  `qwenLoadReplayStaged = { v: 1, fileName, byteLength }`。
+  `session-control-plane.ts` 读取校验并在 `finally` 中删除，随后对解析后的信封执行
+  与内联路径完全一致的 `extractLoadReplayResponse` 校验。未开启 staging 时
+  fail-closed，暂存失败回退内联。
+- 暂存信封的清理覆盖 Daemon 能得知 `fileName` 的全部路径：正常解析、恢复被判为
+  abandoned 之后迟到返回的成功回包，以及 `assertEngineReceipt` 抛错（后两者调用
+  `discardStagedLoadReplayState`）。**已接受的残余：** 若子进程在
+  `writeStagedPayload()` 之后被杀死且从未返回响应，Daemon 无从得知 `fileName`，
+  该 `0600` 文件会留在 `0700` 暂存目录中，直到 `bridge.shutdown()` 删除整个目录。
+  暴露面仅限同 UID，且以 Daemon 生命周期为上界；此处刻意不引入按龄清扫，因为
+  超时分支没有可操作的 ref，而目录级清扫会与进行中的恢复竞争。收据不匹配分支
+  的清理是 await 后才抛出错误，调用方看到拒绝时文件已删除。
+- `SameHostStagingManager.cleanup()` 对尚未落定的创建选择放弃而非 await：
+  `bridge.shutdown()` 在 `Promise.allSettled` 中等待 cleanup，卡死的 `TMPDIR`
+  不能让 shutdown 永不返回并泄漏子进程。若创建最终完成，disposed 分支仍会
+  删除该目录——cleanup 不再 await 之后，该分支是迟到完成时不泄漏 `0700`
+  目录的唯一保护。落定状态按**每次创建**跟踪并在启动新创建时重置：先快速
+  失败、后重试卡死的情形不能继承上一次的落定状态而再次挂住 shutdown。
+- 创建本身受 `SAME_HOST_STAGING_CREATION_TIMEOUT_MS`（10 秒）约束。超时后该
+  manager 在余下生命周期内放弃 staging，避免卡死的 `TMPDIR` 被 memoize 在
+  `pending` 里、让之后每次 channel 启动都重新卡住；此后才出现的目录仍会删除。
+  未达上限的瞬时失败仍允许重新尝试；过期定时器在 race 的两个分支都会清理。
+
+### 2. 同机热附着本地直读 Transcript 与零负载 `flushOnly` 屏障
+
+- 为 `SERVE_STATUS_EXT_METHODS.sessionTranscript` 新增可选参数
+  `flushOnly?: boolean`。当 `flushOnly === true` 时，`acpAgent.ts` 刷新会话的
+  `ChatRecordingService` 后直接返回 `{ v: 1, sessionId, events: [], hasMore: false }`
+  （线载荷约 70 字节）。`flushSessionTranscript` 仍同时传递 `limit: 1` 与
+  `direction: 'backward'`，确保兼容旧版本子进程。
+- 为 `AcpBridgeOptions` 新增可选回调 `readLocalTranscriptPage`（仅本地非 SSH
+  `qwen serve` 运行时通过 `same-host-bridge-options.ts` 注入，复用
+  `GET /session/:id/transcript` 已使用的 `SessionTranscriptReader` +
+  `replayTranscriptRecordPage` + `allowPersistedIndexCache: runtime.trusted` +
+  `runWithWorkspaceRuntimeStorage`）。
+- `session-control-plane.ts` 中 `refreshedReplayFieldsFor`（以及本地运行时的
+  `resolveHistoryAnchorRecordId` / `getSessionTranscriptPage`）先以约 70 字节的
+  `flushSessionTranscript` 刷新落盘，再在 Daemon 进程内直接读取分页。
+- 本地直读与它所替代的通道路径使用同一超时预算
+  `max(initTimeoutMs, SESSION_TRANSCRIPT_TIMEOUT_MS)`——该路径会初始化回放
+  `Config` 并访问工作区文件系统；超时对外表现为
+  `transcript_snapshot_unavailable`（`-32010`），让客户端重新锚定而不是误判会话不存在。
+- `flushOnly` 屏障自身的超时同样映射为
+  `transcript_snapshot_unavailable`（`-32010`），子进程卡死不会对外表现为
+  不透明的 `-32603` 内部错误。
+- 回放的工具元数据来自带缓存的轻量只读 `Config`
+  （`acquireLightweightTranscriptReplayConfig`，lenient 标志与
+  `QwenAgent.getTranscriptReplayConfig` 一致）。缓存按 LRU 最多保留 32 个
+  `path.resolve(workspaceCwd)` + `runtimeBaseDir` 键，并以租约形式发放：被淘汰
+  条目的工具注册表要等最后一个进行中的回放释放后才停止，避免缓存 churn 在分页
+  中途停掉注册表。
+
+### 3. 同机 `sessionTasks` 本地合并落盘 Workflow 历史
+
+- 为 `SERVE_STATUS_EXT_METHODS.sessionTasks` 新增可选参数
+  `includeWorkflowHistory?: boolean`（默认 `true`）。当 `includeWorkflows === true`
+  且 `includeWorkflowHistory === false` 时，`acpAgent.ts` 仍执行
+  `recoverInterruptedWorkflows(session)` 并返回全部活跃任务以及
+  `session.getUnpersistedWorkflowHistory()`（尚未落盘的内存已完成 workflow），
+  同时附带内部锚点字段 `workflowHistoryAnchor: 'workspace' | 'effective'`（在返回
+  HTTP/SDK 调用方前剥离）。
+- 为 `AcpBridgeOptions` 新增可选回调 `readLocalWorkflowHistory`（仅本地非 SSH
+  `qwen serve` 运行时注入）。Daemon 通过共享的
+  `listWorkflowSnapshotsInDirDetailed` 从 `Storage(anchorCwd, runtimeBaseDir)`
+  直读落盘 `wf_*.json`（带基于目录条目 `(name, ino, mtimeNs, size)` 的轻量
+  缓存，避免每 4 秒重复解析），使用位于
+  `packages/acp-bridge/src/workflow-history.ts` 的 `serializeWorkflowSnapshot`
+  序列化并过滤子进程上报的 `deletedWorkflowRunIds` 墓碑、与活跃/未落盘
+  workflow 按 `id` 去重、截断 `MAX_RETAINED_SNAPSHOTS` 后按 `startTime` 排序，
+  输出与 `buildSessionTasksStatus` 完全一致。`listWorkflowSnapshotsInDir`
+  薄包装为其他调用方保留原有数组返回形状。
+- 本地直读受 `LOCAL_WORKFLOW_HISTORY_TIMEOUT_MS`（60 秒）约束，与它所替代的
+  通道 RPC 的预算一致；超时以 `workflow_history_timeout` 拒绝，而不是让约 4 秒
+  一次的 tasks 轮询及其背后的 HTTP 请求在卡死挂载上无限挂起。
+- 若某次列表读取对本来符合条件的普通文件发生了 stat/read 失败，该结果一律
+  不写缓存：权限变化未必改动 `ino`/`mtimeNs`/`size`，缓存这份短列表会让该
+  run 一直被隐藏直到文件被重写。永久跳过——非普通文件条目（包括符号链接或目录）、
+  JSON 解析失败或 schema 不合法——单独计数（`listWorkflowSnapshotsInDirDetailed`
+  返回 `readErrors` 与 `invalid`），**不**绕过缓存，避免长期存在的非法条目让
+  每次轮询都重新解析整个目录。读取前用 `lstat` 判断条目类型，而不是从 `ENOENT`
+  或 `EISDIR` 推断失败是否永久；普通文件在读取期间被删除仍是可重试错误。
+- Daemon 在 `sessionTasks` 往返**之后**才取样会话条目，因此该 RPC 进行中
+  `session/cd` 改变会话 cwd 时，本次轮询的本地历史读取使用更新后的 cwd。
+- 子进程每次轮询最多上报 `MAX_REPORTED_WORKFLOW_TOMBSTONES`（64）条删除墓碑，
+  且按删除序号（而非 Map 插入顺序——重跑后再删会保持原位置）取最近的一批，
+  只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，
+  全量上报会让该轮询载荷单调增长；更早的删除在磁盘上已不存在，而 Daemon 会
+  重新读取磁盘。
+
+### 4. `EventBus` 超大帧内存留存有界化
+
+为 `EventBus`（`packages/acp-bridge/src/eventBus.ts`）新增可选构造参数：
+
+- `oversizedFrameThresholdBytes`（默认 `256 * 1024`）
+- `maxOversizedRingBytes`（默认 `2 * 1024 * 1024`）
+- `oversizedFrameRetentionMs`（默认 `60_000`）
+
+当留存字节数达到 `oversizedFrameThresholdBytes` 的事件进入 `this.ring` 时：
+
+- 记录 `publishedAt` 时间戳，并维护 `oversizedRingBytes` 与 `oversizedRingCount`。
+- 在 `publish()` 时以及仅当 `oversizedRingCount > 0` 时启用的单个 `unref()` 定时器
+  触发时（在 `close()` 或环内无超大帧时自动取消），从环头淘汰一段连续前缀，直至
+  超过 `oversizedFrameRetentionMs` 的超大帧或超出 `maxOversizedRingBytes` 的旧
+  超大帧被移出（未超时的单条最新帧保留）。
+- 由于始终从环头按连续前缀淘汰，事件 ID 连续性与 `state_resync_required` 重连语义
+  保持不变，`ringEvictedEvents` 与 `ringEvictedBytes` 统计保持精确。
+
+### 5. `large-pipe-frame-observer` 响应分类增强
+
+扩展 `packages/cli/src/serve/large-pipe-frame-observer.ts` 识别两类响应：
+
+- `session_transcript_response`：`result.events` 数组 + 布尔 `hasMore`（记录
+  `eventCount` 与最大内嵌 `sessionUpdate` 摘要）。
+- `session_tasks_response`：`result.tasks` 数组 + 字符串 `sessionId`（记录
+  `taskCount`、`workflowTaskCount`、`historicalWorkflowTaskCount`）。
+
+## 约束、安全边界与风险
+
+- **文件行数棘轮：** `server.ts`、`run-qwen-serve.ts` 与 `acpAgent.ts` 在
+  `scripts/ts-file-size-ratchet.json` 中几乎无余量。新增逻辑全部放入独立的
+  `kebab-case.ts` 辅助模块（`same-host-staging.ts`、`same-host-bridge-options.ts`、
+  `same-host-replay-staging.ts`），确保被钉文件不超限。
+- **Staging 路径与符号链接安全：** `fileName` 严格匹配 32 位十六进制平坦正则，
+  使用 `openNoFollow(..., { nonBlocking: true })` 打开，校验常规文件（`isFile()`）、
+  POSIX 单硬链（`nlink === 1`）、同 UID 及精确 `byteLength`，并在 `finally`
+  清理临时文件。
+- **未启用时 fail-closed：** 未开启 staging 的客户端收到 `qwenStagedWrite` 或
+  `qwenLoadReplayStaged` 时直接抛出 `RequestError.invalidParams`，防止空串截断。
+- **远程 / SSH 隔离：** `createSameHostBridgeOptions` 校验 `!fsFactory.sshWorkspace`
+  （以及自定义 `deps.fsFactory === undefined`），确保 SSH 与远程工作区绝不通告
+  staging 或直读 Daemon 本地磁盘。
+- **信任边界：** 本地读 transcript 遵守
+  `allowPersistedIndexCache: isWorkspaceTrusted()` 并在
+  `runWithWorkspaceRuntimeStorage` 内执行。
+
+## 验证计划
+
+1. **单元测试：**
+   - `packages/acp-bridge/src/same-host-staging.test.ts`（staging 读写、未启用时
+     fail-closed、符号链接/硬链接/大小/文件名拒绝、异常与关闭清理）。
+   - `packages/acp-bridge/src/bridgeClient.test.ts` 与
+     `packages/acp-bridge/src/bridge-file-capabilities.test.ts`（握手能力、
+     staged `writeTextFile` 端到端回环、WFS 错误语义一致、未启用 fail-closed）。
+   - `packages/acp-bridge/src/eventBus.test.ts`（超大帧预算与 TTL 淘汰、连续性、
+     `close()` 定时器清理）。
+   - `packages/cli/src/acp-integration/service/filesystem.test.ts`（staging 阈值、
+     UTF-8 与转义 JSON 大小判断、清理与写入失败回退）。
+   - `packages/cli/src/serve/same-host-bridge-options.test.ts`（本地 transcript
+     分页、workflow 历史合并/缓存/worktree 锚点、SSH 禁用守卫）。
+   - `packages/cli/src/serve/large-pipe-frame-observer.test.ts`
+     （`session_tasks_response` 与 `session_transcript_response` 分类）。
+2. **真实进程前后对比基准：** 在真实 `qwen serve` + `qwen --acp` 子进程上实测
+   改造前后 ACP stdio NDJSON 帧字节数：
+   - 500 KiB `fs/write_text_file`
+   - 大会话热附着 `POST /session/:id/load`
+   - 含大量历史 workflow 的 `GET /session/:id/tasks?includeWorkflows=true`
+   - 大会话冷加载 `POST /session/:id/load`
+3. **完整门禁：** `npm run build`、`npm run typecheck`、`npm run lint`、
+   `scripts/tests/ts-file-size-ratchet.test.js` 及所有涉及包的单元测试。
+
+## 验收标准
+
+- [x] 40 小时 Daemon 日志中全部四类活跃超大（>256 KiB）ACP 管道帧来源
+      （`sessionTasks`、`sessionTranscript`、`fs/write_text_file`、
+      `load_session_bulk_replay_response`）在同机 `qwen serve` 下均降至远低于
+      256 KiB。
+- [x] 大文件写入与会话加载完整保留 WFS 信任/符号链接/大小/审计不变式及
+      HTTP/SDK 响应一致性。
+- [x] 远程/SSH 工作区与外部通用 ACP 客户端完全不受影响且保持向后兼容。
+- [x] `EventBus` 有界限制超大（>256 KiB）帧的内存留存且不破坏 `Last-Event-ID`
+      连续性。
+- [x] `large-pipe-frame-observer` 准确归因 `sessionTasks` 与 `sessionTranscript`
+      响应。
+
+## 真实进程前后对照实测（真实 `qwen --acp` 子进程 + `ndjsonStream`）
+
+| 场景                                                                               |  改造前（关闭同机分流） |                      改造后（开启同机分流） | 管道帧降幅 | 一致性校验                              |
+| ---------------------------------------------------------------------------------- | ----------------------: | ------------------------------------------: | ---------: | --------------------------------------- |
+| `GET /session/:id/tasks?includeWorkflows=true`（15 个历史 workflow，455 KiB 载荷） | 455,187 B（6.84 ms/次） |                 179 B（1.26 ms/次命中缓存） |    -99.96% | `deepStrictEqual` 完全一致（455,046 B） |
+| 热附着 `session/load`（`session load (attached)`，360 KiB 会话）                   |               375,695 B | 120 B（`flushOnly` 响应；最大响应 2,894 B） |    -99.97% | 24 条回放事件一致                       |
+| 冷加载 `session/load`（`load_session_bulk_replay_response`，360 KiB 会话）         |               377,308 B |                                     2,894 B |    -99.23% | 24 条回放事件一致                       |
+| 500 KiB `fs/write_text_file`（`AcpFileSystemService` ↔ `BridgeClient` ↔ `WFS`）  |               512,188 B |                                       294 B |    -99.94% | 磁盘 512,000 B 完全一致，无临时文件残留 |

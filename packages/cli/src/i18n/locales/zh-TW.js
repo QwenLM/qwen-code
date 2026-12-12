@@ -716,6 +716,9 @@ export default {
   'Stopped because': '停止原因',
   'Version:': '版本：',
   'Status:': '狀態：',
+  'Key:': '鍵：',
+  'Mute:': '靜音：',
+  'Health:': '健康：',
   'Are you sure you want to uninstall extension "{{name}}"?':
     '確定要卸載擴展 "{{name}}" 嗎？',
   'This action cannot be undone.': '此操作無法撤銷。',
@@ -732,7 +735,11 @@ export default {
   'disabled (not approved)': '已禁用（未核准）',
   'disabled (rejected)': '已禁用（已拒絕）',
   'disabled (folder not trusted)': '已禁用（資料夾未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（於設定中持續禁用，修改設定後重載恢復）',
   'disabled (turned off for this session)': '已禁用（本工作階段中已關閉）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（連續失敗後本工作階段自動靜音）',
   'View Details': '查看詳情',
   'Update failed:': '更新失敗：',
   'Updating {{name}}...': '正在更新 {{name}}...',
@@ -1054,6 +1061,7 @@ export default {
     '擴展 "{{name}}" 沒有可配置的設置。',
   'Settings for "{{name}}":': '"{{name}}" 的設置：',
   '(workspace)': '（工作區）',
+  '(workspace default)': '（工作區預設）',
   '(user)': '（用戶）',
   '[not set]': '［未設置］',
   '[value stored in keychain]': '［值存儲在鑰匙串中］',
@@ -2129,9 +2137,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推薦）',
   'Ready to submit your answers?': '準備好提交您的答案了嗎？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Space: 切換 | Enter: 確認 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | Space: 切換 | Enter: 確認 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 導航 | Enter: 選擇 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 進行認證',

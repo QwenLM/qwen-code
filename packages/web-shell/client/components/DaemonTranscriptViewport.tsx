@@ -20,12 +20,16 @@ import { MessageDeletionToolbar } from './MessageDeletionToolbar';
 import { GlobalTurnNavigation } from './GlobalTurnNavigation';
 import styles from './TranscriptViewport.module.css';
 import { useTranscriptViewport } from '../hooks/useTranscriptViewport';
-import { useOptionalDaemonHistoryNavigationStore } from '../daemon/session/DaemonSessionProvider';
+import {
+  useDaemonConnection,
+  useOptionalDaemonHistoryNavigationStore,
+} from '../daemon/session/DaemonSessionProvider';
 import { useChatNavigationVisible } from '../hooks/useChatNavigationVisible';
 import { useI18n } from '../i18n';
 import { TurnCallsProvider, useOpenTurnCalls } from '../turnCallsContext';
 import { SESSION_TIMELINE_MIN_VISIBLE_ENTRIES } from '../constants/sessions';
 import { ModRowsProvider } from './messages/ModAssistantMessage';
+import { findLatestHookStatisticsPrompt } from './messages/hook-statistics-turns';
 import {
   followRangeFromRows,
   LiveTranscriptViewport,
@@ -65,7 +69,22 @@ const DaemonSessionTranscriptViewport = forwardRef<
 ) {
   const { onCanScrollToBottomChange } = props;
   const { t } = useI18n();
+  const { sessionId, localPrompt, backgroundTurn } = useDaemonConnection();
   const viewport = useTranscriptViewport(props.messages, t);
+  const sendingPrompt =
+    localPrompt?.sessionId === sessionId ? localPrompt : undefined;
+  const latestPrompt =
+    props.isResponding && !viewport.historical
+      ? findLatestHookStatisticsPrompt(props.messages)
+      : undefined;
+  const activeHookPromptBlockId =
+    latestPrompt &&
+    latestPrompt.id !== sendingPrompt?.previousPromptBlockId &&
+    (sendingPrompt ||
+      !backgroundTurn ||
+      latestPrompt.promptId === backgroundTurn.turnId)
+      ? latestPrompt.id
+      : undefined;
   const deletion = useMessageDeletion(
     viewport.messages,
     props.isResponding === true ||
@@ -265,13 +284,13 @@ const DaemonSessionTranscriptViewport = forwardRef<
     ref,
     () => ({
       scrollToSearchHit: (hit, isCurrent) => selectSearchHit(hit, isCurrent),
-      scrollToMessage: (id, callId) => {
-        if (list.current?.scrollToMessage(id, callId)) return true;
+      scrollToMessage: (id, callId, searchMatch) => {
+        if (list.current?.scrollToMessage(id, callId, searchMatch)) return true;
         if (!historical && !loading) return false;
         const blockId = props.messages.find((message) => message.id === id)
           ?.sourceBlockIds?.[0];
         if (!blockId) return false;
-        continueLive(blockId);
+        continueLive(blockId, searchMatch);
         return true;
       },
       scrollToBottom: (behavior) => {
@@ -294,30 +313,39 @@ const DaemonSessionTranscriptViewport = forwardRef<
     const changedMessages = lastMessages.current !== messages;
     lastMessages.current = messages;
     lastView.current = viewKey;
-    const targetBlockId =
+    const target =
       viewport.target?.token !== appliedTarget.current
-        ? viewport.target?.blockId
+        ? viewport.target
         : undefined;
     appliedTarget.current = viewport.target?.token;
-    if (!changedView && !changedMessages && !targetBlockId) return;
+    if (!changedView && !changedMessages && !target) return;
     if (changedView) anchor.current = undefined;
-    if (!historical && !targetBlockId) return;
+    if (!historical && !target) return;
     restoring.current = true;
     let frame = 0;
     let remaining = 8;
+    let searchJumpStarted = false;
     const intent = scrollIntent.current;
     const restore = () => {
       if (intent !== scrollIntent.current) return;
       const scroll = scroller();
       if (!scroll) return;
       const saved = anchor.current;
-      const target =
-        targetBlockId &&
+      const targetMessage =
+        target &&
         messages.find((message) =>
-          message.sourceBlockIds?.includes(targetBlockId),
+          message.sourceBlockIds?.includes(target.blockId),
         );
-      if (target) {
-        list.current?.scrollToMessage(target.id);
+      if (targetMessage) {
+        if (!searchJumpStarted) {
+          const located = list.current?.scrollToMessage(
+            targetMessage.id,
+            undefined,
+            target.searchMatch,
+          );
+          // Keep edge loading paused while the list finishes the search jump.
+          searchJumpStarted = Boolean(located && target.searchMatch);
+        }
       } else if (saved) {
         const child = saved.callId
           ? [
@@ -531,6 +559,7 @@ const DaemonSessionTranscriptViewport = forwardRef<
                 ref={list}
                 messages={viewport.messages}
                 hookStatisticsSessionId={props.sourceSessionId}
+                activeHookPromptBlockId={activeHookPromptBlockId}
                 deletion={historical ? undefined : deletion}
                 mcpAppSessionId={props.mcpAppSessionId ?? props.sourceSessionId}
                 timelineAction={

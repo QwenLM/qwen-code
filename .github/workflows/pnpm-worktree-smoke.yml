@@ -54,8 +54,10 @@ on:
 
 concurrency:
   # Post-merge runs must not cancel each other: a cancelled push run would
-  # silently erase the only post-merge witness of a regression.
-  group: '${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}'
+  # silently erase the only post-merge witness of a regression. Key pushes by
+  # commit SHA because GitHub keeps only one pending run per group and cancels
+  # an older queued run regardless of cancel-in-progress.
+  group: "${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}"
   cancel-in-progress: "${{ github.event_name == 'pull_request' }}"
 
 permissions:

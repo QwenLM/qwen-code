@@ -787,7 +787,7 @@ public final class ToolPublicationRetentionStore implements ToolPublicationReten
         Object value = row.get(field);
         return Boolean.TRUE.equals(value) || value instanceof Number number && number.intValue() != 0;
     }
-    private static ManagedAgentException retired() {
+    static ManagedAgentException retired() {
         return new ManagedAgentException(409, "tool_output_session_retired",
                 "The Session output is permanently retired.");
     }

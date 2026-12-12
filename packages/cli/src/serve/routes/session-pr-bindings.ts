@@ -6,22 +6,26 @@
 
 import { stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { Application } from 'express';
+import type { Application, Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base';
 import {
   formatDroppedSessionPrSnapshots,
+  isSessionPrRole,
   readSessionPrsDetailed,
   SESSION_PR_LIST_LIMIT,
+  SESSION_PR_URL_MAX_LENGTH,
   type DroppedSessionPrSnapshot,
   type SessionPr,
+  type SessionPrRole,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { collectActivePrWatches, prWatchKey } from './session-pr-watches.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeSessionSummary } from '@qwen-code/acp-bridge/bridgeTypes';
-import { isHiddenCatalogSource } from '../../runtime/agent-session-source.js';
+import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { safeBody } from '../server/request-helpers.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
 import type {
   WorkspaceRegistry,
@@ -79,9 +83,9 @@ const MAX_WARNED_DROPPED_SESSIONS = 4096;
 const warnedDroppedByLogger = new WeakMap<DaemonLogger, Map<string, string>>();
 
 /**
- * Emit a structured `daemonLog.warn` once per session per dropped-snapshot
- * shape, so an unchanged sidecar (e.g. a foreign merged binding this PR keeps
- * on disk, or an activity-only drop) does not repeat identical WARN lines
+ * Emit a structured `daemonLog.warn` once per session per dropped-field shape,
+ * so an unchanged sidecar (e.g. a foreign merged binding this PR keeps on
+ * disk, or a source/activity-only drop) does not repeat identical WARN lines
  * across status polls, bindings scans and 5-minute refresh sweeps.
  *
  * A clean read re-arms the session: the next corruption warns again, and a
@@ -125,7 +129,7 @@ export function warnDroppedSessionPrSnapshots(
     if (oldest !== undefined) seen.delete(oldest);
   }
   seen.set(dedupeKey, dropped);
-  daemonLog.warn('session PR sidecar dropped malformed derived snapshot', {
+  daemonLog.warn('session PR sidecar dropped malformed field', {
     sessionId,
     dropped,
     ...(archiveState === 'archived' ? { archiveState } : {}),
@@ -447,9 +451,9 @@ export async function scanWorkspaceBindings(
  * Hydrate persisted PR bindings into a live bridge entry for
  * `GET /session/:id/status`. Returns `true` when the sidecar is unreadable
  * (`invalid` or unexpected I/O error) so callers can set `prsUnreadable`, and
- * emits a structured `daemonLog.warn` whenever malformed derived snapshots
- * (`activity` / `issues`) were dropped on read — observable in the daemon log
- * even when `QWEN_DEBUG_LOG_FILE` is unset.
+ * emits a structured `daemonLog.warn` whenever malformed non-routing fields
+ * (`state` / `source` / `activity` / `issues`) were dropped on read —
+ * observable in the daemon log even when `QWEN_DEBUG_LOG_FILE` is unset.
  */
 export async function hydrateSessionPrsForStatus(
   sidecarPath: string,
@@ -525,4 +529,68 @@ export function registerSessionPrBindingsRoutes(
       deps.sendBridgeError(res, err, { route });
     }
   });
+}
+
+// Mirrors the bridge's displayName control-character rule (ESLint forbids
+// control-char regexes).
+function hasControlCharacter(value: string): boolean {
+  return Array.from(value).some((character) => {
+    const code = character.charCodeAt(0);
+    return code <= 31 || code === 127;
+  });
+}
+
+// Tri-state: absent → undefined (skip); invalid → null (400 already sent);
+// valid → the PR binding to apply.
+export function parseSessionPrBody(
+  req: Request,
+  res: Response,
+):
+  | {
+      number: number;
+      url: string;
+      state?: 'open' | 'merged' | 'closed';
+      role?: SessionPrRole | null;
+    }
+  | null
+  | undefined {
+  const raw: unknown = safeBody(req)['pr'];
+  if (raw === undefined) return undefined;
+  const candidate = raw as Record<string, unknown> | null;
+  const number = candidate?.['number'];
+  const url = candidate?.['url'];
+  const state = candidate?.['state'];
+  const role = candidate?.['role'];
+  if (
+    candidate === null ||
+    typeof candidate !== 'object' ||
+    typeof number !== 'number' ||
+    !Number.isInteger(number) ||
+    number <= 0 ||
+    typeof url !== 'string' ||
+    url.length > SESSION_PR_URL_MAX_LENGTH ||
+    !/^https?:\/\//i.test(url) ||
+    // The url lands in the bridge's stderr audit line — control
+    // characters would let a caller forge log lines.
+    hasControlCharacter(url) ||
+    (state !== undefined &&
+      state !== 'open' &&
+      state !== 'merged' &&
+      state !== 'closed') ||
+    // null is the explicit clear; an omitted role preserves the known one.
+    (role !== undefined && role !== null && !isSessionPrRole(role))
+  ) {
+    res.status(400).json({
+      error: `\`pr\` must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, \`fix\`, or null to clear`,
+      code: 'invalid_metadata',
+      field: 'pr',
+    });
+    return null;
+  }
+  return {
+    number,
+    url,
+    ...(state ? { state } : {}),
+    ...(role !== undefined ? { role: role as SessionPrRole | null } : {}),
+  };
 }

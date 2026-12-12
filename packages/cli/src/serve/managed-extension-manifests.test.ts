@@ -544,6 +544,7 @@ it('stages MCP server description and discoveryTimeoutMs independently of timeou
         args: ['server.mjs'],
         description: 'Browser automation server',
         discoveryTimeoutMs: 30_000,
+        includeTools: ['open_url'],
         timeout: 120_000,
       },
       blank: {
@@ -590,6 +591,7 @@ it('stages MCP server description and discoveryTimeoutMs independently of timeou
   expect(byId.get('browse:browser')).toMatchObject({
     description: 'Browser automation server',
     discoveryTimeoutMs: 30_000,
+    includeTools: ['open_url'],
     timeoutMs: 120_000,
   });
   expect(byId.get('browse:blank')?.description).toBeUndefined();

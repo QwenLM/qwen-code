@@ -1,0 +1,152 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import request from 'supertest';
+import { createBootstrapServeApp } from './run-qwen-serve.js';
+import type { DaemonLogger } from './daemon-logger.js';
+import type { ChannelWorkerSupervisor } from './channel-worker-supervisor.js';
+import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
+
+type BootstrapInput = Parameters<typeof createBootstrapServeApp>[0];
+
+function makeInput(diskSpaceSnapshot?: DiskSpaceSnapshot): BootstrapInput {
+  const daemonLog = {
+    getStatus: () => ({
+      runId: 'run-test',
+      mode: 'stable',
+      health: 'ok',
+      issues: [],
+      droppedRecords: 0,
+      droppedBytes: 0,
+    }),
+    getDaemonId: () => undefined,
+    getLogPath: () => undefined,
+  } as unknown as DaemonLogger;
+
+  return {
+    opts: {
+      hostname: '127.0.0.1',
+      port: 0,
+      mode: 'http-bridge',
+      workspace: '/work/bootstrap',
+      maxRegisteredWorkspaces: 1,
+      eventRingMaxBytes: 8 * 1024 * 1024,
+    },
+    getPort: () => 0,
+    boundWorkspace: '/work/bootstrap',
+    // Fixed flags keep this unit test off the host probes (/dev/console, PATH).
+    hostCapabilities: {
+      nativeDirectoryPickerAvailable: false,
+      localPathOpenAvailable: false,
+      localTerminalOpenAvailable: false,
+    },
+    startup: {
+      processStartedAt: '2026-12-10T08:00:00.000Z',
+      preheat: { status: 'not_scheduled' },
+    },
+    daemonLog,
+    qwenCodeVersion: 'test-version',
+    sessionShellCommandEnabled: false,
+    sessionArtifactsPersistenceAvailable: false,
+    workspaceRuntimeAvailable: true,
+    currentSessionSchedulingAvailable: true,
+    getWorkspaceGenerationOptionsAvailable: async () => false,
+    permissionPolicy: undefined,
+    multiWorkspaceCapabilitiesRequireRuntime: false,
+    getRuntimeError: () => undefined,
+    getChannelWorkerSnapshot: () =>
+      ({
+        enabled: false,
+        state: 'disabled',
+        channels: [],
+      }) as unknown as ReturnType<ChannelWorkerSupervisor['snapshot']>,
+    getChannelWorkerSnapshots: () => [],
+    getChannelRestoreFailures: () => [],
+    ...(diskSpaceSnapshot
+      ? { getDiskSpaceSnapshot: () => diskSpaceSnapshot }
+      : {}),
+  };
+}
+
+describe('bootstrap /daemon/status disk-space rollup', () => {
+  it('promotes bootstrap status to error for a critical disk snapshot', async () => {
+    const diskSpace: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
+    const app = createBootstrapServeApp(makeInput(diskSpace));
+    const res = await request(app)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+
+    expect(res.status).toBe(200);
+    expect(res.body.status).toBe('error');
+    expect(res.body.runtime.diskSpace).toEqual(diskSpace);
+    expect(res.body.issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'daemon_disk_critical',
+          severity: 'error',
+        }),
+      ]),
+    );
+  });
+
+  it('keeps warning-only bootstrap status when disk sampling is healthy', async () => {
+    const diskSpace: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'ok',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
+    const app = createBootstrapServeApp(makeInput(diskSpace));
+    const res = await request(app)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+
+    expect(res.status).toBe(200);
+    // Healthy snapshot must be echoed and must NOT promote severity: the rollup
+    // follows issue severity, not the mere presence of diskSpace.
+    expect(res.body.status).toBe('warning');
+    expect(res.body.runtime.diskSpace).toEqual(diskSpace);
+    expect(
+      res.body.issues.some(
+        (issue: { code: string }) => issue.code === 'daemon_runtime_starting',
+      ),
+    ).toBe(true);
+    expect(
+      res.body.issues.some((issue: { code: string }) =>
+        issue.code.startsWith('daemon_disk_'),
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps warning-only bootstrap status when no disk snapshot is supplied', async () => {
+    const app = createBootstrapServeApp(makeInput());
+    const res = await request(app)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+
+    expect(res.status).toBe(200);
+    // The absent-snapshot path is a distinct contract: nothing is echoed and
+    // the startup sentinel stays a warning.
+    expect(res.body.status).toBe('warning');
+    expect(res.body.runtime.diskSpace).toBeUndefined();
+    expect(
+      res.body.issues.some(
+        (issue: { code: string }) => issue.code === 'daemon_runtime_starting',
+      ),
+    ).toBe(true);
+    expect(
+      res.body.issues.some((issue: { code: string }) =>
+        issue.code.startsWith('daemon_disk_'),
+      ),
+    ).toBe(false);
+  });
+});

@@ -11,7 +11,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import type { Storage } from '@qwen-code/qwen-code-core';
-import { appendShellHistoryFile } from '../../utils/shell-history-file.js';
+import { appendShellHistoryFile } from '@qwen-code/serve/support/utils/shell-history-file.js';
 import {
   _resetCleanupFunctionsForTest,
   runExitCleanup,
@@ -22,15 +22,20 @@ const testDoubles = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
-vi.mock('../../utils/shell-history-file.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../utils/shell-history-file.js')>();
-  testDoubles.realAppend = actual.appendShellHistoryFile;
-  return {
-    ...actual,
-    appendShellHistoryFile: vi.fn(actual.appendShellHistoryFile),
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/shell-history-file.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/shell-history-file.js')
+      >();
+    testDoubles.realAppend = actual.appendShellHistoryFile;
+    return {
+      ...actual,
+      appendShellHistoryFile: vi.fn(actual.appendShellHistoryFile),
+    };
+  },
+);
 
 vi.mock('@qwen-code/qwen-code-core', () => ({
   isNodeError: (err: unknown): err is NodeJS.ErrnoException =>
