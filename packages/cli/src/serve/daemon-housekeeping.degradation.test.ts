@@ -178,10 +178,10 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       // The unreadable workspace still fails closed for subagents, but its
       // unresolvable canonical path must not abort the later sibling's sweep.
       expect(fs.existsSync(staleGoodLog)).toBe(false);
-    } finally {
       // Witness that the spy actually intercepted the production call; if
       // module interception ever stops working these arms would pass vacuously.
       expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
+    } finally {
       spy.mockRestore();
     }
   });
@@ -282,10 +282,10 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
       expect(fs.existsSync(staleAnchor)).toBe(false);
       expect(fs.existsSync(staleProbe)).toBe(false);
-    } finally {
       // Witness that the spy actually intercepted the production call; if
       // module interception ever stops working these arms would pass vacuously.
       expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
+    } finally {
       spy.mockRestore();
     }
   });
@@ -362,21 +362,25 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
 
       expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
       expect(fs.existsSync(staleAnchor)).toBe(false);
-    } finally {
       // Witness that the spy actually intercepted the production call; if
       // module interception ever stops working these arms would pass vacuously.
       expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
+    } finally {
       spy.mockRestore();
     }
   });
 
   it('canonicalizes the unreadable workspace cwd so a relative log dir collides with the real-path sibling', async () => {
     // No spy here: canonicalization SUCCEEDS, which is the case none of the
-    // other arms exercise. The link and its target sit at different depths, so
-    // a relative `..` log dir resolves to different directories depending on
+    // other arms exercise. The link and its target have DIFFERENT PARENT
+    // directories (the depth difference is just one way to get that), so a
+    // relative `..` log dir resolves to different directories depending on
     // whether the cwd was canonicalized. Without it the degraded workspace
     // registers a key for an unrelated directory and the real-path sibling
     // sweeps a directory the unreadable workspace also uses.
+    // The readable anchor must come first: the global retention load keys off
+    // workspaces[0], so putting the unreadable workspace first would exit at
+    // that gate instead of reaching this window.
     const wsAnchor = path.join(tempRoot, 'rel-key-anchor');
     const realBad = path.join(tempRoot, 'rel-key-deep', 'nested', 'real-bad');
     const wsBad = path.join(tempRoot, 'rel-key-link');
@@ -399,6 +403,29 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
     );
     seedFileWithAge(staleAnchor, 45 * MS_PER_DAY, 'anchor-must-be-swept');
+    // Second control: a real-path workspace naming a directory that is NOT a
+    // skip key must have its stale log deleted, so a pass whose OpenAI phase
+    // produced no targets at all cannot satisfy the survival assertion.
+    const wsProbe = path.join(tempRoot, 'rel-key-probe');
+    fs.mkdirSync(wsProbe, { recursive: true });
+    const probeLogDir = path.join(realBad, 'logs', 'openai-extra');
+    const staleProbe = path.join(
+      probeLogDir,
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleProbe, 45 * MS_PER_DAY, 'probe-must-be-swept');
+    // Third control: the degraded workspace has a CUSTOM override, so its
+    // DEFAULT dir is only protected by the `undefined` member of the dual
+    // candidate set. A readable sibling naming that default dir must still be
+    // skipped; dropping `undefined` from the set would sweep it.
+    const wsDefault = path.join(tempRoot, 'rel-key-default');
+    fs.mkdirSync(wsDefault, { recursive: true });
+    const defaultLogDir = path.join(realBad, 'logs', 'openai');
+    const staleDefault = path.join(
+      defaultLogDir,
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleDefault, 45 * MS_PER_DAY, 'default-must-survive');
 
     await runDaemonHousekeepingPass(
       {
@@ -419,11 +446,28 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
             trusted: true,
             sessionRuntimeBaseDir: fakeQwenDir,
           },
+          {
+            workspaceCwd: wsProbe,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsDefault,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
         ],
         loadSettings: (cwd) => {
           if (cwd === wsBad) throw new Error('settings unreadable');
           return makeSettings({
-            openAILoggingDir: cwd === wsGood ? collidedDir : undefined,
+            openAILoggingDir:
+              cwd === wsGood
+                ? collidedDir
+                : cwd === wsProbe
+                  ? probeLogDir
+                  : cwd === wsDefault
+                    ? defaultLogDir
+                    : undefined,
             openAILogRetentionDays: 30,
           });
         },
@@ -433,6 +477,8 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
 
     expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
     expect(fs.existsSync(staleAnchor)).toBe(false);
+    expect(fs.existsSync(staleProbe)).toBe(false);
+    expect(fs.readFileSync(staleDefault, 'utf8')).toBe('default-must-survive');
   });
 
   it('degrades the deeper log-dir canonicalization too, not just the workspace cwd', async () => {
@@ -495,10 +541,10 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       );
 
       expect(fs.existsSync(staleGoodLog)).toBe(false);
-    } finally {
       // Witness that the spy actually intercepted the production call; if
       // module interception ever stops working these arms would pass vacuously.
       expect(spy).toHaveBeenCalledWith(path.resolve(wsBad));
+    } finally {
       spy.mockRestore();
     }
   });
@@ -513,7 +559,11 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     // The AST is immune to them by construction. It also sees `sessionId`
     // behind a nested object literal, which a `[^}]*?` text pattern cannot.
     const spreadPremiseViolations = new Set<string>();
-    const collectStems = (file: string, into: Set<string>): void => {
+    const collectStems = (
+      file: string,
+      into: Set<string>,
+      violations: Set<string>,
+    ): void => {
       const text = fs.readFileSync(file, 'utf8');
       // Cheap pre-filter: only a handful of files can contain a binding, and
       // parsing every source file would dominate this test's time budget. The
@@ -555,36 +605,74 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         ) {
           const arg = node.arguments?.[0];
           if (arg && ts.isObjectLiteralExpression(arg)) {
+            // A fixed sessionId reachable through a spread is a leak the
+            // collector cannot see. Only a NON-stem literal counts: a valid
+            // UUID is swept normally, so flagging it would be a false alarm.
+            const flagsFixedSessionId = (obj: ts.ObjectLiteralExpression) => {
+              for (const p of obj.properties) {
+                if (!ts.isPropertyAssignment(p)) continue;
+                const pn = ts.isIdentifier(p.name)
+                  ? p.name.text
+                  : ts.isStringLiteral(p.name)
+                    ? p.name.text
+                    : undefined;
+                if (pn !== 'sessionId') continue;
+                const v = literal(p.initializer);
+                if (v !== undefined && !isHousekeepingDebugLogSessionStem(v)) {
+                  return true;
+                }
+              }
+              return false;
+            };
+            const declarationsOf = (name: string): ts.VariableDeclaration[] => {
+              const found: ts.VariableDeclaration[] = [];
+              const scan = (n: ts.Node): void => {
+                if (
+                  ts.isVariableDeclaration(n) &&
+                  ts.isIdentifier(n.name) &&
+                  n.name.text === name
+                ) {
+                  found.push(n);
+                }
+                ts.forEachChild(n, scan);
+              };
+              scan(sf);
+              return found;
+            };
             for (const prop of arg.properties) {
               if (ts.isSpreadAssignment(prop)) {
                 // The collector does not resolve spreads. Rather than freezing
                 // that limitation as an invariant, pin its PREMISE: no source
-                // spread into a Config literal in this corpus may carry a fixed
-                // sessionId, so the premise going false turns this red instead
-                // of silently leaving a leak uncovered.
-                if (!ts.isIdentifier(prop.expression)) continue;
-                const spreadName = prop.expression.text;
-                for (const stmt of sf.statements) {
-                  if (!ts.isVariableStatement(stmt)) continue;
-                  for (const decl of stmt.declarationList.declarations) {
-                    if (
-                      !ts.isIdentifier(decl.name) ||
-                      decl.name.text !== spreadName ||
-                      !decl.initializer ||
-                      !ts.isObjectLiteralExpression(decl.initializer)
-                    ) {
-                      continue;
+                // spread into a Config literal here may carry a fixed sessionId,
+                // so the premise going false turns this red instead of silently
+                // leaving a leak uncovered.
+                const unwrap = (e: ts.Expression): ts.Expression => {
+                  let cur = e;
+                  while (ts.isParenthesizedExpression(cur))
+                    cur = cur.expression;
+                  return cur;
+                };
+                const spreadExpr = unwrap(prop.expression);
+                const sources: ts.Expression[] = ts.isConditionalExpression(
+                  spreadExpr,
+                )
+                  ? [unwrap(spreadExpr.whenTrue), unwrap(spreadExpr.whenFalse)]
+                  : [spreadExpr];
+                for (const source of sources) {
+                  if (ts.isObjectLiteralExpression(source)) {
+                    if (flagsFixedSessionId(source)) {
+                      violations.add(`${file}:inline-spread`);
                     }
-                    for (const p of decl.initializer.properties) {
-                      if (!ts.isPropertyAssignment(p)) continue;
-                      const pn = ts.isIdentifier(p.name)
-                        ? p.name.text
-                        : ts.isStringLiteral(p.name)
-                          ? p.name.text
-                          : undefined;
-                      if (pn === 'sessionId' && literal(p.initializer)) {
-                        spreadPremiseViolations.add(`${file}:${spreadName}`);
-                      }
+                    continue;
+                  }
+                  if (!ts.isIdentifier(source)) continue;
+                  for (const decl of declarationsOf(source.text)) {
+                    if (
+                      decl.initializer &&
+                      ts.isObjectLiteralExpression(decl.initializer) &&
+                      flagsFixedSessionId(decl.initializer)
+                    ) {
+                      violations.add(`${file}:${source.text}`);
                     }
                   }
                 }
@@ -607,7 +695,11 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       visit(sf);
     };
     const discoveredStems = new Set<string>();
-    const walk = (dir: string, into: Set<string>): void => {
+    const walk = (
+      dir: string,
+      into: Set<string>,
+      violations: Set<string>,
+    ): void => {
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
@@ -618,7 +710,7 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
           ) {
             continue;
           }
-          walk(full, into);
+          walk(full, into, violations);
           continue;
         }
         if (
@@ -627,7 +719,7 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         ) {
           continue;
         }
-        collectStems(full, into);
+        collectStems(full, into, violations);
       }
     };
     for (const rel of [
@@ -636,7 +728,7 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       'packages/serve/src',
       'packages/acp-bridge/src',
     ]) {
-      walk(path.join(repoRoot, rel), discoveredStems);
+      walk(path.join(repoRoot, rel), discoveredStems, spreadPremiseViolations);
     }
 
     // Positive control: the scanner must actually find the direct-literal stems.
@@ -697,6 +789,16 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         // The corpus premise that makes the gap harmless is asserted separately.
         "const SPREAD_SRC = { sessionId: 'spread-carried-stem' };",
         'new Config({ ...SPREAD_SRC })',
+        // Premise positive controls for the shapes the corpus actually contains:
+        // a declaration inside a function body, and an inline conditional spread.
+        'function makeNested() {',
+        "  const nestedSpread = { sessionId: 'nested-spread-stem' };",
+        '  return new Config({ ...nestedSpread });',
+        '}',
+        "new Config({ ...(1 ? { sessionId: 'inline-spread-stem' } : {}) })",
+        // A valid UUID spread is NOT a violation: it is swept normally.
+        "const UUID_SRC = { sessionId: '11111111-1111-4111-8111-111111111111' };",
+        'new Config({ ...UUID_SRC })',
         '',
       ].join('\n'),
     );
@@ -708,7 +810,25 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       "sessionIdContext.run<void>('type-arg-stem', async () => {});\n",
     );
     const fixtureStems = new Set<string>();
-    walk(fixtureDir, fixtureStems);
+    const fixtureViolations = new Set<string>();
+    walk(fixtureDir, fixtureStems, fixtureViolations);
+    // Positive control for the premise mechanism itself: the fixture spreads a
+    // fixed stem into a Config literal, so the collector MUST record it. Without
+    // this the premise assertion could be deleted and every arm would stay green.
+    expect(fixtureViolations.size).toBeGreaterThan(0);
+    expect([...fixtureViolations].some((v) => v.endsWith(':SPREAD_SRC'))).toBe(
+      true,
+    );
+    expect(
+      [...fixtureViolations].some((v) => v.endsWith(':nestedSpread')),
+    ).toBe(true);
+    expect(
+      [...fixtureViolations].some((v) => v.endsWith(':inline-spread')),
+    ).toBe(true);
+    // A valid UUID is swept normally, so it must not be flagged.
+    expect([...fixtureViolations].some((v) => v.endsWith(':UUID_SRC'))).toBe(
+      false,
+    );
     expect(fixtureStems.has('type-arg-stem')).toBe(true);
     expect(fixtureStems.has('line-comment-stem')).toBe(false);
     expect(fixtureStems.has('single-block-stem')).toBe(false);
