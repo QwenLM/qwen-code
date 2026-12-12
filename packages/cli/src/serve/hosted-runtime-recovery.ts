@@ -66,9 +66,16 @@ import {
   type HostedSkillCatalog,
 } from './hosted-skill-catalog.js';
 import {
+  findRecordedSkillActivation,
+  formatSkillRecoveryUnactivatedNotice,
+  formatSkillRefusedGrantsNotice,
+  readHostedSkillActivations,
+} from './hosted-skill-grants.js';
+import {
   HOSTED_TOOL_INPUT_ORDER,
   hostedHookOccurrenceId,
   HostedHookRecoveryRequiredError,
+  readHostedHookInput,
   recordedToolHookFields,
   type HostedHookSession,
 } from './hosted-hook-session.js';
@@ -1428,7 +1435,8 @@ async function hostedSkillResponse(
         await session.resources.read(record.planRef),
       ),
     ) as {
-      input: Record<string, unknown>;
+      input?: Record<string, unknown>;
+      inputRef?: unknown;
       refusedInputDigest?: unknown;
       toolInputOrder?: unknown;
     };
@@ -1451,6 +1459,7 @@ async function hostedSkillResponse(
       if (
         !approval ||
         typeof plan.refusedInputDigest !== 'string' ||
+        !plan.input ||
         !recordedToolHookFields(
           { input: plan.input, refusedInputDigest: plan.refusedInputDigest },
           {
@@ -1464,16 +1473,18 @@ async function hostedSkillResponse(
       )
         throw new HostedHookRecoveryRequiredError();
     } else {
-      const original = JSON.parse(
-        new TextDecoder('utf-8', { fatal: true }).decode(
-          await session.resources.read(record.inputRef),
-        ),
-      ) as {
+      if (
+        plan.inputRef !== undefined &&
+        (plan.input !== undefined ||
+          !isDeepStrictEqual(plan.inputRef, record.inputRef))
+      )
+        throw new HostedHookRecoveryRequiredError();
+      const original = await readHostedHookInput<{
         tool_name?: string;
         tool_use_id?: string;
         prompt_id?: string;
         tool_input?: unknown;
-      };
+      }>(session.resources, record.inputRef);
       if (
         original.tool_name !== 'skill' ||
         original.tool_use_id !== callId ||
@@ -1570,6 +1581,20 @@ async function hostedSkillResponse(
         ),
       ).configRevision
     : undefined;
+  const skillEntry = catalog.skill(args);
+  let text = catalog.response(args);
+  if (skillEntry?.asset_directory && skillEntry.allowed_tools?.length) {
+    const activations = await readHostedSkillActivations(session);
+    const recorded = findRecordedSkillActivation(
+      activations.activations,
+      skillEntry,
+      promptId,
+      callId,
+    );
+    text += recorded
+      ? formatSkillRefusedGrantsNotice(skillEntry.name, recorded.refusedGrants)
+      : formatSkillRecoveryUnactivatedNotice(skillEntry.name);
+  }
   return rememberSkillResult(
     session,
     catalog,
@@ -1577,9 +1602,7 @@ async function hostedSkillResponse(
     args as Record<string, unknown>,
     origin,
     revision,
-    convertToFunctionResponse('skill', callId, [
-      { text: catalog.response(args) },
-    ]),
+    convertToFunctionResponse('skill', callId, [{ text }]),
   );
 }
 

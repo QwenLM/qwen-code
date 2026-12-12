@@ -22,7 +22,9 @@ import com.alibaba.qwen.code.daemon.SubmitHarnessTurn;
 import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HostedHarnessRecoveryDeclinedException;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.AgentDefinitionCompiler;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
@@ -62,6 +64,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -81,6 +84,8 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     private final ManagedAgentDefinitionStore definitions;
     @Autowired
     private ManagedSessionSkills sessionSkills;
+    @Autowired(required = false)
+    private ManagedSessionInstructions sessionInstructions;
     private final ManagedSessionStore resources;
     @Autowired
     private ObjectMapper extensionJson;
@@ -119,6 +124,10 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     public void configureSessionSkills(ManagedSessionSkills skills) {
         this.sessionSkills = skills;
+    }
+
+    public void configureSessionInstructions(ManagedSessionInstructions instructions) {
+        this.sessionInstructions = instructions;
     }
 
     <T> T withPlacement(PoolCall call, Supplier<T> action) {
@@ -822,12 +831,14 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     public Admission submit(String tenantId, String sessionId,
             String promptId,
             List<Map<String, Object>> input, String payloadDigest) {
-        return submit(tenantId, sessionId, promptId, input, payloadDigest, null);
+        return doSubmit(tenantId, sessionId, promptId, input, payloadDigest, null);
     }
 
+    /** The pool keeps a leased prompt queued on its channel; this client sends it as it comes. */
     @Override
     public Admission submit(String tenantId, String sessionId, String promptId,
-            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId) {
+            List<Map<String, Object>> input, String payloadDigest, String ingestTurnId,
+            BooleanSupplier dispatchLeased) {
         return doSubmit(tenantId, sessionId, promptId, input,
                 payloadDigest, ingestTurnId);
     }
@@ -956,6 +967,21 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     @Override
     public boolean supportsSessionExtensions() {
         return sessionStore.isEnabled() && feature(HarnessFeature.SESSION_EXTENSIONS);
+    }
+
+    @Override
+    public boolean supportsSkillAllowedTools() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SKILL_ALLOWED_TOOLS);
+    }
+
+    @Override
+    public boolean supportsMcpTrust() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.MCP_TRUST);
+    }
+
+    @Override
+    public boolean supportsSubagentApprovalMode() {
+        return sessionStore.isEnabled() && feature(HarnessFeature.SUBAGENT_APPROVAL_MODE);
     }
 
     @Override
@@ -1248,10 +1274,34 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
         if (ingestTurnId != null) {
             builder.eventIngest(ingestTurnId);
         }
-        PromptReceipt receipt = turnAdmission(tenantId, sessionId, ref,
-                attached -> client().submitTurn(builder.session(attached).build()));
+        PromptReceipt receipt = turnAdmission(tenantId, sessionId, ref, attached -> {
+            SubmitHarnessTurn request = builder.session(attached).build();
+            retireSettledPrompt(tenantId, sessionId, attached.getHarnessSessionId(), promptId);
+            return client().submitTurn(request);
+        });
         return new Admission(receipt.getLastEventId(),
                 receipt.getEventEpoch());
+    }
+
+    // Event ingest may record a Turn's terminal event on another control-plane instance, so this client still
+    // holds that prompt's marker and would probe the Harness before the next prompt. A terminal event the Harness
+    // journal produced for the prompt proves what the probe would.
+    private void retireSettledPrompt(String tenantId, String sessionId, String harnessSessionId,
+            String promptId) {
+        HostedHarnessClient current = client();
+        String previous = current.activePromptId(harnessSessionId);
+        if (previous != null && !previous.equalsIgnoreCase(promptId)
+                && sessions.isHarnessSettledPrompt(tenantId, sessionId, previous)) {
+            current.observeTerminal(harnessSessionId, previous);
+        }
+    }
+
+    @Override
+    public void observeTerminal(String tenantId, String sessionId, String bootId, String promptId) {
+        HostedHarnessClient current = client;
+        if (current != null) {
+            current.observeTerminal(sessionId, promptId);
+        }
     }
 
     @Override
@@ -1338,13 +1388,17 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     @Override
-    public void pushEvents(String tenantId, String sessionId, String turnId, String promptId,
-            String eventEpoch, long afterSequence) {
+    public void pushEvents(String tenantId, String sessionId, String holderBootId, String turnId,
+            String promptId, String eventEpoch, long afterSequence, long deadlineNanos) {
         requireShellApproval(sessions.requireSession(tenantId, sessionId));
+        HostedHarnessClient source = client();
+        if (!holderBootId.equals(source.capabilities().getBootId())) {
+            throw new IllegalStateException("Original Harness generation is unavailable");
+        }
         HarnessSessionRef ref = attachments.get(attachmentKey(tenantId, sessionId));
         if (ref != null) {
             try {
-                client().pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
+                source.pushEvents(ref, turnId, promptId, eventEpoch, afterSequence);
                 return;
             } catch (DaemonHttpException error) {
                 if (!evictVanished(tenantId, sessionId, ref, error)) {
@@ -1352,10 +1406,13 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 }
             }
         }
+        if (deadlineNanos - System.nanoTime() <= 0) {
+            throw new IllegalStateException("The Turn's dispatch deadline has passed");
+        }
         if (placementCall(tenantId, sessionId) == null) {
             throw new IllegalStateException("Original Harness attachment is unavailable");
         }
-        client().pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
+        source.pushUnattachedEvents(sessionId, turnId, promptId, eventEpoch, afterSequence);
     }
 
     private SourceStream openStream(HostedHarnessClient source, HarnessSessionRef ref,
@@ -1975,6 +2032,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 builder.agentDefinition(definition);
             }
             builder.sessionSkillsRef(sessionSkillsRef(session, true)).initialSelection(initialSelection(session));
+            if (sessionInstructions != null && sessionStore.isEnabled() && feature(HarnessFeature.MANAGED_INSTRUCTIONS)) {
+                var pinned = sessionInstructions.pin(session.tenantId(), session.sessionId(),
+                        session.workspace() == null ? workspaceId : session.workspace().getWorkspaceId());
+                builder.workspaceInstructionsRef(resourceRef(pinned.workspace()))
+                        .userInstructionsRef(resourceRef(pinned.user()));
+            }
             StoreModels.SessionLineage lineage = sessions.findChildLineage(
                     session.tenantId(), session.sessionId());
             if (lineage != null) {
@@ -2373,7 +2436,7 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private void requireShellApproval(SessionRecord session) {
         if (session.workspace() != null
-                && (WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                && (WorkspaceToolProfiles.hasForegroundShell(session.toolProfile())
                         || WorkspaceToolProfiles.isExternalShell(session.toolProfile()))
                 && (actions == null || !WorkspaceToolProfiles.supportsApprovalMode(
                         actions.approvalMode(session.tenantId(), session.sessionId())))) {
@@ -2539,6 +2602,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
     }
 
     private boolean foregroundOnly(SessionRecord session) {
+        if (WorkspaceToolProfiles.CONFINED_SHELL.equals(session.toolProfile())) {
+            return true;
+        }
         // D5′: an admitted public child Session (persisted version 1) keeps its
         // background surface on SSH — roots and depth-1 children alike. The
         // worker refuses a version-1 attach that carries foregroundOnly:true,
@@ -2619,6 +2685,11 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
 
     private Map<String, Object> initialSelection(SessionRecord session) {
         return sessionSkills == null ? null : sessionSkills.initialSelection(session.tenantId(), session.sessionId());
+    }
+
+    private static Map<String, Object> resourceRef(ToolResultResourceRef ref) {
+        return ref == null ? null : Map.of("resourceId", ref.resourceId(), "kind", ref.kind(),
+                "schemaVersion", ref.schemaVersion(), "byteLength", ref.byteLength(), "digest", ref.digest());
     }
 
     private Map<String, Object> sessionSkillsRef(SessionRecord session, boolean create) {

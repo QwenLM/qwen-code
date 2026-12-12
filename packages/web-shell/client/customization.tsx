@@ -17,6 +17,7 @@ import type {
   DaemonInputAnnotation,
   DaemonSessionArtifact,
   DaemonSessionAttachmentReference,
+  DaemonSessionPrInfo,
   SessionSource,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
@@ -199,12 +200,29 @@ export type WelcomeFooterRenderer = (props: WelcomeHeaderProps) => ReactNode;
 
 export type WebShellChatHeaderItem =
   | 'title'
+  | 'sessionPr'
   | 'environment'
   | 'rightPanel'
   | 'scheduledTasks'
   | 'artifacts'
   | 'tokenUsage'
   | 'contextUsage';
+
+/**
+ * Exhaustive key record checked by `tsc` (production code, unlike test files):
+ * adding a union member without listing it here fails typecheck. The shipped
+ * standalone shell builds its header item list from these keys in order.
+ */
+export const ALL_CHAT_HEADER_ITEMS: Record<WebShellChatHeaderItem, true> = {
+  title: true,
+  sessionPr: true,
+  environment: true,
+  rightPanel: true,
+  scheduledTasks: true,
+  artifacts: true,
+  tokenUsage: true,
+  contextUsage: true,
+};
 
 export interface WebShellChatHeaderOptions {
   /** Show the mobile-access QR entry in chat headers. Defaults to false. */
@@ -297,6 +315,19 @@ export interface ChatHeaderRenderInfo {
   onOpenScheduledTasks?: () => void;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
+  /**
+   * Openable PR bindings of the active chat session. Populated only when
+   * `'sessionPr'` is enabled and that session resolves with at least one
+   * openable binding, whatever the session list's visibility. `undefined`
+   * means there is nothing to show — the item is disabled, no chat session is
+   * active, or the session has no openable binding — not "zero bindings".
+   */
+  sessionPrs?: readonly DaemonSessionPrInfo[];
+  /**
+   * Triggers a lightweight single-session status refresh for bound PRs.
+   * Populated exactly when `sessionPrs` is.
+   */
+  onRefreshSessionPrs?: () => void;
 }
 
 /**
@@ -789,12 +820,62 @@ export type LoadingPhrasesResolver = (
   language: string,
 ) => readonly string[] | undefined | null;
 
+export interface WebShellBackendCapabilities {
+  /** Whether the session backend supports context usage queries and `/context`. Defaults to `true`. */
+  contextUsage?: boolean;
+  /** Whether the session backend supports plan mode and `/plan`. Defaults to `true`. */
+  plan?: boolean;
+  /** Whether the session backend supports approval mode changes and `/approval-mode`. Defaults to `true`. */
+  approval?: boolean;
+  /**
+   * Whether Web Shell should itself query context usage on connect and after
+   * each settled turn. Only backends that expose `getContextUsage` without
+   * pushing `usage_update` or eager workspace context-window metadata need it.
+   * Defaults to `false`, so the daemon path issues no extra request.
+   */
+  contextUsageSync?: boolean;
+  /**
+   * Optional backend-specific context compression handler replacing `/compress`
+   * prompt dispatch. Compression lives on the context-usage surface, so it is
+   * dropped when `contextUsage` is `false`.
+   */
+  compressContext?: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ outcome: 'compressed' | 'noop' }>;
+}
+
+export interface ResolvedWebShellBackendCapabilities {
+  contextUsage: boolean;
+  plan: boolean;
+  approval: boolean;
+  contextUsageSync: boolean;
+  compressContext?: WebShellBackendCapabilities['compressContext'];
+}
+
+export function resolveWebShellBackendCapabilities(
+  capabilities?: WebShellBackendCapabilities,
+): ResolvedWebShellBackendCapabilities {
+  const contextUsage = capabilities?.contextUsage ?? true;
+  return {
+    contextUsage,
+    plan: capabilities?.plan ?? true,
+    approval: capabilities?.approval ?? true,
+    contextUsageSync: capabilities?.contextUsageSync ?? false,
+    ...(contextUsage && capabilities?.compressContext
+      ? { compressContext: capabilities.compressContext }
+      : {}),
+  };
+}
+
 export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
+  /** Optional backend capability gates and compression override for custom session adapters. */
+  backendCapabilities?: WebShellBackendCapabilities;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;

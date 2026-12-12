@@ -61,6 +61,7 @@ function run(scenario, { stubNodeFailure = false, mode } = {}) {
       '      docs-only) FIXTURE=\'[{"filename":"docs/users/a.md","status":"modified","previous_filename":null,"sha":"x","additions":1},{"filename":"README.md","status":"modified","previous_filename":null,"sha":"y","additions":1}]\' ;;',
       '      renamed-source) FIXTURE=\'[{"filename":"docs/new.md","status":"renamed","previous_filename":"packages/core/src/runtime.ts","sha":"z","additions":0}]\' ;;',
       '      script-change) FIXTURE=\'[{"filename":"scripts/tests/install-script.test.js","status":"modified","previous_filename":null,"sha":"s","additions":3}]\' ;;',
+      '      web-shell-change) FIXTURE=\'[{"filename":"packages/web-shell/client/App.tsx","status":"modified","previous_filename":null,"sha":"w","additions":1}]\' ;;',
       '      truncated) FIXTURE=\'[{"filename":"docs/users/a.md","status":"modified","previous_filename":null,"sha":"x","additions":1}]\' ;;',
       '      declared-fails) FIXTURE=\'[{"filename":"docs/users/a.md","status":"modified","previous_filename":null,"sha":"x","additions":1}]\' ;;',
       '      *) exit 9 ;;',
@@ -72,6 +73,7 @@ function run(scenario, { stubNodeFailure = false, mode } = {}) {
       '      declared-fails) exit 1 ;;',
       '      docs-only) echo 2 ;;',
       '      script-change) echo 1 ;;',
+      '      web-shell-change) echo 1 ;;',
       '      renamed-source) echo 1 ;;',
       '      *) exit 9 ;;',
       '    esac ;;',
@@ -154,6 +156,37 @@ test('platform mode: a truncated listing runs the lanes, not skips them', () => 
   // conservative answer for the profile, `true` for the lanes. Hardcoding
   // either one for both modes silently skips the lanes on a large PR.
   assert.deepEqual(run('truncated', { mode: 'platform' }), {
+    code: 0,
+    stdout: 'true',
+  });
+});
+
+// The web_shell_smoke mode added for the browser smoke lane gate. It answers
+// a third question, and its conservative answer on a truncated listing must
+// stay `true` so a >3,000-file PR never silently skips the smoke shards.
+test('web_shell_smoke mode: an ordinary docs change skips the smoke lane', () => {
+  assert.deepEqual(run('docs-only', { mode: 'web_shell_smoke' }), {
+    code: 0,
+    stdout: 'false',
+  });
+});
+
+test('web_shell_smoke mode: a truncated listing runs the smoke lane, not skips it', () => {
+  assert.deepEqual(run('truncated', { mode: 'web_shell_smoke' }), {
+    code: 0,
+    stdout: 'true',
+  });
+});
+
+test('web_shell_smoke mode: a web-shell change runs the smoke lane (pins the classifier binding)', () => {
+  // The discriminating fixture: this path is `true` under
+  // classify-web-shell-smoke.mjs but `false` under the sibling
+  // classify-platform-sensitivity.mjs, which deliberately treats
+  // `packages/web-shell/**` as a browser UI rather than a platform-coupled
+  // subtree. Pointing the web_shell_smoke arm at the platform classifier
+  // keeps the docs-only and truncated cases green but reddens this assertion,
+  // so it is the one case that pins the mode → classifier selection.
+  assert.deepEqual(run('web-shell-change', { mode: 'web_shell_smoke' }), {
     code: 0,
     stdout: 'true',
   });

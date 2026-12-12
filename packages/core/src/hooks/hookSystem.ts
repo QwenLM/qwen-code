@@ -123,6 +123,7 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.initialize();
+    this.hookRunner.resetMissingCommandWarnings();
     this.fileWatchingAllowed = !options?.skipFileWatching;
     this.fileWatchingSessionId = this.config.getSessionId();
     await this.refreshFileWatching();
@@ -133,6 +134,7 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.reloadConfiguredHooks();
+    this.hookRunner.resetMissingCommandWarnings();
     await this.refreshFileWatching();
     debugLogger.debug('Hook system reloaded successfully');
   }
@@ -177,6 +179,9 @@ export class HookSystem {
    */
   setHookEnabled(hookName: string, enabled: boolean): void {
     this.hookRegistry.setHookEnabled(hookName, enabled);
+    if (enabled) {
+      this.hookRunner.resetMissingCommandWarnings();
+    }
     this.refreshFileWatchingInBackground();
   }
 

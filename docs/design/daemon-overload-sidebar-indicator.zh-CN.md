@@ -2,7 +2,7 @@
 
 [English](daemon-overload-sidebar-indicator.md) | [简体中文](daemon-overload-sidebar-indicator.zh-CN.md)
 
-状态：已实现（implemented，PR #18054，合入提交 `f13dc794b430`；PR #18917 补充可点击过载诊断卡片、慢路由热点与非阻塞 autofix watch 扫描）
+状态：已实现（implemented，PR #18054，合入提交 `f13dc794b430`；PR #18917 补充可点击过载诊断卡片、慢路由热点与非阻塞 autofix watch 扫描，合入提交 `437116a42327`）。仍未关闭的非阻断评审延后项由 #19110 跟踪。
 
 ## 问题
 

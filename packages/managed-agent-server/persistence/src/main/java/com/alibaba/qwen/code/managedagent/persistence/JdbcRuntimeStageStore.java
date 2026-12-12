@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
@@ -60,6 +62,12 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     private final TransactionTemplate transactions;
     private final long stagedBytesWatermark;
     private final long stagedBytesHardCap;
+    private volatile ActionParkingMetrics actionParkingMetrics = ActionParkingMetrics.NOOP;
+
+    @Autowired(required = false)
+    public void configureActionParkingMetrics(ActionParkingMetrics value) {
+        this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
+    }
 
     @Autowired
     public JdbcRuntimeStageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
@@ -89,7 +97,7 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
     public List<PullableRun> findPullableRuns() {
         return jdbc.query(
                 "SELECT b.tenant_id, b.workspace_id, e.harness_session_id, e.runtime_session_id,"
-                        + " e.binding_id, e.runtime_generation, e.execution_call_id"
+                        + " e.binding_id, e.runtime_generation, e.execution_call_id, e.traceparent, e.tracestate"
                         + " FROM ma_tool_execution e"
                         + " JOIN ma_runtime_binding b ON b.binding_id = e.binding_id"
                         + " AND b.runtime_generation = e.runtime_generation"
@@ -113,7 +121,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                             rs.getString("runtime_session_id"),
                             rs.getString("binding_id"),
                             rs.getLong("runtime_generation"),
-                            invocationId);
+                            invocationId,
+                            TraceContext.parse(rs.getString("traceparent"), rs.getString("tracestate")));
                 }).stream().filter(item -> item != null).toList();
     }
 
@@ -126,9 +135,10 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
         return transactions.execute(status -> {
             long nowMs = databaseNowMillis();
             long leaseUntilMs = nowMs + Math.max(1_000L, leaseDuration.toMillis());
-            List<PullerClaim> rows = jdbc.query(
+            record Candidate(long currentGen, PullerClaim claim) {}
+            List<Candidate> rows = jdbc.query(
                     "SELECT binding_state, observation_owner, observation_lease_until, observation_generation"
-                            + " FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ? FOR UPDATE",
+                            + " FROM ma_runtime_binding WHERE binding_id = ? AND runtime_generation = ?",
                     (rs, index) -> {
                         if (!"READY".equals(rs.getString("binding_state"))) {
                             return null;
@@ -139,36 +149,31 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         long currentLease = rs.getLong("observation_lease_until");
                         boolean leaseNull = rs.wasNull();
                         long currentGen = rs.getLong("observation_generation");
-                        if (currentOwner != null
-                                && !currentOwner.equals(ownerId)
-                                && !leaseNull
-                                && currentLease > nowMs) {
+                        if (currentOwner != null && !currentOwner.equals(ownerId)
+                                && !leaseNull && currentLease > nowMs) {
                             return null;
                         }
                         long nextGen = currentOwner != null && currentOwner.equals(ownerId)
                                 ? Math.max(1L, currentGen) : currentGen + 1L;
-                        return new PullerClaim(
-                                bindingId,
-                                runtimeGeneration,
-                                ownerId,
-                                nextGen,
-                                Instant.ofEpochMilli(leaseUntilMs));
+                        return new Candidate(currentGen, new PullerClaim(bindingId, runtimeGeneration,
+                                ownerId, nextGen, Instant.ofEpochMilli(leaseUntilMs)));
                     },
-                    bindingId,
-                    runtimeGeneration);
+                    bindingId, runtimeGeneration);
             if (rows.isEmpty() || rows.getFirst() == null) {
                 return null;
             }
-            PullerClaim claimed = rows.getFirst();
-            jdbc.update(
+            Candidate candidate = rows.getFirst();
+            byte[] ownerBytes = bytes(ownerId);
+            int updated = jdbc.update(
                     "UPDATE ma_runtime_binding SET observation_owner = ?, observation_lease_until = ?,"
-                            + " observation_generation = ? WHERE binding_id = ? AND runtime_generation = ?",
-                    bytes(ownerId),
-                    claimed.leaseUntil().toEpochMilli(),
-                    claimed.pullerGeneration(),
-                    bindingId,
-                    runtimeGeneration);
-            return claimed;
+                            + " observation_generation = ? WHERE binding_id = ? AND runtime_generation = ?"
+                            + " AND binding_state = 'READY' AND observation_generation = ?"
+                            + " AND (observation_owner IS NULL OR observation_owner = ?"
+                            + " OR observation_lease_until IS NULL OR observation_lease_until <= ?)",
+                    ownerBytes, candidate.claim().leaseUntil().toEpochMilli(),
+                    candidate.claim().pullerGeneration(), bindingId, runtimeGeneration,
+                    candidate.currentGen(), ownerBytes, nowMs);
+            return updated == 1 ? candidate.claim() : null;
         });
     }
 
@@ -181,20 +186,13 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                     "UPDATE ma_runtime_binding SET observation_lease_until = ?"
                             + " WHERE binding_id = ? AND runtime_generation = ? AND binding_state = 'READY'"
                             + " AND observation_owner = ? AND observation_generation = ?",
-                    leaseUntilMs,
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    bytes(claim.ownerId()),
-                    claim.pullerGeneration());
+                    leaseUntilMs, claim.bindingId(), claim.runtimeGeneration(),
+                    bytes(claim.ownerId()), claim.pullerGeneration());
             if (updated == 0) {
                 return null;
             }
-            return new PullerClaim(
-                    claim.bindingId(),
-                    claim.runtimeGeneration(),
-                    claim.ownerId(),
-                    claim.pullerGeneration(),
-                    Instant.ofEpochMilli(leaseUntilMs));
+            return new PullerClaim(claim.bindingId(), claim.runtimeGeneration(),
+                    claim.ownerId(), claim.pullerGeneration(), Instant.ofEpochMilli(leaseUntilMs));
         });
     }
 
@@ -367,7 +365,8 @@ public class JdbcRuntimeStageStore implements RuntimeStageStore {
                         nowMs,
                         request.tenantId(),
                         request.harnessSessionId());
-                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(), nowMs);
+                AgentActionParking.unparkActionTurns(jdbc, request.tenantId(), request.harnessSessionId(),
+                        nowMs, "background_stage", actionParkingMetrics);
             }
             return new StageOutcome(true, stagedThrough, terminalSettled, batchWakeWorthy, hardCapReached);
         });

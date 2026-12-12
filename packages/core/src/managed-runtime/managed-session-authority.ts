@@ -14,6 +14,7 @@ import {
   parseManagedConfigInstallRecord,
   type ManagedConfigBinding,
 } from './managed-config-install.js';
+import { assertManagedSessionDomainRecordContent } from './managed-skill-activation.js';
 import type { SessionWriterLease } from '../services/session-writer-lease.js';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
@@ -74,7 +75,6 @@ import {
   assertManagedSessionTransaction,
   boundedString,
   createManagedSessionEventInterner,
-  managedSessionDomainCarriesRecord,
   managedSessionEventsDigest,
   managedSessionKeysEqual,
   managedSessionReaderFacingBody,
@@ -145,6 +145,7 @@ import {
   type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
   type ManagedSessionJournalScan,
+  type ManagedSessionParsedTransaction,
   type ManagedSessionResourceStore,
   type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
@@ -642,8 +643,7 @@ export class LocalManagedSessionAuthority {
   private unsettledAppend:
     | {
         readonly key: string;
-        readonly marker: ManagedSessionCommitMarker;
-        readonly events: readonly ManagedSessionEvent[];
+        readonly parsed: ManagedSessionParsedTransaction;
         readonly records: readonly unknown[];
         readonly branches: ReadonlySet<string>;
         readonly lastRecordUuid: string;
@@ -2110,20 +2110,11 @@ export class LocalManagedSessionAuthority {
       // Refused before publishing, so a retry loop leaves no body behind.
       this.assertCommandWritable(command);
       this.assertExpectedSequence(command);
-      if (managedSessionDomainCarriesRecord(request.domain)) {
-        // The fence in commit() stays the backstop for the event channels;
-        // validating the record here keeps a refused domain commit from
-        // leaving a published envelope no event will ever reference.
-        const validated = validateManagedReaderFacingRecord(
-          request.content['record'],
-          this.sessionKey.sessionId,
-        );
-        if ('error' in validated) {
-          throw new ManagedSessionRecordError(
-            `${request.domain} record contains an invalid reader-facing record: ${validated.error}`,
-          );
-        }
-      }
+      assertManagedSessionDomainRecordContent(
+        request.domain,
+        request.content,
+        this.sessionKey.sessionId,
+      );
       const previous = this.domainRecords.get(request.domain);
       if (request.domain === 'config_install') {
         if (isManagedExtensionConfig(request.content)) {
@@ -4099,10 +4090,9 @@ export class LocalManagedSessionAuthority {
       encoded.reduce((sum, line) => sum + Buffer.byteLength(line, 'utf8'), 0),
     );
 
-    const { marker, records, lastRecordUuid } = this.encodeTransaction(
-      command,
-      events,
-    );
+    const { marker, commitDigest, records, lastRecordUuid } =
+      this.encodeTransaction(command, events);
+    const parsed = { events, marker, commitDigest };
 
     for (const event of events) {
       await this.assertReaderFacingBody(event);
@@ -4113,7 +4103,7 @@ export class LocalManagedSessionAuthority {
     // Events first, marker last: a crash before the marker leaves the
     // transaction invisible rather than half applied.
     try {
-      await this.journal.appendTransaction(records);
+      await this.journal.appendTransaction(records, parsed);
       this.lastRecordUuid = lastRecordUuid;
     } catch (cause) {
       if (
@@ -4142,8 +4132,7 @@ export class LocalManagedSessionAuthority {
         // commit that lands after this acknowledgement was lost.
         this.unsettledAppend = {
           key,
-          marker,
-          events,
+          parsed,
           records,
           branches,
           lastRecordUuid,
@@ -4160,8 +4149,7 @@ export class LocalManagedSessionAuthority {
 
     return this.applyCommitted(
       key,
-      marker,
-      events,
+      parsed,
       branches,
       lastRecordUuid,
       extension,
@@ -4175,8 +4163,7 @@ export class LocalManagedSessionAuthority {
    */
   private applyCommitted(
     key: string,
-    marker: ManagedSessionCommitMarker,
-    events: readonly ManagedSessionEvent[],
+    { events, marker, commitDigest }: ManagedSessionParsedTransaction,
     branches: ReadonlySet<string>,
     lastRecordUuid: string,
     extension?: { readonly eventId: string; readonly apply: () => void },
@@ -4195,10 +4182,7 @@ export class LocalManagedSessionAuthority {
       this.recordRecoveryFacts(event, branches.has(event.eventId));
     }
     this.committed = marker.lastSequence;
-    this.lastMarkerDigest = managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    );
+    this.lastMarkerDigest = commitDigest;
     const receipt: ManagedSessionCommitReceipt = {
       transactionId: marker.transactionId,
       commandId: marker.commandId,
@@ -4354,7 +4338,7 @@ export class LocalManagedSessionAuthority {
     }
     if (outcome === 'absent') {
       try {
-        await this.journal.appendTransaction(pending.records);
+        await this.journal.appendTransaction(pending.records, pending.parsed);
       } catch (cause) {
         if (cause instanceof ManagedSessionAppendUnsettledError) throw cause;
         this.unsettledAppend = undefined;
@@ -4367,8 +4351,7 @@ export class LocalManagedSessionAuthority {
     this.unsettledAppend = undefined;
     return this.applyCommitted(
       pending.key,
-      pending.marker,
-      pending.events,
+      pending.parsed,
       pending.branches,
       pending.lastRecordUuid,
       pending.extension,
@@ -5077,6 +5060,11 @@ export class LocalManagedSessionAuthority {
       );
     }
 
+    const commitDigest = managedToolDigest(
+      marker,
+      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
+    );
+
     const records: unknown[] = [];
     let lastRecordUuid = this.lastRecordUuid;
     for (const event of events) {
@@ -5094,7 +5082,7 @@ export class LocalManagedSessionAuthority {
       lastRecordUuid,
     );
     records.push(final.record);
-    return { marker, records, lastRecordUuid: final.uuid };
+    return { marker, commitDigest, records, lastRecordUuid: final.uuid };
   }
 
   private createRecord(

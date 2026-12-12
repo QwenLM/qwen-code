@@ -787,6 +787,7 @@ export default {
     'L\'extension "{{name}}" n\'a aucun paramètre à configurer.',
   'Settings for "{{name}}":': 'Paramètres pour "{{name}}" :',
   '(workspace)': '(espace de travail)',
+  '(workspace default)': '(valeur par défaut de l’espace de travail)',
   '(user)': '(utilisateur)',
   '[not set]': '[non défini]',
   '[value stored in keychain]': '[valeur stockée dans le trousseau]',
@@ -1864,9 +1865,16 @@ export default {
   Cancel: 'Annuler',
   'Your answers:': 'Vos réponses :',
   '(not answered)': '(sans réponse)',
+  '(Recommended)': '(Recommandé)',
   'Ready to submit your answers?': 'Prêt à soumettre vos réponses ?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Enter : Sélectionner",
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Space : Basculer | Enter : Confirmer | Esc : Annuler",
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    "↑/↓ : Naviguer | ←/→ : Changer d'onglet | Enter : Sélectionner | Esc : Annuler",
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓ : Naviguer | Space : Basculer | Enter : Confirmer | Esc : Annuler',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓ : Naviguer | Enter : Sélectionner | Esc : Annuler',
   'Authenticate using Qwen OAuth': 'Authentifier avec Qwen OAuth',

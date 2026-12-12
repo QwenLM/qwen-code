@@ -783,7 +783,12 @@ export default {
   Settings: '設置',
   'To see changes, Qwen Code must be restarted. Press r to exit and apply changes now.':
     '要查看更改，必須重啟 Qwen Code。按 r 退出並立即應用更改。',
-  'Code Mode Only (Experimental)': '僅程式碼模式（實驗性）',
+  'Tool Mode': '工具呼叫模式',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    '直接呼叫工具、每次 exec 使用新的 JavaScript 沙箱，或在主工作階段的多次 exec 呼叫之間保留 JavaScript 變數。 安全模式與精簡模式使用直接呼叫。',
+  Direct: '直接呼叫',
+  'Code Mode': '程式碼模式',
+  'Persistent REPL': '持久化 REPL',
   'Mods (Experimental)': 'Mods（實驗性）',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     '在受信任的本機互動終端、無介面工作階段和 ACP 工作階段中載入已啟用擴充功能的實驗性 Mods。修改後需重新啟動。',
@@ -1049,6 +1054,7 @@ export default {
     '擴展 "{{name}}" 沒有可配置的設置。',
   'Settings for "{{name}}":': '"{{name}}" 的設置：',
   '(workspace)': '（工作區）',
+  '(workspace default)': '（工作區預設）',
   '(user)': '（用戶）',
   '[not set]': '［未設置］',
   '[value stored in keychain]': '［值存儲在鑰匙串中］',
@@ -2124,9 +2130,16 @@ export default {
   Cancel: '取消',
   'Your answers:': '您的答案：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '（推薦）',
   'Ready to submit your answers?': '準備好提交您的答案了嗎？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Space: 切換 | Enter: 確認 | Esc: 取消',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: 導航 | ←/→: 切換標籤頁 | Enter: 選擇 | Esc: 取消',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: 導航 | Space: 切換 | Enter: 確認 | Esc: 取消',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: 導航 | Enter: 選擇 | Esc: 取消',
   'Authenticate using Qwen OAuth': '使用 Qwen OAuth 進行認證',

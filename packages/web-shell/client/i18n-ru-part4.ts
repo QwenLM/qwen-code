@@ -21,6 +21,13 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
@@ -310,6 +317,12 @@ export const RU_PART4: Record<
   'error.loopDetected.providerDuplicateId':
     'Служба модели отправила вызов инструмента, который уже выполнялся, поэтому ход остановлен вместо повторного запуска. Сессия по-прежнему открыта — отправьте новое сообщение, чтобы продолжить.',
   'shell.command': 'Команда shell',
+  'managed.shell.unavailable': 'Команды shell недоступны в этой сессии.',
+  'managed.shell.idle':
+    'Дождитесь завершения текущей операции перед запуском команды shell.',
+  'managed.shell.textOnly': 'Введите команду без вложений.',
+  'managed.userShell.timedOut': 'Время ожидания истекло',
+  'managed.userShell.exitCode': (v) => `Код выхода: ${v?.code}`,
   'shell.result.timedOut': 'Время ожидания истекло',
   'shell.result.notices': 'Замечания',
   'shell.result.truncated': 'Предпросмотр вывода обрезан',
@@ -449,7 +462,6 @@ export const RU_PART4: Record<
     'Превратить размытое намерение в проверяемую цель /goal',
   'skilldesc.loop':
     'Запускать запрос по расписанию или по собственным пробуждениям',
-  'skilldesc.newApp': 'Воркфлоу создания нового приложения с нуля',
   'skilldesc.qcHelper': 'Отвечать на вопросы об использовании Qwen Code',
   'skilldesc.review':
     'Проверять изменённый код на ошибки, безопасность и качество',

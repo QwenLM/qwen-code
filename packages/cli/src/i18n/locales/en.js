@@ -829,7 +829,12 @@ export default {
   // ============================================================================
   // Settings Labels
   // ============================================================================
-  'Code Mode Only (Experimental)': 'Code Mode Only (Experimental)',
+  'Tool Mode': 'Tool Mode',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.',
+  Direct: 'Direct',
+  'Code Mode': 'Code Mode',
+  'Persistent REPL': 'Persistent REPL',
   'Mods (Experimental)': 'Mods (Experimental)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.',
@@ -1121,6 +1126,7 @@ export default {
     'Extension "{{name}}" has no settings to configure.',
   'Settings for "{{name}}":': 'Settings for "{{name}}":',
   '(workspace)': '(workspace)',
+  '(workspace default)': '(workspace default)',
   '(user)': '(user)',
   '[not set]': '[not set]',
   '[value stored in keychain]': '[value stored in keychain]',
@@ -2517,9 +2523,16 @@ export default {
   Cancel: 'Cancel',
   'Your answers:': 'Your answers:',
   '(not answered)': '(not answered)',
+  '(Recommended)': '(Recommended)',
   'Ready to submit your answers?': 'Ready to submit your answers?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Navigate | Enter: Select | Esc: Cancel',
   'Authenticate using Qwen OAuth': 'Authenticate using Qwen OAuth',

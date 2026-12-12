@@ -732,6 +732,7 @@ export default {
     'Расширение "{{name}}" не имеет настроек для конфигурирования.',
   'Settings for "{{name}}":': 'Настройки для "{{name}}":',
   '(workspace)': '(рабочее пространство)',
+  '(workspace default)': '(значение по умолчанию рабочего пространства)',
   '(user)': '(пользователь)',
   '[not set]': '[не задано]',
   '[value stored in keychain]': '[значение хранится в связке ключей]',
@@ -1857,9 +1858,16 @@ export default {
   Cancel: 'Отмена',
   'Your answers:': 'Ваши ответы:',
   '(not answered)': '(не отвечено)',
+  '(Recommended)': '(Рекомендуется)',
   'Ready to submit your answers?': 'Готовы отправить свои ответы?',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: Навигация | ←/→: Переключение вкладок | Enter: Выбор | Esc: Отмена',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: Навигация | Space: Переключить | Enter: Подтвердить | Esc: Отмена',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: Навигация | Enter: Выбор | Esc: Отмена',
   'Authenticate using Qwen OAuth': 'Аутентификация через Qwen OAuth',
@@ -2623,7 +2631,12 @@ export default {
     'URL страниц YouTube нельзя отправить как нативный видеоввод. Скачайте видео в рабочую область и передайте локальный путь к файлу в /learn.',
   'The local video could not be attached for /learn.':
     'Не удалось прикрепить локальное видео для /learn.',
-  'Code Mode Only (Experimental)': 'Только режим кода (экспериментально)',
+  'Tool Mode': 'Режим вызова инструментов',
+  'Call tools directly, run each exec in a fresh JavaScript sandbox, or keep JavaScript bindings across exec calls in the main session. Safe and bare modes use direct tools.':
+    'Вызывайте инструменты напрямую, запускайте каждый exec в новой песочнице JavaScript или сохраняйте переменные JavaScript между вызовами exec в основном сеансе. В безопасном и минимальном режимах инструменты вызываются напрямую.',
+  Direct: 'Прямой вызов',
+  'Code Mode': 'Режим кода',
+  'Persistent REPL': 'REPL с сохранением состояния',
   'Mods (Experimental)': 'Mods (экспериментально)',
   'Enable experimental Mods from enabled extensions in trusted local terminal, headless and ACP sessions. Restart required.':
     'Включает экспериментальные Mods из включённых расширений в доверенном локальном терминале, сессиях без интерфейса и ACP. Требуется перезапуск.',
