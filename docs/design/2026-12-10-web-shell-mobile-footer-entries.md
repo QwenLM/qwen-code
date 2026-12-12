@@ -119,7 +119,7 @@ and add `resolveDefaultFooterItems()` there. The extraction keeps
 lets ceilings go down and tells oversized files to extract helpers). The sidebar
 re-exports both names. The formerly exported `DESKTOP_DEFAULT_FOOTER_ITEMS` had
 no consumer and is not part of the package's public `exports`, so it was removed
-(§12); the re-export surface is the two remaining names. The desktop-shell rule
+(§11); the re-export surface is the two remaining names. The desktop-shell rule
 lives inside `resolveDefaultFooterItems()` rather than in a separate constant.
 
 `resolveDefaultFooterItems()` filters its supplied default list: the standalone
@@ -189,6 +189,12 @@ render-time reads.
   `WebShellSidebar.local-files-footer.test.tsx`,
   `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
   `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx`
+
+Two unchanged suites are also affected and are counted in §11/§12: the
+`i18n.test.ts` locale-parity suite (the new `localFiles.blocker.mobileUnsupported`
+key must exist in all five shipped languages) and the independent
+`local-files/capabilities.test.ts` picker-capability suite. Together with the
+eight changed test files listed above they form the ten affected suites.
 
 ## 6. Verification
 
@@ -334,9 +340,11 @@ also failed before the fix. Removing either classifier guard independently
 reproduces its own target failure(s), including the real no-loopback-probe
 control. The startup-command path now applies the same empty-UA-CH fallback,
 so Windows still copies PowerShell rather than the unparseable POSIX prefix.
-All nine PR suites passed **396 tests** at that round; the independent
-local-files capability suite adds 6 passing checks, for **402** across the ten
-affected suites. R1-1's disclosed anonymous-ARM boundary is unchanged.
+The nine PR suites are the eight changed test files (§5) plus the unchanged
+`i18n.test.ts` locale-parity suite; they passed **396 tests** at that round's
+head. The independent `local-files/capabilities.test.ts` suite adds 6 passing
+checks, for **402** across the ten affected suites. R1-1's disclosed
+anonymous-ARM boundary is unchanged.
 
 ## 12. Follow-up: pin the blank-platform Mac-touch branch; reconcile with main
 
@@ -351,8 +359,47 @@ The branch was also reconciled with main (a reviewer "Update branch" merge plus
 a local merge): the sidebar ratchet pin settles at the measured 12100, and the
 Session.ts file-size violation was resolved upstream by main #20036 (which shrank
 the file), so no Session.ts pin change is carried here. With the added case the
-nine PR suites pass **399 tests** and the ten affected suites total **405**. The
-classifiers and resolver remain byte-identical to the browser-verified
+nine PR suites (the eight changed test files plus `i18n.test.ts`) pass **399
+tests** and the ten affected suites (plus `local-files/capabilities.test.ts`)
+total **405**, measured at head d36f77c3240. Per-suite at that head: platform 37,
+i18n 133, main 29, App.custom-sidebar 18, DesktopRelayPanel 27,
+LocalFilesControl 61, LocalFilesPanel 67, ManagedLocalFilesControl 9,
+WebShellSidebar.local-files-footer 18, capabilities 6. Reproduce from
+`packages/web-shell`:
+
+```bash
+npx vitest run client/utils/platform.test.ts client/i18n.test.ts \
+  client/main.test.tsx client/App.custom-sidebar.test.tsx \
+  client/components/DesktopRelayPanel.test.tsx \
+  client/components/LocalFilesControl.test.tsx \
+  client/components/LocalFilesPanel.test.tsx \
+  client/components/ManagedLocalFilesControl.test.tsx \
+  client/components/sidebar/WebShellSidebar.local-files-footer.test.tsx \
+  client/local-files/capabilities.test.ts
+```
+
+The classifiers and resolver remain byte-identical to the browser-verified
 069f6633d656; real-browser A/B at the reconciled head stays Chromium 42
 observations / 342 checks and WebKit 28 / 239, zero failures. R1-1's disclosed
 anonymous-ARM boundary is unchanged and still awaits maintainer sign-off.
+
+## 13. Follow-up: bilingual sync, reproducible counts, and main reconciliation
+
+Sandbox verification at head 9108f996dc4 (run 48914021749) reported two
+documentation defects, fixed here: the Chinese §4.2 still claimed the
+re-export surface was unchanged after the English text had been corrected,
+and §11/§12 gave suite totals without naming the ninth (`i18n.test.ts`) and
+tenth (`local-files/capabilities.test.ts`) suites, so the counts could not be
+reproduced from the document's own list. Both languages now mirror the §4.2
+removal note, §5 names the two unchanged-but-affected suites, and §12 carries
+the per-suite counts with a rerunnable command. The §11/§12 totals remain
+each round's own historical measurement.
+
+A reviewer "Update branch" merge reconciled main again, bringing in #20065
+(the acp-bridge shutdown-test alignment that clears the main-inherited Linux
+unit shard 2/2 red) and #20052 (managed-agent EventTransport soft-degrade).
+Neither touches this PR's surface: the whole web-shell client remains
+byte-identical to the browser-verified d36f77c3240, so the real-browser A/B
+evidence carries unchanged. The ten affected suites re-measure **405/405** at
+the reconciled head. R1-1's disclosed boundary is unchanged and still awaits
+maintainer sign-off.

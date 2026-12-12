@@ -103,8 +103,9 @@
 把 `DEFAULT_FOOTER_ITEMS` 移入新增的 `components/sidebar/footerDefaults.ts`，
 并在那里新增 `resolveDefaultFooterItems()`。此抽取让 `WebShellSidebar.tsx` 保持在
 其 TS 行数棘轮上限之下（棘轮只允许上限下调，并要求超限文件抽取 helper）。侧边栏
-重新导出这两个名字，公开面不变。桌面壳规则位于 `resolveDefaultFooterItems()` 内部，
-而不是一个单独的常量。
+重新导出这两个名字。原先导出的 `DESKTOP_DEFAULT_FOOTER_ITEMS` 已无消费者，也不在
+包的公开 `exports` 之列，因此已被移除（§11）；重新导出面即剩下的两个名字。桌面壳
+规则位于 `resolveDefaultFooterItems()` 内部，而不是一个单独的常量。
 
 `resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
 提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
@@ -163,6 +164,11 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 - `WebShellSidebar.local-files-footer.test.tsx`、
   `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
   `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
+
+另有两套未改动但受影响的套件计入 §11/§12：`i18n.test.ts` 语言平价套件（新增的
+`localFiles.blocker.mobileUnsupported` 键必须在全部五种已发布语言中存在）与独立的
+`local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的八个改动
+测试文件共同构成十个受影响套件。
 
 ## 6. 验证
 
@@ -268,8 +274,9 @@ main 曾把 WebShellSidebar 短暂抬到 12105 行，删除无消费者的
 正对照。真实继电器控件用例与 Windows 启动命令用例也都在修复前失败。分别删除两个分类
 守卫中的任意一个，都会独立重现其目标失败，包括真实的「不发起回环探测」控制。启动命令
 路径现在采用同样的空 UA-CH 回退，因此 Windows 仍复制 PowerShell，而非无法解析的 POSIX 前缀。
-九个 PR 套件在该轮共通过 **396 条**测试；独立的 local-files 能力套件再通过 6 条，十个受影响
-套件合计 **402 条**。R1-1 已披露的匿名 ARM 边界保持不变。
+九个 PR 套件即八个改动的测试文件（§5）加上未改动的 `i18n.test.ts` 语言平价套件，
+在该轮 head 共通过 **396 条**测试；独立的 `local-files/capabilities.test.ts` 套件
+再通过 6 条，十个受影响套件合计 **402 条**。R1-1 已披露的匿名 ARM 边界保持不变。
 
 ## 12. 跟进：钉住空平台 Mac 触控分支；与 main 调和
 
@@ -280,7 +287,40 @@ Macintosh UA + 多点触控）是承重的，但没有任何单测钉住它—�
 
 分支也与 main 调和（评审者「Update branch」合并 + 本地合并）：侧边栏棘轮 pin 落在实测的
 12100；Session.ts 的行数违规已由 main #20036 在上游解决（该提交收缩了文件），因此本分支不
-携带 Session.ts pin 改动。加入新用例后，九个 PR 套件通过 **399 条**测试，十个受影响套件合计
-**405 条**。分类器与解析器仍与已实测的 069f6633d656 逐字节一致；调和后 head 的真实浏览器
+携带 Session.ts pin 改动。加入新用例后，九个 PR 套件（八个改动的测试文件加
+`i18n.test.ts`）通过 **399 条**测试，十个受影响套件（再加
+`local-files/capabilities.test.ts`）合计 **405 条**，在 head d36f77c3240 实测。
+该 head 的逐套件计数：platform 37、i18n 133、main 29、App.custom-sidebar 18、
+DesktopRelayPanel 27、LocalFilesControl 61、LocalFilesPanel 67、
+ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer 18、capabilities 6。
+在 `packages/web-shell` 下可重跑复现：
+
+```bash
+npx vitest run client/utils/platform.test.ts client/i18n.test.ts \
+  client/main.test.tsx client/App.custom-sidebar.test.tsx \
+  client/components/DesktopRelayPanel.test.tsx \
+  client/components/LocalFilesControl.test.tsx \
+  client/components/LocalFilesPanel.test.tsx \
+  client/components/ManagedLocalFilesControl.test.tsx \
+  client/components/sidebar/WebShellSidebar.local-files-footer.test.tsx \
+  client/local-files/capabilities.test.ts
+```
+
+分类器与解析器仍与已实测的 069f6633d656 逐字节一致；调和后 head 的真实浏览器
 A/B 保持 Chromium 42 obs / 342 checks、WebKit 28 / 239，零失败。R1-1 已披露的匿名 ARM 边界
 保持不变，仍待维护者签字。
+
+## 13. 跟进：双语同步、可复现计数与 main 调和
+
+沙箱验证在 head 9108f996dc4（run 48914021749）报告了两处文档缺陷，本轮修复：
+中文 §4.2 在英文更正后仍声称重新导出面不变；§11/§12 给出套件总数却没有点名
+第九个（`i18n.test.ts`）与第十个（`local-files/capabilities.test.ts`）套件，
+计数无法从文档自列的清单复现。现在两种语言的 §4.2 都镜像移除说明，§5 点名
+两套未改动但受影响的套件，§12 给出逐套件计数与可重跑命令。§11/§12 的总数
+仍保留为各自轮次的历史实测值。
+
+评审者「Update branch」合并再次与 main 调和，带入 #20065（acp-bridge shutdown
+用例对齐，清除 main 继承的 Linux unit shard 2/2 红）与 #20052（managed-agent
+EventTransport 软降级）。两者都不触碰本 PR 的面：整个 web-shell client 与已
+浏览器实测的 d36f77c3240 逐字节一致，真实浏览器 A/B 证据原样承接。十个受影响
+套件在调和后 head 复测 **405/405**。R1-1 已披露的边界保持不变，仍待维护者签字。
