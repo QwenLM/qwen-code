@@ -1,0 +1,202 @@
+# Web Shell: Unified Managed Tool Result and Artifact Content Layer
+
+[English](web-shell-managed-tool-result-content.md) | [简体中文](web-shell-managed-tool-result-content.zh-CN.md)
+
+Status: implemented in this change (S6 of the Managed/Daemon right-panel
+unification initiative). Verification results are recorded in the PR's E2E
+report comment.
+
+## Problem statement
+
+The Managed Web Shell renders a tool result's captured output through
+`ManagedToolResultPanel`, while the Daemon Web Shell renders tool call text
+through the shared `ToolCallDetail` view used by the trajectory inspector and
+the turn-calls panel. The two content layers have drifted:
+
+- The Managed approved preview and artifact byte pages render as bespoke
+  `<pre>` blocks. A JSON excerpt gets no code presentation, while the same
+  bytes in a Daemon tool result render as a highlighted, copyable code block.
+- The Managed content has no copy interaction at all; the Daemon trajectory
+  inspector offers per-section copy with copied/failed feedback.
+- `ManagedToolResultPanel` is dialog-only. The shared right-panel container
+  (S1) cannot embed the Managed output content without nesting a second
+  dialog inside the panel ("double panel").
+
+The result is an inconsistent experience between the two surfaces and two
+places to fix every mobile, theme, i18n, and accessibility issue.
+
+## Current state
+
+- `packages/web-shell/client/components/artifacts/tool-call-content.tsx`
+  exports `ToolCallDetail`: valid JSON renders as a fenced code block through
+  `Markdown` (Shiki highlighting with size guards and a built-in copy
+  button), an explicit language renders as that code, anything else stays a
+  plain sanitized `<pre>`. Text passes `capEscapedText`, which applies
+  `sanitizeControlChars` (C0/C1 control bytes and Unicode bidi controls) and
+  a length cap (default `MAX_TOOL_PAYLOAD_LENGTH = 4000`).
+- `packages/web-shell/client/components/managed/ManagedToolResultPanel.tsx`
+  renders, inside a `Dialog`: the execution/capture/delivery summary badges,
+  the approved preview as a plain `<pre>`, artifact selection chips, and
+  `ManagedArtifactContent` — a bounded byte-range reader (64 KiB pages, LRU
+  page cache, UTF-8 boundary priming) with previous/next paging, a download
+  button gated by `reader.canDownload`, and per-artifact access checks
+  (`can_read_content`, `availability`, revision/sha256 match) before any byte
+  read. `ManagedArtifactContent` is also embedded by
+  `ManagedArtifactLibraryPage` and `ManagedTaskPanel`.
+- The Daemon shell-stream surface (`ShellToolOutput`) renders raw stdout as a
+  plain `<pre>`; only structured tool text goes through `ToolCallDetail`.
+
+## Goals
+
+1. One content presentation layer for tool result text on both surfaces:
+   Managed reuses the existing Daemon `ToolCallDetail` view instead of its
+   own preview renderer. No copied UI.
+2. Interaction parity where the data allows it: copy with copied/failed
+   feedback on Managed artifact pages, using the shared clipboard utility
+   and the same i18n keys as the Daemon trajectory inspector.
+3. An embeddable, dialog-free `ManagedToolResultContent` export so S1's
+   shared container can host the Managed output content without a nested
+   dialog, while `ManagedToolResultPanel` keeps its exact props and rendered
+   dialog structure for compatibility.
+4. Preserve every Managed controlled-read and security invariant: access
+   checks before reads, revision/sha256 guards, download gating, abort and
+   late-response discard, bounded caching, control-character/bidi
+   sanitization.
+
+## Scope boundaries
+
+- Changed: `ManagedToolResultPanel.tsx` and its collocated tests; a new
+  Playwright spec; this design pair.
+- Not changed: any Daemon component (`tool-call-content.tsx`,
+  `TrajectoryDetail`, `TurnCallsPanel`, `ToolGroup`, `ShellToolOutput`), the
+  S1-owned files (`App.tsx`, `ArtifactPanel.tsx`, `ManagedSessionsPage.tsx`),
+  the Managed data adapters and Java client, and the i18n catalogs (only
+  existing keys are reused).
+- `ManagedArtifactLibraryPage` and `ManagedTaskPanel` keep their imports and
+  props; they inherit the copy interaction through `ManagedArtifactContent`.
+- No new backend capability is simulated. Where Managed has no data (for
+  example per-call timing), nothing is fabricated.
+
+## Proposed changes
+
+### Embeddable content split
+
+`ManagedToolResultContent` (new export, same file) owns all state, effects,
+and content rendering that today lives inside `DialogContent`: the refresh
+action, loading/error states, summary badges, preview, artifact chips,
+cursor paging, and the selected `ManagedArtifactContent`. Its `onClose` prop
+is optional; the close button renders only when it is provided.
+
+`ManagedToolResultPanel` keeps its current props (`reader`, `sessionId`,
+`clientId`, `itemId`, `onClose`) and renders the same `Dialog`,
+`DialogHeader`, and description, delegating the body to
+`ManagedToolResultContent` with `onClose` forwarded. The rendered dialog DOM
+is unchanged, so existing consumers and tests keep working.
+
+### Preview through the shared view
+
+The approved preview renders as
+`<ToolCallDetail text={result.preview.text} limit={NO_DETAIL_CAP} />` inside
+the existing labeled section, keeping the server-truncation notice.
+`NO_DETAIL_CAP` is `Number.MAX_SAFE_INTEGER`: the excerpt is already bounded
+server-side by the approval flow, and applying the transcript-card cap would
+hide content the account is allowed to read. JSON excerpts now render as
+highlighted, copyable code blocks exactly as in the Daemon trajectory; plain
+text renders through the same sanitized `<pre>` with the same bounded
+240px scroll box the Daemon view uses (replacing the old 160px box).
+
+### Byte pages keep the stream view, gain copy
+
+Artifact pages are arbitrary byte slices of a stdout/stderr stream — a page
+boundary can split a JSON document, so auto-fencing a slice would misrepresent
+it. The Daemon treatment of raw streams is likewise a plain `<pre>`. The
+bounded `<pre data-managed-output-bytes>` therefore stays, and the action row
+shown only when content access is granted gains a copy button:
+
+- Copies exactly the decoded, sanitized page text currently displayed.
+- Uses the shared `writeClipboardText` utility (Clipboard API with the
+  dialog-aware `execCommand` fallback for non-secure contexts).
+- Success shows the copied label (`trajectory.inspector.copied`); failure
+  shows `trajectory.inspector.copyFailed` in a `role="status"` region, the
+  same keys and pattern as the Daemon trajectory inspector.
+- A version counter bumped on artifact/page change (and on unmount) discards
+  late clipboard settlements, mirroring the inspector's `copyVersion` guard.
+- Disabled while loading and for empty (0-byte) artifacts; never rendered
+  when `can_read_content` is false or the artifact is unavailable.
+
+## Design decisions and rationale
+
+- **Reuse, not duplication.** `ToolCallDetail` is imported, not duplicated; the
+  Daemon file is untouched, so the Daemon experience cannot regress.
+- **No cap on the approved preview.** The 4000-character cap is a transcript
+  card rendering budget, not a read restriction. Managed's preview is an
+  approved excerpt whose full text the account may read; capping it client
+  side would silently hide approved content.
+- **No JSON auto-fence on byte pages.** A 64 KiB slice is not a logical JSON
+  value; fencing it would also run Shiki over up to 64 KiB on every page
+  turn. Plain pre matches the Daemon shell-stream treatment and keeps the
+  byte-page contract (`data-managed-output-bytes` text equals the decoded
+  page) intact.
+- **Copy copies what shows.** The sanitized displayed text is copied, the
+  same principle the trajectory inspector applies ("Cut here rather than in
+  the renderer, so Copy takes exactly what shows").
+- **Optional `onClose` instead of a separate chrome component.** S1's
+  container supplies its own header/close; the content keeps the refresh
+  action because it is a data interaction, not dialog chrome.
+
+## Constraints and security invariants (unchanged)
+
+- `ownsContent` gating: stale owner responses never paint.
+- Per-artifact `getArtifact` access check (`can_read_content`,
+  `availability === 'available'`) and revision/sha256 match (412) before any
+  `readRange`.
+- Download only when access is granted and `reader.canDownload`; abort on
+  unmount; sink failures surfaced.
+- Session/provider change aborts in-flight reads and discards late
+  responses; the LRU page cache stays bounded (`MAX_CACHE_BYTES`) with UTF-8
+  boundary priming.
+- Control-character and bidi sanitization applies to every rendered text
+  surface (preview via `capEscapedText`, byte pages via the existing
+  `sanitizeControlChars` memo).
+
+## Risks
+
+- The preview's scroll box grows from 160px to the shared 240px; visual
+  change is intentional unification, covered by screenshots.
+- Fenced previews load the Shiki grammar lazily; the Markdown component's
+  existing size guards and plain-text fallback apply unchanged.
+- The copy button appears on every surface embedding `ManagedArtifactContent`
+  (library page, task panel); this is the intended consistent interaction.
+
+## Validation plan
+
+- Unit (jsdom, collocated): all existing `ManagedToolResultPanel` security,
+  paging, cache, and abort tests stay green unchanged; new tests cover the
+  embeddable content (no dialog role, optional close), preview parity with
+  `ToolCallDetail` (same rendered structure for JSON and plain text), the
+  no-cap contract beyond 4000 characters, sanitization, and copy
+  success/failure/gating/reset.
+- E2E (Playwright, real Chromium, mocked Managed API following the existing
+  `managed-usability.spec.ts` route pattern): transcript → "View output" →
+  panel at 1280px and 390px; preview fence, copy feedback, paging, download
+  gating; desktop and mobile screenshots for the PR.
+- `npm run build`, `npm run typecheck`, `npm run bundle`, focused unit tests,
+  and the new spec on Node 22 (`.nvmrc`).
+
+## Acceptance criteria
+
+1. `ManagedToolResultPanel` renders the same dialog DOM as before; all
+   pre-existing tests pass without assertion changes.
+2. `ManagedToolResultContent` renders standalone without a dialog and without
+   a close button when `onClose` is omitted.
+3. A JSON approved preview renders through the same `ToolCallDetail`
+   structure as the Daemon view, fully (no 4000-character cut), sanitized.
+4. Artifact pages offer copy only when content access is granted; copied and
+   failed feedback use the shared keys; late settlements after page changes
+   are discarded.
+5. No Daemon file, S1-owned file, or i18n catalog is modified.
+
+## Open questions
+
+- S1 may later replace the dialog wrapper with the shared container; the
+  embeddable export is the agreed seam. No S1 file is touched here.
