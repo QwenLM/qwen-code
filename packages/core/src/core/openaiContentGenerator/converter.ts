@@ -54,6 +54,12 @@ import { evictOldestImagesBeyondCap } from './image-budget.js';
 import { setGenAiUsageProvenance } from '../../telemetry/gen-ai-usage.js';
 import { SchemaValidator } from '../../utils/schemaValidator.js';
 import { TrailingThinkingTagFilter } from './trailing-thinking-tag-filter.js';
+import { LeadingThinkingBlockDemoter } from './leading-thinking-block-demoter.js';
+import {
+  LEADING_THINKING_TAG_PATTERN,
+  THINKING_TAG_PATTERN,
+  canBeStandaloneThinkingTagPrefix,
+} from './thinking-tag-grammar.js';
 
 const debugLogger = createDebugLogger('CONVERTER');
 const SPLIT_TOOL_MEDIA_TEXT = '(attached media from previous tool call)';
@@ -1321,6 +1327,8 @@ function convertOpenAITextToParts(
   requestContext: RequestContext,
   final: boolean,
   completed: boolean,
+  demoteLeadingThinking = false,
+  blockOnlyIsReasoning = false,
 ): Part[] {
   // Tagged-thinking streams are out of scope for the trailing-tag filter: once
   // a stream opens a literal thinking block, the parser below owns its tags.
@@ -1343,6 +1351,19 @@ function convertOpenAITextToParts(
         };
         filter.sanitizedTagName = undefined;
       }
+      if (demoteLeadingThinking) {
+        return (requestContext.leadingThinkingBlockDemoter ??=
+          new LeadingThinkingBlockDemoter()).parse(
+          text,
+          final,
+          blockOnlyIsReasoning,
+        );
+      }
+      const demoter = requestContext.leadingThinkingBlockDemoter;
+      if (demoter) {
+        requestContext.leadingThinkingBlockDemoter = undefined;
+        text = demoter.release() + text;
+      }
     }
     return text ? [{ text }] : [];
   }
@@ -1358,11 +1379,9 @@ function hasThoughtPart(parts: Part[]): boolean {
   return parts.some((part) => part.thought === true);
 }
 
-const THINKING_TAG_PATTERN = /<\/?think(?:ing)?\s*>/i;
 const CLOSING_THINKING_TAG_PATTERN = /\n[^\S\r\n]*<\/think(?:ing)?[^\S\r\n]*>/i;
 const LEADING_CLOSING_THINKING_TAG_PATTERN =
   /^[^\S\r\n]*<\/think(?:ing)?[^\S\r\n]*>/i;
-const LEADING_THINKING_TAG_PATTERN = /^\s*<\/?think(?:ing)?\s*>/i;
 const STANDALONE_CLOSING_THINKING_TAG_PATTERN =
   /^\s*<\/(think|thinking)\s*>\s*$/i;
 const STANDALONE_OPENING_THINKING_TAG_PATTERN =
@@ -1391,17 +1410,6 @@ function completedNormally(
     mapOpenAIFinishReasonToLlm(finishReason || 'stop') === FinishReason.STOP &&
     !THINKING_TAG_PATTERN.test(reasoningText ?? '')
   );
-}
-
-function canBeStandaloneThinkingTagPrefix(text: string): boolean {
-  const candidate = text.trimStart().toLowerCase();
-  if (!candidate) return true;
-
-  return ['<think', '<thinking', '</think', '</thinking'].some((tag) => {
-    if (tag.startsWith(candidate)) return true;
-    if (!candidate.startsWith(tag)) return false;
-    return /^\s*(?:>\s*)?$/.test(candidate.slice(tag.length));
-  });
 }
 
 function classifyContentOnlyThinkingTagPrefix(
@@ -1472,6 +1480,7 @@ function classifyContentOnlyThinkingTagPrefix(
 function throwProtocolTagLeak(requestContext: RequestContext): never {
   requestContext.pendingThinkingTagCandidate = undefined;
   requestContext.pendingUntrustedResponseParts = undefined;
+  requestContext.leadingThinkingBlockDemoter = undefined;
   throw new InvalidStreamError(
     'Model response leaked thinking tags.',
     'PROTOCOL_TAG_LEAK',
@@ -1498,8 +1507,14 @@ export function convertOpenAIResponseToLlm(
           requestContext,
           true,
           completedNormally(choice.finish_reason, reasoningText),
+          !reasoningText,
+          Boolean(choice.message.tool_calls?.length),
         )
       : [];
+
+    if (requestContext.leadingThinkingBlockDemoter?.hasUnclosedBlock()) {
+      throwProtocolTagLeak(requestContext);
+    }
 
     // Handle reasoning content (thoughts).
     // Tagged thinking providers may put thoughts in content, while other
@@ -1657,6 +1672,14 @@ export function convertOpenAIChunkToLlm(
     }
 
     // Handle text content
+    const demoteLeadingThinking =
+      !reasoningText &&
+      requestContext.hasStructuredReasoningContent !== true &&
+      requestContext.hasThinkingTagInReasoning !== true;
+    const blockOnlyIsReasoning =
+      choice.finish_reason === 'tool_calls' ||
+      Boolean(choice.delta?.tool_calls?.length) ||
+      toolCallParser.getCompletedToolCalls().length > 0;
     if (typeof choice.delta?.content === 'string') {
       const rawContent = choice.delta.content;
       const replayState = requestContext.textDeltaState;
@@ -1701,10 +1724,19 @@ export function convertOpenAIChunkToLlm(
         // than stranded between two prose runs.
         const drainedWhitespace =
           requestContext.trailingThinkingTagFilter?.drainWhitespace() ?? '';
+        // A content-only hold from before the reasoning channel appeared is
+        // released ahead of the takeover; the tagged parser owns only what
+        // follows it.
+        const demotedLeadingText =
+          requestContext.leadingThinkingBlockDemoter?.release() ?? '';
+        requestContext.leadingThinkingBlockDemoter = undefined;
         contentParts = requestContext.taggedThinkingParser.parse(
           drainedWhitespace + taggedThinkingCandidate,
           Boolean(choice.finish_reason),
         );
+        if (demotedLeadingText) {
+          contentParts.unshift({ text: demotedLeadingText });
+        }
       } else if (normalizedContent || choice.finish_reason) {
         // Skip empty-string push mid-stream; still call on finish_reason to
         // flush any buffered tagged-thinking content.
@@ -1713,6 +1745,8 @@ export function convertOpenAIChunkToLlm(
           requestContext,
           Boolean(choice.finish_reason),
           completedNormally(choice.finish_reason, reasoningText),
+          demoteLeadingThinking,
+          blockOnlyIsReasoning,
         );
       }
     } else if (choice.finish_reason) {
@@ -1722,6 +1756,8 @@ export function convertOpenAIChunkToLlm(
         requestContext,
         true,
         completedNormally(choice.finish_reason, reasoningText),
+        demoteLeadingThinking,
+        blockOnlyIsReasoning,
       );
     }
 
