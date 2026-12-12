@@ -123,6 +123,31 @@ describe('creation-time session catalog pagination', () => {
   });
 
   it.each([undefined, 'organized'] as const)(
+    'keeps the creation anchor when the first transcript record lands after registration (%s)',
+    async (view) => {
+      // A session created but never prompted has no transcript; its first turn
+      // writes a first record later than the bridge registered it. Preferring
+      // the persisted anchor alone would move this row to the front on that turn.
+      const older = summary(0);
+      const newer = summary(1);
+      await persist(older, summary(5).createdAt);
+      await persist(newer);
+      const { bridge } = bridgeFor([older, newer]);
+      const page = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        { view, sortBy: 'createdAt', size: 10 },
+        { runtimeBaseDir },
+      );
+      expect(page.sessions.map((row) => row.sessionId)).toEqual([
+        newer.sessionId,
+        older.sessionId,
+      ]);
+      expect(page.sessions[1]?.createdAt).toBe(older.createdAt);
+    },
+  );
+
+  it.each([undefined, 'organized'] as const)(
     'pages by creation time with stable ties, unknown dates and pins (%s)',
     async (view) => {
       await persist(summary(0));

@@ -71,7 +71,10 @@ import {
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
-import { laterActivityTimestamp } from './activity-timestamp.js';
+import {
+  earlierCreationTimestamp,
+  laterActivityTimestamp,
+} from './activity-timestamp.js';
 import { classifyTopLevelConversationSource } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   normalizeSessionIdForLookup,
@@ -1000,9 +1003,12 @@ function hasActiveSessionWork(session: BridgeSessionSummary): boolean {
 /**
  * Merges a live session's summary onto its persisted counterpart for a session
  * that exists in both. The persisted record owns identity/immutable facts
- * (`createdAt`, `parentSessionId` lineage) while the live entry owns volatile
- * state (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
+ * (`parentSessionId` lineage) while the live entry owns volatile state
+ * (`clientCount`, `hasActivePrompt`, a fresher `displayName`). `updatedAt`
  * is the one field neither side owns outright: the later valid value wins.
+ * `createdAt` takes the earlier valid value, because the persisted anchor is
+ * the first transcript record and a session's first turn writes it after the
+ * bridge registered the session.
  * Shared by all three list paths (default, organized, metadata-filtered) so the merge
  * rule lives in one place.
  */
@@ -1013,7 +1019,7 @@ function mergeLiveSessionSummary(
   const merged: BridgeSessionSummary = {
     ...existing,
     ...live,
-    createdAt: existing.createdAt,
+    createdAt: earlierCreationTimestamp(live.createdAt, existing.createdAt),
     displayName: live.displayName ?? existing.displayName,
     // Immutable lineage; the persisted transcript is authoritative, and a live
     // entry only carries it when spawned this run.

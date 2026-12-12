@@ -25,7 +25,7 @@ import { useI18n } from '../../i18n';
 import { measureSessionTitleScroll } from '../sidebar/sessionTitleScroll';
 import { WorkspaceSection } from '../sidebar/WorkspaceSection';
 import {
-  resolveSessionSort,
+  resolveSessionSortState,
   type SessionSort,
 } from '../sidebar/SessionSortMenu';
 import sectionStyles from '../sidebar/WorkspaceSection.module.css';
@@ -198,12 +198,8 @@ function FanoutHostGroup({
   const { workspaces, features, status, generation, refresh } =
     useHostCapabilities(origin);
   // The sidebar's preference is per host, so a group must read its own value
-  // and only ask for question ordering when that host advertises it.
-  const sort = resolveSessionSort(origin, features);
-  const sortBy =
-    sort === 'updatedAt' && !features?.includes('session_last_user_prompt_sort')
-      ? undefined
-      : sort;
+  // and only ask for a non-default ordering when that host advertises it.
+  const { requestSort: sortBy } = resolveSessionSortState(origin, features);
   const openHostWorkspace = useOpenHostedWorkspaceFlow();
   // Workspace removal runs over the host's own client: it is catalog
   // management with the user's own per-origin token, distinct from the

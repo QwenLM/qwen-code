@@ -143,9 +143,11 @@ describe('useSessionSearch', () => {
     expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
       '/a',
       expect.objectContaining({ sortBy: 'createdAt' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(listStandaloneSessionsPage).toHaveBeenCalledWith(
       expect.objectContaining({ sortBy: 'createdAt' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
       'a',
