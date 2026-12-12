@@ -199,6 +199,17 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
     );
     seedFileWithAge(staleShared, 45 * MS_PER_DAY, 'shared-must-survive');
+    // Positive control: a stale log in the anchor's OWN default dir must be
+    // deleted. Without it this arm is a pure survival assertion, which a pass
+    // that aborted early — or a resolver that returned no target at all — would
+    // also satisfy.
+    const staleAnchor = path.join(
+      wsAnchor,
+      'logs',
+      'openai',
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleAnchor, 45 * MS_PER_DAY, 'anchor-must-be-swept');
 
     const realCanonicalize = housekeepingShared.canonicalizePath;
     const spy = vi
@@ -242,6 +253,7 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
       );
 
       expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
+      expect(fs.existsSync(staleAnchor)).toBe(false);
     } finally {
       spy.mockRestore();
     }
@@ -316,10 +328,10 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
 
   it('degrades the deeper log-dir canonicalization too, not just the workspace cwd', async () => {
     // The log dir is deeper than the cwd, so whatever made the cwd
-    // canonicalization fail can fail there as well. That call sits inside the
-    // realpath catch, and an escaping throw would abort every later workspace.
-    // The bad workspace's log dir is deliberately absent so realpath fails and
-    // the canonicalize fallback is actually reached.
+    // canonicalization fail can fail there as well. The spy refuses the bad
+    // root and everything under it, so the single guarded canonicalizePath
+    // call for the log dir throws too; without its catch the throw would
+    // escape the workspace loop and abort every later workspace.
     const wsAnchor = path.join(tempRoot, 'deep-anchor-ws');
     const wsBad = path.join(tempRoot, 'deep-throw-ws');
     const wsGood = path.join(tempRoot, 'deep-ok-ws');
@@ -382,11 +394,12 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
   it('sweeps stale fixed non-UUID debug logs and pins every direct-literal stem across cli/core/serve/acp-bridge', async () => {
     const repoRoot = path.resolve(__dirname, '..', '..', '..', '..');
     // Walk the AST rather than matching text. Comments are not AST nodes, so a
-    // commented-out binding cannot satisfy the pin — and unlike a hand-written
-    // comment stripper this is immune to regex literals containing quotes or
-    // backticks, `\//` idioms, and nested template interpolation, all of which
-    // occur in the scanned corpus. It also sees `sessionId` behind a nested
-    // object literal, which a `[^}]*?` text pattern cannot.
+    // commented-out binding cannot satisfy the pin. A hand-written comment
+    // stripper mis-classifies regex literals containing quotes or backticks,
+    // `\//` idioms and nested template interpolation; the fixture synthesizes
+    // all three, and nested interpolation also occurs in the parsed corpus.
+    // The AST is immune to them by construction. It also sees `sessionId`
+    // behind a nested object literal, which a `[^}]*?` text pattern cannot.
     const collectStems = (file: string, into: Set<string>): void => {
       const text = fs.readFileSync(file, 'utf8');
       // Cheap pre-filter: only a handful of files can contain a binding, and
@@ -522,6 +535,16 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         "// sessionIdContext.run('comment-after-nested-tick')",
         // sessionId behind a nested object literal: `[^}]*?` cannot reach it.
         "new Config({ storage: { a: 1 }, sessionId: 'nested-object-stem' })",
+        // Quoted property name and a backtick initializer.
+        "new Config({ 'sessionId': `quoted-key-stem` })",
+        // Binding-like text inside a string literal is not a binding.
+        'const doc = "sessionIdContext.run(\'inside-string-stem\')";',
+        // Known boundary: the collector reads direct property assignments, so a
+        // stem carried in through a spread is NOT discovered. No spread source
+        // in the corpus carries a fixed stem today; this pins the boundary
+        // rather than pretending it is covered.
+        "const SPREAD_SRC = { sessionId: 'spread-carried-stem' };",
+        'new Config({ ...SPREAD_SRC })',
         '',
       ].join('\n'),
     );
@@ -539,6 +562,9 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     expect(fixtureStems.has('escaped-slash-stem')).toBe(true);
     expect(fixtureStems.has('nested-tick-stem')).toBe(true);
     expect(fixtureStems.has('nested-object-stem')).toBe(true);
+    expect(fixtureStems.has('quoted-key-stem')).toBe(true);
+    expect(fixtureStems.has('inside-string-stem')).toBe(false);
+    expect(fixtureStems.has('spread-carried-stem')).toBe(false);
 
     const debugDir = path.join(fakeQwenDir, 'debug');
     const staleReconnect = path.join(debugDir, 'mcp-reconnect.txt');
