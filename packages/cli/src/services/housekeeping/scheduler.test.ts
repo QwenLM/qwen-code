@@ -154,6 +154,39 @@ describe('_runHousekeepingForTesting', () => {
     ).toBe(false);
   });
 
+  it('keeps the debug-logs marker for retry when its root cannot be read', async () => {
+    fs.writeFileSync(path.join(qwenHome, DEBUG_DIR), 'not-a-directory');
+
+    await _runHousekeepingForTesting(
+      makeConfig('current-session'),
+      makeSettings(30),
+    );
+
+    expect(
+      fs.existsSync(
+        _getDebugLogsMarkerPathForTesting(
+          qwenHome,
+          path.join(qwenHome, DEBUG_DIR),
+        ),
+      ),
+    ).toBe(false);
+  });
+
+  it('keeps the subagent marker for retry when its root cannot be read', async () => {
+    const projectDir = path.join(qwenHome, 'project');
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.writeFileSync(path.join(projectDir, 'subagents'), 'not-a-directory');
+
+    await _runHousekeepingForTesting(
+      makeConfig('current-session', projectDir),
+      makeSettings(30),
+    );
+
+    expect(
+      fs.existsSync(_getSubagentMarkerPathForTesting(qwenHome, projectDir)),
+    ).toBe(false);
+  });
+
   it('sweeps old subagent transcripts under <projectDir>/subagents, protecting the current session', async () => {
     const projectDir = path.join(qwenHome, 'project');
     fs.mkdirSync(projectDir, { recursive: true });

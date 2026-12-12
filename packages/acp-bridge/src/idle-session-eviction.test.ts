@@ -39,6 +39,7 @@ import {
   createIdleSessionReaper,
   DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
   getIdleEvictionLastActiveAt,
+  hasInFlightPromptActivity,
   hasLocalIdleEvictionBlocker,
   parseMaxSessions,
   resolveEffectiveIdleEvictionMinIdleMs,
@@ -248,6 +249,31 @@ describe('idle-session-eviction helpers', () => {
     vi.advanceTimersByTime(5_000);
     reaper.stop();
     expect(reaped).toEqual(['genuinely-idle']);
+  });
+
+  it('treats each in-flight prompt activity clause as active on its own', () => {
+    const quiet = {
+      promptActive: false,
+      goalTurnActive: false,
+      backgroundTurn: undefined,
+      deferredRestoreAskUserQuestionPrompts: new Map<string, string>(),
+    };
+    expect(hasInFlightPromptActivity(quiet)).toBe(false);
+    expect(hasInFlightPromptActivity({ ...quiet, promptActive: true })).toBe(
+      true,
+    );
+    expect(hasInFlightPromptActivity({ ...quiet, goalTurnActive: true })).toBe(
+      true,
+    );
+    expect(hasInFlightPromptActivity({ ...quiet, backgroundTurn: {} })).toBe(
+      true,
+    );
+    expect(
+      hasInFlightPromptActivity({
+        ...quiet,
+        deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]),
+      }),
+    ).toBe(true);
   });
 });
 
@@ -2073,6 +2099,60 @@ describe('maxSessions LRU idle session eviction', () => {
       expect(closeCalls).toEqual([]);
       expect(bridge.sessionCount).toBe(2);
       expect(() => bridge.getSessionSummary(retained.sessionId)).not.toThrow();
+      await sub.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('rejects a restoring branch admission before evicting its idle sibling', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    let rejectAdmission = false;
+    const closeCalls: string[] = [];
+    const handle = makeChannel({
+      sessionIdPrefix: 'branch-admission',
+      extMethodImpl: (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeCalls.push(String(params['sessionId']));
+          return { closed: true };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          return { newSessionId: 'branch-child', name: 'Child' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+      freshSessionAdmission: () => {
+        if (rejectAdmission) throw new TotalSessionLimitExceededError(2);
+        return { release: () => {} };
+      },
+    });
+    try {
+      const idle = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const sub = openSseSubscription(bridge, source.sessionId);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      expect(bridge.sessionCount).toBe(2);
+
+      rejectAdmission = true;
+      closeCalls.length = 0;
+      await expect(
+        bridge.branchSession(source.sessionId, {}),
+      ).rejects.toBeInstanceOf(TotalSessionLimitExceededError);
+
+      // The restoring branch reserves admission through `beforeEvict`; without
+      // it the LRU loop would destroy the idle sibling before the rejection.
+      expect(closeCalls).toEqual([]);
+      expect(bridge.sessionCount).toBe(2);
+      expect(() => bridge.getSessionSummary(idle.sessionId)).not.toThrow();
       await sub.close();
     } finally {
       await bridge.shutdown();

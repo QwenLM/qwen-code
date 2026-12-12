@@ -545,13 +545,16 @@ describe('cleanupOldOpenAILogs', () => {
   });
 
   it.skipIf(!arePermissionBitsEnforced())(
-    'rejects when the log directory cannot be scanned',
+    'reports an incomplete sweep when the log directory cannot be scanned',
     async () => {
       fs.chmodSync(logDir, 0o000);
       try {
+        // Returning instead of throwing keeps one unreadable log dir from
+        // aborting the caller's remaining sweeps, and leaves the daily marker
+        // unadvanced so the class retries.
         await expect(
           cleanupOldOpenAILogs({ logDir, cutoffDate: cutoff }),
-        ).rejects.toMatchObject({ code: 'EACCES' });
+        ).resolves.toEqual({ removed: 0, errors: 0, completed: false });
       } finally {
         fs.chmodSync(logDir, 0o700);
       }

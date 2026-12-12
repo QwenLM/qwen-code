@@ -216,7 +216,8 @@ export async function cleanupOldOpenAILogs(
         return result;
       }
       debugLogger.error('realpath failed', e);
-      throw e;
+      result.completed = false;
+      return result;
     }
     try {
       targetDir = await realpath(opts.logDir);
@@ -226,7 +227,8 @@ export async function cleanupOldOpenAILogs(
         return result;
       }
       debugLogger.error('realpath failed', e);
-      throw e;
+      result.completed = false;
+      return result;
     }
     if (!isPathStrictlyInsideDir(targetDir, canonicalConfinedDir)) {
       debugLogger.error(
@@ -246,7 +248,8 @@ export async function cleanupOldOpenAILogs(
       return result;
     }
     debugLogger.error('opendir failed', e);
-    throw e;
+    result.completed = false;
+    return result;
   }
 
   const cutoffDay = opts.cutoffDate.toISOString().slice(0, 10);

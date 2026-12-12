@@ -810,6 +810,238 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(thirtyDayLog)).toBe(false);
   });
 
+  it('still sweeps an untrusted workspace whose only declared OpenAI retention lives in its workspace file', async () => {
+    const logDir = path.join(wsA, 'untrusted-workspace-scope');
+    fs.mkdirSync(logDir, { recursive: true });
+    const threeDayLog = path.join(
+      logDir,
+      `openai-${new Date(Date.now() - 3 * MS_PER_DAY).toISOString().slice(0, 10)}T00-00-00.000Z-a1b2c3d4.json`,
+    );
+    seedFileWithAge(threeDayLog, 3 * MS_PER_DAY, '{}');
+    const thirtyDayLog = path.join(
+      logDir,
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(thirtyDayLog, 30 * MS_PER_DAY, '{}');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: false,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        // The workspace file declares 1 day, but no user/system scope does.
+        // An untrusted workspace's declaration must not reach the resolver's
+        // workspace-scope guard, which would skip cleanup entirely.
+        loadSettings: () =>
+          makeSettings({
+            openAILoggingDir: logDir,
+            workspaceOpenAIRetentionDays: 1,
+            isTrusted: false,
+          }),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(threeDayLog)).toBe(true);
+    expect(fs.existsSync(thirtyDayLog)).toBe(false);
+  });
+
+  it('prefers system-scope OpenAI retention over user and workspace scopes', async () => {
+    const logDir = path.join(wsA, 'system-scope-retention');
+    fs.mkdirSync(logDir, { recursive: true });
+    const tenDayLog = path.join(
+      logDir,
+      `openai-${new Date(Date.now() - 10 * MS_PER_DAY).toISOString().slice(0, 10)}T00-00-00.000Z-a1b2c3d4.json`,
+    );
+    seedFileWithAge(tenDayLog, 10 * MS_PER_DAY, '{}');
+    const fortyFiveDayLog = path.join(
+      logDir,
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(fortyFiveDayLog, 45 * MS_PER_DAY, '{}');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: () =>
+          makeSettings({
+            openAILoggingDir: logDir,
+            systemOpenAIRetentionDays: 30,
+            openAILogRetentionDays: 1,
+            workspaceOpenAIRetentionDays: 1,
+          }),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(tenDayLog)).toBe(true);
+    expect(fs.existsSync(fortyFiveDayLog)).toBe(false);
+  });
+
+  it('confines an untrusted workspace reached through a symlink alias to its canonical root', async () => {
+    const aliasWs = path.join(tempRoot, 'alias-ws');
+    fs.symlinkSync(wsA, aliasWs);
+    const logDir = path.join(aliasWs, 'alias-logs');
+    fs.mkdirSync(logDir, { recursive: true });
+    const oldLog = path.join(
+      logDir,
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(oldLog, 45 * MS_PER_DAY, '{}');
+    const outside = fs.realpathSync(
+      fs.mkdtempSync(path.join(tempRoot, 'outside-alias-')),
+    );
+    const outsideLog = path.join(
+      outside,
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(outsideLog, 45 * MS_PER_DAY, 'must-survive-alias');
+
+    const originalCleanup = housekeepingCleanup.cleanupOldOpenAILogs;
+    const seenConfinedTo: Array<string | undefined> = [];
+    const spy = vi
+      .spyOn(housekeepingCleanup, 'cleanupOldOpenAILogs')
+      .mockImplementation(async (opts) => {
+        seenConfinedTo.push(opts.confinedToDir);
+        return originalCleanup(opts);
+      });
+    try {
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => [
+            {
+              workspaceCwd: aliasWs,
+              trusted: false,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+          ],
+          loadSettings: () =>
+            makeSettings({ openAILoggingDir: logDir, isTrusted: false }),
+        },
+        new AbortController().signal,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    // The nominal path lives outside the canonical workspace, so only the
+    // alias-aware ancestor walk recognizes it as inside and keeps confinement.
+    expect(seenConfinedTo).toEqual([fs.realpathSync(wsA)]);
+    expect(fs.existsSync(oldLog)).toBe(false);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-alias');
+  });
+
+  it('forwards the runtime --openai-logging-dir override onto every registered workspace', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const lifecycle = new ServeAppLifecycleController();
+    lifecycle.bindListenerless({ drainHost: async () => undefined });
+    const app = { locals: {} as Record<string, unknown> };
+    const overrideDir = path.join(tempRoot, 'runtime-override-attach');
+    fs.mkdirSync(overrideDir, { recursive: true });
+    const overrideLog = path.join(
+      overrideDir,
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(overrideLog, 45 * MS_PER_DAY, '{}');
+    const defaultLog = path.join(
+      wsA,
+      'logs',
+      'openai',
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(defaultLog, 45 * MS_PER_DAY, '{}');
+
+    const runtime = (cwd: string) =>
+      ({
+        workspaceCwd: cwd,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+        bridge: { getLiveAndPendingSessionIds: () => [] },
+      }) as unknown as ReturnType<
+        Parameters<typeof attachServeDaemonHousekeeping>[2]['listManaged']
+      >[number];
+
+    const controller = attachServeDaemonHousekeeping(
+      app,
+      lifecycle,
+      { listManaged: () => [runtime(wsA), runtime(wsB)] },
+      () => makeSettings({}),
+      overrideDir,
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS + 1_000);
+      await waitForRealIo(() => !fs.existsSync(overrideLog));
+      // The override replaces the configured default rather than adding to it.
+      expect(fs.existsSync(defaultLog)).toBe(true);
+    } finally {
+      await controller.stop();
+      await lifecycle.close();
+    }
+  });
+
+  it('skips every later sweep once a sweep is aborted mid-flight', async () => {
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    const staleDebug = path.join(fakeQwenDir, 'debug', `${UUID_STALE}.txt`);
+    seedFileWithAge(staleDebug, 100 * MS_PER_DAY, 'debug');
+    const projectDir = new Storage(wsA, fakeQwenDir).getProjectDir();
+    const staleSubagent = path.join(
+      getSubagentsRootDir(projectDir),
+      UUID_STALE,
+    );
+    seedDirWithAge(staleSubagent, 100 * MS_PER_DAY, 'agent-x.jsonl');
+    const controller = new AbortController();
+    const original = housekeepingCleanup.cleanupOldFileHistoryBackups;
+    const spy = vi
+      .spyOn(housekeepingCleanup, 'cleanupOldFileHistoryBackups')
+      .mockImplementation(async (opts) => {
+        controller.abort();
+        return original(opts);
+      });
+    try {
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => [
+            {
+              workspaceCwd: wsA,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+          ],
+          loadSettings: () => makeSettings({}),
+        },
+        controller.signal,
+      );
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(fs.existsSync(oldHistory)).toBe(true);
+    expect(fs.existsSync(staleDebug)).toBe(true);
+    expect(fs.existsSync(staleSubagent)).toBe(true);
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
+    expect(
+      fs.existsSync(
+        getDebugLogsMarkerPath(fakeQwenDir, path.join(fakeQwenDir, 'debug')),
+      ),
+    ).toBe(false);
+    expect(fs.existsSync(getSubagentMarkerPath(fakeQwenDir, projectDir))).toBe(
+      false,
+    );
+  });
+
   it('uses the core default OpenAI retention period in both schema and cleaner policy', () => {
     const target = resolveOpenAILogCleanupTarget(
       {
@@ -1084,46 +1316,51 @@ describe('daemon-housekeeping', () => {
     );
   });
 
-  it('keeps the longer retention when two workspaces collide on one projectDir for subagent transcripts', async () => {
-    // Storage.getProjectDir() slugs every non-alphanumeric character to '-',
-    // so these two distinct workspaces share one projectDir and one subagents
-    // root. The shorter retention (0 -> 1h floor) must not govern the sibling.
-    const wsDash = path.join(tempRoot, 'collide-app');
-    const wsUnderscore = path.join(tempRoot, 'collide_app');
-    fs.mkdirSync(wsDash, { recursive: true });
-    fs.mkdirSync(wsUnderscore, { recursive: true });
-    const projectDir = new Storage(wsDash, fakeQwenDir).getProjectDir();
-    expect(new Storage(wsUnderscore, fakeQwenDir).getProjectDir()).toBe(
-      projectDir,
-    );
-    const twoHourSubagent = path.join(
-      getSubagentsRootDir(projectDir),
-      UUID_STALE,
-    );
-    seedDirWithAge(twoHourSubagent, 2 * MS_PER_HOUR, 'agent-x.jsonl');
+  it.each([
+    ['longer-retention workspace first', false],
+    ['shorter-retention workspace first', true],
+  ] as const)(
+    'keeps the longer retention when two workspaces collide on one projectDir for subagent transcripts (%s)',
+    async (_label, shorterFirst) => {
+      // Storage.getProjectDir() slugs every non-alphanumeric character to '-',
+      // so these two distinct workspaces share one projectDir and one subagents
+      // root. The shorter retention (0 -> 1h floor) must not govern the sibling
+      // in either registration order.
+      const suffix = shorterFirst ? 'rev' : 'fwd';
+      const wsDash = path.join(tempRoot, `collide-app-${suffix}`);
+      const wsUnderscore = path.join(tempRoot, `collide_app-${suffix}`);
+      fs.mkdirSync(wsDash, { recursive: true });
+      fs.mkdirSync(wsUnderscore, { recursive: true });
+      const projectDir = new Storage(wsDash, fakeQwenDir).getProjectDir();
+      expect(new Storage(wsUnderscore, fakeQwenDir).getProjectDir()).toBe(
+        projectDir,
+      );
+      const twoHourSubagent = path.join(
+        getSubagentsRootDir(projectDir),
+        UUID_STALE,
+      );
+      seedDirWithAge(twoHourSubagent, 2 * MS_PER_HOUR, 'agent-x.jsonl');
+      const order = shorterFirst
+        ? [wsUnderscore, wsDash]
+        : [wsDash, wsUnderscore];
 
-    await runDaemonHousekeepingPass(
-      {
-        getWorkspaces: () => [
-          {
-            workspaceCwd: wsDash,
-            trusted: true,
-            sessionRuntimeBaseDir: fakeQwenDir,
-          },
-          {
-            workspaceCwd: wsUnderscore,
-            trusted: true,
-            sessionRuntimeBaseDir: fakeQwenDir,
-          },
-        ],
-        loadSettings: (cwd) =>
-          makeSettings({ cleanupPeriodDays: cwd === wsDash ? 30 : 0 }),
-      },
-      new AbortController().signal,
-    );
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () =>
+            order.map((workspaceCwd) => ({
+              workspaceCwd,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            })),
+          loadSettings: (cwd) =>
+            makeSettings({ cleanupPeriodDays: cwd === wsDash ? 30 : 0 }),
+        },
+        new AbortController().signal,
+      );
 
-    expect(fs.existsSync(twoHourSubagent)).toBe(true);
-  });
+      expect(fs.existsSync(twoHourSubagent)).toBe(true);
+    },
+  );
 
   it('preserves malformed settings of a trusted workspace in both bootstrap and a daemon sweep', async () => {
     const settingsPath = path.join(wsA, '.qwen', 'settings.json');

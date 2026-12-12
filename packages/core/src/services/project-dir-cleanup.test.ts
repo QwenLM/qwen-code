@@ -857,6 +857,35 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(oldEmpty)).toBe(true);
   });
 
+  it('stops mid-sweep when the signal is raised while a project subtree is being inspected', async () => {
+    // A single entry keeps the sweep single-worker, so the abort lands inside
+    // that entry's inspection and the post-inspect guard is the only thing
+    // standing between the completed inspection and the removal.
+    const tree = mkProjectTree(projectsDir, 'old-empty', [], oldDate);
+    const abort = new AbortController();
+    const realLstat = fs.promises.lstat;
+    vi.spyOn(fs.promises, 'lstat').mockImplementation((async (
+      p: string,
+      opts: unknown,
+    ) => {
+      if (p !== projectsDir && p.startsWith(`${projectsDir}${path.sep}`)) {
+        abort.abort();
+      }
+      return realLstat(p, opts as never);
+    }) as never);
+
+    const result = await cleanupEmptyProjectDirs({
+      projectsDir,
+      cutoffDate: oldDate,
+      signal: abort.signal,
+    });
+
+    expect(result.completed).toBe(false);
+    expect(result.scanned).toBe(1);
+    expect(result.removed).toBe(0);
+    expect(fs.existsSync(tree)).toBe(true);
+  });
+
   it('returns completed=false when aborted while opendir reports ENOENT', async () => {
     const missingDir = path.join(path.dirname(projectsDir), 'missing-projects');
     const abort = new AbortController();
