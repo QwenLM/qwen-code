@@ -212,19 +212,20 @@ export function sanitizeProviderBaseUrl(baseUrl: string): string {
   const stripAt = (at: number) =>
     `${baseUrl.slice(0, authorityStart)}${baseUrl.slice(at + 1)}`;
   const authorityEnd = findAuthorityEnd(baseUrl, authorityStart);
-  const authorityAt = baseUrl
-    .slice(authorityStart, authorityEnd)
-    .lastIndexOf('@');
+  const authority = baseUrl.slice(authorityStart, authorityEnd);
+  const authorityAt = authority.lastIndexOf('@');
   const authorityAtIndex =
     authorityAt === -1 ? -1 : authorityStart + authorityAt;
 
-  // A numeric prefix can be a port or part of an unescaped password.
-  // Decide before parsing: an out-of-range port throws, but is just as
-  // ambiguous when deciding whether a URL is safe to copy into settings.
+  // Both a port and an earlier @ can be part of an unescaped password.
+  // Check the entire suffix before parsing, even for an out-of-range
+  // port. Preserve ordinary scoped paths such as /v1/@scope.
+  const suffix = baseUrl.slice(authorityEnd);
   if (
-    authorityAt === -1 &&
-    /:\d+$/.test(baseUrl.slice(authorityStart, authorityEnd)) &&
-    /^[/?#][^/?#@\s]+@/.test(baseUrl.slice(authorityEnd))
+    (/:\d*$/.test(authority) ||
+      (authorityAt !== -1 && authority.includes(':'))) &&
+    suffix.includes('@') &&
+    !/^\/(?:[^?#@\s]*\/)?@[a-zA-Z0-9_-]+(?:\/[^?#@\s]*)?$/.test(suffix)
   ) {
     return scheme[0] + '<redacted>';
   }

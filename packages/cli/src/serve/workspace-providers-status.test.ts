@@ -1712,6 +1712,27 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     ['https://user : sample@host.example/v1', 'https://host.example/v1'],
     ['https:// user:sample@host.example/v1', 'https://host.example/v1'],
     ['https://user: sample@host.example/v1', 'https://<redacted>'],
+    ['https://user: my secret@host.io/v1', 'https://<redacted>'],
+    ['https://user.name: my secret@host.io', 'https://<redacted>'],
+    ['https://user.name :secret word@host.io', 'https://host.io'],
+    ['https://user:p@ss.tail word tail@host.io', 'https://<redacted>'],
+    ['https://user: correct horse@host.io/v1', 'https://<redacted>'],
+    ['https://user :secret word@host.io/v1', 'https://host.io/v1'],
+    ['https://user:p@ss word tail@host.io/v1', 'https://<redacted>'],
+    ['https://user:my pa@ss word@host.io/v1', 'https://<redacted>'],
+    ['https://user:2024/01/15@host.example/v1', 'https://<redacted>'],
+    [
+      'https://api.example : admin@example.com',
+      'https://api.example : admin@example.com',
+    ],
+    [
+      'https://user:sample@host.example，admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://user:sample@host.example；admin@example.com',
+      'https://<redacted>',
+    ],
     [
       'https://api.example:8443/v1 admin@example.com',
       'https://api.example:8443/v1 admin@example.com',

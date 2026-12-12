@@ -590,62 +590,69 @@ function readWarningUrl(
 
   function render(until: number, ambiguous = false) {
     const url = value.slice(start, until);
-    // A comma or semicolon between two addresses may be prose or part of
-    // raw userinfo. Neither address is reliable as the endpoint.
     const authority =
       value.slice(afterMarker, until).split(/[/?#]/, 1)[0] ?? '';
     const firstAt = authority.indexOf('@');
     const lastAt = authority.lastIndexOf('@');
-    const omit =
-      ambiguous ||
-      (lastAt > firstAt && /[,;]/.test(authority.slice(firstAt + 1, lastAt)));
+    // Keep raw @ inside an otherwise plain password. If punctuation
+    // separates addresses, neither one is a reliable endpoint.
+    const joinedAddresses =
+      lastAt > firstAt &&
+      /[^a-zA-Z0-9._~%@-]/.test(authority.slice(firstAt + 1, lastAt));
     return {
       end: until,
-      display: omit ? marker + '<redacted>' : sanitizeProviderBaseUrl(url),
+      display:
+        ambiguous || joinedAddresses
+          ? marker + '<redacted>'
+          : sanitizeProviderBaseUrl(url),
     };
   }
 
+  // Only extend a whitespace-delimited token with evidence of userinfo
+  // anchored at the scheme. A colon in the message cannot start a password.
   const space = text.search(/\s/);
   if (space === -1) return render(end);
-  const prefix = text.slice(0, space);
   const wordEnd = textStart + space;
+  if (!/^[^\s/?#@:'"`<>[\]]+\s*:/.test(text)) return render(wordEnd);
+
+  const prefix = text.slice(0, space);
+  const rest = text.slice(space).trimStart();
+  const at = rest.indexOf('@');
+  if (at === -1) return render(wordEnd);
+
   const complete = URL.canParse(marker + prefix);
-  // A raw /, ? or # in a password can make this token unparseable.
-  // Once it already contains the closing @, sanitize the token alone:
-  // a later address in the warning must never replace the endpoint.
   if (/[/?#]/.test(prefix) && (complete || prefix.includes('@'))) {
     return render(wordEnd);
   }
 
-  // A pasted credential may contain spaces on either side of its colon.
-  // A later colon in a separate sentence is outside the URL.
-  const rest = text.slice(space).trimStart();
-  const at = rest.indexOf('@');
-  if (at === -1) return render(wordEnd);
-  const beforeAt = rest.slice(0, at);
-  const colonAfterSpace =
-    /^[^\s/?#@:'"`<>]+$/.test(prefix) && /^:\s*[^\s/?#@]+$/.test(beforeAt);
-  const startsCredential = /^[^\s/?#@:'"`<>]+:/.test(prefix) || colonAfterSpace;
-  if (!startsCredential) return render(wordEnd);
-
-  // A bare numeric port can also be the start of a pasted password.
-  // Whitespace alone cannot bound it, even across several words. Keep
-  // explicitly separated prose outside the URL.
-  if (complete && !colonAfterSpace) {
-    const numericPrefix = /:\d+$/.test(prefix) && !prefix.includes('@');
-    if (
-      /^[—–-]\s/.test(beforeAt) ||
-      (!numericPrefix && /[\s/?#]/.test(beforeAt))
-    ) {
-      return render(wordEnd);
-    }
+  // A separate colon or contact label can introduce a bare address.
+  // Otherwise keep looking for the end of pasted userinfo, even if the
+  // username resembles a hostname or the password spans several words.
+  function addressEnd(index: number) {
+    const space = rest.slice(index + 1).search(/\s/);
+    return space < 0 ? rest.length : index + 1 + space;
+  }
+  const firstEnd = addressEnd(at);
+  const separator = /^(?:[—–-]|:|(?:please\s+)?contact)\s/i;
+  if (
+    complete &&
+    separator.test(rest) &&
+    !/[/?#]/.test(rest.slice(0, firstEnd))
+  ) {
+    return render(wordEnd);
   }
 
-  const hostEnd = rest.slice(at + 1).search(/\s/);
-  const until = hostEnd === -1 ? end : end - rest.length + at + 1 + hostEnd;
-  // A complete host:port followed by an address is indistinguishable from
-  // a password split across words. Do not attribute the warning to either.
-  return render(until, complete && !colonAfterSpace);
+  // An @ in the first word after the space can itself be part of the
+  // password. Never publish the remaining words as a putative host.
+  const restStart = end - rest.length;
+  const lastAt = rest.lastIndexOf('@');
+  if (lastAt >= firstEnd && !separator.test(rest.slice(firstEnd).trimStart())) {
+    return render(restStart + addressEnd(lastAt), true);
+  }
+
+  // A port, an empty password or an @ within a password can make the
+  // first token parse on its own. Do not publish either candidate host.
+  return render(restStart + firstEnd, complete && prefix.includes(':'));
 }
 
 function buildCurrent(

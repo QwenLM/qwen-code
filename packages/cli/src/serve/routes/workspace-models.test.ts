@@ -1650,12 +1650,18 @@ describe('DELETE /workspace/models', () => {
     );
   });
 
-  it('pins the inherited name but never a credential-bearing baseUrl into the workspace file', async () => {
+  it.each([
+    ['https://key@api.example.com', 'https://api.example.com', 'key@'],
+    [
+      'https://user:2024/01/15@host.example/v1',
+      'https://user:2024/01/15@host.example/v1',
+      '15@host',
+    ],
+  ])('does not pin private %s', async (storedBaseUrl, targetUrl, secret) => {
     // Same shape as 'does not use workspace-only env to preserve a deleted
     // User selection', but the stored baseUrl carries userinfo. The pin must
     // keep the name and tombstone the baseUrl rather than copy the credential
     // out of ~/.qwen/settings.json into the shareable .qwen/settings.json.
-    const storedBaseUrl = 'https://key@api.example.com';
     writeUserSettings({
       modelProviders: { openai: [{ id: 'gpt-4o', baseUrl: storedBaseUrl }] },
       model: { name: 'gpt-4o', baseUrl: storedBaseUrl },
@@ -1672,7 +1678,7 @@ describe('DELETE /workspace/models', () => {
     const res = await request(app).delete('/workspace/models').send({
       authType: 'openai',
       modelId: 'gpt-4o',
-      baseUrl: 'https://api.example.com',
+      baseUrl: targetUrl,
     });
 
     expect(res.status).toBe(200);
@@ -1685,9 +1691,9 @@ describe('DELETE /workspace/models', () => {
       name: 'gpt-4o',
       baseUrl: '',
     });
-    expect(JSON.stringify(readWorkspaceSettings())).not.toContain('key@');
+    expect(JSON.stringify(readWorkspaceSettings())).not.toContain(secret);
     for (const call of broadcastSettingsChanged.mock.calls) {
-      expect(JSON.stringify(call)).not.toContain('key@');
+      expect(JSON.stringify(call)).not.toContain(secret);
     }
     expect(broadcastSettingsChanged).toHaveBeenCalledWith(
       'model.name',
