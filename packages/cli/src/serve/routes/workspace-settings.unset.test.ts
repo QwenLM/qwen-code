@@ -9,6 +9,7 @@ import request from 'supertest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { loadSettings, SettingScope } from '../../config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import { needsMcpServerMutationLock } from './workspace-settings.js';
 import {
   makeApp,
   makeQualifiedApp,
@@ -28,6 +29,30 @@ beforeEach(() => {
     workspace: { settings: {} },
     forScope: vi.fn().mockReturnValue({ settings: {} }),
   } as never);
+});
+
+describe('needsMcpServerMutationLock', () => {
+  it('locks only MCP-server mutations, including unset of mcpServers itself', () => {
+    expect(needsMcpServerMutationLock(undefined, 'unset', 'mcpServers')).toBe(
+      true,
+    );
+    expect(needsMcpServerMutationLock(undefined, 'unset', 'ui.theme')).toBe(
+      false,
+    );
+    expect(
+      needsMcpServerMutationLock(
+        { operation: 'set', name: 'demo' },
+        'set',
+        'mcpServers',
+      ),
+    ).toBe(true);
+    expect(needsMcpServerMutationLock(undefined, 'set', 'mcpServers')).toBe(
+      false,
+    );
+    expect(needsMcpServerMutationLock(undefined, 'set', 'ui.theme')).toBe(
+      false,
+    );
+  });
 });
 
 describe('DELETE /workspace/settings', () => {
@@ -239,6 +264,40 @@ describe('DELETE /workspace/settings', () => {
     expect(missingKey.status).toBe(400);
     expect(missingKey.body.code).toBe('invalid_key');
 
+    // A present-but-null own property must not fall back to the query: the
+    // alternative nullish-coalescing read would persist instead of refusing.
+    const nullScope = await request(app)
+      .delete('/workspace/settings?scope=user&key=ui.theme')
+      .send({ scope: null });
+    expect(nullScope.status).toBe(400);
+    expect(nullScope.body.code).toBe('invalid_scope');
+
+    const nullKey = await request(app)
+      // The query carries a valid fallback key, so a nullish-coalescing read
+      // would persist it instead of refusing — that is what this pins.
+      .delete('/workspace/settings?scope=user&key=ui.theme')
+      .send({ key: null });
+    expect(nullKey.status).toBe(400);
+    expect(nullKey.body.code).toBe('invalid_key');
+
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('does not read scope or key from the query for set requests', async () => {
+    const { app, persistSetting } = makeApp();
+    const queryScope = await request(app)
+      .post('/workspace/settings?scope=user&key=ui.theme')
+      .send({ value: 'Qwen Dark' });
+    expect(queryScope.status).toBe(400);
+    expect(queryScope.body.code).toBe('invalid_scope');
+
+    // A valid body scope still leaves key unset; a query key must not rescue
+    // it, otherwise POST silently gains a key-resolution contract.
+    const queryKey = await request(app)
+      .post('/workspace/settings?key=ui.theme')
+      .send({ scope: 'user', value: 'Qwen Dark' });
+    expect(queryKey.status).toBe(400);
+    expect(queryKey.body.code).toBe('invalid_key');
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
@@ -285,8 +344,18 @@ describe('DELETE /workspace/settings', () => {
   });
 
   it('serializes DELETE mcpServers with concurrent same-scope POST writes', async () => {
+    // Deterministic arrival signal: resolves once the POST has passed the
+    // mutate middleware and is therefore queued on the lock DELETE holds,
+    // instead of hoping a fixed delay was long enough on a loaded runner.
+    let postArrived!: () => void;
+    const postQueued = new Promise<void>((resolve) => {
+      postArrived = resolve;
+    });
     const { app, persistSetting } = makeApp({
       workspaceSettings: { mcpServers: { existing: { command: 'node' } } },
+      onArrive: (method, path) => {
+        if (method === 'POST' && path === '/workspace/settings') postArrived();
+      },
     });
     let releaseFirst!: () => void;
     const firstEntered = new Promise<void>((resolve) => {
@@ -316,8 +385,12 @@ describe('DELETE /workspace/settings', () => {
         mcpServerMutation: { operation: 'set', name: 'added' },
       })
       .then((r) => r);
-    // Let the POST request reach the lock queue while DELETE holds it.
-    await new Promise((r) => setTimeout(r, 25));
+    await postQueued;
+    // POST reaches its own lock call through `previous.catch().then(operation)`,
+    // so arrival alone does not prove it has tried to enter the critical
+    // section. Yield one macrotask to drain that microtask chain before
+    // asserting — a deterministic event-loop flush, not a wall-clock guess.
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(persistSetting).toHaveBeenCalledTimes(1);
     expect(persistSetting).toHaveBeenCalledWith(
       '/workspace',
@@ -332,6 +405,25 @@ describe('DELETE /workspace/settings', () => {
     expect(delRes.status).toBe(200);
     expect(postRes.status).toBe(200);
     expect(order).toEqual(['release-delete', 'post']);
+  });
+
+  it('fires onArrive even when the caller supplies its own mutate middleware', async () => {
+    const onArrive = vi.fn();
+    const { app, strictMutateHits } = makeApp({
+      mutate: (opts) => (req, _res, next) => {
+        if (opts?.strict) strictMutateHits.push(`${req.method} ${req.path}`);
+        next();
+      },
+      onArrive,
+    });
+
+    const res = await request(app)
+      .post('/workspace/settings')
+      .send({ scope: 'user', key: 'ui.theme', value: 'Qwen Dark' });
+    expect(res.status).toBe(200);
+    expect(onArrive).toHaveBeenCalledTimes(1);
+    expect(onArrive).toHaveBeenCalledWith('POST', '/workspace/settings');
+    expect(strictMutateHits).toEqual(['POST /workspace/settings']);
   });
 
   it('reloads live Generated UI on unset and reflects restart status', async () => {
@@ -499,13 +591,16 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     const { app, persistSetting, invalidateServeFeaturesCache } =
       makeQualifiedApp();
 
-    expect(
-      (
-        await request(app).delete(
-          '/workspaces/secondary/settings?scope=user&key=ui.theme',
-        )
-      ).status,
-    ).toBe(400);
+    // Assert status and code together so a widened accepted-scope set fails
+    // with a diff that names the scope code, not a bare status mismatch.
+    const userScopeQuery = await request(app).delete(
+      '/workspaces/secondary/settings?scope=user&key=ui.theme',
+    );
+    expect({
+      status: userScopeQuery.status,
+      code: userScopeQuery.body.code,
+    }).toEqual({ status: 400, code: 'invalid_scope' });
+
     expect(
       (
         await request(app).delete(
@@ -534,6 +629,21 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         )
       ).body.code,
     ).toBe('workspace_mismatch');
+
+    // Present-but-null own properties must be refused, not nullish-fallback to
+    // the query — that fallback would have persisted a different target.
+    const nullScope = await request(app)
+      .delete('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
+      .send({ scope: null });
+    expect(nullScope.status).toBe(400);
+    expect(nullScope.body.code).toBe('invalid_scope');
+
+    const nullKey = await request(app)
+      .delete('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
+      .send({ key: null });
+    expect(nullKey.status).toBe(400);
+    expect(nullKey.body.code).toBe('invalid_key');
+
     expect(persistSetting).not.toHaveBeenCalled();
     expect(invalidateServeFeaturesCache).not.toHaveBeenCalled();
 
@@ -543,6 +653,34 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     );
     expect(untrustedRes.status).toBe(403);
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('refuses a user scope supplied in the body on the qualified route', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+    const res = await request(app)
+      .delete('/workspaces/secondary/settings?key=ui.theme')
+      .send({ scope: 'user' });
+    expect({ status: res.status, code: res.body.code }).toEqual({
+      status: 400,
+      code: 'invalid_scope',
+    });
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('does not read scope or key from the query for qualified set requests', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+    const queryScope = await request(app)
+      .post('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
+      .send({ value: 'Qwen Dark' });
+    expect(queryScope.status).toBe(400);
+    expect(queryScope.body.code).toBe('invalid_scope');
+
+    const queryKey = await request(app)
+      .post('/workspaces/secondary/settings?key=ui.theme')
+      .send({ scope: 'workspace', value: 'Qwen Dark' });
+    expect(queryKey.status).toBe(400);
+    expect(queryKey.body.code).toBe('invalid_key');
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 
   it('syncs sessionWorkflow, generatedUi, and imageModel on qualified unset', async () => {
@@ -619,7 +757,16 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         settings: scope === SettingScope.Workspace ? wsSettings : {},
       }),
     } as unknown as ReturnType<typeof loadSettings>);
-    const { app, persistSetting } = makeQualifiedApp();
+    let postArrived!: () => void;
+    const postQueued = new Promise<void>((resolve) => {
+      postArrived = resolve;
+    });
+    const { app, persistSetting } = makeQualifiedApp({
+      onArrive: (method, path) => {
+        if (method === 'POST' && path === '/workspaces/secondary/settings')
+          postArrived();
+      },
+    });
     let releaseFirst!: () => void;
     const firstEntered = new Promise<void>((resolve) => {
       persistSetting.mockImplementationOnce(async () => {
@@ -648,7 +795,8 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         mcpServerMutation: { operation: 'set', name: 'added' },
       })
       .then((r) => r);
-    await new Promise((r) => setTimeout(r, 25));
+    await postQueued;
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(persistSetting).toHaveBeenCalledTimes(1);
 
     order.push('release-delete');

@@ -24,6 +24,7 @@ export function makeApp(
     isWorkspaceTrusted?: () => boolean;
     clientId?: string;
     mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
+    onArrive?: (method: string, path: string) => void;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
@@ -91,7 +92,7 @@ export function makeApp(
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
 
   const strictMutateHits: string[] = [];
-  const mutate =
+  const baseMutate =
     overrides.mutate ??
     vi.fn(
       (opts?: { strict?: boolean }) =>
@@ -106,6 +107,19 @@ export function makeApp(
           next();
         },
     );
+  // Wrap whichever mutate handler is active so custom mutate overrides still
+  // fire onArrive, while keeping the returned `mutate` a Vitest spy.
+  const mutate = vi.fn((opts?: { strict?: boolean }) => {
+    const inner = baseMutate(opts);
+    return (
+      req: express.Request,
+      res: express.Response,
+      next: express.NextFunction,
+    ) => {
+      overrides.onArrive?.(req.method, req.path);
+      inner(req, res, next);
+    };
+  });
 
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: '/workspace',
@@ -144,6 +158,7 @@ export function makeQualifiedApp(
     sibling?: 'none' | 'local' | 'idle-local' | 'ssh';
     trusted?: boolean;
     workspaceCwd?: string;
+    onArrive?: (method: string, path: string) => void;
     effectiveEnv?: NodeJS.ProcessEnv;
     invokeWorkspaceCommand?: (
       method: string,
@@ -210,6 +225,7 @@ export function makeQualifiedApp(
   const strictMutateHits: string[] = [];
   registerWorkspaceQualifiedSettingsRoutes(app, {
     mutate: (opts) => (req, _res, next) => {
+      overrides.onArrive?.(req.method, req.path);
       if (opts?.strict) {
         strictMutateHits.push(`${req.method} ${req.path}`);
       }

@@ -20,6 +20,7 @@ import {
 } from '@qwen-code/serve/support/config/mcp-server-secrets.js';
 import {
   getSettingsSchema,
+  type SettingDefinition,
   type SettingEnumOption,
   type SettingsType,
   type SettingsValue,
@@ -44,6 +45,7 @@ import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
 } from '@qwen-code/serve/support/utils/aux-model-selector.js';
+import type { DaemonSettingUpdateResult } from '@qwen-code/sdk/daemon';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -130,8 +132,19 @@ const LIVE_MANAGED_SETTINGS = new Set<string>(LIVE_WEB_SHELL_SETTINGS);
 // The primary /workspace/settings route may write the global user scope
 // (~/.qwen/settings.json). The trust-gated workspace-qualified route stays
 // workspace-only by design.
-const VALID_WRITE_SCOPES = new Set(['workspace', 'user']);
-const QUALIFIED_WRITE_SCOPES = new Set(['workspace']);
+const VALID_WRITE_SCOPES = new Set(['workspace', 'user'] as const);
+const QUALIFIED_WRITE_SCOPES = new Set(['workspace'] as const);
+// Derive each narrowed scope union from the route's own accepted-scope set
+// rather than from the SDK declaration, so narrowing the SDK union still fails
+// at the call site and each route has a single scope source of truth.
+function isWriteScope<T extends string>(
+  allowed: ReadonlySet<T>,
+  value: unknown,
+): value is T {
+  return (
+    typeof value === 'string' && (allowed as ReadonlySet<string>).has(value)
+  );
+}
 const mcpServerMutationQueues = new Map<string, Promise<void>>();
 
 export interface McpServerSettingMutation {
@@ -524,6 +537,74 @@ function parseMcpServerMutation(
   return { operation, name };
 }
 
+// Shared by the primary and workspace-qualified mutation handlers: both SDK
+// clients send the same DELETE contract, so target resolution lives in one
+// place. In unset mode each field is read from a body own-property when
+// present, otherwise from the query, so a mixed body/query DELETE behaves
+// identically on both routes; set mode reads scope, key and value from the
+// body only. A present-but-null value is returned as-is and refused
+// downstream.
+function parseSettingMutationTarget(
+  req: Request,
+  body: Record<string, unknown>,
+  mode: 'set' | 'unset',
+) {
+  const scope =
+    mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
+      ? req.query['scope']
+      : body['scope'];
+  const key =
+    mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
+      ? req.query['key']
+      : body['key'];
+  const value = mode === 'set' ? body['value'] : undefined;
+  return { scope, key, value };
+}
+
+export function needsMcpServerMutationLock(
+  mcpServerMutation: McpServerSettingMutation | undefined,
+  mode: 'set' | 'unset',
+  key: string,
+): boolean {
+  return (
+    mcpServerMutation !== undefined ||
+    (mode === 'unset' && key === 'mcpServers')
+  );
+}
+
+function settingUpdateResponse(params: {
+  key: string;
+  scope: DaemonSettingUpdateResult['scope'];
+  mode: 'set' | 'unset';
+  publicValue: unknown;
+  def: SettingDefinition;
+  generatedUiReload?: {
+    requiresRestart: boolean;
+    restartCheckCoversAllWorkspaces?: boolean;
+  };
+  imageSyncFailed: boolean;
+}): DaemonSettingUpdateResult {
+  const {
+    key,
+    scope,
+    mode,
+    publicValue,
+    def,
+    generatedUiReload,
+    imageSyncFailed,
+  } = params;
+  return {
+    key,
+    scope,
+    ...(mode === 'unset' ? { unset: true } : { value: publicValue }),
+    requiresRestart:
+      (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+      imageSyncFailed,
+    restartCheckCoversAllWorkspaces:
+      generatedUiReload?.restartCheckCoversAllWorkspaces,
+  };
+}
+
 export async function withMcpServerMutationLock<T>(
   workspace: string,
   scope: SettingScope,
@@ -800,15 +881,7 @@ export function registerWorkspaceSettingsRoutes(
     const assertGenerationOpen =
       deps.captureGenerationAssertion?.() ?? (() => {});
     const body = safeBody(req);
-    const scope =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
-        ? req.query['scope']
-        : body['scope'];
-    const key =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
-        ? req.query['key']
-        : body['key'];
-    const value = mode === 'set' ? body['value'] : undefined;
+    const { scope, key, value } = parseSettingMutationTarget(req, body, mode);
     let mcpServerMutation: McpServerSettingMutation | undefined;
     if (mode === 'set') {
       try {
@@ -825,7 +898,7 @@ export function registerWorkspaceSettingsRoutes(
       }
     }
 
-    if (typeof scope !== 'string' || !VALID_WRITE_SCOPES.has(scope)) {
+    if (!isWriteScope(VALID_WRITE_SCOPES, scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...VALID_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -962,7 +1035,7 @@ export function registerWorkspaceSettingsRoutes(
               );
             }
           };
-          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+          if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
               boundWorkspace,
               settingScope,
@@ -1078,16 +1151,17 @@ export function registerWorkspaceSettingsRoutes(
         throw error;
       }
     }
-    res.status(200).json({
-      key,
-      scope,
-      ...(effectiveMode === 'unset' ? { unset: true } : { value: publicValue }),
-      requiresRestart:
-        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+    res.status(200).json(
+      settingUpdateResponse({
+        key,
+        scope,
+        mode: effectiveMode,
+        publicValue,
+        def,
+        generatedUiReload,
         imageSyncFailed,
-      restartCheckCoversAllWorkspaces:
-        generatedUiReload?.restartCheckCoversAllWorkspaces,
-    });
+      }),
+    );
   };
 
   app.post(
@@ -1181,15 +1255,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     );
     if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
     const body = deps.safeBody(req);
-    const scope =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'scope')
-        ? req.query['scope']
-        : body['scope'];
-    const key =
-      mode === 'unset' && !Object.prototype.hasOwnProperty.call(body, 'key')
-        ? req.query['key']
-        : body['key'];
-    const value = mode === 'set' ? body['value'] : undefined;
+    const { scope, key, value } = parseSettingMutationTarget(req, body, mode);
     let mcpServerMutation: McpServerSettingMutation | undefined;
     if (mode === 'set') {
       try {
@@ -1206,7 +1272,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       }
     }
 
-    if (typeof scope !== 'string' || !QUALIFIED_WRITE_SCOPES.has(scope)) {
+    if (!isWriteScope(QUALIFIED_WRITE_SCOPES, scope)) {
       res.status(400).json({
         error: `scope must be one of: ${[...QUALIFIED_WRITE_SCOPES].join(', ')}`,
         code: 'invalid_scope',
@@ -1322,7 +1388,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               assertGenerationOpen,
             );
           };
-          if (mcpServerMutation || (mode === 'unset' && key === 'mcpServers')) {
+          if (needsMcpServerMutationLock(mcpServerMutation, mode, key)) {
             await withMcpServerMutationLock(
               runtime.workspaceCwd,
               settingScope,
@@ -1437,16 +1503,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         throw error;
       }
     }
-    res.status(200).json({
-      key,
-      scope,
-      ...(effectiveMode === 'unset' ? { unset: true } : { value: publicValue }),
-      requiresRestart:
-        (generatedUiReload?.requiresRestart ?? def.requiresRestart) ||
+    res.status(200).json(
+      settingUpdateResponse({
+        key,
+        scope,
+        mode: effectiveMode,
+        publicValue,
+        def,
+        generatedUiReload,
         imageSyncFailed,
-      restartCheckCoversAllWorkspaces:
-        generatedUiReload?.restartCheckCoversAllWorkspaces,
-    });
+      }),
+    );
   };
 
   app.post(
