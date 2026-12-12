@@ -16,7 +16,9 @@ import {
 import { MockTool } from '../test-utils/mock-tool.js';
 
 /** A tool taking `{ value: string }` whose every invocation records its release. */
-function releasingTool() {
+function releasingTool(
+  releaseBody: (value: unknown) => Promise<void> = async () => {},
+) {
   const executed: unknown[] = [];
   const released: Array<{ value: unknown; release: ReturnType<typeof vi.fn> }> =
     [];
@@ -43,8 +45,9 @@ function releasingTool() {
   const build = tool.build.bind(tool);
   vi.spyOn(tool, 'build').mockImplementation((params) => {
     const invocation = build(params);
-    const release = vi.fn(async () => {});
-    released.push({ value: (params as { value: unknown }).value, release });
+    const value = (params as { value: unknown }).value;
+    const release = vi.fn(() => releaseBody(value));
+    released.push({ value, release });
     return Object.assign(invocation, { release });
   });
   return { tool, executed, released };
@@ -145,5 +148,29 @@ describe('CoreToolScheduler PermissionRequest replacement release', () => {
     expect(executed).toEqual([]);
     expect(released.map(({ value }) => value)).toEqual(['a']);
     expect(released[0].release).toHaveBeenCalledOnce();
+  });
+
+  it('waits for a hanging superseded release before completing', async () => {
+    let finishRelease!: () => void;
+    const { tool, executed, released } = releasingTool((value) =>
+      value === 'a'
+        ? new Promise<void>((resolve) => {
+            finishRelease = resolve;
+          })
+        : Promise.resolve(),
+    );
+
+    let settled = false;
+    const response = run(tool, { value: 'c' }).finally(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(released[1]?.release).toHaveBeenCalled());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(executed).toEqual([{ value: 'c' }]);
+    expect(settled).toBe(false);
+
+    finishRelease();
+    expect((await response).error).toBeUndefined();
+    for (const { release } of released) expect(release).toHaveBeenCalledOnce();
   });
 });
