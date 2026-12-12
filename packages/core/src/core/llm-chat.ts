@@ -1806,28 +1806,32 @@ async function abortableProviderStream(
 ): Promise<AsyncGenerator<GenerateContentResponse>> {
   if (!signal) return pending;
 
+  // One abort listener per phase rather than per chunk: listener churn on
+  // every chunk was a measurable share of streaming CPU.
+  let rejectWait: ((reason: unknown) => void) | undefined;
+  let abortImmediate: ReturnType<typeof setImmediate> | undefined;
+  const onAbort = () => {
+    clearImmediate(abortImmediate);
+    // Let a cooperative provider report its original error this turn.
+    abortImmediate = setImmediate(() => rejectWait?.(signal.reason));
+  };
   const wait = async <T>(operation: Promise<T>): Promise<T> => {
-    let onAbort!: () => void;
-    let abortImmediate: ReturnType<typeof setImmediate> | undefined;
-    const aborted = new Promise<never>((_resolve, reject) => {
-      onAbort = () => {
-        // Let a cooperative provider report its original error this turn.
-        abortImmediate = setImmediate(() => reject(signal.reason));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      if (signal.aborted) onAbort();
-    });
     try {
-      const result = await Promise.race([operation, aborted]);
+      const result = await new Promise<T>((resolve, reject) => {
+        rejectWait = reject;
+        if (signal.aborted) onAbort();
+        operation.then(resolve, reject);
+      });
       signal.throwIfAborted();
       return result;
     } finally {
-      signal.removeEventListener('abort', onAbort);
+      rejectWait = undefined;
       clearImmediate(abortImmediate);
     }
   };
 
   let stream: AsyncGenerator<GenerateContentResponse>;
+  signal.addEventListener('abort', onAbort, { once: true });
   try {
     stream = await wait(pending);
   } catch (error) {
@@ -1835,10 +1839,13 @@ async function abortableProviderStream(
       void pending.then((late) => late.return(undefined)).catch(() => {});
     }
     throw error;
+  } finally {
+    signal.removeEventListener('abort', onAbort);
   }
 
   return (async function* () {
     let finished = false;
+    signal.addEventListener('abort', onAbort, { once: true });
     try {
       for (;;) {
         let next: IteratorResult<GenerateContentResponse>;
@@ -1856,12 +1863,18 @@ async function abortableProviderStream(
         yield next.value;
       }
     } finally {
-      if (!finished) {
-        // A provider's return can queue behind the next() that ignored abort.
-        // Let the chat unwind and release its send lock without waiting for it.
-        const closing = Promise.resolve().then(() => stream.return(undefined));
-        if (signal.aborted) void closing.catch(() => {});
-        else await wait(closing);
+      try {
+        if (!finished) {
+          // A provider's return can queue behind the next() that ignored abort.
+          // Let the chat unwind and release its send lock without waiting for it.
+          const closing = Promise.resolve().then(() =>
+            stream.return(undefined),
+          );
+          if (signal.aborted) void closing.catch(() => {});
+          else await wait(closing);
+        }
+      } finally {
+        signal.removeEventListener('abort', onAbort);
       }
     }
   })();
