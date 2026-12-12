@@ -564,7 +564,6 @@ class PersistentScannerWorker {
 
       const handshakeTimer = setTimeout(() => {
         if (handshakeDone) return;
-        this.lastStartFailureReason = 'handshake_timeout';
         debugLogger.warn(
           `Persistent session-scan worker ${this.binaryPath} failed to emit ready frame within ${cfg.handshakeTimeoutMs}ms.`,
         );

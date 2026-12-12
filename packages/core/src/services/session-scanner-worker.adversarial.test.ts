@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { scanSessionArtifactsBatchWithRust } from './session-artifact-scanner.js';
 import { scanSessionPromptTimesBatchWithRust } from './session-prompt-time-scanner.js';
 import {
   resetSessionScannerCacheForTesting,
@@ -242,6 +243,49 @@ if (process.argv[2] === 'worker') {
         const res = await scanCatalogWithRust(dir, { binaryPath: bin });
         expect(res).toEqual({ truncated: false, entries: [] });
         expect(getWorkerStats(bin)?.consecutiveCrashes).toBe(1);
+
+        // Pin the classification itself: a handshake stall must be reported as
+        // handshake_timeout (which still falls back), never as an execution
+        // timeout (which callers settle without a second one-shot attempt).
+        const direct = await runSessionScannerWorker({
+          binaryPath: bin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        expect(direct.kind).toBe('fallback');
+        expect(direct.kind === 'fallback' ? direct.reason : undefined).toMatch(
+          /^(handshake_timeout|backoff)$/,
+        );
+        expect(direct.kind === 'fallback' ? direct.reason : undefined).not.toBe(
+          'timeout',
+        );
+      } finally {
+        release();
+      }
+    });
+
+    it('reports handshake_timeout on the first stalled handshake', async () => {
+      const dir = makeTempDir('qwen-worker-hs-reason-');
+      const bin = path.join(dir, 'stalled-handshake.mjs');
+      writeExecutableScript(
+        bin,
+        `#!${process.execPath}
+setInterval(() => {}, 10_000);
+`,
+      );
+
+      setSessionScannerWorkerConfigForTesting({ handshakeTimeoutMs: 80 });
+      const release = acquireSessionScannerWorkerMode();
+      try {
+        const res = await runSessionScannerWorker({
+          binaryPath: bin,
+          op: 'scan-catalog',
+          args: [dir],
+        });
+        expect(res).toEqual({
+          kind: 'fallback',
+          reason: 'handshake_timeout',
+        });
       } finally {
         release();
       }
@@ -353,6 +397,94 @@ if (sub === 'worker') {
         // One-shot fallback only scanned the unseen key k2 — never re-scanned or double-delivered k1.
         expect(JSON.parse(fs.readFileSync(oneShotKeysLog, 'utf8'))).toEqual([
           'k2',
+        ]);
+      } finally {
+        release();
+      }
+    });
+
+    it('replays only unseen artifact keys to one-shot when the worker crashes mid-batch', async () => {
+      const dir = makeTempDir('qwen-worker-artifact-replay-');
+      const oneShotKeysLog = path.join(dir, 'oneshot-artifact-keys.log');
+      const bin = path.join(dir, 'partial-crash-artifacts.mjs');
+      writeExecutableScript(
+        bin,
+        `#!${process.execPath}
+import fs from 'node:fs';
+import readline from 'node:readline';
+
+const sub = process.argv[2];
+if (sub === 'worker') {
+  process.stdout.write(JSON.stringify({
+    id: 0,
+    type: 'ready',
+    version: 1,
+    sourceSha256: 'test',
+    poolThreads: 1,
+    capabilities: ['scan-artifacts'],
+  }) + '\\n');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+  rl.on('line', (line) => {
+    if (!line.trim()) return;
+    const req = JSON.parse(line);
+    if (req.op === 'shutdown') process.exit(0);
+    // Deliver a1 only, then crash before a2 or the done frame.
+    const partial =
+      JSON.stringify({ version: 1, type: 'header' }) + '\\n' +
+      JSON.stringify({ type: 'result', key: 'a1', status: 'changed' }) + '\\n';
+    process.stdout.write(JSON.stringify({ id: req.id, type: 'chunk', data: partial }) + '\\n', () => {
+      process.exit(1);
+    });
+  });
+} else if (sub === 'scan-artifacts') {
+  let raw = '';
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', (c) => { raw += c; });
+  process.stdin.on('end', () => {
+    const reqs = raw.trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l));
+    fs.writeFileSync(${JSON.stringify(oneShotKeysLog)}, JSON.stringify(reqs.map((r) => r.key)));
+    process.stdout.write(JSON.stringify({ version: 1, type: 'header' }) + '\\n');
+    for (const r of reqs) {
+      process.stdout.write(JSON.stringify({ type: 'result', key: r.key, status: 'changed' }) + '\\n');
+    }
+    process.stdout.write(JSON.stringify({ type: 'done' }) + '\\n');
+  });
+}
+`,
+      );
+
+      const release = acquireSessionScannerWorkerMode();
+      try {
+        const received: string[] = [];
+        const res = await scanSessionArtifactsBatchWithRust(
+          [
+            {
+              key: 'a1',
+              filePath: path.join(dir, 'a.jsonl'),
+              expectedSessionId: '11111111-1111-4111-8111-111111111101',
+              expectedSize: 10,
+            },
+            {
+              key: 'a2',
+              filePath: path.join(dir, 'b.jsonl'),
+              expectedSessionId: '11111111-1111-4111-8111-111111111102',
+              expectedSize: 10,
+            },
+          ],
+          {
+            binaryPath: bin,
+            maxLineBytes: 1024 * 1024,
+            maxRetainedBytes: 16 * 1024 * 1024,
+            onResult: (item) => {
+              received.push(item.key);
+            },
+          },
+        );
+        expect(res).toBeDefined();
+        expect(received).toEqual(['a1', 'a2']);
+        // The one-shot replay must receive only the unseen key a2.
+        expect(JSON.parse(fs.readFileSync(oneShotKeysLog, 'utf8'))).toEqual([
+          'a2',
         ]);
       } finally {
         release();

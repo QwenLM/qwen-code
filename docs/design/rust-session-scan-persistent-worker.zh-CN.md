@@ -21,7 +21,7 @@
 ### 目标
 
 - 在 `qwen-session-scan` 中新增 `worker` 子命令，经由 stdin/stdout 提供精简、可并发多路复用的 NDJSON 协议与有界共享线程池。
-- 通过最小、零语义变更的 `Write` sink / stdin 切片 / 协作取消标志透传直接复用既有子命令核心函数，不重写任何业务逻辑，保证与 one-shot 逐字节输出等价。
+- 通过最小、零语义变更的 `Write` sink / stdin 切片 / 协作取消标志透传直接复用既有子命令核心函数，不重写任何业务逻辑，保持 one-shot 输出：确定性 op 逐字节一致，多目标流式 op 逐记录一致（见下方「输出 parity 范围」）。
 - 提供按 `binaryPath` 懒启动的 TypeScript 常驻客户端（`packages/core/src/services/session-scanner-worker.ts`），在长驻 daemon（`qwen serve`）中默认开启，具备完整容错、无缝 one-shot 回退、空闲自动回收以及 CLI 零挂起退出保证。
 - 为后续将原生索引与缓存下沉到 worker 内存奠定稳定的常驻进程基础设施。
 
@@ -142,6 +142,17 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 | `scan-artifacts`         | `cmd_scan_artifacts_with_io`    | `scanSessionArtifactsBatchWithRust`   | `stream: true` 流式分片 |
 | `aggregate-token-ledger` | `cmd_aggregate_token_ledger_to` | `aggregateTokenUsageMonthWithRust`    | `> 256 KiB` 自动切分片  |
 
+## 输出 parity 范围
+
+在同一语料上对真实 helper 实测：
+
+- **逐字节一致**：`scan-catalog`、`scan-project-ids`、`verify-prefix`、`scan-pr-commands`、`aggregate-token-ledger`。
+- **逐记录一致**：`scan-prompt-time` 与 `scan-artifacts` 返回相同记录，但顺序取决于线程完成次序、每次运行都可能不同——**one-shot 自身**连续两次运行同样如此。加 `--threads 1` 后这两个 op 也逐字节一致。该顺序是 one-shot 既有行为，非 worker 引入；调用方按 `key` 取结果，顺序不承载语义。
+
+## 并发上限权衡
+
+`maxInFlight` 默认 64。超出上限的请求返回 `fallback: 'concurrency_limit'` 并由既有 one-shot 路径承接，因此极大突发（实测 200 路并发目录扫描 → 64 条走 worker + 136 次 one-shot 启动）会让超出部分短暂恢复逐次进程创建，每个自带内部线程池。常规 daemon 突发远低于该上限（8 路突发只用 1 个 worker 进程）。上限可经 `SessionScannerWorkerConfig.maxInFlight` 调整，抬高它以队列内存换取更少的溢出启动。
+
 ## 演进路线：将原生索引与缓存挂入 Worker 内存
 
 基于本切片建立的常驻进程生命周期、多路复用、取消传播与故障隔离，后续切片可在不改传输层协议的前提下安全地把读侧热状态迁入原生内存：
@@ -180,4 +191,4 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 ### Vendored 二进制同步说明
 
-四个 vendored target 均内嵌当前源码生产前缀摘要（`cf93ab40e872`）。`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` 与 `arm64-darwin` 在本 x64 Linux 宿主无法交叉链接，取自 `Verify Session Scan helper` 车道产物，落盘前逐枚以 `--print-source-sha256` 校验内嵌摘要相符。
+四个 vendored target 均内嵌当前源码生产前缀摘要（`1f1e9c305eb9`）。`x64-linux` 与 `riscv64-linux` 本机重编；`arm64-linux` 与 `arm64-darwin` 在本 x64 Linux 宿主无法交叉链接，取自 `Verify Session Scan helper` 车道产物，落盘前逐枚以 `--print-source-sha256` 校验内嵌摘要相符。

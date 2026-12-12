@@ -38,7 +38,9 @@ Before this change, every TypeScript invocation spawned a short-lived
   pool.
 - Reuse existing subcommand implementations via minimal `Write`-sink /
   stdin-slice / cooperative-cancel signature pass-through — zero business logic
-  rewrites and byte-for-byte output parity with one-shot execution.
+  rewrites, preserving one-shot output: byte-identical for the deterministic
+  ops, and per-record identical for the multi-target streaming ops (see
+  "Output parity scope" below).
 - Provide a lazy, per-binary TypeScript worker client
   (`packages/core/src/services/session-scanner-worker.ts`) enabled for
   long-lived daemon hosts (`qwen serve`), with full fault tolerance, seamless
@@ -245,6 +247,30 @@ Phase 2 wires 7 high-frequency call sites into the persistent worker:
 | `scan-artifacts`         | `cmd_scan_artifacts_with_io`    | `scanSessionArtifactsBatchWithRust`   | `stream: true`         |
 | `aggregate-token-ledger` | `cmd_aggregate_token_ledger_to` | `aggregateTokenUsageMonthWithRust`    | auto-chunk `> 256 KiB` |
 
+## Output parity scope
+
+Measured against the real helper on the same corpus:
+
+- **Byte-identical**: `scan-catalog`, `scan-project-ids`, `verify-prefix`,
+  `scan-pr-commands`, `aggregate-token-ledger`.
+- **Per-record identical**: `scan-prompt-time` and `scan-artifacts` emit the same
+  records, but their order follows thread completion and varies run to run —
+  including between two consecutive **one-shot** runs. With `--threads 1` these
+  two are byte-identical as well. This ordering is pre-existing one-shot
+  behaviour, not something the worker changes; callers key results by `key`, so
+  ordering carries no meaning.
+
+## Concurrency cap tradeoff
+
+`maxInFlight` defaults to 64. Requests beyond that cap return
+`fallback: 'concurrency_limit'` and are served by the existing one-shot path, so
+a very large burst (measured: 200 concurrent catalog scans → 64 worker requests
+plus 136 one-shot spawns) briefly reintroduces per-call spawns for the excess,
+each with its own inner thread pool. Ordinary daemon bursts stay far below the
+cap (an 8-way burst uses exactly one worker process). The cap is configurable via
+`SessionScannerWorkerConfig.maxInFlight`; raising it trades queue memory for
+fewer spilled spawns.
+
 ## Evolution Roadmap: Native In-Worker Indexes and Caches
 
 With the persistent worker lifecycle, multiplexing, cancellation, and fault
@@ -333,7 +359,7 @@ concurrent inner-thread oversubscription.
 ### Vendored Binary Synchronization Note
 
 All four vendored targets embed the exact production source digest
-(`cf93ab40e872`). `x64-linux` and `riscv64-linux` are rebuilt locally;
+(`1f1e9c305eb9`). `x64-linux` and `riscv64-linux` are rebuilt locally;
 `arm64-linux` and `arm64-darwin` cannot be cross-linked on this x64 Linux host
 and were taken from the `Verify Session Scan helper` lane artifacts, with each
 artifact's embedded digest verified against `--print-source-sha256` before
