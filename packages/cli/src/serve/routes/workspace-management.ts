@@ -232,35 +232,11 @@ export interface WorkspaceManagementRouteDeps {
 }
 
 export type { WorkspaceRemovalActivity } from '../workspace-activity.js';
-import { WorktreeRetentionFlushError } from '../server/workspace-shutdown.js';
+import {
+  isWorktreeRetentionFlushError,
+  WorktreeRetentionFlushError,
+} from '../server/workspace-shutdown.js';
 import { withWorkspaceRegistrationContainment } from '../server/worktree-registration-containment.js';
-
-// Committed forgets stay usable until restart. Their final claims are written
-// after bridge shutdown, and must survive any intervening failed removal.
-const persistedForgetAwaitingRestart = new Set<WorkspaceRuntime>();
-
-function cancelPendingForgetForWorkspace(workspaceCwd: string): void {
-  for (const pending of [...persistedForgetAwaitingRestart]) {
-    if (pending.workspaceCwd === workspaceCwd) {
-      persistedForgetAwaitingRestart.delete(pending);
-    }
-  }
-}
-
-async function retireForgottenWorkspaceClaims(
-  runtime: WorkspaceRuntime,
-): Promise<void> {
-  cancelPendingForgetForWorkspace(runtime.workspaceCwd);
-  try {
-    await clearRemovedWorkspaceRetentionClaimsForWorkspace(runtime);
-  } catch (err) {
-    writeStderrLine(
-      `qwen serve: failed to retire re-registered workspace retention claims: ${
-        err instanceof Error ? err.message : String(err)
-      }`,
-    );
-  }
-}
 
 export interface WorkspaceRuntimeRemovalController {
   runtimeAdded?(runtime: WorkspaceRuntime): Promise<void>;
@@ -301,6 +277,33 @@ export function registerWorkspaceManagementRoutes(
   app: Application,
   deps: WorkspaceManagementRouteDeps,
 ): WorkspaceManagementHandle {
+  // Committed forgets stay usable until restart. Their final claims are
+  // written after bridge shutdown, and must stay isolated to this app.
+  const persistedForgetAwaitingRestart = new Set<WorkspaceRuntime>();
+
+  const cancelPendingForgetForWorkspace = (workspaceCwd: string): void => {
+    for (const pending of [...persistedForgetAwaitingRestart]) {
+      if (pending.workspaceCwd === workspaceCwd) {
+        persistedForgetAwaitingRestart.delete(pending);
+      }
+    }
+  };
+
+  const retireForgottenWorkspaceClaims = async (
+    runtime: WorkspaceRuntime,
+  ): Promise<void> => {
+    cancelPendingForgetForWorkspace(runtime.workspaceCwd);
+    try {
+      await clearRemovedWorkspaceRetentionClaimsForWorkspace(runtime);
+    } catch (err) {
+      writeStderrLine(
+        `qwen serve: failed to retire re-registered workspace retention claims: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  };
+
   const {
     maxRegisteredWorkspaces = MAX_REGISTERED_WORKSPACES,
     workspaceRegistry,
@@ -2736,7 +2739,7 @@ export function registerWorkspaceManagementRoutes(
       if (
         errors.length > 0 &&
         persistedForgetAwaitingRestart.size > 0 &&
-        !errors.some((error) => error instanceof WorktreeRetentionFlushError)
+        !errors.some(isWorktreeRetentionFlushError)
       ) {
         // A rejected shutdown leaves later record writes unknown. Do not let
         // an update restart discard that uncertainty through its fallback.

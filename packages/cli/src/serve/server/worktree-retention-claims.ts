@@ -257,8 +257,8 @@ export async function persistRemovedWorkspaceRetentionClaims(
   runtime: WorkspaceRuntime,
 ): Promise<RemovedWorkspaceRetentionDrain> {
   const nonce = randomUUID();
-  const paths: string[] = [];
-  const rollback = () => rollbackMarkers(nonce, paths);
+  const paths = new Set<string>();
+  const rollback = () => rollbackMarkers(nonce, [...paths]);
   const service = new SessionService(runtime.workspaceCwd, {
     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
   });
@@ -318,7 +318,7 @@ export async function persistRemovedWorkspaceRetentionClaims(
               { mode: 0o600, noFollow: true },
             );
             await directory.assertIntact();
-            paths.push(filePath);
+            paths.add(filePath);
           } finally {
             await directory.close();
           }
@@ -364,40 +364,59 @@ export async function clearRemovedWorkspaceRetentionClaimsForWorkspace(
   const snapshot = await readStableSnapshotCandidates(sidecarDirs);
   const failures: unknown[] = [];
   const workspaceKey = canonicalPath(runtime.workspaceCwd);
+  const uniqueWorktrees = new Map<string, string>();
   for (const session of snapshot.values()) {
-    let gitDir: string;
-    try {
-      gitDir = await resolveCheckoutGitDir(session.worktreePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      failures.push(error);
-      continue;
+    const lockKey = canonicalPath(session.worktreePath);
+    if (!uniqueWorktrees.has(lockKey)) {
+      uniqueWorktrees.set(lockKey, session.worktreePath);
     }
-    const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
-    let directory: RetentionClaimDirectory;
-    try {
-      directory = await RetentionClaimDirectory.open(directoryPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      failures.push(error);
-      continue;
+  }
+  const releases: Array<() => void> = [];
+  try {
+    const lockKeys = [...uniqueWorktrees.keys()].sort();
+    for (const key of lockKeys) {
+      releases.push(await acquireWorktreeOwnershipOp(key));
     }
-    try {
-      for (const entry of await directory.entries()) {
-        if (!entry.endsWith('.json')) continue;
-        const filePath = path.join(directoryPath, entry);
-        try {
-          const claim = await readClaim(filePath, directory);
-          if (canonicalPath(claim.workspaceCwd) !== workspaceKey) continue;
-          await directory.assertIntact();
-          await fs.unlink(directory.file(filePath));
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          failures.push(error);
-        }
+    for (const key of lockKeys) {
+      const worktreePath = uniqueWorktrees.get(key)!;
+      let gitDir: string;
+      try {
+        gitDir = await resolveCheckoutGitDir(worktreePath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        failures.push(error);
+        continue;
       }
-    } finally {
-      await directory.close().catch((error: unknown) => failures.push(error));
+      const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
+      let directory: RetentionClaimDirectory;
+      try {
+        directory = await RetentionClaimDirectory.open(directoryPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+        failures.push(error);
+        continue;
+      }
+      try {
+        for (const entry of await directory.entries()) {
+          if (!entry.endsWith('.json')) continue;
+          const filePath = path.join(directoryPath, entry);
+          try {
+            const claim = await readClaim(filePath, directory);
+            if (canonicalPath(claim.workspaceCwd) !== workspaceKey) continue;
+            await directory.assertIntact();
+            await fs.unlink(directory.file(filePath));
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            failures.push(error);
+          }
+        }
+      } finally {
+        await directory.close().catch((error: unknown) => failures.push(error));
+      }
+    }
+  } finally {
+    for (let index = releases.length - 1; index >= 0; index -= 1) {
+      releases[index]!();
     }
   }
   if (failures.length > 0) {
@@ -455,7 +474,8 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
       }
       if (
         currentWorkspaceCwd !== undefined &&
-        canonicalPath(claim.workspaceCwd) === currentWorkspaceCwd &&
+        canonicalPath(claim.workspaceCwd) ===
+          canonicalPath(currentWorkspaceCwd) &&
         isClaimWorkspaceActive(claim.workspaceCwd)
       ) {
         continue;
@@ -479,8 +499,11 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
         return `checkout retained by removed workspace ${claim.workspaceCwd}`;
       }
       // A record moving between active/ and archived/ can be missed by one
-      // sequential scan. Only a confirming second scan may retire the claim.
-      const confirmed = await buildWorktreeSidecarIndex(claim.sidecarDirs);
+      // sequential scan. Only a confirming second scan in reverse directory
+      // order may retire the claim.
+      const confirmed = await buildWorktreeSidecarIndex(
+        [...claim.sidecarDirs].reverse(),
+      );
       if (confirmed.scanErrors.size > 0 || confirmed.invalidFiles.size > 0) {
         return `removed-workspace claim has unreadable sidecars`;
       }

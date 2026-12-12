@@ -147,7 +147,7 @@ Landed separately after Slice 2 merged, closing the six non-blocking review find
 - **One pinned checker per removal:** `removeRetainedCheckout` builds `createPinnedAcrossHoldersChecker(effectiveHolders)` once and reuses it at all three call sites (entry, `beforeRemoval`, `beforePhysicalRemoval`); the one-shot `isSessionPinnedAcrossHolders` wrapper is removed. Freshness is unchanged because `isSessionPinnedStrict` re-reads state on every call.
 - **Single import path for scheduler symbols:** the `getActiveRetentionSchedulerCountForTesting` / `triggerWorktreeRetentionSweep` re-export block is dropped from `worktree-retention.ts`; tests import them from `worktree-retention-scheduler.js`, matching the production archive path.
 - **Probe contracts pinned by tests:** the within-limit case now spies on `readSessionPrsDetailed` and `worktreeHasWork` and asserts neither is called (the zero-probe contract of §3.5.2), and a new case makes the dirty probe reject for a clean terminal-PR candidate to pin the fail-closed partition: that candidate stays in the active tier, the sweep continues with `issues: []`, and the older active session is still evicted.
-- **Ratchet regression from the merged slice repaired:** the merged slice had pushed `sessionService.ts` two lines past the ceiling it previously met exactly, turning the `ts-file-size-ratchet` gate red on `main`. The two-state worktree sidecar cleanup body moved into `worktree-snapshot-prune.ts` as `removeWorktreeSidecarsAndSnapshotsSync` — the module that already owns snapshot lifecycle cleanup — leaving the session service a single delegating call. Behaviour is preserved (missing sidecars stay silent, other unlink failures warn without aborting, snapshot pairs are still removed per state). The `sessionService.ts` ceiling was lowered from `7339` to `7324` in that follow-up, so the recovered headroom cannot be silently re-consumed; the current tree measures `7322` lines against that pin. A one-line growth mutation to `7325` fails `node scripts/ts-file-size-ratchet.mjs`; after byte-exact restoration the current tree passes with `4168` production files measured and `35` pins.
+- **Ratchet regression from the merged slice repaired:** the merged slice had pushed `sessionService.ts` two lines past the ceiling it previously met exactly, turning the `ts-file-size-ratchet` gate red on `main`. The two-state worktree sidecar cleanup body moved into `worktree-snapshot-prune.ts` as `removeWorktreeSidecarsAndSnapshotsSync` — the module that already owns snapshot lifecycle cleanup — leaving the session service a single delegating call. Behaviour is preserved (missing sidecars stay silent, other unlink failures warn without aborting, snapshot pairs are still removed per state). The `sessionService.ts` ceiling was lowered from `7339` to `7324` in that follow-up, so the recovered headroom cannot be silently re-consumed; the current tree measures `7321` lines against that pin. A one-line growth mutation to `7325` fails `node scripts/ts-file-size-ratchet.mjs`; after byte-exact restoration the current tree passes with `4197` production files measured and `35` pins.
 
 ### 3.5.6 Durable ownership after workspace removal
 
@@ -177,15 +177,16 @@ The initial durable-claim implementation still left an active workspace entangle
 
 Claim payload schema and the configured retention tiers remain unchanged; the claim filename now additionally binds the ordered sidecar-directory list. The strict reader accepts valid versioned nonced claims already written by this branch; malformed data which the writer never legitimately emitted is preserved, not silently discarded. Older installations that removed workspaces before durable claims existed still require explicit ownership review and do not receive invented tombstones.
 
-### 3.5.8 R3 review closure
+### 3.5.8 R3/R4 review closure
 
-The durable-ownership review left five reachable gaps, now closed without weakening the fail-closed direction:
+The durable-ownership review and follow-up verification left six reachable gaps, now closed without weakening the fail-closed direction:
 
 1. **Quarantine capture failure is reversible before commit.** Managed quarantine cancels the registry drain when claim capture fails before `commitDrain`; only a committed generation keeps its claims through a later dispose failure.
-2. **Explicit deletion does not self-pin on its own sidecar.** The claim reader exempts the exact sidecar paths under deletion, and a stale claim is retired only after a confirming second sidecar scan, so an archive move between directory reads preserves rather than clears ownership.
-3. **Re-registration retires forgotten claims.** Publishing or promoting a workspace cancels its pending-forget marker and removes its own removed-workspace claims, so a forget followed by re-registration before restart does not latch protection.
-4. **Deterministic opt-out clears a rejected binding.** When `maxRetained` becomes 0 after binding and no rival workspace joined since admission, the rejected attempt binding is cleared while the snapshot pair is preserved; a new registration keeps discovery uncertain and protects the contested pair.
+2. **Explicit deletion does not self-pin on its own sidecar.** The claim reader canonicalizes `currentWorkspaceCwd`, exempts the exact sidecar paths under deletion, and retires a stale claim only after a confirming second sidecar scan in reverse directory order (`[archived, active]` after `[active, archived]`). This closes the single archive/unarchive move window; it is not claimed as a kernel-atomic lock against an external process continuously moving files back and forth across repeated scans.
+3. **Re-registration retires forgotten claims.** Publishing or promoting a workspace cancels its pending-forget marker and acquires sorted ownership locks before removing its own removed-workspace claims, so a forget followed by re-registration before restart does not latch protection.
+4. **Deterministic opt-out clears a rejected binding only on an unchanged admission topology.** `admittedRuntimes` is captured at scope admission (before acquiring the cleanup lock). When `maxRetained` becomes 0 after binding and every registry entry remains `active` with the exact `admittedRuntimes` set, the rejected attempt binding is cleared while the attempt snapshot pair is preserved; any workspace joining, replacing, draining, or departing since scope admission keeps discovery `uncertain` and protects both the binding and the contested snapshot pair.
 5. **Pending-forget retry keeps its marker and rolls back.** A refused `beginDrain` or failed store write keeps the pending marker, rolls back the drains opened by the attempt, and replays admission gates on retry, so the runtime returns to active and is not stranded in a permanent 409.
+6. **Per-app pending-forget isolation and shutdown extraction.** `persistedForgetAwaitingRestart` is scoped per `registerWorkspaceManagementRoutes` instance rather than module-global, so separate serve apps cannot contaminate each other's `hasPendingForgetClaims()` or `finishDrain()`. Host bridge shutdown and retention drain finalization are extracted into `workspace-shutdown.ts`, keeping `run-qwen-serve.ts` below its ratchet ceiling after merging `origin/main`.
 
 ## 4. Constraints, Risks, and Mitigations
 
@@ -199,7 +200,7 @@ The durable-ownership review left five reachable gaps, now closed without weaken
 | Archive trigger deadlocking with `SessionArchiveCoordinator` or worktree locks (Slice 2)    | Trigger the shared scheduler asynchronously only after `archiveDaemonSessions` releases all archive and worktree locks (or via `setImmediate` when `coordinatorLockHeld`), reusing the scheduler's `worktree -> coordinator` lock order.                                                        |
 | Corrupt `.pr.json` or dirty merged-PR checkout breaking active eviction (Slice 2)           | Read `.pr.json` fail-open (treat invalid/unreadable as no PR info) and check `worktreeHasWork` fail-closed (treat errors or dirty status as standard active tier `1`), only consulting PR/git status when `active.length > limit`.                                                              |
 | Cross-workspace race or sibling opt-out during coordinated shared-root sweep (Slice 2)      | Require all same-root holders to be registered in the shared scheduler with `limit > 0`, all same-repo siblings active/trusted/valid with distinct `chats/` dirs, merged + fresh locked cross-sibling ownership scans, and `verifyCoordinatedSharedRootUnchanged` before physical deletion.     |
-| `ts-file-size-ratchet` growth of `worktree-retention.ts` & `session-archive.ts` (Slice 2)   | Extract Slice 2 logic into `worktree-retention-priority.ts` and `worktree-retention-shared-root.ts`; the current tree measures `worktree-retention.ts` at `1506` lines and `session-archive.ts` at `1609` lines, both below the global ratchet threshold, without touching `routes/session.ts`. |
+| `ts-file-size-ratchet` growth of `worktree-retention.ts` & `session-archive.ts` (Slice 2)   | Extract Slice 2 logic into `worktree-retention-priority.ts` and `worktree-retention-shared-root.ts`; the current tree measures `worktree-retention.ts` at `1536` lines and `session-archive.ts` at `1609` lines, both below the global ratchet threshold, without touching `routes/session.ts`. |
 
 ## 5. Validation Plan and Acceptance Criteria
 
@@ -244,39 +245,71 @@ Covers only the follow-up change of §3.5.4, before durable removal claims. The 
 1. **Initial discriminating cases (4):** unique custom root refused once a same-repo sibling loses trust; coordinated removal vetoed before capture when a sibling loses trust after admission; within-limit sweep performs zero PR-sidecar and git-status probes; a rejecting dirty probe keeps the clean terminal-PR candidate in the active tier while the sweep continues. `worktree-retention-priority.test.ts` remains 15/15.
 2. **Additional shared-root discriminating cases (10, bringing `worktree-retention-shared-root.test.ts` to 24 executed cases):** malformed sibling settings after admission produce a clean `report.skipped` entry with no `report.issues` and no capture; a same-repo sibling that does not hold the root loses trust; a unique-root sibling loses trust during capture while its sidecar still names the checkout; a trusted sibling retargets during capture while its sidecar still names the checkout; a unique-root sibling loses trust during capture with no sibling record naming the checkout; and three independent post-admission holder cases make the sibling inactive, set its limit to zero, or replace its runtime while also opting out; and two `completeDrain` cases remove an admitted sibling before capture, with and without a surviving record that names the checkout.
 3. **Mutation witnesses (each restored and hash-verified):** the initial four remain as recorded at that earlier verification point — dropping the unique-path trust veto evicts a checkout; reverting the pre-capture check to a holder-`limit === 0`-only form captures once; hoisting tier ranking above the within-limit early return calls `readSessionPrsDetailed` twice; rethrowing from the dirty-probe catch produces a non-empty `issues` array. The eight current-review mutations are also all killed: deleting the settings-refresh catch turns the clean skip into an issue; substituting admission descriptors for the live-sibling veto permits capture after inactivation; dropping the holder-limit arm permits capture after opt-out; replacing workspace-id holder matching with runtime identity permits capture after replacement-plus-opt-out; suppressing the unique physical trust arm removes the checkout even with no sibling record naming it; severing the fresh-directory handoff to cleanup deletes a contested snapshot pair while preserving the checkout; dropping the admitted-id-set check permits removal after `completeDrain` when no sibling record remains; and growing `sessionService.ts` from its 7324-line pin to 7325 fails the ratchet.
-4. **Suites and gates (historical snapshot):** at that follow-up point `worktree-retention-priority.test.ts` 15/15 and `worktree-retention-shared-root.test.ts` 24/24 were green, plus the full nine-suite retention/archive/restore set, `npm run build`, `npm run typecheck`, ESLint, Prettier, and the TS file-size ratchet (4125 production files, 35 pins). The shared-root suite now executes 34 cases; the current measurements are recorded in §5.6.
+4. **Suites and gates (historical snapshot):** at that follow-up point `worktree-retention-priority.test.ts` 15/15 and `worktree-retention-shared-root.test.ts` 24/24 were green, plus the full nine-suite retention/archive/restore set, `npm run build`, `npm run typecheck`, ESLint, Prettier, and the TS file-size ratchet (4125 production files, 35 pins). The shared-root suite now executes 34 cases; the current measurements are recorded in §5.7.
 
 ### 5.4 Durable Removal-Claim Verification
 
 Covers §3.5.6 rather than restating the earlier pre-durable totals.
 
-1. **Persistent lifecycle cases (`worktree-retention-claims.test.ts`, historical 7/7; current 15/15 in §5.6):** a removal performed after recording the foreign sidecar preserves the checkout before restart and again behind a newly constructed registry; deleting that source record unlinks the stale claim and allows subsequent reclamation while retaining the newest checkout. Independent cases prove a corrupt JSON claim and a symlinked claim directory containing otherwise valid claims both remain fail-closed, two sequential writers roll back only their own nonces, and an unsafe claims directory fails the drain before writing through it. A foreign supersession tombstone also stays protective instead of being rebated as a predecessor, and a real archived-to-active sidecar move during enumeration is re-read until the claim snapshot and confirmation agree.
-2. **Early-cleanup cases (`worktree-retention-shared-root.test.ts`, historical 29/29; current 34/34 in §5.6):** `completeDrain` with a surviving record, `completeDrain` without one, and `beginDrain` during an active capture are independent scenarios. The two record-bearing cases retain both snapshot files, while the no-record case still rejects admitted-id drift yet discards the uncontested pair. A new sibling joining before a failed fresh discovery also preserves its contested attempt pair.
+1. **Persistent lifecycle cases (`worktree-retention-claims.test.ts`, historical 7/7; current 16/16 in §5.7):** a removal performed after recording the foreign sidecar preserves the checkout before restart and again behind a newly constructed registry; deleting that source record unlinks the stale claim and allows subsequent reclamation while retaining the newest checkout. Independent cases prove a corrupt JSON claim and a symlinked claim directory containing otherwise valid claims both remain fail-closed, two sequential writers roll back only their own nonces, and an unsafe claims directory fails the drain before writing through it. A foreign supersession tombstone also stays protective instead of being rebated as a predecessor, and a real archived-to-active sidecar move during enumeration is re-read until the claim snapshot and confirmation agree.
+2. **Early-cleanup cases (`worktree-retention-shared-root.test.ts`, historical 29/29; current 34/34 in §5.7):** `completeDrain` with a surviving record, `completeDrain` without one, and `beginDrain` during an active capture are independent scenarios. The two record-bearing cases retain both snapshot files, while the no-record case still rejects admitted-id drift yet discards the uncontested pair. A new sibling joining before a failed fresh discovery also preserves its contested attempt pair.
 3. **Mutation witnesses (14/14 killed across the durable increments, byte-restored and SHA-256 verified):** the original four cases delete the claim ownership check, force a non-stale result, disable nonce matching, or sever unmatched snapshot cleanup. Five later cases prove that rebating a foreign tombstone deletes its checkout, bypassing snapshot confirmation loses the moved target claim while retaining the unrelated probe claim, ignoring unavailable fresh discovery discards the contested pair, propagating rollback failure stalls `sealAndWait`, and skipping registration-forget rollback leaves a claim after both a 404 and a thrown store error. Final compatibility checks prove that dropping nonce from marker filenames can overwrite a predecessor, treating a failed later discovery as complete deletes a contested pair, downgrading thrown discovery to a pure skip loses backoff, truncating quarantine failure inputs omits the rollback member, and draining an active runtime on forget breaks the active-until-restart contract.
-4. **Related suites and gates (historical snapshot):** the 14-file retention/priority/scheduler/shared-root/durable-claim/restore/archive/registration/ownership/workspace-management set totalled 592/592 green on that merged tree, including registration-forget rollback and managed quarantine lifecycle evidence. The merged core sessionService/search suites totalled 356/356 at that point. The current file-size ratchet measures 4168 production files and 35 pins with zero violations, `sessionService.ts` is 7322 lines against its 7324 ceiling, and `worktree-retention.ts` is 1506 lines; the current expanded CLI matrix and core prune counts are recorded in §5.6.
+4. **Related suites and gates (historical snapshot):** the 14-file retention/priority/scheduler/shared-root/durable-claim/restore/archive/registration/ownership/workspace-management set totalled 592/592 green on that merged tree, including registration-forget rollback and managed quarantine lifecycle evidence. The merged core sessionService/search suites totalled 356/356 at that point. Current ratchet, file-line, expanded CLI matrix, and core prune counts are recorded in §5.7.
 
 ### 5.5 Follow-up closure verification (§3.5.7)
 
 Measured on the follow-up working tree before merge, not on the earlier §5.4 baseline:
 
 - Expanded CLI daemon/retention matrix: 20 files, 601 passed, 0 failed.
-- Core snapshot prune suite: 17 passed, including current-binding preservation and unreadable-sidecar abort.
+- Core snapshot prune suite (`worktree-snapshot-delta-prune.test.ts`): 17 passed, including current-binding preservation and unreadable-sidecar abort.
 - Real isolated daemon rig: default durable chain and `--retry-signal` chain both exit 0; the retry chain proves first SIGTERM keeps listener/checkout while capture is blocked, repair plus second SIGTERM persists the claim, and restart preserves the checkout.
 - `npm run lint`, workspace `typecheck`, and the TypeScript file-size ratchet pass.
 
 Platform boundary: descriptor-relative claim I/O is exercised on Linux. macOS/BSD use `/dev/fd` but were not real-machine verified here; other platforms fall back to identity checks and are not claimed to have identical race coverage.
 
-### 5.6 R3 closure verification
+### 5.6 R3 closure verification (historical snapshot at `29cf3dd4`)
 
-Measured on the current tree after merging `origin/main` `f197feea`:
+Measured on the tree merged with `origin/main` `f197feea` before the R4 audit follow-up:
 
-- Expanded CLI daemon/retention matrix: 20 files, 606 passed, 0 failed (shared-root 34/34, durable claims 15/15, quarantine 2/2, pending-delete 4/4, registration-forget 6/6, drain-rollback 4/4, flush-isolation 3/3).
-- Core snapshot prune suite: 17 passed, including current-binding preservation and unreadable-sidecar abort.
-- Mutation witnesses: 6/6 killed, each byte-restored and SHA-256 verified (quarantine cancelDrain, own-sidecar exemption, reader confirmation scan, deterministic disabled binding, re-registration claim retirement, pending-forget failure rollback).
-- Real isolated daemon rig: default durable chain and `--retry-signal` chain both exit 0; the retry chain proves first SIGTERM keeps listener/checkout while capture is blocked, repair plus second SIGTERM persists the claim, and restart preserves the checkout.
-- `npm run build`, `npm run typecheck`, ESLint, Prettier, and the TS file-size ratchet pass (4168 production files, 35 pins). `server.ts` is 4957 lines against its 4962 pin; `sessionService.ts` is 7322 against 7324; `worktree-retention.ts` is 1506 lines and `session-archive.ts` is 1609 lines.
+- Expanded CLI daemon/retention matrix: 20 files, 606 passed, 0 failed (shared-root 34/34, durable claims 15/15, quarantine 2/2, pending-delete 4/4, registration-forget 6/6, drain-rollback 4/4, flush-isolation 2/2).
+- Core snapshot prune suite (`worktree-snapshot-delta-prune.test.ts`): 17 passed.
+- Mutation witnesses: 6/6 killed, each byte-restored and SHA-256 verified.
+- Ratchet at that head: 4168 production files, 35 pins; `server.ts` 4957 <= 4962, `sessionService.ts` 7322 <= 7324, `worktree-retention.ts` 1535, `session-archive.ts` 1609.
 
-Platform boundary is unchanged from §5.5.
+### 5.7 R4 audit and merge-sync verification (current tree)
+
+Measured on the current tree after merging `origin/main` `7f3d5d9e73a`:
+
+- **Exact 20-file CLI daemon/retention matrix (608 passed, 0 failed, 0 skipped):**
+  - `src/serve/acp-http/worktree-claim-liveness.test.ts`: 2
+  - `src/serve/daemon-update-restart.flush-claims.test.ts`: 3
+  - `src/serve/routes/workspace-management.drain-rollback.test.ts`: 4
+  - `src/serve/routes/workspace-management.flush-isolation.test.ts`: 3
+  - `src/serve/routes/workspace-management.forget-claims.test.ts`: 6
+  - `src/serve/routes/workspace-management.pending-delete.test.ts`: 4
+  - `src/serve/routes/workspace-management.quarantine-claims.test.ts`: 2
+  - `src/serve/routes/workspace-management.test.ts`: 169
+  - `src/serve/serve-app-lifecycle.test.ts`: 18
+  - `src/serve/server-workspace-service.test.ts`: 10
+  - `src/serve/server/session-archive.test.ts`: 170
+  - `src/serve/server/worktree-orphan-cleanup.test.ts`: 42
+  - `src/serve/server/worktree-registration-containment.test.ts`: 2
+  - `src/serve/server/worktree-retention-claim-directory.test.ts`: 10
+  - `src/serve/server/worktree-retention-claims.test.ts`: 16
+  - `src/serve/server/worktree-retention-priority.test.ts`: 15
+  - `src/serve/server/worktree-retention-scheduler.test.ts`: 7
+  - `src/serve/server/worktree-retention-shared-root.test.ts`: 34
+  - `src/serve/server/worktree-retention.test.ts`: 90
+  - `src/serve/server/worktree-sibling-scope-filter.test.ts`: 1
+- **Core snapshot prune suite:** `packages/core/src/services/worktree-snapshot-delta-prune.test.ts` — 17 passed, 0 failed.
+- **Mutation witnesses (8/8 killed on green baseline, each byte-restored and SHA-256 verified):** quarantine `cancelDrain` (M1), own-sidecar exemption (M2), reader reverse-order confirming scan (M3), removing `scopeDiscovery === 'disabled'` branch killing the attempt-snapshot-pair assertion (M4), bypassing scope-admission topology check killing the admission-to-lock rival-join case (M5), re-registration claim retirement (M6), pending-forget failure rollback (M7), and module-global `persistedForgetAwaitingRestart` leakage killing the cross-app isolation case (M8).
+- **Real isolated `qwen serve` daemon rig (3 chains, all exit 0 against current `packages/cli/dist/index.js`):**
+  1. Default durable chain: registration forget → post-forget live session → repeated forget preserves nonce → bridge shutdown finalizes post-forget claim → restart preserves foreign-claimed checkout → source-record deletion releases stale claim → unsafe claim directory rejects removal without losing workspace → repair and retry succeeds.
+  2. `--retry-signal` chain: first SIGTERM keeps listener and checkout while capture is blocked → storage repair + second SIGTERM persists claim → restart preserves checkout.
+  3. `--reregister` chain: forget writes claim → re-register retires own claim immediately → SIGTERM shutdown flush does not resurrect claim → restart retains re-registered workspace without stale claim.
+- **Repository gates:** `npm run build`, `npm run typecheck`, ESLint, Prettier, and `node scripts/ts-file-size-ratchet.mjs` pass (**4197** production files, **35** pins). Current line counts: `run-qwen-serve.ts` **11840** <= 11878, `server.ts` **4909** <= 4962, `sessionService.ts` **7321** <= 7324, `worktree-retention.ts` **1536**, `session-archive.ts` **1609**.
+
+Platform boundary is unchanged from §5.5 (Linux descriptor-relative claim I/O exercised; macOS/BSD `/dev/fd` and Windows left to CI).
 
 ## 6. Post-merge Regression Hardening
 

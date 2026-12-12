@@ -827,6 +827,7 @@ async function removeRetainedCheckout(
   onBindingPersisted?: () => void,
   coordinated?: CoordinatedSharedRootContext,
   coordination?: SharedRootCoordinationOptions,
+  admittedRuntimes?: ReadonlySet<WorkspaceRuntime>,
 ): Promise<RetainedCheckoutRemovalOutcome> {
   const runtime = scope.runtime;
   const expectedRoot = scope.root;
@@ -872,13 +873,6 @@ async function removeRetainedCheckout(
       const locked = readRetentionSettings(runtime);
       if (locked.limit === 0) {
         return 'disabled';
-      }
-      const admissionWorkspaceIds = new Set<string>();
-      for (const entry of registry.listEntries()) {
-        const current = entry.current;
-        if (entry.state === 'active' && current !== undefined) {
-          admissionWorkspaceIds.add(current.runtime.workspaceId);
-        }
       }
       if (locked.worktreeRoot.normalized !== expectedWorktreeRoot) {
         return 'root-changed';
@@ -974,18 +968,21 @@ async function removeRetainedCheckout(
             });
             if (!scopes) {
               // loadScopes returns undefined only for maxRetained: 0. That is
-              // a deterministic opt-out only while no rival workspace joined
-              // since admission; a new registration keeps discovery uncertain
-              // so the contested attempt pair and binding stay protected.
-              const rivalJoined = registry.listEntries().some((entry) => {
-                const current = entry.current;
-                return (
-                  entry.state === 'active' &&
-                  current !== undefined &&
-                  !admissionWorkspaceIds.has(current.runtime.workspaceId)
+              // a deterministic opt-out only while the registry topology has
+              // not changed since scope admission; any joined, replaced,
+              // draining, or departed workspace keeps discovery uncertain so
+              // the contested attempt pair and binding stay protected.
+              const entries = registry.listEntries();
+              const topologyUnchanged =
+                admittedRuntimes !== undefined &&
+                entries.length === admittedRuntimes.size &&
+                entries.every(
+                  (entry) =>
+                    entry.state === 'active' &&
+                    entry.current !== undefined &&
+                    admittedRuntimes.has(entry.current.runtime),
                 );
-              });
-              scopeDiscovery = rivalJoined ? 'uncertain' : 'disabled';
+              scopeDiscovery = topologyUnchanged ? 'disabled' : 'uncertain';
               return false;
             }
             scopeDiscovery = 'complete';
@@ -1257,6 +1254,9 @@ async function sweepWorktreeRetentionOnceInStorage(
     scopes = await loadScopes(runtime, registry);
   }
   if (!scopes) return report;
+  const admittedRuntimes = new Set(
+    scopes.map((candidate) => candidate.runtime),
+  );
   const scope = scopes.find((candidate) => candidate.runtime === runtime);
   if (scope?.settingsError !== undefined) {
     report.skipped.push(
@@ -1406,6 +1406,7 @@ async function sweepWorktreeRetentionOnceInStorage(
           },
           coordinated,
           options?.coordination,
+          admittedRuntimes,
         );
         if (outcome === 'removed') {
           failureBackoff?.delete(plan.sessionId);

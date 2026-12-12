@@ -54,7 +54,7 @@ describe('registration forget claim rollback', () => {
   });
 
   it.each([false, true] as const)(
-    'reopens runtime and removes nonce claims when store forget fails (throw=%s)',
+    'keeps runtime active, clears pending forget, and removes nonce claims when store forget fails (throw=%s)',
     async (throws) => {
       const primary = makeRetentionRepo(root, 'primary');
       const owned = makeRetentionRepo(root, 'dynamic');
@@ -85,7 +85,7 @@ describe('registration forget claim rollback', () => {
         : vi.fn().mockResolvedValue(false);
       const app = express();
       app.use(express.json());
-      registerWorkspaceManagementRoutes(app, {
+      const handle = registerWorkspaceManagementRoutes(app, {
         workspaceRegistry: registry,
         workspaceRegistrationStore: {
           removeById,
@@ -105,6 +105,7 @@ describe('registration forget claim rollback', () => {
       }
       expect(claimPersisted).toBe(true);
       expect(markerFiles(retained.worktreePath)).toEqual([]);
+      expect(handle.hasPendingForgetClaims?.()).toBe(false);
       expect(
         registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
       ).toBe('active');

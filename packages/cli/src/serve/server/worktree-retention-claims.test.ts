@@ -42,6 +42,20 @@ import {
   makeRetentionRepo,
 } from '../../test-utils/worktree-session-retention-fixtures.js';
 
+function snapshotFilesForSidecar(sidecarPath: string): string[] {
+  const sessionId = path.basename(sidecarPath, '.worktree.json');
+  const directory = path.dirname(sidecarPath);
+  return fs
+    .readdirSync(directory)
+    .filter(
+      (entry) =>
+        entry.startsWith(`${sessionId}.`) &&
+        (entry.endsWith('.worktree-snapshot.json') ||
+          entry.endsWith('.worktree-snapshot.tar.gz')),
+    )
+    .sort();
+}
+
 function makeRuntime(
   base: RetentionTestRuntime,
   root: string,
@@ -693,6 +707,7 @@ describe('removed workspace retention claims', () => {
     if (bound.state === 'valid') {
       expect(bound.session.worktreeRemoved).toBeUndefined();
     }
+    expect(snapshotFilesForSidecar(old.sidecarPath)).toHaveLength(2);
 
     configureRetention(base);
     const second = await runWithWorkspaceRuntimeStorage(runtime, () =>
@@ -700,5 +715,71 @@ describe('removed workspace retention claims', () => {
     );
     expect(second.removed).toContain(old.id);
     expect(fs.existsSync(old.worktreePath)).toBe(false);
+  }, 60_000);
+
+  it('preserves contested binding when a workspace joins between scope admission and cleanup lock', async () => {
+    const base = makeRetentionRepo(root, 'admission-window');
+    configureRetention(base);
+    const old = await makeRetainedSession(base, {
+      slug: 'admission-window-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(base, {
+      slug: 'admission-window-keep',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const lateWorkspace = makeRetentionRepo(root, 'admission-window-late');
+    const lateRuntime = {
+      ...lateWorkspace.runtime,
+      primary: false,
+    } as WorkspaceRuntime;
+    const runtime = { ...base.runtime, primary: true } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([runtime]);
+    const realAcquire = orphanCleanup.acquireWorktreeCleanupLock;
+    let joined = false;
+    vi.spyOn(orphanCleanup, 'acquireWorktreeCleanupLock').mockImplementation(
+      async (plan) => {
+        if (!joined && plan.sessionId === old.id) {
+          joined = true;
+          registry.add(lateRuntime);
+        }
+        return realAcquire(plan);
+      },
+    );
+    const writeSession = worktreeSessions.writeWorktreeSession;
+    let disabled = false;
+    vi.spyOn(worktreeSessions, 'writeWorktreeSession').mockImplementation(
+      async (filePath, session) => {
+        await writeSession(filePath, session);
+        if (
+          !disabled &&
+          filePath === old.sidecarPath &&
+          session.worktreeRemoved
+        ) {
+          disabled = true;
+          fs.writeFileSync(
+            path.join(base.repo, '.qwen', 'settings.json'),
+            JSON.stringify({ $version: 4, worktree: { maxRetained: 0 } }),
+          );
+        }
+      },
+    );
+
+    const first = await runWithWorkspaceRuntimeStorage(runtime, () =>
+      sweepWorktreeRetentionOnce(runtime, registry, coordinator),
+    );
+    expect(joined).toBe(true);
+    expect(disabled).toBe(true);
+    expect(first.removed).not.toContain(old.id);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    const after = await worktreeSessions.readWorktreeSessionStrict(
+      old.sidecarPath,
+    );
+    expect(after.state).toBe('valid');
+    if (after.state === 'valid') {
+      expect(after.session.worktreeRemoved).toBeDefined();
+    }
+    expect(snapshotFilesForSidecar(old.sidecarPath)).toHaveLength(2);
   }, 60_000);
 });

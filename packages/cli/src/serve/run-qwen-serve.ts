@@ -266,11 +266,11 @@ import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
 import { recoverBranchWorktreePreparations } from './branch-worktree-preparation.js';
 import type { ChannelManagementService } from './channel-management-service.js';
-import type {
-  WorkspaceManagementHandle,
-  WorkspaceRuntimeRemovalController,
-} from './routes/workspace-management.js';
-import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
+import {
+  hasPendingForgetClaimsForApp,
+  isWorktreeRetentionFlushError,
+  shutdownWorkspaceBridgesAndDrainRetention,
+} from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
   listenerMaxConnections,
@@ -11000,7 +11000,7 @@ async function runQwenServeImpl(
                 )?.();
                 const workspaceManagementHandle = appForCleanup?.locals?.[
                   'workspaceManagementHandle'
-                ] as WorkspaceManagementHandle | undefined;
+                ] as { sealAndWait?: () => Promise<void> } | undefined;
                 const sessionMaintenance = appForCleanup?.locals?.[
                   'sessionArchiveCoordinator'
                 ] as
@@ -11072,97 +11072,29 @@ async function runQwenServeImpl(
                   removeCurrentServePidfile();
                 }
                 await backgroundChannelStarter?.waitForSettlement();
-                const runtimeRemoval = appForCleanup?.locals?.[
-                  'workspaceRuntimeRemoval'
-                ] as WorkspaceRuntimeRemovalController | undefined;
-                const workspaceRegistry = appForCleanup?.locals?.[
-                  'workspaceRegistry'
-                ] as WorkspaceRegistry | undefined;
-                const managedRuntimeBridges = new Set<AcpSessionBridge>();
-                const bridgeShutdownErrors: unknown[] = [];
-                if (runtimeRemoval && workspaceRegistry) {
-                  const managedRuntimes = workspaceRegistry.listManaged();
-                  for (const workspaceRuntime of managedRuntimes) {
-                    managedRuntimeBridges.add(workspaceRuntime.bridge);
-                  }
-                  await Promise.all(
-                    managedRuntimes.map((workspaceRuntime) =>
-                      runtimeRemoval
-                        .disposeRuntime(workspaceRuntime, 'daemon_shutdown')
-                        .catch((err) => {
-                          bridgeShutdownErrors.push(err);
-                          daemonLog.error(
-                            'workspace runtime shutdown error',
-                            err instanceof Error ? err : null,
-                          );
-                          bridgeShutdownError =
-                            err instanceof Error ? err : new Error(String(err));
-                          try {
-                            workspaceRuntime.bridge.killAllSync();
-                          } catch {
-                            // Continue shutting down the remaining runtimes.
-                          }
-                        }),
-                    ),
-                  );
-                }
-                for (const bridgeForShutdown of getRuntimeBridgesForCleanup()) {
-                  if (managedRuntimeBridges.has(bridgeForShutdown)) continue;
-                  if (shutdownBridges.has(bridgeForShutdown)) continue;
-                  shutdownBridges.add(bridgeForShutdown);
-                  await bridgeForShutdown.shutdown().catch((err) => {
-                    shutdownBridges.delete(bridgeForShutdown);
-                    bridgeShutdownErrors.push(err);
-                    daemonLog.error(
-                      'bridge shutdown error',
-                      err instanceof Error ? err : null,
-                    );
-                    bridgeShutdownError =
-                      err instanceof Error ? err : new Error(String(err));
+                const shutdownError =
+                  await shutdownWorkspaceBridgesAndDrainRetention({
+                    locals: appForCleanup?.locals,
+                    runtimeBridges: getRuntimeBridgesForCleanup(),
+                    shutdownBridges,
+                    channelWorkerShutdownError,
+                    processRegistryShutdown,
+                    logError: (message, error) =>
+                      daemonLog.error(message, error),
                   });
-                }
-                if (channelWorkerShutdownError) {
-                  bridgeShutdownErrors.push(channelWorkerShutdownError);
-                }
-                const processRegistryError = await processRegistryShutdown;
-                if (processRegistryError) {
-                  daemonLog.error(
-                    'ACP process registry shutdown error',
-                    processRegistryError,
-                  );
-                  bridgeShutdownError ??= processRegistryError;
-                  bridgeShutdownErrors.push(processRegistryError);
-                }
-                const retentionDrainErrors =
-                  await workspaceManagementHandle?.finishDrain?.({
-                    bridgeShutdownErrors,
-                  });
-                const retentionFailure = retentionDrainErrors?.find(
-                  isWorktreeRetentionFlushError,
-                );
-                if (retentionFailure) throw retentionFailure;
-                if (retentionDrainErrors && retentionDrainErrors.length > 0) {
-                  const failure = retentionDrainErrors[0];
-                  bridgeShutdownError ??=
-                    failure instanceof Error
-                      ? failure
-                      : new Error(String(failure));
+                if (shutdownError) {
+                  bridgeShutdownError = shutdownError;
                 }
               })
               .then(
                 () => finish(),
                 (error: unknown) => {
-                  if (isWorktreeRetentionFlushError(error)) {
-                    closePromise = undefined;
-                    shuttingDown = false;
-                    rej(
-                      error instanceof Error ? error : new Error(String(error)),
-                    );
-                    return;
-                  }
-                  return finish(
-                    error instanceof Error ? error : new Error(String(error)),
-                  );
+                  const err =
+                    error instanceof Error ? error : new Error(String(error));
+                  if (!isWorktreeRetentionFlushError(error)) return finish(err);
+                  closePromise = undefined;
+                  shuttingDown = false;
+                  rej(err);
                 },
               );
           });
@@ -11172,12 +11104,8 @@ async function runQwenServeImpl(
       closeHost = handle.close;
       handle.close = async () => {
         await serveAppLifecycle.close({
-          deferCloseUntilDrain: () => {
-            const management = (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
-              'workspaceManagementHandle'
-            ] as WorkspaceManagementHandle | undefined;
-            return management?.hasPendingForgetClaims?.() === true;
-          },
+          deferCloseUntilDrain: () =>
+            hasPendingForgetClaimsForApp(runtimeApp ?? runtimeAppForCleanup),
         });
         removeDiscoveryRecord();
       };

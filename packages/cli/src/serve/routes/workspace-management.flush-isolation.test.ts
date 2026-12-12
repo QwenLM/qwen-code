@@ -152,4 +152,60 @@ describe('pending-forget flush isolation', () => {
       expect(retentionError.errors).toContain(shutdownError);
     }
   });
+
+  it('isolates pending-forget state per workspace-management instance', async () => {
+    const primaryA = makeRetentionRepo(root, 'primary-a');
+    const ownedA = makeRetentionRepo(root, 'owned-a');
+    const primaryB = makeRetentionRepo(root, 'primary-b');
+    const primaryRuntimeA = {
+      ...primaryA.runtime,
+      primary: true,
+    } as WorkspaceRuntime;
+    const runtimeA = {
+      ...ownedA.runtime,
+      primary: false,
+      removable: true,
+    } as WorkspaceRuntime;
+    const primaryRuntimeB = {
+      ...primaryB.runtime,
+      primary: true,
+    } as WorkspaceRuntime;
+    const registryA = createWorkspaceRegistry([primaryRuntimeA, runtimeA]);
+    const registryB = createWorkspaceRegistry([primaryRuntimeB]);
+    await makeRetainedSession(ownedA, { slug: 'isolated-app-a' });
+
+    const appA = express();
+    appA.use(express.json());
+    const handleA = registerWorkspaceManagementRoutes(appA, {
+      workspaceRegistry: registryA,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+      } as unknown as WorkspaceRegistrationStore,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+
+    const appB = express();
+    appB.use(express.json());
+    const handleB = registerWorkspaceManagementRoutes(appB, {
+      workspaceRegistry: registryB,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+
+    const forgotten = await request(appA).delete(
+      `/workspace-registrations/${workspaceRegistrationId(runtimeA.workspaceCwd)}`,
+    );
+    expect(forgotten.status).toBe(200);
+    expect(handleA.hasPendingForgetClaims?.()).toBe(true);
+    expect(handleB.hasPendingForgetClaims?.()).toBe(false);
+
+    const persisted = vi.spyOn(
+      claims,
+      'persistRemovedWorkspaceRetentionClaims',
+    );
+    const errorsB = await handleB.finishDrain?.({ bridgeShutdownErrors: [] });
+    expect(errorsB).toEqual([]);
+    expect(persisted).not.toHaveBeenCalled();
+  });
 });
