@@ -2852,6 +2852,36 @@ describe('gitPull with a dirty working tree', () => {
     expect(stashList(dir)).toEqual([]);
   });
 
+  it('keeps an index-only edit in the stash when upstream edits the same line', async () => {
+    const { dir } = upstreamAhead('a.txt');
+    write(dir, { 'a.txt': 'staged\n' });
+    git(dir, 'add', 'a.txt');
+    git(dir, 'restore', '--source=HEAD', '--worktree', 'a.txt');
+
+    const result = await pullOk(dir, { stash: true });
+
+    expect(result.stashRestoreConflict).toBe(true);
+    const sha = git(dir, 'rev-parse', 'refs/stash').trim();
+    expect(result.stashSha).toBe(sha);
+    expect(git(dir, 'show', `${sha}^2:a.txt`)).toBe('staged\n');
+    expect(read(dir, 'a.txt')).toBe('remote\n');
+  });
+
+  it('restores staged whitespace independently of the working file', async () => {
+    const { dir } = upstreamAhead();
+    git(dir, 'config', 'apply.whitespace', 'fix');
+    write(dir, { 'a.txt': 'staged   \n' });
+    git(dir, 'add', 'a.txt');
+    git(dir, 'restore', '--source=HEAD', '--worktree', 'a.txt');
+
+    await pullOk(dir, { stash: true });
+
+    expect(git(dir, 'show', ':a.txt')).toBe('staged   \n');
+    expect(read(dir, 'a.txt')).toBe('one\n');
+    expect(git(dir, 'config', 'apply.whitespace').trim()).toBe('fix');
+    expect(stashList(dir)).toEqual([]);
+  });
+
   it('stash pull with nothing to stash is a plain pull', async () => {
     const { dir } = upstreamAhead();
 

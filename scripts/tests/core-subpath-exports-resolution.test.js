@@ -292,6 +292,8 @@ describe('sdk-routed core subpaths bundle from the core src tree', () => {
 // packages/serve/tsconfig.json per importing file.
 const expectedServeSrcTargets = {
   ...expectedSrcTargets,
+  '@qwen-code/qwen-code-core/agents/session-agents/contract.js':
+    'packages/core/src/agents/session-agents/contract.ts',
   '@qwen-code/qwen-code-core/config/storage.js':
     'packages/core/src/config/storage.ts',
   '@qwen-code/qwen-code-core/memory/import-budget.js':
@@ -316,6 +318,10 @@ const expectedServeSrcTargets = {
     'packages/core/src/services/cronTasksFile.ts',
   '@qwen-code/qwen-code-core/utils/auth-type.js':
     'packages/core/src/utils/auth-type.ts',
+  '@qwen-code/qwen-code-core/utils/debugLogger.js':
+    'packages/core/src/utils/debugLogger.ts',
+  '@qwen-code/qwen-code-core/utils/input-history.js':
+    'packages/core/src/utils/input-history.ts',
   '@qwen-code/qwen-code-core/utils/terminalSafe.js':
     'packages/core/src/utils/terminalSafe.ts',
 };
