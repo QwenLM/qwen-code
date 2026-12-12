@@ -173,6 +173,15 @@
   max-width: 100%;
 }
 
+.tableStreaming {
+  table-layout: fixed;
+}
+
+.tableStreaming th,
+.tableStreaming td {
+  overflow-wrap: anywhere;
+}
+
 .table th,
 .table td {
   border: 1px solid var(--border);

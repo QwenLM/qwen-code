@@ -129,6 +129,38 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
+  test('resizes a flexible column wider than the manual cap without snapping back', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B |\n| --- | --- |\n| x | ${'X'.repeat(200)} |`,
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const handle = page.getByRole('separator', {
+      name: 'Resize B',
+      exact: true,
+    });
+    const header = page.locator('th').filter({ has: handle });
+    const width = () =>
+      header.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const initial = await width();
+    expect(initial).toBeGreaterThan(640);
+    await expect(handle).toHaveAttribute('aria-valuenow', String(initial));
+    await expect(handle).toHaveAttribute('aria-valuemax', String(initial));
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y);
+    await page.mouse.up();
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowRight');
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(initial - 16);
+  });
+
   test('keeps the sort button clickable while a cell tooltip is open @smoke', async ({
     page,
   }, testInfo) => {
@@ -234,7 +266,7 @@ test.describe('enhanced table fullscreen', () => {
     await fullscreen.scrollIntoViewIfNeeded();
     const chatTop = await chat.evaluate((element) => element.scrollTop);
     await scroller.evaluate((element) => {
-      element.scrollLeft = 240;
+      element.scrollLeft = 180;
       element.scrollTop = 300;
     });
     const before = await scroller.evaluate((element) => ({
@@ -271,18 +303,26 @@ test.describe('enhanced table fullscreen', () => {
         ),
       )
       .toBe(true);
-    await scroller.evaluate((element) => {
-      element.scrollLeft = 280;
+    // Measure the reachable extent explicitly so the assertion pins the
+    // table's real overflow rather than any maximum above the precondition.
+    const maxScrollLeft = await scroller.evaluate(
+      (element) => element.scrollWidth - element.clientWidth,
+    );
+    expect(maxScrollLeft).toBeGreaterThanOrEqual(before.left);
+    const after = await scroller.evaluate((element) => {
+      element.scrollLeft = Math.min(
+        280,
+        element.scrollWidth - element.clientWidth,
+      );
       element.scrollTop = 350;
+      return {
+        left: element.scrollLeft,
+        top: element.scrollTop,
+      };
     });
-    await expect
-      .poll(() =>
-        scroller.evaluate((element) => ({
-          left: element.scrollLeft,
-          top: element.scrollTop,
-        })),
-      )
-      .toEqual({ left: 280, top: 350 });
+    expect(after.left).toBe(Math.min(280, maxScrollLeft));
+    expect(after.left).toBeGreaterThan(before.left);
+    expect(after.top).toBe(350);
     await page.screenshot({
       path: testInfo.outputPath('table-fullscreen-light.png'),
     });
@@ -296,7 +336,7 @@ test.describe('enhanced table fullscreen', () => {
           top: element.scrollTop,
         })),
       )
-      .toEqual({ left: 280, top: 350 });
+      .toEqual(after);
     await expect
       .poll(() => chat.evaluate((element) => element.scrollTop))
       .toBe(chatTop);
