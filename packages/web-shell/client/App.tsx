@@ -246,7 +246,10 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
-import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
+import {
+  resolveParentNavigationWorkspaceFacts,
+  useHeaderParentSession,
+} from './components/sidebar/SessionTreeControls';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -26560,13 +26563,21 @@ export function App({
     closeArtifactPanel,
     openArtifactsListPanel,
   });
+  const headerWorkspaceFacts = resolveParentNavigationWorkspaceFacts({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+  });
   const headerParentSession = useHeaderParentSession({
     enabled: mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
     connection,
     currentSessionSummary,
     client: workspace.client,
+    // The sidebar and overview resolve the same inputs through this helper.
+    workspaces,
+    ...headerWorkspaceFacts,
     lockedWorkspaceCwd,
-    ordinaryWorkspaces,
     onOpen: (id, cwd, n) => loadSidebarSession(id, cwd, undefined, n),
     onError: (err) => reportError(err, 'Failed to open session'),
   });

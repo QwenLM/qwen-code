@@ -380,8 +380,9 @@ describe('WorkspaceSection session tree enhancements', () => {
   it('measures editingSessionId reveal in root space when an expanded root pushes the edited row index past 5', async () => {
     // Root 0 is pre-expanded with 5 children, so Root 2 has flattened row
     // index 7 (>= 5) while its root index is only 2 (< 5). Editing Root 2 must
-    // NOT blow open the preview limit to show Root 5.
-    writeSessionTreeExpanded(secondaryWorkspace.cwd, new Set(['r-0']));
+    // NOT blow open the preview limit to show Root 5. The section keys tree
+    // expansion by `storageKey ?? workspace.id`, not by cwd.
+    writeSessionTreeExpanded(secondaryWorkspace.id, new Set(['r-0']));
     const children = Array.from({ length: 5 }, (_, i) => ({
       sessionId: `c-0-${i}`,
       workspaceCwd: secondaryWorkspace.cwd,
@@ -418,8 +419,103 @@ describe('WorkspaceSection session tree enhancements', () => {
     await flush();
 
     // Root 2 is already within root limit 5, so Root 5 stays hidden behind Show 1 more.
+    expect(container.querySelector('[data-session-id="c-0-0"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="r-2"]')).not.toBeNull();
     expect(container.querySelector('[data-session-id="r-5"]')).toBeNull();
     expect(container.textContent).toContain('Show 1 more');
+  });
+
+  it('includes the expanded children of an in-preview parent in the select-all batch and keeps hidden roots out', async () => {
+    const stamp = (day: number) =>
+      new Date(Date.UTC(2026, 0, day)).toISOString();
+    const row = (
+      sessionId: string,
+      displayName: string,
+      day: number,
+      parentSessionId?: string,
+    ) =>
+      ({
+        sessionId,
+        workspaceCwd: secondaryWorkspace.cwd,
+        displayName,
+        ...(parentSessionId ? { parentSessionId } : {}),
+        sourceType: 'default',
+        updatedAt: stamp(day),
+      }) as DaemonSessionSummary;
+    // Six roots: the preview admits the first five, and r-0 is stored expanded
+    // with two children, so seven rows are visible while r-5 hides behind
+    // "Show 1 more".
+    const sessions = [
+      row('r-0', 'Root 0', 20),
+      row('c-0a', 'Child A', 19, 'r-0'),
+      row('c-0b', 'Child B', 18, 'r-0'),
+      ...Array.from({ length: 5 }, (_, index) =>
+        row(`r-${index + 1}`, `Root ${index + 1}`, 17 - index),
+      ),
+    ];
+    writeSessionTreeExpanded(secondaryWorkspace.id, new Set(['r-0']));
+    const onToggleAll = vi.fn();
+    const selectionToggle = {
+      isSelectable: () => true,
+      isSelected: () => false,
+      onToggleAll,
+      selectAllLabel: 'Select all',
+      deselectAllLabel: 'Deselect all',
+      selectAllAriaLabel: 'Select all sessions in workspace',
+      deselectAllAriaLabel: 'Deselect all sessions in workspace',
+    };
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceSection
+            workspace={secondaryWorkspace}
+            client={makeClient(sessions)}
+            reloadToken={0}
+            expanded
+            sourceType="default"
+            renderSession={makeTreeRow}
+            selectionToggle={selectionToggle}
+            onError={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain('Show 1 more');
+
+    const selectAll = () =>
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            'button[aria-label="Select all sessions in workspace"]',
+          )!
+          .click();
+      });
+    const batchIds = (call: number) =>
+      onToggleAll.mock.calls[call]![0].map(
+        (session: DaemonSessionSummary) => session.sessionId,
+      );
+
+    selectAll();
+    expect(onToggleAll.mock.calls[0]![1]).toBe(true);
+    expect(batchIds(0)).toEqual([
+      'r-0',
+      'c-0a',
+      'c-0b',
+      'r-1',
+      'r-2',
+      'r-3',
+      'r-4',
+    ]);
+
+    // Collapsing the parent drops only its children from the batch.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[aria-label="toggle r-0"]')!
+        .click();
+    });
+    await flush();
+    selectAll();
+    expect(batchIds(1)).toEqual(['r-0', 'r-1', 'r-2', 'r-3', 'r-4']);
   });
 });

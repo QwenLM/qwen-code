@@ -2,7 +2,11 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { I18nProvider, getTranslator } from '../../i18n';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
@@ -21,6 +25,19 @@ import {
   readSessionTreeExpanded,
   writeSessionTreeExpanded,
 } from './sessionTree';
+
+function ws(cwd: string, trusted = true): DaemonWorkspaceCapability {
+  return { id: cwd, cwd, primary: false, trusted };
+}
+
+/** Scope facts of an advertised daemon, exactly as the app passes them. */
+function advertised(workspaces: readonly DaemonWorkspaceCapability[]) {
+  return {
+    workspaces,
+    workspaceCatalogAdvertised: true,
+    primaryWorkspaceCwd: '/ws-a',
+  };
+}
 
 function makeSession(
   sessionId: string,
@@ -226,10 +243,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -248,10 +262,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-a',
       client,
       lockedWorkspaceCwd: '/ws-a',
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen: onOpenLockedSame,
     });
@@ -268,10 +279,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: '/ws-b',
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -290,10 +298,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: false },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a', false), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -318,7 +323,7 @@ describe('resolveHeaderParentSession', () => {
           workspaceCwd: '/ws-b',
           client,
           lockedWorkspaceCwd: undefined,
-          ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+          ...advertised([ws('/ws-a')]),
           t,
           onOpen,
         }),
@@ -334,10 +339,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-b',
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [
-        { cwd: '/ws-a', trusted: true },
-        { cwd: '/ws-b', trusted: true },
-      ],
+      ...advertised([ws('/ws-a'), ws('/ws-b')]),
       t,
       onOpen,
     });
@@ -359,7 +361,7 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-a',
       client: undefined,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+      ...advertised([ws('/ws-a')]),
       t,
       onOpen,
     });
@@ -383,7 +385,7 @@ describe('resolveHeaderParentSession', () => {
         workspaceCwd: '/ws-a',
         client: undefined,
         lockedWorkspaceCwd: undefined,
-        ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+        ...advertised([ws('/ws-a')]),
         t,
         onOpen: vi.fn(),
       }),
@@ -425,7 +427,7 @@ describe('resolveHeaderParentSession', () => {
             client,
             lockedWorkspaceCwd: undefined,
             // /ws-unknown is absent from the advertised catalog.
-            ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+            ...advertised([ws('/ws-a')]),
             t,
             onOpen: vi.fn(),
           }),
@@ -453,7 +455,9 @@ describe('resolveHeaderParentSession', () => {
       workspaceCwd: '/ws-a',
       client: undefined,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: [],
+      workspaces: [],
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/ws-a',
       t,
       onOpen,
     });
@@ -793,7 +797,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
     | undefined;
   const stableConnectionA = { sessionId: 'child-a', workspaceCwd: '/ws-a' };
   const stableConnectionB = { sessionId: 'child-b', workspaceCwd: '/ws-a' };
-  const stableWorkspaces = [{ cwd: '/ws-a', trusted: true }];
+  const stableWorkspaces = [ws('/ws-a')];
 
   function HeaderHarness({
     connection = stableConnectionA,
@@ -818,7 +822,7 @@ describe('useHeaderParentSession memo stability, invalidation, and error handlin
       currentSessionSummary: summary,
       client,
       lockedWorkspaceCwd: undefined,
-      ordinaryWorkspaces: stableWorkspaces,
+      ...advertised(stableWorkspaces),
       onOpen,
       onError,
     });

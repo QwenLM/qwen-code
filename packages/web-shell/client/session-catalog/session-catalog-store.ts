@@ -93,6 +93,22 @@ export interface StagedWorkspaceSessionCatalog {
   complete: boolean;
 }
 
+interface PeekCandidate {
+  /** Source entry retained for its commit-sequence and health rank. */
+  entry: CatalogEntry;
+  summary: DaemonSessionSummary;
+}
+
+/**
+ * sessionId index over every cached page. Validated by snapshot identity on
+ * each peek, so whichever code path replaces a snapshot or adds/removes an
+ * entry invalidates it without a version counter.
+ */
+interface PeekIndex {
+  sources: Array<{ entry: CatalogEntry; snapshot: SessionCatalogSnapshot }>;
+  bySessionId: Map<string, PeekCandidate[]>;
+}
+
 const PRIORITY: Record<RequestPriority, number> = {
   interactive: 0,
   initial: 1,
@@ -215,6 +231,7 @@ function getPollInterval(entry: CatalogEntry): number | undefined {
 
 export class SessionCatalogStore {
   private readonly entries = new Map<string, CatalogEntry>();
+  private peekIndex: PeekIndex | null = null;
   /**
    * Prompt-derived titles for sessions whose rename has not landed yet.
    * Applied to every published page so periodic and in-flight catalog reads
@@ -359,21 +376,21 @@ export class SessionCatalogStore {
         (candidate.healthy !== best.healthy
           ? candidate.healthy
           : candidate.updatedAt >= best.updatedAt));
-    for (const entry of this.entries.values()) {
-      const entryCwd = entry.query.workspaceCwd;
-      const candidate = entry.snapshot.page?.sessions.find(
-        (session) =>
-          session.sessionId === sessionId &&
-          (!session.workspaceCwd || session.workspaceCwd === entryCwd),
-      );
-      if (!candidate) continue;
+    for (const candidate of this.peekIndexFor().get(sessionId) ?? []) {
+      const { entry, summary } = candidate;
       const ranked: Ranked = {
-        summary: candidate,
+        summary,
+        // The entry remains the source of truth for ranking mutations: its
+        // snapshot is checked for replacement by the index guard, while
+        // lastCommittedSeq is always read at this exact moment.
         healthy: entry.snapshot.error === undefined,
         commitSeq: entry.lastCommittedSeq ?? 0,
         updatedAt: entry.snapshot.updatedAt ?? 0,
       };
-      if (preferredWorkspaceCwd && entryCwd === preferredWorkspaceCwd) {
+      if (
+        preferredWorkspaceCwd &&
+        entry.query.workspaceCwd === preferredWorkspaceCwd
+      ) {
         if (outranks(ranked, preferred)) preferred = ranked;
       } else if (outranks(ranked, fallback)) {
         fallback = ranked;
@@ -400,6 +417,49 @@ export class SessionCatalogStore {
         this.workspacePageListeners.delete(workspaceCwd);
       }
     };
+  }
+
+  /**
+   * Returns the current sessionId index, rebuilding it when any entry's
+   * snapshot object was replaced since the last build. Candidates keep entry
+   * insertion order and first-match order within a page, which is the order
+   * the `>=` tie-breaks in `peekSessionSummary` rely on.
+   */
+  private peekIndexFor(): Map<string, PeekCandidate[]> {
+    const index = this.peekIndex;
+    if (index && index.sources.length === this.entries.size) {
+      let current = true;
+      for (const source of index.sources) {
+        if (
+          this.entries.get(source.entry.key) !== source.entry ||
+          source.entry.snapshot !== source.snapshot
+        ) {
+          current = false;
+          break;
+        }
+      }
+      if (current) return index.bySessionId;
+    }
+    const sources: PeekIndex['sources'] = [];
+    const bySessionId = new Map<string, PeekCandidate[]>();
+    for (const entry of this.entries.values()) {
+      sources.push({ entry, snapshot: entry.snapshot });
+      const entryCwd = entry.query.workspaceCwd;
+      const seen = new Set<string>();
+      for (const session of entry.snapshot.page?.sessions ?? []) {
+        if (session.workspaceCwd && session.workspaceCwd !== entryCwd) {
+          continue;
+        }
+        if (seen.has(session.sessionId)) continue;
+        seen.add(session.sessionId);
+        const candidate = { entry, summary: session };
+        const candidates = bySessionId.get(session.sessionId);
+        if (candidates) candidates.push(candidate);
+        else bySessionId.set(session.sessionId, [candidate]);
+      }
+    }
+    this.peekIndex = { sources, bySessionId };
+    return bySessionId;
   }
 
   getEmptySnapshot(): SessionCatalogSnapshot {
@@ -1348,6 +1408,7 @@ export class SessionCatalogStore {
     this.liveSessionObservationListeners.clear();
     this.workspacePageListeners.clear();
     this.entries.clear();
+    this.peekIndex = null;
     this.queue.length = 0;
     this.removeVisibilityListener();
     if (hadLiveStateUsers) this.notifyWorkspaceLiveStateListeners();
@@ -1862,6 +1923,9 @@ export class SessionCatalogStore {
         return;
       }
       this.entries.delete(entry.key);
+      // Drop the index too: it is the last reference keeping the evicted
+      // page's summaries alive between this cleanup and the next peek.
+      this.peekIndex = null;
     }, SESSION_CATALOG_RETENTION_MS);
   }
 
