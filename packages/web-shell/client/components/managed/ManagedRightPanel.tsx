@@ -15,6 +15,7 @@ import {
 } from 'react';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
 import { languageDirection, useI18n } from '../../i18n';
+import { managedTrajectoryContribution } from '../../trajectory/managed-trajectory-contribution';
 import {
   RightPanelShell,
   type RightPanelEmptyAction,
@@ -125,8 +126,11 @@ export function ManagedRightPanel({
         ),
       },
       // S3–S8: add one contribution per slice here, from its own module.
+      ...(typeof provider.getTranscript === 'function'
+        ? [managedTrajectoryContribution(t)]
+        : []),
     ],
-    [t],
+    [t, provider],
   );
 
   const openTab = useCallback(
