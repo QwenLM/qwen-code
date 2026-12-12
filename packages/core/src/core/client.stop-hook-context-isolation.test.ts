@@ -339,4 +339,117 @@ describe('LlmClient Stop hook contextUsage isolation', () => {
     expect(chat.peekLastPromptTokenCount(true)).toBe(6_000);
     expect(uiTelemetryService.getLastPromptTokenCount()).toBe(99_999);
   });
+
+  it('keeps per-turn usage on the Stop-hook continuation that follows an override turn', async () => {
+    const config = new Config({
+      sessionId: 'session-stop-override-continuation',
+      cwd: tempDir,
+      targetDir: tempDir,
+      model: 'primary-model',
+      approvalMode: ApprovalMode.YOLO,
+      debugMode: false,
+      chatRecording: false,
+      usageStatisticsEnabled: false,
+      fileCheckpointingEnabled: false,
+      disableAllHooks: false,
+      overrideExtensions: [],
+    });
+
+    vi.spyOn(config, 'getContentGeneratorConfig').mockReturnValue({
+      model: 'primary-model',
+      contextWindowSize: 200_000,
+    });
+    vi.spyOn(config, 'hasHooksForEvent').mockImplementation(
+      (eventName) => eventName === 'Stop',
+    );
+
+    // The continuation is a fresh send whose options carry no modelOverride,
+    // so its own request must repopulate the active route the hook reads.
+    const stopRequests: HookExecutionRequest[] = [];
+    const mockMessageBus = {
+      request: vi.fn(async (req: HookExecutionRequest) => {
+        if (req.type === MessageBusType.HOOK_EXECUTION_REQUEST) {
+          stopRequests.push(req);
+        }
+        return {
+          type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+          correlationId: `corr-cont-${stopRequests.length}`,
+          success: true,
+          stopHookCount: 1,
+          ...(stopRequests.length === 1
+            ? {
+                output: {
+                  hookSpecificOutput: {
+                    hookEventName: 'Stop',
+                    additionalContext: 'Run the tests before finishing.',
+                  },
+                },
+              }
+            : {}),
+        };
+      }),
+    } as unknown as MessageBus;
+    vi.spyOn(config, 'getMessageBus').mockReturnValue(mockMessageBus);
+
+    let callIndex = 0;
+    const fakeGenerator = {
+      generateContentStream: vi.fn(async () => {
+        callIndex += 1;
+        const promptTokenCount = callIndex === 1 ? 5_000 : 6_000;
+        async function* stream(): AsyncGenerator<GenerateContentResponse> {
+          yield {
+            candidates: [
+              {
+                content: {
+                  role: 'model',
+                  parts: [{ text: `reply-${callIndex}` }],
+                },
+                finishReason: 'STOP',
+              },
+            ],
+            usageMetadata: {
+              promptTokenCount,
+              candidatesTokenCount: 10,
+              totalTokenCount: promptTokenCount + 10,
+            },
+          } as unknown as GenerateContentResponse;
+          uiTelemetryService.setLastPromptTokenCount(99_999);
+        }
+        return stream();
+      }),
+      generateContent: vi.fn(),
+      countTokens: vi.fn(async () => ({ totalTokens: 0 })),
+      embedContent: vi.fn(),
+    } as unknown as ContentGenerator;
+
+    vi.spyOn(config, 'getContentGenerator').mockReturnValue(fakeGenerator);
+    const chat = new LlmChat(config, {}, [], undefined, uiTelemetryService);
+    const client = new LlmClient(config);
+    client['chat'] = chat;
+
+    const stream = client.sendMessageStream(
+      [{ text: 'inspect image' }],
+      new AbortController().signal,
+      'prompt-override-continuation',
+      {
+        type: SendMessageType.UserQuery,
+        modelOverride: 'vision-override-model',
+      },
+    );
+    while (!(await stream.next()).done) {
+      // Drain both the override turn and its Stop-hook continuation.
+    }
+
+    expect(stopRequests).toHaveLength(2);
+    expect(stopRequests[0]!.input).toMatchObject({
+      input_tokens: 5_000,
+      context_usage: 5_000 / 200_000,
+    });
+    expect(stopRequests[1]!.input).toMatchObject({
+      stop_hook_active: true,
+      input_tokens: 6_000,
+      context_usage: 6_000 / 200_000,
+    });
+    expect(uiTelemetryService.getLastPromptTokenCount()).toBe(99_999);
+  });
 });
