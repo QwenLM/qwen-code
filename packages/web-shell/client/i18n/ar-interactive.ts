@@ -2107,6 +2107,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionDisplay': 'خيارات العرض',
   'sidebar.sortBy': 'الفرز حسب',
   'sidebar.sortActivity': 'النشاط الأخير',
+  'sidebar.sortCreated': 'تاريخ الإنشاء',
   'sidebar.sortQuestion': 'آخر سؤال',
   'sidebar.workspaceFilter': 'مساحة العمل',
   'sidebar.filterAll': 'الكل',
