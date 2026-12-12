@@ -3118,6 +3118,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.insertTip': 'Insert into the current turn',
   'queue.insertCommandDisabled': 'Commands cannot be inserted mid-turn',
   'queue.sendNow': 'Send now',
+  'queue.sendAll': 'Send all now',
+  'queue.thisTurn': 'This turn',
+  'queue.midTurnCount': (v) => `${v?.count} queued for this turn`,
   'queue.sendNowTip':
     'Send queued messages now. May interrupt the current response or tools. Eligible shell commands continue in the background.',
   'queue.sendNowFailed': 'Failed to send queued messages now',

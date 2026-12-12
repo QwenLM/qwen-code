@@ -1403,7 +1403,7 @@ describe('multi-workspace session dispatch', () => {
         workflowsEnabled: false,
       },
     ]);
-    expect(res.body.limits.maxSessionsPerWorkspace).toBe(32);
+    expect(res.body.limits.maxSessionsPerWorkspace).toBe(128);
     expect(res.body.limits.maxTotalSessions).toBeNull();
   });
 

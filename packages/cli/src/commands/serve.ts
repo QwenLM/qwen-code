@@ -438,7 +438,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Cap on concurrent live sessions. New spawn requests beyond this return 503; ' +
           'attach to existing sessions still works. Set to 0 to disable. ' +
-          'Defaults to 32, or to the serve.maxSessions setting (user, system, and ' +
+          'Defaults to 128, or to the serve.maxSessions setting (user, system, and ' +
           'system-defaults scopes only); the flag wins when passed.',
       })
       .option('max-total-sessions', {

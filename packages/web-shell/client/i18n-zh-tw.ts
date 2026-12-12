@@ -2960,6 +2960,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'queue.insertTip': '插入當前回合',
   'queue.insertCommandDisabled': '命令不能插入當前回合',
   'queue.sendNow': '立即傳送',
+  'queue.sendAll': '全部傳送',
+  'queue.thisTurn': '本輪',
+  'queue.midTurnCount': (v) => `本輪有 ${v?.count} 則訊息排隊中`,
   'queue.sendNowTip':
     '立即傳送排隊的訊息。可能中斷目前的回覆或工具呼叫。可轉到背景的 shell 命令會繼續執行。',
   'queue.sendNowFailed': '立即傳送排隊訊息失敗',
