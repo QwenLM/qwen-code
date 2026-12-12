@@ -40,11 +40,11 @@ export function analyzeTrajectory(rows: readonly TrajectoryRow[] = []) {
     if (row.kind === 'request') {
       const label = `#${row.requestIndex ?? '?'}`;
       const input =
-        row.missingUsage === 'input'
+        row.missingUsage === 'input' || row.missingUsage === 'both'
           ? undefined
           : count(row.usage?.inputTokens);
       const output =
-        row.missingUsage === 'output'
+        row.missingUsage === 'output' || row.missingUsage === 'both'
           ? undefined
           : count(row.usage?.outputTokens);
       tokens.push({
@@ -57,7 +57,14 @@ export function analyzeTrajectory(rows: readonly TrajectoryRow[] = []) {
       });
       context.push({ key, label, value: input });
       const ms = row.timing.ttftMs;
-      if (ms !== undefined && Number.isFinite(ms) && ms >= 5000) {
+      // A first-token wait longer than the whole request is contradictory; the
+      // slow-call filter drops it, so the insight must not claim it either.
+      if (
+        ms !== undefined &&
+        Number.isFinite(ms) &&
+        ms >= 5000 &&
+        ms <= row.timing.durationMs
+      ) {
         insights.push({ key, kind: 'first', evidence: `${label} · ${ms} ms` });
       }
       if (

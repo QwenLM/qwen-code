@@ -26883,13 +26883,17 @@ export function App({
           locate: (row) => {
             if (currentSessionIdRef.current !== trajectorySession) return false;
             const hit = chatTarget(messagesRef.current, row);
-            if (
-              !hit ||
-              !messageListRef.current?.scrollToMessage(hit.id, hit.callId)
-            )
-              return false;
+            if (!hit) return false;
+            // Give the transcript its width back before measuring: a scroll
+            // taken while the panel still covers the list lands at an offset
+            // that is wrong once the layout settles.
             if (useFloatingArtifactPanel) closeArtifactPanel();
             else setArtifactPanelFullscreen(false);
+            const session = trajectorySession;
+            requestAnimationFrame(() => {
+              if (currentSessionIdRef.current !== session) return;
+              messageListRef.current?.scrollToMessage(hit.id, hit.callId);
+            });
             return true;
           },
         }

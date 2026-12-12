@@ -1356,19 +1356,29 @@ export function TrajectoryPanel({
   }, [selectedKey]);
   const consumed = useRef<TrajectoryNavigation['target']>(undefined);
   useEffect(() => {
+    // A failed first read leaves no rows to search. Consuming the target there
+    // would spend the jump on an empty window and leave the retry with nothing
+    // to select, so the target waits for records instead.
     if (
       !navigation?.target ||
       navigation.target === consumed.current ||
-      (status !== 'ready' && status !== 'error')
+      status !== 'ready' ||
+      !trajectory?.rows.length
     )
       return;
     consumed.current = navigation.target;
-    const key = trajectoryTarget(trajectory?.rows ?? [], navigation.target);
+    const key = trajectoryTarget(trajectory.rows, navigation.target);
     navigation.consume();
     setInspectorOpen(false);
     setMissingTarget(!key);
     if (key) selectSpan(key);
-    else setSelectedKey(undefined);
+    else {
+      setSelectedKey(undefined);
+      // The docked inspector renders in place of the table on a narrow panel;
+      // leaving an execution selected would keep the list inert with no way
+      // back after a jump that matched nothing.
+      setExecutionSelection(undefined);
+    }
   }, [navigation, status, trajectory, selectSpan]);
 
   useLayoutEffect(() => {

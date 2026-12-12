@@ -41,7 +41,7 @@ export type TrajectoryEntry =
   | {
       kind: 'usage';
       usage: DaemonTurnUsage;
-      missingUsage?: 'input' | 'output';
+      missingUsage?: 'input' | 'output' | 'both';
     };
 
 /**
@@ -96,7 +96,7 @@ export interface TrajectoryRequestRow extends TrajectoryRowBase {
   model?: string;
   /** Folded from the round's assistant block; absent when none carried it. */
   usage?: DaemonTurnUsage;
-  missingUsage?: 'input' | 'output';
+  missingUsage?: 'input' | 'output' | 'both';
   recordId?: string;
   executionId?: string;
   responseId?: string;

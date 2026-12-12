@@ -943,6 +943,27 @@ export function TrajectoryDetail({
                   <summary className={styles.sectionTitle}>
                     <ChevronRightIcon size={13} aria-hidden="true" />
                     {section.label}
+                    {(section.text !== undefined ||
+                      section.diff !== undefined) && (
+                      <button
+                        type="button"
+                        className={styles.iconButton}
+                        aria-label={t('trajectory.detail.copySection', {
+                          section: section.label,
+                        })}
+                        title={t('trajectory.detail.copySection', {
+                          section: section.label,
+                        })}
+                        onClick={(event) => {
+                          // A summary toggles its details on any inner click.
+                          event.preventDefault();
+                          event.stopPropagation();
+                          void copy(sectionText(section));
+                        }}
+                      >
+                        <CopyIcon size={13} aria-hidden="true" />
+                      </button>
+                    )}
                   </summary>
                   {sectionBody(section)}
                 </details>

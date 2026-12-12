@@ -11,7 +11,9 @@ import type {
 import type { TrajectoryRow, TrajectoryToolRow } from './types';
 import type { TrajectoryPageLoader } from './useTrajectoryWindow';
 
-export type ChatTarget = { callId: string } | { records: readonly string[] };
+export type ChatTarget =
+  | { callId: string; records?: readonly string[] }
+  | { records: readonly string[] };
 
 export interface TrajectoryNavigation {
   sessionId: string;
@@ -28,6 +30,20 @@ function intersects(
   return ids?.some((id) => id.trim() && records.includes(id));
 }
 
+/**
+ * A call id is only unique within the window that produced it: two loaded
+ * windows can each carry one `call_1`. When both sides know their persisted
+ * records, differing records mean different occurrences, not a match. A side
+ * with no records (older transcripts) falls back to the id alone.
+ */
+function sameOccurrence(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+) {
+  if (!left?.length || !right?.length) return true;
+  return intersects(left, right as string[]);
+}
+
 export function trajectoryTarget(
   rows: readonly TrajectoryRow[],
   target: ChatTarget,
@@ -36,7 +52,8 @@ export function trajectoryTarget(
     'callId' in target
       ? row.kind === 'tool' &&
         target.callId.trim() &&
-        row.block.toolCallId === target.callId
+        row.block.toolCallId === target.callId &&
+        sameOccurrence(row.block.sourceRecordIds, target.records)
       : row.kind === 'message' &&
         !row.thought &&
         intersects(row.block.sourceRecordIds, target.records),
@@ -57,7 +74,10 @@ export function chatTarget(
       tool.subTools?.forEach((child) => visit(child, id));
     }
     for (const message of messages) {
-      if (message.role === 'tool_group')
+      if (
+        message.role === 'tool_group' &&
+        sameOccurrence(message.sourceRecordIds, row.block.sourceRecordIds)
+      )
         message.tools.forEach((tool) => visit(tool, message.id));
     }
     return matches.length === 1 ? { id: matches[0]!, callId } : undefined;

@@ -44,6 +44,8 @@ export const TRAJECTORY_WINDOW_MESSAGES_EN: Record<string, WindowMessage> = {
     'Timed intervals only. Overlaps count once per category; do not add categories.',
   'trajectory.summary.usage': (v) =>
     `Main requests reporting tokens: ${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `Reported input: ${v?.input} · output: ${v?.output} · both: ${v?.complete}. Each total sums only its reporting requests; the token ranking uses the ${v?.complete} reporting both.`,
   'trajectory.summary.io': 'Input / output / cached input',
   'trajectory.summary.longest': 'Longest calls',
   'trajectory.summary.mostTokens': 'Most tokens · input + output',
@@ -150,6 +152,8 @@ export const TRAJECTORY_WINDOW_MESSAGES_ZH: Record<string, WindowMessage> = {
   'trajectory.summary.coverage':
     '仅统计起止时间已知的区间。每类内重叠只计一次，类别间不可相加。',
   'trajectory.summary.usage': (v) => `上报 Token 的主会话请求：${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `上报输入：${v?.input} · 输出：${v?.output} · 两者都有：${v?.complete}。每项总计只累加上报该项的请求；Token 排行只取两者都上报的 ${v?.complete} 次。`,
   'trajectory.summary.io': '输入 / 输出 / 其中缓存输入',
   'trajectory.summary.longest': '耗时排行',
   'trajectory.summary.mostTokens': 'Token 排行 · 输入 + 输出',
@@ -257,6 +261,8 @@ export const TRAJECTORY_WINDOW_MESSAGES_RU: Record<string, WindowMessage> = {
     'Только известные интервалы. Пересечения внутри категории учтены один раз. Не складывайте категории.',
   'trajectory.summary.usage': (v) =>
     `Запросы основной сессии с данными о токенах: ${v?.count}`,
+  'trajectory.summary.partialUsage': (v) =>
+    `Сообщено ввода: ${v?.input} · вывода: ${v?.output} · обоих: ${v?.complete}. Каждая сумма учитывает только сообщившие запросы; рейтинг токенов берёт ${v?.complete} с обоими.`,
   'trajectory.summary.io': 'Ввод / вывод / из них ввод из кэша',
   'trajectory.summary.longest': 'Самые долгие вызовы',
   'trajectory.summary.mostTokens': 'Больше всего токенов · ввод + вывод',

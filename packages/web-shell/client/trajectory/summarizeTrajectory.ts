@@ -29,8 +29,21 @@ export interface TrajectorySummary {
   plottedCount: number;
   missingStartCount: number;
   missingTimingCount: number;
-  /** Main-session requests that reported usage; absent when none did. */
-  tokens?: { input: number; output: number; cached?: number; reports: number };
+  /**
+   * Main-session requests that reported usage; absent when none did. Each side
+   * sums only the requests that reported it, so `inputReports`/`outputReports`
+   * say how many that was. `complete` counts the ones reporting both, which is
+   * the only population the token ranking draws from.
+   */
+  tokens?: {
+    input: number;
+    output: number;
+    cached?: number;
+    reports: number;
+    inputReports: number;
+    outputReports: number;
+    complete: number;
+  };
 }
 
 export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
@@ -63,18 +76,39 @@ export function summarizeTrajectory(trajectory: Trajectory): TrajectorySummary {
         summary.mainRequestMs =
           (summary.mainRequestMs ?? 0) + row.timing.durationMs;
         if (row.usage) {
-          summary.tokens ??= { input: 0, output: 0, reports: 0 };
-          summary.tokens.reports++;
-          if (row.usage.cachedTokens !== undefined) {
-            summary.tokens.cached =
-              (summary.tokens.cached ?? 0) + row.usage.cachedTokens;
-          }
-          summary.mostTokens.push({
-            ...call,
-            value: row.usage.inputTokens + row.usage.outputTokens,
+          const tokens = (summary.tokens ??= {
+            input: 0,
+            output: 0,
+            reports: 0,
+            inputReports: 0,
+            outputReports: 0,
+            complete: 0,
           });
-          summary.tokens.input += row.usage.inputTokens;
-          summary.tokens.output += row.usage.outputTokens;
+          tokens.reports++;
+          if (row.usage.cachedTokens !== undefined) {
+            tokens.cached = (tokens.cached ?? 0) + row.usage.cachedTokens;
+          }
+          const noInput =
+            row.missingUsage === 'input' || row.missingUsage === 'both';
+          const noOutput =
+            row.missingUsage === 'output' || row.missingUsage === 'both';
+          if (!noInput) {
+            tokens.input += row.usage.inputTokens;
+            tokens.inputReports++;
+          }
+          if (!noOutput) {
+            tokens.output += row.usage.outputTokens;
+            tokens.outputReports++;
+          }
+          // A half-reported round cannot be compared with a whole one: its
+          // zero side is an absence, not a measurement.
+          if (!noInput && !noOutput) {
+            tokens.complete++;
+            summary.mostTokens.push({
+              ...call,
+              value: row.usage.inputTokens + row.usage.outputTokens,
+            });
+          }
         }
       }
     } else {

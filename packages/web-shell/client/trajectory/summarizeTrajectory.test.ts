@@ -132,6 +132,9 @@ describe('summarizeTrajectory', () => {
       output: 7,
       cached: 9,
       reports: 2,
+      inputReports: 2,
+      outputReports: 2,
+      complete: 2,
     });
     expect(summary.mostTokens.map(({ key, value }) => [key, value])).toEqual([
       ['B', 14],
@@ -141,6 +144,39 @@ describe('summarizeTrajectory', () => {
     expect(
       summarizeTrajectory(trajectory(rows.slice(1))).tokens?.cached,
     ).toBeUndefined();
+  });
+
+  it('ranks only fully reported rounds and totals each side over its reporters', () => {
+    const rows = [
+      request('halfOutput', 0, T, 1),
+      request('halfInput', 0, T, 1),
+      request('none', 0, T, 1),
+      request('whole', 0, T, 1),
+      request('zero', 0, T, 1),
+    ];
+    for (const row of rows) {
+      if (row.kind !== 'request') continue;
+      row.usage = { inputTokens: 1000, outputTokens: 4 };
+      if (row.key === 'halfOutput') row.missingUsage = 'output';
+      if (row.key === 'halfInput') row.missingUsage = 'input';
+      if (row.key === 'none') row.missingUsage = 'both';
+      if (row.key === 'zero') row.usage = { inputTokens: 0, outputTokens: 0 };
+    }
+    const summary = summarizeTrajectory(trajectory(rows));
+    // The half-reported rounds carry a zero that was never measured, so they
+    // cannot be compared with a whole round; the measured zero still can.
+    expect(summary.mostTokens.map(({ key, value }) => [key, value])).toEqual([
+      ['whole', 1004],
+      ['zero', 0],
+    ]);
+    expect(summary.tokens).toEqual({
+      input: 2000,
+      output: 8,
+      reports: 5,
+      inputReports: 3,
+      outputReports: 3,
+      complete: 2,
+    });
   });
 
   it('keeps missing starts distinct from missing durations', () => {

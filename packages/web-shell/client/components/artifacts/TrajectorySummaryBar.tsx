@@ -201,6 +201,19 @@ export function TrajectorySummaryBar({
                 {summary.tokens
                   ? `${summary.tokens.input} / ${summary.tokens.output} / ${summary.tokens.cached ?? '—'}`
                   : '—'}
+                {summary.tokens &&
+                  (summary.tokens.inputReports !== summary.tokens.reports ||
+                    summary.tokens.outputReports !==
+                      summary.tokens.reports) && (
+                    <>
+                      <br />
+                      {t('trajectory.summary.partialUsage', {
+                        input: summary.tokens.inputReports,
+                        output: summary.tokens.outputReports,
+                        complete: summary.tokens.complete,
+                      })}
+                    </>
+                  )}
               </p>
               {(['longest', 'mostTokens'] as const).map(
                 (metric) =>
