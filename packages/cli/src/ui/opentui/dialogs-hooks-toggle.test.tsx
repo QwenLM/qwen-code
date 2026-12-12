@@ -617,4 +617,51 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(toggledRow.name).toBeUndefined();
     expect(toggledRow.displayText).toBe('echo repo-hook');
   });
+
+  it('keeps the raw identity of a non-string-named hook distinct from an unnamed same-command sibling', async () => {
+    vi.stubEnv('R6_SECRET', 'same-cmd');
+    const hookA = commandHook('echo ${R6_SECRET}', {
+      name: 123 as unknown as string,
+    });
+    const hookB = commandHook('echo same-cmd');
+    const rawKeyA = computeHookKey(
+      commandHook('echo ${R6_SECRET}') as never,
+      'PreToolUse',
+      undefined,
+    );
+    const keyB = computeHookKey(hookB as never, 'PreToolUse', undefined);
+    expect(rawKeyA).not.toBe(keyB);
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('PreToolUse', [hookA, hookB]),
+        disabled: [rawKeyA],
+      },
+    });
+    settings = loadSettings(fixture.workspace, { workspaceTrusted: true });
+    const onToggleHook = vi.fn();
+    render(
+      <OpenTuiHooksDialog
+        config={configWith(
+          [],
+          [
+            {
+              type: HookType.Command,
+              command: 'echo same-cmd',
+              name: 123 as unknown as string,
+            },
+            { type: HookType.Command, command: 'echo same-cmd' },
+          ],
+        )}
+        settings={settings}
+        onClose={vi.fn()}
+        onToggleHook={onToggleHook}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
+    await press('d');
+    expect(onToggleHook).toHaveBeenCalledTimes(1);
+    expect(onToggleHook.mock.calls[0]![1]).toEqual({ key: rawKeyA });
+  });
 });

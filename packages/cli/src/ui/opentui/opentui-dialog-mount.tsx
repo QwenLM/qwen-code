@@ -372,19 +372,27 @@ export function OpenTuiDialogMount(props: OpenTuiDialogMountProps) {
   const [hooksNotice, setHooksNotice] = useState<string | null>(null);
   const [hooksVersion, setHooksVersion] = useState(0);
   const hooksToggleGenerationRef = useRef(0);
-  const toggleHookInDialog = async (row: HooksListingRow) => {
+  const toggleHookInDialog = async (
+    row: HooksListingRow,
+    resolvedIdentity?: { key: string; name?: string },
+  ) => {
     const generation = ++hooksToggleGenerationRef.current;
-    const managedHooks =
-      typeof settings.forScope === 'function' &&
-      typeof settings.getSystemHooks === 'function' &&
-      typeof settings.getUserHooks === 'function'
-        ? collectManagedHooks(settings).hooks
-        : [];
-    const matched = findManagedHookForRuntimeRow(managedHooks, row);
-    const effectiveName = matched !== undefined ? matched.name : row.name;
+    let key = resolvedIdentity?.key;
+    let effectiveName = resolvedIdentity?.name;
+    if (key === undefined) {
+      const managedHooks =
+        typeof settings.forScope === 'function' &&
+        typeof settings.getSystemHooks === 'function' &&
+        typeof settings.getUserHooks === 'function'
+          ? collectManagedHooks(settings).hooks
+          : [];
+      const matched = findManagedHookForRuntimeRow(managedHooks, row);
+      key =
+        matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
+      effectiveName = matched !== undefined ? matched.name : row.name;
+    }
     const notice = await toggleHookFromDialog(config, settings, {
-      key:
-        matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher),
+      key,
       ...(effectiveName !== undefined ? { name: effectiveName } : {}),
       session: row.source === HooksConfigSource.Session,
     });

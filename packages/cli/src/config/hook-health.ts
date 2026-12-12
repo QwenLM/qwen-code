@@ -74,7 +74,8 @@ const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
  * (`C:/Users/alice/...`).
  */
 const MACOS_USERS_PATH_RE = /(?:^|[\s"'(;|&])\/Users\//;
-const MACOS_APP_CONTENTS_PATH_RE = /^\/.+\.app\/Contents\//;
+const MACOS_APP_CONTENTS_PATH_RE =
+  /^\/.+\.app\/Contents\/|(?:^|[\s"'(;|&])\/[^\s]*\.app\/Contents\//;
 
 const OK: HookHealthStatus = { status: 'ok' };
 

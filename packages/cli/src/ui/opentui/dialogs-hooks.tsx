@@ -73,7 +73,6 @@ import {
   findManagedHookForRuntimeRow,
   toDisplayableHookConfig,
 } from '../../config/hook-management.js';
-import type { ManagedHook } from '../../config/hook-management.js';
 import { useBatchSafeState } from './batch-cursor.js';
 import { inspectHookHealth } from '../../config/hook-health.js';
 import type { HookHealthStatus } from '../../config/hook-health.js';
@@ -245,20 +244,9 @@ export function hookStatusText(row: HooksListingRow): string {
     : t('disabled');
 }
 
-/** Whether some scope's `hooks.disabled` names this row, by key or by name. */
-function isRowDisabledByList(
-  row: HooksListingRow,
-  disabled: ReadonlySet<string>,
-  managedHooks: readonly ManagedHook[],
-): boolean {
-  const matched = findManagedHookForRuntimeRow(managedHooks, row);
-  const key =
-    matched?.key ?? computeHookKey(row.config, row.eventName, row.matcher);
-  const effectiveName = matched !== undefined ? matched.name : row.name;
-  return (
-    disabled.has(key) ||
-    (effectiveName !== undefined && disabled.has(effectiveName))
-  );
+export interface ResolvedHooksRowIdentity {
+  key: string;
+  name?: string;
 }
 
 function rowDetailExtras(
@@ -359,7 +347,10 @@ export interface OpenTuiHooksDialogProps {
   /** The popup region's row budget; every list step windows from it. */
   availableTerminalHeight?: number;
   /** Persists one hook's switch and reloads; the mount owns the notice. */
-  onToggleHook?: (row: HooksListingRow) => void | Promise<void>;
+  onToggleHook?: (
+    row: HooksListingRow,
+    resolvedIdentity?: ResolvedHooksRowIdentity,
+  ) => void | Promise<void>;
   /** Bumped after a toggle so the listing re-reads without losing the step. */
   refreshToken?: number;
 }
@@ -384,14 +375,15 @@ export function OpenTuiHooksDialog({
     [settings, refreshToken],
   );
   // A snapshot for the life of the dialog, refreshed in place after a toggle.
-  // Probe health on the raw row config before display normalization strips
-  // numeric-string timeouts, so legacy millisecond warnings match the CLI.
-  const { listing, healthByRow } = useMemo(
+  // Probe health and resolve authoritative settings identity on the raw row
+  // before display normalization strips invalid names or string timeouts.
+  const { listing, healthByRow, identityByRow } = useMemo(
     () => {
       const result = config
         ? buildHooksListing(config)
         : emptyListing(settings);
       const health = new Map<HooksListingRow, HookHealthStatus>();
+      const identities = new Map<HooksListingRow, ResolvedHooksRowIdentity>();
       const rows = result.rows.map((row) => {
         const matched = findManagedHookForRuntimeRow(managedHooks, row);
         let normalized = toDisplayableHookConfig(row.config);
@@ -401,6 +393,9 @@ export function OpenTuiHooksDialog({
             : typeof row.name === 'string'
               ? row.name
               : undefined;
+        const authoritativeKey =
+          matched?.key ??
+          computeHookKey(row.config, row.eventName, row.matcher);
         if (authoritativeName === undefined && normalized.name !== undefined) {
           const copy = { ...normalized };
           delete copy.name;
@@ -413,11 +408,18 @@ export function OpenTuiHooksDialog({
           displayText: describeHookConfig(normalized),
         };
         health.set(displayRow, inspectHookHealth(row.config));
+        identities.set(displayRow, {
+          key: authoritativeKey,
+          ...(authoritativeName !== undefined
+            ? { name: authoritativeName }
+            : {}),
+        });
         return displayRow;
       });
       return {
         listing: { ...result, rows },
         healthByRow: health,
+        identityByRow: identities,
       };
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- refreshToken invalidates the snapshot after a toggle wrote the settings in place
@@ -431,11 +433,16 @@ export function OpenTuiHooksDialog({
   const disabledByListRows = useMemo(
     () =>
       new Set(
-        listing.rows.filter((row) =>
-          isRowDisabledByList(row, disabledEntries, managedHooks),
-        ),
+        listing.rows.filter((row) => {
+          const identity = identityByRow.get(row);
+          if (!identity) return false;
+          return (
+            disabledEntries.has(identity.key) ||
+            (identity.name !== undefined && disabledEntries.has(identity.name))
+          );
+        }),
       ),
-    [listing.rows, disabledEntries, managedHooks],
+    [listing.rows, disabledEntries, identityByRow],
   );
   const {
     value: view,
@@ -653,7 +660,7 @@ export function OpenTuiHooksDialog({
             ? handlerRows[currentView.index]
             : undefined;
       if (row) {
-        void onToggleHook?.(row);
+        void onToggleHook?.(row, identityByRow.get(row));
         return;
       }
     }

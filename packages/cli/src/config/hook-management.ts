@@ -57,11 +57,13 @@ export interface ManagedHook {
   config: HookConfig;
   name?: string;
   displayText: string;
-  /** Registry identity used for duplicate collapse, not definition equality. */
+  /** Exact registry identity (matching HookRegistry === semantics) for duplicate collapse. */
   readonly registryKey?: string;
-  /** Registry identity after display normalization (e.g., invalid non-string name). */
+  /** Normalized listing identity (empty matcher / non-boolean sequential normalized like buildHooksListing). */
+  readonly listingRegistryKey?: string;
+  /** Normalized listing identity after display normalization (e.g., invalid non-string name). */
   readonly displayRegistryKey?: string;
-  /** Registry identity when core's fallback displayableSettingsHook coerced a non-string name. */
+  /** Normalized listing identity when core's fallback displayableSettingsHook coerced a non-string name. */
   readonly coercedRegistryKey?: string;
   /** All raw fields of the containing definition, used only for deletion. */
   readonly rawDefinitionKey?: string;
@@ -265,19 +267,33 @@ function hookRegistryKeyFor(
   matcher: unknown,
   sequential: unknown,
 ): string | undefined {
-  const normalizedMatcher =
-    typeof matcher === 'string' && matcher.length > 0 ? matcher : undefined;
-  const normalizedSequential =
-    typeof sequential === 'boolean' ? sequential : undefined;
   const parts = [
     eventName,
     primitivePart(hookRegistryIdentity(config, eventName)),
-    primitivePart(normalizedMatcher),
-    primitivePart(normalizedSequential),
+    primitivePart(matcher),
+    primitivePart(sequential),
   ];
   return parts.every((part) => part !== undefined)
     ? JSON.stringify(parts)
     : undefined;
+}
+
+function listingRegistryKeyFor(
+  config: HookConfig,
+  eventName: HookEventName,
+  matcher: unknown,
+  sequential: unknown,
+): string | undefined {
+  const normalizedMatcher =
+    typeof matcher === 'string' && matcher.length > 0 ? matcher : undefined;
+  const normalizedSequential =
+    typeof sequential === 'boolean' ? sequential : undefined;
+  return hookRegistryKeyFor(
+    config,
+    eventName,
+    normalizedMatcher,
+    normalizedSequential,
+  );
 }
 
 /**
@@ -345,6 +361,12 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
             definition['matcher'],
             definition['sequential'],
           );
+          const listingRegistryKey = listingRegistryKeyFor(
+            sourceConfig,
+            event,
+            definition['matcher'],
+            definition['sequential'],
+          );
           const originalDefinition = originalDefinitions[definitionIndex];
           const originalHook =
             isRecord(originalDefinition) &&
@@ -362,14 +384,14 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
             raw['name'] !== undefined &&
             typeof raw['name'] !== 'string';
           const health = inspectHookHealth(sourceConfig);
-          const displayRegistryKey = hookRegistryKeyFor(
+          const displayRegistryKey = listingRegistryKeyFor(
             config,
             event,
             definition['matcher'],
             definition['sequential'],
           );
           const coercedRegistryKey = invalidName
-            ? hookRegistryKeyFor(
+            ? listingRegistryKeyFor(
                 {
                   ...config,
                   name: String((raw as Record<string, unknown>)['name']),
@@ -382,6 +404,7 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
           const candidate: ManagedHook = {
             key,
             registryKey,
+            listingRegistryKey,
             displayRegistryKey,
             ...(coercedRegistryKey !== undefined ? { coercedRegistryKey } : {}),
             rawDefinitionKey:
@@ -446,26 +469,26 @@ export function findManagedHookForRuntimeRow(
   ) {
     return undefined;
   }
-  const registryKey = hookRegistryKeyFor(
+  const listingKey = listingRegistryKeyFor(
     row.config,
     row.eventName,
     row.matcher,
     row.sequential,
   );
-  const displayRegistryKey = hookRegistryKeyFor(
+  const displayRegistryKey = listingRegistryKeyFor(
     toDisplayableHookConfig(row.config),
     row.eventName,
     row.matcher,
     row.sequential,
   );
   const byRegistry =
-    registryKey === undefined
+    listingKey === undefined
       ? []
       : hooks.filter(
           (candidate) =>
             candidate.source === row.source &&
             candidate.eventName === row.eventName &&
-            candidate.registryKey === registryKey,
+            candidate.listingRegistryKey === listingKey,
         );
   const matches =
     byRegistry.length > 0

@@ -622,4 +622,38 @@ describe('hook management with real settings files', () => {
       }),
     ).toBe(expectedRawKey);
   });
+
+  it('keeps distinct empty-matcher and omitted-matcher definitions without cross-binding on collision', () => {
+    fixture.writeUser({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: '',
+            hooks: [commandHook('echo healthy', { name: 'shared' })],
+          },
+          {
+            hooks: [commandHook('/Deps/dev/missing-hook', { name: 'shared' })],
+          },
+        ],
+      },
+    });
+    const settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const collected = collectManagedHooks(settings);
+    expect(collected.hooks).toHaveLength(2);
+    expect(
+      collected.hooks.filter((hook) => hook.health.status === 'broken'),
+    ).toHaveLength(1);
+    expect(
+      hookKeyForRuntimeRow(collected.hooks, {
+        source: HooksConfigSource.User,
+        eventName: HookEventName.PreToolUse,
+        config: commandHook('/Deps/dev/missing-hook', {
+          name: 'shared',
+        }) as unknown as HookConfig,
+      }),
+    ).toBeUndefined();
+  });
 });

@@ -162,6 +162,34 @@ describe('inspectHookHealth', () => {
       ).toBe('platform_path_mismatch');
       expect(
         inspectHookHealth(
+          command(
+            'bash -c "open /Applications/Thing.app/Contents/MacOS/Thing"',
+          ),
+        ).code,
+      ).toBe('platform_path_mismatch');
+      expect(
+        inspectHookHealth(
+          command('bash', {
+            args: ['-c', 'open /Applications/Thing.app/Contents/MacOS/Thing'],
+          }),
+        ).code,
+      ).toBe('platform_path_mismatch');
+      expect(
+        inspectHookHealth(
+          command('echo', {
+            args: ['https://example.com/Foo.app/Contents/file'],
+          }),
+        ),
+      ).toEqual({ status: 'ok' });
+      expect(
+        inspectHookHealth(
+          command('echo', {
+            args: ['C:/Applications/Foo.app/Contents/file'],
+          }),
+        ),
+      ).toEqual({ status: 'ok' });
+      expect(
+        inspectHookHealth(
           command('/Users/alice/bin/my-hook', {
             args: ['--glob', '*.ts', '{"a":1}'],
           }),
