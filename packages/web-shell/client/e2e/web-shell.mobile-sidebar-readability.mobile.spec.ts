@@ -181,7 +181,10 @@ async function verifyViewportReadability(
     const firstRow = aside.locator('[class*="sessionRow"]').first();
     await expect(firstRow).toBeVisible();
 
-    // Focusing the rail Home trigger in mobileOpen must not stick a tooltip over Qwen Code.
+    // While the drawer is open no rail-hint anchor is mounted at all, so a
+    // count of 0 here cannot fail on its own — it is a smoke check, not the
+    // contract witness. The contract is pinned by the shouldShowRailNavigationHint
+    // unit case and the component rail-hint cases, which have positive controls.
     await aside.locator('[data-web-shell-home-trigger]').focus();
     await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
 
@@ -236,6 +239,8 @@ async function verifyViewportReadability(
             badge !== null
               ? badge.getBoundingClientRect().top >= tRect.bottom - 1
               : null,
+          badgeWidth: badge?.getBoundingClientRect().width ?? null,
+          badgeHeight: badge?.getBoundingClientRect().height ?? null,
           moreRight: mRect.right,
           moreWidth: mRect.width,
           hasLoadingSpinner: Boolean(loading),
@@ -283,8 +288,31 @@ async function verifyViewportReadability(
       if (row.badgeTag !== null) {
         expect(row.badgeTag, `${label}: ${row.titleText}`).toBe('BUTTON');
         expect(row.badgeBelowTitle, `${label}: ${row.titleText}`).toBe(true);
+        // This PR makes the compact badge the Action Sheet trigger, so its own
+        // hit box has to meet the same touch minimum as the More button next to
+        // it. computed text-overflow and the badge's tag say nothing about size.
+        expect(
+          row.badgeWidth,
+          `${label}: ${row.titleText} badge width`,
+        ).toBeGreaterThanOrEqual(36);
+        expect(
+          row.badgeHeight,
+          `${label}: ${row.titleText} badge height`,
+        ).toBeGreaterThanOrEqual(36);
       }
     }
+
+    // `text-overflow: ellipsis` still computes to 'ellipsis' when the text wraps,
+    // so the truncation claim needs real overflow. Dropping `white-space: nowrap`
+    // would leave scrollWidth === clientWidth and every other assertion green
+    // while titles are guillotined by the row height.
+    const truncated = geometry.filter(
+      (row) => row.titleText.length >= 40 && row.innerOverflow > 0,
+    );
+    expect(
+      truncated.length,
+      `${label}: long titles must actually overflow their box`,
+    ).toBeGreaterThanOrEqual(2);
 
     // The fixture's running row must keep exactly one carrier, on the left.
     const running = geometry.find((row) =>
