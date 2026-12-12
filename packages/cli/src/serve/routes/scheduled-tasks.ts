@@ -33,6 +33,14 @@
 import type { Application, Request, RequestHandler, Response } from 'express';
 import { isDeepStrictEqual } from 'node:util';
 import { access } from 'node:fs/promises';
+import type {
+  CronGateStatus,
+  CronRunSessionOutcome,
+  CronTaskDelivery,
+  CronTaskDeletionObservation,
+  DurableCronTask,
+  CronTaskRun,
+} from '@qwen-code/qwen-code-core';
 import {
   readCronTasks,
   getCronFilePath,
@@ -45,29 +53,25 @@ import {
   annotateCronRunSession,
   taskHasLegacyCondition,
   withTaskGate,
-  gateCommandError,
-  parseCron,
-  nextFireTime,
-  nextDurableFireMs,
-  SessionService,
-  Storage,
-  stripTerminalControlSequences,
   isValidCronTaskRoutingId,
-  MAX_JOBS,
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  type CronGateStatus,
-  type CronRunSessionOutcome,
-  type CronTaskDelivery,
-  type CronTaskDeletionObservation,
-  type DurableCronTask,
-  type CronTaskRun,
-} from '@qwen-code/qwen-code-core';
-import {
   cronTaskDeliveryFields,
   getCronTaskDeliveries,
   isValidCronTaskDeliveries,
   MAX_SCHEDULED_TASK_DELIVERIES,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { gateCommandError } from '@qwen-code/qwen-code-core/services/cron-gate.js';
+import {
+  parseCron,
+  nextFireTime,
+} from '@qwen-code/qwen-code-core/utils/cronParser.js';
+import {
+  nextDurableFireMs,
+  MAX_JOBS,
+} from '@qwen-code/qwen-code-core/services/cronScheduler.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { stripTerminalControlSequences } from '@qwen-code/qwen-code-core/utils/terminalSafe.js';
 import {
   SessionNotFoundError,
   SystemOverloadedError,
@@ -76,7 +80,7 @@ import type {
   BridgeClientRequestContext,
   CloseSessionOpts,
 } from '@qwen-code/acp-bridge';
-import { parseCallerSuppliedSessionId } from '../../config/session-id.js';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
@@ -96,7 +100,7 @@ import {
   scheduledTaskRunSessionName,
   scheduledTaskRunSourceId,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from '../../runtime/scheduled-task-run.js';
+} from '@qwen-code/serve/support/runtime/scheduled-task-run.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 
 // The per-file create cap, shared with the scheduler's MAX_JOBS. The scheduler

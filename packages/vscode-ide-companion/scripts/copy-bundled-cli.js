@@ -54,6 +54,36 @@ async function main() {
 
   await fs.cp(rootDistDir, bundledCliDir, { recursive: true });
 
+  // If rootDistDir came from an npm-mode `prepare:package`, split native tools
+  // (ripgrep, session-scan, landlock-run) were moved out of dist/vendor/ into
+  // dist-native/<id>/vendor/. Restore them so the extension stays self-contained.
+  const coreVendorDir = path.join(repoRoot, 'packages', 'core', 'vendor');
+  for (const { tool, binary } of [
+    { tool: 'ripgrep', binary: 'rg' },
+    { tool: 'session-scan', binary: 'qwen-session-scan' },
+    { tool: 'landlock-run', binary: 'qwen-landlock-run' },
+  ]) {
+    const destToolDir = path.join(bundledCliDir, 'vendor', tool);
+    if (existsSync(destToolDir)) continue;
+    const srcToolDir = path.join(coreVendorDir, tool);
+    if (!existsSync(srcToolDir)) continue;
+    await fs.cp(srcToolDir, destToolDir, {
+      recursive: true,
+      filter: (src) => path.relative(srcToolDir, src) !== 'src',
+    });
+    if (process.platform !== 'win32') {
+      for (const entry of await fs.readdir(destToolDir, {
+        withFileTypes: true,
+      })) {
+        if (!entry.isDirectory() || entry.name.endsWith('-win32')) continue;
+        const binPath = path.join(destToolDir, entry.name, binary);
+        if (existsSync(binPath)) {
+          await fs.chmod(binPath, 0o755);
+        }
+      }
+    }
+  }
+
   if (keepNodeModules) {
     await fs.rename(tmpNodeModules, existingNodeModules);
   }

@@ -1,0 +1,421 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Application, Request, Response } from 'express';
+import { describe, expect, it, vi } from 'vitest';
+import supertest from 'supertest';
+import type { AcpSessionBridge } from './acp-session-bridge.js';
+import { DeviceFlowRegistry } from './auth/device-flow.js';
+import {
+  buildDaemonStatusResponse,
+  parseDaemonStatusIncludeMetrics,
+  parseDaemonStatusQuery,
+  type BuildDaemonStatusOptions,
+  type DaemonMetricsBucket,
+} from './daemon-status.js';
+import type { LoadAdmissionSnapshot } from './load-admission.js';
+import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
+import { createServeApp } from './server.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
+import type { DaemonWorkspaceService } from './workspace-service/index.js';
+
+const WORKSPACE = '/tmp/qwen-daemon-status-metrics-query';
+
+function okStatus(extra: Record<string, unknown>): Record<string, unknown> {
+  return { v: 1, workspaceCwd: WORKSPACE, initialized: true, ...extra };
+}
+
+// Minimal in-memory closure: these tests only exercise the metrics gate, the
+// query parser and the health rollup, so no ACP/registry state is needed.
+function makeOptions(): BuildDaemonStatusOptions {
+  const bridge = {
+    getDaemonStatusSnapshot: () => ({
+      sessionCount: 0,
+      pendingPermissionCount: 0,
+      channelLive: true,
+      sessions: [],
+      limits: { maxSessions: null, maxPendingPromptsPerSession: 5 },
+    }),
+    getWorkspaceToolsStatus: async () => okStatus({ tools: [] }),
+    activePromptCount: 0,
+    lastActivityAt: null,
+    shutdown: async () => {},
+  } as unknown as AcpSessionBridge;
+  const workspace = {
+    getWorkspaceMcpStatus: async () => okStatus({ servers: [] }),
+    getWorkspaceSkillsStatus: async () => okStatus({ skills: [] }),
+    getWorkspaceProvidersStatus: async () => okStatus({ providers: [] }),
+    getWorkspaceEnvStatus: async () => okStatus({ cells: [] }),
+    getWorkspacePreflightStatus: async () => okStatus({ cells: [] }),
+    getWorkspaceHooksStatus: async () => okStatus({ hooks: [], events: {} }),
+    getWorkspaceExtensionsStatus: async () => okStatus({ extensions: [] }),
+  } as unknown as DaemonWorkspaceService;
+  return {
+    opts: { hostname: '127.0.0.1', port: 4170, mode: 'http-bridge' },
+    boundWorkspace: WORKSPACE,
+    bridge,
+    workspace,
+    qwenCodeVersion: 'test',
+    getRestSseActive: () => 0,
+    getStreamOccupancy: () => ({
+      total: 0,
+      bySurface: {
+        restEvents: 0,
+        agentEvents: 0,
+        generation: 0,
+        artifactLibrary: 0,
+        hostedEvents: 0,
+        acpSse: 0,
+        acpWs: 0,
+        daemonLink: 0,
+        sessionSearch: 0,
+      },
+      byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
+    }),
+    features: ['health', 'daemon_status'],
+    protocolVersions: { current: 'v1', supported: ['v1'] },
+    supportedDeviceFlowProviders: ['qwen-oauth'],
+    deviceFlowRegistry: new DeviceFlowRegistry({
+      events: { publish: () => {} },
+      resolveProvider: () => undefined,
+      scheduleInterval: () =>
+        ({ ref: () => {}, unref: () => {} }) as unknown as ReturnType<
+          typeof setInterval
+        >,
+      clearScheduledInterval: () => {},
+    }),
+    sessionShellCommandEnabled: false,
+  };
+}
+
+function captureStatusRoute(base: BuildDaemonStatusOptions) {
+  let routeHandler:
+    | ((req: Request, res: Response) => Promise<void>)
+    | undefined;
+  const app = {
+    get: (_path: string, handler: typeof routeHandler) => {
+      routeHandler = handler;
+    },
+  } as unknown as Application;
+  registerDaemonStatusRoutes(app, {
+    opts: base.opts,
+    boundWorkspace: base.boundWorkspace,
+    bridge: base.bridge,
+    workspaceRegistry: {
+      list: () => [],
+      listAll: () => [],
+    } as unknown as WorkspaceRegistry,
+    workspace: base.workspace,
+    getAcpHandle: () => undefined,
+    getRateLimiter: () => undefined,
+    getRestSseActive: base.getRestSseActive,
+    getStreamOccupancy: base.getStreamOccupancy,
+    currentServeFeatures: () => [],
+    getSupportedDeviceFlowProviders: () => [],
+    deviceFlowRegistry: base.deviceFlowRegistry,
+    sessionShellCommandEnabled: false,
+    getMetricsSeries: base.getMetricsSeries,
+    getSlowRoutes: base.getSlowRoutes,
+    getLoadAdmissionSnapshot: base.getLoadAdmissionSnapshot,
+  });
+  return {
+    poll: async (query: Record<string, unknown> = {}) => {
+      let statusCode = 0;
+      let body: Record<string, unknown> | undefined;
+      const res = {
+        status(code: number) {
+          statusCode = code;
+          return this;
+        },
+        json(value: Record<string, unknown>) {
+          body = value;
+          return this;
+        },
+      } as unknown as Response;
+      await routeHandler!({ query } as unknown as Request, res);
+      return { statusCode, body: body! };
+    },
+  };
+}
+
+const METRICS_BUCKET: DaemonMetricsBucket = {
+  t: 1_000,
+  activeSessions: 1,
+  activePrompts: 0,
+  queuedPrompts: 0,
+  requests: 5,
+  errors: 0,
+  latencyP50Ms: 2,
+  latencyP95Ms: 8,
+  promptsCompleted: 0,
+  promptQueueWaitP95Ms: 0,
+  promptDurationP95Ms: 0,
+  llmApiP50Ms: 0,
+  llmApiP95Ms: 0,
+  llmApiErrors: 0,
+  llmApiRetries: 0,
+  cpuPercent: 1,
+  rssBytes: 1024,
+  heapUsedBytes: 512,
+  eventLoopLagP99Ms: 3,
+  pipeInBytes: 0,
+  pipeOutBytes: 0,
+  sseConnections: 0,
+  wsConnections: 0,
+  acpConnections: 0,
+  rateLimitRejected: 0,
+  tokensIn: 0,
+  tokensOut: 0,
+  childCpuPercent: 0,
+  childRssBytes: 0,
+};
+
+describe('GET /daemon/status lightweight metrics query option', () => {
+  it('parses metrics query flags strictly and preserves default inclusion', () => {
+    expect(parseDaemonStatusIncludeMetrics(undefined)).toEqual({
+      ok: true,
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusIncludeMetrics('1')).toEqual({
+      ok: true,
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusIncludeMetrics('true')).toEqual({
+      ok: true,
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusIncludeMetrics('0')).toEqual({
+      ok: true,
+      includeMetrics: false,
+    });
+    expect(parseDaemonStatusIncludeMetrics('false')).toEqual({
+      ok: true,
+      includeMetrics: false,
+    });
+    for (const invalid of ['', 'yes', 'no', 'TRUE', ['0'], 0]) {
+      expect(parseDaemonStatusIncludeMetrics(invalid)).toEqual({ ok: false });
+    }
+
+    expect(parseDaemonStatusQuery({})).toEqual({
+      ok: true,
+      detail: 'summary',
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusQuery({ detail: 'full', metrics: '0' })).toEqual({
+      ok: true,
+      detail: 'full',
+      includeMetrics: false,
+    });
+    expect(parseDaemonStatusQuery({ detail: 'bad' })).toEqual({
+      ok: false,
+      error: 'detail must be one of: summary, full',
+      code: 'invalid_detail',
+    });
+    expect(parseDaemonStatusQuery({ metrics: 'bogus' })).toEqual({
+      ok: false,
+      error: 'metrics must be one of: 0, 1, false, true',
+      code: 'invalid_metrics',
+    });
+  });
+
+  it('skips metrics series and slow-route collection when includeMetrics is false while keeping health and loadAdmission', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => [
+      METRICS_BUCKET,
+    ]);
+    const getSlowRoutes = vi.fn(() => [
+      {
+        route: 'GET /sessions',
+        count: 10,
+        slowCount: 2,
+        maxMs: 400,
+        avgMs: 50,
+        lastSeenAtMs: 1_000,
+      },
+    ]);
+    const loadAdmission: LoadAdmissionSnapshot = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load',
+      loadRatio: 2.4,
+      eventLoopLagP99Ms: 310,
+      sampledAtMs: 2_000,
+    };
+    const diskSpace = {
+      enabled: true,
+      level: 'ok' as const,
+      sampledAtMs: 2_000,
+      mounts: [],
+    };
+    const perfSnapshot = {
+      requestCount: 42,
+      slowRequestCount: 1,
+      recentRoutes: [],
+    };
+    const daemonLog = {
+      getDaemonId: () => 'daemon-1',
+      getLogPath: () => '/tmp/daemon.log',
+      getStatus: () => ({
+        runId: 'run-1',
+        mode: 'stable' as const,
+        health: 'ok' as const,
+        path: '/tmp/daemon.log',
+        droppedRecords: 0,
+        droppedBytes: 0,
+        issues: [],
+      }),
+    };
+
+    const sharedInputs = {
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+      getLoadAdmissionSnapshot: () => loadAdmission,
+      getDiskSpaceSnapshot: () => diskSpace,
+      getPerfSnapshot: () => perfSnapshot as never,
+      daemonLog: daemonLog as never,
+    };
+
+    const lightweight = await buildDaemonStatusResponse('summary', {
+      ...sharedInputs,
+      includeMetrics: false,
+    });
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+    expect(lightweight.runtime.metrics).toBeUndefined();
+    expect(lightweight.status).toBe('warning');
+    expect(lightweight.issues.map((i) => i.code)).toContain(
+      'system_overloaded',
+    );
+    expect(lightweight.runtime.loadAdmission).toEqual(loadAdmission);
+    expect(lightweight.runtime.diskSpace).toEqual(diskSpace);
+    expect(lightweight.runtime.perf).toEqual(perfSnapshot);
+    expect(lightweight.daemon.logMode).toBe('stable');
+
+    const standard = await buildDaemonStatusResponse('summary', sharedInputs);
+    expect(getMetricsSeries).toHaveBeenCalledTimes(1);
+    expect(getSlowRoutes).toHaveBeenCalledTimes(1);
+    expect(standard.runtime.metrics?.series).toHaveLength(1);
+    expect(standard.runtime.metrics?.slowRoutes).toHaveLength(1);
+  });
+
+  it('keeps the full section but omits runtime.metrics when detail=full and includeMetrics is false', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => [
+      METRICS_BUCKET,
+    ]);
+    const getSlowRoutes = vi.fn(() => []);
+
+    const fullLightweight = await buildDaemonStatusResponse('full', {
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+      includeMetrics: false,
+    });
+    expect(fullLightweight.detail).toBe('full');
+    expect(fullLightweight.full).toBeDefined();
+    expect(fullLightweight.runtime.metrics).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+
+    const { poll } = captureStatusRoute({
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+    });
+    const routeRes = await poll({ detail: 'full', metrics: '0' });
+    expect(routeRes.statusCode).toBe(200);
+    expect(routeRes.body['detail']).toBe('full');
+    expect(routeRes.body['full']).toBeDefined();
+    expect(
+      (routeRes.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+  });
+
+  it('wires ?metrics=0/false/1/true and rejects invalid metrics on the HTTP route', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => []);
+    const getSlowRoutes = vi.fn(() => []);
+    const { poll } = captureStatusRoute({
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+    });
+
+    const skippedZero = await poll({ metrics: '0' });
+    expect(skippedZero.statusCode).toBe(200);
+    expect(
+      (skippedZero.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+
+    const skippedFalse = await poll({ metrics: 'false' });
+    expect(skippedFalse.statusCode).toBe(200);
+    expect(
+      (skippedFalse.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+
+    const includedDefault = await poll({});
+    expect(includedDefault.statusCode).toBe(200);
+    expect(
+      (includedDefault.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toEqual({ series: [], slowRoutes: [] });
+    expect(getMetricsSeries).toHaveBeenCalledTimes(1);
+
+    const includedTrue = await poll({ metrics: 'true' });
+    expect(includedTrue.statusCode).toBe(200);
+    expect(getMetricsSeries).toHaveBeenCalledTimes(2);
+
+    const invalid = await poll({ metrics: 'invalid' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
+  });
+});
+
+describe('GET /daemon/status metrics option through the real serve app', () => {
+  it('accepts metrics=0 to omit runtime.metrics and rejects invalid metrics values', async () => {
+    const getMetricsSeries = vi.fn(() => []);
+    const getSlowRoutes = vi.fn(() => []);
+    const base = makeOptions();
+    const app = createServeApp(base.opts, undefined, {
+      bridge: base.bridge,
+      workspace: base.workspace,
+      deviceFlowRegistry: base.deviceFlowRegistry,
+      getMetricsSeries,
+      getSlowRoutes,
+    });
+    const host = `127.0.0.1:${base.opts.port}`;
+
+    try {
+      const lightweight = await supertest(app)
+        .get('/daemon/status?metrics=0')
+        .set('Host', host);
+      expect(lightweight.status).toBe(200);
+      expect(lightweight.body.runtime.metrics).toBeUndefined();
+      expect(getMetricsSeries).not.toHaveBeenCalled();
+      expect(getSlowRoutes).not.toHaveBeenCalled();
+
+      const standard = await supertest(app)
+        .get('/daemon/status')
+        .set('Host', host);
+      expect(standard.status).toBe(200);
+      expect(standard.body.runtime.metrics).toEqual({
+        series: [],
+        slowRoutes: [],
+      });
+      expect(getMetricsSeries).toHaveBeenCalledTimes(1);
+
+      const invalid = await supertest(app)
+        .get('/daemon/status?metrics=bogus')
+        .set('Host', host);
+      expect(invalid.status).toBe(400);
+      expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
+  });
+});

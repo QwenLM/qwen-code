@@ -125,9 +125,9 @@ import {
   MAX_EXTERNAL_RECORD_MENTION_IDS,
   MAX_EXTERNAL_RECORD_STEP_TITLE_LENGTH,
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
-} from '../../acp-integration/session-external-record-params.js';
+} from '@qwen-code/serve/support/acp-integration/session-external-record-params.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { sessionAgentNativeSessionId } from '../../runtime/agent-session-source.js';
+import { sessionAgentNativeSessionId } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   getAdapter as defaultGetAdapter,
   type AgentAdapterContext,

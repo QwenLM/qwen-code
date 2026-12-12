@@ -105,7 +105,7 @@ export function truncateText(text: string, maxLength: number): string {
  * 格式化服务器命令显示
  */
 export function formatServerCommand(server: MCPServerDisplayInfo): string {
-  const config = server.config;
+  const config = server.displayConfig ?? server.config;
   if (config.httpUrl) {
     return `${config.httpUrl} (http)`;
   }

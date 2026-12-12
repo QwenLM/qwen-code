@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -173,6 +175,13 @@ public interface RuntimeProvisioner extends AutoCloseable {
      */
     public default boolean isUsable(RuntimeLease lease) {
         return true;
+    }
+
+    /**
+     * Configures tracing on provisioner-owned transports and background executors.
+     * Implementations with no outbound worker transport or executor ignore it.
+     */
+    default void configureTracer(ManagedTracer tracer) {
     }
 
     @Override

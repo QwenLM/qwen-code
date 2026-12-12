@@ -66,7 +66,7 @@ function makePromptRequest(text = 'hello'): PromptRequest {
 describe('Session.pendingWorktreeNotice', () => {
   const SESSION_ID = 'wt-test-session';
 
-  /** Parts arrays captured on each sendMessageStream call. */
+  /** Parts arrays captured on each model send. */
   let capturedMessages: unknown[][];
   let mockChat: LlmChat;
   let mockConfig: Config;
@@ -78,18 +78,6 @@ describe('Session.pendingWorktreeNotice', () => {
     vi.mocked(handleSlashCommand).mockReset();
 
     mockChat = {
-      sendMessageStream: vi
-        .fn()
-        .mockImplementation(
-          async (
-            _model: string,
-            args: { message: unknown[]; config: unknown },
-            _promptId: string,
-          ) => {
-            capturedMessages.push(args.message);
-            return createEmptyStream();
-          },
-        ),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       getHistoryShallow: vi.fn(() => mockChat.getHistory()),
@@ -101,6 +89,12 @@ describe('Session.pendingWorktreeNotice', () => {
     const mockLlmClient = {
       isInitialized: vi.fn().mockReturnValue(true),
       getChat: vi.fn().mockReturnValue(mockChat),
+      admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+      sendMessageStream: vi.fn((request: unknown[]) => {
+        capturedMessages.push(request);
+        return createEmptyStream();
+      }),
+      consumePendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
       stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
       tryCompressChat: vi.fn().mockResolvedValue({
         originalTokenCount: 0,
@@ -185,6 +179,8 @@ describe('Session.pendingWorktreeNotice', () => {
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getLlmClient: vi.fn().mockReturnValue(mockLlmClient),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
+      isEventBusAgentLoopEnabled: vi.fn().mockReturnValue(true),
       getManagedAutoMemoryEnabled: vi.fn().mockReturnValue(false),
       getMemoryManager: vi.fn().mockReturnValue({
         resetExhaustedBodyRefsForCurrentTurn: vi.fn(),

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
   assistantTextEvent,

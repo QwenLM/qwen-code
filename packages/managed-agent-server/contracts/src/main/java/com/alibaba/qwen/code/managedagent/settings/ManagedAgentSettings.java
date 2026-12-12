@@ -188,6 +188,7 @@ public interface ManagedAgentSettings {
         public Duration getStreamTimeout();
         public Duration getBatchInterval();
         public Duration getMaterializeInterval();
+        public Duration getDeltaMaterializeDelay();
         public int getBatchMaxEvents();
         public int getBatchMaxBytes();
         public boolean isReplayFloorEnabled();
@@ -203,7 +204,6 @@ public interface ManagedAgentSettings {
             public Duration getScanDelay();
         }
         public interface Retention {
-            public boolean isEnabled();
             public Duration getMaxAge();
             public int getBatchSize();
             public Duration getScanDelay();
@@ -227,6 +227,16 @@ public interface ManagedAgentSettings {
 
         /** Whether placed Workspaces gain the user-terminal surface. */
         public default boolean isWebTerminal() {
+            return false;
+        }
+
+        /**
+         * Whether external Shell workers ({@code hosted-workspace-external-shell/1}
+         * and developer-capability {@code hosted-workspace-shell/1}) admit direct
+         * user-initiated {@code !cmd} commands. Kept distinct from {@link #isWebTerminal()}
+         * so external hosts opt in explicitly without exposing interactive WebSocket PTYs.
+         */
+        public default boolean isExternalUserShell() {
             return false;
         }
 
@@ -288,5 +298,9 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public String getEndpoints();
         public String getTopic();
+        public String getNamespace();
+        public boolean isSslEnabled();
+        public String getAccessKey();
+        public String getSecretKey();
     }
 }

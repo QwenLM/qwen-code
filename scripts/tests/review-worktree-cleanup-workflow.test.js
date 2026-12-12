@@ -28,7 +28,7 @@ import {
   reviewBranch,
   worktreePath,
 } from '../../packages/cli/src/commands/review/lib/paths.js';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 // The cleanup steps in ci.yml and qwen-code-pr-review.yml hard-code the
 // review-artifact layout owned by paths.ts: worktreePath()/reviewBranch()

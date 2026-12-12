@@ -1,0 +1,661 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { beforeEach, describe, it, expect, vi } from 'vitest';
+import request from 'supertest';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { loadSettings, SettingScope } from '../../config/settings.js';
+import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
+import {
+  makeApp,
+  makeQualifiedApp,
+} from './workspace-settings.test-helpers.js';
+
+vi.mock('../../config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../config/settings.js')>();
+  const loadSettings = vi.fn();
+  return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
+});
+
+beforeEach(() => {
+  vi.mocked(loadSettings).mockReturnValue({
+    merged: {},
+    user: { settings: {} },
+    workspace: { settings: {} },
+    forScope: vi.fn().mockReturnValue({ settings: {} }),
+  } as never);
+});
+
+describe('DELETE /workspace/settings', () => {
+  it('publishes writableScopes on GET /workspace/settings matching write guards', async () => {
+    const { app } = makeApp();
+    const res = await request(app).get('/workspace/settings');
+    expect(res.status).toBe(200);
+    const byKey = new Map<string, { writableScopes?: string[] }>(
+      (
+        res.body.settings as Array<{ key: string; writableScopes?: string[] }>
+      ).map((s) => [s.key, s]),
+    );
+    expect(byKey.get('ui.theme')?.writableScopes).toEqual([
+      'workspace',
+      'user',
+    ]);
+    expect(byKey.get('serve.maxSessions')?.writableScopes).toEqual(['user']);
+    expect(byKey.get('tools.workflowsEnabled')?.writableScopes).toEqual([
+      'user',
+    ]);
+    expect(byKey.get('general.outputLanguage')?.writableScopes).toEqual([]);
+    expect(byKey.get('experimental.liveVoice.enabled')?.writableScopes).toEqual(
+      [],
+    );
+  });
+
+  it('unsets a user-scope setting via query params, passes through strict mutate gate, and broadcasts settings_changed', async () => {
+    const { app, strictMutateHits, persistSetting, broadcastSettingsChanged } =
+      makeApp({
+        clientId: 'client-1',
+      });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=ui.theme',
+    );
+    expect(res.status).toBe(200);
+    expect(strictMutateHits).toEqual(['DELETE /workspace/settings']);
+    expect(res.body).toEqual({
+      key: 'ui.theme',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'ui.theme',
+      undefined,
+    );
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'ui.theme',
+      undefined,
+      'user',
+      'client-1',
+    );
+  });
+
+  it('unsets a workspace-scope setting via JSON body', async () => {
+    const { app, persistSetting, broadcastSettingsChanged } = makeApp();
+    const res = await request(app).delete('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'worktree.defaultForNewSessions',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      key: 'worktree.defaultForNewSessions',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'worktree.defaultForNewSessions',
+      undefined,
+    );
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'worktree.defaultForNewSessions',
+      undefined,
+      'workspace',
+      undefined,
+    );
+  });
+
+  it('resolves each DELETE field independently: body own-property wins, query fills the other', async () => {
+    const { app, persistSetting } = makeApp();
+
+    // Only `scope` is an own property of the body, so `key` must come from the
+    // query while the body's scope beats the query's conflicting scope.
+    const scopeInBody = await request(app)
+      .delete('/workspace/settings?scope=user&key=ui.theme')
+      .send({ scope: 'workspace' });
+    expect(scopeInBody.status).toBe(200);
+    expect(scopeInBody.body).toEqual({
+      key: 'ui.theme',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+    );
+
+    // The mirror image: only `key` is in the body, so the query supplies scope.
+    const keyInBody = await request(app)
+      .delete('/workspace/settings?scope=user&key=general.cleanupPeriodDays')
+      .send({ key: 'ui.theme' });
+    expect(keyInBody.status).toBe(200);
+    expect(keyInBody.body).toEqual({
+      key: 'ui.theme',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'ui.theme',
+      undefined,
+    );
+  });
+
+  it('enforces workspace trust on workspace scope while allowing user scope', async () => {
+    const { app, persistSetting, broadcastSettingsChanged } = makeApp({
+      isWorkspaceTrusted: () => false,
+    });
+
+    const blocked = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=ui.theme',
+    );
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe('untrusted_workspace');
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+
+    const allowed = await request(app).delete(
+      '/workspace/settings?scope=user&key=ui.theme',
+    );
+    expect(allowed.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'ui.theme',
+      undefined,
+    );
+  });
+
+  it('rejects workspace-restricted keys at workspace scope and allows them at user scope', async () => {
+    const { app, persistSetting } = makeApp();
+
+    const wsRes = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=tools.workflowsEnabled',
+    );
+    expect(wsRes.status).toBe(400);
+    expect(wsRes.body.code).toBe('workspace_restricted_setting');
+    expect(persistSetting).not.toHaveBeenCalled();
+
+    const userRes = await request(app).delete(
+      '/workspace/settings?scope=user&key=tools.workflowsEnabled',
+    );
+    expect(userRes.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'tools.workflowsEnabled',
+      undefined,
+    );
+  });
+
+  it('rejects read-only, live-managed, unknown, disallowed, and malformed keys/scopes', async () => {
+    const { app, persistSetting } = makeApp();
+
+    const readOnly = await request(app).delete(
+      '/workspace/settings?scope=user&key=general.outputLanguage',
+    );
+    expect(readOnly.status).toBe(400);
+    expect(readOnly.body.code).toBe('disallowed_key');
+
+    const liveManaged = await request(app).delete(
+      '/workspace/settings?scope=user&key=experimental.liveVoice.enabled',
+    );
+    expect(liveManaged.status).toBe(400);
+    expect(liveManaged.body.code).toBe('live_managed_setting');
+
+    const unknown = await request(app).delete(
+      '/workspace/settings?scope=user&key=does.not.exist',
+    );
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.code).toBe('disallowed_key');
+
+    const badScope = await request(app).delete(
+      '/workspace/settings?scope=system&key=ui.theme',
+    );
+    expect(badScope.status).toBe(400);
+    expect(badScope.body.code).toBe('invalid_scope');
+
+    const duplicateScope = await request(app).delete(
+      '/workspace/settings?scope=user&scope=workspace&key=ui.theme',
+    );
+    expect(duplicateScope.status).toBe(400);
+    expect(duplicateScope.body.code).toBe('invalid_scope');
+
+    const missingKey = await request(app).delete(
+      '/workspace/settings?scope=user',
+    );
+    expect(missingKey.status).toBe(400);
+    expect(missingKey.body.code).toBe('invalid_key');
+
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('syncs experimental.sessionWorkflow with the post-unset effective value and fans out siblings on user scope', async () => {
+    const {
+      app,
+      persistSetting,
+      updateSessionWorkflow,
+      updateSiblingSessionWorkflows,
+      broadcastSettingsChanged,
+    } = makeApp({
+      userSettings: { experimental: { sessionWorkflow: true } },
+      workspaceSettings: {},
+    });
+    // Flip loadSettings inside persistSetting so reading before persist would
+    // observe stale `true` while reading after persist observes the absent key
+    // (default `false`).
+    persistSetting.mockImplementationOnce(async () => {
+      vi.mocked(loadSettings).mockReturnValue({
+        merged: {},
+        user: { settings: {} },
+        workspace: { settings: {} },
+      } as unknown as ReturnType<typeof loadSettings>);
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=experimental.sessionWorkflow',
+    );
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'experimental.sessionWorkflow',
+      undefined,
+    );
+    expect(updateSessionWorkflow).toHaveBeenCalledWith(false);
+    expect(updateSiblingSessionWorkflows).toHaveBeenCalledOnce();
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'experimental.sessionWorkflow',
+      undefined,
+      'user',
+      undefined,
+    );
+  });
+
+  it('serializes DELETE mcpServers with concurrent same-scope POST writes', async () => {
+    const { app, persistSetting } = makeApp({
+      workspaceSettings: { mcpServers: { existing: { command: 'node' } } },
+    });
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      persistSetting.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseFirst = done;
+        });
+      });
+    });
+    const order: string[] = [];
+    persistSetting.mockImplementationOnce(async () => {
+      order.push('post');
+    });
+
+    const deleteReq = request(app)
+      .delete('/workspace/settings?scope=workspace&key=mcpServers')
+      .then((r) => r);
+    await firstEntered;
+
+    const postReq = request(app)
+      .post('/workspace/settings')
+      .send({
+        scope: 'workspace',
+        key: 'mcpServers',
+        value: { added: { command: 'python' } },
+        mcpServerMutation: { operation: 'set', name: 'added' },
+      })
+      .then((r) => r);
+    // Let the POST request reach the lock queue while DELETE holds it.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(persistSetting).toHaveBeenCalledTimes(1);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'mcpServers',
+      undefined,
+    );
+
+    order.push('release-delete');
+    releaseFirst();
+    const [delRes, postRes] = await Promise.all([deleteReq, postReq]);
+    expect(delRes.status).toBe(200);
+    expect(postRes.status).toBe(200);
+    expect(order).toEqual(['release-delete', 'post']);
+  });
+
+  it('reloads live Generated UI on unset and reflects restart status', async () => {
+    const invokeWorkspaceCommand = vi
+      .fn()
+      .mockResolvedValue({ restartRequired: false });
+    const runtime = {
+      workspaceCwd: '/workspace',
+      bridge: { sessionCount: 1, invokeWorkspaceCommand },
+    };
+    const { app, broadcastSettingsChanged } = makeApp({
+      generatedUiRuntimes: () => [runtime],
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=experimental.generatedUi',
+    );
+    expect(res.status).toBe(200);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/workspace', generatedUiOnly: true },
+    );
+    expect(res.body).toEqual({
+      key: 'experimental.generatedUi',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+      restartCheckCoversAllWorkspaces: true,
+    });
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'experimental.generatedUi',
+      undefined,
+      'workspace',
+      undefined,
+    );
+  });
+
+  it('syncs imageModel on unset and sets requiresRestart when sync fails', async () => {
+    const { app, syncImageModel, broadcastSettingsChanged } = makeApp({
+      imageSyncStatus: 'failed',
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=imageModel',
+    );
+    expect(res.status).toBe(200);
+    expect(syncImageModel).toHaveBeenCalledWith(SettingScope.User);
+    expect(res.body).toEqual({
+      key: 'imageModel',
+      scope: 'user',
+      unset: true,
+      requiresRestart: true,
+    });
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'imageModel',
+      undefined,
+      'user',
+      undefined,
+    );
+  });
+
+  it('still broadcasts settings_changed when live Session Workflow push fails after unset', async () => {
+    const { app, updateSessionWorkflow, broadcastSettingsChanged } = makeApp();
+    updateSessionWorkflow.mockRejectedValueOnce(new Error('channel closed'));
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=experimental.sessionWorkflow',
+    );
+    expect(res.status).toBe(500);
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'experimental.sessionWorkflow',
+      undefined,
+      'workspace',
+      undefined,
+    );
+  });
+
+  it('returns 503 without broadcasting when generation closes during unset', async () => {
+    const { app, broadcastSettingsChanged } = makeApp({
+      captureGenerationAssertion: () => () => {
+        throw new WorkspaceGenerationClosedError();
+      },
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=ui.theme',
+    );
+    expect(res.status).toBe(503);
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('DELETE /workspaces/:workspace/settings', () => {
+  it('unsets a workspace-scope setting on a secondary workspace, runs strict mutate gate, and broadcasts', async () => {
+    const {
+      app,
+      strictMutateHits,
+      persistSetting,
+      invalidateServeFeaturesCache,
+      publishWorkspaceEvent,
+    } = makeQualifiedApp();
+
+    const res = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=ui.theme',
+    );
+    expect(res.status).toBe(200);
+    expect(strictMutateHits).toEqual(['DELETE /workspaces/secondary/settings']);
+    expect(res.body).toEqual({
+      key: 'ui.theme',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+      expect.any(Function),
+    );
+    expect(invalidateServeFeaturesCache).toHaveBeenCalledOnce();
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: { key: 'ui.theme', value: undefined, scope: 'workspace' },
+    });
+  });
+
+  it('resolves each qualified DELETE field independently from body and query', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+
+    // The query carries a scope this route refuses; the body's own-property
+    // scope must win, so reading the query instead would answer 400.
+    const scopeInBody = await request(app)
+      .delete('/workspaces/secondary/settings?scope=user&key=ui.theme')
+      .send({ scope: 'workspace' });
+    expect(scopeInBody.status).toBe(200);
+    expect(scopeInBody.body.key).toBe('ui.theme');
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+      expect.any(Function),
+    );
+
+    // A body `key` with no body `scope` must still fall back to the query, and
+    // the query's conflicting key must not be the one persisted.
+    const keyInBody = await request(app)
+      .delete(
+        '/workspaces/secondary/settings?scope=workspace&key=general.cleanupPeriodDays',
+      )
+      .send({ key: 'ui.theme' });
+    expect(keyInBody.status).toBe(200);
+    expect(keyInBody.body.key).toBe('ui.theme');
+    expect(persistSetting).toHaveBeenLastCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+      expect.any(Function),
+    );
+  });
+
+  it('rejects user scope, untrusted workspace, workspace-restricted, read-only, and unknown keys', async () => {
+    const { app, persistSetting, invalidateServeFeaturesCache } =
+      makeQualifiedApp();
+
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=user&key=ui.theme',
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=workspace&key=tools.workflowsEnabled',
+        )
+      ).body.code,
+    ).toBe('workspace_restricted_setting');
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=workspace&key=general.outputLanguage',
+        )
+      ).body.code,
+    ).toBe('disallowed_key');
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=workspace&key=does.not.exist',
+        )
+      ).body.code,
+    ).toBe('disallowed_key');
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/missing/settings?scope=workspace&key=ui.theme',
+        )
+      ).body.code,
+    ).toBe('workspace_mismatch');
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(invalidateServeFeaturesCache).not.toHaveBeenCalled();
+
+    const untrusted = makeQualifiedApp({ trusted: false });
+    const untrustedRes = await request(untrusted.app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=ui.theme',
+    );
+    expect(untrustedRes.status).toBe(403);
+    expect(untrusted.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('syncs sessionWorkflow, generatedUi, and imageModel on qualified unset', async () => {
+    const invokeWorkspaceCommand = vi.fn().mockImplementation((method) => {
+      if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+        return Promise.resolve({ restartRequired: true });
+      }
+      return Promise.resolve(undefined);
+    });
+    const { app, persistSetting, reloadModelProviders, publishWorkspaceEvent } =
+      makeQualifiedApp({
+        sibling: 'local',
+        invokeWorkspaceCommand,
+      });
+
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { experimental: { sessionWorkflow: true } },
+      user: { settings: {} },
+      workspace: { settings: { experimental: { sessionWorkflow: true } } },
+    } as unknown as ReturnType<typeof loadSettings>);
+    persistSetting.mockImplementationOnce(async () => {
+      vi.mocked(loadSettings).mockReturnValue({
+        merged: {},
+        user: { settings: {} },
+        workspace: { settings: {} },
+      } as unknown as ReturnType<typeof loadSettings>);
+    });
+
+    const swRes = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=experimental.sessionWorkflow',
+    );
+    expect(swRes.status).toBe(200);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
+      { enabled: false },
+    );
+
+    const guiRes = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=experimental.generatedUi',
+    );
+    expect(guiRes.status).toBe(200);
+    expect(guiRes.body).toEqual({
+      key: 'experimental.generatedUi',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: true,
+    });
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', generatedUiOnly: true },
+    );
+
+    const imgRes = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=imageModel',
+    );
+    expect(imgRes.status).toBe(200);
+    expect(reloadModelProviders).toHaveBeenCalledWith({
+      route: 'DELETE /workspaces/:workspace/settings imageModel',
+      workspaceCwd: '/selected-workspace',
+    });
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: { key: 'imageModel', value: undefined, scope: 'workspace' },
+    });
+  });
+
+  it('serializes qualified DELETE mcpServers with concurrent same-scope POST writes', async () => {
+    const wsSettings = { mcpServers: { existing: { command: 'node' } } };
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: wsSettings,
+      user: { settings: {} },
+      workspace: { settings: wsSettings },
+      forScope: (scope: SettingScope) => ({
+        settings: scope === SettingScope.Workspace ? wsSettings : {},
+      }),
+    } as unknown as ReturnType<typeof loadSettings>);
+    const { app, persistSetting } = makeQualifiedApp();
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      persistSetting.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseFirst = done;
+        });
+      });
+    });
+    const order: string[] = [];
+    persistSetting.mockImplementationOnce(async () => {
+      order.push('post');
+    });
+
+    const deleteReq = request(app)
+      .delete('/workspaces/secondary/settings?scope=workspace&key=mcpServers')
+      .then((r) => r);
+    await firstEntered;
+
+    const postReq = request(app)
+      .post('/workspaces/secondary/settings')
+      .send({
+        scope: 'workspace',
+        key: 'mcpServers',
+        value: { added: { command: 'python' } },
+        mcpServerMutation: { operation: 'set', name: 'added' },
+      })
+      .then((r) => r);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(persistSetting).toHaveBeenCalledTimes(1);
+
+    order.push('release-delete');
+    releaseFirst();
+    const [delRes, postRes] = await Promise.all([deleteReq, postReq]);
+    expect(delRes.status).toBe(200);
+    expect(postRes.status).toBe(200);
+    expect(order).toEqual(['release-delete', 'post']);
+  });
+});

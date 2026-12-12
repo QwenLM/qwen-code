@@ -12,17 +12,18 @@
  * gives the channel one account identity for every local session, so the
  * comment's `user.login` cannot distinguish them. The only per-session,
  * marker-free evidence is the session transcript: a shell tool result that
- * CREATED a comment carries the command and the returned comment id/URL.
+ * CREATED a comment pairs the command with the returned comment id/URL.
  *
  * This module extracts the set of comment identifiers a session posted from
- * its transcript `tool_result` entries. Only creations attribute; reads and
+ * its transcript tool calls and results. Only creations attribute; reads and
  * lists do not, so a session that merely inspected a comment still receives
  * the event. Identifiers are canonical: `ic:<id>` for conversation (issue)
  * comments, `rc:<id>` for inline pull-request review comments.
  */
 
-import { createReadStream } from 'node:fs';
+import fs from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { getSessionTranscriptMaxLineBytes } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 
 /** Canonical identifier for a conversation (issue) comment. */
 export function issueCommentKey(id: string | number): string {
@@ -850,53 +851,112 @@ function leadingJsonObject(text: string): string | undefined {
   return undefined;
 }
 
-/**
- * Extract posted comment identifiers from one parsed transcript entry.
- * Returns an empty array for anything that is not a shell creation result.
- * Never throws on malformed input.
- */
-export function extractPostedCommentIds(entry: unknown): string[] {
-  if (entry === null || typeof entry !== 'object') return [];
-  const record = entry as Record<string, unknown>;
-  if (record['type'] !== 'tool_result') return [];
-  const message = record['message'];
-  if (message === null || typeof message !== 'object') return [];
-  const parts = (message as Record<string, unknown>)['parts'];
-  if (!Array.isArray(parts)) return [];
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
 
+function transcriptParts(entry: unknown, type: string): readonly unknown[] {
+  const record = asRecord(entry);
+  if (record?.['type'] !== type) return [];
+  const parts = asRecord(record['message'])?.['parts'];
+  return Array.isArray(parts) ? parts : [];
+}
+
+const FUNCTION_CALL_PART_KEY = 'functionCall';
+const FUNCTION_RESPONSE_PART_KEY = 'functionResponse';
+const ATTRIBUTION_PART_KEYS = [
+  FUNCTION_CALL_PART_KEY,
+  FUNCTION_RESPONSE_PART_KEY,
+] as const;
+
+/** Index pending shell tool calls (and evict non-shell reuses of an id). */
+export function indexShellCalls(
+  entry: unknown,
+  commands: Map<string, string>,
+): void {
+  for (const part of transcriptParts(entry, 'assistant')) {
+    const call = asRecord(asRecord(part)?.[FUNCTION_CALL_PART_KEY]);
+    const id = call?.['id'];
+    const name = call?.['name'];
+    if (typeof id !== 'string' || id === '' || typeof name !== 'string')
+      continue;
+    const args = asRecord(call?.['args']);
+    const target = name === 'tool_call' ? args?.['name'] : name;
+    const shellArgs =
+      name === 'tool_call' ? asRecord(args?.['arguments']) : args;
+    const command = shellArgs?.['command'];
+    if (
+      typeof target === 'string' &&
+      SHELL_TOOL_NAMES.has(target) &&
+      typeof command === 'string'
+    ) {
+      commands.set(id, command);
+    } else {
+      commands.delete(id);
+    }
+  }
+}
+
+/** Extract posted comment IDs, consuming pending calls when their results arrive. */
+export function extractPostedCommentIds(
+  entry: unknown,
+  commands?: Map<string, string>,
+): string[] {
   const ids = new Set<string>();
-  for (const part of parts) {
-    if (part === null || typeof part !== 'object') continue;
-    const functionResponse = (part as Record<string, unknown>)[
-      'functionResponse'
-    ];
-    if (functionResponse === null || typeof functionResponse !== 'object') {
+  for (const part of transcriptParts(entry, 'tool_result')) {
+    const fr = asRecord(asRecord(part)?.[FUNCTION_RESPONSE_PART_KEY]);
+    const name = fr?.['name'];
+    const id = fr?.['id'];
+    const linkedCommand =
+      typeof id === 'string' ? commands?.get(id) : undefined;
+    if (typeof id === 'string') commands?.delete(id);
+    if (
+      typeof name !== 'string' ||
+      (!SHELL_TOOL_NAMES.has(name) &&
+        !(name === 'tool_call' && linkedCommand !== undefined))
+    ) {
       continue;
     }
-    const fr = functionResponse as Record<string, unknown>;
-    const name = fr['name'];
-    if (typeof name !== 'string' || !SHELL_TOOL_NAMES.has(name)) continue;
-    const response = fr['response'];
-    if (response === null || typeof response !== 'object') continue;
-    const output = (response as Record<string, unknown>)['output'];
-    const commandPrefix = 'Command: ';
-    if (typeof output !== 'string' || !output.startsWith(commandPrefix)) {
-      continue;
-    }
+    const rawOutput = asRecord(fr?.['response'])?.['output'];
+    if (typeof rawOutput !== 'string') continue;
 
-    // The shell tool echoes "Command: <cmd>\nDirectory: ...\nOutput (stdout
-    // and stderr combined): <result>\nExecution Error: ...". Recorded
-    // transcripts keep the earlier "Output:" / "Error:" labels.
+    // A rewritten command is JSON-encoded on one line, so it cannot imitate
+    // a header even when it contains newlines. Legacy results carry a verbatim
+    // command, which may also differ from the original recorded arguments.
+    const executedPrefix = 'Executed Command: ';
+    const legacyPrefix = 'Command: ';
+    const legacy = rawOutput.startsWith(legacyPrefix);
+    let output = rawOutput;
+    let commandText = linkedCommand;
+    if (output.startsWith(executedPrefix)) {
+      const lineEnd = output.indexOf('\n');
+      if (lineEnd === -1) continue;
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(output.slice(executedPrefix.length, lineEnd));
+      } catch {
+        continue;
+      }
+      if (typeof decoded !== 'string') continue;
+      commandText = decoded;
+      output = output.slice(lineEnd + 1);
+    }
     const headerPattern =
-      /\nDirectory: [^\n]*(?:\n(?!Directory: |Output(?: \(stdout and stderr combined\))?: )[^\n]*)*\n(Output(?: \(stdout and stderr combined\))?): /g;
+      /(?:^|\n)Directory: [^\n]*(?:\n(?!Directory: |Output(?: \(stdout and stderr combined\))?: )[^\n]*)*\n(Output(?: \(stdout and stderr combined\))?): /g;
     const header = headerPattern.exec(output);
     const outputPattern = /\n(Output(?: \(stdout and stderr combined\))?): /g;
-    const boundary = header ?? outputPattern.exec(output);
+    const boundary = legacy ? (header ?? outputPattern.exec(output)) : header;
     if (!boundary) continue;
+    if (legacy) {
+      commandText = output.slice(legacyPrefix.length, boundary.index);
+    } else if (boundary.index !== 0) {
+      continue;
+    }
+    if (commandText === undefined) continue;
 
-    const command = stripHeredocBodies(
-      output.slice(commandPrefix.length, boundary.index),
-    );
+    const command = stripHeredocBodies(commandText);
     if (command === undefined) continue;
     const segment = creationSegment(command);
     if (!segment) continue;
@@ -992,6 +1052,7 @@ interface TranscriptScanCache {
   /** Bytes consumed up to (and including) the last complete newline. */
   offset: number;
   ids: Set<string>;
+  pendingShellCommands: Map<string, string>;
 }
 
 const scanCache = new Map<string, TranscriptScanCache>();
@@ -1009,20 +1070,98 @@ export function clearPostedCommentScanCache(): void {
   scanCache.clear();
 }
 
-async function readRange(
+/**
+ * Streaming chunk size for the transcript scan. Working memory is bounded by
+ * one chunk plus `SESSION_TRANSCRIPT_MAX_LINE_BYTES` (plus transient
+ * concat/decode copies for a single line up to that cap) instead of the whole
+ * unread range, so neither a multi-hundred-MiB transcript nor a single
+ * oversized record past V8's max string length can trigger
+ * `ERR_STRING_TOO_LONG` or stall the cached offset.
+ */
+export const SCAN_CHUNK_BYTES = 256 * 1024;
+
+/**
+ * Byte markers every line that can change attribution must contain, derived
+ * from the same part keys `indexShellCalls` and `extractPostedCommentIds`
+ * read. ASCII markers cannot occur inside a multi-byte UTF-8 sequence, so
+ * searching the raw bytes is exact and skips decoding and JSON.parse for the
+ * vast majority of transcript lines (telemetry, prose) that carry neither.
+ * `\u` is the escape hatch: a key written with unicode escapes
+ * (`\u0066unctionCall`) carries no literal marker, so any line with a `\u`
+ * escape is still decoded and parsed.
+ */
+const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
+  ...ATTRIBUTION_PART_KEYS.map((key) => Buffer.from(key)),
+  Buffer.from('\\u'),
+];
+
+/**
+ * Scan the complete newline-terminated lines of [start, end), passing each
+ * marker-carrying line's decoded text to `onLine`, and return the bytes
+ * consumed (up to and including the last complete newline). A trailing
+ * partial line is left for the next scan so a mid-write append is never
+ * parsed as a broken record. Non-final fragments of a line spanning chunks are
+ * copied once each and joined at its end, so a single huge line stays
+ * linear-time. Any single record exceeding `getSessionTranscriptMaxLineBytes()`
+ * drops its buffered fragments and skips decoding while still counting its
+ * bytes as consumed, so one oversized record never stalls attribution of later
+ * lines.
+ */
+async function scanTranscriptLines(
   path: string,
   start: number,
   end: number,
-): Promise<string> {
-  if (end <= start) return '';
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(path, { start, end: end - 1 });
-    stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-    stream.on('error', reject);
-    stream.on('end', resolve);
+  onLine: (line: string) => void,
+): Promise<number> {
+  if (end <= start) return 0;
+  const maxLineBytes = getSessionTranscriptMaxLineBytes();
+  let consumed = 0;
+  let lineBytes = 0;
+  const fragments: Buffer[] = [];
+  const stream = fs.createReadStream(path, {
+    start,
+    end: end - 1,
+    highWaterMark: SCAN_CHUNK_BYTES,
   });
-  return Buffer.concat(chunks).toString('utf8');
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    let lineStart = 0;
+    for (;;) {
+      const newline = chunk.indexOf(0x0a, lineStart);
+      if (newline === -1) {
+        const remaining = chunk.length - lineStart;
+        if (remaining > 0) {
+          lineBytes += remaining;
+          if (lineBytes > maxLineBytes) {
+            fragments.length = 0;
+          } else {
+            fragments.push(Buffer.from(chunk.subarray(lineStart)));
+          }
+        }
+        break;
+      }
+      const tail = chunk.subarray(lineStart, newline);
+      const totalLength = lineBytes + tail.length;
+      consumed += totalLength + 1;
+      if (totalLength > maxLineBytes) {
+        fragments.length = 0;
+      } else {
+        let line: Buffer;
+        if (fragments.length === 0) {
+          line = tail;
+        } else {
+          fragments.push(tail);
+          line = Buffer.concat(fragments, totalLength);
+          fragments.length = 0;
+        }
+        if (ATTRIBUTION_LINE_MARKERS.some((marker) => line.includes(marker))) {
+          onLine(line.toString('utf8'));
+        }
+      }
+      lineBytes = 0;
+      lineStart = newline + 1;
+    }
+  }
+  return consumed;
 }
 
 /**
@@ -1058,32 +1197,33 @@ export async function postedCommentIdsForTranscript(
 
   let offset = 0;
   let ids = new Set<string>();
+  let pendingShellCommands = new Map<string, string>();
   if (cached && stats.size > cached.size) {
     offset = cached.offset;
     ids = new Set(cached.ids);
+    pendingShellCommands = new Map(cached.pendingShellCommands);
   }
 
-  let text: string;
+  let consumedBytes: number;
   try {
-    text = await readRange(transcriptPath, offset, stats.size);
+    consumedBytes = await scanTranscriptLines(
+      transcriptPath,
+      offset,
+      stats.size,
+      (line) => {
+        let entry: unknown;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return;
+        }
+        indexShellCalls(entry, pendingShellCommands);
+        for (const id of extractPostedCommentIds(entry, pendingShellCommands))
+          ids.add(id);
+      },
+    );
   } catch {
     return cached?.ids ?? new Set();
-  }
-
-  // Consume only complete lines; leave a trailing partial line for the next
-  // scan so a mid-write append is never parsed as a broken record.
-  const lastNewline = text.lastIndexOf('\n');
-  const consumable = lastNewline === -1 ? '' : text.slice(0, lastNewline + 1);
-  const consumedBytes = Buffer.byteLength(consumable, 'utf8');
-  for (const line of consumable.split('\n')) {
-    if (!line.trim()) continue;
-    let entry: unknown;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    for (const id of extractPostedCommentIds(entry)) ids.add(id);
   }
 
   if (
@@ -1098,6 +1238,7 @@ export async function postedCommentIdsForTranscript(
     mtimeMs: stats.mtimeMs,
     offset: offset + consumedBytes,
     ids,
+    pendingShellCommands,
   });
   return ids;
 }

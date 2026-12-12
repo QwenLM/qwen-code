@@ -1,9 +1,11 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitResource;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.contracts.sidequery.ManagedSideQueryModels.*;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -58,6 +60,8 @@ class ManagedSideQueryStoreTest {
         return source;
     }
 
+    private final ManagedTracer tracer = new SpanRecorder().tracer;
+
     private void initialize() {
         jdbc.update("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                         + " VALUES (?,?,'qwen-code',1,1)", tenant, session);
@@ -70,7 +74,8 @@ class ManagedSideQueryStoreTest {
         when(registry.isSessionOwner(tenant, actor, session)).thenReturn(true);
         var models = mock(ManagedSessionModelConfigs.class);
         when(models.digest(tenant, session)).thenReturn("sha256:" + "a".repeat(64));
-        queries = new ManagedSideQueryStore(jdbc, new ObjectMapper(), mock(HarnessRules.class), registry, models, manager);
+        queries = new ManagedSideQueryStore(jdbc, new ObjectMapper(), mock(HarnessRules.class), registry, models,
+                manager, tracer);
     }
 
     @Test
@@ -78,6 +83,20 @@ class ManagedSideQueryStoreTest {
         String id = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)).query().queryId();
         Claim claim = tx(() -> queries.claim(tenant, session, id, "instance", "boot"));
         assertThat(tx(() -> queries.frozen(tenant, session, id, claim)).workspaceId()).isEqualTo("ws");
+    }
+
+    @Test
+    void aReplayedAdmissionKeepsTheFirstTraceContext() {
+        String first = tracer.spanBuilder("first").call(span -> {
+            var admitted = tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true));
+            assertThat(admitted.traceContext()).isEqualTo(span.traceContext().orElseThrow());
+            return admitted.traceContext().traceparent();
+        });
+        var replay = tracer.spanBuilder("second").call(span ->
+                tx(() -> queries.admit(tenant, actor, session, btw("key", "question"), true)));
+        assertThat(replay.replayed()).isTrue();
+        assertThat(jdbc.queryForList("SELECT traceparent FROM ma_side_query WHERE tenant_id=?", String.class, tenant))
+                .containsExactly(first);
     }
 
     @Test

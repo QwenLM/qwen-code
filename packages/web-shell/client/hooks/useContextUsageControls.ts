@@ -7,10 +7,15 @@ import type {
   DaemonSessionOwnerSnapshot,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { isGoalGateBlocked } from '../utils/goalGate';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+  type WebShellBackendCapabilities,
+} from '../customization';
 
 type CompressionResult =
   | { kind: 'completed'; usage: DaemonSessionContextUsageStatus }
-  | { kind: 'failed' | 'cancelled' | 'refreshFailed' | 'interrupted' };
+  | { kind: 'noop' | 'failed' | 'cancelled' | 'refreshFailed' | 'interrupted' };
 
 export interface ContextCompressionControls {
   canCompress: boolean;
@@ -37,6 +42,7 @@ export function useContextUsageControls({
   busy,
   writeBlocked,
   onBeforeCompress,
+  backendCapabilities,
 }: {
   connection: DaemonConnectionState;
   actions: DaemonSessionActions;
@@ -44,8 +50,17 @@ export function useContextUsageControls({
   busy: boolean;
   writeBlocked: boolean;
   onBeforeCompress: () => void;
+  backendCapabilities?: WebShellBackendCapabilities;
 }): ContextUsageControls | undefined {
+  const customization = useWebShellCustomization();
+  const {
+    contextUsage: supportsContextUsage,
+    compressContext: backendCompressContext,
+  } = resolveWebShellBackendCapabilities(
+    backendCapabilities ?? customization.backendCapabilities,
+  );
   const available =
+    supportsContextUsage &&
     Boolean(connection.sessionId) &&
     connection.status === 'connected' &&
     !connection.loadingTranscript &&
@@ -53,10 +68,11 @@ export function useContextUsageControls({
     !busy &&
     !writeBlocked &&
     !isGoalGateBlocked(connection) &&
-    connection.commands?.some(
-      (command) =>
-        command.name === 'compress' && command.source === 'builtin-command',
-    ) === true;
+    (Boolean(backendCompressContext) ||
+      connection.commands?.some(
+        (command) =>
+          command.name === 'compress' && command.source === 'builtin-command',
+      ) === true);
   const sessionId = connection.sessionId;
   const workspaceCwd = connection.workspaceCwd;
   const scope = useMemo(
@@ -101,23 +117,40 @@ export function useContextUsageControls({
     };
     try {
       onBeforeCompress();
-      const result = await actions.sendPrompt('/compress', {
-        suppressInputHistory: true,
-      });
-      if (!isCurrent()) return;
-      if (!owner.isCurrent()) {
-        settle({ kind: 'interrupted' });
-        return;
-      }
-      if (result.stopReason === 'cancelled') {
-        settle({ kind: 'cancelled' });
-        return;
+      if (backendCompressContext && sessionId) {
+        const compressed = await backendCompressContext(sessionId);
+        if (!isCurrent()) return;
+        if (!owner.isCurrent()) {
+          settle({ kind: 'interrupted' });
+          return;
+        }
+        if (compressed.outcome === 'noop') {
+          void actions
+            .getContextUsage({ detail: true, silent: true, syncCounters: true })
+            .catch(() => undefined);
+          settle({ kind: 'noop' });
+          return;
+        }
+      } else {
+        const result = await actions.sendPrompt('/compress', {
+          suppressInputHistory: true,
+        });
+        if (!isCurrent()) return;
+        if (!owner.isCurrent()) {
+          settle({ kind: 'interrupted' });
+          return;
+        }
+        if (result.stopReason === 'cancelled') {
+          settle({ kind: 'cancelled' });
+          return;
+        }
       }
       try {
         const usage = await actions.getContextUsage({
           detail: true,
           silent: true,
           syncCounters: true,
+          ...(backendCompressContext ? { syncContextWindow: true } : {}),
         });
         settle(
           usage.sessionId === sessionId && usage.usage.contextWindowSize > 0
@@ -132,13 +165,20 @@ export function useContextUsageControls({
     } finally {
       if (pending.current === scope) pending.current = undefined;
     }
-  }, [actions, onBeforeCompress, ownerGuard, sessionId, scope]);
+  }, [
+    actions,
+    backendCompressContext,
+    onBeforeCompress,
+    ownerGuard,
+    sessionId,
+    scope,
+  ]);
 
   const compressing = Boolean(currentOperation && !currentOperation.result);
   const result = currentOperation?.result;
   return useMemo(
     () =>
-      sessionId
+      supportsContextUsage && sessionId
         ? {
             sessionId,
             canCompress: available && !compressing,
@@ -149,6 +189,15 @@ export function useContextUsageControls({
             captureOwner: () => ownerGuard.capture({ includeRecovery: true }),
           }
         : undefined,
-    [sessionId, available, compressing, result, compress, actions, ownerGuard],
+    [
+      supportsContextUsage,
+      sessionId,
+      available,
+      compressing,
+      result,
+      compress,
+      actions,
+      ownerGuard,
+    ],
   );
 }

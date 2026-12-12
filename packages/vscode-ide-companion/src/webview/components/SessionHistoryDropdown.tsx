@@ -5,7 +5,10 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSearchMatch,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import type { ChromeStrings } from '../strings.js';
 import { LoaderCircle, Pencil, Search, Trash2 } from 'lucide-react';
 
@@ -17,12 +20,54 @@ interface SessionHistoryDropdownProps {
   loading: boolean;
   hasMore: boolean;
   error?: string;
+  notice?: string;
   onSearchChange: (query: string) => void;
   onSelect: (session: DaemonSessionSummary) => void;
   onRename: (session: DaemonSessionSummary, title: string) => Promise<void>;
   onDelete: (session: DaemonSessionSummary) => Promise<void>;
   onLoadMore: () => void;
   onClose: () => void;
+  /**
+   * Optional keyword search over persisted message content. Returns the
+   * matching session summaries plus one snippet each; sessions missing from
+   * the loaded page are appended by the caller's result. Display-name
+   * filtering stays in this component either way.
+   */
+  onSearchTranscripts?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<readonly DaemonSessionSearchMatch[]>;
+}
+
+/** Mirrors `SESSION_SEARCH_QUERY_MAX_LENGTH` in the daemon route. */
+const MAX_TRANSCRIPT_QUERY_LENGTH = 200;
+/** Matches the sibling sidebar hooks; a single letter scans nearly everything. */
+const MIN_TRANSCRIPT_QUERY_LENGTH = 2;
+
+/**
+ * Trims and clamps a transcript query to the route limit, dropping a trailing
+ * lead surrogate so the clamp never slices an emoji mid-pair.
+ */
+export function normalizeTranscriptQuery(query: string): string {
+  let trimmed = query.trim().slice(0, MAX_TRANSCRIPT_QUERY_LENGTH);
+  const lastUnit = trimmed.charCodeAt(trimmed.length - 1);
+  if (lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    trimmed = trimmed.slice(0, -1);
+  }
+  return trimmed;
+}
+
+/**
+ * Stable catalog-membership key: renames and same-membership refreshes mint a
+ * new array but keep the same ids, so keying on the ids (rather than the array
+ * identity) lets settled transcript hits survive those commits. Sorted so the
+ * key is independent of row order.
+ */
+function sessionIdKey(sessions: readonly DaemonSessionSummary[]): string {
+  return sessions
+    .map((session) => session.sessionId)
+    .sort()
+    .join('\u0000');
 }
 
 function groupSessions(
@@ -113,12 +158,14 @@ export function SessionHistoryDropdown({
   loading,
   hasMore,
   error,
+  notice,
   onSearchChange,
   onSelect,
   onRename,
   onDelete,
   onLoadMore,
   onClose,
+  onSearchTranscripts,
 }: SessionHistoryDropdownProps) {
   const searchRef = useRef<HTMLInputElement>(null);
   const renameRef = useRef<HTMLInputElement>(null);
@@ -127,6 +174,68 @@ export function SessionHistoryDropdown({
   const [renamingId, setRenamingId] = useState<string>();
   const [renameValue, setRenameValue] = useState('');
   const [confirmDeleteId, setConfirmDeleteId] = useState<string>();
+  const [transcriptSearch, setTranscriptSearch] = useState<{
+    query: string;
+    sessionIds: string;
+    matches: readonly DaemonSessionSearchMatch[];
+  }>(() => ({
+    query: '',
+    sessionIds: sessionIdKey(sessions),
+    matches: [],
+  }));
+  const [scanning, setScanning] = useState(false);
+
+  // Normalize at render scope and reset the settled hits before paint, so the
+  // first committed render after a query or catalog change never pairs the new
+  // key with the previous key's hits (mirrors `useSessionContentSearch`).
+  const transcriptQuery = normalizeTranscriptQuery(searchQuery);
+  const sessionIds = sessionIdKey(sessions);
+  if (
+    transcriptSearch.query !== transcriptQuery ||
+    transcriptSearch.sessionIds !== sessionIds
+  ) {
+    setTranscriptSearch({ query: transcriptQuery, sessionIds, matches: [] });
+  }
+
+  useEffect(() => {
+    if (
+      !onSearchTranscripts ||
+      transcriptQuery.length < MIN_TRANSCRIPT_QUERY_LENGTH
+    ) {
+      // No scan is scheduled below the minimum length, and the previous
+      // effect's cleanup already aborted any in-flight scan whose aborted
+      // settle can no longer clear `scanning`. Reopen the gate here so the
+      // spinner does not stick after the query is cleared or shortened.
+      setScanning(false);
+      return;
+    }
+    const controller = new AbortController();
+    // Typing should not issue one daemon scan per keystroke.
+    const timer = setTimeout(() => {
+      setScanning(true);
+      onSearchTranscripts(transcriptQuery, controller.signal)
+        .then((matches) => {
+          if (!controller.signal.aborted) {
+            setTranscriptSearch({
+              query: transcriptQuery,
+              sessionIds,
+              matches,
+            });
+            setScanning(false);
+          }
+        })
+        .catch(() => {
+          // Search is additive: a failed scan leaves display-name matches.
+          if (!controller.signal.aborted) {
+            setScanning(false);
+          }
+        });
+    }, 250);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [onSearchTranscripts, transcriptQuery, sessionIds]);
 
   useEffect(() => {
     searchRef.current?.focus();
@@ -183,12 +292,38 @@ export function SessionHistoryDropdown({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
 
-  const filtered = searchQuery.trim()
-    ? sessions.filter((session) =>
-        (session.displayName ?? 'Untitled')
-          .toLowerCase()
-          .includes(searchQuery.trim().toLowerCase()),
+  const transcriptMatches = transcriptSearch.matches;
+  const transcriptSnippets = new Map(
+    transcriptMatches.map((match) => [match.session.sessionId, match.snippet]),
+  );
+  const normalizedQuery = transcriptQuery.toLowerCase();
+  const filtered = normalizedQuery
+    ? Array.from(
+        // A transcript hit outside the loaded page still has to be visible;
+        // the live catalog must win over a stale hit for a duplicate id.
+        new Map(
+          [...transcriptMatches.map((match) => match.session), ...sessions].map(
+            (session) => [session.sessionId, session],
+          ),
+        ).values(),
       )
+        .sort((a, b) => {
+          // The daemon's `organized` view lists pinned sessions first
+          // (`compareOrganizedSessions`), so keep that order under a query.
+          const byPinned =
+            Number(b.isPinned === true) - Number(a.isPinned === true);
+          if (byPinned !== 0) return byPinned;
+          const aTime = Date.parse(a.updatedAt ?? a.createdAt ?? '') || 0;
+          const bTime = Date.parse(b.updatedAt ?? b.createdAt ?? '') || 0;
+          return bTime - aTime;
+        })
+        .filter(
+          (session) =>
+            (session.displayName ?? 'Untitled')
+              .toLowerCase()
+              .includes(normalizedQuery) ||
+            transcriptSnippets.has(session.sessionId),
+        )
     : sessions;
 
   const finishRename = async (session: DaemonSessionSummary) => {
@@ -322,6 +457,19 @@ export function SessionHistoryDropdown({
           />
         </div>
 
+        {notice && (
+          <div
+            role="status"
+            style={{
+              padding: '6px 10px',
+              borderBottom: '1px solid var(--vscode-panel-border)',
+              color: 'var(--vscode-descriptionForeground)',
+              fontSize: 12,
+            }}
+          >
+            {notice}
+          </div>
+        )}
         {error && (
           <div
             role="alert"
@@ -374,6 +522,7 @@ export function SessionHistoryDropdown({
                 const active = session.sessionId === currentSessionId;
                 const hovered = session.sessionId === hoveredId;
                 const renaming = session.sessionId === renamingId;
+                const snippet = transcriptSnippets.get(session.sessionId);
                 return (
                   <div
                     key={session.sessionId}
@@ -490,15 +639,36 @@ export function SessionHistoryDropdown({
                     ) : (
                       <span
                         style={{
+                          display: 'flex',
                           minWidth: 0,
                           flex: 1,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                          fontWeight: active ? 600 : 400,
+                          flexDirection: 'column',
                         }}
                       >
-                        {session.displayName || t('session.untitled')}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            fontWeight: active ? 600 : 400,
+                          }}
+                        >
+                          {session.displayName || t('session.untitled')}
+                        </span>
+                        {snippet !== undefined && (
+                          <span
+                            data-transcript-snippet=""
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              fontSize: 11,
+                              color: 'var(--vscode-descriptionForeground)',
+                            }}
+                          >
+                            {snippet}
+                          </span>
+                        )}
                       </span>
                     )}
 
@@ -583,7 +753,7 @@ export function SessionHistoryDropdown({
             </div>
           ))}
 
-          {!loading && !hasMore && filtered.length === 0 && (
+          {!loading && !hasMore && !scanning && filtered.length === 0 && (
             <div
               style={{
                 padding: 20,
@@ -594,7 +764,7 @@ export function SessionHistoryDropdown({
               {searchQuery ? t('session.emptyFiltered') : t('session.empty')}
             </div>
           )}
-          {loading && (
+          {(loading || scanning) && (
             <div
               role="status"
               style={{

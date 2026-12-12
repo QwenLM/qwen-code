@@ -10,7 +10,7 @@
 // description. At iPhone size with the keyboard open that buys six fully
 // visible rows where the composer-top-anchored panel showed four.
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,

@@ -31,6 +31,10 @@ import {
   MOD_ROWS_CLIENT_CAPABILITY,
   WEB_SHELL_MOD_ROW_SITES,
 } from './status.js';
+import {
+  SAME_HOST_STAGING_CAPABILITY_META_KEY,
+  type SameHostStagingCapability,
+} from './same-host-staging.js';
 
 interface NegotiatedChannelCapabilities {
   activeWork?: {
@@ -48,6 +52,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function createChannelInitializeRequest(
   privateParentCapability: string,
   delegateReadTextFileToClient: boolean,
+  sameHostStaging?: SameHostStagingCapability,
 ): InitializeRequest {
   return {
     protocolVersion: PROTOCOL_VERSION,
@@ -71,6 +76,9 @@ export function createChannelInitializeRequest(
         'qwen.goalProposals': true,
         'qwen.mcpAppHost': true,
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
+        ...(sameHostStaging
+          ? { [SAME_HOST_STAGING_CAPABILITY_META_KEY]: sameHostStaging }
+          : {}),
       },
       fs: {
         readTextFile: delegateReadTextFileToClient,

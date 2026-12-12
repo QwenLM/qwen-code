@@ -31,7 +31,7 @@ import {
   sweepWorkerLedger,
   testInternals,
 } from './managed-runtime-ledger.js';
-import { isUnprovenSweepReport } from '../runtime/managed-quarantine-report.js';
+import { isUnprovenSweepReport } from '@qwen-code/serve/support/runtime/managed-quarantine-report.js';
 
 /**
  * A controllable rmSync for the unlink-failure paths: enrolled paths throw
