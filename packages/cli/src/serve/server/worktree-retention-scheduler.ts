@@ -54,16 +54,29 @@ export interface SharedSchedulerHooks<TScope extends RetentionScopeDescriptor> {
   snapshotPruneIntervalMs: number;
 }
 
+export interface RegisterWorkspaceRetentionOptions {
+  /**
+   * Optional startup backoff before the scheduler's first sweep cycle.
+   * Defaults to `0` (immediate initial cycle).
+   */
+  initialDelayMs?: number;
+}
+
 interface SharedRetentionScheduler<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
 > {
   readonly registry: WorkspaceRegistry;
   readonly registrations: Set<RetentionRegistration<TScope, TBackoff>>;
+  readonly notBeforeByReg: WeakMap<
+    RetentionRegistration<TScope, TBackoff>,
+    number
+  >;
   readonly discoveringRegs: Set<RetentionRegistration<TScope, TBackoff>>;
   discoverPromise: Promise<void> | undefined;
   readonly hooks: SharedSchedulerHooks<TScope>;
   timer: ReturnType<typeof setInterval> | undefined;
+  initialDelayTimer: ReturnType<typeof setTimeout> | undefined;
   effectiveIntervalMs: number;
   inFlightCycle: Promise<void> | undefined;
   initialMicrotaskQueued: boolean;
@@ -113,11 +126,55 @@ function detachCoordinatorRegistryIfUnused<
   }
 }
 
+function clearInitialDelayTimer<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
+  if (scheduler.initialDelayTimer !== undefined) {
+    clearTimeout(scheduler.initialDelayTimer);
+    scheduler.initialDelayTimer = undefined;
+  }
+}
+
+function syncInitialDelayTimer<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
+  const now = Date.now();
+  let earliestFuture: number | undefined;
+  for (const reg of scheduler.registrations) {
+    const notBefore = scheduler.notBeforeByReg.get(reg) ?? 0;
+    if (notBefore > now) {
+      if (earliestFuture === undefined || notBefore < earliestFuture) {
+        earliestFuture = notBefore;
+      }
+    }
+  }
+  if (earliestFuture === undefined) {
+    clearInitialDelayTimer(scheduler);
+    return;
+  }
+  if (scheduler.initialDelayTimer === undefined) {
+    const targetScheduler = scheduler;
+    targetScheduler.initialDelayTimer = setTimeout(
+      () => {
+        targetScheduler.initialDelayTimer = undefined;
+        reconcileSchedulerTimer(targetScheduler);
+        scheduleSchedulerCycle(targetScheduler, { coalesceIfBusy: true });
+        syncInitialDelayTimer(targetScheduler);
+      },
+      Math.max(0, earliestFuture - now),
+    );
+    targetScheduler.initialDelayTimer.unref();
+  }
+}
+
 function reconcileSchedulerTimer<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
 >(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
   if (scheduler.registrations.size === 0) {
+    clearInitialDelayTimer(scheduler);
     if (scheduler.timer !== undefined) {
       clearInterval(scheduler.timer);
       scheduler.timer = undefined;
@@ -126,13 +183,23 @@ function reconcileSchedulerTimer<
     schedulersByRegistry.delete(scheduler.registry);
     return;
   }
+  const now = Date.now();
   let minInterval = Infinity;
   for (const reg of scheduler.registrations) {
+    const notBefore = scheduler.notBeforeByReg.get(reg) ?? 0;
+    if (notBefore > now) continue;
     if (reg.intervalMs < minInterval) {
       minInterval = reg.intervalMs;
     }
   }
-  if (!Number.isFinite(minInterval) || minInterval <= 0) return;
+  if (!Number.isFinite(minInterval) || minInterval <= 0) {
+    if (scheduler.timer !== undefined) {
+      clearInterval(scheduler.timer);
+      scheduler.timer = undefined;
+      scheduler.effectiveIntervalMs = 0;
+    }
+    return;
+  }
   if (
     scheduler.timer === undefined ||
     minInterval !== scheduler.effectiveIntervalMs
@@ -228,7 +295,10 @@ async function runSchedulerCycle<
   TScope extends RetentionScopeDescriptor,
   TBackoff,
 >(scheduler: SharedRetentionScheduler<TScope, TBackoff>): Promise<void> {
-  const initialRegs = [...scheduler.registrations].filter((r) => !r.stopped);
+  const cycleNow = Date.now();
+  const initialRegs = [...scheduler.registrations].filter(
+    (r) => !r.stopped && (scheduler.notBeforeByReg.get(r) ?? 0) <= cycleNow,
+  );
   if (initialRegs.length === 0) return;
 
   let anyEnabled = false;
@@ -343,7 +413,13 @@ export function registerWorkspaceRetention<
   registry: WorkspaceRegistry,
   registration: RetentionRegistration<TScope, TBackoff>,
   hooks: SharedSchedulerHooks<TScope>,
+  options: RegisterWorkspaceRetentionOptions = {},
 ): RetentionController {
+  const rawInitialDelayMs = options.initialDelayMs ?? 0;
+  const initialDelayMs =
+    Number.isFinite(rawInitialDelayMs) && rawInitialDelayMs > 0
+      ? rawInitialDelayMs
+      : 0;
   let scheduler = schedulersByRegistry.get(registry) as
     | SharedRetentionScheduler<TScope, TBackoff>
     | undefined;
@@ -351,10 +427,12 @@ export function registerWorkspaceRetention<
     scheduler = {
       registry,
       registrations: new Set(),
+      notBeforeByReg: new WeakMap(),
       discoveringRegs: new Set(),
       discoverPromise: undefined,
       hooks,
       timer: undefined,
+      initialDelayTimer: undefined,
       effectiveIntervalMs: 0,
       inFlightCycle: undefined,
       initialMicrotaskQueued: false,
@@ -370,16 +448,25 @@ export function registerWorkspaceRetention<
     );
   }
   scheduler.registrations.add(registration);
+  if (initialDelayMs > 0) {
+    scheduler.notBeforeByReg.set(registration, Date.now() + initialDelayMs);
+  }
   attachCoordinatorRegistry(registration.coordinator, registry);
-  reconcileSchedulerTimer(scheduler);
-  // Coalesce synchronous startup registrations on the same tick into a single
-  // `discoverScopes` pass while guaranteeing mid-cycle additions re-run fresh.
-  if (!scheduler.initialMicrotaskQueued) {
-    scheduler.initialMicrotaskQueued = true;
-    queueMicrotask(() => {
-      scheduler.initialMicrotaskQueued = false;
-      scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
-    });
+
+  if (initialDelayMs > 0) {
+    syncInitialDelayTimer(scheduler);
+  } else {
+    reconcileSchedulerTimer(scheduler);
+    // Coalesce synchronous startup registrations on the same tick into a single
+    // `discoverScopes` pass while guaranteeing mid-cycle additions re-run fresh.
+    if (!scheduler.initialMicrotaskQueued) {
+      scheduler.initialMicrotaskQueued = true;
+      const targetScheduler = scheduler;
+      queueMicrotask(() => {
+        targetScheduler.initialMicrotaskQueued = false;
+        scheduleSchedulerCycle(targetScheduler, { coalesceIfBusy: true });
+      });
+    }
   }
 
   return {
@@ -395,9 +482,11 @@ export function registerWorkspaceRetention<
         : undefined;
       registration.stopped = true;
       scheduler.registrations.delete(registration);
+      scheduler.notBeforeByReg.delete(registration);
       scheduler.discoveringRegs.delete(registration);
       detachCoordinatorRegistryIfUnused(scheduler, registration.coordinator);
       reconcileSchedulerTimer(scheduler);
+      syncInitialDelayTimer(scheduler);
       await registration.activePromise;
       await pendingDiscovery;
     },
@@ -416,6 +505,13 @@ export function triggerWorktreeRetentionSweep(
   if (!scheduler || scheduler.registrations.size === 0) {
     return false;
   }
+  for (const reg of scheduler.registrations) {
+    scheduler.notBeforeByReg.delete(reg);
+  }
+  if (scheduler.initialDelayTimer !== undefined) {
+    clearInitialDelayTimer(scheduler);
+  }
+  reconcileSchedulerTimer(scheduler);
   scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
   return true;
 }
@@ -448,5 +544,8 @@ export function getActiveRetentionSchedulerCountForTesting(
   registry: WorkspaceRegistry,
 ): number {
   const scheduler = schedulersByRegistry.get(registry);
-  return scheduler && scheduler.timer !== undefined ? 1 : 0;
+  return scheduler &&
+    (scheduler.timer !== undefined || scheduler.initialDelayTimer !== undefined)
+    ? 1
+    : 0;
 }

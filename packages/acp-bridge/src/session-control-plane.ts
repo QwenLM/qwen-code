@@ -359,6 +359,7 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from './bridgeClient.js';
 import { GenerationStreamQueue } from './generation-stream.js';
+import { createBridgeSessionReaperController } from './shared-session-reaper.js';
 import {
   CANCEL_VOTE_SENTINEL,
   createNoOpPermissionAuditPublisher,
@@ -3080,7 +3081,6 @@ export function createSessionControlPlane(
     opts.sessionPromptSettledCloseGraceMs,
     DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS,
   );
-  let sessionReaper: ReturnType<typeof setInterval> | undefined;
 
   // Tracks the most recent "activity" event for idle-detection by
   // external schedulers. Updated on prompt start/end and session
@@ -4469,61 +4469,60 @@ export function createSessionControlPlane(
     );
   }
 
-  function startSessionReaper(): void {
-    if (sessionReapIntervalMs <= 0) return;
-    writeStderrLine(
-      `qwen serve: session reaper started ` +
-        `(interval ${sessionReapIntervalMs}ms, ` +
-        `idle threshold ${sessionIdleTimeoutMs}ms)`,
-    );
-    sessionReaper = setInterval(() => {
-      if (shuttingDown || runtimeStop) return;
-      const now = Date.now();
-      for (const [id, entry] of byId) {
-        if (sessionIdleTimeoutMs <= 0) break;
-        // Shared guards first (`pendingPromptCount` rather than `promptActive`,
-        // so queued prompts and the FIFO hand-off gap between two prompts also
-        // block the reap), then the reaper's own TTL policy on top.
-        if (
-          !entryIsAutoCloseCandidate(entry, {
-            allowChannelSubscribers: true,
-          })
-        ) {
-          continue;
-        }
-        // Note: clientIds.size is NOT checked here. Close-on-last-detach
-        // handles the normal path (client sends detach → immediate close).
-        // The reaper covers the crash path where detach was never sent —
-        // clientIds still > 0 but no SSE subscriber and no heartbeat for
-        // the configured TTL.
-        const lastActive =
-          entry.sessionLastSeenAt ?? Date.parse(entry.createdAt);
-        const idle = now - lastActive;
-        if (idle < sessionIdleTimeoutMs) continue;
-        writeStderrLine(
-          `qwen serve: reaping idle session ${JSON.stringify(id)} ` +
-            `(idle for ${Math.round(idle / 1000)}s, ` +
-            `threshold ${Math.round(sessionIdleTimeoutMs / 1000)}s)`,
-        );
-        // The TTL says the *client* stopped caring, which is not the same as
-        // the child having nothing left to run. Ask before destroying, on the
-        // same terms as every other automatic path: an idle-looking cache is
-        // never enough on its own.
-        void closeIfChildUnheld(entry, {
-          trigger: 'idle_timeout',
-          closeReason: 'idle_timeout',
-          allowCondemnedOwnerClose: true,
-        });
+  function reapIdleSessions(): void {
+    if (shuttingDown || runtimeStop) return;
+    const now = Date.now();
+    for (const [id, entry] of byId) {
+      if (sessionIdleTimeoutMs <= 0) break;
+      // Shared guards first (`pendingPromptCount` rather than `promptActive`,
+      // so queued prompts and the FIFO hand-off gap between two prompts also
+      // block the reap), then the reaper's own TTL policy on top.
+      if (
+        !entryIsAutoCloseCandidate(entry, {
+          allowChannelSubscribers: true,
+        })
+      ) {
+        continue;
       }
-    }, sessionReapIntervalMs);
-    sessionReaper.unref();
+      // Note: clientIds.size is NOT checked here. Close-on-last-detach
+      // handles the normal path (client sends detach → immediate close).
+      // The reaper covers the crash path where detach was never sent —
+      // clientIds still > 0 but no SSE subscriber and no heartbeat for
+      // the configured TTL.
+      const lastActive = entry.sessionLastSeenAt ?? Date.parse(entry.createdAt);
+      const idle = now - lastActive;
+      if (idle < sessionIdleTimeoutMs) continue;
+      writeStderrLine(
+        `qwen serve: reaping idle session ${JSON.stringify(id)} ` +
+          `(idle for ${Math.round(idle / 1000)}s, ` +
+          `threshold ${Math.round(sessionIdleTimeoutMs / 1000)}s)`,
+      );
+      // The TTL says the *client* stopped caring, which is not the same as
+      // the child having nothing left to run. Ask before destroying, on the
+      // same terms as every other automatic path: an idle-looking cache is
+      // never enough on its own.
+      void closeIfChildUnheld(entry, {
+        trigger: 'idle_timeout',
+        closeReason: 'idle_timeout',
+        allowCondemnedOwnerClose: true,
+      });
+    }
+  }
+
+  const sessionReaperController = createBridgeSessionReaperController({
+    intervalMs: sessionReapIntervalMs,
+    idleTimeoutMs: sessionIdleTimeoutMs,
+    sharedReaper: opts.sharedSessionReaper,
+    hasSessions: () => !shuttingDown && byId.size > 0,
+    reap: reapIdleSessions,
+  });
+
+  function syncSessionReaper(): void {
+    sessionReaperController.sync();
   }
 
   function stopSessionReaper(): void {
-    if (sessionReaper !== undefined) {
-      clearInterval(sessionReaper);
-      sessionReaper = undefined;
-    }
+    sessionReaperController.stop();
   }
 
   const byId = new Map<string, SessionEntry>();
@@ -5409,6 +5408,7 @@ export function createSessionControlPlane(
         touchActivity(sessEntry);
       }
       byId.delete(sid);
+      syncSessionReaper();
       void sessEntry.attachments.close().catch((error) => {
         writeStderrLine(
           `qwen serve: failed to close attachments for closed channel session ${JSON.stringify(sid)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -7647,6 +7647,7 @@ export function createSessionControlPlane(
     }).setLastUserPromptAt(entry.sessionId, undefined);
     ci.sessionIds.add(entry.sessionId);
     byId.set(entry.sessionId, entry);
+    syncSessionReaper();
     // A legitimate owner supersedes any abandoned-restore fence on this id.
     // The fence has no TTL by design, and it silently drops session updates,
     // guardrail events, and notifications — so leaving it standing would hand
@@ -9915,6 +9916,7 @@ export function createSessionControlPlane(
         const restoreEntry = byId.get(req.sessionId);
         if (restoreEntry?.events === restoreEvents) {
           byId.delete(req.sessionId);
+          syncSessionReaper();
           await restoreEntry.attachments.close().catch((error) => {
             writeStderrLine(
               `qwen serve: failed to close attachments after restoring session ${JSON.stringify(req.sessionId)}: ${error instanceof Error ? error.message : String(error)}`,
@@ -10216,6 +10218,7 @@ export function createSessionControlPlane(
       touchActivity(entry);
     }
     byId.delete(sessionId);
+    syncSessionReaper();
     telemetry.metrics?.sessionLifecycle('close');
     emitSessionLifecycle({
       type: 'removed',
@@ -10550,8 +10553,6 @@ export function createSessionControlPlane(
     ]).finally(() => clearTimeout(timer));
     return operation.promise;
   }
-
-  startSessionReaper();
 
   const rememberMidTurnId = (ring: string[], messageId: string) => {
     ring.push(messageId);
@@ -18076,6 +18077,7 @@ export function createSessionControlPlane(
       // can't reattach to a session we're tearing down.
       if (defaultEntry === entry) defaultEntry = undefined;
       byId.delete(sessionId);
+      syncSessionReaper();
       telemetry.metrics?.sessionLifecycle('die');
       emitSessionLifecycle({
         type: 'removed',

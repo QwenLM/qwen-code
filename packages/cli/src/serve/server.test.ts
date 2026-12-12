@@ -58000,16 +58000,18 @@ describe('Deferred #17502 review pins (issue #17554, follow-up 4)', () => {
     );
   }, 15_000);
 
-  it('reports an interval that survives a nested restore hook', () => {
+  it('reports an interval that survives a nested restore hook', async () => {
     createServeApp(baseOpts);
-    // This describe's afterEach restores mocks before the module-level guard
-    // runs. Simulate that ordering: the guard must observe timers through its
-    // own wrappers, not through restored spy history. The interval is real
+    await stopCreatedApps();
+    // Record the surviving interval while the guard's wrappers are installed,
+    // then restore mocks to simulate this describe's afterEach running before
+    // the module-level guard. The guard must still report the handle from its
+    // own records rather than from restored spy history. The interval is real
     // because fake timers would install a mock the guard deliberately skips;
     // it is cleared immediately and never awaited.
-    vi.restoreAllMocks();
     const leaked = setInterval(() => {}, 60_000);
     try {
+      vi.restoreAllMocks();
       expect(() => assertFixtureIntervalsReleased()).toThrow('60000ms');
     } finally {
       clearInterval(leaked);

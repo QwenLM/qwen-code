@@ -10,16 +10,36 @@ import * as path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
 import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
+import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
+import * as statCacheUtils from '../stat-cache-utils.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
+
+const globalLayersCapture = vi.hoisted(() => ({ calls: 0 }));
+
+// Count captures without replacing them: the reader only takes the snapshot
+// path when its loader is the real `loadSettings`, so the wrapper must keep
+// every other export (including that identity) intact.
+vi.mock('../../config/settings.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../../config/settings.js')>();
+  return {
+    ...actual,
+    readGlobalSettingsLayersSnapshot: () => {
+      globalLayersCapture.calls += 1;
+      return actual.readGlobalSettingsLayersSnapshot();
+    },
+  };
+});
 
 function makeRuntime(
   workspaceId: string,
@@ -49,16 +69,20 @@ function makeRuntime(
 
 function createCapabilitiesApp(options?: {
   workspaceCount?: number;
+  workspaceCwds?: string[];
   features?: () => string[];
-  agentCollaborationEnabledFor?: (cwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((cwd: string) => boolean) & {
+    forPass?: () => (cwd: string) => boolean;
+  };
 }) {
-  const count = options?.workspaceCount ?? 17;
-  const runtimes = Array.from({ length: count }, (_, i) =>
-    makeRuntime(
-      `ws-${String(i + 1).padStart(2, '0')}`,
-      `/tmp/qwen-cap-ws-${String(i + 1).padStart(2, '0')}`,
-      i === 0,
-    ),
+  const cwds =
+    options?.workspaceCwds ??
+    Array.from(
+      { length: options?.workspaceCount ?? 17 },
+      (_, i) => `/tmp/qwen-cap-ws-${String(i + 1).padStart(2, '0')}`,
+    );
+  const runtimes = cwds.map((cwd, i) =>
+    makeRuntime(`ws-${String(i + 1).padStart(2, '0')}`, cwd, i === 0),
   );
   const workspaceRegistry = createWorkspaceRegistry(runtimes);
   const currentServeFeatures = vi.fn(
@@ -391,5 +415,344 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(flakyLoader).toHaveBeenCalledTimes(2);
     expect(flakyReader(ws)).toBe(false);
     expect(flakyLoader).toHaveBeenCalledTimes(2);
+  });
+
+  it('invalidates cached global layers across workspaces when user settings change', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-global-'));
+    const home = path.join(tmp, 'home');
+    const wsA = path.join(tmp, 'ws-a');
+    const wsB = path.join(tmp, 'ws-b');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    fs.writeFileSync(
+      userSettings,
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: false },
+      }),
+    );
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+      expect(readCollab(wsA)).toBe(false);
+      expect(readCollab(wsB)).toBe(false);
+
+      // Update global user settings and bump mtime so statSig changes cleanly.
+      fs.writeFileSync(
+        userSettings,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: true },
+        }),
+      );
+      const future = new Date(Date.now() + 2_000);
+      fs.utimesSync(userSettings, future, future);
+
+      expect(readCollab(wsA)).toBe(true);
+      expect(readCollab(wsB)).toBe(true);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates the cached global layers when any operator policy file changes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-operator-'));
+    const home = path.join(tmp, 'home');
+    const ws = path.join(tmp, 'ws');
+    const sysDir = path.join(tmp, 'system');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(path.join(ws, '.qwen'), { recursive: true });
+    fs.mkdirSync(sysDir, { recursive: true });
+    const wsSettings = path.join(ws, '.qwen', 'settings.json');
+    fs.writeFileSync(
+      wsSettings,
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      }),
+    );
+
+    const saved = {
+      qwenHome: process.env['QWEN_HOME'],
+      system: process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'],
+      defaults: process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'],
+    };
+    process.env['QWEN_HOME'] = home;
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = path.join(
+      sysDir,
+      'settings.json',
+    );
+    process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] = path.join(
+      sysDir,
+      'system-defaults.json',
+    );
+    resetHomeEnvBootstrapForTesting();
+
+    try {
+      const loaderSpy = vi.fn(loadSettings);
+      const readCollab = createAgentCollaborationSettingsReader(loaderSpy);
+      expect(readCollab(ws)).toBe(true);
+      expect(loaderSpy).toHaveBeenCalledTimes(1);
+      expect(readCollab(ws)).toBe(true);
+      expect(loaderSpy).toHaveBeenCalledTimes(1);
+
+      // This arm pins INVALIDATION only: the injected loader is not the real
+      // `loadSettings`, so the reader skips its snapshot path here. The reuse
+      // half is pinned by the default-loader test below. Every file the
+      // operator reader consults must invalidate the global fingerprint — even
+      // when the edit touches only sandbox policy and no collaboration flag.
+      const operatorPaths = getOperatorSettingsPaths();
+      expect(operatorPaths.length).toBe(3);
+      let expectedCalls = 1;
+      for (const file of operatorPaths) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            $version: SETTINGS_VERSION,
+            security: { executionSandbox: { enabled: true } },
+          }),
+        );
+        const future = new Date(Date.now() + 2_000 + expectedCalls * 1_000);
+        fs.utimesSync(file, future, future);
+        expectedCalls += 1;
+        expect(readCollab(ws)).toBe(true);
+        expect(loaderSpy).toHaveBeenCalledTimes(expectedCalls);
+      }
+    } finally {
+      for (const [key, value] of [
+        ['QWEN_HOME', saved.qwenHome],
+        ['QWEN_CODE_SYSTEM_SETTINGS_PATH', saved.system],
+        ['QWEN_CODE_SYSTEM_DEFAULTS_PATH', saved.defaults],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('reuses one global layers capture across workspaces until a global file changes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-reuse-'));
+    const home = path.join(tmp, 'home');
+    const wsA = path.join(tmp, 'ws-a');
+    const wsB = path.join(tmp, 'ws-b');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(wsA, { recursive: true });
+    fs.mkdirSync(wsB, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    const writeCollab = (enabled: boolean) => {
+      fs.writeFileSync(
+        userSettings,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: enabled },
+        }),
+      );
+      const future = new Date(Date.now() + 2_000);
+      fs.utimesSync(userSettings, future, future);
+    };
+    writeCollab(false);
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    try {
+      // Default loader: this is the only arm that exercises the snapshot path.
+      const readCollab = createAgentCollaborationSettingsReader();
+      globalLayersCapture.calls = 0;
+      expect(readCollab(wsA)).toBe(false);
+      expect(globalLayersCapture.calls).toBe(1);
+
+      // A second workspace reuses the capture instead of re-reading the global
+      // files; re-capturing per workspace is the regression this pins.
+      expect(readCollab(wsB)).toBe(false);
+      expect(globalLayersCapture.calls).toBe(1);
+
+      writeCollab(true);
+      expect(readCollab(wsA)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(2);
+      expect(readCollab(wsB)).toBe(true);
+      expect(globalLayersCapture.calls).toBe(2);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('hoists the global stat fingerprint to once per pass while keeping per-workspace and next-pass invalidation immediate', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-pass-'));
+    const home = path.join(tmp, 'home');
+    const wsDirs = ['ws-a', 'ws-b', 'ws-c'].map((name) => {
+      const dir = path.join(tmp, name);
+      fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
+      return dir;
+    });
+    fs.mkdirSync(home, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    let mtimeStep = 2_000;
+    const writeJson = (file: string, obj: unknown) => {
+      fs.writeFileSync(file, JSON.stringify(obj));
+      mtimeStep += 2_000;
+      const t = new Date(Date.now() + mtimeStep);
+      fs.utimesSync(file, t, t);
+    };
+    writeJson(userSettings, {
+      $version: SETTINGS_VERSION,
+      experimental: { agentCollaboration: false },
+    });
+    const trusted: Record<string, string> = {};
+    for (const dir of wsDirs) trusted[dir] = 'TRUST_FOLDER';
+    writeJson(path.join(home, 'trustedFolders.json'), trusted);
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    const statSpy = vi.spyOn(statCacheUtils, 'statSig');
+    const realpathSpy = vi.spyOn(statCacheUtils, 'realpathOr');
+    const countStat = (target: string) =>
+      statSpy.mock.calls.filter(([p]) => p === target).length;
+    const countRealpath = (target: string) =>
+      realpathSpy.mock.calls.filter(([p]) => p === target).length;
+
+    try {
+      const readCollab = createAgentCollaborationSettingsReader();
+
+      // An unused pass (e.g. zero trusted workspaces) must perform zero stats.
+      statSpy.mockClear();
+      realpathSpy.mockClear();
+      readCollab.forPass();
+      expect(statSpy).not.toHaveBeenCalled();
+      expect(realpathSpy).not.toHaveBeenCalled();
+
+      // Cold pass across 3 workspaces: global fingerprint computed once.
+      globalLayersCapture.calls = 0;
+      const pass1 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass1(d))).toEqual([false, false, false]);
+      expect(countStat(userSettings)).toBe(1);
+      expect(countRealpath(os.homedir())).toBe(1);
+      for (const dir of wsDirs) {
+        expect(countStat(path.join(dir, '.qwen', 'settings.json'))).toBe(1);
+      }
+      expect(globalLayersCapture.calls).toBe(1);
+
+      // Warm cache-hit pass across 3 workspaces: still 1 global stat, 0 loads.
+      statSpy.mockClear();
+      realpathSpy.mockClear();
+      const pass2 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass2(d))).toEqual([false, false, false]);
+      expect(countStat(userSettings)).toBe(1);
+      expect(countRealpath(os.homedir())).toBe(1);
+      expect(globalLayersCapture.calls).toBe(1);
+
+      // Per-workspace edit is observed on the very next pass (same tick).
+      writeJson(path.join(wsDirs[1]!, '.qwen', 'settings.json'), {
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      });
+      const pass3 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass3(d))).toEqual([false, true, false]);
+
+      // Global edit is observed on the very next pass (same tick).
+      writeJson(userSettings, {
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      });
+      const pass4 = readCollab.forPass();
+      expect(wsDirs.map((d) => pass4(d))).toEqual([true, true, true]);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('GET /capabilities stats global settings once per request across multiple trusted workspaces', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-cap-pass-'));
+    const home = path.join(tmp, 'home');
+    const wsDirs = ['ws-1', 'ws-2', 'ws-3'].map((name) => {
+      const dir = path.join(tmp, name);
+      fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
+      return dir;
+    });
+    fs.mkdirSync(home, { recursive: true });
+    const userSettings = path.join(home, 'settings.json');
+    let mtimeStep = 2_000;
+    const writeUser = (enabled: boolean) => {
+      fs.writeFileSync(
+        userSettings,
+        JSON.stringify({
+          $version: SETTINGS_VERSION,
+          experimental: { agentCollaboration: enabled },
+        }),
+      );
+      mtimeStep += 2_000;
+      const t = new Date(Date.now() + mtimeStep);
+      fs.utimesSync(userSettings, t, t);
+    };
+    writeUser(false);
+
+    const prevQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_HOME'] = home;
+    resetHomeEnvBootstrapForTesting();
+    const statSpy = vi.spyOn(statCacheUtils, 'statSig');
+    const countUserStats = () =>
+      statSpy.mock.calls.filter(([p]) => p === userSettings).length;
+
+    try {
+      const { app } = createCapabilitiesApp({
+        workspaceCwds: wsDirs,
+        features: () => ['agent_collaboration_v1'],
+        agentCollaborationEnabledFor: createAgentCollaborationSettingsReader(),
+      });
+
+      // Cold request across 3 trusted workspaces: 1 global stat, not 3.
+      statSpy.mockClear();
+      const res1 = await request(app).get('/capabilities');
+      expect(res1.status).toBe(200);
+      expect(
+        res1.body.workspaces.map(
+          (w: { agentCollaborationEnabled?: boolean }) =>
+            w.agentCollaborationEnabled,
+        ),
+      ).toEqual([false, false, false]);
+      expect(countUserStats()).toBe(1);
+
+      // Warm cache-hit request across 3 trusted workspaces: still 1 global stat.
+      statSpy.mockClear();
+      const res2 = await request(app).get('/capabilities');
+      expect(res2.status).toBe(200);
+      expect(res2.headers['etag']).toBe(res1.headers['etag']);
+      expect(countUserStats()).toBe(1);
+
+      // Global on-disk edit invalidates on the immediately following request.
+      writeUser(true);
+      statSpy.mockClear();
+      const res3 = await request(app).get('/capabilities');
+      expect(res3.status).toBe(200);
+      expect(res3.headers['etag']).not.toBe(res1.headers['etag']);
+      expect(
+        res3.body.workspaces.map(
+          (w: { agentCollaborationEnabled?: boolean }) =>
+            w.agentCollaborationEnabled,
+        ),
+      ).toEqual([true, true, true]);
+      expect(countUserStats()).toBe(1);
+    } finally {
+      if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+      else process.env['QWEN_HOME'] = prevQwenHome;
+      resetHomeEnvBootstrapForTesting();
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

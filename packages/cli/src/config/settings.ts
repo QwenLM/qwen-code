@@ -1235,6 +1235,34 @@ function detectQwenHomeRedirectWithoutMigration(
 
 export const CORRUPTED_SUFFIX = '.corrupted';
 
+export interface GlobalSettingsScopeSnapshot {
+  readonly path: string;
+  readonly settings: Settings;
+  readonly originalSettings: Settings;
+  readonly rawJson?: string;
+  readonly migrationWarnings: readonly string[];
+}
+
+/**
+ * Reusable snapshot of the workspace-independent settings layers (`system`,
+ * `systemDefaults`, `user`, operator sandbox, home env fallback, and redirect
+ * warning). Intended strictly for a single multi-workspace startup/validation
+ * pass; default `loadSettings()` without this option keeps fresh disk reads.
+ */
+export interface GlobalSettingsLayersSnapshot {
+  readonly operatorSandboxSettings: ReturnType<
+    typeof readOperatorSandboxSettings
+  >;
+  readonly qwenHomeRedirectWarning: string | null;
+  readonly realHomeDir: string;
+  readonly system: GlobalSettingsScopeSnapshot;
+  readonly systemDefaults: GlobalSettingsScopeSnapshot;
+  readonly user: GlobalSettingsScopeSnapshot;
+  readonly homeEnvFallback: Readonly<Record<string, string>>;
+  readonly initialTrustCheckSettings: Settings;
+  readonly errors: readonly SettingsError[];
+}
+
 /**
  * Load and merge settings from all scopes:
  * System Defaults → User (~/.qwen/settings.json) → Workspace → System.
@@ -1250,6 +1278,11 @@ export interface LoadSettingsOptions {
    * the user having turned it off — and the rewrite makes that permanent.
    */
   preserveInvalidWorkspaceSettings?: boolean;
+  /**
+   * Optional pre-read snapshot of global settings layers reused across
+   * workspaces during one startup pass. Omitting this preserves fresh reads.
+   */
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
 }
 
 export function loadSettings(
@@ -1307,6 +1340,464 @@ export function resolveHomeDirectory(home: string = homedir()): string {
   return fs.realpathSync(path.resolve(home));
 }
 
+// Shared by the capture, reuse and workspace paths so the alias mapping cannot
+// drift between the resolved copy a snapshot carries and the one reuse rebuilds.
+function normalizeThemeAlias(settings: Settings): void {
+  if (settings.ui?.theme === 'VS') {
+    settings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
+  } else if (settings.ui?.theme === 'VS2015') {
+    settings.ui.theme = DEFAULT_DARK_THEME_NAME;
+  }
+}
+
+interface LoadedScopeFileResult {
+  settings: Settings;
+  rawJson?: string;
+  migrationWarnings?: string[];
+  corruptedPath?: string;
+  wasRecovered?: boolean;
+}
+
+function loadAndMigrateSettingsFile(params: {
+  filePath: string;
+  scope: SettingScope;
+  snapshot: boolean;
+  operatorSandbox: ReturnType<
+    typeof readOperatorSandboxSettings
+  >['tools'] extends infer T
+    ? T extends { executionSandbox?: infer S }
+      ? S
+      : undefined
+    : undefined;
+  opts: LoadSettingsOptions;
+  realWorkspaceDir: string;
+  settingsErrors: SettingsError[];
+  tolerateUnsupportedVersion?: boolean;
+}): LoadedScopeFileResult {
+  const {
+    filePath,
+    scope,
+    snapshot,
+    operatorSandbox,
+    opts,
+    realWorkspaceDir,
+    settingsErrors,
+    tolerateUnsupportedVersion,
+  } = params;
+  try {
+    const content = snapshot
+      ? readConfigFile(filePath)
+      : fs.existsSync(filePath)
+        ? fs.readFileSync(filePath, 'utf-8')
+        : undefined;
+    if (content !== undefined) {
+      let rawSettings: unknown;
+      // Carry corruption state through to the final return so it
+      // can be attached after the migration pipeline runs.
+      const corruptedPath = `${filePath}${CORRUPTED_SUFFIX}`;
+      let corruptedSaved = false;
+      let recoveredFromEnvVar: boolean | null = null;
+
+      try {
+        rawSettings = JSON.parse(stripJsonComments(stripUtf8Bom(content)));
+      } catch (parseError: unknown) {
+        if (
+          snapshot ||
+          scope !== SettingScope.Workspace ||
+          operatorSandbox ||
+          opts.preserveInvalidWorkspaceSettings
+        )
+          throw parseError;
+        // Workspace-only recovery preserves a copy for the existing dialog.
+        debugLogger.warn(
+          `Workspace settings ${filePath} have invalid JSON (${getErrorMessage(parseError)}).`,
+        );
+        let original: fs.Stats;
+        try {
+          if (
+            fs.existsSync(corruptedPath) &&
+            fs.realpathSync(filePath) === fs.realpathSync(corruptedPath)
+          )
+            throw new Error(
+              'The corruption copy resolves to the original settings file.',
+            );
+          original = fs.lstatSync(filePath);
+          if (
+            !original.isFile() ||
+            original.nlink !== 1 ||
+            fs.realpathSync(filePath) !==
+              path.join(
+                realWorkspaceDir,
+                SETTINGS_DIRECTORY_NAME,
+                'settings.json',
+              )
+          )
+            throw new Error(
+              'Linked Workspace settings cannot be recovered automatically; repair the original file.',
+            );
+          const source = fs.openSync(
+            filePath,
+            fs.constants.O_RDONLY |
+              fs.constants.O_NOFOLLOW |
+              fs.constants.O_NONBLOCK,
+          );
+          try {
+            const opened = fs.fstatSync(source);
+            if (
+              !opened.isFile() ||
+              opened.nlink !== 1 ||
+              opened.dev !== original.dev ||
+              opened.ino !== original.ino
+            )
+              throw new Error(
+                'Workspace settings changed before preservation.',
+              );
+            const bytes = fs.readFileSync(source);
+            fs.rmSync(corruptedPath, { force: true });
+            const copy = fs.openSync(
+              corruptedPath,
+              'wx',
+              original.mode & 0o777,
+            );
+            try {
+              fs.fchmodSync(copy, original.mode & 0o777);
+              fs.writeFileSync(copy, bytes);
+            } finally {
+              fs.closeSync(copy);
+            }
+          } finally {
+            fs.closeSync(source);
+          }
+        } catch (copyError) {
+          throw new Error(
+            `Cannot preserve malformed workspace settings ${filePath}: ${getErrorMessage(copyError)}`,
+          );
+        }
+        try {
+          const target = fs.openSync(
+            filePath,
+            fs.constants.O_WRONLY |
+              fs.constants.O_NOFOLLOW |
+              fs.constants.O_NONBLOCK,
+          );
+          try {
+            const opened = fs.fstatSync(target);
+            if (
+              !opened.isFile() ||
+              opened.nlink !== 1 ||
+              opened.dev !== original.dev ||
+              opened.ino !== original.ino
+            )
+              throw new Error('Workspace settings changed before reset.');
+            fs.ftruncateSync(target, 0);
+            fs.writeFileSync(target, '{}', 'utf-8');
+          } finally {
+            fs.closeSync(target);
+          }
+        } catch (writeError) {
+          debugLogger.warn(
+            `Could not reset malformed workspace settings ${filePath}: ${getErrorMessage(writeError)}. Using empty Workspace settings; the preserved copy is ${corruptedPath}.`,
+          );
+        }
+        return {
+          settings: {},
+          migrationWarnings: [],
+          corruptedPath,
+          wasRecovered: false,
+        };
+      }
+
+      // Propagate corruption state from parent process via env vars.
+      // relaunchAppInChildProcess() spawns a child that re-reads
+      // settings.json (already valid after parent recovered it). The
+      // env vars preserve the corruption marker across the boundary.
+      // Operator settings never enter this flow; only the matching Workspace
+      // backup can be offered for restoration.
+      // Clear env vars after reading so subsequent loadSettings calls
+      // don't re-trigger this path.
+      const envCorruptedPath = process.env[ENV_CORRUPTED_PATH];
+      if (
+        (opts.consumeCorruptionEnvVars ?? true) &&
+        envCorruptedPath &&
+        envCorruptedPath === corruptedPath &&
+        scope === SettingScope.Workspace &&
+        !snapshot &&
+        !operatorSandbox &&
+        !opts.preserveInvalidWorkspaceSettings &&
+        fs.existsSync(corruptedPath)
+      ) {
+        corruptedSaved = true;
+        recoveredFromEnvVar = process.env[ENV_WAS_RECOVERED] === '1';
+        delete process.env[ENV_CORRUPTED_PATH];
+        delete process.env[ENV_WAS_RECOVERED];
+      }
+
+      if (
+        typeof rawSettings !== 'object' ||
+        rawSettings === null ||
+        Array.isArray(rawSettings)
+      ) {
+        settingsErrors.push({
+          message: 'Settings file is not a valid JSON object.',
+          path: filePath,
+        });
+        return { settings: {} };
+      }
+
+      if (scope !== SettingScope.Workspace) {
+        parseExecutionSandboxSettings(
+          (rawSettings as Settings).tools?.executionSandbox,
+        );
+      }
+      let settingsObject = rawSettings as Record<string, unknown>;
+      const hasVersionKey = SETTINGS_VERSION_KEY in settingsObject;
+      const versionValue = settingsObject[SETTINGS_VERSION_KEY];
+      const hasInvalidVersion =
+        hasVersionKey && typeof versionValue !== 'number';
+      const hasLegacyNumericVersion =
+        typeof versionValue === 'number' && versionValue < SETTINGS_VERSION;
+      if (
+        snapshot &&
+        !tolerateUnsupportedVersion &&
+        hasVersionKey &&
+        !(Number.isInteger(versionValue) && (versionValue as number) >= 1)
+      ) {
+        throw new Error(
+          `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
+        );
+      }
+      let migrationWarnings: string[] | undefined;
+
+      const persistSettingsObject = (warningPrefix: string) => {
+        if (snapshot) return;
+        if (operatorSandbox && scope === SettingScope.Workspace) return;
+        try {
+          // Use sync mode to remove deprecated keys (zombie key prevention)
+          // while preserving comments and formatting from the original file.
+          // updateSettingsFilePreservingFormat handles atomicity internally
+          // via temp-file + rename writes.
+          const written = updateSettingsFilePreservingFormat(
+            filePath,
+            settingsObject,
+            true,
+          );
+          if (!written) {
+            debugLogger.error(
+              `${warningPrefix}: updateSettingsFilePreservingFormat returned false for ${filePath}`,
+            );
+          }
+        } catch (e) {
+          debugLogger.error(`${warningPrefix}: ${getErrorMessage(e)}`);
+        }
+      };
+
+      // Execute migrations even on recovered settings — the migrated data
+      // must persist. The disk-write branches below (version normalization)
+      // are guarded by !corruptedSaved to avoid creating recovery copies
+      // of freshly-reset settings.
+      if (needsMigration(settingsObject)) {
+        const migrationResult = runMigrations(settingsObject, scope);
+        if (migrationResult.executedMigrations.length > 0) {
+          settingsObject = migrationResult.settings as Record<string, unknown>;
+          migrationWarnings = migrationResult.warnings;
+          persistSettingsObject('Error migrating settings file on disk');
+        } else if (
+          (hasLegacyNumericVersion || hasInvalidVersion) &&
+          !corruptedSaved
+        ) {
+          // Migration was deemed needed but nothing executed. Normalize version metadata
+          // to avoid repeated no-op checks on startup.
+          settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
+          debugLogger.warn(
+            `Settings version metadata in ${filePath} could not be migrated by any registered migration. Normalizing ${SETTINGS_VERSION_KEY} to ${SETTINGS_VERSION}.`,
+          );
+          persistSettingsObject('Error normalizing settings version on disk');
+        }
+      } else if (
+        (!hasVersionKey || hasInvalidVersion || hasLegacyNumericVersion) &&
+        !corruptedSaved
+      ) {
+        // No migration needed/executable, but version metadata is missing or invalid.
+        // Normalize it to current version to avoid repeated startup work.
+        // Skip if we just recovered from corruption — the next startup will
+        // handle normalization, avoiding an unnecessary writeWithBackupSync
+        // that would back up the freshly reset settings.
+        settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
+        persistSettingsObject('Error normalizing settings version on disk');
+      }
+      if (
+        snapshot &&
+        settingsObject[SETTINGS_VERSION_KEY] !== SETTINGS_VERSION
+      ) {
+        if (tolerateUnsupportedVersion) {
+          settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
+        } else {
+          throw new Error(
+            `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
+          );
+        }
+      }
+
+      // Attach corruption state propagated from the parent via env vars.
+      const result: LoadedScopeFileResult = {
+        settings: normalizeLegacyToolMode(settingsObject as Settings),
+        rawJson: content,
+        migrationWarnings: migrationWarnings ?? [],
+      };
+      if (corruptedSaved) {
+        result.corruptedPath = corruptedPath;
+        result.wasRecovered = recoveredFromEnvVar ?? false;
+      }
+      return result;
+    }
+  } catch (error: unknown) {
+    settingsErrors.push({
+      message: getErrorMessage(error),
+      path: filePath,
+    });
+  }
+  return { settings: {} };
+}
+
+function readAndResolveGlobalLayers(snapshotOf?: {
+  readonly environment: Readonly<NodeJS.ProcessEnv>;
+  readonly tolerateUnsupportedVersion?: boolean;
+}): GlobalSettingsLayersSnapshot {
+  const snapshot = snapshotOf !== undefined;
+  const snapshotEnvironment = snapshotOf?.environment;
+  // Apply any QWEN_HOME / QWEN_RUNTIME_DIR set in user-level `.env` files
+  // BEFORE any code reads a path derived from them. After this call, the
+  // lazy `getUserSettingsPath()` / `Storage.getGlobalQwenDir()` getters
+  // return the post-bootstrap value.
+  if (!snapshot) preResolveHomeEnvOverrides();
+  // A malformed operator file cannot silently reset a confinement policy.
+  // Validate literals before environment substitution and corruption recovery.
+  const operatorSandboxSettings = snapshot ? {} : readOperatorSandboxSettings();
+  const operatorSandbox = operatorSandboxSettings.tools?.executionSandbox;
+  const userSettingsPath = snapshot
+    ? path.join(getGlobalQwenDirLite(snapshotEnvironment), 'settings.json')
+    : getUserSettingsPath();
+  const qwenHomeRedirectWarning = snapshot
+    ? null
+    : detectQwenHomeRedirectWithoutMigration(userSettingsPath);
+  const systemSettingsPath = getSystemSettingsPath(snapshotEnvironment);
+  const systemDefaultsPath = getSystemDefaultsPath(snapshotEnvironment);
+  // The home directory may not exist (e.g. a container user created without
+  // `-m`); fall back to the unresolved path so the home-vs-workspace comparison
+  // still works.
+  let realHomeDir = path.resolve(homedir());
+  try {
+    realHomeDir = resolveHomeDirectory();
+  } catch (_e) {
+    // This is okay. The path might not exist yet, and that's a valid state.
+  }
+
+  const settingsErrors: SettingsError[] = [];
+  const loadGlobal = (filePath: string, scope: SettingScope) =>
+    loadAndMigrateSettingsFile({
+      filePath,
+      scope,
+      snapshot,
+      operatorSandbox,
+      opts: {},
+      realWorkspaceDir: realHomeDir,
+      settingsErrors,
+      tolerateUnsupportedVersion: snapshotOf?.tolerateUnsupportedVersion,
+    });
+
+  const systemResult = loadGlobal(systemSettingsPath, SettingScope.System);
+  const systemDefaultsResult = loadGlobal(
+    systemDefaultsPath,
+    SettingScope.SystemDefaults,
+  );
+  const userResult = loadGlobal(userSettingsPath, SettingScope.User);
+
+  const systemOriginalSettings = structuredClone(systemResult.settings);
+  const systemDefaultsOriginalSettings = structuredClone(
+    systemDefaultsResult.settings,
+  );
+  const userOriginalSettings = structuredClone(userResult.settings);
+
+  // Resolve ${VAR} placeholders in settings using home .env as fallback.
+  // getHomeEnvFallbackVars() excludes keys already in process.env, so
+  // effective precedence is: process.env > home .env > unresolved placeholder.
+  // A snapshot environment is the environment of the session hosts it
+  // describes and carries the user-level `.env` values its runtime applied, so
+  // it is the only source, read as a host spawned with it sees it.
+  const homeEnvFallback = snapshotOf
+    ? spawnedEnvironmentView(snapshotOf.environment)
+    : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
+  const resolveOptions = { processEnvFallback: !snapshot };
+  const systemSettings = resolveEnvVarsInObjectWithHooks(
+    systemResult.settings,
+    homeEnvFallback,
+    resolveOptions,
+  );
+  const systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
+    systemDefaultsResult.settings,
+    homeEnvFallback,
+    resolveOptions,
+  );
+  const userSettings = resolveEnvVarsInObjectWithHooks(
+    userResult.settings,
+    homeEnvFallback,
+    resolveOptions,
+  );
+
+  normalizeThemeAlias(userSettings);
+
+  // For the initial trust check we can only use the scopes that do not need
+  // the decision being computed. `system-defaults` participates so an operator
+  // enabling `security.folderTrust` there reaches the same "trust enabled"
+  // answer the final merged settings (and `loadCliConfig`'s `trustedFolder`)
+  // use; the workspace scope stays out, since a workspace file that only a
+  // trusted workspace may contribute cannot decide its own trust.
+  const initialTrustCheckSettings = mergeTrustCheckSettings(
+    systemDefaultSettings,
+    userSettings,
+    systemSettings,
+  );
+
+  return {
+    operatorSandboxSettings,
+    qwenHomeRedirectWarning,
+    realHomeDir,
+    system: {
+      path: systemSettingsPath,
+      settings: systemSettings,
+      originalSettings: systemOriginalSettings,
+      rawJson: systemResult.rawJson,
+      migrationWarnings: systemResult.migrationWarnings ?? [],
+    },
+    systemDefaults: {
+      path: systemDefaultsPath,
+      settings: systemDefaultSettings,
+      originalSettings: systemDefaultsOriginalSettings,
+      rawJson: systemDefaultsResult.rawJson,
+      migrationWarnings: systemDefaultsResult.migrationWarnings ?? [],
+    },
+    user: {
+      path: userSettingsPath,
+      settings: userSettings,
+      originalSettings: userOriginalSettings,
+      rawJson: userResult.rawJson,
+      migrationWarnings: userResult.migrationWarnings ?? [],
+    },
+    homeEnvFallback,
+    initialTrustCheckSettings,
+    errors: settingsErrors,
+  };
+}
+
+/**
+ * Reads, migrates, and resolves the workspace-independent settings layers
+ * once so multi-workspace startup loops can reuse them via
+ * `LoadSettingsOptions.globalLayersSnapshot`.
+ */
+export function readGlobalSettingsLayersSnapshot(): GlobalSettingsLayersSnapshot {
+  return readAndResolveGlobalLayers();
+}
+
 function readSettingsLayers(
   workspaceDir: string,
   opts: LoadSettingsOptions,
@@ -1319,31 +1810,22 @@ function readSettingsLayers(
   // step below that writes a file or `process.env` must be skipped when
   // `snapshot` is set; the snapshot tests compare the whole tree to hold it.
   const snapshot = snapshotOf !== undefined;
-  const snapshotEnvironment = snapshotOf?.environment;
-  // Apply any QWEN_HOME / QWEN_RUNTIME_DIR set in user-level `.env` files
-  // BEFORE any code reads a path derived from them. After this call, the
-  // lazy `getUserSettingsPath()` / `Storage.getGlobalQwenDir()` getters
-  // return the post-bootstrap value.
-  if (!snapshot) preResolveHomeEnvOverrides();
-  // A malformed operator file cannot silently reset a confinement policy.
-  // Validate literals before environment substitution and corruption recovery.
-  const operatorSandbox = snapshot
-    ? undefined
-    : readOperatorSandboxSettings().tools?.executionSandbox;
-  const userSettingsPath = snapshot
-    ? path.join(getGlobalQwenDirLite(snapshotEnvironment), 'settings.json')
-    : getUserSettingsPath();
-  const qwenHomeRedirectWarning = snapshot
-    ? null
-    : detectQwenHomeRedirectWithoutMigration(userSettingsPath);
-
-  let systemSettings: Settings = {};
-  let systemDefaultSettings: Settings = {};
-  let userSettings: Settings = {};
-  let workspaceSettings: Settings = {};
-  const settingsErrors: SettingsError[] = [];
-  const systemSettingsPath = getSystemSettingsPath(snapshotEnvironment);
-  const systemDefaultsPath = getSystemDefaultsPath(snapshotEnvironment);
+  const reusedGlobalSnapshot = !snapshot
+    ? opts.globalLayersSnapshot
+    : undefined;
+  const globalLayers =
+    reusedGlobalSnapshot ?? readAndResolveGlobalLayers(snapshotOf);
+  const operatorSandbox =
+    globalLayers.operatorSandboxSettings.tools?.executionSandbox;
+  const { qwenHomeRedirectWarning, realHomeDir } = globalLayers;
+  // A reused snapshot only saves re-reading the global settings FILES. The home
+  // `.env` fallback must stay live: the resolver consults customEnv before
+  // `process.env`, so a captured copy would let a stale value win over a newer
+  // environment value for the rest of the boot pass.
+  const homeEnvFallback = reusedGlobalSnapshot
+    ? getHomeEnvFallbackVars((message) => debugLogger.warn(message))
+    : (globalLayers.homeEnvFallback as Record<string, string>);
+  const settingsErrors: SettingsError[] = [...globalLayers.errors];
   const migratedInMemoryScopes = new Set<SettingScope>();
 
   // Resolve paths to their canonical representation to handle symlinks
@@ -1357,391 +1839,86 @@ function readSettingsLayers(
     // This is okay. The path might not exist yet, and that's a valid state.
   }
 
-  // The home directory may not exist (e.g. a container user created without
-  // `-m`); like the workspace path above, that's a valid state. Fall back to
-  // the unresolved path so the home-vs-workspace comparison still works.
-  let realHomeDir = path.resolve(homedir());
-  try {
-    realHomeDir = resolveHomeDirectory();
-  } catch (_e) {
-    // This is okay. The path might not exist yet, and that's a valid state.
-  }
-
   const workspaceSettingsPath = new Storage(
     workspaceDir,
   ).getWorkspaceSettingsPath();
 
-  const loadAndMigrate = (
-    filePath: string,
-    scope: SettingScope,
-  ): {
-    settings: Settings;
-    rawJson?: string;
-    migrationWarnings?: string[];
-    corruptedPath?: string;
-    wasRecovered?: boolean;
-  } => {
-    try {
-      const content = snapshot
-        ? readConfigFile(filePath)
-        : fs.existsSync(filePath)
-          ? fs.readFileSync(filePath, 'utf-8')
-          : undefined;
-      if (content !== undefined) {
-        let rawSettings: unknown;
-        // Carry corruption state through to the final return so it
-        // can be attached after the migration pipeline runs.
-        const corruptedPath = `${filePath}${CORRUPTED_SUFFIX}`;
-        let corruptedSaved = false;
-        let recoveredFromEnvVar: boolean | null = null;
-
-        try {
-          rawSettings = JSON.parse(stripJsonComments(stripUtf8Bom(content)));
-        } catch (parseError: unknown) {
-          if (
-            snapshot ||
-            scope !== SettingScope.Workspace ||
-            operatorSandbox ||
-            opts.preserveInvalidWorkspaceSettings
-          )
-            throw parseError;
-          // Workspace-only recovery preserves a copy for the existing dialog.
-          debugLogger.warn(
-            `Workspace settings ${filePath} have invalid JSON (${getErrorMessage(parseError)}).`,
-          );
-          let original: fs.Stats;
-          try {
-            if (
-              fs.existsSync(corruptedPath) &&
-              fs.realpathSync(filePath) === fs.realpathSync(corruptedPath)
-            )
-              throw new Error(
-                'The corruption copy resolves to the original settings file.',
-              );
-            original = fs.lstatSync(filePath);
-            if (
-              !original.isFile() ||
-              original.nlink !== 1 ||
-              fs.realpathSync(filePath) !==
-                path.join(
-                  realWorkspaceDir,
-                  SETTINGS_DIRECTORY_NAME,
-                  'settings.json',
-                )
-            )
-              throw new Error(
-                'Linked Workspace settings cannot be recovered automatically; repair the original file.',
-              );
-            const source = fs.openSync(
-              filePath,
-              fs.constants.O_RDONLY |
-                fs.constants.O_NOFOLLOW |
-                fs.constants.O_NONBLOCK,
-            );
-            try {
-              const opened = fs.fstatSync(source);
-              if (
-                !opened.isFile() ||
-                opened.nlink !== 1 ||
-                opened.dev !== original.dev ||
-                opened.ino !== original.ino
-              )
-                throw new Error(
-                  'Workspace settings changed before preservation.',
-                );
-              const bytes = fs.readFileSync(source);
-              fs.rmSync(corruptedPath, { force: true });
-              const copy = fs.openSync(
-                corruptedPath,
-                'wx',
-                original.mode & 0o777,
-              );
-              try {
-                fs.fchmodSync(copy, original.mode & 0o777);
-                fs.writeFileSync(copy, bytes);
-              } finally {
-                fs.closeSync(copy);
-              }
-            } finally {
-              fs.closeSync(source);
-            }
-          } catch (copyError) {
-            throw new Error(
-              `Cannot preserve malformed workspace settings ${filePath}: ${getErrorMessage(copyError)}`,
-            );
-          }
-          try {
-            const target = fs.openSync(
-              filePath,
-              fs.constants.O_WRONLY |
-                fs.constants.O_NOFOLLOW |
-                fs.constants.O_NONBLOCK,
-            );
-            try {
-              const opened = fs.fstatSync(target);
-              if (
-                !opened.isFile() ||
-                opened.nlink !== 1 ||
-                opened.dev !== original.dev ||
-                opened.ino !== original.ino
-              )
-                throw new Error('Workspace settings changed before reset.');
-              fs.ftruncateSync(target, 0);
-              fs.writeFileSync(target, '{}', 'utf-8');
-            } finally {
-              fs.closeSync(target);
-            }
-          } catch (writeError) {
-            debugLogger.warn(
-              `Could not reset malformed workspace settings ${filePath}: ${getErrorMessage(writeError)}. Using empty Workspace settings; the preserved copy is ${corruptedPath}.`,
-            );
-          }
-          return {
-            settings: {},
-            migrationWarnings: [],
-            corruptedPath,
-            wasRecovered: false,
-          };
-        }
-
-        // Propagate corruption state from parent process via env vars.
-        // relaunchAppInChildProcess() spawns a child that re-reads
-        // settings.json (already valid after parent recovered it). The
-        // env vars preserve the corruption marker across the boundary.
-        // Operator settings never enter this flow; only the matching Workspace
-        // backup can be offered for restoration.
-        // Clear env vars after reading so subsequent loadSettings calls
-        // don't re-trigger this path.
-        const envCorruptedPath = process.env[ENV_CORRUPTED_PATH];
-        if (
-          (opts.consumeCorruptionEnvVars ?? true) &&
-          envCorruptedPath &&
-          envCorruptedPath === corruptedPath &&
-          scope === SettingScope.Workspace &&
-          !snapshot &&
-          !operatorSandbox &&
-          !opts.preserveInvalidWorkspaceSettings &&
-          fs.existsSync(corruptedPath)
-        ) {
-          corruptedSaved = true;
-          recoveredFromEnvVar = process.env[ENV_WAS_RECOVERED] === '1';
-          delete process.env[ENV_CORRUPTED_PATH];
-          delete process.env[ENV_WAS_RECOVERED];
-        }
-
-        if (
-          typeof rawSettings !== 'object' ||
-          rawSettings === null ||
-          Array.isArray(rawSettings)
-        ) {
-          settingsErrors.push({
-            message: 'Settings file is not a valid JSON object.',
-            path: filePath,
-          });
-          return { settings: {} };
-        }
-
-        if (scope !== SettingScope.Workspace) {
-          parseExecutionSandboxSettings(
-            (rawSettings as Settings).tools?.executionSandbox,
-          );
-        }
-        let settingsObject = rawSettings as Record<string, unknown>;
-        const hasVersionKey = SETTINGS_VERSION_KEY in settingsObject;
-        const versionValue = settingsObject[SETTINGS_VERSION_KEY];
-        const hasInvalidVersion =
-          hasVersionKey && typeof versionValue !== 'number';
-        const hasLegacyNumericVersion =
-          typeof versionValue === 'number' && versionValue < SETTINGS_VERSION;
-        if (
-          snapshot &&
-          !snapshotOf.tolerateUnsupportedVersion &&
-          hasVersionKey &&
-          !(Number.isInteger(versionValue) && (versionValue as number) >= 1)
-        ) {
-          throw new Error(
-            `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
-          );
-        }
-        let migrationWarnings: string[] | undefined;
-
-        const persistSettingsObject = (warningPrefix: string) => {
-          if (snapshot) return;
-          if (operatorSandbox && scope === SettingScope.Workspace) return;
-          try {
-            // Use sync mode to remove deprecated keys (zombie key prevention)
-            // while preserving comments and formatting from the original file.
-            // updateSettingsFilePreservingFormat handles atomicity internally
-            // via temp-file + rename writes.
-            const written = updateSettingsFilePreservingFormat(
-              filePath,
-              settingsObject,
-              true,
-            );
-            if (!written) {
-              debugLogger.error(
-                `${warningPrefix}: updateSettingsFilePreservingFormat returned false for ${filePath}`,
-              );
-            }
-          } catch (e) {
-            debugLogger.error(`${warningPrefix}: ${getErrorMessage(e)}`);
-          }
-        };
-
-        // Execute migrations even on recovered settings — the migrated data
-        // must persist. The disk-write branches below (version normalization)
-        // are guarded by !corruptedSaved to avoid creating recovery copies
-        // of freshly-reset settings.
-        if (needsMigration(settingsObject)) {
-          const migrationResult = runMigrations(settingsObject, scope);
-          if (migrationResult.executedMigrations.length > 0) {
-            settingsObject = migrationResult.settings as Record<
-              string,
-              unknown
-            >;
-            migrationWarnings = migrationResult.warnings;
-            persistSettingsObject('Error migrating settings file on disk');
-          } else if (
-            (hasLegacyNumericVersion || hasInvalidVersion) &&
-            !corruptedSaved
-          ) {
-            // Migration was deemed needed but nothing executed. Normalize version metadata
-            // to avoid repeated no-op checks on startup.
-            settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
-            debugLogger.warn(
-              `Settings version metadata in ${filePath} could not be migrated by any registered migration. Normalizing ${SETTINGS_VERSION_KEY} to ${SETTINGS_VERSION}.`,
-            );
-            persistSettingsObject('Error normalizing settings version on disk');
-          }
-        } else if (
-          (!hasVersionKey || hasInvalidVersion || hasLegacyNumericVersion) &&
-          !corruptedSaved
-        ) {
-          // No migration needed/executable, but version metadata is missing or invalid.
-          // Normalize it to current version to avoid repeated startup work.
-          // Skip if we just recovered from corruption — the next startup will
-          // handle normalization, avoiding an unnecessary writeWithBackupSync
-          // that would back up the freshly reset settings.
-          settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
-          persistSettingsObject('Error normalizing settings version on disk');
-        }
-        if (
-          snapshot &&
-          settingsObject[SETTINGS_VERSION_KEY] !== SETTINGS_VERSION
-        ) {
-          if (snapshotOf.tolerateUnsupportedVersion) {
-            settingsObject[SETTINGS_VERSION_KEY] = SETTINGS_VERSION;
-          } else {
-            throw new Error(
-              `Settings file has an unsupported ${SETTINGS_VERSION_KEY}.`,
-            );
-          }
-        }
-
-        // Attach corruption state propagated from the parent via env vars.
-        const result: ReturnType<typeof loadAndMigrate> = {
-          settings: normalizeLegacyToolMode(settingsObject as Settings),
-          rawJson: content,
-          migrationWarnings: migrationWarnings ?? [],
-        };
-        if (corruptedSaved) {
-          result.corruptedPath = corruptedPath;
-          result.wasRecovered = recoveredFromEnvVar ?? false;
-        }
-        return result;
-      }
-    } catch (error: unknown) {
-      settingsErrors.push({
-        message: getErrorMessage(error),
-        path: filePath,
-      });
-    }
-    return { settings: {} };
-  };
-
-  const systemResult = loadAndMigrate(systemSettingsPath, SettingScope.System);
-  const systemDefaultsResult = loadAndMigrate(
-    systemDefaultsPath,
-    SettingScope.SystemDefaults,
-  );
-  const userResult = loadAndMigrate(userSettingsPath, SettingScope.User);
-
-  let workspaceResult: ReturnType<typeof loadAndMigrate> = {
+  let workspaceResult: LoadedScopeFileResult = {
     settings: {} as Settings,
     rawJson: undefined,
   };
   const workspaceSettingsActive =
     !opts.skipWorkspaceSettings && realWorkspaceDir !== realHomeDir;
   if (workspaceSettingsActive) {
-    workspaceResult = loadAndMigrate(
-      workspaceSettingsPath,
-      SettingScope.Workspace,
-    );
+    workspaceResult = loadAndMigrateSettingsFile({
+      filePath: workspaceSettingsPath,
+      scope: SettingScope.Workspace,
+      snapshot,
+      operatorSandbox,
+      opts,
+      realWorkspaceDir,
+      settingsErrors,
+      tolerateUnsupportedVersion: snapshotOf?.tolerateUnsupportedVersion,
+    });
   }
 
-  const systemOriginalSettings = structuredClone(systemResult.settings);
-  const systemDefaultsOriginalSettings = structuredClone(
-    systemDefaultsResult.settings,
-  );
-  const userOriginalSettings = structuredClone(userResult.settings);
-  const workspaceOriginalSettings = structuredClone(workspaceResult.settings);
+  const cloneScope = (scope: GlobalSettingsScopeSnapshot) =>
+    reusedGlobalSnapshot
+      ? {
+          // Re-resolve from the unresolved originals so placeholders see the
+          // live fallback rather than the values frozen at capture time.
+          settings: resolveEnvVarsInObjectWithHooks(
+            structuredClone(scope.originalSettings),
+            homeEnvFallback,
+            { processEnvFallback: true },
+          ),
+          originalSettings: structuredClone(scope.originalSettings),
+        }
+      : {
+          settings: scope.settings,
+          originalSettings: scope.originalSettings,
+        };
+  const systemScope = cloneScope(globalLayers.system);
+  const systemDefaultsScope = cloneScope(globalLayers.systemDefaults);
+  const userScope = cloneScope(globalLayers.user);
+  const systemSettings = systemScope.settings;
+  const systemOriginalSettings = systemScope.originalSettings;
+  const systemRawJson = globalLayers.system.rawJson;
+  const systemMigrationWarnings = globalLayers.system.migrationWarnings;
+  const systemSettingsPath = globalLayers.system.path;
+  const systemDefaultSettings = systemDefaultsScope.settings;
+  const systemDefaultsOriginalSettings = systemDefaultsScope.originalSettings;
+  const systemDefaultsRawJson = globalLayers.systemDefaults.rawJson;
+  const systemDefaultsMigrationWarnings =
+    globalLayers.systemDefaults.migrationWarnings;
+  const systemDefaultsPath = globalLayers.systemDefaults.path;
+  const userSettings = userScope.settings;
+  const userOriginalSettings = userScope.originalSettings;
+  const userRawJson = globalLayers.user.rawJson;
+  const userMigrationWarnings = globalLayers.user.migrationWarnings;
+  const userSettingsPath = globalLayers.user.path;
+  if (reusedGlobalSnapshot) {
+    // The capture-time theme normalization lives on the resolved copy, so
+    // re-apply it after re-resolving from the originals.
+    normalizeThemeAlias(userSettings);
+  }
+  const initialTrustCheckSettings = reusedGlobalSnapshot
+    ? mergeTrustCheckSettings(
+        systemDefaultSettings,
+        userSettings,
+        systemSettings,
+      )
+    : globalLayers.initialTrustCheckSettings;
 
-  // Resolve ${VAR} placeholders in settings using home .env as fallback.
-  // getHomeEnvFallbackVars() excludes keys already in process.env, so
-  // effective precedence is: process.env > home .env > unresolved placeholder.
-  // The resolver checks customEnv before process.env, but since customEnv
-  // never contains a process.env key, process.env always wins.
-  // A snapshot environment is the environment of the session hosts it
-  // describes and carries the user-level `.env` values its runtime applied, so
-  // it is the only source, read as a host spawned with it sees it.
-  const homeEnvFallback = snapshotOf
-    ? spawnedEnvironmentView(snapshotOf.environment)
-    : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
+  const workspaceOriginalSettings = structuredClone(workspaceResult.settings);
   const resolveOptions = { processEnvFallback: !snapshot };
-  systemSettings = resolveEnvVarsInObjectWithHooks(
-    systemResult.settings,
-    homeEnvFallback,
-    resolveOptions,
-  );
-  systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
-    systemDefaultsResult.settings,
-    homeEnvFallback,
-    resolveOptions,
-  );
-  userSettings = resolveEnvVarsInObjectWithHooks(
-    userResult.settings,
-    homeEnvFallback,
-    resolveOptions,
-  );
-  workspaceSettings = resolveEnvVarsInObjectWithHooks(
+  const workspaceSettings = resolveEnvVarsInObjectWithHooks(
     workspaceResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
+  normalizeThemeAlias(workspaceSettings);
 
-  // Support legacy theme names
-  if (userSettings.ui?.theme === 'VS') {
-    userSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
-  } else if (userSettings.ui?.theme === 'VS2015') {
-    userSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
-  }
-  if (workspaceSettings.ui?.theme === 'VS') {
-    workspaceSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
-  } else if (workspaceSettings.ui?.theme === 'VS2015') {
-    workspaceSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
-  }
-
-  // For the initial trust check we can only use the scopes that do not need
-  // the decision being computed. `system-defaults` participates so an operator
-  // enabling `security.folderTrust` there reaches the same "trust enabled"
-  // answer the final merged settings (and `loadCliConfig`'s `trustedFolder`)
-  // use; the workspace scope stays out, since a workspace file that only a
-  // trusted workspace may contribute cannot decide its own trust.
-  const initialTrustCheckSettings = mergeTrustCheckSettings(
-    systemDefaultSettings,
-    userSettings,
-    systemSettings,
-  );
   const isTrusted =
     opts.workspaceTrusted ??
     isWorkspaceTrusted(initialTrustCheckSettings, undefined, realWorkspaceDir)
@@ -1780,9 +1957,9 @@ function readSettingsLayers(
   // Collect all migration warnings from all scopes
   const allMigrationWarnings: string[] = [
     ...(qwenHomeRedirectWarning ? [qwenHomeRedirectWarning] : []),
-    ...(systemResult.migrationWarnings ?? []),
-    ...(systemDefaultsResult.migrationWarnings ?? []),
-    ...(userResult.migrationWarnings ?? []),
+    ...systemMigrationWarnings,
+    ...systemDefaultsMigrationWarnings,
+    ...userMigrationWarnings,
     ...(workspaceResult.migrationWarnings ?? []),
   ];
 
@@ -1791,19 +1968,19 @@ function readSettingsLayers(
       path: systemSettingsPath,
       settings: systemSettings,
       originalSettings: systemOriginalSettings,
-      rawJson: systemResult.rawJson,
+      rawJson: systemRawJson,
     },
     {
       path: systemDefaultsPath,
       settings: systemDefaultSettings,
       originalSettings: systemDefaultsOriginalSettings,
-      rawJson: systemDefaultsResult.rawJson,
+      rawJson: systemDefaultsRawJson,
     },
     {
       path: userSettingsPath,
       settings: userSettings,
       originalSettings: userOriginalSettings,
-      rawJson: userResult.rawJson,
+      rawJson: userRawJson,
     },
     {
       path: workspaceSettingsPath,

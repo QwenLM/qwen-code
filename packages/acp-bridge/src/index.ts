@@ -31,6 +31,7 @@ export * from './bridge.js';
 export * from './bridgeFileSystem.js';
 export * from './same-host-staging.js';
 export * from './workflow-history.js';
+export * from './shared-session-reaper.js';
 export * from './generation-stream.js';
 
 export { summarizeReplay } from './replay-summary.js';

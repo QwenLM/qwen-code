@@ -1,0 +1,204 @@
+# Daemon 多工作区启动扩展性与后台任务延后设计（P1-5）
+
+[English](daemon-startup-multi-workspace-scalability.md) | [简体中文](daemon-startup-multi-workspace-scalability.zh-CN.md)
+
+- **状态：** 已实现并完成 A/B 实测验证
+- **日期：** 2026-12-10
+- **分支：** `perf/daemon-startup-multi-workspace`
+
+## 问题背景
+
+当 `qwen serve` 启动并加载 `N` 个持久化注册工作区（例如生产 Daemon 中常见的 23 个工作区）时，启动延迟与启动后瞬间的 CPU/IO 尖峰随 `N` 线性甚至超线性放大：
+
+1. **全局设置层在启动期最多被重复读盘并解析 `3N` 遍：**
+   - 监听前 `resolveStartupChannelSelection` 循环 `N` 个工作区调用 `loadServeFastPathSettings(cwd)`，但每次都重复读取并解析 `systemDefaults`、`user`、`system`、operator sandbox 配置、home `.env` 回退变量与 `realpathSync(homedir)`。
+   - 当存在 `serve.channels` 时，`resolveChannelWorkspaceGroupsAtListen` 在监听时刻对全部 `N` 个非 SSH 工作区循环（任意 `N > 1` 均会触发，含 N=6 与 N=23），并在工作区数超过 `MAX_CHANNEL_CONTROL_WORKSPACES`（`25`）时额外在监听前再执行一次容量校验循环，每次循环为每个工作区调用完整 `loadSettings()` 与 `buildRuntimeEnvironment()`。未配置 `serve.channels` 时只运行 fast-path 扫描与 `buildRuntime()` 两轮循环（`2N`）。
+   - `buildRuntime()` 串行循环 `workspaceInputs.slice(1)`，为每个工作区重复调用 `readOperatorSandboxSettings()` 与完整 `loadSettings()`。
+2. **副工作区全部急切初始化并产生 `N` 个常驻空闲定时器：**
+   - `buildRuntime()` 为全部 `N` 个工作区立刻实例化 `AcpSessionBridge`、`DaemonWorkspaceService`、providers/skills/daemon status providers 以及工作区文件系统的 ignore 规则。
+   - 每个 `AcpSessionBridge` 在构造期即无条件启动独立 `setInterval` session reaper 并打印 `qwen serve: session reaper started`，导致即使零活跃会话也会产生 `N` 个常驻定时器与 `N` 条刷屏日志。
+3. **启动瞬间后台任务争抢与同步恢复阻塞就绪：**
+   - `server.ts` 对全部 `N` 个工作区立即调用 `startWorktreeRetention()`，而 `worktree-retention-scheduler.ts` 在注册时立刻触发 sweep 周期，导致启动瞬间对全部 `N` 个仓库并发/集中扫描 git scopes 与 worktree。
+   - `buildRuntime()` 在 `markRuntimeReady()` 之前同步 `await recoverBranchWorktreePreparations(...)`，将完整运行时就绪阻塞在 git 与文件系统恢复扫描上。
+
+## 目标
+
+- 在不改变 `loadSettings()` 与 `loadServeFastPathSettings()` 默认实时热读语义的前提下，将启动各阶段针对 `N` 个工作区的全局配置读盘次数从 `O(3N)` 降至 `O(1)`。
+- 彻底消除空载工作区的 session reaper 定时器与启动日志刷屏（空载时 0 个定时器、0 条 reaper 启动日志；任意数量工作区存在活跃会话时，整个 Daemon 最多维护 1 个共享定时器）。
+- 实现副工作区零副作用轻量化构造，并将重组件（status/providers/skills providers 及 `.gitignore`/`.qwenignore` 规则加载）延迟至首次实际访问时按需初始化，同时完全保留 `WorkspaceRegistry` 的既有同步只读契约。
+- 为 `worktree-retention-scheduler.ts` 增加可配置的首次 sweep 启动退避（生产 `runQwenServe` 默认 30s；直接调用 `startWorktreeRetention` 的测试、手动触发与运行期动态注册保持 0ms 立即触发），且不改动既有 sweep 清理逻辑。这是**退避，不是按工作区错峰**：启动期每个注册拿到的都是同一个延迟，但各自从注册时刻起算。共享定时器跟踪最近的截止时间，并不保证同一周期全部到期。per-registration 期限的作用是把**动态**新增（延迟 0）与启动窗口隔离开，而不是把启动工作区彼此错开。
+- 将 `recoverBranchWorktreePreparations` 移出 `buildRuntime()` 同步阻塞路径，改为在 `markRuntimeReady()` 后后台异步执行，并由 per-workspace in-flight promise 守卫保证并发请求一致性及 generation/`close()` 干净取消收敛。
+- 保证 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足 `ts-file-size-ratchet` 行数上限。
+
+## 非目标与边界隔离
+
+为避免与其他并行启动优化切片及开放中的 worktree retention PR（`#19834` / `#19873`）发生冲突，本方案明确**不涉及**：
+
+- 修改 `deferredChannelWebhookAuth`、`fast-path` 多 `--workspace`、`completeRuntimeStartup` 的 channel 解耦、以及 `core-runtime`/`server` 的 core 根 barrel 拆解。
+- 修改 `worktree-retention.ts` 中的淘汰优先级、快照、共享根协调等核心 sweep 逻辑。
+- 为 `loadSettings()` 本身引入跨调用或基于 TTL 的全局缓存；`loadSettings()` 快照按单次调用显式传入。启动批量循环在循环结束后即丢弃快照，而 `agent-collaboration-settings.ts` 将基于 stat 指纹校验的全局层快照与其既有的 per-workspace stat 缓存配对使用（任一全局 settings 或 home `.env` 文件 stat 变化立即失效，异常时清空不锁死）。
+
+## 设计方案
+
+### 1. 启动期全局 settings 层快照复用
+
+- **`packages/cli/src/serve/fast-path-settings.ts`：**
+  - 导出 `ServeFastPathGlobalScopesSnapshot` 与 `readServeFastPathGlobalScopesSnapshot({ operator? })`，一次读取 `operator`、`system`、`systemDefaults`、`user`、预合并的 `initialTrustCheckSettings`、`realHomeDir` 与 `homeEnvFallback`。
+  - 在 `ServeFastPathLoadOptions` 中新增可选字段 `globalScopesSnapshot?: ServeFastPathGlobalScopesSnapshot`，并消除单次调用内对 `isWorkspaceTrustedFastPath()` 的重复计算。
+  - 在 `run-qwen-serve.ts` 中复用开头已读的 `bootOperatorSandboxSettings`，让 primary `bootSettings` 与 `resolveStartupChannelSelection` 的 `N - 1` 个副工作区共享同一份惰性构建的 `ServeFastPathGlobalScopesSnapshot`；启动后动态路径（`startupChannelsForWorkspace`）仍保持实时读盘。
+- **`packages/cli/src/config/settings.ts`：**
+  - 导出 `GlobalSettingsLayersSnapshot` 与 `readGlobalSettingsLayersSnapshot()`，一次完成 `operatorSandboxSettings`、`system`、`systemDefaults`、`user`、`qwenHomeRedirectWarning`、`realHomeDir`、`homeEnvFallback`、`initialTrustCheckSettings` 与全局 `errors` 的读取、迁移及环境变量解析。
+  - 在 `LoadSettingsOptions` 中新增可选字段 `globalLayersSnapshot?: GlobalSettingsLayersSnapshot`。传入快照（且非 snapshot 模式）时，`readSettingsLayers` 通过 `structuredClone` 克隆预解析的全局 scope 对象（保证不同 `LoadedSettings` 实例间可变状态完全隔离），复制全局 `errors`（保持 `FatalConfigError` 错误报告一致），跳过三个全局设置**文件**的重读。它仍会读取当前工作区的 `.qwen/settings.json`，并在每次调用时实时重读两个 home `.env`，因此省掉的是设置文件，而不是全部全局输入。
+  - 在以下 4 处多工作区批量加载路径复用 `GlobalSettingsLayersSnapshot`：
+    1. `resolveChannelWorkspaceGroupsAtListen()` 覆盖全部 `N` 个非 SSH 工作区（包含任意 `N > 1` 启用 channel 时的监听期无条件调用，以及 `N > 25` 时的预监听容量校验）；
+    2. `buildRuntime()` 的 primary 与 `workspaceInputs.slice(1)` 循环（同时复用 `operatorSandboxSettings`，消除 `N - 1` 次 `readOperatorSandboxSettings()` 调用）；
+    3. 运行期 `resolveChannelWorkspaceGroups` 的多工作区校验循环；
+    4. `packages/cli/src/serve/server/agent-collaboration-settings.ts` 中通过基于全局文件 stat 指纹校验的全局层缓存复用（任一全局文件变更立即失效、出错不锁死缓存、启用 `skipLoadEnvironment: true`，并提供 `.forPass()` 使 `GET /capabilities` 与 `anyAgentCollaborationEnabled()` 每次遍历只计算一次工作区无关的全局 stat 指纹，同时保留逐工作区 stat 实时校验）。
+
+### 2. 副工作区轻量化构造与共享 Session Reaper
+
+- **共享且按需启停的 Session Reaper（`packages/acp-bridge`）：**
+  - 新增 `packages/acp-bridge/src/shared-session-reaper.ts`，导出 `SharedSessionReaper`、`SessionReaperParticipant` 与 `createSharedSessionReaper()`。
+  - 在 `bridgeOptions.ts` 的 `BridgeOptions` 中新增可选 `sharedSessionReaper?: SharedSessionReaper`。
+  - 调整 `session-control-plane.ts`：
+    - 构造 `AcpSessionBridge` 时 `byId.size === 0`，**不启动**任何 reaper 定时器，也**不输出** `qwen serve: session reaper started`。
+    - 传入 `sharedSessionReaper`（Daemon 生产路径）时，bridge 在 `byId.size` 从 `0` 增至 `> 0` 时调用 `notifyActive`，在 `byId.size` 回到 `0` 或 `shutdown()` 时调用 `notifyIdle`。共享调度器在所有含活跃会话的工作区间最多维护**唯一一个** `.unref()` `setInterval`，记录并隔离单个 bridge 的异常（`qwen serve: session reaper failed: ...`），仅在空闲转活跃时打印一次 `qwen serve: session reaper started`，并在全部 bridge 归零后自动停止定时器。
+    - 未传 `sharedSessionReaper`（独立调用或单测）时，bridge 采用等价的本地按需定时器：首个会话加入时启动，最后一个会话离开或 `shutdown()` 时停止。
+- **副工作区懒 providers 与懒 filesystem ignore 规则：**
+  - 新增 `packages/cli/src/serve/lazy-workspace-providers.ts`，为 `DaemonStatusProvider`、`WorkspaceProvidersStatusProvider` 与 `WorkspaceSkillsStatusProvider` 提供懒初始化包装（未实例化时 `invalidate` 与 `dispose` 均为零开销空操作）。`buildRuntime()` 构造副工作区时使用该包装，使未访问的副工作区不分配 status/skills 管理器映射表与监听器状态。
+  - 更新 `packages/cli/src/serve/fs/workspace-file-system.ts`：`createWorkspaceFileSystemFactory` 仍在构造期同步完成 `canonicalizeWorkspaces` 与 `assertNoNestedWorkspaces` 安全校验，但将 `loadIgnoreRules()`（`.gitignore`/`.qwenignore` 读盘与规则编译）推迟到首次 `forRequest()` 调用时执行并冻结缓存。
+
+#### 设计权衡：轻量化 `AcpSessionBridge` / `DaemonWorkspaceService` vs 完整懒代理
+
+我们评估了将副工作区的 `AcpSessionBridge` 与 `DaemonWorkspaceService` 整体包装为懒代理的方案，最终明确采用**「零副作用轻量化构造 + 重组件懒初始化 + 共享按需 reaper」**：
+
+1. `WorkspaceRegistry`、`/daemon/status`、`/workspaces`、`sessionOwnerIndex`、trust 热重载协调与工作区移除路径均同步直接读取 `runtime.bridge`（如 `sessionCount`、`getStats()`、`listSessions()`、`shutdown()`），且现有集成测试会直接断言启动期副工作区 `createAcpSessionBridge` 与 `createDaemonWorkspaceService` 的装配参数。
+2. 移除 `AcpSessionBridge` 构造期急切启动的 `sessionReaper` 定时器，并延迟 `.gitignore`/`.qwenignore` 读取及 status/skills/providers provider 初始化后，副工作区 `AcpSessionBridge` 与 `DaemonWorkspaceService` 的构造已做到零磁盘 I/O、零子进程、零定时器、零日志输出。
+3. 若强行对 `AcpSessionBridge` 做完整懒代理，不仅需要复制一套关闭、generation 失效与生命周期状态机，还会显著增加 trust 热重载与工作区移除路径的复杂度，而节省的纯内存对象分配时间不足 0.1ms/工作区。
+
+### 3. Worktree Retention 首次扫描启动退避
+
+- **`packages/cli/src/serve/server/worktree-retention-scheduler.ts`：**
+  - 在 `registerWorkspaceRetention()` 中新增可选 `initialDelayMs?: number`（默认 `0`）。
+  - 采用 per-registration `notBefore` 截止时间（`Date.now() + initialDelayMs`）门控，而非单个调度器级全局开关：
+    - 启动期带 `initialDelayMs > 0` 的注册在到达 `notBefore` 前同时被 `runSchedulerCycle()` 与 `reconcileSchedulerTimer()` 过滤，统一由单个 `.unref()` `setTimeout`（`initialDelayTimer`）到期唤醒。
+    - 运行期动态新增带 `initialDelayMs = 0` 的工作区（例如 `POST /workspaces`）时，仅该新注册立即可扫并执行，不会缩短或取消既有启动工作区的 30s 退避窗口。
+    - 手动/归档触发 `triggerWorktreeRetentionSweep` / `triggerWorktreeRetentionSweepForCoordinator` 时，清除该 registry 下所有注册的 `notBefore`、取消 `initialDelayTimer`（防止原截止时刻多跑一次）、重新对齐常规周期并立即调度。
+  - 最后一个处于退避期的工作区 `stop()` 时清理 `initialDelayTimer`，杜绝定时器泄漏。
+- **`packages/cli/src/serve/server/worktree-retention.ts`、`server.ts`、`run-qwen-serve.ts`：**
+  - 导出常量 `DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS = 30_000`。
+  - `startWorktreeRetention()` 默认仍为 `initialDelayMs = 0`，保证现有 `worktree-retention*.test.ts` 不变慢且不改语义。
+  - `runQwenServe` 向 `createServeApp` 传入 `worktreeRetentionInitialDelayMs`（生产默认 `30_000`，可通过 `RunQwenServeDeps` / `ServeAppDeps` / `startWorktreeRetention` 参数覆写，不新增用户向 CLI 参数）用于启动期工作区批量注册；运行期经 `startScheduledTaskKeepaliveForWorkspace` 动态加入的工作区使用 `initialDelayMs = 0`。
+
+### 4. `recoverBranchWorktreePreparations` 后台化与 In-Flight 守卫
+
+- **新增 `packages/cli/src/serve/branch-worktree-recovery-tracker.ts`：**
+  - 按工作区与 generation guard 统一追踪延迟和进行中的分支 worktree 恢复任务。
+  - `schedule({ workspaceCwd, generationGuard, run })` 注册恢复任务但不立即启动，并返回 `waitForSettled(): Promise<void>`。
+  - `startPending()` 在 `markRuntimeReady()` 之后将全部待执行恢复任务提交到后台异步运行。
+  - 若在 `startPending()` 执行前已有请求抵达并调用 `waitForSettled()`，追踪器会在 generation 未关闭时立即惰性启动该工作区的恢复任务并等待其结清，避免死锁与竞态。
+  - generation 关闭（`WorkspaceGenerationClosedError`）会取消尚未启动的任务，并通过 `assertGenerationOpen` 静默中止进行中的扫描。
+  - `drainWorkspace(workspaceCwd, generationGuard)` 与 `drainAll()` 保证工作区移除、trust 协调切换及 Daemon `close()` 等待进行中的恢复任务收敛；`generationGuard` 为必填，用于把取消与结清限定在该 generation，使同一工作区上的替换 generation 已排定的恢复不被误取消。
+- **消费者接入：**
+  - 在 `WorkspaceRuntime` 上增加可选 `waitForBranchWorktreeRecovery?: () => Promise<void>`。
+  - `buildRuntime()` 改为调度恢复任务而不阻塞 `runtimeReady`，并在 `markRuntimeReady()` 之后立即调用 `branchWorktreeRecoveryTracker.startPending()`。
+  - `POST /session/:id/branch`（带 `worktree`）、`POST /session/:id/worktree-reset`、`session-worktree-restore.ts` 及 `sweepWorktreeRetentionOnce` 在操作分支 worktree journal 或 checkout 前等待 `runtime.waitForBranchWorktreeRecovery?.()`，并随后再次校验 `runtime.generationGuard?.assertOpen()`。
+  - 对 `POST /session/:id/worktree-restore`，排空位于路由处理器中**忙碌/live 判定之上**，而不只在 restore helper 内部。该路由不设置 reset-pending 围栏，因此恢复期间投递的 prompt 会被放行；若用屏障之前的 `busy=false` 做判定，就会把活跃回合的 checkout 归档移走。请求体校验仍排在最前，畸形请求立即失败而不必等待恢复。忙碌读取到归档移动之间残余的窗口早于本改动（清理预分类与归属锁本来就有 await），本改动不加宽它。
+
+## 风险与缓解
+
+- **全局快照过期风险：** `loadSettings()` 本身绝不做跨调用缓存；启动批量循环（`resolveStartupChannelSelection`、`resolveChannelWorkspaceGroupsAtListen`、`buildRuntime`、运行期 channel 分组）在单次同步循环结束后即丢弃快照；`agent-collaboration-settings.ts` 持有与其既有 per-workspace stat 缓存同构的 stat 指纹校验缓存 `cachedGlobal`（覆盖 `system`、`systemDefaults`、`user`、`~/.env` 与 `<qwenHome>/.env`），任一 stat 变更立即失效、出错清空不锁死。所有热重载与持久化路径仍不传快照、实时读盘。
+- **`LoadedSettings` 跨工作区可变对象串扰：** `readSettingsLayers` 为每个工作区通过 `structuredClone` 克隆预解析全局对象，彻底隔离修改。
+- **后台恢复与并发请求竞态：** 所有分支/worktree 创建、重置、恢复与 retention 入口在操作前均等待 `runtime.waitForBranchWorktreeRecovery?.()`；若请求早于 `startPending()` 到达，返回的屏障回调会立即惰性触发恢复并等待结清。
+- **文件行数棘轮回归：** 新建内聚小模块（`shared-session-reaper.ts`、`lazy-workspace-providers.ts`、`branch-worktree-recovery-tracker.ts`、`retention-stop-tracker.ts`），确保 `run-qwen-serve.ts`、`server.ts` 与 `session-control-plane.ts` 均满足棘轮上限。
+
+## 验证与 A/B 实测计划
+
+1. **单元测试与集成测试：**
+   - `fast-path-settings.test.ts`：快照复用结果一致性与读盘次数验证。
+   - `settings.global-layers-snapshot.test.ts`：`readGlobalSettingsLayersSnapshot()` 一致性、变更隔离、错误透传、迁移/重定向承接及默认热读不变性。
+   - `shared-session-reaper.test.ts`：空载 0 定时器 0 日志、多 bridge 共享 1 个定时器、全空闲后自动停表、单 bridge 异常隔离、注销保留幸存定时器以及独立 bridge 按需启停。
+   - `worktree-retention-scheduler.test.ts`：启动退避同时推迟首次扫描与常规周期定时器、手动触发与 `initialDelayMs: 0` 注册立即打断退避、`stop()` 干净取消并重同步兄弟定时器、交错期限的尾部重武装。
+   - `branch-worktree-recovery-tracker.test.ts`、`branch-worktree-recovery-consumers.test.ts` 与 `session-worktree-restore.test.ts`：后台延迟启动、并发屏障阻塞与惰性触发、generation 关闭取消、restore 先排空再判忙以及 `drainAll`/`drainWorkspace` 收敛。
+   - `lazy-workspace-providers.test.ts`：未访问零实例化、未初始化时 `dispose()`/`invalidate()` 空操作、首次访问按需实例化并透传返回值。
+   - `multi-workspace-startup-perf.test.ts` 与 `run-qwen-serve.test.ts`：验证多工作区启动全局读盘次数（含与不含 `serve.channels`）、零 reaper 刷屏、默认 30s retention 退避透传、`runtimeReady` 不被 `recoverBranchWorktreePreparations` 阻塞、并发屏障等待及关闭时按代排空。
+2. **质量门禁：**
+   - `npm run build && npm run bundle && npm run typecheck`
+   - `npm run lint` 与 `prettier --check`
+   - `scripts/tests/ts-file-size-ratchet.test.js`
+3. **真实 A/B 性能对拍（隔离临时 `HOME`，1 vs 23 个持久化 git 工作区）：**
+   - 交替顺序多轮对比 merge-base `origin/main` 与本分支构建产物（`bundle`），实测：
+     - `processToListenMs`、`runQwenServeToListenMs`、`listenToReadyMs`
+     - 启动阶段 `settings.json` 读盘次数
+     - 启动的 session reaper 数量与 stderr 日志行数
+     - 启动后前 5 秒 CPU/IO 活动（retention sweep 与 git 子进程次数）
+
+## A/B 实测性能数据
+
+在 Linux x86_64 环境下，于隔离临时 `HOME` 中以默认 `qwen serve` CLI 参数启动，对比当前精确 merge-base `origin/main`（`37598c3380f`，已合入 `#19969` / `#19970`（settings 层独立成包）、`#19978`、`#19995`、`#20052`、`#20056`（此前继承红对应的 broker 门禁夹具修复）、`#20061`、`#20065` 及当前 main 线其余提交）与本分支的打包产物（`npm run build && npm run bundle`）重测，测试 1 个 vs 23 个持久化注册 git 工作区（均含 `.qwen/settings.json`、`.gitignore`、`worktree.maxRetained: 15` 且已信任）。耗时取 5 轮交替顺序（每臂先跑 1 轮丢弃预热）的中位数。
+
+**复用到底省掉了什么。** 本段说的是 `loadSettings()` 的复用路径（`LoadSettingsOptions.globalLayersSnapshot`）。只有设置**文件**被提升为 O(1)：复用分支仍会实时调用 `getHomeEnvFallbackVars()`，因此两个 home `.env` 仍按工作区各重读并解析一次，捕获的全局 `errors` 数组也按调用拷贝。实时读 `.env` 是刻意为之——解析器先看 `customEnv` 再看 `process.env`，冻结它会让旧值在本次启动剩余阶段压过更新的环境值。因此 O(1) 声称的范围是三个全局**设置文件**，而不是全部全局输入。
+
+serve 的 **fast-path** 扫描是另一条复用路径，生命周期也不同：`readServeFastPathGlobalScopesSnapshot()` 只捕获一次 home `.env` 兜底，`loadServeFastPathSettings()` 在该次启动扫描中对每个工作区复用它，且不做 stat 校验。这个冻结只限于启动期——快照是单次 `runQwenServe` 调用内的局部变量，只用于启动设置摘要与启动 channel 扫描。启动**之后**再激活工作区时刻意不传快照（`loadServeFastPathSettings(cwd)`），因此启动后被编辑过的文件会重新读盘。下表的 `.env` 计数是整进程合计，包含这两条路径。
+
+**计数口径。** `qwen serve` 会带同样 argv 重新 exec 自身，因此 daemon 的工作分布在一棵进程树上。测量夹具是**本地 rig，不是仓库内提交的脚本**：它用 `--import` 钩子包装 `readFileSync` / `openSync` / `createReadStream` / `promises.readFile` / `promises.open`（并调用 `syncBuiltinESMExports()`，否则打包产物的 ESM 命名空间绑定看不到包装），每个 pid 各写一份计数，rig 按进程树求和；CPU 取同一进程树的 `utime+stime` 之和。仓库内的常驻守卫是 `multi-workspace-startup-perf.test.ts` 的进程内读盘预算，它统计单个 `runQwenServe` 进程内的 `readFileSync` 调用，而不是跨 re-exec 进程树。
+
+夹具会**实体化全部三个全局作用域**——把 `QWEN_CODE_SYSTEM_SETTINGS_PATH` 与 `QWEN_CODE_SYSTEM_DEFAULTS_PATH` 指向真实文件——以及两个 home `.env` 路径，因此计数器按**精确路径**分类每次读盘，而不是按 `settings.json` 这个 basename 再以「是否在 `HOME/.qwen` 下」分桶。此前那个更窄的口径根本没有统计 `system-defaults.json`，还会把位于 `HOME/.qwen` 之外的 system 设置文件误算成工作区，因此只认证了三个全局作用域中的一个。下表所有确定性计数在 **5 轮中完全一致**。
+
+| 指标                                     | 1 工作区（基线 → 本分支） | 23 工作区（基线 → 本分支） | 23 工作区变化                                       |
+| ---------------------------------------- | ------------------------- | -------------------------- | --------------------------------------------------- |
+| 全局 user `settings.json` 读盘           | 37 → 33                   | 257 → 34                   | **-86.8%**（-223）                                  |
+| 全局 system `settings.json` 读盘         | 37 → 33                   | 257 → 34                   | **-86.8%**（-223）                                  |
+| 全局 `system-defaults.json` 读盘         | 37 → 33                   | 257 → 34                   | **-86.8%**（-223）                                  |
+| 三个全局作用域合计                       | 111 → 99                  | 771 → 102                  | **-86.8%**（-669；N=1 为 99、N=23 为 102，即 O(1)） |
+| 工作区 `.qwen/settings.json` 读盘        | 14 → 10                   | 168 → 98                   | **-41.7%**（-70）                                   |
+| 全部设置文件合计                         | 125 → 109                 | 939 → 200                  | **-78.7%**（-739）                                  |
+| home `.env` 读盘（两个路径）             | 40 → 42                   | 260 → 176                  | -32.3%（-84）——**仍随 N 增长**，见下                |
+| `.gitignore` 读盘                        | 2 → 0                     | 24 → 0                     | **-100%**                                           |
+| 启动期 `session reaper started` 日志行数 | 1 → 0                     | 23 → 0                     | **-100%**                                           |
+| 启动后 5s 内 worktree retention 全仓扫描 | 1 → 0                     | 1（扫全部 23 仓）→ 0       | **-100%**                                           |
+| 启动后 5s 内 `git` 子进程派生            | 2 → 1                     | 24 → 1                     | **-95.8%**（-23）                                   |
+| 就绪后 5s 进程树 CPU 增量                | 80 ms → 80 ms             | 80 ms → 220 ms             | +140 ms（不作为收益声称）                           |
+| `processToListenMs`（5 轮中位数）        | 463 ms → 446 ms           | 413 ms → 480 ms            | +67 ms（宿主机噪声范围内）                          |
+| `runQwenServeToListenMs`（5 轮中位数）   | 76 ms → 80 ms             | 84 ms → 125 ms             | +41 ms（宿主机噪声范围内）                          |
+| `listenToReadyMs`（5 轮中位数）          | 1388 ms → 1426 ms         | 1416 ms → 1506 ms          | +90 ms（宿主机噪声范围内）                          |
+| 进程启动 → 就绪总耗时（5 轮中位数）      | 1842 ms → 1925 ms         | 1836 ms → 1965 ms          | +129 ms（宿主机噪声范围内）                         |
+| 就绪时刻进程树累计 CPU（5 轮中位数）     | 4830 ms → 5010 ms         | 5260 ms → 5050 ms          | -210 ms（宿主机噪声范围内）                         |
+
+**口径说明：** 在共享宿主机暖页缓存且本地 JSON 文件较小的条件下，冷启动 Node/V8 的墙钟波动主导耗时行（仅基线 `processToListenMs` 在早前各轮间就在 362–1429 ms 之间摆动），故耗时行**不作为提速声称**，本分支也不声称启动更快。相邻两个 merge-base 之间耗时中位数的正负号发生翻转，而全部确定性计数逐字节不变——这本身就说明耗时行反映的是宿主机负载而非本改动。承重结论是确定性计数：**三个全局设置文件**的读盘都不再随工作区数增长（各 `257 → 34`，合计 `771 → 102`，且 N=23 的 102 与 N=1 的 99 是同一常量级）、全部设置文件合计 `939 → 200`、空载 session reaper `23 → 0`、首个 FS 请求前 `.gitignore` 读盘 `24 → 0`、**实测 5 秒窗口内** retention 扫描 `1 → 0`、`git` 派生 `24 → 1`。30 秒是配置的退避常量（`DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS`），由下方打包探针单独见证，而非由这两行 5 秒计数见证。从调度器注册日志到首次候选扫描日志，两个启动仓库分别耗时 30.042 秒和 33.134 秒，动态新增仓库为 77 毫秒。这些是本次夹具的观测值，不保证完成时间。
+
+**不是 O(1) 的部分。** home `.env` 兜底在每次复用的 `loadSettings()` 加载时都会实时重读，因此其读盘仍随规模增长：N=1 为 42、N=23 为 176（基线分别为 40 与 260）。本改动去掉的是其中约三分之一，而不是全部。把该兜底冻进快照确实能做到 O(1)，但刻意不这么做——原因见上文「复用到底省掉了什么」。
+
+**撤回的声称。** 本文档早前版本写有启动后 5 秒 CPU 下降 75.0%（`320 ms → 80 ms`）。该数字在上述口径下**未能复现**，现予撤回。改用进程树计数并在就绪后加 3 秒稳定窗口后，本轮 N=1 的就绪后 CPU 持平（`80 ms → 80 ms`）、N=23 反而更高（`80 ms → 220 ms`）；上一 merge-base 的运行曾显示两种规模均持平，负载更重的一次其中 N=1 更高（`80 ms → 360 ms`）。这些行的正负号已在相邻 merge-base 之间双向翻转过，而全部确定性计数逐项不变。这是设计的预期结果而非需要掩盖的回归：后台 branch-worktree 恢复与懒 provider 激活是把工作挪到就绪**之后**，而不是消除工作，因此就绪后窗口比「同样工作发生在就绪之前」的基线更忙是合理的。
+
+### 真实打包产物端到端环境验证（零 mock）
+
+在隔离临时 `HOME` / `QWEN_HOME` 中直接驱动编译打包后的 `dist/cli.js` 验证以下 3 项真实端到端场景：
+
+1. **23 工作区启动 + 副工作区懒 providers 激活：** 23 个持久化 git 工作区启动后 0 条 session reaper 日志、0 次提前 retention 扫描，23 个注册全部 active；向 15 号副工作区请求 `/workspaces/<id>/runtime/skills` 与 `/workspaces/<id>/providers` 正常触发懒初始化并返回 HTTP 200。
+2. **动态 `POST /workspaces` 的 per-registration 退避隔离：** 2 个启动工作区（各配 `maxRetained: 1` 且各有 2 个真实 git worktree）在 30s 启动退避期内保持不动。通过 `POST /workspaces` 动态注册第 3 个仓库（HTTP 201）后，retention 扫描立即触发且**只针对该新注册**——daemon 打出 `retention candidates workspace=<dynamic>`，两个启动仓库均无扫描日志行，其 worktree 全部完好。本探针刻意不断言淘汰数量：预埋的 checkout 被上游归属门禁（`session archive location is not unique`）保留，因此上限本身由 `worktree-retention-scheduler.test.ts` 见证，而非本探针。
+3. **后台分支 worktree 崩溃恢复：** 在主工作区预埋真实陈旧未完成 branch-worktree journal 及孤立 git worktree，Daemon 就绪后后台恢复任务自动清理了 journal 与孤立 worktree。
+
+### 变异验证
+
+每条承重谓词都通过「删除或中和它并重跑其所属套件」来见证，每次运行后按 sha256 校验逐字节还原源文件。最初基线矩阵为 **14/14 击杀**：忽略快照复用、冻结 home `.env` 兜底、不重算 trust seed、分别丢弃三处 channel/boot 快照展开、忽略共享 reaper、tick 不淘汰空载 participant、忽略 retention 退避、手动触发仍保留退避、移除 restore 屏障、移除分支路由的 generation 复检、急切加载 `.gitignore`、急切构造 daemon-status provider。
+
+其中 3 条变异最初**存活**，且每条都是真实覆盖缺口而非等价变异；三条都先补上见证再重跑矩阵：
+
+- trust-check seed 的重算此前没有见证——既有 trust 用例只用字面量，捕获值与重算值恒等。现在用「捕获之后再改 home `.env`」让两者分叉。
+- 启动读盘断言取的是 1 工作区与 6 工作区两臂的**差值**。在单个 boot 期调用点丢弃快照会给两臂各加一次读盘、差值不变，变异因此溜过。现改用绝对启动预算钉住。
+- 共享 reaper 的 tick 侧淘汰被 `notifyIdle` 掩盖——用例走过的每条路径都已由它移除 participant。现在用「不调用任何 notify 就转为空载」的 participant 钉住 tick 本身。
+
+**跟进轮（restore 决策顺序 + 两份评审延后清单）。** 本轮首跑与定向复跑合计检出 **22/22 条变异**，其中 7 条来自上一轮。新增 15 条覆盖：先等待恢复结清、再读取 restore 忙碌状态、懒 wrapper 返回内层结果、reaper tick 越过抛异常的 participant 继续、注销后为幸存 participant 保留共享定时器、`stop()` 重新同步退避定时器、退避回调尾部的重新武装、占用判定查询 runtime 自己的工作区、复用时实时重读 home `.env` 兜底、复用时克隆 `originalSettings`、collaboration reader 复用其缓存的全局捕获、副工作区 daemon-status 调用点保持懒构造、hosted profile 跳过本地恢复、primary 屏障赋值、以及复用时重新施加主题别名归一化。
+
+第 15 条删除运行时处置时的按代排空。原关闭测试中，末尾的全局排空掩盖了这处遗漏。现在测试保持恢复任务运行，检查处置逻辑在全局关闭清理之前，使用调度时的同一个 generation guard 排空对应工作区。
+
+另有一条新增变异最初存活，原因是量具而非覆盖：屏障接线臂断言「50ms 后仍未结清」，而在高负载主机上**未挂屏障**的请求同样会超过该窗口，断言因此空转通过。该臂现在通过包装 tracker 统计屏障进入次数，并等待请求真正到达屏障；删掉赋值会让计数停在 0 并使等待超时。
+
+## 验收标准
+
+- 23 工作区启动期间各阶段全局配置读盘从 `O(3N)` 降至 `O(1)`，且解析结果语义完全等价。
+- 23 工作区空载启动时 session reaper 数量为 `0`，`session reaper started` 日志行数为 `0`。
+- 生产默认配置下启动后前 30 秒不触发 worktree retention 扫描（除非手动触发或动态新增工作区）。
+- `runtimeReady` 不再阻塞等待 `recoverBranchWorktreePreparations`，同时到来的分支/worktree 操作正确等待其结清。
+- 所有门禁、单测、集成测试与 A/B 性能对拍全部通过，实测数据同步写入双语设计文档与 PR 正文。

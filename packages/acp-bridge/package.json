@@ -160,6 +160,10 @@
       "types": "./dist/workflow-history.d.ts",
       "import": "./dist/workflow-history.js"
     },
+    "./sharedSessionReaper": {
+      "types": "./dist/shared-session-reaper.d.ts",
+      "import": "./dist/shared-session-reaper.js"
+    },
     "./package.json": "./package.json"
   },
   "scripts": {

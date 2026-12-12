@@ -222,6 +222,7 @@ import {
   startWorktreeRetention,
   type WorktreeRetentionController,
 } from './server/worktree-retention.js';
+import { createRetentionStopTracker } from './server/retention-stop-tracker.js';
 import {
   registerWorkspaceDiagnosticStatusRoutes,
   registerWorkspaceQualifiedDiagnosticStatusRoutes,
@@ -630,6 +631,8 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    * a heartbeat timer.
    */
   manageScheduledTaskSessions?: boolean;
+  /** Optional startup backoff (ms) before the first worktree retention sweep. */
+  worktreeRetentionInitialDelayMs?: number;
   /** Advertise current-session task binding only when every managed daemon
    * runtime installs the private cron-tool callback. */
   currentSessionSchedulingAvailable?: boolean;
@@ -1876,11 +1879,20 @@ export function createServeApp(
   // opts in (plan decision 5: being a runtime is independent of the flag).
   const readAgentCollaborationSetting =
     createAgentCollaborationSettingsReader();
-  const isAgentCollaborationEnabledFor = (workspaceCwd: string): boolean => {
-    if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
-      return true;
-    return readAgentCollaborationSetting(workspaceCwd);
-  };
+  const isAgentCollaborationEnabledFor = Object.assign(
+    (workspaceCwd: string): boolean => {
+      if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
+        return true;
+      return readAgentCollaborationSetting(workspaceCwd);
+    },
+    {
+      forPass: (): ((workspaceCwd: string) => boolean) => {
+        if (process.env['QWEN_CODE_ENABLE_AGENT_COLLABORATION'] === '1')
+          return () => true;
+        return readAgentCollaborationSetting.forPass();
+      },
+    },
+  );
   // `experimental.agentChainLimit` for session agents, read per use like the
   // opt-in above. Unreadable settings fall back to the default (unlimited).
   const agentChainLimitFor = (workspaceCwd: string): number => {
@@ -1919,14 +1931,12 @@ export function createServeApp(
   // Only trusted workspaces count: an untrusted one cannot use collaboration,
   // and reading its settings is itself something untrusted access must not do
   // (the loader writes debug logs).
-  const anyAgentCollaborationEnabled = () =>
-    workspaceRegistry
+  const anyAgentCollaborationEnabled = () => {
+    const enabledFor = isAgentCollaborationEnabledFor.forPass();
+    return workspaceRegistry
       .listAll()
-      .some(
-        (runtime) =>
-          runtime.trusted &&
-          isAgentCollaborationEnabledFor(runtime.workspaceCwd),
-      );
+      .some((runtime) => runtime.trusted && enabledFor(runtime.workspaceCwd));
+  };
 
   const liveConfigAtBoot = liveSettingsAtBoot
     ? readLiveVoiceConfiguration(liveSettingsAtBoot)
@@ -3063,9 +3073,17 @@ export function createServeApp(
     sessionRestoreTimeoutMs,
     languageCodes,
     daemonEnv: daemonEnvAtBoot,
-    agentCollaborationEnabledFor: (workspaceCwd) =>
-      agentCollaborationRoutesMounted &&
-      isAgentCollaborationEnabledFor(workspaceCwd),
+    agentCollaborationEnabledFor: Object.assign(
+      (workspaceCwd: string) =>
+        agentCollaborationRoutesMounted &&
+        isAgentCollaborationEnabledFor(workspaceCwd),
+      {
+        forPass: (): ((workspaceCwd: string) => boolean) =>
+          agentCollaborationRoutesMounted
+            ? isAgentCollaborationEnabledFor.forPass()
+            : () => false,
+      },
+    ),
   });
   registerBrandRoutes(app, {
     boundWorkspace: primaryBoundWorkspace,
@@ -4384,27 +4402,15 @@ export function createServeApp(
     // own cron file + bridge.
     const keepaliveStops = new Map<string, () => void>();
     const retentions = new Map<string, WorktreeRetentionController>();
-    const stopRetentionForWorkspace = (
-      workspaceCwd: string,
-    ): Promise<void> | undefined => {
-      const controller = retentions.get(workspaceCwd);
-      if (!controller) return undefined;
-      const stopped = controller.stop();
-      retentionStops.add(stopped);
-      void stopped
-        .finally(() => retentionStops.delete(stopped))
-        .catch((error: unknown) => {
-          retentionStopFailures.add(error);
-        });
-      const remove = () => {
-        if (retentions.get(workspaceCwd) === controller) {
-          retentions.delete(workspaceCwd);
-        }
-      };
-      void stopped.then(remove, remove);
-      return stopped;
-    };
-    const startKeepaliveForWorkspace = (runtime: WorkspaceRuntime) => {
+    const stopRetentionForWorkspace = createRetentionStopTracker(
+      retentions,
+      retentionStops,
+      retentionStopFailures,
+    );
+    const startKeepaliveForWorkspace = (
+      runtime: WorkspaceRuntime,
+      initialDelayMs = 0,
+    ) => {
       if (runtimeStopsClosing) return;
       const trusted = runtime.primary
         ? isPrimaryWorkspaceTrusted()
@@ -4425,7 +4431,9 @@ export function createServeApp(
       });
       retentions.set(
         runtime.workspaceCwd,
-        startWorktreeRetention(runtime, workspaceRegistry, archiveCoordinator),
+        startWorktreeRetention(runtime, workspaceRegistry, archiveCoordinator, {
+          initialDelayMs,
+        }),
       );
       scheduledActivity.set(
         runtime,
@@ -4437,7 +4445,7 @@ export function createServeApp(
       keepaliveStops.set(runtime.workspaceCwd, keepalive.stop);
     };
     for (const runtime of workspaceRegistry.list()) {
-      startKeepaliveForWorkspace(runtime);
+      startKeepaliveForWorkspace(runtime, deps.worktreeRetentionInitialDelayMs);
     }
 
     // Park a combined stop fn on `app.locals` (same pattern as `fsFactory` /

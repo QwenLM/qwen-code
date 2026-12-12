@@ -57,6 +57,12 @@ export interface WorkspaceRuntime {
   readonly clientMcpSenderRegistry: ClientMcpSenderRegistry;
   readonly generationGuard?: WorkspaceGenerationGuard;
   readonly trustMaterialization?: string;
+  /**
+   * Resolves once startup background branch-worktree preparation recovery has
+   * settled for this workspace generation. Branch/worktree operations await
+   * this barrier before creating, restoring, or sweeping worktrees.
+   */
+  waitForBranchWorktreeRecovery?: () => Promise<void>;
   runtimeCoordinator?: WorkspaceRuntimeCoordinator;
 }
 

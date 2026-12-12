@@ -1,0 +1,538 @@
+# Daemon Startup Multi-Workspace Scalability & Background Deferral (P1-5)
+
+[English](daemon-startup-multi-workspace-scalability.md) | [简体中文](daemon-startup-multi-workspace-scalability.zh-CN.md)
+
+- **Status:** Implemented & A/B Verified
+- **Date:** 2026-12-10
+- **Branch:** `perf/daemon-startup-multi-workspace`
+
+## Problem Statement
+
+When `qwen serve` starts with `N` persisted registered workspaces (for example,
+23 workspaces in production daemon deployments), startup latency and immediate
+post-boot CPU/IO pressure scale linearly — and in some layers super-linearly —
+with `N`:
+
+1. **Global settings layers are read and parsed up to `3N` times during boot:**
+   - Pre-listen `resolveStartupChannelSelection` loops over `N` workspaces and
+     calls `loadServeFastPathSettings(cwd)`, which re-reads and re-parses
+     `systemDefaults`, `user`, `system`, operator sandbox settings, home `.env`
+     fallbacks, and `realpathSync(homedir)` on every iteration.
+   - When `serve.channels` is active, `resolveChannelWorkspaceGroupsAtListen`
+     loops over all `N` non-SSH workspaces at listen (for every `N > 1`,
+     including N=6 and N=23) — and additionally pre-listen for capacity
+     validation when `workspaceInputs.length > MAX_CHANNEL_CONTROL_WORKSPACES`
+     (`25`) — calling full `loadSettings()` + `buildRuntimeEnvironment()` per
+     workspace. When no `serve.channels` are configured, only the fast-path
+     scan and `buildRuntime()` loops run (`2N`).
+   - `buildRuntime()` loops over `workspaceInputs.slice(1)`, calling
+     `readOperatorSandboxSettings()` and full `loadSettings()` per workspace.
+2. **Eager per-workspace runtime activation and `N` idle timers:**
+   - `buildRuntime()` instantiates `AcpSessionBridge`, `DaemonWorkspaceService`,
+     providers/skills/daemon status providers, and workspace filesystem ignore
+     rules for all `N` workspaces up front.
+   - Each `AcpSessionBridge` unconditionally starts its own `setInterval`
+     session reaper at construction and emits
+     `qwen serve: session reaper started`, producing `N` idle timers and `N`
+     repeated startup log lines even when zero sessions exist.
+3. **Immediate post-boot background storms and synchronous recovery blocking:**
+   - `server.ts` immediately registers every workspace with
+     `startWorktreeRetention()`, and `worktree-retention-scheduler.ts` schedules
+     an immediate sweep cycle on registration, causing `discoverScopes` + git
+     inspections across all `N` repositories right at startup.
+   - `buildRuntime()` synchronously `await`s `recoverBranchWorktreePreparations`
+     before `markRuntimeReady()`, blocking full runtime readiness on git and
+     filesystem recovery sweeps.
+
+## Goals
+
+- Reduce global settings disk reads across `N` workspaces during daemon boot
+  from `O(3N)` to `O(1)` per phase while keeping default `loadSettings()` and
+  `loadServeFastPathSettings()` hot-read semantics completely unchanged.
+- Eliminate idle session reaper timers and repeated startup logs across empty
+  workspaces (`0` timers and `0` reaper startup logs when idle, at most `1`
+  shared daemon timer when one or more workspaces hold active sessions).
+- Make secondary workspace construction zero-side-effect and lazy-initialize
+  heavy per-workspace components (status/providers/skills providers and
+  workspace filesystem `.gitignore`/`.qwenignore` rule loading) without
+  breaking synchronous `WorkspaceRegistry` contracts.
+- Defer initial worktree retention sweeps until after boot via a configurable
+  startup backoff (30s default in production `runQwenServe`, 0ms default in
+  direct scheduler / `startWorktreeRetention` calls and manual triggers) while
+  keeping worktree retention sweep logic untouched. This is a **backoff, not a
+  per-workspace stagger**: every startup registration is given the same delay
+  relative to its own registration. A shared timer tracks the next deadline;
+  workspaces need not become eligible in the same cycle. The per-registration deadline exists to isolate
+  _dynamic_ additions (delay 0) from the boot window, not to spread the boot
+  workspaces apart.
+- Move `recoverBranchWorktreePreparations` off the synchronous `buildRuntime()`
+  critical path to background execution after `markRuntimeReady()`, guarded by
+  a per-workspace in-flight settlement barrier and clean generation/shutdown
+  cancellation.
+- Keep `run-qwen-serve.ts`, `server.ts`, and `session-control-plane.ts` within
+  their `ts-file-size-ratchet` ceilings.
+
+## Non-Goals & Scope Boundaries
+
+To avoid overlapping parallel startup-optimization slices and open worktree
+retention PRs (`#19834` / `#19873`), this change intentionally does **not**:
+
+- Modify `deferredChannelWebhookAuth`, fast-path multi-`--workspace` handling,
+  `completeRuntimeStartup` channel decoupling, or `core-runtime` / `server`
+  core root barrel decomposition.
+- Alter worktree retention eviction, priority, snapshot, or shared-root
+  coordination logic in `worktree-retention.ts`.
+- Add cross-call or TTL-based global caching to `loadSettings()` itself;
+  `loadSettings()` snapshots are opt-in per call. Startup batch loops create a
+  loop-scoped snapshot that is discarded once the loop finishes, while
+  `agent-collaboration-settings.ts` pairs a stat-fingerprint-validated global
+  snapshot with its existing per-workspace stat cache (invalidated immediately
+  on any stat change across global settings or home `.env` files, and cleared on
+  error).
+
+## Proposed Solution
+
+### 1. Startup Global Settings Snapshot Reuse
+
+- **`packages/cli/src/serve/fast-path-settings.ts`:**
+  - Export `ServeFastPathGlobalScopesSnapshot` and
+    `readServeFastPathGlobalScopesSnapshot({ operator? })`, reading
+    `operator`, `system`, `systemDefaults`, `user`, pre-merged
+    `initialTrustCheckSettings`, `realHomeDir`, and `homeEnvFallback` once.
+  - Add optional `globalScopesSnapshot?: ServeFastPathGlobalScopesSnapshot` to
+    `ServeFastPathLoadOptions` and remove the redundant second
+    `isWorkspaceTrustedFastPath()` evaluation per call.
+  - In `run-qwen-serve.ts`, capture `bootOperatorSandboxSettings` once and
+    share one lazy `ServeFastPathGlobalScopesSnapshot` across primary
+    `bootSettings` and `resolveStartupChannelSelection`'s `N - 1` secondary
+    workspace reads. Post-boot dynamic reads (`startupChannelsForWorkspace`)
+    continue reading fresh from disk.
+- **`packages/cli/src/config/settings.ts`:**
+  - Export `GlobalSettingsLayersSnapshot` and
+    `readGlobalSettingsLayersSnapshot()`, reading and resolving
+    `operatorSandboxSettings`, `system`, `systemDefaults`, `user`,
+    `qwenHomeRedirectWarning`, `realHomeDir`, `homeEnvFallback`,
+    `initialTrustCheckSettings`, and global `errors` once.
+  - Add optional `globalLayersSnapshot?: GlobalSettingsLayersSnapshot` to
+    `LoadSettingsOptions`. When provided (and not in snapshot mode),
+    `readSettingsLayers` clones the pre-resolved global scope objects via
+    `structuredClone` to guarantee full mutation isolation between
+    `LoadedSettings` instances, copies global `errors` so `FatalConfigError`
+    reporting remains identical, and skips re-reading the three global
+    settings FILES. It still reads the per-workspace `.qwen/settings.json`
+    and re-reads both home `.env` files live on every call, so the saving is
+    on the settings files, not on every global input.
+  - Reuse a single loop-scoped `GlobalSettingsLayersSnapshot` in:
+    1. `resolveChannelWorkspaceGroupsAtListen()` across all `N` non-SSH
+       workspaces (both the unconditional at-listen call for any `N > 1` with
+       channels active and the pre-listen capacity check when `N > 25`),
+    2. `buildRuntime()` across primary + `workspaceInputs.slice(1)` (also
+       reusing `operatorSandboxSettings` instead of calling
+       `readOperatorSandboxSettings()` `N - 1` times),
+    3. runtime `resolveChannelWorkspaceGroups` multi-workspace validation loop,
+       and
+    4. `packages/cli/src/serve/server/agent-collaboration-settings.ts` via a
+       stat-fingerprint-validated global layers cache (re-read automatically on
+       any global file change, cleared on errors, calling `loadSettings` with
+       `skipLoadEnvironment: true`, and exposing `.forPass()` so `GET /capabilities`
+       and `anyAgentCollaborationEnabled()` compute the workspace-invariant
+       global stat fingerprint once per evaluation pass instead of once per
+       workspace while keeping per-workspace stat validation immediate).
+
+### 2. Secondary Workspace Lightweight Construction & Shared Session Reaper
+
+- **Shared, on-demand Session Reaper (`packages/acp-bridge`):**
+  - Add `packages/acp-bridge/src/shared-session-reaper.ts` exporting
+    `SharedSessionReaper`, `SessionReaperParticipant`, and
+    `createSharedSessionReaper()`.
+  - Add optional `sharedSessionReaper?: SharedSessionReaper` to
+    `BridgeOptions` in `bridgeOptions.ts`.
+  - Update `session-control-plane.ts` so that:
+    - Bridges do **not** start any reaper timer or emit
+      `qwen serve: session reaper started` at construction when `byId.size === 0`.
+    - When `sharedSessionReaper` is provided (daemon production path), the
+      bridge notifies `notifyActive` when `byId.size` transitions from `0` to
+      `> 0`, and `notifyIdle` when `byId.size` returns to `0` or on `shutdown()`.
+      The shared scheduler runs **at most one** `.unref()` `setInterval` across
+      all workspaces with active sessions, logs and isolates per-bridge
+      exceptions (`qwen serve: session reaper failed: ...`), logs
+      `qwen serve: session reaper started` only when transitioning from idle to
+      active, and stops the timer automatically once all bridges become idle.
+    - When `sharedSessionReaper` is omitted (standalone callers / unit tests),
+      the bridge uses an equivalent on-demand local timer that starts when the
+      first session is added and stops when the last session leaves or on
+      `shutdown()`.
+- **Lazy secondary providers & lazy filesystem ignore rules:**
+  - Add `packages/cli/src/serve/lazy-workspace-providers.ts` providing lazy
+    wrappers for `DaemonStatusProvider`, `WorkspaceProvidersStatusProvider`,
+    and `WorkspaceSkillsStatusProvider` (including zero-cost no-op `invalidate`
+    and `dispose` when never instantiated). Secondary workspaces created during
+    `buildRuntime()` use these wrappers so idle workspaces never allocate
+    status/skills manager maps or watchers.
+  - Update `packages/cli/src/serve/fs/workspace-file-system.ts` so
+    `createWorkspaceFileSystemFactory` still performs `canonicalizeWorkspaces`
+    and `assertNoNestedWorkspaces` synchronously at construction, while
+    deferring `loadIgnoreRules()` (`.gitignore` / `.qwenignore` disk reads)
+    until the first `forRequest()` call (and freezing/caching the loaded rules
+    thereafter).
+
+#### Design Trade-off: Lightweight `AcpSessionBridge` & `DaemonWorkspaceService` vs Full Proxy Laziness
+
+We evaluated fully lazy-proxying `AcpSessionBridge` and `DaemonWorkspaceService`
+for secondary workspaces and intentionally chose **zero-side-effect lightweight
+construction + lazy heavy subcomponents + shared on-demand reaper** instead:
+
+1. `WorkspaceRegistry`, `/daemon/status`, `/workspaces`, `sessionOwnerIndex`,
+   trust hot-reload reconciliation, and workspace removal synchronously inspect
+   `runtime.bridge` (e.g., `sessionCount`, `getStats()`, `listSessions()`,
+   `shutdown()`), and existing integration tests assert `createAcpSessionBridge`
+   and `createDaemonWorkspaceService` wiring for startup secondary workspaces.
+2. Once the eager `sessionReaper` timer is removed from `AcpSessionBridge` and
+   `.gitignore`/`.qwenignore` loading plus status/skills/providers providers
+   are deferred, constructing a secondary workspace's `AcpSessionBridge` and
+   `DaemonWorkspaceService` performs zero disk I/O, spawns zero processes,
+   creates zero timers, and emits zero logs.
+3. Full proxy indirection for `AcpSessionBridge` would duplicate shutdown,
+   generation-close, and lifecycle state machines for negligible CPU savings
+   (<0.1ms per workspace) while increasing risk across trust hot-reload and
+   removal paths.
+
+### 3. Worktree Retention Startup Backoff
+
+- **`packages/cli/src/serve/server/worktree-retention-scheduler.ts`:**
+  - Add optional `initialDelayMs?: number` (default `0`) to
+    `registerWorkspaceRetention()`.
+  - Track a per-registration `notBefore` deadline (`Date.now() + initialDelayMs`)
+    rather than a single scheduler-wide gate:
+    - Startup registrations with `initialDelayMs > 0` are filtered out of
+      `runSchedulerCycle()` and `reconcileSchedulerTimer()` until their
+      `notBefore` deadline elapses behind a single `.unref()` `setTimeout`
+      (`initialDelayTimer`).
+    - When a new workspace registers dynamically with `initialDelayMs = 0`
+      (e.g., `POST /workspaces` after startup), only that registration becomes
+      immediately eligible and runs; existing startup registrations keep their
+      `notBefore` deadline untouched and are not pulled into an early sweep.
+    - `triggerWorktreeRetentionSweep` / `triggerWorktreeRetentionSweepForCoordinator`
+      (e.g., manual/archive trigger) clears `notBefore` across all registrations
+      on the registry, cancels `initialDelayTimer` (preventing a stray duplicate
+      firing at the old deadline), reconciles the recurring interval, and
+      schedules an immediate sweep.
+  - Cleanly clear `initialDelayTimer` when the last backed-off workspace stops.
+- **`packages/cli/src/serve/server/worktree-retention.ts`, `server.ts`, `run-qwen-serve.ts`:**
+  - Export `DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS = 30_000`.
+  - Keep `startWorktreeRetention()` defaulting to `initialDelayMs = 0` so all
+    existing unit/shared-root tests keep immediate sweep behavior without
+    slowdowns.
+  - Pass `worktreeRetentionInitialDelayMs` (defaulting to `30_000` in
+    `runQwenServe`, overridable via `RunQwenServeDeps` / `ServeAppDeps` /
+    `startWorktreeRetention` options; no user-facing CLI flag) to
+    `createServeApp` for startup-registered workspaces, while dynamic post-boot
+    registrations via `startScheduledTaskKeepaliveForWorkspace` use
+    `initialDelayMs = 0`.
+
+### 4. Background `recoverBranchWorktreePreparations` with In-Flight Guard
+
+- **Add `packages/cli/src/serve/branch-worktree-recovery-tracker.ts`:**
+  - Tracks deferred and in-flight branch worktree recovery tasks per workspace
+    and generation guard.
+  - `schedule({ workspaceCwd, generationGuard, run })` registers a recovery task
+    without starting it immediately and returns `waitForSettled(): Promise<void>`.
+  - `startPending()` kicks off all unstarted tasks in the background after
+    `markRuntimeReady()`.
+  - If a request arrives before `startPending()` runs and calls
+    `waitForSettled()`, the tracker lazily starts that workspace's recovery
+    immediately (unless its generation guard is already closed) and awaits its
+    settlement — preventing both deadlocks and races.
+  - Generation close (`WorkspaceGenerationClosedError`) cancels unstarted tasks
+    and aborts in-flight sweeps silently via `assertGenerationOpen`.
+  - `drainWorkspace(workspaceCwd, generationGuard)` and `drainAll()` ensure
+    workspace removal, trust reconciliation, and daemon `close()` wait cleanly
+    for any in-flight recovery to settle. `generationGuard` is required: it
+    scopes cancellation and settlement to that generation, so a replacement
+    generation's scheduled recovery on the same workspace is left untouched.
+- **Consumer integration:**
+  - Add optional `waitForBranchWorktreeRecovery?: () => Promise<void>` to
+    `WorkspaceRuntime`.
+  - `buildRuntime()` schedules recovery instead of blocking `runtimeReady`,
+    and calls `branchWorktreeRecoveryTracker.startPending()` immediately after
+    `markRuntimeReady()`.
+  - `POST /session/:id/branch` (when creating a worktree), `POST /session/:id/worktree-reset`,
+    `session-worktree-restore.ts`, and `sweepWorktreeRetentionOnce` await
+    `runtime.waitForBranchWorktreeRecovery?.()` before touching branch worktree
+    journals or worktree checkouts, then re-check `runtime.generationGuard?.assertOpen()`.
+  - For `POST /session/:id/worktree-restore` the drain sits in the route handler
+    **above the busy/live decision**, not only inside the restore helper. That
+    route arms no reset-pending fence, so a prompt posted while recovery is held
+    is admitted; deciding on a pre-barrier `busy=false` would archive the live
+    turn's checkout out from under it. Request-body validation still runs first,
+    so a malformed request fails fast instead of waiting on recovery. The
+    remaining window between the busy read and the archive move pre-dates this
+    change (cleanup preclassification and the ownership locks already awaited)
+    and is not widened by it.
+
+## Risks & Mitigations
+
+- **Stale global snapshot risk:** `loadSettings()` itself never caches across
+  calls. Boot loops (`resolveStartupChannelSelection`,
+  `resolveChannelWorkspaceGroupsAtListen`, `buildRuntime`, runtime channel
+  grouping) create a snapshot strictly for one synchronous loop and discard it
+  immediately. `agent-collaboration-settings.ts` retains a stat-fingerprint-
+  validated `cachedGlobal` matching its existing per-workspace stat cache
+  (covering `system`, `systemDefaults`, `user`, `~/.env`, and
+  `<qwenHome>/.env`), invalidating immediately on any stat change and clearing
+  on error. All hot-reload and persistence paths keep calling `loadSettings()`
+  without snapshots.
+- **Mutable state sharing across `LoadedSettings`:** `readSettingsLayers`
+  clones pre-resolved global scope objects with `structuredClone` per workspace
+  so mutations cannot bleed across workspaces.
+- **Race between deferred branch recovery and incoming branch requests:** Every
+  branch/worktree creation, reset, restore, and retention entry point awaits
+  `runtime.waitForBranchWorktreeRecovery?.()` before accessing journals or
+  worktrees, and the returned barrier lazily triggers unstarted recovery if a
+  request wins the race against `startPending()`.
+- **File-size ratchet regression:** New cohesive helper modules
+  (`shared-session-reaper.ts`, `lazy-workspace-providers.ts`,
+  `branch-worktree-recovery-tracker.ts`, `retention-stop-tracker.ts`) keep
+  `run-qwen-serve.ts`, `server.ts`, and `session-control-plane.ts` under their
+  ratchet ceilings.
+
+## Validation & A/B Benchmark Plan
+
+1. **Unit & integration tests:**
+   - `fast-path-settings.test.ts`: snapshot reuse parity and read-count proof.
+   - `settings.global-layers-snapshot.test.ts`:
+     `readGlobalSettingsLayersSnapshot()` parity, mutation isolation, error
+     forwarding, migration/redirect carry-through, and default hot-read
+     invariance.
+   - `shared-session-reaper.test.ts`: zero timers/logs when idle, single shared
+     timer across active bridges, auto-stop when idle, exception isolation,
+     survivor preservation on unregister, and standalone on-demand parity.
+   - `worktree-retention-scheduler.test.ts`: startup delay defers both initial
+     cycle and recurring interval; manual trigger and `initialDelayMs: 0`
+     registration bypass backoff immediately; `stop()` cancels cleanly and
+     resyncs sibling timers; trailing re-arm for staggered deadlines.
+   - `branch-worktree-recovery-tracker.test.ts` +
+     `branch-worktree-recovery-consumers.test.ts` +
+     `session-worktree-restore.test.ts`: deferred background execution,
+     concurrent barrier blocking & lazy start, generation-close cancellation,
+     restore busy decision after drain, and `drainAll`/`drainWorkspace`
+     settlement.
+   - `lazy-workspace-providers.test.ts`: zero eager instantiation, no-op
+     dispose/invalidate when untouched, lazy instantiation and result
+     forwarding on first read.
+   - `multi-workspace-startup-perf.test.ts` + `run-qwen-serve.test.ts`:
+     multi-workspace boot read counts (with and without `serve.channels`), zero
+     reaper startup spam, default 30 s retention backoff threading, and
+     non-blocking `runtimeReady` with concurrent barrier waiting and
+     per-generation disposal draining.
+2. **Quality gates:**
+   - `npm run build && npm run bundle && npm run typecheck`
+   - `npm run lint` and `prettier --check`
+   - `scripts/tests/ts-file-size-ratchet.test.js`
+3. **Real A/B benchmark (isolated temp `HOME`, 1 vs 23 persisted git workspaces):**
+   - Compare merge-base `origin/main` bundle against this branch's bundle with
+     interleaved order across multiple iterations, measuring:
+     - `processToListenMs`, `runQwenServeToListenMs`, `listenToReadyMs`
+     - Startup `settings.json` read count
+     - Started session reaper count (and stderr log lines)
+     - First 5 seconds post-boot CPU/IO activity (retention sweeps & git spawns)
+
+## Measured A/B Results
+
+Re-measured on Linux x86_64 against the current merge-base of `origin/main`
+(`37598c3380f`, after merging `#19969` / `#19970` (settings layer moved into
+its own package), `#19978`, `#19995`, `#20052`, `#20056` (the broker gate
+fixture that had been the inherited red), `#20061`, `#20065` and the rest of
+the current main line) using compiled bundles
+(`npm run build && npm run bundle`) in an isolated temporary `HOME` with
+default `qwen serve` CLI startup, comparing 1 vs 23 persisted git workspaces
+(each with `.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`,
+and folder trust enabled). Timing rows report the median of 5 interleaved
+rounds (alternating base/after order after 1 discarded warmup per arm).
+
+**What reuse actually skips.** This paragraph is about the `loadSettings()`
+reuse path (`LoadSettingsOptions.globalLayersSnapshot`). Only the settings
+_files_ are hoisted: the reuse branch still calls `getHomeEnvFallbackVars()`
+live, so both home `.env` files are re-read and parsed once per workspace, and
+the captured global `errors` array is copied per call. The live `.env` read is
+deliberate — the resolver consults `customEnv` before `process.env`, so freezing
+it would let a stale value win for the rest of the boot pass. The O(1) claim is
+therefore about the three global _settings files_, not about every global input.
+
+The serve **fast-path** scan is a separate reuse path with a different lifetime:
+`readServeFastPathGlobalScopesSnapshot()` captures the home `.env` fallback once
+and `loadServeFastPathSettings()` reuses it for every workspace in that boot
+pass, with no stat validation. That freeze is bounded to boot — the snapshot is
+a local of one `runQwenServe` call, used only for the boot settings summary and
+the startup channel scan. Activating a workspace _after_ boot deliberately
+calls `loadServeFastPathSettings(cwd)` without the snapshot, so a file edited
+since boot is read fresh. The measured `.env` counts below are whole-process
+totals and include both paths.
+
+**Counter definition.** `qwen serve` re-execs itself with the same argv, so the
+daemon's work spans a process tree. The measurement harness is a **local rig,
+not a committed script**: its `--import` hook wraps
+`readFileSync` / `openSync` / `createReadStream` / `promises.readFile` /
+`promises.open` (and `syncBuiltinESMExports()` so the bundled ESM namespace
+bindings see the wrappers) and writes one counter file per pid; the rig sums
+them across the tree. CPU is the summed `utime+stime` of the same tree. The
+permanent in-repo guard is the in-process read-count budget in
+`multi-workspace-startup-perf.test.ts`, which counts `readFileSync` calls inside
+one `runQwenServe` process rather than across a re-exec tree.
+
+The fixture materializes **all three global scopes** — the fixture points
+`QWEN_CODE_SYSTEM_SETTINGS_PATH` and `QWEN_CODE_SYSTEM_DEFAULTS_PATH` at real
+files — and both home `.env` paths, so the counter classifies each read by its
+exact path rather than by a `settings.json` basename bucketed on
+"under `HOME/.qwen`". That earlier, narrower counter never counted
+`system-defaults.json` at all and would have bucketed a system settings file
+outside `HOME/.qwen` as workspace, so it certified only one of the three global
+scopes. Every deterministic counter below was **identical in all 5 rounds**.
+
+| Metric                                     | 1 Workspace (Base → After) | 23 Workspaces (Base → After) | 23-Workspace Delta                                 |
+| ------------------------------------------ | -------------------------- | ---------------------------- | -------------------------------------------------- |
+| Global user `settings.json` reads          | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                  |
+| Global system `settings.json` reads        | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                  |
+| Global `system-defaults.json` reads        | 37 → 33                    | 257 → 34                     | **-86.8%** (-223)                                  |
+| All three global scopes combined           | 111 → 99                   | 771 → 102                    | **-86.8%** (-669; 99 at N=1 vs 102 at N=23 → O(1)) |
+| Workspace `.qwen/settings.json` reads      | 14 → 10                    | 168 → 98                     | **-41.7%** (-70)                                   |
+| All settings files combined                | 125 → 109                  | 939 → 200                    | **-78.7%** (-739)                                  |
+| Home `.env` reads (both paths)             | 40 → 42                    | 260 → 176                    | -32.3% (-84) — **still scales with N**, see below  |
+| `.gitignore` reads                         | 2 → 0                      | 24 → 0                       | **-100%**                                          |
+| Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                          |
+| Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%**                                          |
+| `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23)                                   |
+| Post-ready 5s process-tree CPU             | 80 ms → 80 ms              | 80 ms → 220 ms               | +140 ms (no saving claimed)                        |
+| `processToListenMs` (5-round median)       | 463 ms → 446 ms            | 413 ms → 480 ms              | +67 ms (within host variance)                      |
+| `runQwenServeToListenMs` (5-round median)  | 76 ms → 80 ms              | 84 ms → 125 ms               | +41 ms (within host variance)                      |
+| `listenToReadyMs` (5-round median)         | 1388 ms → 1426 ms          | 1416 ms → 1506 ms            | +90 ms (within host variance)                      |
+| Total start → ready (5-round median)       | 1842 ms → 1925 ms          | 1836 ms → 1965 ms            | +129 ms (within host variance)                     |
+| Process-tree CPU at ready (5-round median) | 4830 ms → 5010 ms          | 5260 ms → 5050 ms            | -210 ms (within host variance)                     |
+
+**Measurement caveats.** On a shared host with warm OS page cache and small
+local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
+rows (base `processToListenMs` alone ranged 362–1429 ms across rounds), so the
+timing rows are **not a speed claim** and this branch is not claimed to boot
+faster. The load-bearing result is the deterministic counters: reads of **all three
+global settings files** stop scaling with the workspace count (`257 → 34`, and 34 at N=23 is the
+same constant as 33 at N=1), total settings reads `939 → 200`, idle session
+reapers `23 → 0`, `.gitignore` reads before the first FS request `24 → 0`, and
+retention sweeps `1 → 0` and `git` spawns `24 → 1` **in the measured 5s
+window**. The 30s figure is the configured backoff
+(`DEFAULT_WORKTREE_RETENTION_STARTUP_DELAY_MS`), witnessed separately by the
+bundle probe below, not by these 5s counters. From scheduler registration
+log to first candidate log, the two startup repositories took 30.042 s and
+33.134 s, versus 77 ms for the dynamic addition. These are observations of
+this fixture, not guaranteed completion times.
+
+**What is NOT O(1).** The home `.env` fallback is re-read live on every reused
+`loadSettings()` load, so its reads still scale: 42 at N=1 versus 176 at N=23
+(base 40 and 260).
+The change removes roughly a third of those reads, not all of them. Freezing
+the fallback into the snapshot would make it O(1) but is deliberately not
+done — see the reuse-scope note above.
+
+**Withdrawn claim.** An earlier revision of this document reported a -75.0%
+post-boot 5s CPU reduction (`320 ms → 80 ms`). That number is **not reproduced**
+by the measurement above and has been withdrawn. With the tree-wide counter and
+a 3s stabilization window after readiness, post-ready CPU on the current run is
+at parity at N=1 (`80 ms → 80 ms`) and _higher_ at N=23 (`80 ms → 220 ms`);
+runs at the previous merge-base showed parity at both sizes, and on a more
+loaded host one case was _higher_ at N=1 (`80 ms → 360 ms`). The sign of these
+rows has now flipped in both directions across merge-bases while every
+deterministic counter stayed identical. This is the expected
+consequence of the design, not a regression to hide: background branch-worktree
+recovery and lazy provider activation move work to _after_ readiness instead of
+eliminating it, so a post-ready window can legitimately show more CPU than the
+baseline that did the same work before readiness.
+
+### Real-Environment Bundle E2E Verification
+
+Verified directly against the compiled `dist/cli.js` bundle in isolated
+temporary `HOME` / `QWEN_HOME` environments (zero mocks):
+
+1. **23-workspace boot + lazy secondary providers:** 23 persisted git
+   workspaces booted with 0 session reaper startup logs and 0 early retention
+   sweeps; all 23 registrations were active, and requesting
+   `/workspaces/<id>/runtime/skills` and `/workspaces/<id>/providers` on
+   secondary workspace #15 activated its lazy providers and returned HTTP 200.
+2. **Dynamic `POST /workspaces` per-registration backoff isolation:** Two
+   startup workspaces (`maxRetained: 1`, 2 real git worktrees each) stayed
+   untouched during the 30s startup backoff. Dynamically adding a third repo
+   via `POST /workspaces` (HTTP 201) ran a retention sweep immediately and
+   **only for that new registration** — the daemon logged
+   `retention candidates workspace=<dynamic>` and no sweep line for either
+   startup repo, whose worktrees all remained intact. The probe deliberately
+   does not assert the eviction count: the planted checkouts were preserved by
+   an upstream ownership gate (`session archive location is not unique`), so
+   the cap itself is witnessed by `worktree-retention-scheduler.test.ts`
+   instead of by this probe.
+3. **Background crash-recovery of branch-worktree journal:** A pre-planted
+   stale crashed branch-worktree preparation journal and orphan git worktree in
+   the primary repo were automatically cleaned up in the background after
+   daemon readiness.
+
+### Mutation Verification
+
+Every load-bearing predicate was witnessed by deleting or neutralising it and
+re-running its own suite, restoring the file byte-exactly (sha256-checked)
+after each run. The initial baseline matrix was **14/14 killed**: snapshot reuse ignored,
+home `.env` fallback frozen, trust seed not recomputed, each of the three
+channel/boot snapshot spreads dropped, shared reaper ignored, idle participant
+not evicted on tick, retention backoff ignored, manual trigger keeping the
+backoff, restore barrier removed, branch-route generation re-check removed,
+eager `.gitignore` load, and eager daemon-status provider construction.
+
+Three of those mutants initially **survived**, and each was a real coverage gap
+rather than an equivalent mutant; all three were closed with new witnesses
+before the matrix was re-run:
+
+- The trust-check seed recomputation had no witness, because the existing trust
+  test used only literal values, so the captured and recomputed seeds were
+  identical. A post-capture home `.env` edit now makes them differ.
+- The boot read-count assertion was a _difference_ between the 1-workspace and
+  6-workspace arms. Dropping the snapshot at a single boot-time call site adds
+  one read to both arms and leaves the difference untouched, so the mutant slid
+  through. An absolute boot budget now pins it.
+- The shared reaper's tick-side eviction was masked by `notifyIdle`, which
+  already removes the participant on every path the tests exercised. A
+  participant that goes idle **without** any notify call now pins the tick.
+
+**Follow-up round (restore decision ordering + the two review deferral lists).**
+The follow-up matrix caught **22/22 mutants** across the initial run and
+focused reruns. Seven cases came from the previous round. The fifteen added
+cover: draining recovery before reading restore busy state, lazy wrappers
+returning the inner result, the reaper tick
+continuing past a throwing participant, unregister keeping the shared timer
+alive for a survivor, `stop()` resyncing the backoff timer, the backoff
+callback's trailing re-arm, occupancy querying the runtime's own workspace,
+reuse re-reading the home `.env` fallback, reuse cloning `originalSettings`, the
+collaboration reader reusing its cached global capture, the secondary
+daemon-status call site staying lazy, the hosted profile skipping local
+recovery, the primary barrier assignment, and reuse re-applying theme
+normalization.
+
+The fifteenth case removes the per-generation drain during disposal. The
+final global drain masked this omission in the original shutdown test. The
+test now holds recovery open and checks that disposal drains the scheduled
+workspace with the identical generation guard before global shutdown cleanup.
+
+One added mutant initially survived for an instrument reason rather than a
+coverage reason: the barrier-wiring arm asserted "not settled after 50 ms", and
+on a loaded host an _unbarriered_ request also outlasted that window, so the
+assertion passed vacuously. The arm now counts barrier entries through a wrapped
+tracker and waits for the route to actually reach the barrier; dropping the
+assignment leaves the count at zero and times out the wait.
+
+## Acceptance Criteria
+
+- Global settings reads during 23-workspace boot drop from `O(3N)` to `O(1)`
+  per phase while maintaining identical resolved configuration semantics.
+- Idle 23-workspace startup starts `0` session reapers and emits `0`
+  `session reaper started` lines.
+- No worktree retention sweep runs during the first 30s after default
+  production daemon startup unless manually triggered or dynamically added.
+- `runtimeReady` resolves without blocking on `recoverBranchWorktreePreparations`,
+  while incoming branch/worktree operations still wait for settlement.
+- All quality gates, unit/integration suites, and A/B benchmarks pass and
+  results are documented in both languages and the PR description.

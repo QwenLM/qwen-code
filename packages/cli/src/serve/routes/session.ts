@@ -4426,6 +4426,8 @@ export function registerSessionRoutes(
             [runtime.workspaceCwd],
             readRuntimeWorktreeRootForRoute(runtime),
           );
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
           // The session record must exist (this resolver also normalizes
           // legacy case-variant spellings to the stored id).
@@ -5107,6 +5109,12 @@ export function registerSessionRoutes(
         captureRuntimeGenerationAssertion(runtime);
       const fields = parseSessionRestoreFields(req, res, body, 'load');
       if (fields === null) return;
+      // Drain recovery before reading busy state, like the reset route does.
+      // This route arms no reset-pending fence, so a prompt posted while the
+      // barrier is held is admitted; deciding on a pre-barrier busy=false
+      // would archive the live turn's checkout out from under it.
+      await runtime.waitForBranchWorktreeRecovery?.();
+      assertRuntimeGenerationOpen?.();
       const service = createWorkspaceRuntimeSessionService(runtime);
       const storedSessionId = await resolveSessionIdForRestore(
         service,
@@ -6735,6 +6743,8 @@ export function registerSessionRoutes(
             return;
           }
           const sessionService = createWorkspaceRuntimeSessionService(runtime);
+          await runtime.waitForBranchWorktreeRecovery?.();
+          runtime.generationGuard?.assertOpen();
           if (runtime.bridge.getSessionSummary(sessionId).hasActivePrompt) {
             throw new BranchWhilePromptActiveError(sessionId);
           }
