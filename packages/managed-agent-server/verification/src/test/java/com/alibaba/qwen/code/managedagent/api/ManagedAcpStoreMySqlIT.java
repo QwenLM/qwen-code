@@ -126,19 +126,30 @@ class ManagedAcpStoreMySqlIT {
         assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req2.id(), 67L)).isFalse();
         assertThat(seed.assignSessionRequestEventId(hash, "s1", activeStream.generation(), req2.id(), 68L)).isTrue();
 
-        // All advertised P2-a _qwen/* control methods satisfy the InnoDB CHECK constraint and persist cleanly.
+        // All advertised P2-a/P2-b _qwen/* control methods satisfy the InnoDB CHECK constraint and persist cleanly.
         var pendingLoad = controlReserves.stream()
                 .filter(ManagedAcpStore.ControlReservation.class::isInstance)
                 .map(ManagedAcpStore.ControlReservation.class::cast)
                 .findFirst().orElseThrow();
         assertThat(seed.completeControlRequest(pendingLoad.id(), "s1", "{}")).isTrue();
         int vendorRpcId = 400;
+        List<Long> vendorRowIds = new ArrayList<>();
         for (String method : ManagedAcpFrames.QWEN_VENDOR_METHODS) {
-            var res = seed.reserveControlPending(hash, Integer.toString(vendorRpcId++), method,
-                    method.startsWith("_qwen/session/") ? "s1" : null, null, null);
+            var res = ManagedAcpStore.ASYNC_CONTROL_METHODS.contains(method)
+                    ? seed.reserveAsyncControlPending(hash, Integer.toString(vendorRpcId++), method, "s1",
+                            seed.databaseNowMillis() + 60_000L)
+                    : seed.reserveControlPending(hash, Integer.toString(vendorRpcId++), method,
+                            method.startsWith("_qwen/session/") ? "s1" : null, null, null);
+            vendorRowIds.add(res.id());
             assertThat(seed.completeControlRequest(res.id(),
                     method.startsWith("_qwen/session/") ? "s1" : null, "{\"ok\":true}")).isTrue();
         }
+        // Concurrent CONTROL emitted_event_id assignments on distinct rows assign strictly unique monotonic IDs.
+        List<Object> assigned = race(index -> new ManagedAcpStore(jdbc, mapper)
+                .assignControlRequestEventId(hash, control.generation(), vendorRowIds.get(index)));
+        List<Long> assignedIds = assigned.stream().filter(Long.class::isInstance).map(Long.class::cast).toList();
+        assertThat(assignedIds).hasSize(THREADS);
+        assertThat(new HashSet<>(assignedIds)).hasSize(THREADS);
     }
 
     @Test

@@ -2925,13 +2925,18 @@ class ManagedAgentAcpIntegrationTest {
 
     @Test
     void initializeAdvertisesQwenVendorMethodsOnHttpAndWebSocketWithoutLeakingWsConnectionId() throws Exception {
+        // runtime-broker.enabled=false in this test context, so _qwen/session/shell is omitted.
         List<String> expectedMethods = List.of(
+                "_qwen/file/list",
+                "_qwen/file/read",
                 "_qwen/health",
                 "_qwen/session/artifacts",
+                "_qwen/session/btw",
                 "_qwen/session/context",
                 "_qwen/session/context_usage",
                 "_qwen/session/detach",
                 "_qwen/session/heartbeat",
+                "_qwen/session/recap",
                 "_qwen/session/tasks",
                 "_qwen/session/tasks/cancel",
                 "_qwen/session/update_metadata",
@@ -2949,6 +2954,16 @@ class ManagedAgentAcpIntegrationTest {
             httpQwenMeta.path("methods").forEach(node -> httpMethods.add(node.asText()));
             assertThat(httpMethods).containsExactlyElementsOf(expectedMethods);
             assertThat(httpQwenMeta.has("connectionId")).isFalse();
+
+            // Calling _qwen/session/shell when Runtime Broker user shell is disabled fails synchronously with 403.
+            var disabledShell = post(connId, null, """
+                    {"jsonrpc":"2.0","id":2,"method":"_qwen/session/shell",
+                     "params":{"sessionId":"s1","command":"pwd"}}
+                    """, 403);
+            JsonNode disabledErr = json.readTree(disabledShell.body());
+            assertThat(disabledErr.path("id").asInt()).isEqualTo(2);
+            assertThat(disabledErr.at("/error/data/code").asText()).isEqualTo("session_shell_disabled");
+            assertThat(disabledErr.at("/error/data/httpStatus").asInt()).isEqualTo(403);
         } finally {
             close(connId);
         }
