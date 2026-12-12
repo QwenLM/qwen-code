@@ -387,19 +387,14 @@ export async function runDaemonHousekeepingPass(
         }
         let knownOpenAILogDir = nominalOpenAILogDir;
         try {
-          knownOpenAILogDir = realpathSync.native(nominalOpenAILogDir);
+          // canonicalizePath already tries realpath first and only then walks
+          // up, so it subsumes a separate realpath attempt. It is guarded
+          // because the log dir is deeper than the workspace cwd: whatever
+          // made the cwd canonicalization fail can fail here too, and an
+          // escaping throw would abort every later workspace's sweep.
+          knownOpenAILogDir = canonicalizePath(nominalOpenAILogDir);
         } catch {
-          // Use the same parent-walk canonicalization as the sibling resolver
-          // so skip keys match structurally even when an ancestor is a symlink.
-          // This fallback is itself guarded: the log dir is deeper than the
-          // workspace cwd, so whatever made the cwd canonicalization fail can
-          // fail here too, and an escaping throw would abort every later
-          // workspace's sweep.
-          try {
-            knownOpenAILogDir = canonicalizePath(nominalOpenAILogDir);
-          } catch {
-            knownOpenAILogDir = nominalOpenAILogDir;
-          }
+          knownOpenAILogDir = nominalOpenAILogDir;
         }
         skippedOpenAILogDirs.add(knownOpenAILogDir);
         openAILogTargets.delete(knownOpenAILogDir);

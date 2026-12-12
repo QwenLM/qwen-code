@@ -9,6 +9,7 @@
 // degradation and the fixed non-UUID debug-stem coverage pin.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import ts from 'typescript';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -246,6 +247,73 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     }
   });
 
+  it('canonicalizes the degraded skip key so it still matches a sibling through a symlinked workspace', async () => {
+    // Without a symlink in the fixture, nominal === canonical and dropping the
+    // canonicalization entirely would still pass. Here the degraded workspace
+    // is reached through a symlink while the readable sibling names the REAL
+    // path, so only a canonicalized skip key can match.
+    const wsAnchor = path.join(tempRoot, 'symlink-key-anchor');
+    const realBad = path.join(tempRoot, 'symlink-key-real');
+    const wsBad = path.join(tempRoot, 'symlink-key-link');
+    const wsGood = path.join(tempRoot, 'symlink-key-good');
+    for (const dir of [wsAnchor, realBad, wsGood]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    fs.symlinkSync(realBad, wsBad, 'dir');
+    const realLogDir = path.join(realBad, 'logs', 'openai');
+    const staleShared = path.join(
+      realLogDir,
+      'openai-2020-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(staleShared, 45 * MS_PER_DAY, 'shared-must-survive');
+
+    const realCanonicalize = housekeepingShared.canonicalizePath;
+    const spy = vi
+      .spyOn(housekeepingShared, 'canonicalizePath')
+      .mockImplementation((pathname: string) => {
+        if (pathname === path.resolve(wsBad)) {
+          throw new Error('canonical resolution refused');
+        }
+        return realCanonicalize(pathname);
+      });
+
+    try {
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () => [
+            {
+              workspaceCwd: wsAnchor,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+            {
+              workspaceCwd: wsBad,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+            {
+              workspaceCwd: wsGood,
+              trusted: true,
+              sessionRuntimeBaseDir: fakeQwenDir,
+            },
+          ],
+          loadSettings: (cwd) => {
+            if (cwd === wsBad) throw new Error('settings unreadable');
+            return makeSettings({
+              openAILoggingDir: cwd === wsGood ? realLogDir : undefined,
+              openAILogRetentionDays: 30,
+            });
+          },
+        },
+        new AbortController().signal,
+      );
+
+      expect(fs.readFileSync(staleShared, 'utf8')).toBe('shared-must-survive');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('degrades the deeper log-dir canonicalization too, not just the workspace cwd', async () => {
     // The log dir is deeper than the cwd, so whatever made the cwd
     // canonicalization fail can fail there as well. That call sits inside the
@@ -313,52 +381,68 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
 
   it('sweeps stale fixed non-UUID debug logs and pins every direct-literal stem across cli/core/serve/acp-bridge', async () => {
     const repoRoot = path.resolve(__dirname, '..', '..', '..', '..');
-    // Strip comments with a scanner that respects string literals. A line
-    // prefix heuristic is not enough in either direction: `'https://x'` on the
-    // same line as a real binding would hide that binding, and a multi-line
-    // block comment whose body does not start with `*` would be counted as
-    // code — and since the housekeeping module's own header comments name
-    // every allowed stem, counting comment text makes the pin self-satisfying.
-    const stripComments = (src: string): string => {
-      let out = '';
-      let i = 0;
-      while (i < src.length) {
-        const c = src[i]!;
-        const next = src[i + 1];
-        if (c === '/' && next === '/') {
-          while (i < src.length && src[i] !== '\n') i++;
-          continue;
-        }
-        if (c === '/' && next === '*') {
-          i += 2;
-          while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) i++;
-          i += 2;
-          out += ' ';
-          continue;
-        }
-        if (c === "'" || c === '"' || c === '`') {
-          const quote = c;
-          out += c;
-          i++;
-          while (i < src.length) {
-            if (src[i] === '\\') {
-              out += src.slice(i, i + 2);
-              i += 2;
-              continue;
-            }
-            out += src[i];
-            if (src[i] === quote) {
-              i++;
-              break;
-            }
-            i++;
-          }
-          continue;
-        }
-        out += c;
-        i++;
+    // Walk the AST rather than matching text. Comments are not AST nodes, so a
+    // commented-out binding cannot satisfy the pin — and unlike a hand-written
+    // comment stripper this is immune to regex literals containing quotes or
+    // backticks, `\//` idioms, and nested template interpolation, all of which
+    // occur in the scanned corpus. It also sees `sessionId` behind a nested
+    // object literal, which a `[^}]*?` text pattern cannot.
+    const collectStems = (file: string, into: Set<string>): void => {
+      const text = fs.readFileSync(file, 'utf8');
+      // Cheap pre-filter: only a handful of files can contain a binding, and
+      // parsing every source file would dominate this test's time budget.
+      if (
+        !text.includes('sessionIdContext.run(') &&
+        !text.includes('new Config(')
+      ) {
+        return;
       }
-      return out;
+      const sf = ts.createSourceFile(
+        file,
+        text,
+        ts.ScriptTarget.Latest,
+        false,
+        file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const literal = (node: ts.Node): string | undefined =>
+        ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)
+          ? node.text
+          : undefined;
+      const visit = (node: ts.Node): void => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          ts.isIdentifier(node.expression.expression) &&
+          node.expression.expression.text === 'sessionIdContext' &&
+          node.expression.name.text === 'run'
+        ) {
+          const arg = node.arguments[0];
+          const value = arg && literal(arg);
+          if (value !== undefined) into.add(value);
+        }
+        if (
+          ts.isNewExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === 'Config'
+        ) {
+          const arg = node.arguments?.[0];
+          if (arg && ts.isObjectLiteralExpression(arg)) {
+            for (const prop of arg.properties) {
+              if (!ts.isPropertyAssignment(prop)) continue;
+              const name = ts.isIdentifier(prop.name)
+                ? prop.name.text
+                : ts.isStringLiteral(prop.name)
+                  ? prop.name.text
+                  : undefined;
+              if (name !== 'sessionId') continue;
+              const value = literal(prop.initializer);
+              if (value !== undefined) into.add(value);
+            }
+          }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
     };
     const discoveredStems = new Set<string>();
     const walk = (dir: string, into: Set<string>): void => {
@@ -381,17 +465,7 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         ) {
           continue;
         }
-        const src = stripComments(fs.readFileSync(full, 'utf8'));
-        for (const m of src.matchAll(
-          /sessionIdContext\.run\(\s*['"`]([a-zA-Z0-9_-]+)['"`]/g,
-        )) {
-          into.add(m[1]!);
-        }
-        for (const m of src.matchAll(
-          /new Config\(\{[^}]*?sessionId:\s*['"`]([a-zA-Z0-9_-]+)['"`]/g,
-        )) {
-          into.add(m[1]!);
-        }
+        collectStems(full, into);
       }
     };
     for (const rel of [
@@ -416,8 +490,8 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     }
 
     // Discriminating fixture, scanned on its own so novel stems do not pollute
-    // the allowlist pin above. Each line targets one failure mode of the
-    // comment guard.
+    // the allowlist pin above. Each line targets one failure mode a text-based
+    // comment guard has on the real corpus.
     const fixtureDir = path.join(tempRoot, 'stem-comment-fixture');
     fs.mkdirSync(fixtureDir, { recursive: true });
     fs.writeFileSync(
@@ -433,6 +507,21 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         '*/',
         "const u = 'https://example.com'; sessionIdContext.run('url-line-stem')",
         'const t = `x`; sessionIdContext.run(`backtick-stem`)',
+        // Quote and backtick inside a regex character class: a text scanner
+        // enters a false string state here and stops stripping comments.
+        'const cls = /[ \t(){};|*?$`\'"#&<>!~,]/;',
+        "sessionIdContext.run('regex-class-stem')",
+        "// sessionIdContext.run('comment-after-regex-class')",
+        // `\//` idiom: a text scanner sees `//` and drops the rest of the line.
+        'const refs = /^refs\\//i;',
+        "sessionIdContext.run('escaped-slash-stem')",
+        // Nested template interpolation: a text scanner closes the outer
+        // template at the inner backtick and inverts parity from there on.
+        "const nested = `${1 ? `inner` : ''}`;",
+        'sessionIdContext.run(`nested-tick-stem`)',
+        "// sessionIdContext.run('comment-after-nested-tick')",
+        // sessionId behind a nested object literal: `[^}]*?` cannot reach it.
+        "new Config({ storage: { a: 1 }, sessionId: 'nested-object-stem' })",
         '',
       ].join('\n'),
     );
@@ -442,8 +531,14 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     expect(fixtureStems.has('single-block-stem')).toBe(false);
     expect(fixtureStems.has('jsdoc-stem')).toBe(false);
     expect(fixtureStems.has('bare-block-stem')).toBe(false);
+    expect(fixtureStems.has('comment-after-regex-class')).toBe(false);
+    expect(fixtureStems.has('comment-after-nested-tick')).toBe(false);
     expect(fixtureStems.has('url-line-stem')).toBe(true);
     expect(fixtureStems.has('backtick-stem')).toBe(true);
+    expect(fixtureStems.has('regex-class-stem')).toBe(true);
+    expect(fixtureStems.has('escaped-slash-stem')).toBe(true);
+    expect(fixtureStems.has('nested-tick-stem')).toBe(true);
+    expect(fixtureStems.has('nested-object-stem')).toBe(true);
 
     const debugDir = path.join(fakeQwenDir, 'debug');
     const staleReconnect = path.join(debugDir, 'mcp-reconnect.txt');
