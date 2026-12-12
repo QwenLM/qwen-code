@@ -2220,6 +2220,16 @@ export function openQwenRealtimeSession(
             );
             break;
           }
+          if (
+            frameResponseId === undefined &&
+            responseRecord?.['status'] !== 'completed'
+          ) {
+            // Only an idless completed frame may adopt the active direct
+            // response; a delayed cancellation or incomplete must not consume
+            // its usage billing and ownership before the real terminal arrives.
+            ignoreEvent(message, type, 'stale_response');
+            break;
+          }
           const startedAt = responseStartedAt.get(responseId);
           responseStartedAt.delete(responseId);
           billUsage(responseId, startedAt);

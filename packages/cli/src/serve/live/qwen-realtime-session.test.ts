@@ -705,6 +705,66 @@ describe('qwen-realtime-session', () => {
     expect(socket.readyState).toBe(1);
   });
 
+  it('keeps the active turn billable after a new commit receives a stale idless cancellation', async () => {
+    const socket = new FakeSocket();
+    const callbacks = {
+      onUsage: vi.fn(),
+      onError: vi.fn(),
+      onResponseDone: vi.fn(),
+      onOutputTextDelta: vi.fn(),
+      onIgnoredEvent: vi.fn(),
+    } satisfies QwenRealtimeCallbacks;
+    const session = await connect(socket, callbacks);
+
+    responseCreated(socket, 'response-a');
+    session.cancelResponse();
+    commitFinalInput(socket, 'input-b', '下一轮');
+    responseCreated(socket, 'response-b');
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-a-idless-cancel-after-commit',
+      response: {
+        status: 'cancelled',
+        status_details: { type: 'cancelled', reason: 'client_cancelled' },
+        usage: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
+      },
+    });
+    socket.message({
+      type: 'response.output_text.delta',
+      event_id: 'response-b-output-after-late-cancel',
+      response_id: 'response-b',
+      delta: 'B survives the stale terminal',
+    });
+    socket.message({
+      type: 'response.done',
+      event_id: 'response-b-real-done-after-late-cancel',
+      response: {
+        status: 'completed',
+        usage: { input_tokens: 34, output_tokens: 6, total_tokens: 40 },
+      },
+    });
+
+    expect(callbacks.onError).not.toHaveBeenCalled();
+    expect(
+      callbacks.onUsage.mock.calls.map(([event]) => event.usage.totalTokens),
+    ).toEqual([40]);
+    expect(callbacks.onOutputTextDelta).toHaveBeenCalledWith(
+      expect.objectContaining({
+        responseId: 'response-b',
+        text: 'B survives the stale terminal',
+      }),
+    );
+    expect(callbacks.onIgnoredEvent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        eventId: 'response-a-idless-cancel-after-commit',
+        reason: 'stale_response',
+      }),
+    );
+    expect(
+      callbacks.onResponseDone.mock.calls.map(([done]) => done.responseId),
+    ).toEqual(['response-a', 'response-b']);
+  });
+
   it('uses the active response for idless completions in successive direct turns', async () => {
     const socket = new FakeSocket();
     const callbacks = {
