@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedHookRecords;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -306,7 +307,7 @@ public class JdbcWorkspaceLifecycleStore
             JsonNode definitionRef = header.path("definitionRef");
             JsonNode definition = records.readRecordResource(operation.tenantId(), operation.sessionId(), definitionRef);
             receipt.set("definitionRef", definitionRef);
-            if (definition.has("hookCatalog")) {
+            if (hasLifecycleCatalog(operation, definition)) {
                 for (String event : events(operation)) {
                     String resource = latestHookExecutionResource(operation, occurrence(event, operation.operationId()));
                     if (resource == null) {
@@ -466,7 +467,7 @@ public class JdbcWorkspaceLifecycleStore
                 throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_hooks_unsettled");
             }
         }
-        if (!definition.has("hookCatalog")) {
+        if (!hasLifecycleCatalog(operation, definition)) {
             if (!receipt.path("effects").isEmpty()) {
                 throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_receipt_invalid");
             }
@@ -498,6 +499,22 @@ public class JdbcWorkspaceLifecycleStore
                 throw WorkspaceLifecycleStore.blocked("workspace_lifecycle_receipt_invalid");
             }
         }
+    }
+
+    private boolean hasLifecycleCatalog(OperationRecord operation, JsonNode definition) {
+        if (!definition.has("hookCatalog")) {
+            return false;
+        }
+        // The Harness can read the old maximum revision, but cannot register it.
+        // A previously committed registration still participates in close/delete.
+        JsonNode revision = definition.path("hookCatalog").path("catalogRevision");
+        if (!revision.canConvertToExactIntegral() || !revision.canConvertToLong()
+                || revision.longValue() != ManagedSessionStoreModels.MAX_SAFE_COUNTER + 1) {
+            return true;
+        }
+        return !jdbc.queryForList("SELECT 1 FROM ma_session_record WHERE tenant_id = ? AND session_id = ?"
+                        + " AND record_kind = 'DOMAIN' AND domain = 'hook_registration' LIMIT 1",
+                Integer.class, operation.tenantId(), operation.sessionId()).isEmpty();
     }
 
     private boolean neverInitialized(OperationRecord operation) {

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.catalog.AgentDefinitionExtensions;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
@@ -56,6 +57,7 @@ public class JdbcManagedAgentDefinitionStore
         if (replay.isPresent()) {
             return replay.get();
         }
+        AgentDefinitionExtensions.requireWritablePinRevisions(content(definitionJson), Map.of());
         DefinitionRevision created = new DefinitionRevision(agentId, 1,
                 digest, definitionJson, now);
         insertRevision(tenantId, created);
@@ -77,6 +79,7 @@ public class JdbcManagedAgentDefinitionStore
         }
         DefinitionRevision latest = latest(tenantId, agentId)
                 .orElseThrow(ManagedAgentDefinitionStore::notFound);
+        AgentDefinitionExtensions.requireWritablePinRevisions(content(definitionJson), content(latest.definitionJson()));
         DefinitionRevision result = latest;
         if (!latest.digest().equals(digest)) {
             result = new DefinitionRevision(agentId, latest.revision() + 1,
@@ -98,13 +101,7 @@ public class JdbcManagedAgentDefinitionStore
         DefinitionRevision revision = find(session.tenantId(),
                 session.agentId(), Long.parseLong(session.agentRevision()))
                 .orElseThrow(ManagedAgentDefinitionStore::notFound);
-        Map<String, Object> content;
-        try {
-            content = JSON.readValue(revision.definitionJson(),
-                    new TypeReference<Map<String, Object>>() { });
-        } catch (Exception error) {
-            throw new IllegalStateException("Invalid pinned definition", error);
-        }
+        Map<String, Object> content = content(revision.definitionJson());
         if (!revision.digest().equals(session.agentDefinitionDigest())
                 || !digests.digest(content)
                         .equals("sha256:" + session.agentDefinitionDigest())) {
@@ -113,6 +110,14 @@ public class JdbcManagedAgentDefinitionStore
                     "The pinned agent definition digest does not match.");
         }
         return content;
+    }
+
+    private static Map<String, Object> content(String definitionJson) {
+        try {
+            return JSON.readValue(definitionJson, new TypeReference<Map<String, Object>>() { });
+        } catch (Exception error) {
+            throw new IllegalStateException("Invalid agent definition", error);
+        }
     }
 
     public Optional<DefinitionRevision> latest(String tenantId,

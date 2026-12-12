@@ -144,13 +144,16 @@ export type ManagedTaskRuntimeState =
 export interface ManagedExtensionRecordBody {
   readonly taskKindOf: (record: unknown) => ManagedTaskKind | null;
   /** The parsed body is closed and frozen; the authority stores exactly it. */
-  parse(value: unknown): {
+  parse(
+    value: unknown,
+    replay?: boolean,
+  ): {
     readonly record: unknown;
     readonly recordId: string;
     readonly run: ExtensionRun;
   };
-  isStart(value: unknown): boolean;
-  isSuccessor(previous: unknown, next: unknown): boolean;
+  isStart(value: unknown, replay?: boolean): boolean;
+  isSuccessor(previous: unknown, next: unknown, replay?: boolean): boolean;
 }
 
 /**
@@ -221,8 +224,8 @@ export const MANAGED_EXTENSION_RECORD_BODIES: Readonly<
   }),
   hook_registration: Object.freeze({
     taskKindOf: () => null,
-    parse: (value: unknown) => {
-      const record = parseHookRegistration(value);
+    parse: (value: unknown, replay = false) => {
+      const record = parseHookRegistration(value, replay);
       return { record, recordId: record.registrationId, run: record.run };
     },
     isStart: isHookRegistrationStart,
