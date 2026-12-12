@@ -10,12 +10,12 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
   sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
 import { setDaemonTelemetryWorkspace } from '../server/telemetry.js';
+import { sendAmbiguousSessionOwnerResponse } from './session-routing-errors.js';
 
 export function requirePrimarySessionRuntime(
   workspaceRegistry: WorkspaceRegistry,
@@ -38,6 +38,12 @@ export function requireSessionRuntime(opts: {
   workspaceRegistry: WorkspaceRegistry;
   daemonLog?: DaemonLogger;
   details?: Record<string, unknown>;
+  /**
+   * When the session is not live in any workspace, fall back to the primary
+   * runtime so the caller can inspect persisted active/archived storage.
+   * Defaults to false (strict live lookup returns 404).
+   */
+  allowPersistedPrimaryFallback?: boolean;
 }): WorkspaceRuntime | undefined {
   const {
     sessionId,
@@ -46,6 +52,7 @@ export function requireSessionRuntime(opts: {
     workspaceRegistry,
     daemonLog,
     details = {},
+    allowPersistedPrimaryFallback = false,
   } = opts;
   if (workspaceRegistry.listAllEntries().length === 1) {
     return requirePrimarySessionRuntime(workspaceRegistry, res);
@@ -86,6 +93,7 @@ export function requireSessionRuntime(opts: {
 
   if (resolution.kind === 'not_found') {
     if (
+      allowPersistedPrimaryFallback ||
       workspaceRegistry.primaryEntry.state !== 'active' ||
       !workspaceRegistry.primaryEntry.current
     ) {
@@ -105,26 +113,13 @@ export function requireSessionRuntime(opts: {
     return undefined;
   }
 
-  const workspaceIds = resolution.runtimes.map(
-    (runtime) => runtime.workspaceId,
+  sendAmbiguousSessionOwnerResponse(
+    res,
+    route,
+    sessionId,
+    resolution.runtimes,
+    daemonLog,
+    details,
   );
-  daemonLog?.warn('session routing failed', {
-    route,
-    resolutionKind: 'ambiguous',
-    sessionId,
-    workspaceIds,
-    ...details,
-  });
-  res.status(500).json({
-    error: `Session owner is ambiguous for "${sessionId}"`,
-    code: 'ambiguous_session_owner',
-    sessionId,
-    route,
-    ...(resolution.runtimes.every(
-      (runtime) => !isInternalWorkspaceRuntime(runtime),
-    )
-      ? { workspaceIds }
-      : {}),
-  });
   return undefined;
 }

@@ -5,7 +5,10 @@
  */
 
 import { describe, it, expect, expectTypeOf } from 'vitest';
-import type { DaemonContinueSessionResult } from '../../src/daemon/index.js';
+import type {
+  DaemonContinueSessionResult,
+  DaemonSessionPrActivity,
+} from '../../src/daemon/index.js';
 import * as Public from '../../src/index.js';
 import * as DaemonPublic from '../../src/daemon/index.js';
 
@@ -22,6 +25,8 @@ import {
 // `src/daemon/index.ts` but not re-exported by the published entry"
 // gap that two-layer SDK re-exports are easy to drift on.
 import type {
+  DaemonCapabilities,
+  DaemonCapabilitiesPolicy,
   DaemonClient,
   CreateStandaloneSessionOptions,
   DaemonArchiveStandaloneSessionsResult,
@@ -126,6 +131,9 @@ import type {
   DaemonSessionTurnIndexPageOptions,
   DaemonWorkspaceSessionLiveState,
   DaemonSessionRecapResult,
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionReason,
+  DaemonSessionTitleSuggestionResult,
   DaemonModRow,
   DaemonModRowAnswer,
   DaemonModLogEvent,
@@ -149,10 +157,15 @@ import type {
   DaemonLogMode,
   DaemonStatusReport,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
   DaemonStatusReportSession,
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
+  DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -351,6 +364,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(Public.STANDALONE_SESSION_OPTIONS_CAPABILITY).toBe(
       'standalone_session_options_v1',
     );
+    expect(Public.SESSION_PR_REFRESH_CAPABILITY).toBe('session_pr_refresh');
     expect(typeof Public.isStandaloneSessionNotFoundError).toBe('function');
     expect(typeof Public.isStandaloneCreationOutcomeUnknown).toBe('function');
     expect(typeof Public.DaemonStandaloneProtocolError).toBe('function');
@@ -523,6 +537,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // assertion a future barrel reshuffle could silently drop the
     // result type SDK consumers need to type `client.recapSession`.
     expectTypeOf<DaemonSessionRecapResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionResult>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionReason>().not.toBeNever();
+    expectTypeOf<DaemonSessionTitleSuggestionOptions>().not.toBeNever();
     expectTypeOf<DaemonModRow>().not.toBeNever();
     expectTypeOf<DaemonModRowAnswer>().not.toBeNever();
     expectTypeOf<DaemonModLogEvent>().not.toBeNever();
@@ -615,6 +632,9 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     // `GET /daemon/status` report surface (PR 5174 client coverage): the
     // envelope plus the sub-shapes UI dashboards need to type against.
     expectTypeOf<DaemonStatusReport>().not.toBeNever();
+    expectTypeOf<DaemonStatusRequestOptions>().toEqualTypeOf<{
+      includeMetrics?: boolean;
+    }>();
     expectTypeOf<DaemonLogMode>().not.toBeNever();
     expectTypeOf<DaemonLogHealth>().not.toBeNever();
     expectTypeOf<DaemonLogIssue>().not.toBeNever();
@@ -810,6 +830,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       isWaitingForUserQuestion: boolean;
       hasTurnError?: boolean;
       updatedAt?: string;
+      recencyAt?: string;
     }>();
     expectTypeOf<DaemonWorkspaceSessionLiveState>().toEqualTypeOf<{
       v: 1;
@@ -1127,4 +1148,66 @@ it('mirrors runtime.loadAdmission and runtime.metrics.slowRoutes as additive opt
       }>
     | undefined
   >();
+});
+
+it('mirrors runtime.diskSpace as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['diskSpace']>().toEqualTypeOf<
+    DaemonDiskSpaceSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonDiskSpaceSnapshot['level']
+  >().toEqualTypeOf<DaemonDiskSpaceLevel>();
+  expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
+    readonly DaemonDiskSpaceMountSnapshot[]
+  >();
+});
+
+it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['nativeScanner']>().toEqualTypeOf<
+    | {
+        available: boolean;
+        disabled: boolean;
+        sessionScanShipped: boolean;
+        expectedPackage?: string;
+        unavailableReason?: 'missing_package' | 'env_override' | 'retired';
+        retired?: true;
+        retiredReason?: string;
+      }
+    | undefined
+  >();
+});
+
+it('mirrors runtime.channel quarantine fields as additive optional members', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['channel']>().toEqualTypeOf<{
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  }>();
+});
+
+it('exposes DaemonCapabilities.policy as an optional mediation policy namespace', () => {
+  expectTypeOf<DaemonCapabilities['policy']>().toEqualTypeOf<
+    DaemonCapabilitiesPolicy | undefined
+  >();
+  expectTypeOf<DaemonCapabilitiesPolicy['permission']>().toEqualTypeOf<
+    | 'first-responder'
+    | 'designated'
+    | 'consensus'
+    | 'local-only'
+    | (string & {})
+    | undefined
+  >();
+});
+
+it('narrows DaemonSessionPrActivity.unresolvedReviewThreadsTruncated to literal true', () => {
+  expectTypeOf<
+    DaemonSessionPrActivity['unresolvedReviewThreadsTruncated']
+  >().toEqualTypeOf<true | undefined>();
+  const rejectedFalse: DaemonSessionPrActivity = {
+    observedAt: '2026-12-09T00:00:00Z',
+    unresolvedReviewThreads: 2,
+    // @ts-expect-error runtime guards reject false; only true or absent is valid
+    unresolvedReviewThreadsTruncated: false,
+  };
+  expect(rejectedFalse.observedAt).toBe('2026-12-09T00:00:00Z');
 });

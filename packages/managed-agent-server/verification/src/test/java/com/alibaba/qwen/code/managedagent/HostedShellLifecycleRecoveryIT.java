@@ -492,7 +492,7 @@ class HostedShellLifecycleRecoveryIT {
                 assertThat(harness.isAlive()).isTrue();
                 releaseFirst.countDown();
                 await().atMost(Duration.ofSeconds(10)).untilAsserted(() -> assertThat(jdbc.queryForObject(
-                        "SELECT claim_until <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE operation_id = ?", Boolean.class, operation)).isTrue());
+                        "SELECT claim_until IS NULL OR claim_until <= " + ManagedSchemaTime.SQL_NOW + " FROM ma_operation WHERE operation_id = ?", Boolean.class, operation)).isTrue());
                 startSpring();
                 assertThat(secondPrepare.await(30, TimeUnit.SECONDS)).as("second Spring resource claim").isTrue();
                 long oldGeneration = JSON.readTree(oldRequest.get().body()).at("/authority/claimGeneration").asLong();
@@ -622,6 +622,10 @@ class HostedShellLifecycleRecoveryIT {
 
         private void startSpring() throws Exception {
             springPort = reservePort();
+            URI springUri = URI.create("http://127.0.0.1:" + springPort);
+            store.backend(springUri);
+            broker.backend(springUri);
+            control.backend(springUri);
             var properties = new LinkedHashMap<String, Object>();
             properties.put("server.address", "127.0.0.1");
             properties.put("server.port", springPort);
@@ -695,9 +699,6 @@ class HostedShellLifecycleRecoveryIT {
             await().atMost(Duration.ofSeconds(40)).until(() -> Files.exists(ready) || !process.isAlive());
             assertThat(process.isAlive()).as("Spring boot: %s", Files.readString(root.resolve("spring-" + boot + ".log"))).isTrue();
             assertThat(JSON.readTree(Files.readString(ready)).path("pid").asLong()).isEqualTo(process.pid());
-            store.backend(URI.create("http://127.0.0.1:" + springPort));
-            broker.backend(URI.create("http://127.0.0.1:" + springPort));
-            control.backend(URI.create("http://127.0.0.1:" + springPort));
             if (harness != null && harness.isAlive()) {
                 awaitSpringHealth();
             }

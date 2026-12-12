@@ -10,7 +10,7 @@ import {
   MAX_ROUTES_PER_WINDOW,
   type DaemonMetricsGauges,
 } from './daemon-metrics-ring.js';
-import { computeCpuPercent } from '../runtime/cpu-percent.js';
+import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
 
 const GAUGES: DaemonMetricsGauges = {
   cpuPercent: 12,

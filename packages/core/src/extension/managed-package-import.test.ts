@@ -46,9 +46,14 @@ async function input(
 }
 
 describe('Managed package import', () => {
-  it('rejects hidden additional Skills inside an independent Skill archive', async () => {
+  it('accepts a standalone Skill archive containing nested SKILL.md assets', async () => {
     const root = path.join(temporary, 'source');
     await fs.mkdir(path.join(root, 'assets/other'), { recursive: true });
+    await fs.mkdir(
+      path.join(root, 'modules/service-toolkit/skills/service-doctor'),
+      { recursive: true },
+    );
+    await fs.mkdir(path.join(root, 'skills/second-level'), { recursive: true });
     await fs.writeFile(
       path.join(root, 'SKILL.md'),
       '---\nname: first\ndescription: first\n---\nFirst',
@@ -57,18 +62,126 @@ describe('Managed package import', () => {
       path.join(root, 'assets/other/SKILL.md'),
       '---\nname: second\ndescription: second\n---\nSecond',
     );
+    await fs.writeFile(
+      path.join(root, 'modules/service-toolkit/skills/service-doctor/SKILL.md'),
+      '---\nname: doctor\ndescription: nested helper\nhooks: {PreToolUse: []}\n---\nNested template',
+    );
+    // A direct `skills/<name>/SKILL.md` stays a passive asset rather than a
+    // rejection: local `loadSkillsFromDir` ignores it, so Managed must too.
+    await fs.writeFile(
+      path.join(root, 'skills/second-level/SKILL.md'),
+      '---\nname: second-level\ndescription: second level\n---\nSecond level',
+    );
     const archive = path.join(temporary, 'source.tar.gz');
     await tar.create({ file: archive, cwd: root, gzip: true }, [
       'SKILL.md',
       'assets',
+      'modules',
+      'skills',
     ]);
     const source = await input(await fs.readFile(archive), 'skill');
-    await expect(
-      prepareManagedPackageImport(source.file, source.metadata, {
+    const result = await prepareManagedPackageImport(
+      source.file,
+      source.metadata,
+      {
         destination: path.join(temporary, 'output'),
-      }),
-    ).rejects.toThrow('exactly one SKILL.md');
+      },
+    );
+    expect(result.inspection.skills).toEqual([
+      { name: 'first:first', description: 'first' },
+    ]);
+    expect(result.standaloneSkill).toMatchObject({
+      name: 'first:first',
+      description: 'first',
+      userInvocable: true,
+    });
+    expect(result.inspection.files).toContain(
+      'skills/first/assets/other/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/first/modules/service-toolkit/skills/service-doctor/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/first/skills/second-level/SKILL.md',
+    );
   });
+
+  it('accepts a wrapped standalone Skill ZIP containing nested SKILL.md assets', async () => {
+    const zip = path.join(temporary, 'nested-skill.zip');
+    const archive = archiver.create('zip');
+    const writing = pipeline(archive, createWriteStream(zip));
+    archive.append(
+      '---\nname: service-toolkit\ndescription: Toolkit skill\n---\nRun toolkit.',
+      { name: 'service-toolkit/SKILL.md' },
+    );
+    archive.append(
+      '---\nname: service-doctor\ndescription: Nested helper\n---\nNested body.',
+      {
+        name: 'service-toolkit/modules/service-toolkit/skills/service-doctor/SKILL.md',
+      },
+    );
+    archive.append('not frontmatter template', {
+      name: 'service-toolkit/templates/example/SKILL.md',
+    });
+    await archive.finalize();
+    await writing;
+    const source = await input(await fs.readFile(zip), 'skill');
+    const result = await prepareManagedPackageImport(
+      source.file,
+      source.metadata,
+      { destination: path.join(temporary, 'output') },
+    );
+    expect(result.inspection.skills).toEqual([
+      { name: 'service-toolkit:service-toolkit', description: 'Toolkit skill' },
+    ]);
+    expect(result.standaloneSkill).toMatchObject({
+      name: 'service-toolkit:service-toolkit',
+      description: 'Toolkit skill',
+    });
+    expect(result.inspection.files).toContain(
+      'skills/service-toolkit/modules/service-toolkit/skills/service-doctor/SKILL.md',
+    );
+    expect(result.inspection.files).toContain(
+      'skills/service-toolkit/templates/example/SKILL.md',
+    );
+  });
+
+  it.each([
+    [
+      'nested SKILL.md without root SKILL.md in wrapper',
+      { 'wrapper/sub/SKILL.md': '---\nname: sub\ndescription: sub\n---\nSub' },
+    ],
+    [
+      'SKILL.md directory instead of file in wrapper',
+      { 'wrapper/SKILL.md/nested.txt': 'not a file' },
+    ],
+    [
+      'multiple top-level skill directories without root SKILL.md',
+      {
+        'first/SKILL.md': '---\nname: first\ndescription: first\n---\nFirst',
+        'second/SKILL.md':
+          '---\nname: second\ndescription: second\n---\nSecond',
+      },
+    ],
+  ])(
+    'rejects standalone Skill archives lacking a root SKILL.md (%s)',
+    async (_label, entries) => {
+      const zip = path.join(temporary, 'invalid-skill.zip');
+      const archive = archiver.create('zip');
+      const writing = pipeline(archive, createWriteStream(zip));
+      for (const [name, content] of Object.entries(entries)) {
+        archive.append(content, { name });
+      }
+      await archive.finalize();
+      await writing;
+      const source = await input(await fs.readFile(zip), 'skill');
+      await expect(
+        prepareManagedPackageImport(source.file, source.metadata, {
+          destination: path.join(temporary, 'output'),
+        }),
+      ).rejects.toThrow('one SKILL.md root');
+    },
+  );
   it('accepts a standalone Skill ZIP with a single enclosing directory', async () => {
     const zip = path.join(temporary, 'skill.zip');
     const archive = archiver.create('zip');
@@ -137,6 +250,7 @@ describe('Managed package import', () => {
         serverName: 'tools',
         recipe: {
           httpUrl: '${MCP_URL}',
+          includeTools: ['fixture_sse_probe'],
           headers: {
             Authorization: 'Bearer ${TOKEN}',
             'X-Auth-Token': '${TOKEN}',
@@ -167,6 +281,7 @@ describe('Managed package import', () => {
         redacted: false,
         recipe: {
           httpUrl: '${MCP_URL}',
+          includeTools: ['fixture_sse_probe'],
           headers: {
             Authorization: 'Bearer ${TOKEN}',
             'X-Auth-Token': '${TOKEN}',
@@ -458,6 +573,9 @@ describe('Managed MCP recipe validation', () => {
       headers: { X: 'value\r\nInjected: true' },
     },
     { command: 'node', timeout: 600_001 },
+    { command: 'node', includeTools: 'probe' },
+    { command: 'node', includeTools: [42] },
+    { command: 'node', includeTools: [''] },
     { command: 'node', trust: 'true' },
     { command: 'node', trust: 1 },
     { command: 'node', discoveryTimeoutMs: 0 },
@@ -513,6 +631,7 @@ describe('Managed MCP recipe validation', () => {
             command: 'node',
             args: ['${extensionPath}/server.mjs'],
             env: { TOKEN: '${API_TOKEN}' },
+            includeTools: ['${API_TOKEN}'],
             description:
               'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
           },
@@ -527,6 +646,7 @@ describe('Managed MCP recipe validation', () => {
       environment: { API_TOKEN: 'super-secret-value' },
     });
     expect(compiled.contributions.mcpServers['browser']).toMatchObject({
+      includeTools: ['${API_TOKEN}'],
       description:
         'Uses ${UNRESOLVED}, ${extensionPath}, and ${API_TOKEN} literally',
       env: { TOKEN: 'super-secret-value' },
@@ -564,4 +684,108 @@ it('redacts literal env/header values when inspecting an existing archive', asyn
     recipe: { headers: { 'X-Auth-Token': '[redacted]' } },
   });
   expect(JSON.stringify(inspection)).not.toContain('fixture-private-token');
+});
+
+it('emits subagentApprovalModes from prepareManagedPackageImport when agents declare approvalMode', async () => {
+  const root = path.join(temporary, 'subagent-mode');
+  await fs.mkdir(path.join(root, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(root, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-mode', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(root, 'agents', 'reviewer.md'),
+    [
+      '---',
+      'name: reviewer',
+      'description: Review code',
+      'approvalMode: auto-edit',
+      '---',
+      'Review code.',
+    ].join('\n'),
+  );
+  const archive = path.join(temporary, 'subagent-mode.tar.gz');
+  await tar.c({ gzip: true, cwd: root, file: archive }, [
+    'qwen-extension.json',
+    'agents/reviewer.md',
+  ]);
+  const source = await input(await fs.readFile(archive), 'extension');
+  const destination = path.join(temporary, 'subagent-mode-out');
+  await fs.mkdir(destination);
+  const prepared = await prepareManagedPackageImport(
+    source.file,
+    source.metadata,
+    { destination },
+  );
+  expect(prepared.subagentApprovalModes).toEqual({
+    'subagent-mode:reviewer': 'auto-edit',
+  });
+});
+
+it('prepares extension packages declaring valid subagent maxTurns and rejects invalid values', async () => {
+  const validRoot = path.join(temporary, 'subagent-turns-valid');
+  await fs.mkdir(path.join(validRoot, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(validRoot, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-turns', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(validRoot, 'agents', 'bounded-review.md'),
+    [
+      '---',
+      'name: bounded-review',
+      'description: Review a workspace using read-only tools.',
+      'maxTurns: 2',
+      '---',
+      'Inspect the requested file and summarize it.',
+    ].join('\n'),
+  );
+  const validArchive = path.join(temporary, 'subagent-turns-valid.tar.gz');
+  await tar.c({ gzip: true, cwd: validRoot, file: validArchive }, [
+    'qwen-extension.json',
+    'agents/bounded-review.md',
+  ]);
+  const validSource = await input(await fs.readFile(validArchive), 'extension');
+  const validDestination = path.join(temporary, 'subagent-turns-valid-out');
+  await fs.mkdir(validDestination);
+  const prepared = await prepareManagedPackageImport(
+    validSource.file,
+    validSource.metadata,
+    { destination: validDestination },
+  );
+  expect(prepared.manifest.components).toContain('agents');
+
+  const invalidRoot = path.join(temporary, 'subagent-turns-invalid');
+  await fs.mkdir(path.join(invalidRoot, 'agents'), { recursive: true });
+  await fs.writeFile(
+    path.join(invalidRoot, 'qwen-extension.json'),
+    JSON.stringify({ name: 'subagent-turns-bad', version: '1.0.0' }),
+  );
+  await fs.writeFile(
+    path.join(invalidRoot, 'agents', 'bounded-review.md'),
+    [
+      '---',
+      'name: bounded-review',
+      'description: Review with invalid maxTurns.',
+      'maxTurns: 0',
+      '---',
+      'Inspect the requested file and summarize it.',
+    ].join('\n'),
+  );
+  const invalidArchive = path.join(temporary, 'subagent-turns-invalid.tar.gz');
+  await tar.c({ gzip: true, cwd: invalidRoot, file: invalidArchive }, [
+    'qwen-extension.json',
+    'agents/bounded-review.md',
+  ]);
+  const invalidSource = await input(
+    await fs.readFile(invalidArchive),
+    'extension',
+  );
+  const invalidDestination = path.join(temporary, 'subagent-turns-invalid-out');
+  await fs.mkdir(invalidDestination);
+  await expect(
+    prepareManagedPackageImport(invalidSource.file, invalidSource.metadata, {
+      destination: invalidDestination,
+    }),
+  ).rejects.toThrow('agents/bounded-review.md.maxTurns: invalid');
 });
