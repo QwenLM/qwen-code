@@ -188,18 +188,18 @@ function readDisabledList(
   if (!isRecord(hooks)) return [];
   const list = hooks['disabled'];
   return Array.isArray(list)
-    ? list.filter(
-        (entry): entry is string => typeof entry === 'string' && entry !== '',
-      )
+    ? list.filter((entry): entry is string => typeof entry === 'string')
     : [];
 }
 
-/** The resolved disabled entries of one scope, for matching a hook. */
+/** The resolved non-empty disabled entries of one scope, for matching a hook. */
 export function readDisabledEntries(
   settings: LoadedSettings,
   scope: SettingScope,
 ): string[] {
-  return readDisabledList(settings, scope, false);
+  return readDisabledList(settings, scope, false).filter(
+    (entry) => entry !== '',
+  );
 }
 
 /** The file's unexpanded entries, for edits that must preserve placeholders. */
@@ -698,15 +698,28 @@ export function removeDisabledEntriesFromSettings(
   identities: readonly string[],
   onSaved?: () => void,
 ): void {
-  const resolved = readDisabledEntries(settings, scope);
-  if (!identities.some((identity) => resolved.includes(identity))) return;
-  const raw = readRawDisabledEntries(settings, scope);
+  const effectiveIdentities = identities.filter((identity) => identity !== '');
+  if (effectiveIdentities.length === 0) return;
+  // Keep raw and resolved lists index-aligned (without stripping empty strings
+  // before pairing) so an env placeholder that expands to "" never shifts later
+  // entries onto the wrong index.
+  const alignedResolved = readDisabledList(settings, scope, false);
+  if (
+    !effectiveIdentities.some((identity) => alignedResolved.includes(identity))
+  ) {
+    return;
+  }
+  const raw = readDisabledList(settings, scope, true);
   writeDisabledEntries(
     settings,
     scope,
-    raw.filter(
-      (entry, index) => !identities.includes(resolved[index] ?? entry),
-    ),
+    raw.filter((entry, index) => {
+      const resolvedEntry =
+        index < alignedResolved.length ? alignedResolved[index] : entry;
+      return (
+        resolvedEntry === '' || !effectiveIdentities.includes(resolvedEntry)
+      );
+    }),
     onSaved,
   );
 }

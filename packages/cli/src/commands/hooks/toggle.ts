@@ -107,7 +107,11 @@ export function handleDisable(argv: DisableArgs): void {
   const hook = requireTarget(hooks, argv.target);
   if (
     scope === SettingScope.Workspace &&
-    hook.source !== HooksConfigSource.Project
+    !hooks.some(
+      (candidate) =>
+        candidate.key === hook.key &&
+        candidate.source === HooksConfigSource.Project,
+    )
   ) {
     failWith(
       'workspace hooks.disabled only applies to workspace hooks; use --scope user for user or system hooks.',

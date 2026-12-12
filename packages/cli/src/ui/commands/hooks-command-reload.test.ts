@@ -22,6 +22,7 @@ import { appEvents, AppEvent } from '../../utils/events.js';
 import { hooksCommand } from './hooksCommand.js';
 import { MessageType } from '../types.js';
 import {
+  getProjectHooksForApproval,
   hashProjectHooks,
   loadHookApprovals,
   resetHookApprovalsForTesting,
@@ -686,6 +687,101 @@ describe('/hooks reload with real settings files', () => {
         ),
       });
       expect(config.isProjectHooksPendingApproval()).toBe(pendingBefore);
+      expect(emitted).toEqual([]);
+    } finally {
+      appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+    }
+  });
+
+  it('restores rejected/approved/pending project approval before lazy HookSystem init on enable --all, and suppresses prompt on disable --all', async () => {
+    const repo = path.join(directory, 'repo');
+    const makeAllDisabledSession = async (
+      approvalDecision: 'rejected' | 'approved' | 'pending',
+      folderTrust: boolean,
+    ) => {
+      fs.rmSync(path.join(directory, 'hookApprovals.json'), { force: true });
+      resetHookApprovalsForTesting();
+      const settings = new LoadedSettings(
+        settingsFile(path.join(directory, 'system.json'), {}),
+        settingsFile(path.join(directory, 'defaults.json'), {}),
+        settingsFile(path.join(directory, 'user/settings.json'), {
+          disableAllHooks: true,
+          hooks: { Stop: hook('echo user') },
+          security: { folderTrust: { enabled: folderTrust } },
+        }),
+        settingsFile(path.join(repo, '.qwen/settings.json'), {
+          hooks: { PreToolUse: hook('echo project') },
+        }),
+        true,
+        new Set(),
+      );
+      const approval = getProjectHooksForApproval(settings)!;
+      if (approvalDecision !== 'pending') {
+        await loadHookApprovals().setState(approval, approvalDecision);
+      }
+      const config = new Config({
+        sessionId: `hooks-lazy-${approvalDecision}`,
+        targetDir: repo,
+        cwd: repo,
+        debugMode: false,
+        folderTrust,
+        trustedFolder: true,
+        usageStatisticsEnabled: false,
+        disableAllHooks: true,
+      });
+      await config.initialize();
+      expect(config.getHookSystem()).toBeUndefined();
+      const context = createMockCommandContext();
+      context.services.config = config;
+      context.services.settings = settings;
+      return { config, settings, context };
+    };
+
+    // Arm 1A: rejected project hooks must stay blocked even in an explicitly trusted folder.
+    const rejected = await makeAllDisabledSession('rejected', true);
+    await hooksCommand.action!(rejected.context, 'enable --all');
+    expect(rejected.config.isProjectHooksRejected()).toBe(true);
+    expect(
+      rejected.config
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(false);
+
+    // Arm 1B: approved project hooks load when folderTrust is off.
+    const approved = await makeAllDisabledSession('approved', false);
+    await hooksCommand.action!(approved.context, 'enable --all');
+    expect(
+      approved.config
+        .getHookSystem()
+        ?.getRegistry()
+        .getAllHooks()
+        .some((entry) => entry.source === 'project'),
+    ).toBe(true);
+
+    // Arm 1C: pending project hooks emit approval event on enable --all,
+    // while disable --all on an active HookSystem does not emit it.
+    const pending = await makeAllDisabledSession('pending', false);
+    const emitted: string[] = [];
+    const onPending = () => emitted.push('pending');
+    appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
+    try {
+      await hooksCommand.action!(pending.context, 'enable --all');
+      expect(pending.config.isProjectHooksPendingApproval()).toBe(true);
+      expect(pending.config.getProjectHooksApprovalSubject()).toBeDefined();
+      expect(emitted).toEqual(['pending']);
+
+      emitted.length = 0;
+      fs.writeFileSync(
+        pending.settings.workspace.path,
+        JSON.stringify({
+          $version: 4,
+          hooks: { PreToolUse: hook('echo edited-project') },
+        }),
+      );
+      await hooksCommand.action!(pending.context, 'disable --all');
+      expect(pending.config.getDisableAllHooks()).toBe(true);
       expect(emitted).toEqual([]);
     } finally {
       appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);

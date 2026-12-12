@@ -692,4 +692,56 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     await press('return');
     expect(screen.queryByText('hooks.disabled:')).toBeNull();
   });
+
+  it('honors workspace hooks.disabled for trustGated project skill session hooks', async () => {
+    const skillCmd = commandHook('echo project-skill');
+    const skillKey = computeHookKey(skillCmd as never, 'PreToolUse', undefined);
+    fixture.writeWorkspace({ hooks: { disabled: [skillKey] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const skillConfig = {
+      getDisableAllHooks: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      isTrustedFolder: () => true,
+      isExplicitlyTrustedFolder: () => true,
+      getHookSystem: () => ({
+        getAllHooks: () => [],
+        getSessionHooksManager: () => ({
+          getAllSessionHooks: () => [
+            {
+              eventName: 'PreToolUse',
+              config: skillCmd,
+              enabled: true,
+              trustGated: true,
+              skillRoot: '/repo/.qwen/skills/demo',
+            },
+          ],
+        }),
+      }),
+      getSystemHooks: () => undefined,
+      getUserHooks: () => undefined,
+      getProjectHooks: () => undefined,
+      getWithheldProjectHooks: () => undefined,
+      getTrustWithheldProjectHooks: () => undefined,
+      isProjectHooksPendingApproval: () => false,
+      isProjectHooksRejected: () => false,
+      getExtensions: () => [],
+      getSessionId: () => 'skill-session',
+    } as unknown as Config;
+    render(
+      <OpenTuiHooksDialog
+        config={skillConfig}
+        settings={settings}
+        onClose={vi.fn()}
+      />,
+    );
+    await press('return');
+    await press('return');
+    expect(screen.getByText(/disabled \(hooks\.disabled\)/)).toBeTruthy();
+    await press('return');
+    expect(screen.getByText('hooks.disabled:')).toBeTruthy();
+  });
 });

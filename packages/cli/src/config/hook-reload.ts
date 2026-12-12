@@ -31,9 +31,10 @@ const ALL_HOOKS_DRIFT =
  * Shared by the `/hooks` command and both hook dialogs, so a toggle made in a
  * dialog reloads exactly like one made from the command line. Read-only opening
  * works without an active HookSystem; mutation callers apply hot
- * `disableAllHooks` transitions when the Config permits them, without mutating
- * approval state or emitting approval prompts in bare, safe, locked, or
- * inactive-hook-system sessions.
+ * `disableAllHooks` transitions when the Config permits them, restoring the
+ * hash-bound approval subject before initializing a HookSystem while never
+ * mutating approval state or emitting prompts in bare, safe, locked, or
+ * all-disabled sessions.
  */
 export async function reloadHooksFromSettings(
   config: Config,
@@ -105,19 +106,20 @@ export async function reloadHooksFromSettings(
     ),
   );
 
-  // An edited project hooks block has a new hash and so no approval: keep it
-  // out of the registry and let the approval dialog ask again. When an active
-  // HookSystem exists (outside bare/safe), always record the subject even under
-  // command-line YOLO so exiting YOLO enforces it; when initializing from no
-  // HookSystem, only update approval if the session was already approval-gated
-  // so bare/safe/locked/ungated sessions are never flipped into pending state.
+  // Restore the approval subject and hash-bound decision BEFORE a lazy
+  // `setDisableAllHooks(false)` initializes HookSystem, so a previously
+  // rejected block is never loaded and an approved block is served. If lazy
+  // initialization is refused (e.g. disableAllHooksLocked), undo any newly
+  // attached approval subject below so locked sessions stay unmutated.
   let approvalState: ReturnType<typeof applyProjectHooksApproval>;
-  if (!bareOrSafe && (hadHookSystem || wasApprovalGated)) {
-    const approval = getProjectHooksForApproval(settings);
-    config.setProjectHooksApproval?.(
-      approval,
-      getProjectHooksApprovalState(approval),
-    );
+  const approval = !bareOrSafe
+    ? getProjectHooksForApproval(settings)
+    : undefined;
+  const approvalStoreState = !bareOrSafe
+    ? getProjectHooksApprovalState(approval)
+    : undefined;
+  if (!bareOrSafe) {
+    config.setProjectHooksApproval?.(approval, approvalStoreState);
     if (wasApprovalGated) {
       approvalState = applyProjectHooksApproval(config, approval);
     }
@@ -129,13 +131,24 @@ export async function reloadHooksFromSettings(
   }
 
   if (hookSystem) {
+    if (!bareOrSafe && !hadHookSystem && config.isProjectHooksApprovalGated()) {
+      approvalState = applyProjectHooksApproval(config, approval);
+    }
     await hookSystem.reload();
-    if (!bareOrSafe && approvalState === 'pending') {
+    if (!bareOrSafe && !nextAllDisabled && approvalState === 'pending') {
       appEvents.emit(AppEvent.ProjectHooksPendingApprovalChanged);
     }
-  } else if (requireActiveHookSystem) {
-    const drift = (config.getDisableAllHooks?.() === true) !== nextAllDisabled;
-    return new Error(drift ? ALL_HOOKS_DRIFT : NO_ACTIVE_HOOK_SYSTEM);
+  } else {
+    // Lazy HookSystem initialization did not succeed (e.g. policy-locked):
+    // clear any approval state we provisionally attached when previously ungated.
+    if (!bareOrSafe && !hadHookSystem && !wasApprovalGated) {
+      config.setProjectHooksApproval?.(undefined, undefined);
+    }
+    if (requireActiveHookSystem) {
+      const drift =
+        (config.getDisableAllHooks?.() === true) !== nextAllDisabled;
+      return new Error(drift ? ALL_HOOKS_DRIFT : NO_ACTIVE_HOOK_SYSTEM);
+    }
   }
 
   const errors: string[] = [];

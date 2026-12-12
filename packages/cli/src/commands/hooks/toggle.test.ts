@@ -302,6 +302,15 @@ describe('qwen hooks disable/enable', () => {
     handleDisable({ target: wsKey, scope: 'workspace' });
     expect(disabledOf(fixture.readWorkspace())).toEqual([wsKey]);
     expect(disabledOf(fixture.readUser())).toBeUndefined();
+
+    // When both user and workspace define the same key, --scope workspace targets the workspace copy.
+    const shared = commandHook('echo shared-both');
+    const sharedKey = keyOf('echo shared-both');
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [shared]) });
+    fixture.writeWorkspace({ hooks: hookBlock('PreToolUse', [shared]) });
+    handleDisable({ target: sharedKey, scope: 'workspace' });
+    expect(disabledOf(fixture.readWorkspace())).toEqual([sharedKey]);
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
   });
 
   it('clears every name alias of an identical hook defined in two scopes', () => {

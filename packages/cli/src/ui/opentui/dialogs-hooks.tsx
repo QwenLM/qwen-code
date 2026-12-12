@@ -454,7 +454,7 @@ export function OpenTuiHooksDialog({
           const identity = identityByRow.get(row);
           if (!identity) return false;
           const entries =
-            row.source === HooksConfigSource.Project
+            row.source === HooksConfigSource.Project || row.trustGated === true
               ? projectDisabledEntries
               : globalDisabledEntries;
           return (

@@ -405,6 +405,7 @@ export function HooksManagementDialog({
         hookConfig: HookConfig,
         source: HooksConfigSource,
         rawHook?: Record<string, unknown>,
+        trustGated?: boolean,
       ): Pick<
         HookConfigDisplayInfo,
         'hookKey' | 'health' | 'disabledByList' | 'disabledByConfig' | 'config'
@@ -412,7 +413,7 @@ export function HooksManagementDialog({
         const normalized = toDisplayableHookConfig(hookConfig);
         const hookKey = computeHookKey(hookConfig, eventName, matcher, rawHook);
         const disabledEntries =
-          source === HooksConfigSource.Project
+          source === HooksConfigSource.Project || trustGated === true
             ? projectDisabled
             : globalDisabled;
         const disabledByConfig =
@@ -562,6 +563,8 @@ export function HooksManagementDialog({
                   sessionHook.matcher,
                   sessionHook.config as HookConfig,
                   HooksConfigSource.Session,
+                  undefined,
+                  sessionHook.trustGated === true,
                 ),
               },
               groupByMatcher,

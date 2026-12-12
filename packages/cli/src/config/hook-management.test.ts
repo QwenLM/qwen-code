@@ -21,6 +21,7 @@ import {
   disabledEntryUnion,
   hookKeyForRuntimeRow,
   removeDisabledEntries,
+  removeDisabledEntriesFromSettings,
   removeHookFromSettings,
   resolveHookTarget,
   scopesStillDisabling,
@@ -717,5 +718,25 @@ describe('hook management with real settings files', () => {
         }) as unknown as HookConfig,
       }),
     ).toBeUndefined();
+  });
+
+  it('keeps raw/resolved disabled index alignment when an earlier env placeholder expands to empty string', () => {
+    vi.stubEnv('R8_EMPTY_VAR', '');
+    vi.stubEnv('R8_TARGET_VAR', 'v1:Stop:*:target0000000000');
+    const keepKey = 'v1:Stop:*:keep000000000000';
+    fixture.writeUser({
+      hooks: {
+        disabled: ['${R8_EMPTY_VAR}', keepKey, '${R8_TARGET_VAR}'],
+      },
+    });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    removeDisabledEntriesFromSettings(settings, SettingScope.User, [
+      'v1:Stop:*:target0000000000',
+    ]);
+    expect(
+      (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
+    ).toEqual(['${R8_EMPTY_VAR}', keepKey]);
   });
 });

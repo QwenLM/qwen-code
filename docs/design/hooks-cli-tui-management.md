@@ -135,10 +135,14 @@ returns no match rather than borrowing another surviving hook's key.
 
 ### Persisted switches
 
-- `hooks.disabled?: string[]` holds disabled hook keys or hook names. Entries
-  are deduplicated with first-seen order preserved. The lists of all scopes are
-  unioned: an entry in any scope disables the hook.
-- `disableAllHooks?: boolean` is the existing top-level switch.
+- `hooks.disabled?: string[]` holds disabled hook keys or non-empty hook names.
+  Entries are deduplicated with first-seen order preserved. Effective scopes are
+  unioned with core's scope isolation: `System`/`SystemDefaults`/`User` entries
+  govern all hooks, whereas `Workspace` entries govern only `Project` hooks and
+  `trustGated` project skill hooks.
+- Per-entry `enabled?: false` disables a single definition directly in its block.
+- `disableAllHooks?: boolean` is the top-level switch (hot-toggleable via
+  `Config.setDisableAllHooks` when not bare, safe, or policy-locked).
 
 ### Read-only health status
 
@@ -173,14 +177,14 @@ I/O and deletion behavior.
 
 #### Health probe
 
-The probe mirrors the core change's read-only existence and text-inspection
-contract, without strengthening it to an execute-permission check. The CLI also
-recognizes a long inline-code flag in the joined form, such as `--eval=<code>`,
-and does not misread the token after it as a script path. The local implementation
-can be reconciled with the core export when the changes converge.
+`packages/cli/src/config/hook-health.ts` directly re-exports core's
+`inspectHookHealth` and its result types from
+`@qwen-code/qwen-code-core/hooks/hook-health.js`, so CLI `list`/`doctor`,
+`/hooks doctor`, Ink and OpenTUI share one exact read-only diagnosis without
+drifting from core.
 
-For a command hook it inspects the command text and, in exec form, the arguments
-joined to it:
+For a command hook core inspects the command text and, in exec form, its
+arguments:
 
 1. A standalone macOS-style `/Users/…` argument or `*.app/Contents/…` path on
    a non-darwin platform: `broken` / `platform_path_mismatch`, whether or not
@@ -445,28 +449,32 @@ saved instead of mislabelling the whole toggle as a failed write.
 
 ## Design decisions and rationale
 
-- **Local compatibility helpers instead of waiting for core.** The three changes
-  must each build on the base revision. Small local identity and diagnosis
-  helpers unblock this slice, which remains the only writer of its settings
-  mutations; compatible behavior can converge once the PRs land.
-- **Persisted state, not a runtime claim.** Because core does not read
-  `hooks.disabled` on this base, messages and markers describe the persisted
-  switch. Claiming a hook stopped running would be false until PR 1 lands.
+- **Single source of truth with core.** Now that PR 1 (#19955) is merged into
+  `main`, `hook-health.ts` re-exports core's `inspectHookHealth` and
+  `hook-key.ts` delegates `computeHookKey` to core, eliminating cross-package
+  drift while keeping CLI-owned settings mutations modular.
+- **Honest process and enforcement boundaries.** Standalone `qwen hooks` writes
+  settings on disk and does not claim live mutation of another running process;
+  interactive `/hooks` and both dialogs reload the active `HookSystem` in place
+  and apply `Config.setDisableAllHooks` when permitted.
 - **Location-based deletion instead of key matching.** Command identity prefers
   the raw spelling; health and execution use resolved values. The definition
   position ties those projections to the same raw file entry. Distinct writable
   definitions sharing a key must be narrowed instead of silently deleting one.
-- **Union semantics for the disabled lists.** It lets a user disable a system or
-  extension hook from their own file, which is the only file they can write.
+- **Scope-isolated union semantics for `hooks.disabled`.** User-scope entries
+  can disable system, extension, user, or project hooks from the file the user
+  owns; workspace-scope entries govern only project hooks (and `trustGated`
+  project skill hooks), matching core's security boundary.
 - **`platform_path_mismatch` is always broken on a foreign platform.** The
   reported pain is macOS hooks on Linux. Classifying them as a warning would hide
   them from `disable --broken`, which is the one command that fixes the reported
   case, and a path that happens to exist here still does not make the hook
   portable.
-- **Symmetric writable-scope handling.** Disabling always goes to the user scope,
-  while enabling clears the user and workspace entries rather than appending a
-  contradictory user entry when the hook is disabled only in workspace settings.
-  A remaining administrator entry is surfaced, not edited or hidden.
+- **Scope-aware writable handling.** Disabling from TUI writes to the user scope;
+  enabling clears the effective writable scopes for that hook's source (user and
+  trusted workspace for project hooks; user only for user/system/extension hooks).
+  A remaining administrator entry or per-entry `"enabled": false` is surfaced,
+  not edited or hidden.
 - **`doctor` exits 0 with findings.** The report is the deliverable; a non-zero
   exit would make the JSON form unusable in a pipeline.
 
@@ -483,11 +491,12 @@ saved instead of mislabelling the whole toggle as a failed write.
 
 ## Risks
 
-- **Per-hook disable is inert until PR 1 lands.** Mitigated by wording that
-  reports the persisted switch, and by stating the dependency in the PR body and
-  the recommended merge order.
-- **Two enforcement points after PR 1.** None: this change adds no enforcement,
-  so core remains the single place that decides whether a hook runs.
+- **Two enforcement points with core.** None: this change adds no CLI-side
+  execution filter, so core remains the single place that decides whether a hook
+  runs.
+- **Standalone CLI edits vs. another running session.** Mitigated by wording in
+  `doctor` and CLI help clarifying that standalone writes persist settings until
+  an active session reloads or restarts.
 - **Position-based deletion against a concurrently edited file.** The enumeration
   and the write happen in one command invocation against one loaded settings
   object. A concurrent external writer is the same exposure every settings write

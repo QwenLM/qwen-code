@@ -114,9 +114,13 @@ registry 折叠展示行之外保留全部有效原始定义，并比较所选�
 
 ### 持久化开关
 
-- `hooks.disabled?: string[]` 存放被禁用的 hook key 或 hook name。条目去重并
-  保留首次出现顺序。所有作用域的列表取并集：任一作用域里存在该条目即禁用该 hook。
-- `disableAllHooks?: boolean` 是既有的顶层开关。
+- `hooks.disabled?: string[]` 存放被禁用的 hook key 或非空 hook name。条目去重并
+  保留首次出现顺序。有效作用域列表按 core 的作用域隔离规则取并集：
+  `System`/`SystemDefaults`/`User` 条目作用于全部 hook，而 `Workspace` 条目仅
+  作用于 `Project` hook 与 `trustGated` 项目技能 hook。
+- 单条定义上的 `enabled?: false` 直接禁用该条定义。
+- `disableAllHooks?: boolean` 是顶层总开关（在非 bare/safe 且非策略锁会话中经
+  `Config.setDisableAllHooks` 支持热切换）。
 
 ### 只读健康状态
 
@@ -150,11 +154,12 @@ spawn 进程，也绝不发请求。
 
 #### 健康探测
 
-探测遵循 core 改动只读的路径存在性与文本诊断约定，不把判据强化成执行权限检查。
-CLI 也识别 `--eval=<code>` 这类长行内代码选项，不把其后的 token 误当脚本路径。
-两块实现收敛时可再统一使用 core 导出。
+`packages/cli/src/config/hook-health.ts` 直接从
+`@qwen-code/qwen-code-core/hooks/hook-health.js` 再导出 core 的
+`inspectHookHealth` 及结果类型，确保 CLI `list`/`doctor`、`/hooks doctor`、Ink
+与 OpenTUI 共享同一份只读静态诊断实现，不再与 core 分叉。
 
-对 command hook，它检查命令文本，并在 exec 形式下检查与命令拼接后的参数：
+对 command hook，core 检查命令文本，并在 exec 形式下检查参数：
 
 1. 非 darwin 平台上，独立的 macOS 风格路径（`/Users/…` 或
    `*.app/Contents/…`）：`broken` / `platform_path_mismatch`，无论该路径是否存在。
@@ -360,22 +365,25 @@ OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的�
 
 ## 设计决策与理由
 
-- **本地兼容 helper，而不是等 core。** 三条改动都必须能在基线版本上构建。以小型
-  身份与诊断 helper 解除此切片的依赖，保持本切片独占 settings 写入；各改动落地后
-  再收敛兼容行为。
-- **持久化状态，而非运行时声称。** 由于 core 在本基线上不读 `hooks.disabled`，
-  消息与标记描述的是持久化开关。声称某条 hook 已停止运行，在 PR 1 合入前是假的。
+- **与 core 共享单一事实源。** PR 1（#19955）已合入 `main`，`hook-health.ts` 直接
+  再导出 core 的 `inspectHookHealth`，`hook-key.ts` 将 `computeHookKey` 委托给
+  core，消除跨包漂移，同时保持 CLI 侧 settings 写入逻辑独立模块化。
+- **如实交代进程与生效边界。** 独立 `qwen hooks` CLI 写盘不声称改变另一个已运行
+  的独立会话；交互式 `/hooks` 与两个弹窗就地重载当前 `HookSystem` 并在允许时热
+  应用 `Config.setDisableAllHooks`。
 - **基于位置删除，而非 key 匹配。** command 身份优先原始拼写，健康检查与执行使用
   已解析的值。定义位置把两种读数连到同一个原始文件条目；共用 key 的不同可写定义
   必须先消歧，不能默认删除其中一个。
-- **禁用列表取并集。** 它让用户能从自己的文件禁用系统或扩展 hook，而那是用户
-  唯一能写的文件。
+- **带作用域隔离的 `hooks.disabled` 并集。** user 作用域条目可禁用 system、
+  extension、user 或 project hook；workspace 作用域条目仅作用于 project hook 与
+  `trustGated` 项目技能 hook，与 core 的安全边界一致。
 - **在异平台上 `platform_path_mismatch` 一律判 broken。** 已报告的痛点是 Linux
   上的 macOS hooks。把它们判为 warning 会让它们对 `disable --broken` 不可见，而
   那正是修复已报告案例的唯一命令；而路径在本机恰好存在，也不使该 hook 变得可移植。
-- **对称处理可写作用域。** 禁用一律写入 user 作用域；启用会清除 user 与
-  workspace 的禁用条目，避免在 hook 仅被 workspace 禁用时反而再写入一条矛盾的
-  user 条目。管理员条目若仍在，就如实展示，不修改也不掩盖。
+- **按来源区分可写作用域。** 从 TUI 禁用一律写入 user 作用域；启用时仅清除对该
+  hook 来源生效的可写作用域（project hook 为 user 与受信任 workspace；user、
+  system、extension hook 仅为 user）。管理员条目或单条 `"enabled": false` 若仍在
+  生效，就如实展示，不修改也不掩盖。
 - **`doctor` 有发现也退出 0。** 报告就是交付物；非零退出会让 JSON 形式在管道里
   不可用。
 
@@ -391,10 +399,10 @@ OpenTUI 在方向键连发后读取实时游标，而不是旧 render 捕获的�
 
 ## 风险
 
-- **单条禁用在 PR 1 合入前不生效。** 以描述持久化开关的措辞缓解，并在 PR 正文
-  与推荐合入顺序中说明该依赖。
-- **PR 1 之后出现两个生效点。** 不存在：本次改动不新增任何生效逻辑，因此 core
-  仍是决定某条 hook 是否运行的唯一位置。
+- **与 core 出现两个生效点。** 不存在：本次改动不新增 CLI 侧执行过滤逻辑，因此
+  core 仍是决定某条 hook 是否运行的唯一位置。
+- **独立 CLI 编辑与另一运行中会话的不同步。** 通过 `doctor` 与 CLI 帮助文案明确
+  说明独立命令只持久化设置，待活动会话重载或重启后生效。
 - **基于位置的删除面对并发编辑的文件。** 枚举与写入发生在同一次命令调用中，
   针对同一个已加载的 settings 对象。并发外部写入者与 CLI 既有的每次 settings
   写入所面对的暴露面相同。
