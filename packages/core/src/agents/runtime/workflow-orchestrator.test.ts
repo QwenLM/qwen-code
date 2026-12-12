@@ -111,6 +111,7 @@ const worktreeStubs = vi.hoisted(() => {
     getRepoTopLevel: vi.fn(async () => '/fake/repo'),
     getCurrentBranch: vi.fn(async () => 'main'),
     hasWorktreeChanges: vi.fn(async () => false),
+    hasAgentWorktreeChanges: vi.fn(async () => false),
     hasUnmergedWorktreeCommits: vi.fn(async () => false),
     createUserWorktree: vi.fn(
       async (
@@ -4923,6 +4924,17 @@ describe('WorkflowOrchestrator P3 — agentType / model / isolation / schema', (
   ])('%s', async (_title, overrides, message) => {
     await stubWorktree(overrides);
     await expect(isolated().result).rejects.toThrow(message);
+  });
+
+  it('preserves isolated agent output even when the parent is clean', async () => {
+    const removeUserWorktree = vi.fn(async () => ({ success: true }));
+    await stubWorktree(() => ({
+      hasAgentWorktreeChanges: vi.fn(async () => true),
+      removeUserWorktree,
+    }));
+    const result = await isolated({ onCreate: ends('done') }).result;
+    expect(String(result)).toContain('[worktree preserved:');
+    expect(removeUserWorktree).not.toHaveBeenCalled();
   });
 
   // ─── isolation:'worktree' cleanup error branches ────────────────

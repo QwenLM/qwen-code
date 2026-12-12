@@ -1920,9 +1920,9 @@ async function cleanupWorkflowWorktree(
     worktreeRoot: isolation.worktreeRoot,
   });
   const [hasChanges, hasUnmerged] = await Promise.all([
-    wtService.hasWorktreeChanges(isolation.path).catch((error) => {
+    wtService.hasAgentWorktreeChanges(isolation.path).catch((error) => {
       debugLogger.warn(
-        `[Workflow] hasWorktreeChanges failed for ${isolation.path}: ${error}`,
+        `[Workflow] hasAgentWorktreeChanges failed for ${isolation.path}: ${error}`,
       );
       return true;
     }),

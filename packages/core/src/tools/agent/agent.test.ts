@@ -2379,6 +2379,14 @@ describe('AgentTool', () => {
     ) =>
       // eslint-disable-next-line vitest/valid-title -- callers pass literals
       it(title, () => inRealRepo('qwen-agent-repo-', body, files), 20000);
+    const runWithOutput = (dir: string) => {
+      vi.mocked(mockAgent.execute).mockImplementation(async () => {
+        const output = path.join(childConfig().getWorkingDir(), dir);
+        fs.mkdirSync(output);
+        fs.writeFileSync(path.join(output, 'result.csv'), 'value\n42\n');
+      });
+      return run(fg({ isolation: 'worktree' }));
+    };
     const review = (
       working_dir: string,
       extra: Partial<AgentParams> = {},
@@ -2679,6 +2687,28 @@ describe('AgentTool', () => {
         /Nested isolation worktrees are not supported/,
       );
     });
+
+    itInRepo(
+      'preserves an ignored report and returns the isolated worktree',
+      async () => {
+        const result = await runWithOutput('reports');
+        const wt = childConfig().getWorkingDir();
+        const report = path.join(wt, 'reports', 'result.csv');
+        expect(textOf(result)).toContain(`[worktree preserved: ${wt} (branch `);
+        expect(fs.readFileSync(report, 'utf8')).toBe('value\n42\n');
+      },
+      { '.gitignore': 'reports/\n' },
+    );
+
+    itInRepo(
+      'removes an isolated worktree with only ignored build output',
+      async () => {
+        const result = await runWithOutput('dist');
+        expect(textOf(result)).toBe('Task completed successfully');
+        expect(fs.existsSync(childConfig().getWorkingDir())).toBe(false);
+      },
+      { '.gitignore': 'dist/\n' },
+    );
 
     itInRepo(
       'passes custom ignore files into worktree isolation file service',
