@@ -114,18 +114,19 @@ describe('ManagedRightPanel usage contribution', () => {
     );
   }
 
-  it('offers usage as the only action without tool results and opens the shared panel', async () => {
+  it('offers usage without tool results and opens it from the empty state', async () => {
     const diagnostics = diagnosticsProvider();
     await render({ diagnostics } as ManagedAgentProvider);
+    // S4 contract: no auto-open fallback; the empty state offers the single
+    // registered contribution and the user opens it explicitly.
     const actions = emptyActions();
     expect(actions).toBeTruthy();
-    expect(buttons(actions!).map((node) => node.textContent)).toEqual([
-      expect.stringContaining('Usage & Time'),
-    ]);
-    expect(document.body.querySelectorAll('[role="tab"]').length).toBe(0);
-    await act(async () => buttons(actions!)[0]!.click());
-    await act(async () => {});
-    await flush();
+    expect(buttons(actions!).length).toBe(1);
+    expect(buttons(actions!)[0]!.textContent).toContain('Usage & Time');
+    await act(async () => {
+      buttons(actions!)[0]!.click();
+      await flush();
+    });
     const tabs = [...document.body.querySelectorAll('[role="tab"]')];
     expect(tabs.length).toBe(1);
     expect(tabs[0]!.textContent).toContain('Usage & Time');
@@ -171,6 +172,7 @@ describe('ManagedRightPanel usage contribution', () => {
     expect(items).toEqual([
       expect.stringContaining('Outputs'),
       expect.stringContaining('Usage & Time'),
+      expect.stringContaining('Context Usage'),
     ]);
   });
 
@@ -208,8 +210,13 @@ describe('ManagedRightPanel usage contribution', () => {
       diagnostics: diagnosticsProvider(),
     } as ManagedAgentProvider;
     await render(provider);
-    await act(async () => buttons(emptyActions()!)[0]!.click());
-    await flush();
+    // Open usage from the empty state (S4 contract: no auto-open fallback).
+    const actions = emptyActions();
+    expect(actions).toBeTruthy();
+    await act(async () => {
+      buttons(actions!)[0]!.click();
+      await flush();
+    });
     expect(document.body.querySelectorAll('[role="tab"]').length).toBe(1);
     // Only the capability flag changes; the provider keeps diagnostics so
     // the gate's capability clause is the sole load-bearing input.

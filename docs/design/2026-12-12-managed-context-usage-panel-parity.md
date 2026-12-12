@@ -3,10 +3,11 @@
 [English](2026-12-12-managed-context-usage-panel-parity.md) |
 [简体中文](2026-12-12-managed-context-usage-panel-parity.zh-CN.md)
 
-Status: implemented component + adapter; entry wiring pending the S1 shared
-right-panel composition module. Date: 2026-12-12. Baseline: `2b7e9e899d7`;
-merged `origin/main` `8fcfe21cff0` the same day (zero overlap with the slice
-files) and re-verified on the merged tree.
+Status: implemented component + adapter + entry wiring stacked on the S1/S4
+compliance line (#20197 / #20203, unmerged). Date: 2026-12-12, wiring
+2026-12-13. Baseline: `2b7e9e899d7`; rebased onto `feat/panel-s4`
+`276a917d882` (S4 compliance line based on S1 `cf866a45566`); re-verified on
+that tree.
 
 ## Problem
 
@@ -188,14 +189,53 @@ panel; the shared diagnostics dialog stays unchanged.
   predicate (`capabilities.diagnostics && provider.diagnostics`); the ACP
   pilot (`ManagedAcpConversation`, `diagnostics: false`) is excluded by it.
 
+## Entry wiring (S1/S4 integration, 2026-12-13)
+
+S1 landed as draft PR #20197 (`feat/panel-s1`); the S4 compliance line
+(`feat/panel-s4` head `276a917d882`, based on S1 `cf866a45566`) already carries
+the shared container evolution: optional `reader`, registration-time
+conditional spread for `tool_results` (on `reader !== undefined`, render
+guard) and `usage` (on `capabilities?.diagnostics && provider.diagnostics`),
+the page `rightPanelAvailable` derivation, Outputs-only-toolResults gating,
+and the `visibleTabs` derivation that collapses open tabs when a capability
+drops. This slice is rebased onto that compliance line and adds ONLY its own
+narrow delta (per the S1 contract update of 2026-12-13):
+
+- `ManagedRightPanelHost`/`Props` gain optional `compression`,
+  `contextRevision`, and `initialKind`; the `context` contribution is one
+  import plus one conditional array entry gated on
+  `capabilities?.diagnostics && provider.diagnostics`, reading diagnostics
+  through `host.provider.diagnostics` (render-guarded): kind `context`, tab id
+  `context:usage`, daemon-parity `LayersIcon`, rendering
+  `ManagedContextUsagePanel`. `useMemo` deps extend to
+  `[t, diagnosticsText, reader, capabilities, provider]`.
+- `initialKind` defaults to `tool_results`; when the requested kind is not
+  registered (diagnostics-only session) the initial tab falls back to the
+  first registered contribution. The session/provider reset effect and S4's
+  `visibleTabs` derivation are untouched.
+- `ManagedSessionsPage`: `outputTarget` carries a `kind`; the composer's
+  `onOpenContextUsage` opens the panel's context tab (the diagnostics button
+  keeps the dialog); `compression` and `contextRevision` pass existing page
+  state through the host. The mount gate, `rightPanelAvailable`, and
+  capability-loss clear effect are S4's, unchanged.
+- **Disclosed deviation (reported to S1, awaiting confirmation):** the page
+  passes `reader` only while the artifacts capability holds
+  (`!summary || summary.capabilities.artifacts ? provider.toolResults :
+undefined`). The S4 compliance line passes `provider.toolResults`
+  unconditionally and the Java provider always supplies it, so a
+  diagnostics-only session would otherwise register `tool_results` and list
+  Outputs, violating the contract's Outputs gating and the S1 re-verification
+  requirement. This one-line page-side gating is carried here rather than
+  duplicating S4's container/derivation deltas.
+
 ## Risks
 
 - The panel refactor touches the daemon read state machine; mitigated by
   keeping the daemon path's options, guards, and dedup identical and by the
   unmodified existing panel/message test suites.
-- Entry wiring depends on S1's composition module, which does not exist at
-  this baseline; the component slice is committed locally and the wiring is
-  reported as a blocker rather than shipped as an unmounted dead surface.
+- Stacked on unmerged #20197/#20203: merge order S1→S4→S5 (user-adjustable);
+  whichever of S4/S5 merges first, the other rebases to converge. The
+  reader-pass deviation awaits S1 confirmation.
 
 ## Validation & Acceptance Criteria
 
@@ -212,14 +252,16 @@ panel; the shared diagnostics dialog stays unchanged.
   provider with realistic snapshots (available, stale, partial, unknown
   window, null input, not_recorded, unsupported), refresh and compress
   interactions work, and the daemon panel renders identically before/after
-  the refactor. Entry-level E2E through `ManagedSessionsPage` is deferred
-  until S1's composition module lands.
+  the refactor. Entry-level E2E: composer ring opens the docked context tab,
+  diagnostics-only sessions mount the panel without an Outputs button,
+  capability-off sessions hide the contribution, the diagnostics dialog
+  remains reachable, session switch closes the panel, mobile renders the
+  drawer; S1/S4 right-panel and daemon artifact-layout cases run as
+  regression.
 - Self-audit: two consecutive clean passes over the full diff.
 
 ## Open Questions
 
-- S1's composition module path/shape and landing time. The S5 entry is a
-  single capability-gated mount of `ManagedContextUsagePanel` plus routing
-  `onOpenContextUsage` to it; coordination was attempted via `send_message`
-  but the S1 session was not reachable from this runtime. Until the module
-  lands, this slice stays a local commit and no PR is opened.
+- S1 confirmation of the reader-pass deviation (see Entry wiring). Merge
+  order S1→S4→S5 is user-adjustable; retarget to `main` once the predecessors
+  merge and re-run the entry E2E on the merged tree.

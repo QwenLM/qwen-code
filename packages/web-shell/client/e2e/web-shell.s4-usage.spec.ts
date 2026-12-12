@@ -154,9 +154,10 @@ test('the add menu lists both contributions when both capabilities exist @smoke'
   await expect(page.locator('[role="tab"]')).toHaveCount(1);
   await page.getByRole('button', { name: 'Add panel' }).click();
   const items = page.locator('[role="menuitem"]');
-  await expect(items).toHaveCount(2);
+  await expect(items).toHaveCount(3);
   await expect(items.nth(0)).toContainText('Outputs');
   await expect(items.nth(1)).toContainText('Usage & Time');
+  await expect(items.nth(2)).toContainText('Context Usage');
   await items.nth(1).click();
   await expect(page.locator('[role="tab"]')).toHaveCount(2);
   await expect(page.locator('[data-testid="token-usage-hero"]')).toBeVisible();
