@@ -565,8 +565,8 @@ describe('createDiskSpaceMonitor', () => {
     failAll = true;
     await monitor.refresh();
 
-    // The departed path returns with a failing stat() and no sibling target.
-    // Neither its old state nor its carried mount may resurrect on this tick.
+    // Both paths return while every stat() fails: the device is attempted
+    // again, but neither its old state nor its carried mount may resurrect.
     includeDeparted = true;
     const returnedWhileFailing = await monitor.refresh();
     expect(returnedWhileFailing.level).toBe('ok');
@@ -705,8 +705,8 @@ it('keeps the unsampled sentinel when only a healthy sibling was read', async ()
 
   const partialTick = await monitor.refresh();
   expect(partialTick.level).toBe('ok');
-  // /tmp is genuinely healthy, but the previously critical /home was never
-  // read at all: that cannot move sampledAtMs past the sentinel.
+  // /tmp is genuinely healthy, but /home has never been read on this monitor:
+  // an unread device cannot move sampledAtMs past the sentinel.
   expect(partialTick.sampledAtMs).toBe(0);
   failingHome = false;
   const completeTick = await monitor.refresh();
@@ -987,4 +987,124 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
     expect(issue?.message).toContain('20.0 TB');
     expect(issue?.message).not.toContain('20480.0 GB');
   });
+});
+
+it('renames a carried mount to a path this tick still monitors', async () => {
+  let targets = [
+    { path: '/data/old', role: 'workspace' as const },
+    { path: '/data/keep', role: 'workspace' as const },
+  ];
+  let failing = false;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    getTargets: () => targets,
+    stat: async () => ({ dev: 7 }),
+    statfs: async () => {
+      if (failing) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return statFsBytes(500 * MIB, 200 * GIB);
+    },
+  });
+  // The group is founded by /data/old, so that is the cached probePath.
+  expect((await monitor.refresh()).mounts[0]?.probePath).toBe('/data/old');
+
+  targets = [{ path: '/data/keep', role: 'workspace' }];
+  failing = true;
+  const carried = await monitor.refresh();
+  const mount = carried.mounts[0]!;
+  expect(mount.paths).toEqual(['/data/keep']);
+  // probePath is what issue text and copied diagnostics print: it must not keep
+  // naming a path that left the target set.
+  expect(mount.probePath).toBe('/data/keep');
+  expect(mount.paths).toContain(mount.probePath);
+  expect(buildDiskSpaceIssue(carried)?.message).toContain('/data/keep');
+  expect(buildDiskSpaceIssue(carried)?.message).not.toContain('/data/old');
+  monitor.dispose();
+});
+
+it('keeps every role of a multi-role path when the mount is carried', async () => {
+  let failing = false;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    // `qwen serve --workspace /tmp` targets one path under two roles.
+    getTargets: () => [
+      { path: '/tmp', role: 'tmpdir' },
+      { path: '/tmp', role: 'workspace' },
+    ],
+    stat: async () => ({ dev: 9 }),
+    statfs: async () => {
+      if (failing) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return statFsBytes(500 * MIB, 200 * GIB);
+    },
+  });
+  const sampled = await monitor.refresh();
+  expect(sampled.mounts[0]?.roles).toEqual(['workspace', 'tmpdir']);
+  failing = true;
+  const carried = await monitor.refresh();
+  expect(carried.mounts[0]?.roles).toEqual(['workspace', 'tmpdir']);
+  monitor.dispose();
+});
+
+it('stamps carried inode figures with their own reading time at warning and critical', async () => {
+  for (const [free, level] of [
+    [20_000, 'warning'],
+    [8_000, 'critical'],
+  ] as const) {
+    let clock = 1_700_000_000_000;
+    let inodes: { free: number; total: number } | undefined = {
+      free,
+      total: 2_000_000,
+    };
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      now: () => clock,
+      getTargets: () => [{ path: '/w', role: 'workspace' }],
+      stat: async () => ({ dev: 1 }),
+      statfs: async () => statFsBytes(100 * GIB, 200 * GIB, inodes),
+    });
+    const first = await monitor.refresh();
+    expect(first.level).toBe(level);
+    expect(first.mounts[0]?.inodesSampledAtMs).toBe(1_700_000_000_000);
+
+    // Bytes re-read successfully; inode data unusable, so figures are carried.
+    clock = 1_700_000_030_000;
+    inodes = undefined;
+    const carried = await monitor.refresh();
+    const mount = carried.mounts[0]!;
+    expect(carried.level).toBe(level);
+    expect(mount.reason).toBe('inodes');
+    expect(mount.freeInodes).toBe(free);
+    expect(mount.sampledAtMs).toBe(1_700_000_030_000);
+    // The inode stamp must stay behind the byte stamp, so no surface can print
+    // a tick-1 inode count as a tick-2 reading.
+    expect(mount.inodesSampledAtMs).toBe(1_700_000_000_000);
+    monitor.dispose();
+  }
+});
+
+it('advances the attempt clock on a tick where every probe fails', async () => {
+  let clock = 1_700_000_000_000;
+  let failing = false;
+  const monitor = createDiskSpaceMonitor({
+    autoStart: false,
+    now: () => clock,
+    getTargets: () => [{ path: '/home', role: 'qwen_home' }],
+    stat: async () => ({ dev: 1 }),
+    statfs: async () => {
+      if (failing) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+      return statFsBytes(2 * GIB, 200 * GIB);
+    },
+  });
+  const complete = await monitor.refresh();
+  expect(complete.sampledAtMs).toBe(1_700_000_000_000);
+  expect(complete.tickSampledAtMs).toBe(1_700_000_000_000);
+
+  clock += 6 * 3600 * 1000;
+  failing = true;
+  const stalled = await monitor.refresh();
+  // The complete-sample sentinel stays put, but consumers must still be able to
+  // tell that nothing has been read for six hours.
+  expect(stalled.sampledAtMs).toBe(1_700_000_000_000);
+  expect(stalled.tickSampledAtMs).toBe(clock);
+  expect(stalled.mounts[0]?.sampledAtMs).toBe(1_700_000_000_000);
+  monitor.dispose();
 });

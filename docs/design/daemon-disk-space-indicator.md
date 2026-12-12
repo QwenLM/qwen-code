@@ -2,7 +2,7 @@
 
 [English](daemon-disk-space-indicator.md) | [简体中文](daemon-disk-space-indicator.zh-CN.md)
 
-Status: Landed in #19842 (2026-12-10); post-merge review hardening (2026-12-11).
+Status: Landed in #19842 (2026-12-10); post-merge review hardening rounds 2–6 (2026-12-11 → 2026-12-12).
 
 ## Problem
 
@@ -189,7 +189,7 @@ The third review round (on `98941cc11d`) raised one Critical and six Suggestions
 - `run-qwen-serve.bootstrap-disk-status.test.ts`: 3 tests (critical promotion, healthy echo, absent snapshot).
 - `server-default-bridge-wiring.test.ts`: 21 tests, now asserting the critical premise on status before session creation with an enabled, non-overloaded load snapshot.
 - `DaemonStatusDialog.freshness.test.tsx`: 6 tests (renamed sibling; three disk arms plus three load-admission arms).
-- Production mutation witnesses: removing the carry-forward fold turns the failing-tick arms red (`ok` vs `warning`, `ok` vs `critical`); removing the overload unsampled conjunct fails exactly the unsampled arm; removing the hygiene prune is behavior-inert (documented above).
+- Production mutation witnesses: removing the carry-forward fold turns the failing-tick arms red (`ok` vs `warning`, `ok` vs `critical`); removing the overload unsampled conjunct fails exactly the unsampled arm. On this round's single-device fixture the `lastDeviceByPath` prune looked behavior-inert; round 5's shared-device re-entry arm later proved it independently load-bearing, so that reading applies only to the round-3 fixture.
 
 ## Fourth Review Hardening (2026-12-12)
 
@@ -214,20 +214,44 @@ The fourth review round (on `e0282236580`) found one Critical and six Suggestion
 The fifth review round (on `31092d3f39a`), sandboxed verification findings F-1…F-4, and the merge with `#19883` (unified daemon status polling and clipboard diagnostics export) closed seven remaining contract and fixture gaps:
 
 - **Carried-reading age markers now actually fire on real monitor payloads (R5-1 / F-1).** Because `snapshot.sampledAtMs` advances only on complete samples, comparing `mount.sampledAtMs < snapshot.sampledAtMs` was unsatisfiable on a monotonic clock. `formatDiskDiagnosticsText` now computes `newestReading = Math.max(snapshot.sampledAtMs, ...mounts.map(m => m.sampledAtMs ?? 0))`, marks carried mounts where `mount.sampledAtMs < newestReading`, and annotates the `Sampled at:` header when a tick is partial (`(last complete: ...)` or `(partial sample)`).
-- **Retained inode alerts now carry their last measured inode figures and thresholds (R5-3).** When a previously inode-alerting device yields a valid byte reading without usable inode data (`files < 1_000` or `files === 0`), the monitor carries forward the previously measured `freeInodes`/`totalInodes`/`freeInodeRatio` and inode thresholds alongside `state.inodes`, keeping daemon issues, sidebar strips, runtime rows, and diagnostics on inode wording instead of misreporting a half-empty disk as a byte shortage. Healthy (`ok`) mounts with unusable inode data continue to publish `null`.
+- **Retained inode alerts now carry their last measured inode figures and thresholds (R5-3).** When a previously inode-alerting device yields a valid byte reading without usable inode data — `hasInodes` requires `files` and `ffree` finite, `files >= 1_000` and `0 <= ffree <= files`, so a non-finite reading or `ffree > files` takes this branch too — the monitor carries forward the previously measured `freeInodes`/`totalInodes`/`freeInodeRatio` and inode thresholds alongside `state.inodes`, keeping daemon issues, sidebar strips, runtime rows, and diagnostics on inode wording instead of misreporting a half-empty disk as a byte shortage. Healthy (`ok`) mounts with unusable inode data continue to publish `null`.
 - **Runtime overview row no longer claims "Healthy" on a partial cold-start `ok` snapshot (F-4).** `formatDiskRuntimeValue` now returns `Sampling…` whenever `level === 'ok'` and `sampledAtMs === 0 || mounts.length === 0`, removing the contradiction next to a retained critical issue row and Error badge while still rendering `Critical` / `Low` on partial alert snapshots.
 - **Clipboard diagnostics export (`#19883`) honors the same unsampled and partial-sample rules.** `DaemonStatusDialog`'s `exportIssues` retains cached full-report `daemon_disk_*` (when `!showDiskSpaceCard`) and `system_overloaded` rows while the fresher summary has `enabled === true && sampledAtMs === 0`, and `daemon-status-export.ts` renders partial cold-start mounts (`sampledAtMs === 0 && mounts.length > 0`) with `(partial sample)` instead of hiding them under `Level: not yet sampled`.
 - **Both prune loops (`lastDeviceByPath` and `lastMounts`) are independently observed and load-bearing (R6-2).** Removing `lastDeviceByPath` pruning alone resurrects a critical device when one path departs a shared device and later re-enters while failing `stat()` after its sibling departs; removing `lastMounts` pruning alone resurrects a stale mount when a new path resolves onto a departed device and fails `statfs()`.
-- **Fixture fidelity and assertion cleanup (R5-2, R5-4, R5-5 / F-2, R4-7 / F-3).** Removed the shadowed local `topBadgeText` from `DaemonStatusDialog.test.tsx`, tightened the rate-limit rejects assertion to inspect the row's own value span (`'29'`, eliminating false matches against `http://localhost:4170`), replaced relabelled recovery fixtures in `DaemonStatusDialog.freshness.test.tsx` with a real 20 GiB post-recovery mount guarded by a `warnExitBytes <= freeBytes` assertion, added the disk `enabled: false` clearing arm (closing the round-4 deferred item), and marked round 3's superseded `sampledAtMs` statement in both languages.
+- **Fixture fidelity and assertion cleanup (R5-2, R5-4, R5-5 / F-2, R4-7 / F-3).** Removed the shadowed local `topBadgeText` from `DaemonStatusDialog.test.tsx`, tightened the rate-limit rejects assertion to inspect the row's own value span (`'29'`, eliminating false matches against `http://localhost:4170`), replaced relabelled recovery fixtures in `DaemonStatusDialog.freshness.test.tsx` with a real 20 GiB post-recovery mount guarded by a `warnExitBytes <= freeBytes` assertion, added a disk-monitor clearing arm (its `enabled: false` payload was superseded in round 6 by the omitted-`diskSpace` shape the producer actually emits), and marked round 3's superseded `sampledAtMs` statement in both languages.
 
 ### Round-5 validation counts
 
 - `disk-space-monitor.test.ts`: 26 tests (adds carried-inode figure/wording/non-carry assertions, tick-3 non-resurrection check, and independent `lastDeviceByPath` + `lastMounts` prune killers).
 - `daemon-disk-copy.test.ts`: 5 tests (monitor-shaped two-mount incomplete tick for `[last real reading: ...]` and partial-sample headers, plus partial-sample `formatDiskRuntimeValue` arms).
-- `DaemonStatusDialog.freshness.test.tsx`: 8 tests (real 20 GiB recovery fixtures + threshold invariant, disk `enabled: false` clearing arm, and `#19883` clipboard-export unsampled retention + partial-critical dedupe arm).
+- `DaemonStatusDialog.freshness.test.tsx`: 8 tests (real 20 GiB recovery fixtures + threshold invariant, a disk-monitor clearing arm — reshaped in round 6 — and `#19883` clipboard-export unsampled retention + partial-critical dedupe arm).
 - `daemon-status-export.test.ts`: 12 tests (adds partial cold-start critical disk snapshot arm).
 - `DaemonStatusDialog.test.tsx`: 128 tests (live shared `topBadgeText` import and row-scoped rate-limit sum assertion).
-- Production mutation matrix: 13/13 guards killed with byte-exact file restoration (R5-1 `newestReading`, R5-2 single-tier rate limit, R5-3 `carryInodes`, R6-2 `lastDeviceByPath`-only / `lastMounts`-only / joint prune, F-4 partial `ok` runtime wording, round-4 deferred disk `enabled: false`, `#19883` export unsampled disk / unsampled load / partial dedupe / partial mount rendering, and partial-sample diagnostics header).
+- Production mutation matrix: 13/13 guards killed with byte-exact file restoration (R5-1 `newestReading`, R5-2 single-tier rate limit, R5-3 `carryInodes`, R6-2 `lastDeviceByPath`-only / `lastMounts`-only / joint prune, F-4 partial `ok` runtime wording, the disk-monitor clearing arm, `#19883` export unsampled disk / unsampled load / partial dedupe / partial mount rendering, and partial-sample diagnostics header).
+
+## Sixth Review Hardening: Carried Identity & Staleness (2026-12-12)
+
+The sixth review round (on `8ca90d2d0c7`) reported seven Suggestions that share one root cause: a carried reading reused the previous tick's _identity_ and _freshness_ fields, and the dialog's suppression rule keyed only on level. Each was reproduced against the real producer before fixing:
+
+- **A carried mount no longer names a departed path (R5-1).** `probePath` is what issue text and copied diagnostics print, so the fold now rebuilds it from the paths this tick still monitors. Reproduced: with `/data/old` and `/data/keep` on one device, `/data/old` leaving while `/data/keep`'s `statfs` fails published `Disk space critically low on /data/old` for an unmonitored path on every failing tick.
+- **Role attribution no longer narrows on a carried tick (R5-1).** `rolesByPath` keeps a set per path instead of last-write-wins, so one path targeted under two roles (`--workspace /tmp`) reports both roles on sampled _and_ carried ticks. Reproduced: `['workspace','tmpdir']` collapsed to `['workspace']`.
+- **Carried inode figures carry their own reading time (R5-2).** A new optional `inodesSampledAtMs` stays at the original inode reading when a tick re-reads bytes but carries inode counts, and both copied surfaces annotate it. The warning half of the carry is now witnessed too: narrowing `carryInodes` to `critical` reds the warning row.
+- **A tick that carried every device is distinguishable from a fresh sample (R5-3).** A new optional `tickSampledAtMs` records the latest attempt even when every probe fails; the card and the toolbar export both print `no reading since … last attempt …` and mark carried rows against that clock. Reproduced: six hours after total probe failure the copied text was byte-identical to a fresh complete sample.
+- **An incomplete alert-level tick cannot displace an unverified critical row (R5-4).** Suppression is now severity-aware: a complete sample re-derives every disk row, while an incomplete one only displaces cached rows it is at least as severe as. Reproduced: a partial `warning` reading used to drop a cached `daemon_disk_critical` and downgrade the badge from Error to Warning. The `isDiskIssueCode` and load `enabled === true` conjuncts now have dedicated arms.
+- **Fixtures match what the producer emits (R5-5).** The stale full report paired with a `daemon_disk_low` row now carries a warning-level snapshot; the "no disk monitor" arm omits `runtime.diskSpace` entirely instead of inventing `enabled: false`; two monitor-suite comments were reworded to match their fixtures.
+- **Formatter claims narrowed and pinned (R5-6).** The compact formatter covers the strip, card, Runtime row and card copy — not the toolbar export, which deliberately prints IEC binary units. A cross-surface arm pins that divergence, and reverting the export to compact units reds it.
+- **Documented evidence made consistent (R5-7).** The round-3 mutation note is scoped to its own fixture, the status line covers rounds 2–6, the inode-carry predicate is stated as `hasInodes` actually applies it, the round-4 deferral claim is removed, and the Chinese mechanism clause is restored.
+- **Deferred probe closed.** The injected-bridge arm no longer claims the admission load check executes (an injected bridge bypasses total admission); a new arm captures the predicate `createServeApp` installs on the internally-created bridge and runs it under the same critical disk snapshot.
+
+### Round-6 validation counts
+
+- `disk-space-monitor.test.ts`: 30 tests (adds carried `probePath` rename, multi-role retention, inode stamp at warning and critical, and the attempt clock on a fully failing tick).
+- `daemon-disk-copy.test.ts`: 7 tests (adds the all-carried header/row marker and the carried-inode marker).
+- `daemon-status-export.test.ts`: 14 tests (adds carried/stalled annotations and the IEC-vs-compact cross-surface pin).
+- `DaemonStatusDialog.freshness.test.tsx`: 11 tests (adds incomplete-warning retention, non-disk dedupe, and the disabled-load export drop).
+- `server-default-bridge-wiring.test.ts`: 22 tests (adds the real admission-predicate arm).
+- CLI totals 132 tests across 5 files; Web Shell 236 tests across 10 files; SDK public-surface 35 tests. Full workspace build, full monorepo typecheck, Prettier, ESLint, oxlint and the TS file-size ratchet all pass; the diff-scoped test-size gate reports no RED.
+- Production mutation matrix: 15/15 guards killed with byte-exact restoration (carried `probePath`, role accumulation, inode stamp, `carryInodes` warning half, attempt-clock publication, card header/row/inode markers, export carried/stalled/inode markers, export IEC units, severity-aware retention, `isDiskIssueCode` conjunct, export retention severity, load `enabled` conjunct).
 
 ## Open Questions
 

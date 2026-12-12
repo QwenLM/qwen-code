@@ -10,6 +10,7 @@ import {
   formatDaemonDiagnosticsSummary,
   redactDiagnosticText,
 } from './daemon-status-export';
+import { formatDiskDiagnosticsText } from './daemon-disk-copy';
 
 function makeSummaryReport(
   overrides: Partial<DaemonStatusReport> = {},
@@ -1504,5 +1505,124 @@ describe('daemon-status-export', () => {
       'Level: critical | mounts=1 (partial sample)',
     );
     expect(partialText).toContain('/home/dev [critical]');
+  });
+
+  it('annotates carried disk readings so the export agrees with the card about freshness', () => {
+    const GIB = 1024 ** 3;
+    const base = makeSummaryReport();
+    const mount = {
+      deviceKey: 'dev:1',
+      probePath: '/home/dev',
+      paths: ['/home/dev/.qwen'],
+      roles: ['qwen_home'],
+      level: 'warning' as const,
+      reason: 'bytes' as const,
+      freeBytes: 2 * GIB,
+      totalBytes: 100 * GIB,
+      freeRatio: 0.02,
+      freeInodes: 400_000,
+      totalInodes: 2_000_000,
+      freeInodeRatio: 0.2,
+      warnEnterBytes: 5 * GIB,
+      warnExitBytes: 6 * GIB,
+      critEnterBytes: 1 * GIB,
+      critExitBytes: 1.5 * GIB,
+      warnEnterInodes: 50_000,
+      warnExitInodes: 60_000,
+      critEnterInodes: 10_000,
+      critExitInodes: 15_000,
+      sampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+      inodesSampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+    };
+    const withDisk = (disk: Record<string, unknown>) =>
+      makeSummaryReport({
+        runtime: { ...base.runtime, diskSpace: disk as never },
+      });
+    const render = (disk: Record<string, unknown>) =>
+      formatDaemonDiagnosticsSummary({
+        report: withDisk(disk),
+        effectiveStatus: 'warning',
+        issues: [],
+      });
+
+    // A tick after a completed sample where this device's probe failed.
+    const carried = render({
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+      tickSampledAtMs: Date.parse('2026-12-10T10:00:29.000Z'),
+      mounts: [mount],
+    });
+    expect(carried).toContain(
+      'Level: warning | mounts=1 (no reading since 2026-12-10T09:59:59.000Z; last attempt 2026-12-10T10:00:29.000Z)',
+    );
+    expect(carried).toContain(
+      '/home/dev [warning] [last real reading 2026-12-10T09:59:59.000Z]',
+    );
+
+    // Bytes re-read, inode figures carried: only the inode segment is stale.
+    const inodeCarried = render({
+      enabled: true,
+      level: 'warning',
+      sampledAtMs: Date.parse('2026-12-10T10:00:29.000Z'),
+      tickSampledAtMs: Date.parse('2026-12-10T10:00:29.000Z'),
+      mounts: [
+        {
+          ...mount,
+          sampledAtMs: Date.parse('2026-12-10T10:00:29.000Z'),
+        },
+      ],
+    });
+    expect(inodeCarried).toContain(
+      '[inodes last read 2026-12-10T09:59:59.000Z]',
+    );
+    expect(inodeCarried).not.toContain('last real reading');
+    expect(inodeCarried).toContain('Level: warning | mounts=1\n');
+  });
+
+  it('keeps IEC binary units for disk figures while the card copy stays compact', () => {
+    const GIB = 1024 ** 3;
+    const base = makeSummaryReport();
+    const snapshot = {
+      enabled: true,
+      level: 'warning' as const,
+      sampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+      mounts: [
+        {
+          deviceKey: 'dev:1',
+          probePath: '/home/dev',
+          paths: ['/home/dev/.qwen'],
+          roles: ['qwen_home'],
+          level: 'warning' as const,
+          reason: 'bytes' as const,
+          freeBytes: 2.1 * GIB,
+          totalBytes: 100 * GIB,
+          freeRatio: 0.021,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 5 * GIB,
+          warnExitBytes: 6 * GIB,
+          critEnterBytes: 1 * GIB,
+          critExitBytes: 1.5 * GIB,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    };
+    const exported = formatDaemonDiagnosticsSummary({
+      report: makeSummaryReport({
+        runtime: { ...base.runtime, diskSpace: snapshot },
+      }),
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    // Deliberate divergence: the toolbar export prints IEC units for every
+    // figure, the card copy prints the compact alert presentation.
+    expect(exported).toContain('free=2.10 GiB / 100.00 GiB');
+    expect(formatDiskDiagnosticsText(snapshot)).toContain('2.1 GB / 100.0 GB');
+    expect(exported).not.toContain('2.1 GB / 100.0 GB');
   });
 });
