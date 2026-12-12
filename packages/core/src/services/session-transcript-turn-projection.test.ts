@@ -1434,10 +1434,33 @@ describe('session-transcript-turn-projection', () => {
       proc.kill = () => true;
       queueMicrotask(() => {
         proc.stdout.write(
-          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
+          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true, projection: 'compact-turn-v2' })}\n`,
         );
         proc.stdout.write(
-          `0\t0\t${JSON.stringify([[baseSizeBeforeCrash, Buffer.byteLength(crashLine1), JSON.parse(crashLine1)]])}\n`,
+          `#proj\t${JSON.stringify({
+            version: 1,
+            status: 'ok',
+            startTimeCandidates: [],
+            baseLeaf: 'crash-u1',
+            anchorLeaf: null,
+            anchorDepth: 0,
+            baseReplayLength: 22,
+            replayLength: 22,
+            physicalRecordCount: 22,
+            deltaPhysicalCount: 1,
+            events: [
+              [
+                'u',
+                baseSizeBeforeCrash,
+                Buffer.byteLength(crashLine1),
+                21,
+                21,
+                JSON.parse(crashLine1),
+              ],
+            ],
+            hooks: [],
+            bloom: null,
+          })}\n`,
         );
         proc.stdout.end();
         proc.stderr.end();

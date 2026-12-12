@@ -203,6 +203,164 @@ export function decodeProjectionUuidBloom(
   return { buffer, hashes, count };
 }
 
+const HEX_BYTE_STRINGS: readonly string[] = Array.from(
+  { length: 256 },
+  (_, i) => i.toString(16).padStart(2, '0'),
+);
+
+function readVarintSafeInt(
+  buf: Buffer,
+  cursor: { pos: number },
+): number | undefined {
+  let value = 0;
+  let multiplier = 1;
+  for (let i = 0; i < 8; i += 1) {
+    if (cursor.pos >= buf.length) return undefined;
+    const byte = buf[cursor.pos++]!;
+    value += (byte & 0x7f) * multiplier;
+    if (!Number.isSafeInteger(value)) return undefined;
+    if ((byte & 0x80) === 0) return value;
+    multiplier *= 128;
+  }
+  return undefined;
+}
+
+function decodeCanonicalBase64(b64: string): Buffer | undefined {
+  if (b64.length === 0) return Buffer.alloc(0);
+  if (b64.length % 4 !== 0) return undefined;
+  const buf = Buffer.from(b64, 'base64');
+  if (buf.toString('base64') !== b64) return undefined;
+  return buf;
+}
+
+function formatUuid16(buf: Buffer, o: number): string {
+  return (
+    HEX_BYTE_STRINGS[buf[o]!]! +
+    HEX_BYTE_STRINGS[buf[o + 1]!]! +
+    HEX_BYTE_STRINGS[buf[o + 2]!]! +
+    HEX_BYTE_STRINGS[buf[o + 3]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 4]!]! +
+    HEX_BYTE_STRINGS[buf[o + 5]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 6]!]! +
+    HEX_BYTE_STRINGS[buf[o + 7]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 8]!]! +
+    HEX_BYTE_STRINGS[buf[o + 9]!]! +
+    '-' +
+    HEX_BYTE_STRINGS[buf[o + 10]!]! +
+    HEX_BYTE_STRINGS[buf[o + 11]!]! +
+    HEX_BYTE_STRINGS[buf[o + 12]!]! +
+    HEX_BYTE_STRINGS[buf[o + 13]!]! +
+    HEX_BYTE_STRINGS[buf[o + 14]!]! +
+    HEX_BYTE_STRINGS[buf[o + 15]!]!
+  );
+}
+
+function decodePackedHookGroup(
+  packedB64: string,
+  minOffset: number,
+  snapshotSize: number,
+  minSeq: number,
+  maxSeq: number,
+): CompactProjectionHookRecord[] | undefined {
+  const buf = decodeCanonicalBase64(packedB64);
+  if (!buf || buf.length === 0) return undefined;
+  const cursor = { pos: 0 };
+  const out: CompactProjectionHookRecord[] = [];
+  let prevOffset = 0;
+  let prevSeq = 0;
+  let first = true;
+  while (cursor.pos < buf.length) {
+    const tag = buf[cursor.pos++]!;
+    let uuid: string;
+    if (tag === 0) {
+      if (cursor.pos + 16 > buf.length) return undefined;
+      uuid = formatUuid16(buf, cursor.pos);
+      cursor.pos += 16;
+    } else if (tag === 1) {
+      const byteLen = readVarintSafeInt(buf, cursor);
+      if (
+        byteLen === undefined ||
+        byteLen === 0 ||
+        cursor.pos + byteLen > buf.length
+      ) {
+        return undefined;
+      }
+      uuid = buf.subarray(cursor.pos, cursor.pos + byteLen).toString('utf8');
+      cursor.pos += byteLen;
+    } else {
+      return undefined;
+    }
+    const deltaOff = readVarintSafeInt(buf, cursor);
+    const length = readVarintSafeInt(buf, cursor);
+    const deltaSeq = readVarintSafeInt(buf, cursor);
+    if (
+      deltaOff === undefined ||
+      length === undefined ||
+      length === 0 ||
+      deltaSeq === undefined
+    ) {
+      return undefined;
+    }
+    const offset = first ? deltaOff : prevOffset + deltaOff;
+    const sequence = first ? deltaSeq : prevSeq + deltaSeq;
+    if (
+      !Number.isSafeInteger(offset) ||
+      !Number.isSafeInteger(sequence) ||
+      offset < minOffset ||
+      offset + length > snapshotSize ||
+      sequence < minSeq ||
+      sequence >= maxSeq ||
+      (!first && sequence <= prevSeq)
+    ) {
+      return undefined;
+    }
+    out.push({
+      uuid,
+      segments: [{ offset, length, sequence, fragmentIndex: 0 }],
+    });
+    prevOffset = offset;
+    prevSeq = sequence;
+    first = false;
+  }
+  return out;
+}
+
+function applyBloomDeltaBits(
+  baseBloom: PromptUuidBloomState,
+  deltaBitsB64: string,
+  hashes: number,
+  expectedCount: number,
+): PromptUuidBloomState | undefined {
+  if (
+    hashes !== baseBloom.hashes ||
+    !isNonNegativeInt(expectedCount) ||
+    expectedCount > PROJECTION_UUID_BLOOM_MAX_ITEMS ||
+    expectedCount * 12 > baseBloom.buffer.length * 8
+  ) {
+    return undefined;
+  }
+  const buf = decodeCanonicalBase64(deltaBitsB64);
+  if (!buf) return undefined;
+  const nextBuffer = Buffer.from(baseBloom.buffer);
+  const totalBits = nextBuffer.length << 3;
+  const cursor = { pos: 0 };
+  let prevBit = 0;
+  let first = true;
+  while (cursor.pos < buf.length) {
+    const delta = readVarintSafeInt(buf, cursor);
+    if (delta === undefined || (!first && delta === 0)) return undefined;
+    const bit = first ? delta : prevBit + delta;
+    if (!Number.isSafeInteger(bit) || bit >= totalBits) return undefined;
+    nextBuffer[bit >>> 3]! |= 1 << (bit & 7);
+    prevBit = bit;
+    first = false;
+  }
+  return { buffer: nextBuffer, hashes, count: expectedCount };
+}
+
 interface CompactProjectionHookRecord {
   readonly uuid: string;
   readonly segments: readonly PersistedRecordSegment[];
@@ -1729,6 +1887,14 @@ async function tryExtendCompactTurnHookProjection(params: {
       acc.rawStartTime ??= record.timestamp;
     }
 
+    return applyTurnRecord(record, segment, position);
+  };
+
+  const applyTurnRecord = (
+    record: ChatRecord,
+    segment: PersistedRecordSegment,
+    position: number,
+  ): boolean => {
     const classified = classifyCompactTurnRecord(record, sessionId);
 
     if (classified.turnHint.turnPromptId) {
@@ -1827,10 +1993,15 @@ async function tryExtendCompactTurnHookProjection(params: {
       verifiedBase?.kind === 'chunk_only');
   const rustAttemptEligible = rustDeltaEligible && hasPruneTranscriptHelper();
 
+  let collapsedBloomResolved = false;
+  let collapsedBloom: PromptUuidBloomState | undefined;
+
   let rustResult:
     | Awaited<ReturnType<typeof tryRunRustTranscriptIndexPass>>
     | undefined;
   if (rustAttemptEligible) {
+    const encodedBaseBloom = baseBloom && encodeProjectionUuidBloom(baseBloom);
+    if (!isCold && !encodedBaseBloom) return undefined;
     const passAbort = new AbortController();
     const onParentAbort = () => passAbort.abort(signal?.reason);
     if (signal) {
@@ -1840,6 +2011,21 @@ async function tryExtendCompactTurnHookProjection(params: {
         signal.addEventListener('abort', onParentAbort, { once: true });
       }
     }
+    const basePhysicalCount = base?.physicalRecordCount ?? 0;
+    const initialStateJson =
+      !isCold && encodedBaseBloom
+        ? JSON.stringify({
+            version: 1,
+            baseLeaf: initialBaseLeaf,
+            anchorLeaf: initialAnchorLeaf ?? null,
+            anchorDepth: initialAnchorDepth,
+            baseReplayLength: (base?.replayLength ?? 0) - initialAnchorDepth,
+            replayLength: base?.replayLength ?? 0,
+            physicalRecordCount: basePhysicalCount,
+            hasRawStartTime: base?.rawStartTime !== undefined,
+            bloom: encodedBaseBloom,
+          })
+        : undefined;
     try {
       rustResult = await tryRunRustTranscriptIndexPass({
         filePath,
@@ -1849,19 +2035,287 @@ async function tryExtendCompactTurnHookProjection(params: {
         verifiedBase,
         chunkOnly: true,
         compactTurnProjection: true,
+        collapseTurnProjection: true,
+        expectedSessionId: sessionId,
+        initialStateJson,
         verifySnapshotStable,
         signal: passAbort.signal,
         afterUnit,
         onLine: (text, offset, length) => {
           processTrimmedLine(text, offset, length);
         },
-        onRecord: (value, offset, length) => {
-          const ok = processRecordValue(value, offset, length);
-          if (!ok) {
-            passAbort.abort();
-            return false;
+        onCollapsedProjection: async (rawJson) => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(rawJson);
+          } catch {
+            throw new Error('invalid collapsed turn projection JSON');
           }
-          return true;
+          if (!isObjectRecord(parsed) || parsed['version'] !== 1) {
+            throw new Error('invalid collapsed turn projection envelope');
+          }
+          if (parsed['status'] === 'fallback') {
+            acc.failedClosed = true;
+            passAbort.abort();
+            return;
+          }
+          if (parsed['status'] !== 'ok') {
+            throw new Error('invalid collapsed turn projection status');
+          }
+
+          if (heapBudgets && createTooLargeError) {
+            const heapGrowth =
+              process.memoryUsage().heapUsed - buildHeapUsedStart;
+            if (heapGrowth > heapBudgets.maxHeapGrowthBytes) {
+              tooLargeError = createTooLargeError(
+                heapGrowth,
+                heapBudgets.maxHeapGrowthBytes,
+                true,
+              );
+              passAbort.abort();
+              return;
+            }
+          }
+
+          const startTimeCandidates = parsed['startTimeCandidates'];
+          const nextBaseLeaf = parsed['baseLeaf'];
+          const nextAnchorLeaf = parsed['anchorLeaf'];
+          const nextAnchorDepth = parsed['anchorDepth'];
+          const nextBaseReplayLength = parsed['baseReplayLength'];
+          const nextReplayLength = parsed['replayLength'];
+          const nextPhysicalCount = parsed['physicalRecordCount'];
+          const deltaPhysicalCount = parsed['deltaPhysicalCount'];
+          const events = parsed['events'];
+          const hooks = parsed['hooks'];
+          const rawBloom = parsed['bloom'];
+
+          if (
+            !Array.isArray(startTimeCandidates) ||
+            !startTimeCandidates.every((s) => typeof s === 'string') ||
+            typeof nextBaseLeaf !== 'string' ||
+            (nextAnchorLeaf !== null &&
+              (typeof nextAnchorLeaf !== 'string' ||
+                nextAnchorLeaf.length === 0)) ||
+            !isNonNegativeInt(nextAnchorDepth) ||
+            !isNonNegativeInt(nextBaseReplayLength) ||
+            !isNonNegativeInt(nextReplayLength) ||
+            !isNonNegativeInt(nextPhysicalCount) ||
+            !isNonNegativeInt(deltaPhysicalCount) ||
+            nextPhysicalCount !== basePhysicalCount + deltaPhysicalCount ||
+            nextReplayLength > nextPhysicalCount ||
+            nextBaseReplayLength + nextAnchorDepth !== nextReplayLength ||
+            (nextAnchorLeaf === null) !== (nextAnchorDepth === 0) ||
+            (!nextBaseLeaf && !nextAnchorLeaf) ||
+            deltaPhysicalCount > deltaBytes ||
+            !Array.isArray(events) ||
+            !Array.isArray(hooks)
+          ) {
+            throw new Error('invalid collapsed turn projection fields');
+          }
+          if (isCold && nextReplayLength === 0) {
+            acc.failedClosed = true;
+            passAbort.abort();
+            return;
+          }
+
+          if (acc.rawStartTime === undefined) {
+            for (const ts of startTimeCandidates) {
+              if (Number.isFinite(new Date(ts).getTime())) {
+                acc.rawStartTime = ts;
+                break;
+              }
+            }
+          }
+
+          for (const ev of events) {
+            if (!Array.isArray(ev) || ev.length < 2) {
+              throw new Error('invalid collapsed event');
+            }
+            const tag = ev[0];
+            if (tag === 'u') {
+              if (ev.length !== 6) {
+                throw new Error('invalid collapsed user event');
+              }
+              const [, evOff, evLen, evSeq, evPos, rawUser] = ev;
+              if (
+                !isNonNegativeInt(evOff) ||
+                evOff < baseSnapshotSize ||
+                !isNonNegativeInt(evLen) ||
+                evLen === 0 ||
+                evOff + evLen > snapshotSize ||
+                !isNonNegativeInt(evSeq) ||
+                evSeq < basePhysicalCount ||
+                evSeq >= nextPhysicalCount ||
+                !isNonNegativeInt(evPos) ||
+                evPos >= nextReplayLength
+              ) {
+                throw new Error('invalid collapsed user event bounds');
+              }
+              const validated = validateTranscriptRecord(rawUser).record;
+              if (
+                validated?.type !== 'user' ||
+                validated.sessionId !== sessionId
+              ) {
+                throw new Error('invalid collapsed user record');
+              }
+              const record = validated as unknown as ChatRecord;
+              const segment: PersistedRecordSegment = {
+                offset: evOff,
+                length: evLen,
+                sequence: evSeq,
+                fragmentIndex: 0,
+              };
+              applyTurnRecord(record, segment, evPos);
+            } else if (tag === 'a') {
+              if (ev.length !== 6) {
+                throw new Error('invalid collapsed assistant event');
+              }
+              const [, evOff, evLen, evSeq, asstUuid, isRealtime] = ev;
+              if (
+                !isNonNegativeInt(evOff) ||
+                evOff < baseSnapshotSize ||
+                !isNonNegativeInt(evLen) ||
+                evLen === 0 ||
+                evOff + evLen > snapshotSize ||
+                !isNonNegativeInt(evSeq) ||
+                evSeq < basePhysicalCount ||
+                evSeq >= nextPhysicalCount ||
+                !isNonEmptyString(asstUuid) ||
+                (isRealtime !== 0 && isRealtime !== 1)
+              ) {
+                throw new Error('invalid collapsed assistant event bounds');
+              }
+              const targetIdx =
+                isRealtime === 1
+                  ? acc.currentRealtimeTurnIndex
+                  : acc.currentPromptTurnIndex;
+              if (targetIdx !== undefined) {
+                const targetTurn = ensureMutableTurn(targetIdx);
+                targetTurn.finalAssistantRecordId = asstUuid;
+                targetTurn.finalAssistantSegments = [
+                  {
+                    offset: evOff,
+                    length: evLen,
+                    sequence: evSeq,
+                    fragmentIndex: 0,
+                  },
+                ];
+              }
+            } else if (tag === 'tr') {
+              if (ev.length !== 2 || !isNonEmptyString(ev[1])) {
+                throw new Error('invalid collapsed turn_result event');
+              }
+              if (acc.currentPromptTurnIndex !== undefined) {
+                const targetTurn = ensureMutableTurn(
+                  acc.currentPromptTurnIndex,
+                );
+                targetTurn.promptId ??= ev[1];
+                acc.currentPromptTurnIndex = undefined;
+              }
+            } else {
+              throw new Error('unknown collapsed event tag');
+            }
+          }
+
+          for (const group of hooks) {
+            if (
+              !Array.isArray(group) ||
+              group.length !== 2 ||
+              !isNonEmptyString(group[0]) ||
+              typeof group[1] !== 'string'
+            ) {
+              throw new Error('invalid collapsed hook group');
+            }
+            const [pid, packedB64] = group;
+            const decoded = decodePackedHookGroup(
+              packedB64,
+              baseSnapshotSize,
+              snapshotSize,
+              basePhysicalCount,
+              nextPhysicalCount,
+            );
+            if (!decoded) {
+              throw new Error('invalid collapsed packed hook records');
+            }
+            let list: CompactProjectionHookRecord[];
+            if (acc.clonedHookGroups.has(pid)) {
+              list = acc.hookRecordsByPromptId.get(
+                pid,
+              ) as CompactProjectionHookRecord[];
+            } else {
+              list = [...(acc.hookRecordsByPromptId.get(pid) ?? [])];
+              acc.hookRecordsByPromptId.set(pid, list);
+              acc.clonedHookGroups.add(pid);
+            }
+            for (const item of decoded) {
+              list.push(item);
+            }
+          }
+
+          if (rawBloom === null) {
+            collapsedBloom = undefined;
+            collapsedBloomResolved = true;
+          } else if (isObjectRecord(rawBloom)) {
+            const mode = rawBloom['mode'];
+            const bits = rawBloom['bits'];
+            const hashes = rawBloom['hashes'];
+            const count = rawBloom['count'];
+            if (mode === 'full') {
+              if (
+                typeof bits !== 'string' ||
+                !isNonNegativeInt(count) ||
+                count !== (baseBloom?.count ?? 0) + deltaPhysicalCount
+              ) {
+                throw new Error('invalid full bloom metadata');
+              }
+              const decodedBloom = decodeProjectionUuidBloom({
+                bits,
+                hashes,
+                count,
+              });
+              if (!decodedBloom) {
+                throw new Error('invalid full bloom payload');
+              }
+              collapsedBloom = decodedBloom;
+              collapsedBloomResolved = true;
+            } else if (mode === 'delta_bits') {
+              if (
+                isCold ||
+                !baseBloom ||
+                typeof bits !== 'string' ||
+                typeof hashes !== 'number' ||
+                !isNonNegativeInt(count) ||
+                count !== baseBloom.count + deltaPhysicalCount
+              ) {
+                throw new Error('invalid delta_bits bloom metadata');
+              }
+              const updatedBloom = applyBloomDeltaBits(
+                baseBloom,
+                bits,
+                hashes,
+                count,
+              );
+              if (!updatedBloom) {
+                throw new Error('invalid delta_bits bloom payload');
+              }
+              collapsedBloom = updatedBloom;
+              collapsedBloomResolved = true;
+            } else {
+              throw new Error('unknown collapsed bloom mode');
+            }
+          } else {
+            throw new Error('invalid collapsed bloom field');
+          }
+
+          acc.baseLeaf = nextBaseLeaf;
+          acc.anchorLeaf = nextAnchorLeaf ?? undefined;
+          acc.anchorDepth = nextAnchorDepth;
+          acc.baseReplayLength = nextBaseReplayLength;
+          acc.replayLength = nextReplayLength;
+          acc.physicalRecordCount = nextPhysicalCount;
+          acc.deltaRecords = deltaPhysicalCount;
+
+          await afterUnit(deltaBytes, passAbort.signal);
         },
       });
     } catch (error) {
@@ -1900,6 +2354,8 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
     if (rustDeltaEligible) {
       acc = createDeltaAcc();
+      collapsedBloomResolved = false;
+      collapsedBloom = undefined;
       tooLargeError = undefined;
     }
     const deltaHasher = new TranscriptDeltaHasher(verifiedBase);
@@ -1921,11 +2377,13 @@ async function tryExtendCompactTurnHookProjection(params: {
   }
 
   const snapshotStable = await verifySnapshotStable();
-  const nextBloom = isCold
-    ? buildProjectionUuidBloom(acc.deltaSeenUuids, acc.physicalRecordCount)
-    : acc.bloom && encodeProjectionUuidBloom(acc.bloom)
-      ? acc.bloom
-      : undefined;
+  const nextBloom = collapsedBloomResolved
+    ? collapsedBloom
+    : isCold
+      ? buildProjectionUuidBloom(acc.deltaSeenUuids, acc.physicalRecordCount)
+      : acc.bloom && encodeProjectionUuidBloom(acc.bloom)
+        ? acc.bloom
+        : undefined;
   const endsWithNewline = lastByte === 0x0a;
   const nextChunkDigest =
     finalizedHash.chunkState &&

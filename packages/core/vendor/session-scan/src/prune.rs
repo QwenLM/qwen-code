@@ -24,7 +24,7 @@ use crate::sha256::{
     ChunkHashAccumulator, Sha256,
 };
 
-const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
+pub(crate) const PRUNE_READ_BUF_SIZE: usize = 64 * 1024;
 const PRUNE_CHUNK_FLUSH_BYTES: usize = 128 * 1024;
 #[cfg(unix)]
 const PRUNE_CHANNEL_BOUND: usize = 4;
@@ -244,7 +244,7 @@ fn p_prune_inline_data(obj: &[u8], out: &mut Vec<u8>) -> Option<()> {
 
 // Conservative check for long (>256B) JSON strings: returns true only when an
 // unmistakable non-whitespace visible ASCII byte (outside escape sequences) is present.
-fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
+pub(crate) fn p_long_json_str_clearly_non_blank(val: &[u8]) -> bool {
     if val.len() < 2 || val[0] != b'"' {
         return false;
     }
@@ -558,7 +558,7 @@ fn p_prune_selected_members(
     Some(())
 }
 
-fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
+pub(crate) fn prune_compact_turn_line(line: &[u8], out: &mut Vec<u8>) -> bool {
     let mut members = Vec::new();
     if p_parse_object_members(line, &mut members).is_none() {
         return false;
@@ -874,7 +874,7 @@ fn write_prune_header<W: Write>(
     }
 }
 
-fn write_prune_hash_trailer<W: Write>(
+pub(crate) fn write_prune_hash_trailer<W: Write>(
     out: &mut W,
     linear: Option<&Sha256>,
     chunk_size: u64,
@@ -1131,7 +1131,7 @@ fn execute_prune_hash_task(
 }
 
 #[cfg(unix)]
-fn split_block_lines_on_64k_grid(
+pub(crate) fn split_block_lines_on_64k_grid(
     raw: &[u8],
     scan_start: u64,
     block_offset: u64,

@@ -994,6 +994,7 @@ export interface RustPrunedTranscriptMeta {
   bytesRead: number;
   endsWithNewline: boolean;
   hash?: RustPrunedTranscriptHashMeta;
+  collapsedFallback?: boolean;
 }
 
 export interface RustPruneTranscriptOptions {
@@ -1006,6 +1007,10 @@ export interface RustPruneTranscriptOptions {
   emitHash?: boolean;
   chunkOnly?: boolean;
   compactTurnProjection?: boolean;
+  collapseTurnProjection?: boolean;
+  expectedSessionId?: string;
+  initialStateJson?: string;
+  onCollapsedProjection?: (rawJson: string) => void | Promise<void>;
   chunkSize?: number;
   initialLinearMidstate?: string;
   initialTailMidstate?: string;
@@ -1292,19 +1297,23 @@ function parseLineTooLargeStderr(stderr: string): number | undefined {
 function parsePruneHeader(
   line: string,
   compactTurnProjection: boolean,
+  collapseTurnProjection: boolean,
 ): RustPrunedTranscriptMeta | undefined {
   try {
     const parsed = JSON.parse(line) as Record<string, unknown>;
     const projection = parsed['projection'];
+    const expectedProjection = collapseTurnProjection
+      ? 'compact-turn-v2'
+      : compactTurnProjection
+        ? 'compact-turn-v1'
+        : undefined;
     if (
       parsed['version'] !== 1 ||
       typeof parsed['bytesRead'] !== 'number' ||
       !Number.isSafeInteger(parsed['bytesRead']) ||
       parsed['bytesRead'] < 0 ||
       typeof parsed['endsWithNewline'] !== 'boolean' ||
-      (compactTurnProjection
-        ? projection !== 'compact-turn-v1'
-        : projection !== undefined)
+      projection !== expectedProjection
     ) {
       return undefined;
     }
@@ -1336,6 +1345,12 @@ export async function forEachPrunedTranscriptLine(
   ) {
     return undefined;
   }
+  if (
+    options.collapseTurnProjection &&
+    (!options.compactTurnProjection || !options.expectedSessionId)
+  ) {
+    return undefined;
+  }
   const binary = resolveSessionScanner();
   if (!binary) return undefined;
 
@@ -1354,6 +1369,19 @@ export async function forEachPrunedTranscriptLine(
   }
   if (options.compactTurnProjection) {
     args.push('--compact-turn-projection');
+  }
+  const hasStdinState =
+    options.collapseTurnProjection === true &&
+    options.initialStateJson !== undefined;
+  if (options.collapseTurnProjection) {
+    args.push(
+      '--collapse-turn-projection',
+      '--expected-session-id',
+      options.expectedSessionId!,
+    );
+    if (hasStdinState) {
+      args.push('--initial-state-stdin');
+    }
   }
   if (options.emitHash) {
     args.push('--emit-hash');
@@ -1374,7 +1402,7 @@ export async function forEachPrunedTranscriptLine(
   let child: ReturnType<SessionScannerSpawn>;
   try {
     child = spawnImpl(binary, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: [hasStdinState ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     });
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code as
@@ -1390,6 +1418,13 @@ export async function forEachPrunedTranscriptLine(
       consecutiveSigkillCounts.delete(binary);
     }
     return undefined;
+  }
+
+  if (hasStdinState && child.stdin) {
+    child.stdin.on('error', () => {
+      // Ignore EPIPE when the helper exits early on fail-closed or error.
+    });
+    child.stdin.end(`${options.initialStateJson}\n`);
   }
 
   const stdout = child.stdout;
@@ -1495,6 +1530,8 @@ export async function forEachPrunedTranscriptLine(
 
   let meta: RustPrunedTranscriptMeta | undefined;
   let hashMeta: RustPrunedTranscriptHashMeta | undefined;
+  let sawCollapsedProjection = false;
+  let collapsedFallback = false;
   let protocolError = false;
   let sawStdout = false;
   let callbackError: unknown;
@@ -1503,7 +1540,11 @@ export async function forEachPrunedTranscriptLine(
 
   const handleRecordLine = async (rawLine: string): Promise<void> => {
     if (meta === undefined) {
-      meta = parsePruneHeader(rawLine, options.compactTurnProjection === true);
+      meta = parsePruneHeader(
+        rawLine,
+        options.compactTurnProjection === true,
+        options.collapseTurnProjection === true,
+      );
       if (!meta) {
         protocolError = true;
         abandonChild();
@@ -1520,8 +1561,32 @@ export async function forEachPrunedTranscriptLine(
       abandonChild();
       return;
     }
+    if (rawLine.startsWith('#proj\t')) {
+      if (options.collapseTurnProjection !== true || sawCollapsedProjection) {
+        debugLogger.debug(
+          `prune-transcript protocol error: unexpected or duplicate #proj frame file=${filePath}`,
+        );
+        protocolError = true;
+        abandonChild();
+        return;
+      }
+      sawCollapsedProjection = true;
+      const payload = rawLine.slice('#proj\t'.length);
+      if (payload.length < 128 && payload.includes('"fallback"')) {
+        try {
+          const marker = JSON.parse(payload) as Record<string, unknown>;
+          if (marker['version'] === 1 && marker['status'] === 'fallback') {
+            collapsedFallback = true;
+          }
+        } catch {
+          // Malformed payload is rejected by onCollapsedProjection.
+        }
+      }
+      await options.onCollapsedProjection?.(payload);
+      return;
+    }
     if (rawLine.startsWith('#hash\t')) {
-      if (!options.emitHash) {
+      if (!options.emitHash || collapsedFallback) {
         debugLogger.debug(
           `prune-transcript protocol error: unexpected #hash trailer file=${filePath}`,
         );
@@ -1540,6 +1605,14 @@ export async function forEachPrunedTranscriptLine(
         protocolError = true;
         abandonChild();
       }
+      return;
+    }
+    if (options.collapseTurnProjection) {
+      debugLogger.debug(
+        `prune-transcript protocol error: unexpected record line in collapsed mode file=${filePath}`,
+      );
+      protocolError = true;
+      abandonChild();
       return;
     }
     const t1 = rawLine.indexOf('\t');
@@ -1719,13 +1792,23 @@ export async function forEachPrunedTranscriptLine(
     return undefined;
   }
   consecutiveSigkillCounts.delete(binary);
-  if (options.emitHash && hashMeta === undefined) {
+  if (options.collapseTurnProjection && !sawCollapsedProjection) {
+    debugLogger.debug(
+      `prune-transcript protocol error: missing #proj frame file=${filePath}`,
+    );
+    return undefined;
+  }
+  if (options.emitHash && !collapsedFallback && hashMeta === undefined) {
     debugLogger.debug(
       `prune-transcript protocol error: missing #hash trailer file=${filePath}`,
     );
     return undefined;
   }
-  return hashMeta ? { ...meta, hash: hashMeta } : meta;
+  return {
+    ...meta,
+    ...(hashMeta ? { hash: hashMeta } : {}),
+    ...(collapsedFallback ? { collapsedFallback: true } : {}),
+  };
 }
 
 type CatalogHeadWindowResult =
