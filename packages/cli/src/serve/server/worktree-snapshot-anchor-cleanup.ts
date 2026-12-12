@@ -26,6 +26,7 @@ interface SnapshotAnchorCleanupParams {
   runtimeWorkspaceCwd?: string;
   repoDir?: string;
   expectedRepoCommonDir?: string;
+  repositoryIdentityUnresolved?: boolean;
   withSnapshotConsumers: <T>(
     repoDir: string,
     operation: SnapshotConsumerOperation<T>,
@@ -53,6 +54,7 @@ export async function releaseDetachedSnapshotAnchorsIfUnused(
     runtimeWorkspaceCwd,
     repoDir,
     expectedRepoCommonDir,
+    repositoryIdentityUnresolved,
     withSnapshotConsumers,
     logPreserve,
   } = params;
@@ -124,13 +126,17 @@ export async function releaseDetachedSnapshotAnchorsIfUnused(
         authorizedRepo,
         async (repoCommonDir) => {
           if (
-            expectedRepoCommonDir !== undefined &&
-            repoCommonDir !== expectedRepoCommonDir
+            (repositoryIdentityUnresolved === true &&
+              repoCommonDir !== undefined) ||
+            (expectedRepoCommonDir !== undefined &&
+              repoCommonDir !== expectedRepoCommonDir)
           ) {
             for (const sessionId of sessionIds) {
               logPreserve(
                 sessionId,
-                'snapshot repository identity changed',
+                repositoryIdentityUnresolved
+                  ? 'snapshot repository identity could not be confirmed'
+                  : 'snapshot repository identity changed',
                 'snapshot anchor',
               );
             }

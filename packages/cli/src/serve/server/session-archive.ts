@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { withWorktreeSnapshotAnchorOp , worktreeSnapshotAnchorKey } from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
+import {
+  withWorktreeSnapshotAnchorOp,
+  worktreeSnapshotAnchorKey,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import {
   readCronTasks,
   SessionIdCaseConflictError,
@@ -649,22 +652,31 @@ export async function deleteDaemonSessions(params: {
     {
       repoDir: string | undefined;
       expectedRepoCommonDir: string | undefined;
+      repositoryIdentityUnresolved: boolean;
       sessions: string[];
       releaseLocks: Array<() => void>;
     }
   >();
   const anchorReleaseRepoKeys = new Map<
     string | undefined,
-    Promise<string | undefined>
+    Promise<{ repoCommonDir: string | undefined; unresolved: boolean }>
   >();
   const resolveAnchorReleaseRepoKey = (
     repoDir: string | undefined,
-  ): Promise<string | undefined> => {
+  ): Promise<{ repoCommonDir: string | undefined; unresolved: boolean }> => {
     const authorizedRepo = repoDir ?? runtimeWorkspaceCwd;
-    if (!authorizedRepo) return Promise.resolve(undefined);
+    if (!authorizedRepo) {
+      return Promise.resolve({
+        repoCommonDir: undefined,
+        unresolved: false,
+      });
+    }
     let key = anchorReleaseRepoKeys.get(authorizedRepo);
     if (!key) {
-      key = worktreeSnapshotAnchorKey(authorizedRepo).catch(() => undefined);
+      key = worktreeSnapshotAnchorKey(authorizedRepo).then(
+        (repoCommonDir) => ({ repoCommonDir, unresolved: false }),
+        () => ({ repoCommonDir: undefined, unresolved: true }),
+      );
       anchorReleaseRepoKeys.set(authorizedRepo, key);
     }
     return key;
@@ -698,13 +710,14 @@ export async function deleteDaemonSessions(params: {
       releaseLock?: () => void,
     ): Promise<DeleteOneResult> => {
       if (result.kind !== 'removed') return result;
-      const commonDir = await resolveAnchorReleaseRepoKey(repoDir);
+      const identity = await resolveAnchorReleaseRepoKey(repoDir);
       const repoKey =
-        commonDir ??
+        identity.repoCommonDir ??
         `unresolved:${repoDir ?? runtimeWorkspaceCwd ?? 'unknown'}`;
       const group = anchorReleasesByRepo.get(repoKey) ?? {
         repoDir,
-        expectedRepoCommonDir: commonDir,
+        expectedRepoCommonDir: identity.repoCommonDir,
+        repositoryIdentityUnresolved: identity.unresolved,
         sessions: [],
         releaseLocks: [],
       };
@@ -886,6 +899,7 @@ export async function deleteDaemonSessions(params: {
           runtimeWorkspaceCwd,
           repoDir: group.repoDir,
           expectedRepoCommonDir: group.expectedRepoCommonDir,
+          repositoryIdentityUnresolved: group.repositoryIdentityUnresolved,
           withSnapshotConsumers: coordinator.withSharedAnchorSnapshotConsumers,
           logPreserve: logWorktreeCleanupPreserve,
         }),

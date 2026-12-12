@@ -10,6 +10,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import * as anchorLock from '@qwen-code/qwen-code-core/services/worktree-snapshot-anchor-lock.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
 import {
   createWorkspaceRuntimeSessionService,
@@ -572,5 +573,124 @@ describe('snapshot directory and store availability', () => {
       logPreserve: preserve,
     });
     expect(preserve).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when a grouped repository identity changes', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-identity-'));
+    const original = makeRetentionRepo(root, 'original');
+    const replacement = makeRetentionRepo(root, 'replacement');
+    const expectedCommonDir = await anchorLock.worktreeSnapshotAnchorKey(
+      original.repo,
+    );
+    const sessionId = 'repository-identity';
+    for (const target of [original, replacement]) {
+      execFileSync(
+        'git',
+        [
+          'update-ref',
+          `refs/qwen-worktree-snapshots/${sessionId}`,
+          target.head,
+        ],
+        { cwd: target.repo },
+      );
+    }
+    const preserve = vi.fn();
+    let consumerCalls = 0;
+    const consumers: Parameters<
+      typeof releaseDetachedSnapshotAnchorsIfUnused
+    >[0]['withSnapshotConsumers'] = async (_repoDir, operation) => {
+      consumerCalls += 1;
+      return operation(
+        [],
+        () => true,
+        'git',
+        () => Promise.resolve(false),
+      );
+    };
+    await releaseDetachedSnapshotAnchorsIfUnused({
+      service: original.service,
+      sessionIds: [sessionId],
+      runtimeWorkspaceCwd: replacement.repo,
+      expectedRepoCommonDir: expectedCommonDir,
+      withSnapshotConsumers: consumers,
+      logPreserve: preserve,
+    });
+    expect(consumerCalls).toBe(0);
+    expect(preserve).toHaveBeenCalledWith(
+      sessionId,
+      'snapshot repository identity changed',
+      'snapshot anchor',
+    );
+    for (const target of [original, replacement]) {
+      expect(
+        execFileSync(
+          'git',
+          [
+            'for-each-ref',
+            '--format=%(objectname)',
+            `refs/qwen-worktree-snapshots/${sessionId}`,
+          ],
+          { cwd: target.repo, encoding: 'utf8' },
+        ).trim(),
+      ).toBe(target.head);
+    }
+  });
+
+  it('refuses release for an unresolved repository identity', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-unresolved-id-'));
+    const original = makeRetentionRepo(root, 'original');
+    const replacement = makeRetentionRepo(root, 'replacement');
+    const sessionId = 'unresolved-identity';
+    for (const target of [original, replacement]) {
+      execFileSync(
+        'git',
+        [
+          'update-ref',
+          `refs/qwen-worktree-snapshots/${sessionId}`,
+          target.head,
+        ],
+        { cwd: target.repo },
+      );
+    }
+    const preserve = vi.fn();
+    let consumerCalls = 0;
+    const consumers: Parameters<
+      typeof releaseDetachedSnapshotAnchorsIfUnused
+    >[0]['withSnapshotConsumers'] = async (_repoDir, operation) => {
+      consumerCalls += 1;
+      return operation(
+        [],
+        () => true,
+        'git',
+        () => Promise.resolve(false),
+      );
+    };
+    await releaseDetachedSnapshotAnchorsIfUnused({
+      service: original.service,
+      sessionIds: [sessionId],
+      runtimeWorkspaceCwd: replacement.repo,
+      repositoryIdentityUnresolved: true,
+      withSnapshotConsumers: consumers,
+      logPreserve: preserve,
+    });
+    expect(consumerCalls).toBe(0);
+    expect(preserve).toHaveBeenCalledWith(
+      sessionId,
+      'snapshot repository identity could not be confirmed',
+      'snapshot anchor',
+    );
+    for (const target of [original, replacement]) {
+      expect(
+        execFileSync(
+          'git',
+          [
+            'for-each-ref',
+            '--format=%(objectname)',
+            `refs/qwen-worktree-snapshots/${sessionId}`,
+          ],
+          { cwd: target.repo, encoding: 'utf8' },
+        ).trim(),
+      ).toBe(target.head);
+    }
   });
 });

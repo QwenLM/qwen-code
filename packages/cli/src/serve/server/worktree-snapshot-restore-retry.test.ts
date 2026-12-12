@@ -63,6 +63,7 @@ vi.mock(
         if (ref.includes('/aggregate-')) {
           anchorRestoreFailures.currentRef = ref;
         }
+
         if (
           anchorRestoreFailures.refs.has(ref) &&
           args.includes('update-ref') &&
@@ -213,6 +214,36 @@ describe('pruned ref restoration', () => {
       ).toBe('');
     }
     markWorkspaceSnapshotConsumerHistoryUnavailable(registry);
+    anchorRestoreFailures.refs.add(records[1].ref);
+    const callback = vi.fn(async () => {});
+    const nextFailure = await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      callback,
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    expect(nextFailure).toBeInstanceOf(SnapshotAnchorRestoreError);
+    expect((nextFailure as SnapshotAnchorRestoreError).ref).toBe(
+      records[1].ref,
+    );
+    expect((nextFailure as SnapshotAnchorRestoreError).previousObject).toBe(
+      records[1].previousObject,
+    );
+    expect(callback).not.toHaveBeenCalled();
+    expect(
+      git(target.repo, target.home, 'rev-parse', '--verify', records[0].ref),
+    ).toBe(records[0].previousObject);
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'for-each-ref',
+        '--format=%(objectname)',
+        records[1].ref,
+      ),
+    ).toBe('');
     await withWorkspaceSnapshotConsumers(
       registry,
       target.repo,

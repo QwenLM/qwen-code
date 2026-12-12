@@ -595,7 +595,10 @@ snapshot formats:
 
     Batch releases are grouped within a single request by the resolved Git
     common directory, with unresolved repositories kept separate; this is not
-    an indefinite Git-root cache. Each group shares one consumer operation and
+    an indefinite Git-root cache. If an identity probe fails and a later inner
+    lookup resolves a Git repository, the group stays unresolved rather than
+    treating that repository as authorization for release. Each group shares
+    one consumer operation and
     its directory-list cache with releases for that repository. Ownership locks
     taken by the original per-session cleanup remain held until that group's
     inspection and restoration work completes, and every deferred release runs
