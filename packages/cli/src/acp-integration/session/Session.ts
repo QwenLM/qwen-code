@@ -5032,6 +5032,7 @@ export class Session implements SessionContext {
       | {
           includeDisposed?: boolean;
           includeScheduledTasks?: boolean;
+          ignoreRunningBackgroundShells?: boolean;
         },
   ): ActiveWorkHoldV1[] {
     const includeDisposed =
@@ -5066,7 +5067,10 @@ export class Session implements SessionContext {
       holds.push({ category: 'notification', id: taskId });
     }
     const shellActive =
-      this.config.getBackgroundShellRegistry().hasRunningEntries() ||
+      (!(
+        typeof options === 'object' && options.ignoreRunningBackgroundShells
+      ) &&
+        this.config.getBackgroundShellRegistry().hasRunningEntries()) ||
       this.notificationQueue.some((item) => item.kind === 'shell') ||
       this.currentShellNotificationActive;
     if (shellActive) {

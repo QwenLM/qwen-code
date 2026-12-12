@@ -675,6 +675,7 @@ export const ACTIVE_WORK_STALE_INTERVALS = 3;
 export const ACTIVE_WORK_NOTIFICATION_METHOD =
   'qwen/notify/channel/active-work';
 export const ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM = 'onlyIfUnheld';
+export const ACTIVE_WORK_ALLOW_SHELL_ONLY_HOLDS_PARAM = 'allowShellOnlyHolds';
 /** Bound on the conditional-close round trip. Its own constant rather than the
  *  handshake timeout: this runs on the automatic-cleanup path, where waiting
  *  longer buys nothing — an unanswered request is simply left for the next
