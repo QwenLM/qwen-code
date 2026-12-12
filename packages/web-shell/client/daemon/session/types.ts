@@ -221,6 +221,22 @@ export interface DaemonConnectionState {
    * `session_archived` answer for the session it tried to load.
    */
   sessionArchived?: boolean;
+  /**
+   * True while the connection is parked after the daemon published a
+   * client-initiated `session_closed` (reason `client_close`). That reason is
+   * the daemon's default for programmatic closes, so today the archive,
+   * delete and release routes all publish it; the frame does not carry the
+   * distinction. The reconnect loop stops either way (a retry would
+   * auto-create a session), and a released session reopens from the catalog
+   * as a fresh pane. Other `session_closed` reasons keep the normal
+   * reconnect behavior and never set this. One `client_close` frame is
+   * carved out by cause, not reason: a `session_closed` whose `cause` is
+   * `workspace_runtime_stop` is parked by the runtime-stop branch first, so
+   * a stopped-workspace session reports `runtimeStopped` and never sets
+   * this flag — the branch order, not the reason match, keeps it unset
+   * (pinned in DaemonSessionProvider.test.tsx).
+   */
+  userClosedSession?: boolean;
 }
 
 export interface DaemonReasoningControls {
