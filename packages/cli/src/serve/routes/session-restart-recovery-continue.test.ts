@@ -19,6 +19,7 @@ import {
   type PromptLedgerRecord,
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { DaemonLogger } from '../daemon-logger.js';
+import type { DaemonRestartRecoveryContinueResult } from '@qwen-code/sdk/daemon';
 import {
   RestoreInProgressError,
   SessionArchivingError,
@@ -32,6 +33,19 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../fs/index.js';
+
+// The SDK is a standalone published package and cannot import the bridge, so
+// its `reason` union is a hand-maintained copy. This is the only place both
+// sides are visible: deriving from the error class rather than a named union
+// means widening the producer without the SDK is a compile error here.
+type MirrorMatches<Source, Target> =
+  (<T>() => T extends Source ? 1 : 2) extends <T>() => T extends Target ? 1 : 2
+    ? true
+    : false;
+type FenceReasonMatchesProducer = MirrorMatches<
+  RestoreInProgressError['reason'],
+  NonNullable<DaemonRestartRecoveryContinueResult['reason']>
+>;
 
 const restoreMocks = vi.hoisted(() => ({
   restoreSessionCore: vi.fn(),
@@ -1672,6 +1686,11 @@ describe('POST /sessions/recovery/continue', () => {
       });
       expect(fixture.bridge.continueSession).not.toHaveBeenCalled();
     }
+  });
+
+  it('pins the published reason union to the producer the route forwards', () => {
+    const reasonMatchesProducer: FenceReasonMatchesProducer = true;
+    expect(reasonMatchesProducer).toBe(true);
   });
 
   it('stops after the bounded retry and reports its failure as terminal', async () => {
