@@ -578,11 +578,13 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
-import { resolveMobileMenuAlert } from './components/sidebar/SidebarHealthStrips';
-import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
+import {
+  mobileDrawerBlocksTouchScroll,
+  mobileDrawerKeepsEscape,
+} from './components/sidebar/sidebar-drawer-overlays';
 import {
   isAgentCollaborationEnabledForWorkspace,
   workspaceLabel,
@@ -590,10 +592,8 @@ import {
   workspaceLabelForCwd,
 } from './utils/workspace';
 import { loadReadyWorkspaceSkills } from './daemon/workspace/load-ready-skills';
-import {
-  OVERLOAD_REFUSAL_TTL_MS,
-  useDaemonOverloadPause,
-} from './daemon/workspace/hooks/useDaemonOverloadPause.js';
+import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverloadPause.js';
+import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -4266,41 +4266,14 @@ export function App({
     if (!mobileDrawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      if (isWebTerminalTarget(e)) return;
-      // A pending tool/permission approval owns Escape (it rejects the call),
-      // so don't let the drawer swallow it while a prompt is visible.
-      if (pendingApprovalRef.current) return;
-      // The fullscreen artifact surface owns Escape too (it shrinks back);
-      // a force-hidden drawer must not swallow the key first.
-      if (artifactPanelFullscreenRef.current) return;
-      // An open session action sheet or sidebar dropdown menu portals outside
-      // [data-sidebar-shell] and may leave focus on the underlying trigger, so
-      // let Escape dismiss the overlay first instead of closing the drawer.
-      const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
-      const openOverlaySelector =
-        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]';
       if (
-        document.querySelector(openOverlaySelector) !== null ||
-        (sidebarRoot instanceof ShadowRoot &&
-          sidebarRoot.querySelector(openOverlaySelector) !== null)
-      ) {
-        return;
-      }
-      const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      if (
-        target instanceof Element &&
-        target.closest(
-          '[data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
-        )
-      ) {
-        return;
-      }
-      // Only let an editable element keep Escape for itself when it lives
-      // outside the drawer; the drawer's own search input should still close
-      // the drawer on the first Escape.
-      if (
-        isEditableTarget(target) &&
-        !target?.closest('[data-sidebar-shell]')
+        mobileDrawerKeepsEscape(e, {
+          sidebarRoot: sidebarLayoutRef.current?.getRootNode(),
+          pendingApproval: Boolean(pendingApprovalRef.current),
+          artifactFullscreen: Boolean(artifactPanelFullscreenRef.current),
+          isWebTerminalTarget,
+          isEditableTarget,
+        })
       ) {
         return;
       }
@@ -4311,28 +4284,9 @@ export function App({
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const preventScroll = (e: TouchEvent) => {
-      // Allow native scrolling inside the drawer panel (e.g. the session list).
-      // The dim backdrop also lives under [data-sidebar-shell], so exclude it:
-      // a touchmove starting on the backdrop must still be blocked, otherwise
-      // iOS Safari scrolls the page behind the open drawer.
-      const el = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
-      // Dialogs and dropdown menus portal outside the drawer subtree but stack
-      // above it. They must keep native touch scrolling over the drawer.
-      if (
-        el instanceof Element &&
-        el.closest(
-          '[data-web-shell-dialog], [data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
-        )
-      ) {
-        return;
+      if (mobileDrawerBlocksTouchScroll(e, styles.mobileBackdrop)) {
+        e.preventDefault();
       }
-      if (
-        el?.closest('[data-sidebar-shell]') &&
-        !el.closest(`.${styles.mobileBackdrop}`)
-      ) {
-        return;
-      }
-      e.preventDefault();
     };
     document.addEventListener('touchmove', preventScroll, { passive: false });
     window.addEventListener('keydown', onKey, true);
@@ -11407,76 +11361,6 @@ export function App({
   const sessionLimitScopeRef = useRef<
     { sessionId?: string; workspaceCwd?: string } | undefined
   >(undefined);
-  // Load-admission pause: the proactive poll verdict OR an unexpired
-  // `system_overloaded` refusal. The refusal hint matches the daemon's
-  // Retry-After so the UI never stays paused longer than advised without
-  // poll confirmation.
-  const [overloadRefusal, setOverloadRefusal] = useState<{
-    message: string;
-    expiresAt: number;
-  } | null>(null);
-  const clearOverloadRefusal = useCallback(() => setOverloadRefusal(null), []);
-  const {
-    paused: overloadPaused,
-    pollOverloaded,
-    loadAdmission: pollLoadAdmission,
-    diskSpace: pollDiskSpace,
-    refusalMessage: overloadRefusalMessage,
-  } = useDaemonOverloadPause({
-    enabled: daemonAvailable,
-    refusal: overloadRefusal,
-    onRefusalExpired: clearOverloadRefusal,
-  });
-  const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
-  const overloadDetail =
-    pollOverloaded && pollLoadAdmission
-      ? t('sidebar.overloadDetail', {
-          ratio: pollLoadAdmission.loadRatio.toFixed(2),
-          lag: Math.round(pollLoadAdmission.eventLoopLagP99Ms),
-          reason: pollLoadAdmission.reason ?? 'unknown',
-        })
-      : overloadRefusalMessage;
-  const overloadHintSource: 'poll' | 'refusal' | undefined =
-    pollOverloaded && pollLoadAdmission
-      ? 'poll'
-      : overloadRefusalMessage
-        ? 'refusal'
-        : undefined;
-  // Stable onset announcement for poll-driven overload and disk space alerts:
-  // omits volatile numbers and stays empty on refusal-only pauses where
-  // pushToast already announces via ToastHost (R1-8 / R3-7).
-  const diskLiveAnnouncement =
-    activeDiskSpace?.enabled && activeDiskSpace.level !== 'ok'
-      ? activeDiskSpace.level === 'critical'
-        ? getDaemonDiskCopy(selectedLanguage).liveOnsetCritical
-        : getDaemonDiskCopy(selectedLanguage).liveOnsetWarning
-      : '';
-  const overloadLiveAnnouncement = [
-    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '',
-    diskLiveAnnouncement,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  const mobileMenuAlert = resolveMobileMenuAlert({
-    baseLabel: t('sidebar.toggleMenu'),
-    enabled: !managedMode && !mobileDrawerOpen,
-    overloadPaused,
-    diskSpace: activeDiskSpace,
-    language: selectedLanguage,
-  });
-  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
-    <span
-      aria-hidden="true"
-      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
-      className={`${styles.mobileMenuAlertDot} ${
-        mobileMenuAlert.severity === 'error'
-          ? styles.mobileMenuAlertDotError
-          : styles.mobileMenuAlertDotWarning
-      }`}
-    />
-  ) : null;
-  overloadPausedRef.current = overloadPaused;
-  overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
   const [showThemeDialog, setShowThemeDialog] = useState(false);
   const [showToolsDialog, setShowToolsDialog] = useState(false);
@@ -11898,6 +11782,45 @@ export function App({
     tab: 'overview' | 'metrics';
     key: number;
   }>({ tab: 'overview', key: 0 });
+  const [overloadRefusal, setOverloadRefusal] = useState<{
+    message: string;
+    expiresAt: number;
+  } | null>(null);
+  const clearOverloadRefusal = useCallback(() => setOverloadRefusal(null), []);
+  const {
+    overloadPaused,
+    overloadDetail,
+    overloadHintSource,
+    overloadLiveAnnouncement,
+    activeDiskSpace,
+    daemonHealthStatus,
+    daemonIssueCount,
+    syncDaemonSummary,
+    setStatusDialogPolling,
+    mobileMenuAlert,
+  } = useAppDaemonHealth({
+    daemonAvailable,
+    statusPanelOpen: activePanel === 'status',
+    managedMode,
+    mobileDrawerOpen,
+    selectedLanguage,
+    overloadRefusal,
+    onOverloadRefusalExpired: clearOverloadRefusal,
+    t,
+  });
+  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
+    <span
+      aria-hidden="true"
+      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
+      className={`${styles.mobileMenuAlertDot} ${
+        mobileMenuAlert.severity === 'error'
+          ? styles.mobileMenuAlertDotError
+          : styles.mobileMenuAlertDotWarning
+      }`}
+    />
+  ) : null;
+  overloadPausedRef.current = overloadPaused;
+  overloadDetailRef.current = overloadDetail;
   const customSidebarItemsById = useMemo(() => {
     const map = new Map<string, WebShellSidebarCustomItem>();
     const primary = normalizeCustomSidebarItems(sidebarPrimaryNav.customItems);
@@ -27865,6 +27788,10 @@ export function App({
                   // comes from the Live controls.
                   overloadPaused={overloadPaused && !managedMode}
                   overloadDetail={overloadDetail}
+                  daemonHealthStatus={
+                    managedMode ? undefined : daemonHealthStatus
+                  }
+                  daemonIssueCount={managedMode ? 0 : daemonIssueCount}
                   onInspectOverload={() => {
                     closeMobileDrawer();
                     setDaemonStatusTabRequest((prev) => ({
@@ -28778,6 +28705,8 @@ export function App({
                             ? overloadHintSource
                             : undefined
                         }
+                        onSummarySync={syncDaemonSummary}
+                        onPollingActiveChange={setStatusDialogPolling}
                         onOpenDaemonSettings={
                           canOpenLocalControlSettings
                             ? handleOpenLocalControlSettings
