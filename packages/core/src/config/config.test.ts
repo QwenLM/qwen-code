@@ -14432,6 +14432,7 @@ describe('Model Switching and Config Updates', () => {
         enableCacheControl: false,
         forceGlobalCacheScope: false,
         toolResultContentFormat: 'string',
+        cumulativeStreamingDeltas: false,
         modalities: { image: true },
       }),
       {
@@ -14441,6 +14442,7 @@ describe('Model Switching and Config Updates', () => {
         enableCacheControl: { kind: 'settings' },
         forceGlobalCacheScope: { kind: 'settings' },
         toolResultContentFormat: { kind: 'settings' },
+        cumulativeStreamingDeltas: { kind: 'settings' },
         modalities: { kind: 'computed', detail: 'auto' },
       },
     );
@@ -14452,6 +14454,7 @@ describe('Model Switching and Config Updates', () => {
     expect(updatedConfig['enableCacheControl']).toBe(false);
     expect(updatedConfig['forceGlobalCacheScope']).toBe(false);
     expect(updatedConfig['toolResultContentFormat']).toBe('string');
+    expect(updatedConfig['cumulativeStreamingDeltas']).toBe(false);
     // Modalities are model-derived; a hot switch must refresh them so the
     // vision-bridge gate (getEffectiveInputModalities()) sees the new model.
     expect(updatedConfig['modalities']).toEqual({ image: true });
@@ -14466,6 +14469,7 @@ describe('Model Switching and Config Updates', () => {
     expect(sources['enableCacheControl']?.kind).toBe('settings');
     expect(sources['forceGlobalCacheScope']?.kind).toBe('settings');
     expect(sources['toolResultContentFormat']?.kind).toBe('settings');
+    expect(sources['cumulativeStreamingDeltas']?.kind).toBe('settings');
     expect(sources['modalities']?.kind).toBe('computed');
   });
 

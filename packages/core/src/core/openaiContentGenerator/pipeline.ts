@@ -19,6 +19,7 @@ import {
   OpenAIContentConverter,
 } from './converter.js';
 import { DashScopeOpenAICompatibleProvider } from './provider/dashscope.js';
+import { resolveCumulativeStreamingDeltas } from './provider/dashscope-detection.js';
 import {
   applyOfficialOpenAIPromptCaching,
   isOfficialOpenAIEndpoint,
@@ -2635,6 +2636,10 @@ export class ContentGenerationPipeline {
         DashScopeOpenAICompatibleProvider.isDashScopeProvider(
           this.contentGeneratorConfig,
         ),
+      cumulativeStreamingDeltas: resolveCumulativeStreamingDeltas(
+        this.contentGeneratorConfig,
+        providerOverrides.cumulativeStreamingDeltas,
+      ),
       ...(toolCallParser ? { toolCallParser } : {}),
       ...(responseParsingOptions ? { responseParsingOptions } : {}),
       ...(taggedThinkingParser ? { taggedThinkingParser } : {}),

@@ -96,6 +96,7 @@ import type {
   PromptCacheSharingParameters,
 } from './contentGenerator.js';
 import { getSystemPromptModel } from './request-model.js';
+import { LLM_PREPARED_PROVIDER_PIN_FIELDS } from '../models/constants.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import {
   clampOutputTokensToWindow,
@@ -737,32 +738,9 @@ export class LlmRequestPreparationError extends Error {
 export function llmPreparedProviderPin(
   config: ContentGeneratorConfig | undefined,
 ): string {
-  const fields = [
-    'model',
-    'baseUrl',
-    'customHeaders',
-    'proxy',
-    'vertexai',
-    'authType',
-    'samplingParams',
-    'reasoning',
-    'reasoningSnapshot',
-    'reasoningRouteBaseUrl',
-    'thinkingMandatory',
-    'extra_body',
-    'modalities',
-    'imageDetail',
-    'schemaCompliance',
-    'contextWindowSize',
-    'splitToolMedia',
-    'toolResultContentFormat',
-    'enableCacheControl',
-    'enableRequestMetadata',
-    'forceGlobalCacheScope',
-    'cacheRetention',
-    'cacheRetentionByBlock',
-  ] satisfies Array<keyof ContentGeneratorConfig>;
-  const pin = Object.fromEntries(fields.map((key) => [key, config?.[key]]));
+  const pin = Object.fromEntries(
+    LLM_PREPARED_PROVIDER_PIN_FIELDS.map((key) => [key, config?.[key]]),
+  );
   const stable = (value: unknown): unknown =>
     Array.isArray(value)
       ? value.map(stable)

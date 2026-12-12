@@ -194,6 +194,22 @@ describe('buildAgentContentGeneratorConfig', () => {
       );
       expect(result.thinkingMandatory).toBeUndefined();
     });
+
+    it('drops cumulativeStreamingDeltas when overriding to a different same-provider baseUrl', () => {
+      const parent = { ...parentConfig, cumulativeStreamingDeltas: true };
+      const differentEndpoint = buildOver(
+        'custom-model',
+        { authType: 'openai', baseUrl: 'https://api.openai.com/v1' },
+        parent,
+      );
+      const sameEndpoint = buildOver(
+        'custom-model',
+        { authType: 'openai' },
+        parent,
+      );
+      expect(differentEndpoint.cumulativeStreamingDeltas).toBeUndefined();
+      expect(sameEndpoint.cumulativeStreamingDeltas).toBe(true);
+    });
   });
 
   describe('cross-provider, no registry match', () => {
@@ -386,6 +402,29 @@ describe('buildAgentContentGeneratorConfig', () => {
         { ...parentConfig, enableRequestMetadata: true },
       );
       expect(result.enableRequestMetadata).toBeUndefined();
+    });
+
+    it('does not inherit cumulativeStreamingDeltas from another same-provider model', () => {
+      const unsetChild = buildRegistry(
+        { ...openaiResolved, baseUrl: 'https://api.openai.com/v1' },
+        { authType: 'openai' },
+        { ...parentConfig, cumulativeStreamingDeltas: true },
+      );
+      expect(unsetChild.cumulativeStreamingDeltas).toBeUndefined();
+
+      const explicitChild = buildRegistry(
+        {
+          ...openaiResolved,
+          baseUrl: 'https://api.openai.com/v1',
+          generationConfig: {
+            ...openaiResolved.generationConfig,
+            cumulativeStreamingDeltas: false,
+          },
+        },
+        { authType: 'openai' },
+        { ...parentConfig, cumulativeStreamingDeltas: true },
+      );
+      expect(explicitChild.cumulativeStreamingDeltas).toBe(false);
     });
 
     it.each([

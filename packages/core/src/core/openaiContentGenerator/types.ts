@@ -93,6 +93,12 @@ export interface RequestContext {
   // true; standard OpenAI / SGLang / others => false). Defaults to true when
   // omitted so direct converter callers retain existing behavior.
   useAudioDataUri?: boolean;
+  // Opt-in cumulative-snapshot normalization for Chat Completions streaming
+  // text and reasoning deltas. Computed in pipeline.ts (DashScope-compatible
+  // routes => true; standard OpenAI-compatible endpoints => false). Defaults to
+  // false when omitted so direct converter callers pass incremental chunks
+  // verbatim. See QwenLM/qwen-code#19435.
+  cumulativeStreamingDeltas?: boolean;
   /**
    * Per-stream mutable state for cumulative-delta normalization on the visible
    * content channel. Initialised lazily on first use. Must NOT be shared or

@@ -220,6 +220,13 @@ export type ContentGeneratorConfig = {
   // text-only tool results as strings while leaving the default spec-compliant
   // content-part shape unchanged.
   toolResultContentFormat?: 'parts' | 'string';
+  // Controls cumulative-snapshot delta normalization on OpenAI Chat Completions
+  // streaming responses. Default (undefined): enabled only for DashScope-
+  // compatible routes known to re-send accumulated text; standard OpenAI-
+  // compatible endpoints stream incremental deltas and must not be content-
+  // inferred. Set true for other snapshot-style routes, or false to force
+  // incremental passthrough. See QwenLM/qwen-code#19435.
+  cumulativeStreamingDeltas?: boolean;
 };
 
 // Keep the public ContentGeneratorConfigSources API, but reuse the generic

@@ -302,6 +302,9 @@ function buildInheritedAgentContentGeneratorConfig(
       authOverrides.authType,
       'baseUrl',
     );
+  if (nextConfig.baseUrl !== parentConfig.baseUrl) {
+    nextConfig.cumulativeStreamingDeltas = undefined;
+  }
   nextConfig.apiKeyEnvKey = sameProvider
     ? parentConfig.apiKeyEnvKey
     : undefined;
@@ -483,16 +486,19 @@ function applyResolvedModelConfig(
       !inheritCredentials ||
       targetConfig.apiKey !== parentConfig.apiKey);
   // Other same-provider fields inherit unless the registry overrides them, except
-  // model capabilities such as thinkingMandatory, which must not leak, and
-  // enableRequestMetadata, which is a per-model decision: an inherited true
-  // would ship the DashScope tracing object to a vendor-forwarded side model.
+  // model capabilities such as thinkingMandatory, which must not leak,
+  // enableRequestMetadata, which is a per-model decision (an inherited true
+  // would ship the DashScope tracing object to a vendor-forwarded side model),
+  // and cumulativeStreamingDeltas, which is endpoint-specific (an inherited
+  // true would drop incremental text on a different same-provider endpoint).
   for (const field of MODEL_GENERATION_CONFIG_FIELDS) {
     const registryValue = resolvedModel.generationConfig[field];
     if (
       isolateGenerationConfig ||
       registryValue !== undefined ||
       field === 'thinkingMandatory' ||
-      field === 'enableRequestMetadata'
+      field === 'enableRequestMetadata' ||
+      field === 'cumulativeStreamingDeltas'
     ) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       (targetConfig as any)[field] = registryValue;

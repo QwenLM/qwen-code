@@ -143,3 +143,26 @@ export function isDashScopeProvider(
     isProxyMatch
   );
 }
+
+/**
+ * Resolves whether streaming Chat Completions deltas should be treated as
+ * cumulative snapshots rather than incremental chunks.
+ *
+ * Precedence: provider override > explicit config > DashScope endpoint default.
+ * Only DashScope-compatible routes default on; standard OpenAI-compatible
+ * endpoints stream incremental deltas and must not be content-inferred
+ * (QwenLM/qwen-code#19435).
+ */
+export function resolveCumulativeStreamingDeltas(
+  contentGeneratorConfig: Pick<
+    ContentGeneratorConfig,
+    'authType' | 'baseUrl' | 'cumulativeStreamingDeltas'
+  >,
+  providerOverride?: boolean,
+): boolean {
+  return (
+    providerOverride ??
+    contentGeneratorConfig.cumulativeStreamingDeltas ??
+    isDashScopeProvider(contentGeneratorConfig)
+  );
+}

@@ -49,6 +49,7 @@ import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
+import { GENERATION_CONFIG_SETTINGS } from './generation-config-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
 
 export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
@@ -2394,6 +2395,7 @@ const SETTINGS_SCHEMA = {
               { value: 'string', label: 'String' },
             ],
           },
+          ...GENERATION_CONFIG_SETTINGS,
           schemaCompliance: {
             type: 'enum',
             label: 'Tool Schema Compliance',
