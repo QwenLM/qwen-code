@@ -29,7 +29,7 @@
 包含范围：
 
 - 触控输入框模式（`useIsTouchComposer() === true`）下，由 `App.tsx` 与 `ChatSurface` 渲染的主聊天视图（`mainView === 'chat'`）。
-- 默认输入框样式（`composerVariant !== 'simple'`）且会话有可收起内容或正在加载已有会话回放（`!isChatEmptyState && (hasCollapsibleChatContent || isLoadingSessionTranscript)`），以及开启 `defaultMobileComposerCollapsed === 'always'` 时的空白/欢迎页会话。
+- 默认输入框样式（`composerVariant !== 'simple'`）且会话有可收起内容，或在开启 `defaultMobileComposerCollapsed` 时正在加载已有会话回放（`!isChatEmptyState && (hasCollapsibleChatContent || (Boolean(defaultMobileComposerCollapsed) && isLoadingSessionTranscript))`），以及开启 `defaultMobileComposerCollapsed === 'always'` 时的空白/欢迎页会话。
 - Web Shell 全部五种内置语言目录（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）及对应一致性测试。
 
 不包含范围：
@@ -80,7 +80,7 @@
 
 由 `useMobileComposerCollapseState` / `useMobileComposerCollapseController`（`packages/web-shell/client/hooks/useMobileComposerCollapse.ts`）统一维护内存布尔态 `mobileComposerCollapsed` 与收起态底部留白联动，初始值取自 `WebShellProps` / `WebShellWithProvidersProps` 上的可选配置 `defaultMobileComposerCollapsed?: boolean | 'always'`（默认 `false`，保持独立版 Web Shell 既有默认展开行为不变）。
 
-- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && composerVariant !== 'simple' && (defaultMobileComposerCollapsed === 'always' || (!isChatEmptyState && (hasCollapsibleChatContent || isLoadingSessionTranscript)))`，其中 `hasCollapsibleChatContent` 为 `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`，`isLoadingSessionTranscript` 为 `Boolean(connection.sessionId) && (connection.status === 'connecting' || Boolean(connection.loadingTranscript) || Boolean(connection.catchingUp))`。
+- **可收起条件（`canCollapseMobileComposer`）**：`isTouchComposer && mainView === 'chat' && composerVariant !== 'simple' && (defaultMobileComposerCollapsed === 'always' || (!isChatEmptyState && (hasCollapsibleChatContent || (Boolean(defaultMobileComposerCollapsed) && isLoadingSessionTranscript))))`，其中 `hasCollapsibleChatContent` 为 `displayMessages.length > 0 || showFloatingTodos || Boolean(btwMessage)`，`isLoadingSessionTranscript` 为 `Boolean(connection.sessionId) && (connection.status === 'connecting' || Boolean(connection.loadingTranscript) || Boolean(connection.catchingUp))`。
   - 传入 `defaultMobileComposerCollapsed={true}` 时，已有会话在异步加载 transcript 期间保持可收起并默认收起，从而确保有内容的触控会话从首帧即直接渲染为收起态、不在回放落地前闪烁展开输入框，且用户在加载中点开后仍可通过 `Hide input` 重新收起；若该会话加载完成后确认无任何可阅读内容，则自动落回展开态并清除 `mobileComposerCollapsed`，而无 `sessionId` 的全新空白会话从一开始即保持展开。
   - 传入 `defaultMobileComposerCollapsed="always"` 时，欢迎页/空白会话也允许并默认以收起态进入（适用于在 `renderWelcomeFooter` 中渲染公告、卡片或推荐项的嵌入式移动宿主）。收起空白态下通过 `.footerCollapsedEmpty` 将悬浮展开入口（及宿主 `CustomFooter` / `bottomPanels`）锚定到 `.chatPane` 底部（解除 `.footerWithCustomFooter` 的 `display: contents`）。当宿主同时开启 `mobileWelcomeFooterMiddle={true}` 与 `renderWelcomeFooter` 时，欢迎底部内容经 `.mobileWelcomeGroup` 渲染在欢迎标题下方：在紧凑壳层（`[data-compact-sidebar]`，`<= 760px`）下由 `.mobileWelcomeGroupCollapsed` 承担 `56px` 底部留白（并将内层 `MessageList` 的 inset 置零），仅当紧凑悬浮侧栏按钮实际渲染时再叠加 `.mobileWelcomeGroupCollapsedWithFloatingToggle` 的 `56px` 顶部避让；在更宽触控壳层（`!compactShell`）下 `.mobileWelcomeGroup` 保持 `display: contents`，底部 `56px` 留白由 `MessageList` 继续通过 `--web-shell-bottom-panel-inset` 承担。未开启 `mobileWelcomeFooterMiddle` 时，`renderWelcomeFooter` 渲染在 `.footerCollapsedEmpty` 内的 `.emptyWelcomeFooter` 中。内置 `WelcomeSuggestions` 渲染在 `composerStatus` 内，因此在 `'always'` 收起空态下随输入框一并隐藏，展开后即可正常使用；使用 `'always'` 的宿主通过 `renderWelcomeFooter` 提供收起态欢迎页卡片或入口。
   - 桌面/细指针浏览器、`composerVariant="simple"` 及非主聊天视图（`mainView !== 'chat'`，如分屏/侧任务）在所有取值下均保持展开且输入零额外重渲染。
@@ -90,7 +90,7 @@
 - **会话切换与自动展开规则**：
   1. 切换至其他已有会话（`connection.sessionId` 变化）且不存在活动阻断告警时，按 `defaultMobileComposerCollapsed` 重置（开启该选项的宿主进入已有内容会话从首帧起即处于阅读收起态、无首帧闪烁；默认 `false` 则保持自动展开）。进入空白新会话（`isChatEmptyState === true`）时，`false`/`true` 展开，`'always'` 在无阻断告警时进入收起态。从空白草稿首次提交物化出的新会话（`composerMaterializedSessionRef`）保持展开。当 `defaultMobileComposerCollapsed !== 'always'` 时，任何非加载中且无任何可阅读内容的会话（`!isLoadingSessionTranscript && !hasCollapsibleChatContent`，如执行 `/clear` 或已有会话加载完成后为空）都会清除 `mobileComposerCollapsed` 恢复展开，从而保证后续无论从普通发送、`/plan` 还是其他客户端写入首条消息时，已展开的输入框都不会被意外收起。运行期修改 `defaultMobileComposerCollapsed` 在开启与关闭两个方向均对称生效。
   2. 位于 `composerStatus` 内的阻断型恢复/告警条在**首次进入时已激活或出现上升沿（`false -> true`）**时（`runtimeStopped`、`standaloneWriterBlocked`、`standaloneCreationRecovery`、`working_directory_missing`、`working_directory_compromised`、`sessionLimitReached && workspaceContextActive`，或可操作的 `SessionRecoveryBanner` 恢复状态）。自动展开既能确保新告警和已有阻断态立即可见，也允许用户在阅读完提示后主动再次收起查看历史。
-  3. 显式向输入框写入或回填内容的用户动作：点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿、取消无产出回合退回原提示词（`takeBackCancelledPrompt`），以及当单条后续建议采纳回调（`onAccept`）被程序性调用时的防御性展开（单条触控回填芯片在收起态随输入框隐藏；多条可点击后续建议列表渲染在对话流尾部，点击时直接提交而不展开输入框）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
+  3. 显式向输入框写入或回填内容的用户动作：点击“使用技能”（`handleUseSkill`）、点击“在对话中提及”（`onMentionAgent`）、从定时任务或工作流页面点击“通过对话创建”（`onCreateViaChat`）、从 `ComposerTaskChips` 返回输入（`handleReturnToEditor`）、从 `ArtifactPanel` 插入文件标签、编辑排队消息（`editQueuedPrompt` / `editLastQueuedPrompt`）、应用跨宿主切换带入的草稿、取消无产出回合退回原提示词（`takeBackCancelledPrompt`），以及当单条后续建议采纳回调（`onAccept`）被程序性调用时的防御性展开（单条触控回填芯片在收起态随输入框隐藏；多条可点击后续建议列表渲染在对话流尾部，点击时直接提交而不展开输入框）。Generated UI 卡片在后台静默同步上下文标签（`mcpAppModelContext.attach`）**不会**触发自动展开。
 
 ## 关键设计决策与权衡
 

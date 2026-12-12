@@ -283,6 +283,13 @@ describe('Collapsed composer FAB contract', () => {
   });
 
   it('anchors collapsed empty welcome chrome and scopes group clearance to compact shells and rendered floating toggles', () => {
+    const collapsedEmptyWrap = findRules(
+      appCss,
+      '.appChatEmpty[data-compact-sidebar] .chatViewWithMobileComposerBottom.chatViewWithWelcomeMiddle.chatViewWithCustomFooter.chatViewCollapsedEmpty',
+    );
+    expect(collapsedEmptyWrap).toHaveLength(1);
+    expect(collapsedEmptyWrap[0]!.get('position')).toBe('static');
+
     const collapsedEmptyFooter = findRules(
       appCss,
       '.appChatEmpty .footerCollapsedEmpty',

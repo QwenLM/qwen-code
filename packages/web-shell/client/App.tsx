@@ -29132,7 +29132,9 @@ export function App({
                           // starter, which would land in the wrong conversation.
                           if (!created) return;
                           onSessionIdChange?.(undefined);
+                          expandMobileComposerIfCollapsed();
                           window.setTimeout(() => {
+                            expandMobileComposerIfCollapsed();
                             editorRef.current?.insertText(
                               t('scheduledTasks.chatStarter'),
                               { mode: 'replace' },
@@ -29209,7 +29211,9 @@ export function App({
                         }).then((created) => {
                           if (!created) return;
                           onSessionIdChange?.(undefined);
+                          expandMobileComposerIfCollapsed();
                           window.setTimeout(() => {
+                            expandMobileComposerIfCollapsed();
                             editorRef.current?.insertText(
                               '/workflow-creator ',
                               { mode: 'replace' },

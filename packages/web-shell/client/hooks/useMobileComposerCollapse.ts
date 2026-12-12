@@ -184,7 +184,8 @@ export function useMobileComposerCollapseController({
   const hasCollapsibleSurface =
     collapseOnEmpty ||
     (!isChatEmptyState &&
-      (hasCollapsibleChatContent || isLoadingSessionTranscript));
+      (hasCollapsibleChatContent ||
+        (defaultCollapsedEnabled && isLoadingSessionTranscript)));
   const canCollapseMobileComposer = baseEligible && hasCollapsibleSurface;
   const effectiveComposerCollapsed =
     canCollapseMobileComposer &&

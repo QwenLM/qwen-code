@@ -1393,7 +1393,6 @@
    composer, keep the floating expand trigger (and any custom footer / bottom
    status panel) anchored to the bottom of .chatPane rather than floating over
    the centered welcome block or out of bounds via display: contents. */
-.appChatEmpty .chatViewCollapsedEmpty,
 .appChatEmpty[data-compact-sidebar]
   .chatViewWithMobileComposerBottom.chatViewWithWelcomeMiddle.chatViewWithCustomFooter.chatViewCollapsedEmpty {
   position: static;

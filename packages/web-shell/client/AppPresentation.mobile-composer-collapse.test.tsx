@@ -6,9 +6,12 @@
  */
 
 import {
+  clickSubmit,
   editorFocus,
+  editorInsertText,
   flush,
   mockConnection,
+  mockSessionActions,
   renderApp,
   testState,
 } from './test/app-fixture';
@@ -679,7 +682,7 @@ describe('App defaultMobileComposerCollapsed', () => {
       mobileWelcomeFooterMiddle: true,
       renderWelcomeFooter: () => <div data-testid="floating-welcome-footer" />,
       sidebar: { enabled: true },
-      header: false,
+      header: undefined,
     });
     await flush();
     expect(
@@ -722,7 +725,7 @@ describe('App defaultMobileComposerCollapsed', () => {
       mobileWelcomeFooterMiddle: true,
       renderWelcomeFooter: () => <div data-testid="no-toggle-welcome-footer" />,
       sidebar: { enabled: true, showCompactToggle: false },
-      header: false,
+      header: undefined,
     });
     await flush();
     expect(
@@ -792,5 +795,104 @@ describe('App defaultMobileComposerCollapsed', () => {
     await flush();
     expect(desktopFooter).toHaveBeenCalledTimes(rendersBeforeTyping);
     desktopEmpty.unmount();
+  });
+
+  it('expands the collapsed empty composer when onCreateViaChat primes Scheduled Tasks or Workflow Runs under "always"', async () => {
+    enableTouchComposer();
+    mockConnection.status = 'connected';
+    mockConnection.supportedCommands = { workflowsEnabled: true };
+
+    const exerciseCreateViaChat = async (
+      slashCommand: '/schedule' | '/workflows',
+      getHandler: () => (() => void) | undefined,
+      sessionId: string,
+    ) => {
+      mockConnection.sessionId = sessionId;
+      seedPopulatedMessages();
+      const view = renderApp({
+        defaultMobileComposerCollapsed: 'always',
+      });
+      await flush();
+      expect(composerWrapper(view.container).className).toContain(
+        'composerHidden',
+      );
+
+      testState.prompt = slashCommand;
+      await clickSubmit(view.container);
+      await flush();
+
+      const onCreateViaChat = getHandler();
+      expect(onCreateViaChat).toBeTypeOf('function');
+      editorInsertText.mockClear();
+      editorFocus.mockClear();
+      let resolveClear!: () => void;
+      mockSessionActions.clearSession.mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveClear = resolve;
+          }),
+      );
+      let composerHiddenAtInsert: boolean | undefined;
+      let composerHiddenAtFocus: boolean | undefined;
+      editorInsertText.mockImplementationOnce(() => {
+        composerHiddenAtInsert = composerWrapper(
+          view.container,
+        ).className.includes('composerHidden');
+      });
+      editorFocus.mockImplementationOnce(() => {
+        composerHiddenAtFocus = composerWrapper(
+          view.container,
+        ).className.includes('composerHidden');
+      });
+
+      await act(async () => {
+        onCreateViaChat!();
+      });
+      // Commit the cleared empty session before clearSession resolves, matching
+      // DaemonSessionProvider clearing connection state before settling.
+      mockConnection.sessionId = undefined;
+      testState.messages = [];
+      view.rerender({ defaultMobileComposerCollapsed: 'always' });
+      await flush();
+      expect(composerWrapper(view.container).className).toContain(
+        'composerHidden',
+      );
+
+      await act(async () => {
+        resolveClear();
+        await Promise.resolve();
+      });
+      await flush();
+
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      await flush();
+
+      expect(editorInsertText).toHaveBeenCalledWith(expect.any(String), {
+        mode: 'replace',
+      });
+      expect(editorFocus).toHaveBeenCalled();
+      expect(composerHiddenAtInsert).toBe(false);
+      expect(composerHiddenAtFocus).toBe(false);
+      expect(composerWrapper(view.container).className).not.toContain(
+        'composerHidden',
+      );
+      expect(
+        view.container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+      ).toBeNull();
+      view.unmount();
+    };
+
+    await exerciseCreateViaChat(
+      '/schedule',
+      () => testState.latestScheduledTasksProps?.onCreateViaChat,
+      'session-schedule-origin',
+    );
+    await exerciseCreateViaChat(
+      '/workflows',
+      () => testState.latestWorkflowRunsProps?.onCreateViaChat,
+      'session-workflow-origin',
+    );
   });
 });

@@ -379,5 +379,21 @@ describe('useMobileComposerCollapse', () => {
       standaloneWriterBlocked: true,
     });
     expect(view.result.effectiveComposerCollapsed).toBe(false);
+
+    // R4-2: default hosts (defaultMobileComposerCollapsed: false) must NOT
+    // expose collapse eligibility during transcript loading while there is no
+    // collapsible content yet.
+    view.rerender({
+      defaultMobileComposerCollapsed: false,
+      connection: {
+        status: 'connecting',
+        sessionId: 'sess-loading-default-host',
+      },
+      isChatEmptyState: false,
+      hasCollapsibleChatContent: false,
+      standaloneWriterBlocked: false,
+    });
+    expect(view.result.canCollapseMobileComposer).toBe(false);
+    expect(view.result.effectiveComposerCollapsed).toBe(false);
   });
 });
