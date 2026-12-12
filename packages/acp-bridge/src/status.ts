@@ -7,6 +7,7 @@
 import type { AvailableCommand } from '@agentclientprotocol/sdk';
 import type { HookEventName } from '@qwen-code/qwen-code-core';
 import { SkillError } from '@qwen-code/qwen-code-core';
+import type { HookHealthStatus } from '@qwen-code/qwen-code-core/hooks/hook-health.js';
 
 export const STATUS_SCHEMA_VERSION = 1 as const;
 
@@ -1713,6 +1714,9 @@ export interface ServeHookEntry {
   enabled: boolean;
   /** Why a disabled hook is off; absent when enabled or the reason is entry-local. */
   disabledReason?: string;
+  hookKey?: string;
+  health?: HookHealthStatus;
+  muteMessage?: string;
   hookId?: string;
   skillRoot?: string;
 }

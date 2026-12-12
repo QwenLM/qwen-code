@@ -1759,8 +1759,8 @@ export function createServeApp(
             'setWorkspaceSkillsEnabled requires persistDisabledSkillsBatch in ServeAppDeps',
           );
         }),
-      queryWorkspaceStatus: (method, idle) =>
-        bridge.queryWorkspaceStatus(method, idle),
+      queryWorkspaceStatus: (method, idle, params) =>
+        bridge.queryWorkspaceStatus(method, idle, params),
       invokeWorkspaceCommand: (method, params, invokeOpts) =>
         bridge.invokeWorkspaceCommand(method, params, invokeOpts),
       preheatAcpChild: () => bridge.preheat(),

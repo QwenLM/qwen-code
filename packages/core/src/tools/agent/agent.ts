@@ -139,6 +139,7 @@ import {
   appendStopHookBlockingCapWarning,
   formatStopHookBlockingCapWarning,
 } from '../../hooks/stopHookCap.js';
+import { hasEnabledHostHooks } from '../../hooks/sessionHooksManager.js';
 import { toModelVisibleSubagentResult } from '../../agents/subagent-result.js';
 import {
   ApprovalMode,
@@ -360,17 +361,7 @@ function getExecutionBackendError(
   ) {
     return 'Container execution cannot be combined with a fork.';
   }
-  const hookSystem = config.getHookSystem?.();
-  if (
-    !config.getDisableAllHooks?.() &&
-    (hookSystem
-      ?.getRegistry()
-      .getAllHooks()
-      .some((entry) => entry.enabled) ||
-      hookSystem
-        ?.getSessionHooksManager()
-        .getAllSessionHooks(config.getSessionId()).length)
-  ) {
+  if (hasEnabledHostHooks(config)) {
     return 'Container execution cannot be combined with enabled host hooks.';
   }
   return undefined;
