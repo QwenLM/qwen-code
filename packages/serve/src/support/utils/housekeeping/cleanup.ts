@@ -285,55 +285,65 @@ export async function cleanupOldOpenAILogs(
     }
   };
 
-  for await (const entry of dir) {
-    if (opts.signal?.aborted || escaped) {
-      result.completed = false;
-      break;
-    }
+  try {
+    for await (const entry of dir) {
+      if (opts.signal?.aborted || escaped) {
+        result.completed = false;
+        break;
+      }
 
-    const filenameDate = entry.isFile()
-      ? OPENAI_LOG_FILE_PATTERN.exec(entry.name)?.[1]
-      : undefined;
-    if (!filenameDate) continue;
+      const filenameDate = entry.isFile()
+        ? OPENAI_LOG_FILE_PATTERN.exec(entry.name)?.[1]
+        : undefined;
+      if (!filenameDate) continue;
 
-    const filePath = join(targetDir, entry.name);
-    batch.push(
-      (async () => {
-        try {
-          let shouldRemove: boolean;
-          if (filenameDate !== cutoffDay) {
-            shouldRemove = filenameDate < cutoffDay;
-          } else {
-            if (!(await verifyConfinedDirUnchanged())) return;
-            const s =
-              canonicalConfinedDir !== undefined
-                ? await lstat(filePath)
-                : await stat(filePath);
-            if (canonicalConfinedDir !== undefined && !s.isFile()) return;
-            shouldRemove = s.mtime < opts.cutoffDate;
-          }
-          if (shouldRemove) {
-            if (canonicalConfinedDir !== undefined) {
+      const filePath = join(targetDir, entry.name);
+      batch.push(
+        (async () => {
+          try {
+            let shouldRemove: boolean;
+            if (filenameDate !== cutoffDay) {
+              shouldRemove = filenameDate < cutoffDay;
+            } else {
               if (!(await verifyConfinedDirUnchanged())) return;
-              const entryStat = await lstat(filePath);
-              if (!entryStat.isFile()) return;
+              const s =
+                canonicalConfinedDir !== undefined
+                  ? await lstat(filePath)
+                  : await stat(filePath);
+              if (canonicalConfinedDir !== undefined && !s.isFile()) return;
+              shouldRemove = s.mtime < opts.cutoffDate;
             }
-            await unlink(filePath);
-            result.removed++;
+            if (shouldRemove) {
+              if (canonicalConfinedDir !== undefined) {
+                if (!(await verifyConfinedDirUnchanged())) return;
+                const entryStat = await lstat(filePath);
+                if (!entryStat.isFile()) return;
+              }
+              await unlink(filePath);
+              result.removed++;
+            }
+          } catch (err) {
+            if (isENOENT(err)) return;
+            result.errors++;
+            debugLogger.error(`failed to sweep ${filePath}`, err);
           }
-        } catch (err) {
-          if (isENOENT(err)) return;
-          result.errors++;
-          debugLogger.error(`failed to sweep ${filePath}`, err);
-        }
-      })(),
-    );
-    if (batch.length === SWEEP_CONCURRENCY) {
-      await Promise.all(batch);
-      batch = [];
+        })(),
+      );
+      if (batch.length === SWEEP_CONCURRENCY) {
+        await Promise.all(batch);
+        batch = [];
+      }
+    }
+    await Promise.all(batch);
+  } catch (e) {
+    // A mid-iteration dir.read() failure (EACCES/EIO) must report an
+    // incomplete sweep like the opendir/realpath paths do, not throw out of
+    // the caller's remaining sweeps.
+    if (!isENOENT(e)) {
+      result.completed = false;
+      debugLogger.error(`OpenAI log dir ${targetDir} iteration failed`, e);
     }
   }
-  await Promise.all(batch);
   if (opts.signal?.aborted || escaped) {
     result.completed = false;
   }

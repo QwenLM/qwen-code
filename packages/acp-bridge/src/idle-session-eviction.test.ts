@@ -117,6 +117,9 @@ describe('idle-session-eviction helpers', () => {
     expect(parseMaxSessions(8, 32)).toBe(8);
     expect(() => parseMaxSessions(NaN, 32)).toThrow(/maxSessions: NaN/);
     expect(() => parseMaxSessions(-1, 32)).toThrow(/maxSessions: -1/);
+    // A fractional cap would silently admit ceil(cap) sessions, drifting from
+    // the settings entry point, which already requires an integer.
+    expect(() => parseMaxSessions(2.5, 32)).toThrow(/maxSessions: 2\.5/);
   });
 
   it('caps effective min idle threshold when sessionIdleTimeoutMs is shorter than 60s', () => {

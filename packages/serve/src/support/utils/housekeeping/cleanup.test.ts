@@ -560,6 +560,34 @@ describe('cleanupOldOpenAILogs', () => {
       }
     },
   );
+  it('reports an incomplete sweep when the directory iteration fails mid-sweep', async () => {
+    const eacces = Object.assign(new Error('permission denied'), {
+      code: 'EACCES',
+    });
+    const entry = {
+      name: 'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+      isFile: () => true,
+      isDirectory: () => false,
+      isSymbolicLink: () => false,
+    };
+    let reads = 0;
+    const fakeDir = {
+      [Symbol.asyncIterator]: () => ({
+        next: async () => {
+          reads++;
+          if (reads === 1) return { done: false, value: entry };
+          throw eacces;
+        },
+        return: async () => ({ done: true, value: undefined }),
+      }),
+      close: async () => {},
+    };
+    vi.spyOn(fsPromises, 'opendir').mockResolvedValueOnce(fakeDir as never);
+
+    const r = await cleanupOldOpenAILogs({ logDir, cutoffDate: cutoff });
+
+    expect(r.completed).toBe(false);
+  });
 });
 
 describe('cleanupOldDebugLogs', () => {

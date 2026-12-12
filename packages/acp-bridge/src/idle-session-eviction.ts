@@ -140,6 +140,12 @@ export function parseMaxSessions(
     );
   }
   if (value === 0 || value === Infinity) return Infinity;
+  if (!Number.isInteger(value)) {
+    throw new TypeError(
+      `Invalid maxSessions: ${value}. Must be an integer >= 0 ` +
+        `(0 / Infinity = unlimited).`,
+    );
+  }
   return value;
 }
 

@@ -4239,9 +4239,9 @@ async function runQwenServeImpl(
     assertTimerDelayInRange('promptDeadlineMs', opts.promptDeadlineMs);
   }
   if (opts.maxSessions !== undefined) {
-    if (Number.isNaN(opts.maxSessions) || opts.maxSessions < 0) {
+    if (!isNonNegativeIntegerOrInfinity(opts.maxSessions)) {
       throw new TypeError(
-        `Invalid maxSessions: ${opts.maxSessions}. Must be a number >= 0 ` +
+        `Invalid maxSessions: ${opts.maxSessions}. Must be a non-negative integer ` +
           `(0 / Infinity = unlimited).`,
       );
     }

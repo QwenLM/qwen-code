@@ -3038,6 +3038,21 @@ describe('maxSessionsFromSettings', () => {
   });
 });
 
+describe('runQwenServe maxSessions flag validation', () => {
+  it('rejects a fractional --max-sessions like the settings entry does', async () => {
+    const workspace = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-maxsessions-flag-')),
+    );
+    try {
+      await expect(
+        startDeferredDaemon(workspace, { serveOptions: { maxSessions: 2.5 } }),
+      ).rejects.toThrow(/Invalid maxSessions: 2\.5/);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
 const dialLoopback = (
   host: string,
   port: number,
