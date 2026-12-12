@@ -4,7 +4,9 @@
 [简体中文](2026-12-12-managed-context-usage-panel-parity.zh-CN.md)
 
 Status: implemented component + adapter; entry wiring pending the S1 shared
-right-panel composition module. Date: 2026-12-12. Baseline: `2b7e9e899d7`.
+right-panel composition module. Date: 2026-12-12. Baseline: `2b7e9e899d7`;
+merged `origin/main` `8fcfe21cff0` the same day (zero overlap with the slice
+files) and re-verified on the merged tree.
 
 ## Problem
 
