@@ -62,7 +62,7 @@ function removalSuggestion(
 }
 
 export function handleDoctor(argv: DoctorArgs): void {
-  const { hooks, disableAllHooks, trusted } = listManagedHooks();
+  const { hooks, candidates, disableAllHooks, trusted } = listManagedHooks();
   const found = findings(hooks);
   const broken = found.filter((hook) => hook.health.status === 'broken');
   const warning = found.filter((hook) => hook.health.status === 'warning');
@@ -88,7 +88,7 @@ export function handleDoctor(argv: DoctorArgs): void {
               : null,
           removeCommand:
             hook.health.status === 'broken'
-              ? removalSuggestion(hook, hooks)
+              ? removalSuggestion(hook, candidates)
               : null,
         })),
       }),
@@ -117,7 +117,7 @@ export function handleDoctor(argv: DoctorArgs): void {
     );
     writeStdoutLine(`  ${sanitizeText(hook.health.message ?? '')}`);
     if (hook.health.status === 'broken') {
-      const removal = removalSuggestion(hook, hooks);
+      const removal = removalSuggestion(hook, candidates);
       if (removal !== null) writeStdoutLine(`  Remove: ${removal}`);
       if (!isHookDisabled(hook, disableAllHooks, trusted)) {
         const suggestion = disableSuggestion(hook);

@@ -101,10 +101,11 @@ settings/core 边界显式提供的原始 `argsForDisplay`、`commandForDisplay`
 而健康检查与 registry identity 仍依据实际解析出的调用。既定 v1 不因为
 `if`、`onFailure`、`env`、`shell`、`timeout` 等字段另换摘要，本文档也不把 key
 相同当作原始物理定义相同。registry identity 用于折叠运行时重复项，并把展示行
-关联到原始来源项，但可能不含 `timeout` 等字段。删除消歧改为比较完整原始定义的
-规范化 JSON，因此另一个作用域只改了 timeout 也不能被默认为同一份配置。两个
-弹窗与 CLI 通过同一份 raw-aware 关联取得 settings 身份，不各自对解析后的 UI
-副本计算 key。
+关联到原始来源项，但可能不含 `timeout` 等字段。删除消歧与共享别名检查在
+registry 折叠展示行之外保留全部有效原始定义，并比较所选原始 hook 及其定义元数据
+的规范化 JSON，因此同组或跨作用域中只改了 timeout 的 sibling 不会被隐藏或默认
+选中。两个弹窗与 CLI 通过同一份 raw-aware 关联取得 settings 身份；当运行行不再
+匹配当前 settings 条目时，关联返回空而不借用另一条现存 hook 的 key。
 
 ### 持久化开关
 

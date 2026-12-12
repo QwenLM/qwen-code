@@ -63,7 +63,10 @@ export interface ManagedHook {
 }
 
 export interface ManagedHooks {
+  /** Registry-collapsed rows for presentation and runtime matching. */
   hooks: ManagedHook[];
+  /** Every valid raw definition, including registry-collapsed siblings. */
+  candidates: ManagedHook[];
   disableAllHooks: boolean;
   trusted: boolean;
 }
@@ -216,7 +219,7 @@ export function scopesStillDisabling(
   candidates?: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>>,
 ): SettingScope[] {
   const entriesForHook = disabledHookEntries(
-    candidates ?? collectManagedHooks(settings).hooks,
+    candidates ?? collectManagedHooks(settings).candidates,
     hook,
   );
   return DISABLED_SCOPES.filter((scope) => {
@@ -264,6 +267,7 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
   ];
 
   const hooks: ManagedHook[] = [];
+  const candidates: ManagedHook[] = [];
   for (const [scope, source, block] of blocks) {
     if (!isRecord(block)) continue;
     const seen = new Set<string>();
@@ -306,10 +310,6 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
             definition['matcher'],
             definition['sequential'],
           );
-          if (registryKey !== undefined) {
-            if (seen.has(registryKey)) return;
-            seen.add(registryKey);
-          }
           const originalDefinition = originalDefinitions[definitionIndex];
           const originalHook =
             isRecord(originalDefinition) &&
@@ -327,7 +327,7 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
             raw['name'] !== undefined &&
             typeof raw['name'] !== 'string';
           const health = inspectHookHealth(sourceConfig);
-          hooks.push({
+          const candidate: ManagedHook = {
             key,
             registryKey,
             rawDefinitionKey:
@@ -357,7 +357,11 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
               disabled.has(key) ||
               (config.name !== undefined && disabled.has(config.name)),
             location: { definitionIndex, hookIndex },
-          });
+          };
+          candidates.push(candidate);
+          if (registryKey !== undefined && seen.has(registryKey)) return;
+          if (registryKey !== undefined) seen.add(registryKey);
+          hooks.push(candidate);
         });
       });
     }
@@ -365,6 +369,7 @@ export function collectManagedHooks(settings: LoadedSettings): ManagedHooks {
 
   return {
     hooks,
+    candidates,
     disableAllHooks: settings.merged.disableAllHooks === true,
     trusted: settings.isTrusted,
   };
@@ -399,16 +404,9 @@ export function hookKeyForRuntimeRow(
       candidate.eventName === row.eventName &&
       candidate.registryKey === registryKey,
   );
-  const candidates =
-    matches.length > 0
-      ? matches
-      : hooks.filter(
-          (candidate) =>
-            candidate.source === row.source &&
-            candidate.eventName === row.eventName,
-        );
-  return new Set(candidates.map((candidate) => candidate.key)).size === 1
-    ? candidates[0]?.key
+  if (matches.length === 0) return undefined;
+  return new Set(matches.map((candidate) => candidate.key)).size === 1
+    ? matches[0]?.key
     : undefined;
 }
 
@@ -507,6 +505,7 @@ export function writeDisabledEntries(
   settings: LoadedSettings,
   scope: SettingScope,
   entries: readonly string[],
+  onSaved?: () => void,
 ): void {
   if (scope === SettingScope.Workspace && !settings.workspaceSettingsActive) {
     throw new Error(
@@ -521,6 +520,7 @@ export function writeDisabledEntries(
     undefined,
     { throwOnWriteFailure: true },
   );
+  onSaved?.();
   // setValue preserves the raw fields; reread to restore their resolved view.
   if (!settings.reloadScopesFromDiskAtomically([scope])) {
     throw new HookSettingsReadbackError(scope);
@@ -532,6 +532,7 @@ export function removeDisabledEntriesFromSettings(
   settings: LoadedSettings,
   scope: SettingScope,
   identities: readonly string[],
+  onSaved?: () => void,
 ): void {
   const resolved = readDisabledEntries(settings, scope);
   if (!identities.some((identity) => resolved.includes(identity))) return;
@@ -542,6 +543,7 @@ export function removeDisabledEntriesFromSettings(
     raw.filter(
       (entry, index) => !identities.includes(resolved[index] ?? entry),
     ),
+    onSaved,
   );
 }
 
@@ -570,15 +572,18 @@ export function toggleHookDisabled(
   settings: LoadedSettings,
   target: Pick<ManagedHook, 'key' | 'name'>,
   additionalTargets: ReadonlyArray<Pick<ManagedHook, 'key' | 'name'>> = [],
+  onSavedScope?: (scope: SettingScope) => void,
 ): boolean {
-  const { hooks } = collectManagedHooks(settings);
-  const candidates = [...hooks, ...additionalTargets];
+  const { candidates: settingsCandidates } = collectManagedHooks(settings);
+  const candidates = [...settingsCandidates, ...additionalTargets];
   const identities = removableDisabledHookEntries(candidates, target);
   const wasDisabled =
     scopesStillDisabling(settings, target, candidates).length > 0;
   if (wasDisabled) {
     for (const scope of [SettingScope.User, SettingScope.Workspace]) {
-      removeDisabledEntriesFromSettings(settings, scope, identities);
+      removeDisabledEntriesFromSettings(settings, scope, identities, () =>
+        onSavedScope?.(scope),
+      );
     }
     return scopesStillDisabling(settings, target, candidates).length > 0;
   }
@@ -589,6 +594,7 @@ export function toggleHookDisabled(
       readRawDisabledEntries(settings, SettingScope.User),
       target.key,
     ),
+    () => onSavedScope?.(SettingScope.User),
   );
   return true;
 }
@@ -606,6 +612,7 @@ export function toggleHookDisabled(
 export function removeHookFromSettings(
   settings: LoadedSettings,
   hook: ManagedHook,
+  onSaved?: () => void,
 ): void {
   const { scope, eventName } = hook;
   const { definitionIndex, hookIndex } = hook.location;
@@ -620,7 +627,7 @@ export function removeHookFromSettings(
     );
   }
   const identities = removableDisabledHookEntries(
-    collectManagedHooks(settings).hooks,
+    collectManagedHooks(settings).candidates,
     hook,
   );
   const file = settings.forScope(scope);
@@ -645,10 +652,11 @@ export function removeHookFromSettings(
     undefined,
     { throwOnWriteFailure: true },
   );
+  onSaved?.();
   if (!settings.reloadScopesFromDiskAtomically([scope])) {
     throw new HookSettingsReadbackError(scope);
   }
-  const remaining = collectManagedHooks(settings).hooks;
+  const remaining = collectManagedHooks(settings).candidates;
   const orphaned = identities.filter((identity) =>
     identity === hook.key
       ? !remaining.some((candidate) => candidate.key === identity)

@@ -613,7 +613,11 @@ describe('OpenTuiDialogMount routing', () => {
           eventName: 'PreToolUse',
           source: 'user',
           name: 'raw-mount',
-          config: { type: 'command', command: 'echo expanded-value' },
+          config: {
+            type: 'command',
+            command: 'echo expanded-value',
+            name: 'raw-mount',
+          },
         });
       });
       expect(

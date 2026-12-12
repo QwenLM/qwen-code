@@ -144,6 +144,97 @@ describe('toggleHookFromDialog', () => {
     expect(notice).toContain('Still disabled by hooks.disabled');
   });
 
+  it('reports remaining workspace disables through same-key extension aliases', async () => {
+    fixture.writeWorkspace({
+      hooks: { disabled: ['shared-extension-name', 'protected-alias'] },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const unnamed = commandHook('echo repeated');
+    const sameKeyNamed = commandHook('echo repeated', {
+      name: 'protected-alias',
+    });
+    const differentKey = commandHook('echo different', {
+      name: 'protected-alias',
+    });
+    const repeatedKey = computeHookKey(
+      unnamed as unknown as HookConfig,
+      'Stop',
+      undefined,
+    );
+    const extended = {
+      ...config(),
+      getHookSystem: () => ({
+        reload,
+        getRegistry: () => ({
+          getAllHooks: () =>
+            [unnamed, sameKeyNamed, differentKey].map((hookConfig) => ({
+              source: HooksConfigSource.Extensions,
+              eventName: 'Stop',
+              config: hookConfig,
+            })),
+        }),
+      }),
+    } as unknown as Config;
+    const notice = await toggleHookFromDialog(extended, settings, {
+      key: repeatedKey,
+    });
+    expect(notice).toContain('Still disabled by hooks.disabled in: workspace');
+    expect(notice).not.toContain('Hook disabled in user settings');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(disabledOf(fixture.readWorkspace())).toEqual([
+      'shared-extension-name',
+      'protected-alias',
+    ]);
+  });
+
+  it('reports a saved write when a later scope or non-Error readback fails', async () => {
+    fixture.writeUser({ hooks: { disabled: [key] } });
+    fixture.writeWorkspace({ hooks: { disabled: [key] } });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const realSetValue = settings.setValue.bind(settings);
+    vi.spyOn(settings, 'setValue').mockImplementation(((
+      scope: SettingScope,
+      ...args: unknown[]
+    ) => {
+      if (scope === SettingScope.Workspace) {
+        throw new Error('workspace read-only');
+      }
+      return realSetValue(
+        scope,
+        ...(args as [key: string | readonly string[], value: unknown]),
+      );
+    }) as typeof settings.setValue);
+    const partial = await toggleHookFromDialog(undefined, settings, { key });
+    expect(partial).toContain('Hooks were saved, but reloading failed');
+    expect(partial).toContain('workspace read-only');
+    expect(partial).not.toContain('Failed to toggle hook');
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+    expect(disabledOf(fixture.readWorkspace())).toEqual([key]);
+
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo user')]) });
+    fixture.writeWorkspace({});
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const nonErrorFailure: unknown = 'ordinary-readback-text';
+    vi.spyOn(settings, 'reloadScopesFromDiskAtomically').mockImplementation(
+      () => {
+        throw nonErrorFailure;
+      },
+    );
+    const thrown = await toggleHookFromDialog(undefined, settings, { key });
+    expect(thrown).toContain('Hooks were saved, but reloading failed');
+    expect(thrown).toContain('ordinary-readback-text');
+    expect(disabledOf(fixture.readUser())).toEqual([key]);
+  });
+
   it('disables into the user scope and reloads', async () => {
     const notice = await toggleHookFromDialog(config(), settings, {
       key,

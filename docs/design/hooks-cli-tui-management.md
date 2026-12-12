@@ -118,11 +118,14 @@ is migrated to a different digest. Conditional fields such as `if`, `onFailure`,
 `env`, `shell` and `timeout` are excluded by the existing v1 alias contract;
 a key does not assert physical-definition equality. Registry identity folds
 duplicate runtime entries and associates a display row with the same source
-entry, but it can omit fields such as `timeout`. For deletion, compare a
-canonical JSON representation of the complete raw definition, so a timeout-only
-change in another scope cannot silently select one of them. Both dialogs and the
-CLI obtain settings-backed keys through the same raw-aware association; they do
-not independently hash a resolved UI copy.
+entry, but it can omit fields such as `timeout`. For deletion and shared-alias
+checks, keep every valid raw definition separately from the registry-collapsed
+display rows and compare a canonical JSON representation of the complete raw
+hook plus its definition metadata, so a timeout-only sibling inside the same
+group or across scopes cannot be hidden or silently selected. Both dialogs and
+the CLI obtain settings-backed keys through the same raw-aware association;
+when a runtime row no longer matches any current settings entry, association
+returns no match rather than borrowing another surviving hook's key.
 
 ### Persisted switches
 

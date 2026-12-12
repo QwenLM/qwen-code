@@ -5,7 +5,11 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HookType } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  HookEventName,
+  HooksConfigSource,
+  HookType,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { loadSettings, SettingScope } from './settings.js';
 import type { LoadedSettings } from './settings.js';
@@ -15,6 +19,7 @@ import {
   computeHookKey,
   dedupeEntries,
   disabledEntryUnion,
+  hookKeyForRuntimeRow,
   removeDisabledEntries,
   removeHookFromSettings,
   resolveHookTarget,
@@ -535,5 +540,33 @@ describe('hook management with real settings files', () => {
     const rawHooks = fixture.readUser()['hooks'] as Record<string, unknown>;
     expect(JSON.stringify(rawHooks)).toContain('${HOOK_MGMT_TOKEN}');
     expect(JSON.stringify(rawHooks)).not.toContain('resolved-secret');
+  });
+
+  it('does not rebind a stale runtime row onto a sole replacement hook', () => {
+    fixture.writeUser({ hooks: hookBlock('Stop', [commandHook('echo old')]) });
+    const settings = settingsOf(fixture);
+    const staleRow = {
+      source: HooksConfigSource.User,
+      eventName: HookEventName.Stop,
+      config: commandHook('echo old') as unknown as HookConfig,
+    };
+    expect(
+      hookKeyForRuntimeRow(collectManagedHooks(settings).hooks, staleRow),
+    ).toBe(
+      computeHookKey(
+        commandHook('echo old') as unknown as HookConfig,
+        'Stop',
+        undefined,
+      ),
+    );
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [commandHook('echo replacement')]),
+    });
+    expect(settings.reloadScopesFromDiskAtomically([SettingScope.User])).toBe(
+      true,
+    );
+    expect(
+      hookKeyForRuntimeRow(collectManagedHooks(settings).hooks, staleRow),
+    ).toBeUndefined();
   });
 });

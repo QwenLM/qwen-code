@@ -230,6 +230,20 @@ describe('qwen hooks remove', () => {
     ).toBeUndefined();
   });
 
+  it('refuses a full key when same-group definitions differ only by timeout', () => {
+    const key = keyOf('echo shared');
+    fixture.writeUser({
+      hooks: hookBlock('Stop', [
+        commandHook('echo shared', { timeout: 5 }),
+        commandHook('echo shared', { timeout: 50 }),
+      ]),
+    });
+    const before = readFileSync(fixture.userPath, 'utf8');
+    expect(() => handleRemove({ target: key })).toThrow('exit:1');
+    expect(state.err.join('\n')).toContain('multiple hook definitions');
+    expect(readFileSync(fixture.userPath, 'utf8')).toBe(before);
+  });
+
   it('does not equate same-runtime-id definitions with different timeouts', () => {
     const key = keyOf('echo shared');
     fixture.writeUser({

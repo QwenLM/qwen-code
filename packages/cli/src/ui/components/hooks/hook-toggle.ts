@@ -10,6 +10,7 @@ import { SettingScope } from '../../../config/settings.js';
 import type { LoadedSettings } from '../../../config/settings.js';
 import {
   HookSettingsReadbackError,
+  collectManagedHooks,
   computeHookKey,
   readRawDisabledEntries,
   scopesStillDisabling,
@@ -63,6 +64,7 @@ export async function toggleHookFromDialog(
     );
   }
   let persisted = false;
+  const savedScopes = new Set<SettingScope>();
   try {
     const additionalTargets = nonSettingsHookTargets(config);
     const scopes = [SettingScope.User, SettingScope.Workspace] as const;
@@ -76,6 +78,9 @@ export async function toggleHookFromDialog(
         ...(target.name !== undefined ? { name: target.name } : {}),
       },
       additionalTargets,
+      (scope) => {
+        savedScopes.add(scope);
+      },
     );
     const changedScopes = scopes.filter(
       (scope, index) =>
@@ -101,7 +106,10 @@ export async function toggleHookFromDialog(
         scopes: scopeNames,
       });
     }
-    const remaining = scopesStillDisabling(settings, target);
+    const remaining = scopesStillDisabling(settings, target, [
+      ...collectManagedHooks(settings).candidates,
+      ...additionalTargets,
+    ]);
     const remainingMessage = t(
       'Still disabled by hooks.disabled in: {{scopes}}.',
       {
@@ -130,27 +138,32 @@ export async function toggleHookFromDialog(
       scopes: scopeNames,
     });
   } catch (error) {
-    if (error instanceof HookSettingsReadbackError && config) {
-      let message = error.message;
+    const anySaved =
+      persisted ||
+      savedScopes.size > 0 ||
+      error instanceof HookSettingsReadbackError;
+    if (anySaved && !persisted && config) {
+      let message = error instanceof Error ? error.message : String(error);
       try {
         const reloadError = await reloadHooksFromSettings(
           config,
           settings,
           true,
         );
-        if (reloadError) message = reloadError.message;
+        if (reloadError) message = `${message}; ${reloadError.message}`;
       } catch (reloadError) {
-        message =
+        const detail =
           reloadError instanceof Error
             ? reloadError.message
             : String(reloadError);
+        message = `${message}; ${detail}`;
       }
       return t('Hooks were saved, but reloading failed: {{error}}', {
         error: message,
       });
     }
     return t(
-      persisted || error instanceof HookSettingsReadbackError
+      anySaved
         ? 'Hooks were saved, but reloading failed: {{error}}'
         : 'Failed to toggle hook: {{error}}',
       { error: error instanceof Error ? error.message : String(error) },

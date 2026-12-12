@@ -117,9 +117,9 @@ export function handleEnable(argv: EnableArgs): void {
   if (argv.target === undefined || argv.target === '') {
     failWith('a target is required, or use --all.');
   }
-  const { hooks } = collectManagedHooks(settings);
+  const { hooks, candidates } = collectManagedHooks(settings);
   const hook = requireTarget(hooks, argv.target);
-  const removable = removableDisabledHookEntries(hooks, hook);
+  const removable = removableDisabledHookEntries(candidates, hook);
   const matched = removable.some((entry) =>
     readDisabledEntries(settings, scope).includes(entry),
   );
@@ -129,7 +129,7 @@ export function handleEnable(argv: EnableArgs): void {
       ? `Removed ${sanitizeText(hook.key)} from hooks.disabled in ${label} settings.`
       : `No matching entry for ${sanitizeText(hook.key)} was found in hooks.disabled in ${label} settings.`,
   );
-  const remaining = scopesStillDisabling(settings, hook, hooks);
+  const remaining = scopesStillDisabling(settings, hook, candidates);
   if (remaining.length > 0) {
     writeStdoutLine(
       `Still disabled by hooks.disabled in: ${remaining.map(scopeLabel).join(', ')}.`,

@@ -34,11 +34,11 @@ export function handleRemove(argv: RemoveArgs): void {
   const settings = loadHookSettings();
   const requested =
     argv.scope === undefined ? undefined : switchScope(argv.scope, settings);
-  const { hooks } = collectManagedHooks(settings);
+  const { candidates } = collectManagedHooks(settings);
   const pool =
     requested !== undefined
-      ? hooks.filter((hook) => hook.scope === requested)
-      : hooks;
+      ? candidates.filter((hook) => hook.scope === requested)
+      : candidates;
   let hook = requireTarget(pool, argv.target);
   if (
     hook.scope !== SettingScope.User &&
@@ -46,9 +46,11 @@ export function handleRemove(argv: RemoveArgs): void {
   ) {
     // Identify a system row explicitly, but let an identical user/workspace
     // definition win when it is the writable copy of the same hook.
-    const writable = hooks.find(
+    const writable = pool.find(
       (candidate) =>
         candidate.key === hook.key &&
+        candidate.rawDefinitionKey === hook.rawDefinitionKey &&
+        hook.rawDefinitionKey !== undefined &&
         (candidate.scope === SettingScope.User ||
           candidate.scope === SettingScope.Workspace),
     );
