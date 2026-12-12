@@ -1244,6 +1244,7 @@ export interface RustUsageCandidate {
 
 export interface SummarizeUsageTranscriptsOptions {
   readonly omitExecutionIds?: boolean;
+  readonly completingDiscovery?: boolean;
 }
 
 export async function summarizeUsageTranscriptsWithRust(
@@ -1257,6 +1258,7 @@ export async function summarizeUsageTranscriptsWithRust(
   let totalBytes = 0;
   for (const c of candidates) totalBytes += c.size;
   if (
+    !options?.completingDiscovery &&
     candidates.length < getRustUsageReplayMinFiles() &&
     totalBytes < getRustUsageReplayMinBytes()
   ) {

@@ -264,6 +264,25 @@ describe.skipIf(!native)('native usage checkpoints', () => {
       expect(await load(false)).toEqual(full);
     },
   );
+  it('retains forced IDs without rescanning duplicate session paths', async () => {
+    const other = path.join(root, 'projects', 'other', 'chats', 's.jsonl');
+    fs.mkdirSync(path.dirname(other), { recursive: true });
+    fs.writeFileSync(file, header + row('a', 10));
+    fs.writeFileSync(other, header + row('b', 20));
+    const first = await load(true);
+    expect(first[0]?.requestExecutionIds?.length).toBeGreaterThan(0);
+    _resetReplayCacheForTest();
+    const wire = trace();
+    expect(await load(true)).toEqual(first);
+    expect(wire().match(/"st":"unchanged"/g)).toHaveLength(2);
+    fs.unlinkSync(other);
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_BYTES', '262144');
+    vi.stubEnv('QWEN_USAGE_REPLAY_MIN_FILES', '16');
+    _resetReplayCacheForTest();
+    const [remaining] = await load(true);
+    expect(remaining?.models['m']?.totalTokens).toBe(11);
+    expect(remaining?.requestExecutionIds).toBeUndefined();
+  });
   it('isolates returned replay rows on both cold and warm reads', async () => {
     fs.writeFileSync(file, header + row('a', 10));
     for (const n of [42, 84]) {

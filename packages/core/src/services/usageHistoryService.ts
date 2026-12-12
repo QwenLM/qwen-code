@@ -1940,8 +1940,6 @@ async function rebuildFromSessionJsonl(
           (cached.summarized?.sessionId !== undefined &&
             keepExecutionIdSessions.has(cached.summarized.sessionId));
         if (requireIds && cached.executionIdsOmitted === true) continue;
-        if (!requireIds && cached.rawRustData && !cached.executionIdsOmitted)
-          continue;
         const usedSupplemental =
           sinceMs !== undefined &&
           entry.mtimeMs < sinceMs &&
@@ -2380,7 +2378,9 @@ async function rebuildFromSessionJsonl(
 
   let rustOutcomes: Map<string, RustUsageFileOutcome> | null =
     precomputedRustOutcomes;
-  if (!usedNativeDiscovery) {
+  // Discovery learns about duplicate paths after building the manifest. A
+  // previously forced ID set may now need omission (or vice versa).
+  {
     const rustBatchCandidates: Array<{
       filePath: string;
       size: number;
@@ -2393,6 +2393,7 @@ async function rebuildFromSessionJsonl(
       stats,
       usedSupplementalExemption,
     } of replayCandidates) {
+      if (precomputedRustOutcomes?.has(filePath)) continue;
       const sessionId = path.basename(filePath, '.jsonl');
       if (hardBoundedSessionIds.has(sessionId)) continue;
       const expectedSupplementalKey = usedSupplementalExemption
@@ -2505,10 +2506,17 @@ async function rebuildFromSessionJsonl(
       });
       rustSentAfterMsByPath.set(filePath, candidateAfterMs);
     }
-    rustOutcomes = await summarizeUsageTranscriptsWithRust(
-      rustBatchCandidates,
-      omitExecutionIds ? { omitExecutionIds: true } : undefined,
-    );
+    if (rustBatchCandidates.length) {
+      const batch = await summarizeUsageTranscriptsWithRust(
+        rustBatchCandidates,
+        { omitExecutionIds, completingDiscovery: usedNativeDiscovery },
+      );
+      if (rustOutcomes && batch) {
+        for (const [key, outcome] of batch) rustOutcomes.set(key, outcome);
+      } else {
+        rustOutcomes ??= batch;
+      }
+    }
   }
 
   let hasRustScannedInRun = usedNativeDiscovery;
