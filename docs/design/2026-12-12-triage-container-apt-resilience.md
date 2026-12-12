@@ -36,7 +36,8 @@ Before the first `apt-get` call in each container job:
   to contain `BEGIN PGP SIGNED MESSAGE` (rejecting captive portals or HTML 200
   error pages) and short-circuiting the second probe if the first fails so
   non-VPC runners (`ubuntu-latest` under the triage kill-switch, or external
-  hosts) pay at most one 2 s connect timeout.
+  hosts) pay at most one probe, capped at 4 s (`--max-time 4`; typically a
+  single 2 s connect timeout).
 - When both probes succeed and `/etc/apt/sources.list.d/debian.sources` exists
   and uses `^URIs: http://deb.debian.org/`, the original file is backed up
   with `cp -pf` to `/etc/apt/debian.sources.orig` (outside `sources.list.d/`
@@ -67,9 +68,10 @@ every 502 failure mode:
   streak exhausts those retries.
 - With a bodyless (`Content-Length: 0`) 502, `apt 2.6.2`'s `http` worker emits
   `400 URI Failure` (`FailReason: HttpError502`) without `Transient-Failure:
-true` and stops after 2 requests regardless of `Acquire::Retries=3` or `5`
-  (and production job `150426877445` exited `100` immediately on `Err:1` with
-  no `Ign:` line).
+true` and stops immediately without spending `Acquire::Retries` (1 request on
+  a standalone `.deb` fetch, up to 2 when keep-alive reopens, regardless of
+  `Acquire::Retries=3` or `5`; production job `150426877445` exited `100`
+  immediately on `Err:1` with no `Ign:` line).
 - Built-in retries also stay on the same repository URI and cannot switch away
   from a degraded mirror.
 
@@ -198,7 +200,10 @@ npx vitest run --config ./scripts/tests/vitest.config.ts \
 node --test .github/scripts/ci/classify-profile.test.mjs
 bash .github/scripts/check-workflow-size.sh
 node .github/scripts/check-ci-budget.mjs
-node .github/scripts/check-test-file-size.mjs
+# Local equivalent of the CI-only test-file-size ratchet
+# (check-test-file-size.mjs requires BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY, and
+# GITHUB_TOKEN in CI):
+git diff --numstat "$(git merge-base origin/main HEAD)" -- scripts/tests/
 ```
 
 ### Live container verification and acceptance criteria

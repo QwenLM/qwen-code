@@ -65,9 +65,10 @@
 脚本本身 exit 0（实测于 run `46283853224`、PR #18686）。
 
 因此三次流式调用均在启动 agent 前打印 `echo "::stop-commands::${stop_token}"`，
-并在捕获 `PIPESTATUS[0]` 后立刻另起一行打印 `echo "::${stop_token}::"` 恢复解析
-（独占一行可避免中途被杀时吞掉恢复标记）。`stop_token` 每次调用由纳秒时间戳加
-`$RANDOM` 动态生成，使 agent 输出无法猜中并提前恢复解析。
+并在捕获 `PIPESTATUS[0]` 后立刻执行 `printf '\n::%s::\n' "$stop_token"` 恢复解析
+（前导 `\n` 保证即便 agent 在行中被杀且未输出换行，恢复标记也独占一行；而
+`echo` 不补前导换行，会接在残行末尾导致解析器一直保持暂停）。`stop_token` 每次
+调用由纳秒时间戳加 `$RANDOM` 动态生成，使 agent 输出无法猜中并提前恢复解析。
 
 散文和 workflow 注释中提及旧式 `## [add-matcher]` 形态时，刻意在 `##` 后保留
 一个空格：若在 workflow 文件里写下完整不断开的标记，后续轮次只要读取该文件就会

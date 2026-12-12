@@ -122,10 +122,12 @@ matcher comment triggers the runner's parser and fails the step with
 
 Each streaming invocation therefore brackets the agent launch with
 `echo "::stop-commands::${stop_token}"` before launch and
-`echo "::${stop_token}::"` immediately after capturing `PIPESTATUS[0]` (on its
-own line so a mid-line kill cannot swallow the resume marker). `stop_token` is
-minted freshly per invocation from the nanosecond timestamp plus `$RANDOM` so
-agent output cannot guess it and re-enable parsing early.
+`printf '\n::%s::\n' "$stop_token"` immediately after capturing `PIPESTATUS[0]`
+(the leading `\n` forces the resume marker onto its own line even when the
+agent is killed mid-line without a trailing newline, whereas `echo` would
+append it mid-line and leave command parsing paused). `stop_token` is minted
+freshly per invocation from the nanosecond timestamp plus `$RANDOM` so agent
+output cannot guess it and re-enable parsing early.
 
 Prose and workflow comments that refer to the legacy `## [add-matcher]` form
 deliberately insert a space after `##`: an unbroken marker inside the workflow

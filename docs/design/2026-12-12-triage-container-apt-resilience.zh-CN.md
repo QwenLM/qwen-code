@@ -31,7 +31,8 @@ job `150426877445`：`bookworm-security` 的 `bsdutils` 无 `Ign:` 重试行直�
   `debian-security/dists/bookworm-security/InRelease` **两个**索引头，要求两者
   均包含 `BEGIN PGP SIGNED MESSAGE`（拒绝劫持页或 HTML 200 错误页）；若第一个
   探针失败则短路跳过第二个，确保非 VPC runner（例如触发 triage kill-switch 时
-  的 `ubuntu-latest` 或外部主机）最多只付出一次 2 秒连接超时。
+  的 `ubuntu-latest` 或外部主机）最多一次探测、上限 4 秒（`--max-time 4`；常见
+  情形为一次 2 秒连接超时）。
 - 当两个探针均通过且 `/etc/apt/sources.list.d/debian.sources` 存在并匹配
   `^URIs: http://deb.debian.org/` 时，用 `cp -pf` 将原文件备份到
   `/etc/apt/debian.sources.orig`（放在 `sources.list.d/` 之外以免 `apt` 产生
@@ -57,9 +58,9 @@ Debian `apt` 2.3.2+（包括 bookworm 的 `apt 2.6.2`）已默认将
   `Acquire::Retries` 预算内置重试，在连续多次 502 耗尽预算后退出 100；
 - 对于无正文（`Content-Length: 0`）的 502，`apt 2.6.2` 的 `http` worker 发出
   不带 `Transient-Failure: true` 的 `400 URI Failure`（`FailReason:
-HttpError502`），无论 `Acquire::Retries` 设为 `3` 还是 `5` 都在 2 次请求后
-  提前退出 100（且线上故障 job `150426877445` 在 `Err:1` 直接退出 100，全程无
-  `Ign:` 行）；
+HttpError502`），不会消耗 `Acquire::Retries` 预算即退出 100（单次 `.deb` 拉取
+  实测 1 次请求，连接重开情形至多 2 次，无论 `Acquire::Retries` 设为 `3` 还是
+  `5`；线上故障 job `150426877445` 在 `Err:1` 直接退出 100，全程无 `Ign:` 行）；
 - 内置重试始终停留在同一源 URI，无法在镜像降级时自动切回官方源。
 
 因此每条容器 job 安装 `/usr/local/bin/qwen-apt-retry`（root 属主 `0755`，在各
@@ -162,7 +163,9 @@ npx vitest run --config ./scripts/tests/vitest.config.ts \
 node --test .github/scripts/ci/classify-profile.test.mjs
 bash .github/scripts/check-workflow-size.sh
 node .github/scripts/check-ci-budget.mjs
-node .github/scripts/check-test-file-size.mjs
+# CI 专用门禁 check-test-file-size.mjs（依赖 BASE_SHA、HEAD_SHA、
+# GITHUB_REPOSITORY 与 GITHUB_TOKEN）的本地等价检查：
+git diff --numstat "$(git merge-base origin/main HEAD)" -- scripts/tests/
 ```
 
 ### 真实容器实测与验收标准

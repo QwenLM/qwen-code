@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Qwen Team
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -99,78 +99,32 @@ function stripKnownAptHeredocs(runScript) {
     );
 }
 
-function splitShellStatements(script) {
-  const statements = [];
-  const joined = script.replace(/\\\n/g, ' ');
-  for (const rawLine of joined.split('\n')) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith('#')) continue;
-    let cur = '';
-    let quote = null;
-    for (let i = 0; i < trimmed.length; i++) {
-      const ch = trimmed[i];
-      if (quote) {
-        if (quote === '"' && ch === '\\' && i + 1 < trimmed.length) {
-          cur += ch + trimmed[++i];
-          continue;
-        }
-        if (ch === quote) quote = null;
-        cur += ch;
-        continue;
-      }
-      if (ch === '#') break;
-      if (ch === "'" || ch === '"') {
-        quote = ch;
-        cur += ch;
-        continue;
-      }
-      if (ch === ';' || ch === '|' || ch === '&') {
-        if (cur.trim()) statements.push(cur.trim());
-        cur = '';
-        if ((ch === '|' || ch === '&') && trimmed[i + 1] === ch) i++;
-        continue;
-      }
-      cur += ch;
-    }
-    if (cur.trim()) statements.push(cur.trim());
-  }
-  return statements;
-}
+// Fail-closed scan over shell text (after stripping known data heredocs):
+// skip only full-line comments (`^\s*#`), join line continuations, and inspect
+// every standalone `apt-get` token (including absolute/relative paths). A
+// match counts as wrapped ONLY when the token is literally `apt-get` and
+// immediately preceded by `qwen-apt-retry` as its own command word. Avoids
+// hand-rolled shell parsing that misses `if ! apt-get …` or `${PATH#*:}; …`.
+const APT_GET_TOKEN_RE =
+  /(?<![A-Za-z0-9_-])(?:(?:\/[\w.-]+)*\/)?apt-get(?![A-Za-z0-9_.-])/g;
+const WRAPPED_PREFIX_RE = /(?:^|[\s;&|({!])qwen-apt-retry\s+$/;
 
-// Strip leading env assignments, grouping, control keywords, and non-retry
-// wrappers (`timeout`, `env`, `sudo`, `command`, `exec`) so the first real
-// command token is exposed — leaving `qwen-apt-retry` visible when present.
-function unwrapBeforeApt(stmt) {
-  let out = stmt.replace(/^[\s({!]+/, '').trim();
-  for (;;) {
-    let next = out
-      .replace(/^(?:if|then|elif|else|do|while|until)\s+/, '')
-      .replace(/^[A-Za-z_][A-Za-z0-9_]*=\S+\s+/, '');
-    if (/^timeout\s+/.test(next)) {
-      const tokens = next.split(/\s+/);
-      let i = 1;
-      while (i < tokens.length && tokens[i].startsWith('-')) {
-        i += /^--?(?:kill-after|k|signal|s)$/.test(tokens[i]) ? 2 : 1;
+function scanAptGetCalls(runScript) {
+  const cleaned = stripKnownAptHeredocs(runScript).replace(/\\\n/g, ' ');
+  const unwrapped = [];
+  let wrappedCount = 0;
+  for (const rawLine of cleaned.split('\n')) {
+    if (/^\s*#/.test(rawLine)) continue;
+    for (const match of rawLine.matchAll(APT_GET_TOKEN_RE)) {
+      const prefix = rawLine.slice(0, match.index);
+      if (match[0] === 'apt-get' && WRAPPED_PREFIX_RE.test(prefix)) {
+        wrappedCount++;
+      } else {
+        unwrapped.push(rawLine.trim());
       }
-      // Consume the duration token.
-      i++;
-      next = tokens.slice(i).join(' ');
-    } else if (/^(?:sudo|env|command|exec)\s+/.test(next)) {
-      const tokens = next.split(/\s+/);
-      let i = 1;
-      while (
-        i < tokens.length &&
-        (tokens[i].startsWith('-') ||
-          /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]))
-      ) {
-        i++;
-      }
-      next = tokens.slice(i).join(' ');
     }
-    next = next.trim();
-    if (next === out) return out;
-    out = next;
   }
+  return { wrappedCount, unwrapped };
 }
 
 function runRetryCase({ args, withMirror, sourcesContent, outcomes, outputs }) {
@@ -203,10 +157,14 @@ function runRetryCase({ args, withMirror, sourcesContent, outcomes, outputs }) {
     });
     writeFileSync(retryBin, helperBody, { mode: 0o755 });
 
-    const outCases = (outputs ?? []).map(
-      (text, idx) =>
-        `  ${idx + 1}) printf '%s\\n' ${JSON.stringify(text)} >&2 ;;`,
-    );
+    // Emit each scripted transcript through a single-quoted heredoc so
+    // multi-line fixtures arrive with real physical newlines (R2-5).
+    const outCases = (outputs ?? []).flatMap((text, idx) => {
+      if (!text) return [];
+      const tag = `APT_OUT_${idx + 1}`;
+      expect(text, `fixture must not contain ${tag}`).not.toContain(tag);
+      return [`  ${idx + 1})`, `    cat <<'${tag}' >&2`, text, tag, '    ;;'];
+    });
     writeFileSync(
       join(binDir, 'apt-get'),
       [
@@ -289,23 +247,20 @@ describe('qwen-triage container apt mirror & retry resilience', () => {
       expect(consIdx, `${jobName} consumer`).toBeGreaterThan(prodIdx);
     }
 
-    // Scan EVERY run: step across all three container jobs (R1-5 #2): no bare
-    // apt-get invocation may exist outside the qwen-apt-retry heredoc.
+    // Fail-closed scan over EVERY run: step across all three container jobs
+    // (R1-5 #2, R2-2): any `apt-get` token outside the known heredocs must be
+    // immediately preceded by `qwen-apt-retry`.
     const wrappedCounts = {};
     for (const jobName of ['triage', 'tmux-testing', 'verify']) {
       wrappedCounts[jobName] = 0;
       for (const s of parsed.jobs[jobName].steps) {
         if (typeof s.run !== 'string') continue;
-        const cleaned = stripKnownAptHeredocs(s.run);
-        for (const stmt of splitShellStatements(cleaned)) {
-          const head = unwrapBeforeApt(stmt);
-          if (/^(?:\/usr\/bin\/)?apt-get\b/.test(head)) {
-            expect.fail(`Unwrapped apt-get in ${jobName} / ${s.name}: ${stmt}`);
-          }
-          if (/^qwen-apt-retry\s+apt-get\b/.test(head)) {
-            wrappedCounts[jobName]++;
-          }
-        }
+        const { wrappedCount, unwrapped } = scanAptGetCalls(s.run);
+        expect(
+          unwrapped,
+          `Unwrapped apt-get in ${jobName} / ${s.name}`,
+        ).toEqual([]);
+        wrappedCounts[jobName] += wrappedCount;
       }
     }
     expect(wrappedCounts).toEqual({
@@ -313,6 +268,27 @@ describe('qwen-triage container apt mirror & retry resilience', () => {
       'tmux-testing': 5,
       verify: 5,
     });
+
+    // Self-check the fail-closed scanner on shell forms that evade naive
+    // keyword unwrappers (R2-2).
+    for (const bypass of [
+      'apt-get install -y zip',
+      'if ! apt-get install -y zip; then echo missing; fi',
+      'p=${PATH#*:}; apt-get install -y zip',
+      'qwen-apt-retry apt-get update && apt-get install -y zip',
+      '/usr/bin/apt-get update',
+      'qwen-apt-retry /usr/bin/apt-get update',
+      'fake-qwen-apt-retry apt-get update',
+    ]) {
+      expect(scanAptGetCalls(bypass).unwrapped.length, bypass).toBeGreaterThan(
+        0,
+      );
+    }
+    expect(
+      scanAptGetCalls(
+        'timeout -k 30 300 qwen-apt-retry apt-get install -y --no-install-recommends util-linux zip',
+      ),
+    ).toEqual({ wrappedCount: 1, unwrapped: [] });
 
     const tmuxRunner = parsed.jobs['tmux-testing'].steps.find(
       (c) => c.name === 'Install tmux runner tools',
@@ -592,9 +568,37 @@ describe('qwen-triage container apt mirror & retry resilience', () => {
       '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\t-o Acquire::Retries=3 -qq update',
       '3\tURIs: http://deb.debian.org/debian\t-o Acquire::Retries=3 -qq update',
     ]);
+
+    // 4. Multi-line transcript where the mirror `Err:` is NOT line 1 (R2-5):
+    //    proves the line-anchored fallback gate inspects every physical line.
+    const multilineMirrorErr = [
+      'Get:1 http://mirrors.cloud.aliyuncs.com/debian bookworm/main arm64 libsmartcols1 [105 kB]',
+      'Err:2 http://mirrors.cloud.aliyuncs.com/debian-security bookworm-security/main arm64 bsdutils',
+      '  502  Bad Gateway',
+      'E: Failed to fetch http://mirrors.cloud.aliyuncs.com/debian-security/pool/bsdutils.deb  502  Bad Gateway',
+    ].join('\n');
+    const multilineFallback = runRetryCase({
+      args: ['apt-get', 'install', '-y', '--no-install-recommends', 'zip'],
+      withMirror: true,
+      outcomes: [100, 100, 0, 0],
+      outputs: [multilineMirrorErr, multilineMirrorErr, '', ''],
+    });
+    expect(multilineFallback.status).toBe(0);
+    expect(multilineFallback.stdout).toContain(
+      '::warning::apt-get failed on mirrors.cloud.aliyuncs.com; falling back to default Debian sources.',
+    );
+    expect(multilineFallback.sourcesAfter).toBe(SAMPLE_DEBIAN_SOURCES);
+    expect(multilineFallback.calls).toEqual([
+      '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends zip',
+      '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends zip',
+      '3\tURIs: http://deb.debian.org/debian\tupdate',
+      '4\tURIs: http://deb.debian.org/debian\tinstall -y --no-install-recommends zip',
+    ]);
   });
 
   it('keeps a healthy VPC mirror intact on foreign-repo failures and does not re-warn after fallback', () => {
+    const mirrorErr =
+      'Err:1 http://mirrors.cloud.aliyuncs.com/debian-security bookworm-security/main arm64 bsdutils\n  502 Bad Gateway\nE: Failed to fetch http://mirrors.cloud.aliyuncs.com/debian-security/pool/bsdutils.deb';
     const foreignUpdateErr = [
       'Hit:1 http://mirrors.cloud.aliyuncs.com/debian bookworm InRelease',
       'Hit:2 http://mirrors.cloud.aliyuncs.com/debian-security bookworm-security InRelease',
@@ -635,6 +639,27 @@ describe('qwen-triage container apt mirror & retry resilience', () => {
     expect(foreignInstall.origExists).toBe(true);
     expect(foreignInstall.sourcesAfter).toBe(MIRROR_DEBIAN_SOURCES);
     expect(foreignInstall.calls).toEqual([
+      '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends gh',
+      '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends gh',
+      '3\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tupdate',
+      '4\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends gh',
+    ]);
+
+    // Cross-attempt `err_log` freshness (yiliang114 P2): attempt 1 hits a
+    // transient mirror error, attempt 2 fails only on `cli.github.com`.
+    // Because `tee "$err_log"` truncates per attempt, attempt 1's stale mirror
+    // error must not trigger fallback (`tee -a` mutant gets killed here).
+    const mixedAttempts = runRetryCase({
+      args: ['apt-get', 'install', '-y', '--no-install-recommends', 'gh'],
+      withMirror: true,
+      outcomes: [100, 100, 0, 0],
+      outputs: [mirrorErr, foreignInstallErr, '', ''],
+    });
+    expect(mixedAttempts.status).toBe(0);
+    expect(mixedAttempts.stdout).not.toContain('::warning::');
+    expect(mixedAttempts.origExists).toBe(true);
+    expect(mixedAttempts.sourcesAfter).toBe(MIRROR_DEBIAN_SOURCES);
+    expect(mixedAttempts.calls).toEqual([
       '1\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends gh',
       '2\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tinstall -y --no-install-recommends gh',
       '3\tURIs: http://mirrors.cloud.aliyuncs.com/debian\tupdate',
@@ -790,6 +815,9 @@ describe('qwen-triage container apt mirror & retry resilience', () => {
       const sec7 = text.slice(sec7Idx);
       expect(sec7, `${label} ::stop-commands::`).toContain('::stop-commands::');
       expect(sec7, `${label} stop_token`).toContain('stop_token');
+      expect(sec7, `${label} printf resume`).toContain(
+        'printf \'\\n::%s::\\n\' "$stop_token"',
+      );
     }
 
     const tokenDoc = readFileSync(
