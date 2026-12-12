@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createDebugLogger, isGitRepository } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isGitRepository } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
