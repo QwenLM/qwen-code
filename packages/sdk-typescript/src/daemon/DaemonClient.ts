@@ -1131,7 +1131,7 @@ export class DaemonClient {
     perCallTimeoutMs?: number,
     mode: 'transport' | 'rest' = 'transport',
   ): Promise<T> {
-    if (mode === 'rest' && this.disposed) {
+    if (this.disposed) {
       throw new DaemonTransportClosedError();
     }
     // When `consume` is provided, the timer must remain
@@ -5487,6 +5487,7 @@ export class DaemonClient {
     opts?: SessionAttachmentUploadOptions,
   ): Promise<DaemonSessionAttachmentReference> {
     opts?.signal?.throwIfAborted();
+    if (this.disposed) throw new DaemonTransportClosedError();
     if (data.size > 8 * 1024 * 1024) {
       throw new RangeError('Session attachments must not exceed 8 MiB');
     }
@@ -5496,6 +5497,7 @@ export class DaemonClient {
         chunked = await this.supportsAttachmentChunks(opts?.signal);
       } catch (error) {
         opts?.signal?.throwIfAborted();
+        if (error instanceof DaemonTransportClosedError) throw error;
         throw new DaemonAttachmentUploadError(error);
       }
       if (chunked)

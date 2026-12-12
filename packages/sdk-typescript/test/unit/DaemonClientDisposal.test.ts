@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DaemonAttachmentUploadError } from '../../src/daemon/DaemonAttachmentUploadError.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
@@ -188,6 +189,104 @@ describe('DaemonClient disposal', () => {
       await stream.return(undefined);
     } finally {
       setTimeoutSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('blocks a custom transport even when dispose is a no-op', async () => {
+    const fetch = vi.fn();
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      transport: {
+        type: 'rest',
+        fetch,
+        dispose: vi.fn(),
+        subscribeEvents: vi.fn(),
+        connected: true,
+        supportsReplay: true,
+      },
+    });
+    client.dispose();
+    await expect(client.health()).rejects.toBeInstanceOf(
+      DaemonTransportClosedError,
+    );
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each([100, 1024])(
+    'rejects a %i KiB attachment after disposal without wrapping',
+    async (size) => {
+      const fetch = vi.fn();
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      client.dispose();
+      await expect(
+        client.uploadSessionAttachment(
+          's',
+          new Blob([new Uint8Array(size * 1024)]),
+          'file',
+          'application/octet-stream',
+        ),
+      ).rejects.toBeInstanceOf(DaemonTransportClosedError);
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
+
+  it('removes both abort listeners between BTW retries and on exit', async () => {
+    vi.useFakeTimers();
+    try {
+      const caller = new AbortController();
+      let posts = 0;
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: async (_, init) => {
+          if (init?.method === 'DELETE')
+            return new Response(null, { status: 204 });
+          posts++;
+          return Response.json({ error: 'temporary' }, { status: 503 });
+        },
+      });
+      const signals = [caller.signal, client['disposal'].signal];
+      const counts = () =>
+        signals.map((signal) => getEventListeners(signal, 'abort').length);
+      const stream = client.streamSessionBtw('s', 'Question', {
+        signal: caller.signal,
+      });
+      const next = stream.next();
+      await vi.advanceTimersByTimeAsync(0);
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        expect(posts).toBe(attempt);
+        expect(counts()).toEqual([1, 1]);
+        if (attempt < 3) await vi.advanceTimersToNextTimerAsync();
+      }
+      client.dispose();
+      await expect(next).rejects.toBeInstanceOf(DaemonTransportClosedError);
+      expect(counts()).toEqual([0, 0]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips the BTW wait if disposal already happened inside a POST', async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: async (_, init) => {
+          if (init?.method === 'DELETE')
+            return new Response(null, { status: 204 });
+          client.dispose();
+          return Response.json({ error: 'temporary' }, { status: 503 });
+        },
+      });
+      const stream = client.streamSessionBtw('s', 'Question');
+      const rejected = vi.fn();
+      const next = stream.next().catch(rejected);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(rejected).toHaveBeenCalledWith(
+        expect.any(DaemonTransportClosedError),
+      );
+      await next;
+    } finally {
       vi.useRealTimers();
     }
   });
