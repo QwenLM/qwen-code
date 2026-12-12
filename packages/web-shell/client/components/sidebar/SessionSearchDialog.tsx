@@ -10,6 +10,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
+import { workspaceLabel } from '../../utils/workspace';
+import { matchesWorkspaceQuery } from '../../utils/workspaceFilter';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
 import { useSessionSearch } from './use-session-search';
@@ -60,14 +62,52 @@ export function SessionSearchDialog({
   const panelRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const id = useId();
+  const trimmed = query.trim();
+  // Name mode (#17142): a query that matches at least one workspace name
+  // narrows the results to that workspace's sessions; a query that matches no
+  // name (a plain session search) leaves the results untouched. The gate is
+  // restricted to the workspaces useSessionSearch actually fetches — the
+  // same trusted/qualified/primary scoping — so a name hit on an out-of-
+  // pipeline workspace cannot delete rows the search did find.
+  const searchableWorkspaces = options.workspaces.filter(
+    (workspace) =>
+      workspace.trusted !== false &&
+      (options.qualified || workspace.cwd === options.primaryWorkspaceCwd),
+  );
+  const nameMatchedWorkspaces = trimmed
+    ? searchableWorkspaces.filter((workspace) =>
+        matchesWorkspaceQuery([workspaceLabel(workspace)], trimmed),
+      )
+    : [];
+  const narrowingByWorkspaceName = nameMatchedWorkspaces.length > 0;
   const { entries, loading, failed, retry } = useSessionSearch({
     ...options,
     client: customContent === undefined ? options.client : undefined,
     query,
+    // A matched workspace's sessions must reach the list even when none of
+    // their text fields contain the query: the exemption keeps them through
+    // the hook's needle filter, and the narrowing below stays the only
+    // subtractor.
+    exemptCwds: nameMatchedWorkspaces.map((workspace) => workspace.cwd),
   });
-  const activeIndex = Math.min(selected, entries.length - 1);
+  const narrowedEntries = narrowingByWorkspaceName
+    ? entries.filter(
+        (entry) =>
+          entry.workspaceCwd !== undefined &&
+          nameMatchedWorkspaces.some(
+            (workspace) => workspace.cwd === entry.workspaceCwd,
+          ),
+      )
+    : entries;
+  // A name hit must not empty a result set the search did fill: when no
+  // entry belongs to a matched workspace, fall back to the searched rows
+  // instead of claiming the sessions do not exist.
+  const visibleEntries =
+    narrowingByWorkspaceName && narrowedEntries.length === 0
+      ? entries
+      : narrowedEntries;
+  const activeIndex = Math.min(selected, visibleEntries.length - 1);
   const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
-  const trimmed = query.trim();
 
   useEffect(() => {
     if (activeId)
@@ -111,11 +151,11 @@ export function SessionSearchDialog({
   };
 
   const { keyboardMode } = useListboxKeyboard({
-    itemCount: entries.length,
+    itemCount: visibleEntries.length,
     activeIndex,
     onActiveIndexChange: setSelected,
     onConfirm: (index) => {
-      const entry = entries[index];
+      const entry = visibleEntries[index];
       if (entry) select(entry);
     },
     enabled: customContent === undefined,
@@ -221,17 +261,23 @@ export function SessionSearchDialog({
                 aria-label={t('sidebar.searchResults')}
                 aria-busy={loading}
               >
-                {entries.map((entry, index) => {
+                {visibleEntries.map((entry, index) => {
                   const title =
                     entry.session.displayName?.trim() ||
                     t('sidebar.untitledSession');
-                  const workspaceName = entry.workspaceCwd
+                  const entryWorkspace = entry.workspaceCwd
                     ? options.workspaces.find(
                         (workspace) => workspace.cwd === entry.workspaceCwd,
-                      )?.displayName ||
-                      entry.workspaceCwd.split(/[\\/]/).filter(Boolean).pop() ||
-                      entry.workspaceCwd
-                    : t('sidebar.noWorkspace');
+                      )
+                    : undefined;
+                  const workspaceName = entryWorkspace
+                    ? workspaceLabel(entryWorkspace)
+                    : entry.workspaceCwd
+                      ? entry.workspaceCwd
+                          .split(/[\\/]/)
+                          .filter(Boolean)
+                          .pop() || entry.workspaceCwd
+                      : t('sidebar.noWorkspace');
                   return (
                     <div
                       id={`${id}-${index}`}
@@ -282,7 +328,7 @@ export function SessionSearchDialog({
                   );
                 })}
               </div>
-              {!entries.length && !failed && (
+              {!visibleEntries.length && !failed && (
                 <div
                   role="status"
                   className="flex h-60 flex-col items-center justify-center gap-3 px-6 text-center"
