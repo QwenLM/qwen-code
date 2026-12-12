@@ -1780,17 +1780,17 @@ describe('projectBundledGeneratedUiSkill', () => {
     },
   );
 
-  it('projects names-only startup history according to the generated-UI setting', async () => {
+  it('projects names-only bundled-only startup history according to the generated-UI setting', async () => {
     const bundled: AvailableSkillEntry = {
       name: 'generated-ui',
       description: 'Render cards <with controls>',
       level: 'bundled',
     };
-    const remaining: AvailableSkillEntry[] = [
-      { name: 'generated-ui', description: 'Project skill', level: 'project' },
+    const others: AvailableSkillEntry[] = [
       { name: 'reports', description: 'Build reports', level: 'bundled' },
     ];
-    const getSkillManager = vi.fn().mockReturnValue({});
+    const manager = { getCachedSkills: () => [bundled, ...others] };
+    const getSkillManager = vi.fn().mockReturnValue(manager);
     const getBundledGeneratedUiStatus = vi.fn().mockReturnValue({
       enabled: false,
     });
@@ -1809,8 +1809,8 @@ describe('projectBundledGeneratedUiSkill', () => {
       });
       return (await buildAvailableSkillsReminder(config))!.reminder;
     };
-    const stored = await renderStartup([bundled, ...remaining]);
-    const filtered = await renderStartup(remaining);
+    const stored = await renderStartup([bundled, ...others]);
+    const filtered = await renderStartup(others);
     const history = [userText(stored), userText('Resume work')];
 
     // Names-only skeleton: no description/location to anchor on.
@@ -1828,10 +1828,45 @@ describe('projectBundledGeneratedUiSkill', () => {
 
     // Enabled: the names-only listing is recognized, so no spurious per-request
     // "became available" delta is appended.
-    getSkillManager.mockClear();
     getBundledGeneratedUiStatus.mockReturnValue({ enabled: true });
     expect(projectBundledGeneratedUiSkill(history, config)).toBe(history);
-    expect(getSkillManager).not.toHaveBeenCalled();
+  });
+
+  it('keeps a shadowing same-named project skill when bundled generated-ui is disabled (names mode)', async () => {
+    // collect dedups by name, so a project `generated-ui` shadows the bundled
+    // one and is the single entry the listing renders (reachable shape).
+    const shadow: AvailableSkillEntry = {
+      name: 'generated-ui',
+      description: 'Project skill',
+      level: 'project',
+    };
+    const manager = { getCachedSkills: () => [shadow] };
+    const getSkillManager = vi.fn().mockReturnValue(manager);
+    const getBundledGeneratedUiStatus = vi.fn().mockReturnValue({
+      enabled: false,
+    });
+    const config = {
+      getSkillManager,
+      getBundledGeneratedUiStatus,
+      getBundledGeneratedUiSkillsDir: () => '/bundled',
+      getSkillListingMode: () => 'names',
+    } as unknown as Config;
+    vi.mocked(collectAvailableSkillEntries).mockResolvedValueOnce({
+      availableSkills: [],
+      pendingConditionalSkillNames: new Set(),
+      modelInvocableCommands: [],
+      entries: [shadow],
+    });
+    const stored = (await buildAvailableSkillsReminder(config))!.reminder;
+    const history = [userText(stored), userText('Resume work')];
+
+    // Disabled: the shadowing project entry stays available (not scrubbed).
+    expect(projectBundledGeneratedUiSkill(history, config)).toEqual(history);
+
+    // Enabled: cached find returns the project skill (not bundled), so the
+    // projection bails and leaves history unchanged.
+    getBundledGeneratedUiStatus.mockReturnValue({ enabled: true });
+    expect(projectBundledGeneratedUiSkill(history, config)).toBe(history);
   });
 });
 

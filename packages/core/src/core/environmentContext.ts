@@ -331,18 +331,45 @@ export function isSkillListingReminder(text: string): boolean {
   return openers.some((opener) => text.startsWith(`${open}${opener}`));
 }
 
-// Match the name and location so the same pattern handles histories whose
-// descriptions still end in " (bundled)". The description/location group is
-// optional so the names-only listing tier (no description/location) is matched
-// by the same pattern in both the enable-probe and the disable-scrub.
-const BUNDLED_GENERATED_UI_SKILL_ENTRY = new RegExp(
-  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n(?:<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n)?</skill>\n`,
+// Full-shape entry: the <location>bundled</location> anchor distinguishes the
+// bundled skill from a same-named user/project skill, so it can always be
+// scrubbed / recognized regardless of listing tier.
+const BUNDLED_GENERATED_UI_SKILL_FULL_ENTRY = new RegExp(
+  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n<description>\n[^<]*</description>\n<location>\nbundled\n</location>\n</skill>\n`,
+);
+// Names-only skeleton: no location anchor, so it is ambiguous between the
+// bundled skill and a shadowing same-named skill; disambiguate via live
+// membership (see bundledGeneratedUiShadowed).
+const BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY = new RegExp(
+  `<skill>\n<name>\n${BUNDLED_GENERATED_UI_SKILL}\n</name>\n</skill>\n`,
 );
 
-export function omitBundledGeneratedUiSkill(part: Part): Part {
+// collect dedups by name (project > user > extension > bundled), so a
+// non-bundled skill named like the bundled generated-ui skill shadows it and is
+// the only entry the listing renders. In the names-only tier the skeleton has
+// no <location>, so live membership is the only way to tell them apart.
+function bundledGeneratedUiShadowed(config: Config): boolean {
+  return (
+    config
+      .getSkillManager()
+      ?.getCachedSkills?.()
+      ?.some(
+        (entry) =>
+          entry.name === BUNDLED_GENERATED_UI_SKILL &&
+          entry.level !== 'bundled',
+      ) ?? false
+  );
+}
+
+export function omitBundledGeneratedUiSkill(part: Part, config?: Config): Part {
   const text = part.text;
   if (!text || !isSkillListingReminder(text)) return part;
-  const filtered = text.replace(BUNDLED_GENERATED_UI_SKILL_ENTRY, '');
+  let filtered = text.replace(BUNDLED_GENERATED_UI_SKILL_FULL_ENTRY, '');
+  // Scrub the names-only skeleton only when it is the bundled entry; a
+  // shadowing user/project skill of the same name stays available.
+  if (!config || !bundledGeneratedUiShadowed(config)) {
+    filtered = filtered.replace(BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY, '');
+  }
   return filtered === text ? part : { ...part, text: filtered };
 }
 
@@ -354,7 +381,10 @@ function isStandaloneReminder(content: Content): boolean {
   );
 }
 
-function hasCurrentBundledGeneratedUiAnnouncement(history: Content[]): boolean {
+function hasCurrentBundledGeneratedUiAnnouncement(
+  history: Content[],
+  config: Config,
+): boolean {
   for (let index = history.length - 1; index >= 0; index--) {
     const content = history[index];
     if (!isStandaloneReminder(content)) continue;
@@ -371,8 +401,16 @@ function hasCurrentBundledGeneratedUiAnnouncement(history: Content[]): boolean {
       ) {
         return false;
       }
-      if (listsSkills && BUNDLED_GENERATED_UI_SKILL_ENTRY.test(text))
-        return true;
+      if (listsSkills) {
+        if (BUNDLED_GENERATED_UI_SKILL_FULL_ENTRY.test(text)) return true;
+        // A names-only skeleton counts as the bundled announcement only when
+        // no same-named non-bundled skill shadows it.
+        if (
+          BUNDLED_GENERATED_UI_SKILL_NAMES_ENTRY.test(text) &&
+          !bundledGeneratedUiShadowed(config)
+        )
+          return true;
+      }
     }
   }
   return false;
@@ -387,12 +425,17 @@ export function projectBundledGeneratedUiSkill(
   if (!config.getBundledGeneratedUiStatus().enabled) {
     return history.map((content) =>
       isStandaloneReminder(content)
-        ? { ...content, parts: content.parts?.map(omitBundledGeneratedUiSkill) }
+        ? {
+            ...content,
+            parts: content.parts?.map((part) =>
+              omitBundledGeneratedUiSkill(part, config),
+            ),
+          }
         : content,
     );
   }
 
-  if (hasCurrentBundledGeneratedUiAnnouncement(history)) return history;
+  if (hasCurrentBundledGeneratedUiAnnouncement(history, config)) return history;
   const manager = config.getSkillManager();
   const skill = manager
     ?.getCachedSkills()
