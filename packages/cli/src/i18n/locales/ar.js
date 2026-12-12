@@ -318,6 +318,7 @@ export default {
   'toolDisplayName.LoopWakeup': 'إيقاظ الحلقة',
   'toolDisplayName.CreateSubSession': 'إنشاء جلسة فرعية',
   'toolDisplayName.ListAgents': 'سرد الوكلاء',
+  'toolDisplayName.GetContextRemaining': 'استعلام السياق المتبقي',
   'toolDisplayName.TaskCreate': 'إنشاء مهمة',
   'toolDisplayName.TaskUpdate': 'تحديث مهمة',
   'toolDisplayName.TaskList': 'قائمة الأعمال',

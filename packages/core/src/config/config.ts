@@ -579,27 +579,12 @@ import type { ModelSwitchOptions } from '../models/modelsConfig.js';
 import { resolveModelId } from '../utils/modelId.js';
 import type { WebSearchSettings } from '../tools/web-search.js';
 import type { ClaudeMarketplaceConfig } from '../extension/claude-converter.js';
+import {
+  formatVisionModelSettingForLog,
+  parseVisionModelSetting,
+} from './vision-model-setting.js';
 
-export function parseVisionModelSetting(setting: string | undefined):
-  | {
-      selector: string;
-      baseUrl?: string;
-    }
-  | undefined {
-  if (!setting) return undefined;
-  const nullIdx = setting.indexOf('\0');
-  if (nullIdx < 0) return { selector: setting };
-  const selector = setting.slice(0, nullIdx);
-  if (!selector) return undefined;
-  return {
-    selector,
-    baseUrl: setting.slice(nullIdx + 1) || undefined,
-  };
-}
-
-function formatVisionModelSettingForLog(setting: string): string {
-  return setting.replace(/\0/g, '\\0');
-}
+export { parseVisionModelSetting } from './vision-model-setting.js';
 
 export function isValidAdvisorMaxUses(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
@@ -14237,6 +14222,13 @@ export class Config {
       const { ListAgentsTool } = await import('../tools/list-agents.js');
       return new ListAgentsTool(this);
     });
+    await registerLazy(ToolNames.GET_CONTEXT_REMAINING, async () => {
+      const { GetContextRemainingTool } = await import(
+        '../tools/get-context-remaining.js'
+      );
+      return new GetContextRemainingTool(this);
+    });
+
     await registerLazy(ToolNames.TASK_STOP, async () => {
       const { TaskStopTool } = await import('../tools/task-stop.js');
       return new TaskStopTool(this);

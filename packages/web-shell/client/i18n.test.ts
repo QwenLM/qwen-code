@@ -247,6 +247,15 @@ describe('web-shell i18n catalog', () => {
     ).toBe('再显示 3 个');
   });
 
+  it('labels the context-remaining tool in both Chinese catalogs', () => {
+    expect(getTranslator('zh-CN')('toolName.get_context_remaining')).toBe(
+      '查询剩余上下文',
+    );
+    expect(getTranslator('zh-TW')('toolName.get_context_remaining')).toBe(
+      '查詢剩餘上下文',
+    );
+  });
+
   it('translates the too-large preview notice wherever the activity row is localized', () => {
     // The row renders previewFailed/previewRetry in zh-TW and ar; an untranslated
     // previewTooLarge falls back to EN inside an otherwise translated sidebar.
