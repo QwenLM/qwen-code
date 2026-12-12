@@ -39,6 +39,10 @@ import { randomUUID } from 'node:crypto';
 import { lstatSync, realpathSync } from 'node:fs';
 import { basename } from 'node:path';
 import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from './prompt-terminal-ledger.js';
+import {
   createDebugLogger,
   SessionService,
   Storage,
@@ -131,7 +135,7 @@ export const MAX_CONCURRENT_SUB_SESSIONS_PER_CALLER = 16;
  * launch is charged to. Overridable via
  * `serve.maxConcurrentSubSessionsTotal`.
  *
- * The default is kept below the bridge's default `maxSessions` (32): a finished sub-session
+ * The default is kept below the bridge's default `maxSessions` (128): a finished sub-session
  * stays registered (idle) for up to `sessionIdleTimeoutMs`, so a total cap at
  * the session-table limit would make the next fan-out wave fail at bridge
  * admission instead of this cap, and starve interactive sessions of slots.
@@ -182,7 +186,7 @@ const SENT_COMPLETION_RESULT_TRUNCATION_MARKER = '\n[…result truncated]';
 const MAX_NAME_LENGTH = 60;
 
 /** How many spawned sub-session ids the depth-1 gate remembers. Far above any
- * plausible live sub-session count (`maxSessions` defaults to 32), so eviction
+ * plausible live sub-session count (`maxSessions` defaults to 128), so eviction
  * only ever discards long-reaped sessions. */
 export const MAX_TRACKED_SPAWNED_SESSIONS = 1024;
 
@@ -1990,6 +1994,10 @@ export function createSubSessionLauncher(
       }
 
       if (!standalone) {
+        const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+          bridge,
+          sessionId,
+        );
         assertLocalCurrent?.();
         assertWorktreeReady?.();
         if (remote && stopAc.signal.aborted) {
@@ -2016,49 +2024,60 @@ export function createSubSessionLauncher(
             : promptSource(bridge, info.callerSessionId, boundWorkspace);
         const assertApprovalCurrent =
           dispatchApproval?.assertCanDispatch ?? assertLocalCurrent;
-        turn = bridge.sendPrompt(
+        turn = withPrimedTranscriptTailUuid(
+          bridge,
           sessionId,
-          {
-            sessionId,
-            prompt: [{ type: 'text', text: info.prompt }],
-            // Names the sending session above the message in the target's
-            // transcript.
-            ...(source
-              ? { _meta: { [DAEMON_INPUT_ANNOTATIONS_META_KEY]: [source] } }
-              : {}),
-          } as Parameters<AcpSessionBridge['sendPrompt']>[1],
-          dispatchSignal ?? (remote || guardedSent ? stopAc.signal : undefined),
-          {
-            promptId,
-            // A prompt from another session is input to this one: the
-            // target's UserPromptSubmit hooks see it and its sender.
-            ...(source
-              ? {
-                  userPrompt: true as const,
-                  promptSource: {
-                    sessionId: source.sessionId,
-                    workspaceCwd: source.workspaceCwd,
-                  },
-                }
-              : {}),
-            onPromptAdmitted,
-            onPromptDispatched,
-            dispatchSignal: followUpDispatchAbort?.signal ?? dispatchSignal,
-            ...(named || followUpDispatchAbort
-              ? {
-                  onPromptWriteStarted: () => {
-                    promptWriteStarted = true;
-                  },
-                }
-              : {}),
-            ...dispatchApproval,
-            assertCanDispatch: assertWorktreeReady
-              ? () => {
-                  assertApprovalCurrent?.();
-                  assertWorktreeReady();
-                }
-              : assertApprovalCurrent,
-          },
+          primedTailUuid,
+          () =>
+            bridge.sendPrompt(
+              sessionId,
+              {
+                sessionId,
+                prompt: [{ type: 'text', text: info.prompt }],
+                // Names the sending session above the message in the target's
+                // transcript.
+                ...(source
+                  ? {
+                      _meta: {
+                        [DAEMON_INPUT_ANNOTATIONS_META_KEY]: [source],
+                      },
+                    }
+                  : {}),
+              } as Parameters<AcpSessionBridge['sendPrompt']>[1],
+              dispatchSignal ??
+                (remote || guardedSent ? stopAc.signal : undefined),
+              {
+                promptId,
+                // A prompt from another session is input to this one: the
+                // target's UserPromptSubmit hooks see it and its sender.
+                ...(source
+                  ? {
+                      userPrompt: true as const,
+                      promptSource: {
+                        sessionId: source.sessionId,
+                        workspaceCwd: source.workspaceCwd,
+                      },
+                    }
+                  : {}),
+                onPromptAdmitted,
+                onPromptDispatched,
+                dispatchSignal: followUpDispatchAbort?.signal ?? dispatchSignal,
+                ...(named || followUpDispatchAbort
+                  ? {
+                      onPromptWriteStarted: () => {
+                        promptWriteStarted = true;
+                      },
+                    }
+                  : {}),
+                ...dispatchApproval,
+                assertCanDispatch: assertWorktreeReady
+                  ? () => {
+                      assertApprovalCurrent?.();
+                      assertWorktreeReady();
+                    }
+                  : assertApprovalCurrent,
+              },
+            ),
         );
         queuedTurn = turn;
       }

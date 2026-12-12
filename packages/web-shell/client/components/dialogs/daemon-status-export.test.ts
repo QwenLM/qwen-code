@@ -1458,5 +1458,51 @@ describe('daemon-status-export', () => {
         issues: [],
       }),
     ).toContain('Level: ok | mounts=0');
+
+    // Partial cold-start sample (sampledAtMs 0 with mounts already read, e.g.
+    // one critical device while a sibling threw EIO) must still print the mount.
+    const partialCritical = makeSummaryReport({
+      runtime: {
+        ...base.runtime,
+        diskSpace: {
+          enabled: true,
+          level: 'critical',
+          sampledAtMs: 0,
+          mounts: [
+            {
+              deviceKey: 'dev:1',
+              probePath: '/home/dev',
+              paths: ['/home/dev/.qwen'],
+              roles: ['qwen_home'],
+              level: 'critical',
+              reason: 'bytes',
+              freeBytes: 420 * 1024 ** 2,
+              totalBytes: 200 * 1024 ** 3,
+              freeRatio: (420 * 1024 ** 2) / (200 * 1024 ** 3),
+              freeInodes: null,
+              totalInodes: null,
+              freeInodeRatio: null,
+              warnEnterBytes: 5 * 1024 ** 3,
+              warnExitBytes: 6 * 1024 ** 3,
+              critEnterBytes: 1 * 1024 ** 3,
+              critExitBytes: 1.5 * 1024 ** 3,
+              warnEnterInodes: null,
+              warnExitInodes: null,
+              critEnterInodes: null,
+              critExitInodes: null,
+            },
+          ],
+        },
+      },
+    });
+    const partialText = formatDaemonDiagnosticsSummary({
+      report: partialCritical,
+      effectiveStatus: 'error',
+      issues: [],
+    });
+    expect(partialText).toContain(
+      'Level: critical | mounts=1 (partial sample)',
+    );
+    expect(partialText).toContain('/home/dev [critical]');
   });
 });
