@@ -32,11 +32,15 @@ const childB = makeSession('child-b', { parentSessionId: 'parent' });
 function Harness({
   sessions,
   searchActive,
+  activeSessionId,
 }: {
   sessions: readonly DaemonSessionSummary[];
   searchActive: boolean;
+  activeSessionId?: string;
 }) {
-  const tree = useSessionTree('ws-1', sessions, searchActive);
+  const tree = useSessionTree('ws-1', sessions, searchActive, {
+    activeSessionId,
+  });
   return (
     <div>
       {tree.buildRows(sessions).map((row) => {
@@ -61,11 +65,16 @@ let container: HTMLDivElement;
 function render(
   sessions: readonly DaemonSessionSummary[],
   searchActive: boolean,
+  activeSessionId?: string,
 ) {
   act(() => {
     root.render(
       <I18nProvider language="en">
-        <Harness sessions={sessions} searchActive={searchActive} />
+        <Harness
+          sessions={sessions}
+          searchActive={searchActive}
+          activeSessionId={activeSessionId}
+        />
       </I18nProvider>,
     );
   });
@@ -182,5 +191,21 @@ describe('useSessionTree search-forced expansion', () => {
     expect(container.querySelector('[data-row="child-a"]')).toBeNull();
     expect(container.querySelector('[data-row="child-2"]')).not.toBeNull();
     expect(toggle('parent-2').getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('lets the active child re-expand once the search ends instead of inheriting a session-scoped dismissal', () => {
+    // The collapsed parent is the active session's own parent. A click under
+    // search must record only the search dismissal, so the automatic parent
+    // expansion comes back when the search clears.
+    render([parent, childA], true, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();
+
+    act(() => toggle('parent').click());
+    expect(container.querySelector('[data-row="child-a"]')).toBeNull();
+    expect([...readSessionTreeExpanded('ws-1')]).toEqual([]);
+
+    render([parent, childA], false, 'child-a');
+    expect(container.querySelector('[data-row="child-a"]')).not.toBeNull();
+    expect(toggle('parent').getAttribute('aria-expanded')).toBe('true');
   });
 });

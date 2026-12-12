@@ -153,6 +153,7 @@ import {
 import {
   SessionTreeToggleButton,
   buildSessionTreeSection,
+  resolveParentNavigationWorkspaceFacts,
   useParentSessionDetails,
   useSidebarSessionTree,
 } from './SessionTreeControls';
@@ -1999,10 +2000,13 @@ export function WebShellSidebar({
   const workspaceOrderFeatures =
     workspace.capabilities?.features ?? connection.capabilities?.features;
   const registeredPrimaryWorkspace = workspaces.find((entry) => entry.primary);
-  const primaryWorkspaceCwd =
-    registeredPrimaryWorkspace?.cwd ??
-    workspace.capabilities?.workspaceCwd ??
-    connection.workspaceCwd;
+  const { workspaceCatalogAdvertised, primaryWorkspaceCwd } =
+    resolveParentNavigationWorkspaceFacts({
+      workspaces,
+      workspaceCapabilities: workspace.capabilities,
+      connectionCapabilities: connection.capabilities,
+      connectionWorkspaceCwd: connection.workspaceCwd,
+    });
   const {
     order: workspaceOrder,
     canReorder,
@@ -2020,10 +2024,6 @@ export function WebShellSidebar({
   });
   const canReorderWorkspaces =
     workspaceOrderFeatures !== undefined && canReorder;
-  const workspaceCatalogAdvertised =
-    workspaces.length > 0 ||
-    workspace.capabilities?.workspaces !== undefined ||
-    connection.capabilities?.workspaces !== undefined;
   const primaryWorkspaceExpansionId = `primary:${
     primaryWorkspaceCwd ?? 'default'
   }`;

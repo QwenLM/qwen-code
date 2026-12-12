@@ -41,6 +41,45 @@ export interface ParentNavigationWorkspaceSource {
   lockedWorkspaceCwd: string | undefined;
 }
 
+/**
+ * Single derivation of the workspace facts parent navigation resolves against.
+ * Returns primitive fields only: `useHeaderParentSession` memoizes on them, so
+ * a helper returning a fresh object per render would recompute every render.
+ */
+export function resolveParentNavigationWorkspaceFacts(options: {
+  workspaces: readonly DaemonWorkspaceCapability[] | undefined;
+  workspaceCapabilities:
+    | {
+        workspaces?: readonly DaemonWorkspaceCapability[];
+        workspaceCwd?: string;
+      }
+    | null
+    | undefined;
+  connectionCapabilities:
+    | {
+        workspaces?: readonly DaemonWorkspaceCapability[];
+        workspaceCwd?: string;
+      }
+    | null
+    | undefined;
+  connectionWorkspaceCwd: string | undefined;
+}): {
+  workspaceCatalogAdvertised: boolean;
+  primaryWorkspaceCwd: string | undefined;
+} {
+  const workspaces = options.workspaces ?? [];
+  return {
+    workspaceCatalogAdvertised:
+      workspaces.length > 0 ||
+      options.workspaceCapabilities?.workspaces !== undefined ||
+      options.connectionCapabilities?.workspaces !== undefined,
+    primaryWorkspaceCwd:
+      workspaces.find((entry) => entry.primary)?.cwd ??
+      options.workspaceCapabilities?.workspaceCwd ??
+      options.connectionWorkspaceCwd,
+  };
+}
+
 const NAVIGABLE_KNOWN_SCOPE_KINDS: Record<
   Exclude<ParentWorkspaceScopeKind, 'unknown'>,
   boolean

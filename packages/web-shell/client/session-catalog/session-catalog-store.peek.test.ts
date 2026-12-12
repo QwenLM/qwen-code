@@ -251,4 +251,28 @@ describe('SessionCatalogStore.peekSessionSummary sessionId index', () => {
       vi.useRealTimers();
     }
   });
+
+  it('rebuilds the index when a workspace is cached after the first peek', async () => {
+    const client = clientServing(
+      new Map([
+        ['/ws-a', [named('child-of-b', '/ws-a', 'Child of B')]],
+        ['/ws-b', [named('parent-b', '/ws-b', 'Parent B')]],
+      ]),
+    );
+    const store = new SessionCatalogStore(client);
+    // Only workspace A is cached when the first index is built; its parent's
+    // workspace has not loaded yet.
+    await store.loadOnce(query('/ws-a'), { fresh: true });
+    expect(store.peekSessionSummary('parent-b', '/ws-b')).toBeUndefined();
+
+    await store.loadOnce(query('/ws-b'), { fresh: true });
+    // The entry-count guard is what notices the newer workspace: removing it
+    // from `peekIndexFor` leaves this assertion red.
+    expect(store.peekSessionSummary('parent-b', '/ws-b')?.displayName).toBe(
+      'Parent B',
+    );
+    expect(store.peekSessionSummary('parent-b', '/ws-a')?.displayName).toBe(
+      'Parent B',
+    );
+  });
 });

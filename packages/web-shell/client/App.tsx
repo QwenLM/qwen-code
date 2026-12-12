@@ -247,7 +247,10 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
-import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
+import {
+  resolveParentNavigationWorkspaceFacts,
+  useHeaderParentSession,
+} from './components/sidebar/SessionTreeControls';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -26705,22 +26708,20 @@ export function App({
     closeArtifactPanel,
     openArtifactsListPanel,
   });
+  const headerWorkspaceFacts = resolveParentNavigationWorkspaceFacts({
+    workspaces,
+    workspaceCapabilities: workspace.capabilities,
+    connectionCapabilities: connection.capabilities,
+    connectionWorkspaceCwd: connection.workspaceCwd,
+  });
   const headerParentSession = useHeaderParentSession({
     enabled: mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
     connection,
     currentSessionSummary,
     client: workspace.client,
-    // Mirror the sidebar's workspace facts so the header breadcrumb and the
-    // details surfaces resolve a parent workspace identically.
+    // The sidebar and overview resolve the same inputs through this helper.
     workspaces,
-    workspaceCatalogAdvertised:
-      workspaces.length > 0 ||
-      workspace.capabilities?.workspaces !== undefined ||
-      connection.capabilities?.workspaces !== undefined,
-    primaryWorkspaceCwd:
-      workspaces.find((entry) => entry.primary)?.cwd ??
-      workspace.capabilities?.workspaceCwd ??
-      connection.workspaceCwd,
+    ...headerWorkspaceFacts,
     lockedWorkspaceCwd,
     onOpen: (id, cwd, n) => loadSidebarSession(id, cwd, undefined, n),
     onError: (err) => reportError(err, 'Failed to open session'),

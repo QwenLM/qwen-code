@@ -89,9 +89,14 @@ the filtered result, the parent's children are shown regardless of the stored
 toggle, so a matched row is never hidden behind a collapsed parent.
 
 Manually collapsing a search-forced parent while searching applies to the
-current hit set only: the collapse is never written to storage, a changed hit
-set forces the parent open again, and the collapse expires when the search
-ends. A collapse-intent click never adds the parent to the stored expanded set.
+current hit set only: for a parent that is not already stored-expanded the
+collapse is re-forced when the hit set changes and expires with the search, and
+a collapse-intent click never _adds_ the parent to the stored set. A parent
+already stored-expanded simply loses that stored entry and stays collapsed
+after the search ends. Only a purely search-forced parent — including the open
+child's own parent — is freed from suppression: its search dismissal expires
+with the hit set, and the active child's parent expands again, because a click
+under search never records the session-level auto-expand dismissal.
 
 The main sidebar's session search currently lives in its own dialog and no
 production host passes `searchQuery` to `WorkspaceSection`, so this search-state
@@ -264,12 +269,20 @@ an exact count if the daemon ever exposes a child total per summary.
   in `SessionDetailsContent` (shared by desktop `SessionDetailsTooltip` and
   mobile `SessionActionSheet`).
 - **sessionId index for cached parent lookups.** `SessionCatalogStore`
-  `.peekSessionSummary` no longer linearly scans every cached page per lookup:
-  the store keeps a per-sessionId index validated against snapshot object
-  identity on each peek, so any code path that replaces a snapshot or adds or
-  removes an entry invalidates it without a version counter. Resolving a parent
-  per rendered row (cross-workspace, archived, or out-of-page parents) therefore
-  costs an amount independent of the total number of cached sessions.
+  `.peekSessionSummary` no longer reads each cached page's session list on
+  every lookup: the store keeps a per-sessionId index validated against
+  snapshot object identity on each peek, so any code path that replaces a
+  snapshot or adds or removes an entry invalidates it without a version
+  counter. A warm peek reads zero session rows, but still walks every cached
+  page entry once (one entry identity and one snapshot identity comparison) to
+  validate freshness — so the cost is linear in cached page entries, not in the
+  number of sessions those entries contain.
+- **One derivation for workspace facts.**
+  `resolveParentNavigationWorkspaceFacts` computes `catalog advertised` and
+  `primaryWorkspaceCwd` from the full workspace list (including `kind: 'live'`
+  entries), workspace/connection capabilities, and the connected cwd; the chat
+  header, sidebar, and overview panel all call it, so no caller keeps a private
+  copy whose drift would be invisible to the tests.
 
 ### Additional acceptance criteria
 
@@ -285,13 +298,19 @@ an exact count if the daemon ever exposes a child total per summary.
   excluded.
 - Viewing a child session auto-expands its parent in the sidebar without
   persisting the auto-expansion, and manual collapse still works.
-- Collapsing a search-forced parent hides its children at once and leaves the
-  stored expanded set untouched; a changed hit set forces it open again and the
-  collapse expires when the search ends.
+- A collapse-intent click never adds the parent to the stored expanded set: a
+  purely search-forced parent collapses only for the current hit set, is
+  re-forced when that set changes, and expires with the search; a parent that
+  was already stored-expanded loses that stored entry and stays collapsed after
+  the search ends. The open child's own parent also recovers: no session-level
+  auto-expand dismissal is recorded under search, so it re-expands once the
+  search clears.
 - With an in-preview parent expanded, select-all includes its expanded children
   and excludes the roots kept behind `Show more`.
-- Repeated cached parent lookups do not rescan cached pages; a replaced snapshot
-  yields the latest row and a cleaned-up entry no longer yields its sessions.
+- Repeated cached parent lookups read zero session rows from cached pages and
+  only walk the number of cached page entries to validate the index; a replaced
+  snapshot yields the latest row, an evicted entry no longer yields its
+  sessions, and a workspace first cached later resolves its rows correctly.
 - Viewing a child session shows a clickable parent breadcrumb in
   `ChatContextHeader` (and lineage info in session details/action sheet) that
   navigates back to the parent session.

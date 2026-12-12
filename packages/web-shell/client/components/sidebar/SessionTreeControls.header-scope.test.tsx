@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
@@ -19,6 +21,7 @@ import { I18nProvider, getTranslator } from '../../i18n';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
   resolveHeaderParentSession,
+  resolveParentNavigationWorkspaceFacts,
   useParentSessionDetails,
 } from './SessionTreeControls';
 import { resolveSessionPrWorkspaceScope } from './session-pr-refresh';
@@ -256,6 +259,17 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       lockedWorkspaceCwd: '/b',
       openable: true,
     },
+    {
+      // Synthetic case: a live workspace is itself the registered primary.
+      name: 'live primary parent',
+      childCwd: '/other',
+      parentSessionId: 'parent-live',
+      workspaces: [ws('/live', { kind: 'live', primary: true })],
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/live',
+      lockedWorkspaceCwd: undefined,
+      openable: true,
+    },
   ];
 
   it.each(scenarios)('agrees on "$name": navigable=$openable', (scenario) => {
@@ -269,6 +283,86 @@ describe('header and details surfaces share one parent-navigation policy', () =>
     const expected = scenario.openable ? 'open' : 'closed';
     expect(container.firstChild?.getAttribute('data-header')).toBe(expected);
     expect(container.firstChild?.getAttribute('data-details')).toBe(expected);
+  });
+
+  it('derives workspace facts once for the app, sidebar, and overview', () => {
+    // Catalog advertised only through connection capabilities: dropping this
+    // term in one caller is the exact divergence class this PR closes.
+    const connectionOnly = resolveParentNavigationWorkspaceFacts({
+      workspaces: [],
+      workspaceCapabilities: undefined,
+      connectionCapabilities: { workspaces: [], workspaceCwd: '/conn-caps' },
+      connectionWorkspaceCwd: '/conn',
+    });
+    expect(connectionOnly).toEqual({
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/conn',
+    });
+
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [ws('/primary', { primary: true }), ws('/other')],
+        workspaceCapabilities: { workspaces: [], workspaceCwd: '/ws-caps' },
+        connectionCapabilities: undefined,
+        connectionWorkspaceCwd: '/conn',
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/primary',
+    });
+
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
+        workspaceCapabilities: { workspaces: [], workspaceCwd: '/ws-caps' },
+        connectionCapabilities: { workspaces: [], workspaceCwd: '/conn-caps' },
+        connectionWorkspaceCwd: '/conn',
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/ws-caps',
+    });
+
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [],
+        workspaceCapabilities: undefined,
+        connectionCapabilities: undefined,
+        connectionWorkspaceCwd: '/conn',
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: false,
+      primaryWorkspaceCwd: '/conn',
+    });
+  });
+
+  it('has every parent-navigation caller delegate to the shared helper', () => {
+    const sidebarDir = ['components/sidebar', 'client/components/sidebar']
+      .map((candidate) => resolve(process.cwd(), candidate))
+      .find((candidate) =>
+        existsSync(join(candidate, 'SessionTreeControls.tsx')),
+      )!;
+    // `sidebar` -> `components` -> `client`, which owns App.tsx.
+    for (const file of [
+      join(sidebarDir, '..', '..', 'App.tsx'),
+      join(sidebarDir, 'WebShellSidebar.tsx'),
+      join(sidebarDir, '..', 'SessionOverviewPanel.tsx'),
+    ]) {
+      const source = readFileSync(file, 'utf8');
+      expect(source).toContain('resolveParentNavigationWorkspaceFacts(');
+      // A reintroduced private derivation must not restore its old inline
+      // `const workspaceCatalogAdvertised =\n ...` assignment.
+      expect(source).not.toMatch(
+        /\bconst\s+workspaceCatalogAdvertised\s*=\s*[\r\n]/,
+      );
+    }
+    const helper = readFileSync(
+      join(sidebarDir, 'SessionTreeControls.tsx'),
+      'utf8',
+    );
+    expect(helper).toContain(
+      'export function resolveParentNavigationWorkspaceFacts(',
+    );
   });
 
   it('keeps the resolved parent label on both surfaces when navigation is refused', () => {
