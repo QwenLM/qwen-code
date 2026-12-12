@@ -1,0 +1,86 @@
+name: 'macOS Native Helper Signing'
+
+# Signs and notarizes the shipped macOS native helper binaries (ripgrep and
+# qwen-session-scan) with Developer ID + Hardened Runtime before release.yml
+# packs @qwen-code/native-darwin-* and standalone macOS archives (#19692).
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        type: 'string'
+        required: true
+    secrets:
+      MAC_CSC_LINK:
+        required: true
+      MAC_CSC_KEY_PASSWORD:
+        required: true
+      APPLE_TEAM_ID:
+        required: true
+      APPLE_NOTARY_ISSUER_ID:
+        required: true
+      APPLE_NOTARY_KEY_ID:
+        required: true
+      APPLE_NOTARY_API_KEY_P8_BASE64:
+        required: true
+
+permissions:
+  contents: 'read'
+
+jobs:
+  sign:
+    name: 'Sign and notarize macOS native helpers'
+    runs-on: 'macos-15'
+    timeout-minutes: 30
+    steps:
+      - name: 'Checkout release vendor binaries'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ inputs.ref }}'
+          fetch-depth: 1
+          filter: 'blob:limit=1g'
+          persist-credentials: false
+          sparse-checkout: |-
+            /packages/core/vendor
+          sparse-checkout-cone-mode: false
+
+      - name: 'Checkout release workflow scripts'
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with:
+          ref: '${{ github.workflow_sha }}'
+          fetch-depth: 1
+          filter: 'blob:limit=1g'
+          persist-credentials: false
+          sparse-checkout: |-
+            /.github/scripts/sign-macos-native-helpers.sh
+            /scripts/macos-native-helpers.mjs
+            /scripts/release-packages.mjs
+            /scripts/workspaces.js
+            /package.json
+            /packages/*/package.json
+            /packages/channels/*/package.json
+            /integrations/*/package.json
+          sparse-checkout-cone-mode: false
+          path: '.release-workflow'
+
+      - name: 'Sign, notarize, and verify macOS native helpers'
+        shell: 'bash'
+        env:
+          MAC_CSC_LINK: '${{ secrets.MAC_CSC_LINK }}'
+          MAC_CSC_KEY_PASSWORD: '${{ secrets.MAC_CSC_KEY_PASSWORD }}'
+          APPLE_TEAM_ID: '${{ secrets.APPLE_TEAM_ID }}'
+          APPLE_NOTARY_ISSUER_ID: '${{ secrets.APPLE_NOTARY_ISSUER_ID }}'
+          APPLE_NOTARY_KEY_ID: '${{ secrets.APPLE_NOTARY_KEY_ID }}'
+          APPLE_NOTARY_API_KEY_P8_BASE64: '${{ secrets.APPLE_NOTARY_API_KEY_P8_BASE64 }}'
+          VENDOR_DIR: 'packages/core/vendor'
+          OUT_DIR: '${{ runner.temp }}/macos-native-helpers'
+        run: '.release-workflow/.github/scripts/sign-macos-native-helpers.sh'
+
+      - name: 'Upload signed macOS native helpers'
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'macos-native-helpers'
+          path: '${{ runner.temp }}/macos-native-helpers'
+          if-no-files-found: 'error'
+          overwrite: true
+          retention-days: 3

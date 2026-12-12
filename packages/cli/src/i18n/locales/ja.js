@@ -1464,9 +1464,16 @@ export default {
   Cancel: 'キャンセル',
   'Your answers:': 'あなたの回答：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '(推奨)',
   'Ready to submit your answers?': '回答を送信しますか？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: ナビゲート | ←/→: タブ切り替え | Enter: 選択',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: ナビゲート | ←/→: タブ切り替え | Space: 切替 | Enter: 確定 | Esc: キャンセル',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: ナビゲート | ←/→: タブ切り替え | Enter: 選択 | Esc: キャンセル',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: ナビゲート | Space: 切替 | Enter: 確定 | Esc: キャンセル',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: ナビゲート | Enter: 選択 | Esc: キャンセル',
   'Authenticate using Qwen OAuth': 'Qwen OAuth で認証する',
@@ -1851,6 +1858,7 @@ export default {
     '拡張機能 "{{name}}" には設定可能な項目がありません。',
   'Settings for "{{name}}":': '"{{name}}" の設定:',
   '(workspace)': '(ワークスペース)',
+  '(workspace default)': '(ワークスペースのデフォルト)',
   '(user)': '(ユーザー)',
   '[not set]': '[未設定]',
   '[value stored in keychain]': '[値はキーチェーンに保存されています]',

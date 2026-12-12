@@ -165,7 +165,11 @@ export interface DaemonConnectionState {
   goalState?: GoalSnapshotV2;
   backgroundTurn?: DaemonBackgroundTurn;
   /** Browser-owned send, including the gap before an authoritative user echo. */
-  localPrompt?: { sessionId: string; startedAt: number };
+  localPrompt?: {
+    sessionId: string;
+    startedAt: number;
+    previousPromptBlockId?: string;
+  };
   /** Stops a lagging live-state snapshot from reviving the finished execution. */
   finishedBackgroundTurnId?: string;
   /** Local monotonic time; orders background events against live-state requests. */
@@ -251,6 +255,12 @@ export interface DaemonSessionProviderProps {
   sessionAdapter?: import('./session-adapter.js').WebShellSessionAdapter;
   /** Session id to load. Undefined keeps the page empty until a prompt creates one. */
   sessionId?: string;
+  /**
+   * Generation the session's workspace must still have. Every load and
+   * reconnect sends it; the daemon refuses once the workspace was
+   * registered again.
+   */
+  workspaceGeneration?: string;
   /** Stable client identity to reuse for session-scoped daemon requests. */
   clientId?: string;
   /**
@@ -464,6 +474,7 @@ export interface DaemonCommandInfo {
   argumentHint?: string;
   autoSubmit?: boolean;
   source?: string;
+  displayCategory?: 'skill';
   altNames?: string[];
   raw: DaemonAvailableCommand;
 }
@@ -475,6 +486,8 @@ export interface SendPromptOptions {
   suppressInputHistory?: boolean;
   source?: 'mcp-app';
   optimisticUserMessage?: boolean;
+  /** Keep the new session attached until its first submission is decided. */
+  keepOnNavigation?: boolean;
   /**
    * Existing transcript user block the admitted prompt binds to. Needed when
    * `optimisticUserMessage: false` reuses the block a failed attempt already
@@ -521,6 +534,8 @@ export interface GetTasksActionOptions {
   silent?: boolean;
   /** Also list this session's launches that the daemon follows. */
   includeSubSessions?: boolean;
+  /** Include the ones on linked daemons. */
+  includeRemoteSubSessions?: boolean;
 }
 
 export interface DaemonPromptImage {
@@ -723,8 +738,8 @@ export interface DaemonSessionActions {
    * navigates away while the detached create is in flight, return the created
    * client without binding the connection instead of detaching it and
    * throwing, so the caller can still dispatch the submitted prompt.
-   * `options.navigationOutcome` reports whether the connection was bound
-   * (`bound: false` only on the keepOnNavigation path).
+   * `options.navigationOutcome` reports whether the connection still owns the
+   * created client.
    */
   createSession(options?: {
     workspaceCwd?: string;
@@ -737,7 +752,7 @@ export interface DaemonSessionActions {
     worktree?: { slug?: string };
     branch?: { name: string };
     keepOnNavigation?: boolean;
-    navigationOutcome?: { bound: boolean };
+    navigationOutcome?: SessionCreationNavigation;
     /**
      * Draft generation that started this creation, with a live reader. A
      * later create resets the shared navigation markers, so the bind
@@ -748,7 +763,11 @@ export interface DaemonSessionActions {
     getCurrentSourceVersion?: () => number;
   }): Promise<DaemonSession>;
   attachSession(): Promise<void>;
-  clearSession(options?: { dropSessionContext?: boolean }): Promise<void>;
+  clearSession(options?: {
+    dropSessionContext?: boolean;
+    /** Opening a new draft lets an already submitted first prompt finish. */
+    preserveFirstPrompt?: boolean;
+  }): Promise<void>;
   newSession(): Promise<void>;
   releaseSession(sessionId: string): Promise<void>;
   closeSession(): Promise<void>;
@@ -761,6 +780,8 @@ export interface DaemonSessionActions {
     detail?: boolean;
     /** Reconcile composer counters after compression, without changing billing usage. */
     syncCounters?: boolean;
+    /** Backfill the composer context window when the backend does not supply one eagerly. */
+    syncContextWindow?: boolean;
     /** Rethrow transient failures raw instead of recording a notice; for
      * surfaces that re-collect automatically and report failures inline. */
     silent?: boolean;
@@ -809,6 +830,20 @@ export interface DaemonSessionActions {
     attachment: DaemonPromptImage | DaemonPromptFile,
     opts?: { signal?: AbortSignal; sessionId?: string },
   ): Promise<DaemonSessionAttachmentReference>;
+  preparePastedImage?(
+    image: DaemonPromptImage,
+    options: {
+      sessionId: string;
+      signal: AbortSignal;
+      onProgress: (fraction: number) => void;
+    },
+  ): Promise<
+    | {
+        session: DaemonSessionClient;
+        reference: DaemonSessionAttachmentReference;
+      }
+    | undefined
+  >;
   readAttachment(attachmentId: string): Promise<DaemonSessionAttachmentData>;
   /** List every attachment currently stored for the session, upload order. */
   listAttachments(): Promise<DaemonSessionAttachmentReference[]>;
@@ -981,9 +1016,18 @@ export interface DaemonWorkspaceEventSignals {
 export interface ActivePrompt {
   controller: AbortController;
   promptId?: string;
+  deferDetach?: (
+    session: DaemonSessionClient,
+    detach: () => Promise<void>,
+  ) => boolean;
   replayedTurnEvents?: Map<string, DaemonEvent>;
   resolve?: (result: PromptResult) => void;
   reject?: (error: unknown) => void;
+}
+
+export interface SessionCreationNavigation {
+  bound: boolean;
+  retainAttachedSession?: () => boolean;
 }
 
 export type SettledPrompt =
@@ -1000,6 +1044,7 @@ export interface PendingSessionLoad {
   requestTimeoutMs?: number;
   resolve: () => void;
   reject: (error: unknown) => void;
+  completion?: Promise<void>;
   signal?: AbortSignal;
   replaySource?: 'configured' | 'memory';
   /** Present until the provider takes ownership of this restored client. */
