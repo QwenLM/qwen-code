@@ -138,7 +138,7 @@ export interface RankedInputHistoryMatch {
   - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；远端 `PATCH`/`DELETE` 按点击顺序 FIFO 串行发出，写队列在途期间到达的 `prompt` `GET` 同步推迟到写队列排空后再执行，且 `PATCH`/`DELETE` 的瞬时网络错误经 `/health` 探测而不直接锁死会话操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
 - **Composer 集成（`packages/web-shell/client/hooks/useComposerCore.ts`）**：
   - 在保留 `searchMatches: string[]` 的前提下，扩展 `SearchState` 增加 `searchItems: RankedInputHistoryMatch[]`、`canManageHistory: boolean`（`!shellMode`）、`toggleHistoryPin` 与 `deleteHistoryEntry`。
-  - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存；并在非 shell 模式下补充 `Alt+P`（切换当前行置顶）与 `Alt+Delete`（删除当前行）。置顶快捷键在可用时经 `navigator.keyboard.getLayoutMap()` 解析 `event.code`，因此 Dvorak 下 QWERTY-P 位置上报的是 `l`，不会误触发；该 API 缺失时只接受 `event.key === 'p'` 或美国 Option+P 的 `('π', 'KeyP')`，不会为该物理键位上的任意字符置顶。删除行接受 `Backspace` **仅限查询为空**，因为 Apple 键盘的「delete」键上报为 `Backspace`；查询非空时，`Alt+Backspace` 有意留给搜索输入框的「向前删除一个词」手势。
+  - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存；并在非 shell 模式下补充 `Alt+P`（切换当前行置顶）与 `Alt+Delete`（删除当前行）。置顶快捷键在可用时经 `navigator.keyboard.getLayoutMap()` 解析 `event.code`，因此 Dvorak 下 QWERTY-P 位置上报的是 `l`，不会误触发；该 API 缺失或映射表不含当前 `event.code` 时只接受 `event.key === 'p'` 或美国 Option+P 的 `('π', 'KeyP')`，不会为该物理键位上的任意字符置顶。删除行接受 `Backspace` **仅限查询为空**，因为 Apple 键盘的「delete」键上报为 `Backspace`；查询非空时，`Alt+Backspace` 有意留给搜索输入框的「向前删除一个词」手势。
 - **独立历史面板组件（`packages/web-shell/client/components/composer/HistorySearchPanel.tsx`）**：
   - 从 `ChatEditor.tsx` 拆出独立组件，使 `ChatEditor.tsx` 保持在行数棘轮之下。
   - 空查询且存在置顶或常用条目时展示分区标题（**置顶**、**常用**、**最近**）；若仅有普通最近条目则不展示多余标题。

@@ -186,6 +186,33 @@ it('navigates history search with ArrowDown/ArrowUp, supports multi-token querie
   act(() => latest!.searchState.handleSearchKeyDown(unrelatedChord));
   expect(unrelatedChord.preventDefault).not.toHaveBeenCalled();
   expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
+  const mappedPChord = makeAltKeyEvent('p', 'KeyR');
+  act(() => latest!.searchState.handleSearchKeyDown(mappedPChord));
+  expect(mappedPChord.preventDefault).toHaveBeenCalled();
+  expect(
+    latest!.searchState.searchItems?.find(
+      ({ item }) => item.text === 'summarize changes',
+    )?.item.pinned,
+  ).toBeFalsy();
+
+  // Chromium can provide an empty layout map. It must not disable the
+  // character fallback or promote an unmapped physical key to Option+P.
+  vi.stubGlobal('keyboard', {
+    getLayoutMap: vi.fn(async () => new Map()),
+  });
+  await act(async () => Promise.resolve());
+  const unmappedKeyChord = makeAltKeyEvent('¬', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(unmappedKeyChord));
+  expect(unmappedKeyChord.preventDefault).not.toHaveBeenCalled();
+  expect(
+    latest!.searchState.searchItems?.find(
+      ({ item }) => item.text === 'summarize changes',
+    )?.item.pinned,
+  ).toBeFalsy();
+  const emptyLayoutPChord = makeAltKeyEvent('p', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(emptyLayoutPChord));
+  expect(emptyLayoutPChord.preventDefault).toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
 
   // While a query is being typed, Alt+Backspace is the delete-word gesture
   // (Apple keyboards report their "delete" key as Backspace).
