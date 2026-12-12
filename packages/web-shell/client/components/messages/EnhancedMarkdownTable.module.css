@@ -95,16 +95,9 @@
    menus off-axis. Anchor Radix's internal popper wrapper below the rotated
    toolbar instead (note: coupled to Radix's data-radix-popper-content-wrapper
    attribute; see docs/design/web-shell/web-shell-table-adaptive-landscape.md).
-   Scoped to the menu surfaces it was written for: the cell overflow tooltip is
-   also a popper, but it anchors to a hovered cell rather than the toolbar, so
-   it is disabled in the rotated stage instead of being pinned here. */
-.landscapePortalRoot
-  :global(
-    [data-radix-popper-content-wrapper]:has(
-      [data-slot='popover-content'],
-      [data-slot='dropdown-menu-content']
-    )
-  ) {
+   Cell overflow tooltips are disabled in this stage. Keep the wrapper selector
+   usable in older WebViews without :has(). */
+.landscapePortalRoot :global([data-radix-popper-content-wrapper]) {
   position: fixed !important;
   top: calc(
     var(--toolbar-height, 38px) + env(safe-area-inset-right, 0px) + 4px

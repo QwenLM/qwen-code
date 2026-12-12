@@ -131,18 +131,20 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - **行详情滚动落点。** 锚点位移属逻辑块坐标，旋转态必须落到随内容一起旋转的表格滚容器，而不是对话框外的祖先或 window。第 5 轮那条断言 `window.scrollBy(0, 30)` 的用例钉住了错误落点，已改为断言滚容器 `scrollTop`。
    - **抖动下的双击。** `<= COLUMN_RESIZE_DRAG_SLOP_PX`（2px）的拖动不再提交手动宽度，普通双击抖动不会把自适应切换翻到重置分支，也不会把弹性列冻结成固定像素。
    - **显式重置语义。** `applyColumnWidth` 改收 `{ reset?: boolean }`，不再把宽度参数重载为删除哨兵；拖拽与键盘路径始终持久化计算出的宽度，因此恰好落在 `baseWidth` 时保留覆盖值，零需求表格的首次双击也仍能钉住 `autoFitWidth`。
-   - **估算的字素处理。** `estimateTextWidthPx` 按字素簇（`Intl.Segmenter`）遍历并把 BMP emoji/装饰符号视为宽字符：ZWJ 家庭只计一次（15px，原 83px），✅/❌/⭐/⚠ 按宽字符计（15px，原 8px）。
-   - **旋转 popper 覆盖限定范围。** `!important` 的 wrapper 覆盖现在只匹配内含 `popover-content` 或 `dropdown-menu-content` 的 wrapper；单元格溢出提示同为 popper 但锚定被悬停单元格，故在旋转态禁用（其 Floating UI 锚点基于视口，在旋转框内不可能正确）。`--toolbar-height` 由 `.tableShell` 与 `.landscapePortalRoot` 共用一处声明。
+   - **估算的字素处理。** `estimateTextWidthPx` 按字素簇（`Intl.Segmenter`）遍历，ZWJ 家庭只计一次（15px，原 83px）。✅/❌/⭐ 和显式 emoji 样式（⚠️）按宽字符计，默认文本样式 ✓/✗/⚠ 按窄字符计。没有 `Intl.Segmenter` 时退回按码点估算。
+   - **旋转 popper 覆盖限定范围。** `!important` 规则仅在旋转 portal 内使用 Radix wrapper 属性匹配，不依赖 `:has()`；单元格溢出提示同为 popper 但锚定被悬停单元格，故在旋转态禁用（其 Floating UI 锚点基于视口，在旋转框内不可能正确）。`--toolbar-height` 由 `.tableShell` 与 `.landscapePortalRoot` 共用一处声明。
    - **覆盖加固。** 首帧提交即旋转（layout vs passive effect）、媒体查询与 `visualViewport` 重新求值、标准帧自动滚动方向、两帧命中测试 fail-closed 守卫、非零旋转阴影偏移、旋转下界的内容宽度项、RTL 配对下界、640px 上限值、旋转冻结阴影与键盘缩放接线、同视口只变指针的压缩对照、同一挂载树上的流式→落定、基础表格身份、低于上限的自适应宽、touchmove 监听移除同一性，以及 window `pointermove` 解除抑制序列。
 
 7. **补充验证。** 整行仅含可打印 ASCII 和常用汉字时跳过字素分割，其他行仍按字素簇处理，回归用例覆盖国旗与键帽。仅在首次移动超过 2px 前忽略调宽抖动，因此拖拽可以回到起始宽度。两个移动端冒烟测试项目均验证双轻点和全屏滚动容器的计算样式 `overscroll-behavior: contain`。针对表格与嵌套单元格详情，Chromium 通过 CDP 滑动并检查 `scrollTop` 增长；移动 WebKit 检查合成的触摸移动事件未被取消，且未传到文档滚动锁。这不等于实测 iOS 原生滚动。
 8. **触屏生命周期与方向锁竞态加固（第 9 轮）：** 待决长按（`startTouchSelection`）与激活长按拖选（`attachTouchDragMoveListener`）均挂接 passive `window` `touchstart` 多指守卫，第二根手指落在任意位置（含内联表格与全屏）时均立即取消并对称清理监听；`changeFullscreen` 同步停止待决/激活触屏拖选，避免按住期间切换全屏在 300ms 后进入无手指拖选态；当旧 `screen.orientation.lock()` 在新全屏会话 pending 期间先 resolve 时标记 `orientationLockedRef = true`，确保即便新锁随后 reject、退出全屏仍会调用 `unlock()`。四条路径均由单测与已杀变异钉住。
-9. **待决长按守卫的表外作用域钉住（第 10 轮）：** 第 8 项声称第二指落在任意位置都会取消待决长按，但待决相位唯一的夹具把第二指落在表头。激活相位本就把第二指直接派发到 `window`，因此窗口级作用域在激活相位已被钉住、待决相位尚未。新增用例把第二指落在完全位于表格之外的元素上（且未打开任何对话框），断言守卫只注册一次、以同一 handler 移除一次、捏合 `touchmove` 未被 `preventDefault`、且无单元格进入拖选或选中态。删除监听注册、把阈值放宽到 `> 2`、把 cleanup 改成空操作，三种变异各自都杀死该用例（3/3），使作用域声称由文字变为承重。本增量下 adaptive 套件为 27 条；第 8 项记录的 26 条仍为该次改动的历史计数。
+9. **待决长按守卫的表外作用域钉住（第 10 轮）：** 第 8 项声称第二指落在任意位置都会取消待决长按，但待决相位唯一的夹具把第二指落在表头。激活相位本就把第二指直接派发到 `window`，因此窗口级作用域在激活相位已被钉住、待决相位尚未。新增用例把第二指落在完全位于表格之外的元素上（且未打开任何对话框），断言守卫只注册一次、以同一 handler 移除一次、捏合 `touchmove` 未被 `preventDefault`、且无单元格进入拖选或选中态。删除监听注册、把阈值放宽到 `> 2`、把 cleanup 改成空操作，三种变异各自都杀死该用例（3/3），使作用域声称由文字变为承重。本次改动后 adaptive 套件从 26 条增至 27 条。
 10. **离线导出产物 tree-shaking、旋转舞台键盘 inset 坐标映射与调宽中途取消（第 11 轮）：** `table-column-widths.ts` 将 `Intl.Segmenter` 改为首次测量非 ASCII/汉字行时懒初始化并缓存，消除模块顶层副作用导致静态导出渲染器 `export-transcript-document.js` 残留无用 `new Intl.Segmenter()` 全局变量的泄漏；在 `.landscapePortalRoot` 内，把继承自外层的 `--web-shell-visual-viewport-inset-bottom`（iOS Safari 物理底部软件键盘）正确映射到旋转 90° 舞台的水平轴（弹层 `right` / `max-width` 避让键盘，嵌套 `cellDialog` 固定 `top: 50%` 并在 `left` / `max-width` 居中避让），避免对话框被顶出视觉上沿或筛选弹层被键盘遮挡；同时在 `isLandscapeRotated` 切换与 `changeFullscreen` 时均清空 `resizingColumn`，避免拖动列宽期间切轴后发生跨轴相减跳变。以上由单测（adaptive 套件 28 条、column-widths 套件 15 条）、双引擎移动端 `@smoke` E2E（横屏 spec 7 条）与 6/6 已杀变异钉住；第 9 项的 27 条仍为该增量的历史计数。
+
+11. **调宽与手势边界（第 12 轮）。** 正文按空白归一化之前的文本测宽。弹性列已宽于 640px 时允许逐步缩窄，但不能超过本次操作起始宽度。分隔条向辅助技术报告实际列宽和有效上限。键盘弹出时，全屏筛选框背后的会话列表滚动不应关闭筛选框。即使单元格索引复用，表头变化也应中断双击序列。
 
 ## 验收标准
 
-- 流式输出中的表格（`isStreaming === true`）使用 `table-layout: fixed` 保持列宽稳定不闪烁；静态 `basic` 表格保持 `table-layout: auto`。
+- 流式输出中仍按 Markdown 解析的表格（`isStreaming === true`；超过 32,000 字符时既有的纯文本回退不变）使用 `table-layout: fixed` 保持列宽稳定不闪烁；静态 `basic` 表格保持 `table-layout: auto`。
 - 落定态 `EnhancedMarkdownTable` 根据表头与单元格内容自适应分配列宽，不再按 `160px` 下限等宽平分；短列紧凑、长列获得明显更宽展示空间。
 - 手动拖拽/键盘调宽、尾列填充以及「重置」（同步清空手动列宽）均与自适应列宽协调一致。
 - 在移动端竖屏触屏设备上（`(hover: none) and (pointer: coarse)`、`width < height` 且 `width <= 640`），点击表格左上角全屏按钮自动以横屏展示（视口仍为竖屏时带 `data-table-fullscreen-landscape="true"` 与旋转安全区内边距），工具栏、菜单与单元格详情在旋转态内可用，物理横置手机时自动解除 CSS 旋转，退出全屏无残留。

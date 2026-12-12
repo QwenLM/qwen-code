@@ -261,8 +261,12 @@ function autoScrollStep(distanceIntoEdge: number): number {
   );
 }
 
-function clampColumnWidth(width: number): number {
-  return Math.min(MAX_COLUMN_WIDTH, Math.max(MIN_COLUMN_WIDTH, width));
+function clampColumnWidth(start: number, delta: number): number {
+  // Flex allocation can exceed the manual limit. Never shrink on a grow input.
+  return Math.min(
+    Math.max(MAX_COLUMN_WIDTH, start),
+    Math.max(MIN_COLUMN_WIDTH, start + delta),
+  );
 }
 
 function isInteractiveSelectionTarget(target: EventTarget | null): boolean {
@@ -2703,6 +2707,8 @@ export function EnhancedTable({
     if (!openFilterMenu) return;
     const filterOwnerId = `${tableId}-filter-${openFilterMenu.columnIndex}`;
     const closeOnScroll = (event: Event) => {
+      // Keyboard occlusion can scroll the transcript behind the fixed dialog.
+      if (fullscreen && shell && !event.composedPath().includes(shell)) return;
       if (event.target instanceof Element) {
         const owner = event.target.closest(
           '[data-markdown-table-filter-owner]',
@@ -2723,7 +2729,7 @@ export function EnhancedTable({
       document.removeEventListener('scroll', closeOnScroll, true);
       window.removeEventListener('resize', closeOnResize);
     };
-  }, [openFilterMenu, tableId]);
+  }, [fullscreen, openFilterMenu, shell, tableId]);
 
   useEffect(() => {
     if (!columnContextMenu) return;
@@ -2858,8 +2864,8 @@ export function EnhancedTable({
       computeAdaptiveColumnMetrics(
         table.headers.map((header, columnIndex) => ({
           headerText: header.text,
-          cellTexts: table.rows.map(
-            (row) => row.cells[columnIndex]?.text ?? '',
+          cellTexts: table.rows.map((row) =>
+            cellReadableText(row.cells[columnIndex]!),
           ),
         })),
         density,
@@ -2919,12 +2925,15 @@ export function EnhancedTable({
       // A double-click on the same handle carries a pixel or two of drift;
       // committing it would freeze a flexible column and flip the auto-fit
       // toggle into its reset branch before `dblclick` fires.
-      if (!dragStarted && Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX)
+      const nextWidth = clampColumnWidth(resizingColumn.startWidth, deltaX);
+      if (
+        !dragStarted &&
+        (Math.abs(deltaX) <= COLUMN_RESIZE_DRAG_SLOP_PX ||
+          nextWidth === resizingColumn.startWidth)
+      )
         return;
       dragStarted = true;
-      pendingResizeWidthRef.current = clampColumnWidth(
-        resizingColumn.startWidth + deltaX,
-      );
+      pendingResizeWidthRef.current = nextWidth;
       if (resizeFrameRef.current) return;
       resizeFrameRef.current = requestAnimationFrame(applyPendingResize);
     };
@@ -3275,6 +3284,28 @@ export function EnhancedTable({
     shell,
   ]);
 
+  useLayoutEffect(() => {
+    const scroller = containerRef.current;
+    if (!scroller || typeof ResizeObserver === 'undefined') return;
+    // CSS distributes spare width without a React render. Mirror the actual
+    // untransformed border box for assistive technology, not the base estimate.
+    const observer = new ResizeObserver((entries) => {
+      for (const { target } of entries) {
+        const handle = target.querySelector('[role="separator"]');
+        const width = (target as HTMLTableCellElement).offsetWidth;
+        if (!handle || !width) continue;
+        handle.setAttribute('aria-valuenow', String(width));
+        handle.setAttribute(
+          'aria-valuemax',
+          String(Math.max(MAX_COLUMN_WIDTH, width)),
+        );
+      }
+    });
+    for (const th of scroller.querySelectorAll('thead th[aria-sort]'))
+      observer.observe(th);
+    return () => observer.disconnect();
+  }, [shell, orderedVisibleColumnIndexes, adaptiveColumnMetrics, columnWidths]);
+
   const startColumnResize = (
     event: ReactMouseEvent<HTMLButtonElement>,
     columnIndex: number,
@@ -3342,8 +3373,10 @@ export function EnhancedTable({
       const width =
         current[columnIndex] ??
         (renderedWidth ? Math.round(renderedWidth) : defaultWidth);
-      const nextWidth = clampColumnWidth(width + delta);
-      return applyColumnWidth(current, columnIndex, nextWidth);
+      const nextWidth = clampColumnWidth(width, delta);
+      return nextWidth === width
+        ? current
+        : applyColumnWidth(current, columnIndex, nextWidth);
     });
   };
 

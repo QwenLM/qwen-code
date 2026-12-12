@@ -49,6 +49,20 @@ describe('estimateTextWidthPx', () => {
     expect(multiline).toBe(estimateTextWidthPx('a much wider second line'));
   });
 
+  it('measures complex lines without Intl.Segmenter', async () => {
+    vi.stubGlobal('Intl', { Segmenter: undefined });
+    try {
+      vi.resetModules();
+      const mod = await import('./table-column-widths');
+      const width = mod.estimateTextWidthPx('👨‍👩‍👧‍👦 ✅');
+      expect(Number.isFinite(width)).toBe(true);
+      expect(width).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.resetModules();
+    }
+  });
+
   it('defers Intl.Segmenter construction until a non-ASCII/Han line is measured', async () => {
     const OriginalSegmenter = Intl.Segmenter;
     let calls = 0;
@@ -210,7 +224,21 @@ describe('computeAdaptiveColumnMetrics', () => {
     expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(estimateTextWidthPx('👨'));
     expect(estimateTextWidthPx('👨‍👩‍👧‍👦')).toBe(15);
     expect(estimateTextWidthPx('1')).toBe(6);
-    for (const glyph of ['✅', '❌', '⭐', '⚠', '🇨🇳', '1️⃣', '#⃣', '*️⃣']) {
+    for (const glyph of ['✓', '✗', '❤', '➜', '⬆', '⚠']) {
+      expect(estimateTextWidthPx(glyph)).toBe(8);
+    }
+    for (const glyph of [
+      '✅',
+      '❌',
+      '⭐',
+      '⚠️',
+      '❤️',
+      '⬆️',
+      '🇨🇳',
+      '1️⃣',
+      '#⃣',
+      '*️⃣',
+    ]) {
       expect({ glyph, width: estimateTextWidthPx(glyph) }).toEqual({
         glyph,
         width: 15,

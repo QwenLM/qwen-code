@@ -129,6 +129,38 @@ test.describe('enhanced table fullscreen', () => {
     'After-change acceptance only.',
   );
 
+  test('resizes a flexible column wider than the manual cap without snapping back', async ({
+    page,
+  }, testInfo) => {
+    await openFixture(page, testInfo, {
+      markdown: `## Fullscreen table acceptance\n\n| A | B |\n| --- | --- |\n| x | ${'X'.repeat(200)} |`,
+    });
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const handle = page.getByRole('separator', {
+      name: 'Resize B',
+      exact: true,
+    });
+    const header = page.locator('th').filter({ has: handle });
+    const width = () =>
+      header.evaluate((el) => Math.round(el.getBoundingClientRect().width));
+    const initial = await width();
+    expect(initial).toBeGreaterThan(640);
+    await expect(handle).toHaveAttribute('aria-valuenow', String(initial));
+    await expect(handle).toHaveAttribute('aria-valuemax', String(initial));
+    const box = (await handle.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 10, y);
+    await page.mouse.up();
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowRight');
+    expect(await width()).toBe(initial);
+    await handle.press('ArrowLeft');
+    await expect.poll(width).toBe(initial - 16);
+  });
+
   test('keeps the sort button clickable while a cell tooltip is open @smoke', async ({
     page,
   }, testInfo) => {

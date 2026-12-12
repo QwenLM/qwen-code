@@ -474,9 +474,26 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
       await streamingTable.evaluate((el) => getComputedStyle(el).tableLayout),
     ).toBe('fixed');
 
+    const widths = () =>
+      streamingTable
+        .locator('thead th')
+        .evaluateAll((headers) =>
+          headers.map((h) => h.getBoundingClientRect().width),
+        );
+    const before = await widths();
+    expect(before).toHaveLength(4);
+    expect(Math.min(...before)).toBeGreaterThan(0);
+    await daemon.sendEvent(
+      assistantTextEvent(
+        `\n| PR 3 | new | branch | ${'extended '.repeat(60)} |`,
+        { id: 3, sessionId: scenario.sessionId },
+      ),
+    );
+    await expect(streamingTable.locator('tbody tr')).toHaveCount(3);
+    expect(await widths()).toEqual(before);
     await daemon.sendEvent(
       turnCompleteEvent('prompt-table-mobile', {
-        id: 3,
+        id: 4,
         sessionId: scenario.sessionId,
       }),
     );
@@ -556,50 +573,49 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     );
 
     const insetPx = 300;
-    const viewport = await page.evaluate((px) => {
-      const appRoot = document.querySelector<HTMLElement>(
-        '[data-web-shell-root]',
-      );
-      if (appRoot) {
-        appRoot.style.setProperty(
-          '--web-shell-visual-viewport-inset-bottom',
-          `${px}px`,
-        );
-      }
-      for (const root of document.querySelectorAll<HTMLElement>(
-        '[data-web-shell-portal-root]',
-      )) {
-        if (!root.closest('[data-table-fullscreen-landscape="true"]')) {
-          root.style.setProperty(
-            '--web-shell-visual-viewport-inset-bottom',
-            `${px}px`,
-          );
-        }
-      }
-      return { width: window.innerWidth, height: window.innerHeight };
-    }, insetPx);
-    const visiblePhysicalBottom = viewport.height - insetPx;
-
-    // 1) Filter popover must shift left of the physical-bottom keyboard band
-    //    instead of sitting underneath it.
     await dialog.getByRole('button', { name: 'Filter 切片' }).click();
-    const popover = dialog.locator('[data-slot="popover-content"]').first();
+    const popover = dialog.locator('[data-slot="popover-content"]');
     await expect(popover).toBeVisible();
-    const popRect = await popover.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return {
-        left: r.left,
-        right: r.right,
-        top: r.top,
-        bottom: r.bottom,
-      };
-    });
-    expect(popRect.top).toBeGreaterThanOrEqual(0);
-    expect(popRect.bottom).toBeLessThanOrEqual(visiblePhysicalBottom + 1);
-    expect(popRect.left).toBeGreaterThanOrEqual(0);
-    expect(popRect.right).toBeLessThanOrEqual(viewport.width + 1);
+    // Simulate only the viewport change; the app must propagate it to portals.
+    const viewport = await page.evaluate((px) => {
+      const vv = window.visualViewport!;
+      Object.defineProperty(vv, 'height', {
+        configurable: true,
+        value: window.innerHeight - px,
+      });
+      vv.dispatchEvent(new Event('resize'));
+      return { width: window.innerWidth, height: vv.height };
+    }, insetPx);
+    await expect(dialog).toHaveCSS(
+      '--web-shell-visual-viewport-inset-bottom',
+      `${insetPx}px`,
+    );
+    const expectVisibleBounds = async (surface: Locator) => {
+      await expect(surface).toBeVisible();
+      await expect
+        .poll(() =>
+          surface.evaluate((el, { width, height }) => {
+            const r = el.getBoundingClientRect();
+            return (
+              r.width > 0 &&
+              r.height > 0 &&
+              r.left >= 0 &&
+              r.top >= 0 &&
+              r.right <= width + 1 &&
+              r.bottom <= height + 1
+            );
+          }, viewport),
+        )
+        .toBe(true);
+    };
+    await expectVisibleBounds(popover);
     await page.keyboard.press('Escape');
     await expect(popover).toBeHidden();
+    await dialog.getByRole('button', { name: 'Table density' }).click();
+    const menu = page.getByRole('menu', { name: 'Table density' });
+    await expectVisibleBounds(menu);
+    await page.keyboard.press('Escape');
+    await expect(menu).toBeHidden();
 
     // 2) Nested cell dialog must stay vertically centered in the rotated stage
     //    (not shifted off the visual top edge = physical right) and clear of
@@ -611,19 +627,6 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     const cellDialog = dialog
       .locator('[data-web-shell-portal-root] [data-slot="dialog-content"]')
       .first();
-    await expect(cellDialog).toBeVisible();
-    const dlgRect = await cellDialog.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      return {
-        left: r.left,
-        right: r.right,
-        top: r.top,
-        bottom: r.bottom,
-      };
-    });
-    expect(dlgRect.left).toBeGreaterThanOrEqual(0);
-    expect(dlgRect.right).toBeLessThanOrEqual(viewport.width + 1);
-    expect(dlgRect.top).toBeGreaterThanOrEqual(0);
-    expect(dlgRect.bottom).toBeLessThanOrEqual(visiblePhysicalBottom + 1);
+    await expectVisibleBounds(cellDialog);
   });
 });

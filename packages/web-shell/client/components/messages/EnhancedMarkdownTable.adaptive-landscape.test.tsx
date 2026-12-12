@@ -459,6 +459,45 @@ describe('mobile portrait fullscreen landscape stage', () => {
     ).toBe(false);
   });
 
+  it('auto-fits preserved spaces and measures multiline cells by their longest line', () => {
+    const line = 'abcdefghijklmnop';
+    const values = [
+      line,
+      `${line}\n${line}`,
+      `${line} x`,
+      `${line}          x`,
+    ];
+    const { container } = renderInShell(
+      <EnhancedMarkdownTable>
+        <thead>
+          <tr>
+            {values.map((_, i) => (
+              <th key={i}>{i}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            {values.map((value) => (
+              <td key={value}>{value}</td>
+            ))}
+          </tr>
+        </tbody>
+      </EnhancedMarkdownTable>,
+    );
+    act(() => {
+      for (const handle of container.querySelectorAll('[role="separator"]')) {
+        handle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      }
+    });
+    const widths = Array.from(container.querySelectorAll('col'))
+      .slice(1, 5)
+      .map((col) => parseFloat(col.style.width));
+    expect(widths[0]).toBeGreaterThan(100);
+    expect(widths[1]).toBe(widths[0]);
+    expect(widths[3]).toBeGreaterThan(widths[2]!);
+  });
+
   it('auto-fits on double-click even when the resize gesture carries pointer drift', () => {
     const { container } = renderInShell(
       <Markdown
@@ -975,59 +1014,65 @@ describe('mobile portrait fullscreen landscape stage', () => {
     expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
   });
 
-  it('opens the tooltip for a mouseover away from the fullscreen click even with no preceding pointermove', () => {
-    vi.useFakeTimers();
-    setViewport(1280, 800, false);
-    const { container, portalRoot } = renderInShell(
-      <Markdown
-        content={SUMMARY_TABLE_MARKDOWN}
-        tableMode="advanced"
-        isStreaming={false}
-      />,
-    );
-
-    const openFullscreen = container.querySelector<HTMLButtonElement>(
-      'button[aria-label="Fullscreen"]',
-    )!;
-    act(() => {
-      openFullscreen.dispatchEvent(
-        new MouseEvent('click', {
-          bubbles: true,
-          detail: 1,
-          clientX: 200,
-          clientY: 180,
-        }),
+  it.each([false, true])(
+    'handles overflow hover away from the fullscreen click without pointermove (rotated=%s)',
+    (rotated) => {
+      vi.useFakeTimers();
+      setViewport(rotated ? 390 : 1280, rotated ? 844 : 800, rotated);
+      const { container, portalRoot } = renderInShell(
+        <Markdown
+          content={SUMMARY_TABLE_MARKDOWN}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
       );
-    });
 
-    const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
-    const overflowCell = dialog.querySelector<HTMLElement>(
-      'td[data-column-index="3"] [data-overflow-tooltip="cell"]',
-    )!;
-    Object.defineProperty(overflowCell, 'scrollHeight', {
-      configurable: true,
-      value: 60,
-    });
-    Object.defineProperty(overflowCell, 'clientHeight', {
-      configurable: true,
-      value: 20,
-    });
+      const openFullscreen = container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Fullscreen"]',
+      )!;
+      act(() => {
+        openFullscreen.dispatchEvent(
+          new MouseEvent('click', {
+            bubbles: true,
+            detail: 1,
+            clientX: 200,
+            clientY: 180,
+          }),
+        );
+      });
 
-    // No pointermove is dispatched: the mouseover handler's own tolerance check
-    // is the only branch that can release suppression here, so a widened
-    // tolerance would keep this deliberate hover swallowed.
-    act(() => {
-      overflowCell.dispatchEvent(
-        new MouseEvent('mouseover', {
-          bubbles: true,
-          clientX: 250,
-          clientY: 180,
-        }),
+      const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+      const overflowCell = dialog.querySelector<HTMLElement>(
+        'td[data-column-index="3"] [data-overflow-tooltip="cell"]',
+      )!;
+      Object.defineProperty(overflowCell, 'scrollHeight', {
+        configurable: true,
+        value: 60,
+      });
+      Object.defineProperty(overflowCell, 'clientHeight', {
+        configurable: true,
+        value: 20,
+      });
+
+      // No pointermove is dispatched: the mouseover handler's own tolerance check
+      // is the only branch that can release suppression here, so a widened
+      // tolerance would keep this deliberate hover swallowed.
+      act(() => {
+        overflowCell.dispatchEvent(
+          new MouseEvent('mouseover', {
+            bubbles: true,
+            clientX: 250,
+            clientY: 180,
+          }),
+        );
+        vi.advanceTimersByTime(400);
+      });
+      expect(dialog.hasAttribute('data-table-fullscreen-landscape')).toBe(
+        rotated,
       );
-      vi.advanceTimersByTime(400);
-    });
-    expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
-  });
+      expect(!!portalRoot.querySelector('[role="tooltip"]')).toBe(!rotated);
+    },
+  );
 
   it('cancels an active column resize when rotated orientation or fullscreen changes', () => {
     setViewport(390, 844, true);
@@ -1158,6 +1203,45 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     );
   }
 
+  it('does not pair taps across a header change with the same row and column keys', () => {
+    vi.useFakeTimers();
+    setViewport(390, 844, true);
+    const table = (header: string) => (
+      <EnhancedMarkdownTable>
+        <thead>
+          <tr>
+            <th>{header}</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Alpha</td>
+          </tr>
+        </tbody>
+      </EnhancedMarkdownTable>
+    );
+    const { container, portalRoot, rerender } = renderInShell(table('Team'));
+    clickButton(container, 'Fullscreen');
+    const tap = () => {
+      const cell = portalRoot.querySelector(
+        '[data-table-fullscreen-landscape] td[data-column-index="0"]',
+      )!;
+      act(() => {
+        cell.dispatchEvent(
+          touchEvent('touchstart', [{ clientX: 10, clientY: 20 }]),
+        );
+        cell.dispatchEvent(touchEvent('touchend', []));
+      });
+    };
+    tap();
+    rerender(table('Owner'));
+    expect(portalRoot.textContent).toContain('Owner');
+    tap();
+    expect(portalRoot.textContent).not.toContain('Current field value');
+    tap();
+    expect(portalRoot.textContent).toContain('Current field value');
+  });
+
   it('opens rotated details only for successive quick taps on the same cell', () => {
     vi.useFakeTimers();
     setViewport(390, 844, true);
@@ -1165,6 +1249,7 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     clickButton(container, 'Fullscreen');
     const cells = portalRoot.querySelectorAll('td[data-row-index="0"]');
     const tap = (cell: Element, swipe = false) => {
+      const end = touchEvent('touchend', []);
       act(() => {
         cell.dispatchEvent(
           touchEvent('touchstart', [{ clientX: 10, clientY: 20 }]),
@@ -1174,15 +1259,16 @@ describe('touch scroll vs tap vs long-press range selection', () => {
             touchEvent('touchmove', [{ clientX: 50, clientY: 20 }]),
           );
         }
-        cell.dispatchEvent(touchEvent('touchend', []));
+        cell.dispatchEvent(end);
       });
+      return end.defaultPrevented;
     };
     const details = () =>
       portalRoot.textContent?.includes('Current field value');
     tap(cells[0]!);
     tap(cells[1]!);
-    vi.advanceTimersByTime(500);
-    tap(cells[1]!);
+    vi.advanceTimersByTime(351);
+    expect(tap(cells[1]!)).toBe(false);
     tap(cells[1]!, true);
     tap(cells[1]!);
     expect(details()).toBe(false);
@@ -1199,9 +1285,10 @@ describe('touch scroll vs tap vs long-press range selection', () => {
       header.dispatchEvent(touchEvent('touchend', []));
     });
     expect(details()).toBe(false);
-    tap(cells[1]!);
+    expect(tap(cells[1]!)).toBe(false);
     expect(details()).toBe(false);
-    tap(cells[1]!);
+    vi.advanceTimersByTime(350);
+    expect(tap(cells[1]!)).toBe(true);
     expect(details()).toBe(true);
   });
 
@@ -1668,11 +1755,8 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
     });
     expect(popperRules).toHaveLength(1);
     const override = popperRules[0]!;
-    // Scoped to the menu surfaces: the cell overflow tooltip is a popper too
-    // and must not be pinned to the toolbar slot.
-    expect(override.selector).toContain("[data-slot='popover-content']");
-    expect(override.selector).toContain("[data-slot='dropdown-menu-content']");
-    expect(override.selector).not.toContain('tooltip-content');
+    expect(override.selector).toContain('.landscapePortalRoot');
+    expect(override.selector).not.toContain(':has(');
     // Floating UI writes inline styles, so every declaration must win.
     const byProp = new Map(override.decls.map((d) => [d.prop, d]));
     for (const prop of [

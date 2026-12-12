@@ -72,10 +72,6 @@ function isWideCodePoint(codePoint: number): boolean {
     (codePoint <= 0x115f ||
       codePoint === 0x2329 ||
       codePoint === 0x232a ||
-      // BMP emoji and dingbats (✅ ❌ ⚠ ⭐) render at the same em width as the
-      // astral emoji above; without these ranges they fall to the narrow arm.
-      (codePoint >= 0x2600 && codePoint <= 0x27bf) ||
-      (codePoint >= 0x2b00 && codePoint <= 0x2bff) ||
       (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint !== 0x303f) ||
       (codePoint >= 0xac00 && codePoint <= 0xd7a3) ||
       (codePoint >= 0xf900 && codePoint <= 0xfaff) ||
@@ -120,7 +116,12 @@ export function estimateTextWidthPx(text: string): number {
     for (const glyph of glyphs) {
       const segment = typeof glyph === 'string' ? glyph : glyph.segment;
       const codePoint = segment.codePointAt(0) ?? 0;
-      if (isWideCodePoint(codePoint) || segment.endsWith('\u20e3')) {
+      if (
+        isWideCodePoint(codePoint) ||
+        (codePoint >= 0x2000 && /^\p{Emoji_Presentation}/u.test(segment)) ||
+        segment.endsWith('\ufe0f') ||
+        segment.endsWith('\u20e3')
+      ) {
         width += TABLE_FONT_SIZE_PX * 1.06;
       } else if (NARROW_ASCII_RE.test(segment)) {
         width += TABLE_FONT_SIZE_PX * 0.42;
