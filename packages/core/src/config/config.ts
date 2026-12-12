@@ -2734,9 +2734,7 @@ export class Config {
   >();
   private pendingSessionRestoreProjection?: SessionRestoreProjection;
   private sessionRestoreRuntime?: SessionRuntimeResumeState;
-  private readonly sessionRestoreProjectionSource?: () => Promise<
-    SessionRestoreProjection | undefined
-  >;
+  private sessionRestoreProjectionSource?: ConfigParameters['sessionRestoreProjectionSource'];
   private readonly sessionExecutionEngine?: SessionExecutionEngine;
   private readonly managedRuntimeEnvironmentFactory?: (
     config: Config,
@@ -6165,6 +6163,7 @@ export class Config {
   }
 
   finalizeSessionRestore(): void {
+    this.sessionRestoreProjectionSource = undefined;
     const runtime = this.sessionRestoreRuntime;
     if (!runtime) return;
     this.sessionRestoreRuntime = undefined;

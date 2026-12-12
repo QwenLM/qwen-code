@@ -44,6 +44,8 @@ import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { normalizeContent } from '../utils/textUtils.js';
 import { expandHomeDir } from '../utils/paths.js';
+import { sessionIdContext } from '../utils/sessionIdContext.js';
+import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   QWEN_DIR,
   SKILL_PROVIDER_CONFIG_DIRS,
@@ -288,7 +290,9 @@ export class SkillManager {
     // Initialize cache if it doesn't exist or we're forcing a refresh
     if (!shouldUseCache) {
       debugLogger.debug('Cache miss or force refresh, reloading skills');
-      await this.refreshCache();
+      await this.refreshCache({
+        reuseDiscovery: !options.force && !this.skillsCache,
+      });
     } else {
       debugLogger.debug('Using cached skills');
     }
@@ -471,7 +475,10 @@ export class SkillManager {
   /**
    * Refreshes the skills cache by loading all skills from disk.
    */
-  async refreshCache(options?: { throwOnError?: boolean }): Promise<void> {
+  async refreshCache(options?: {
+    throwOnError?: boolean;
+    reuseDiscovery?: boolean;
+  }): Promise<void> {
     debugLogger.info('Refreshing skills cache...');
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
     this.parseErrors.clear();
@@ -504,6 +511,7 @@ export class SkillManager {
         const levelSkills = await this.listSkillsAtLevel(
           level,
           onDiscoveryError,
+          options?.reuseDiscovery,
         );
         debugLogger.debug(`Loaded ${levelSkills.length} ${level} level skills`);
         return [level, levelSkills] as const;
@@ -680,7 +688,7 @@ export class SkillManager {
     debugLogger.info('Starting skill directory watchers...');
     this.watchStarted = true;
     await this.ensureUserSkillsDir();
-    await this.refreshCache();
+    await this.refreshCache({ reuseDiscovery: !this.skillsCache });
     this.updateWatchersFromCache();
     debugLogger.info('Skill directory watchers started');
   }
@@ -1076,6 +1084,7 @@ export class SkillManager {
   private async listSkillsAtLevel(
     level: SkillLevel,
     onDiscoveryError?: (error?: unknown) => void,
+    reuseDiscovery = false,
   ): Promise<SkillConfig[]> {
     if (this.config.getBareMode()) {
       debugLogger.debug(`Skipping ${level} level skills in bare mode`);
@@ -1145,23 +1154,40 @@ export class SkillManager {
       return skills;
     }
 
+    const load = (dir: string) => {
+      if (
+        !onDiscoveryError ||
+        !sessionIdContext.getStore() ||
+        !path.isAbsolute(dir)
+      ) {
+        return this.loadSkillsFromDir(dir, level, onDiscoveryError);
+      }
+      const key = JSON.stringify([
+        this.config.getWorkingDir(),
+        projectRoot,
+        this.config.getSessionRuntimeBaseDir(),
+        this.config.getCustomSkillDirs(),
+        [...this.config.getDisabledSkillLevels()],
+        this.config.isSafeMode(),
+        level,
+        dir,
+      ]);
+      return discoverWorkspaceSkills(
+        key,
+        dir,
+        reuseDiscovery,
+        (observe, report) =>
+          this.loadSkillsFromDir(dir, level, report, observe),
+        onDiscoveryError,
+      );
+    };
     if (level === 'bundled') {
       const bundledDir = this.bundledSkillsDir;
       debugLogger.debug(`Loading bundled skills from: ${bundledDir}`);
-      const skills = await this.loadSkillsFromDir(
-        bundledDir,
-        'bundled',
-        onDiscoveryError,
-      );
+      const skills = await load(bundledDir);
       const generatedUiDir = this.config.getBundledGeneratedUiSkillsDir?.();
       if (generatedUiDir) {
-        skills.push(
-          ...(await this.loadSkillsFromDir(
-            generatedUiDir,
-            'bundled',
-            onDiscoveryError,
-          )),
-        );
+        skills.push(...(await load(generatedUiDir)));
       }
       debugLogger.debug(`Loaded ${skills.length} bundled skills`);
       return skills;
@@ -1175,7 +1201,7 @@ export class SkillManager {
     const perDirSkills = await Promise.all(
       baseDirs.map((baseDir) => {
         debugLogger.debug(`Loading ${level} level skills from: ${baseDir}`);
-        return this.loadSkillsFromDir(baseDir, level, onDiscoveryError);
+        return load(baseDir);
       }),
     );
     const skills: SkillConfig[] = [];
@@ -1201,6 +1227,7 @@ export class SkillManager {
     baseDir: string,
     level: SkillLevel,
     onDiscoveryError?: (error?: unknown) => void,
+    observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[]> {
     debugLogger.debug(`Loading skills from directory: ${baseDir}`);
     try {
@@ -1241,6 +1268,10 @@ export class SkillManager {
           }
 
           const skillDir = path.join(baseDir, entry.name);
+
+          if (observe) {
+            await observe(path.join(skillDir, SKILL_MANIFEST_FILE));
+          }
 
           // For symlinks, verify the target (a) resolves and (b) is a
           // directory. Shared with `skill-load.ts` so the two parsers

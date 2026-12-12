@@ -1,0 +1,156 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import { makeFakeConfig } from '../test-utils/config.js';
+import { sessionIdContext } from '../utils/sessionIdContext.js';
+import { SkillManager } from './skill-manager.js';
+import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
+
+let root: string;
+let dir: string;
+let runtime: string;
+const content =
+  '---\nname: one\ndescription: first\nallowedTools: [read_file]\n---\nhello';
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), 'workspace-skills-'));
+  runtime = Storage.getRuntimeBaseDir();
+  Storage.setRuntimeBaseDir(path.join(root, 'runtime'));
+  dir = path.join(root, '.qwen', 'skills');
+  fs.mkdirSync(path.join(dir, 'one'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'one', 'SKILL.md'), content);
+});
+afterEach(() => {
+  Storage.setRuntimeBaseDir(runtime);
+  fs.rmSync(root, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+function session(cwd = root, customSkillDirs: string[] = [], disabled = false) {
+  const config = makeFakeConfig({
+    cwd,
+    targetDir: root,
+    customSkillDirs,
+    mcpServers: disabled ? { privateServer: { command: 'private' } } : {},
+    disabledSkillLevels: ['bundled', 'extension', 'user'],
+    disabledSkillNamesProvider: () => new Set(disabled ? ['one'] : []),
+  });
+  const manager = new SkillManager(config);
+  const scan = vi.spyOn(manager, 'loadSkillsFromDir');
+  const list = (force = false) =>
+    sessionIdContext.run(config.getSessionId(), () =>
+      manager.listSkills({ level: 'project', force }),
+    );
+  return {
+    config,
+    list,
+    scans: () => scan.mock.calls.filter(([d]) => d === dir).length,
+  };
+}
+it('skips the whole project directory scan without sharing tool permissions or enabled state', async () => {
+  const a = session(root, [], true);
+  const [one] = await a.list();
+  expect(a.scans()).toBe(1);
+  expect(a.config.isSkillEnabled(one)).toBe(false);
+  expect(one.allowedTools).toEqual(['read_file']);
+  one.allowedTools?.push('other');
+  one.body = 'local';
+  const b = session();
+  const [two] = await b.list();
+  expect(b.scans()).toBe(0);
+  expect(a.config.getMcpServers()?.['privateServer']).toBeDefined();
+  expect(b.config.getMcpServers()?.['privateServer']).toBeUndefined();
+  expect(two.body).toBe('hello');
+  expect(two.allowedTools).toEqual(['read_file']);
+  expect(b.config.isSkillEnabled(two)).toBe(true);
+  two.allowedTools?.pop();
+  expect((await session().list())[0].allowedTools).toEqual(['read_file']);
+  await b.list(true);
+  expect(b.scans()).toBe(1);
+});
+it('partitions a common discovery root by cwd, settings and runtime', async () => {
+  await session().list();
+  for (const s of [session(dir), session(root, [dir])]) {
+    expect((await s.list())[0].body).toBe('hello');
+    expect(s.scans()).toBe(1);
+  }
+  Storage.setRuntimeBaseDir(path.join(root, 'other'));
+  const changed = session();
+  await changed.list();
+  expect(changed.scans()).toBe(1);
+});
+it('detects missing manifests appearing, edits, parse failures, repair and removal', async () => {
+  fs.mkdirSync(path.join(dir, 'two'));
+  const file = path.join(dir, 'two', 'SKILL.md');
+  const names = async () => (await session().list()).map((s) => s.name).sort();
+  expect(await names()).toEqual(['one']);
+  fs.writeFileSync(file, content.replace('one', 'two'));
+  expect(await names()).toEqual(['one', 'two']);
+  fs.writeFileSync(file, 'bad');
+  expect(await names()).toEqual(['one']);
+  const retry = session();
+  await retry.list();
+  expect(retry.scans()).toBe(1);
+  fs.writeFileSync(file, content.replace('one', 'third'));
+  expect(await names()).toEqual(['one', 'third']);
+  fs.unlinkSync(file);
+  expect(await names()).toEqual(['one']);
+});
+it('rechecks a previously absent provider directory before reusing an empty result', async () => {
+  const missing = path.join(root, 'missing');
+  const scan = vi.fn(async () => []);
+  const load = () =>
+    discoverWorkspaceSkills(missing, missing, true, scan, vi.fn());
+  await load();
+  await load();
+  expect(scan).toHaveBeenCalledTimes(1);
+  fs.mkdirSync(missing);
+  await load();
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+
+it('does not stamp a concurrent edit as the content already read', async () => {
+  const file = path.join(dir, 'one', 'SKILL.md');
+  const scan = vi.fn(async (observe: (p: string) => Promise<void>) => {
+    await observe(file);
+    fs.appendFileSync(file, 'x');
+    return [];
+  });
+  await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  await discoverWorkspaceSkills(dir, dir, true, scan, vi.fn());
+  expect(scan).toHaveBeenCalledTimes(2);
+});
+it('evicts the least recently used directory, not the recently hit one', async () => {
+  const scan = vi.fn(async () => []);
+  const load = (id: number) =>
+    discoverWorkspaceSkills(`${dir}:${id}`, dir, true, scan, vi.fn());
+  for (let i = 0; i < 64; i++) await load(i);
+  await load(0);
+  await load(64);
+  await load(0);
+  expect(scan).toHaveBeenCalledTimes(65);
+  await load(1);
+  expect(scan).toHaveBeenCalledTimes(66);
+});
+it('drops only the one-shot projection source on finalization', () => {
+  const buffer = Buffer.alloc(1024 * 1024);
+  const source = vi.fn(async () => {
+    buffer.fill(0);
+    return undefined;
+  });
+  const config = makeFakeConfig({
+    targetDir: root,
+    cwd: root,
+    sessionRestoreProjectionSource: source,
+  });
+  expect(config).toHaveProperty('sessionRestoreProjectionSource', source);
+  config.finalizeSessionRestore();
+  expect(config).toHaveProperty('sessionRestoreProjectionSource', undefined);
+  expect(source).not.toHaveBeenCalled();
+});
