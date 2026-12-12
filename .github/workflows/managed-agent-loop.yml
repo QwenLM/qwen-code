@@ -29,6 +29,7 @@ on:
       - '!packages/**/__snapshots__/**'
       - '!packages/cli/src/ui/**'
       - '!packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts'
+      - '!packages/serve/src/support/ui/voice/**'
   push:
     branches: ['main']
   schedule:

@@ -509,7 +509,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(recs[0]?.successfulRequestExecutionIds).toBeUndefined();
   });
 
-  it('matches JS on all fail-closed fallback edge cases (glued lines, U+2028/U+2029, non-ISO date, lone surrogate, prototype tool name)', async () => {
+  it('matches JS for glued, Unicode-line-separator, and fail-closed edge-case records', async () => {
     const project = path.join(tmpHome, 'repo-edge');
 
     // 1. Glued top-level objects `}{`
@@ -535,7 +535,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       })}`,
     ]);
 
-    // 2. Literal UTF-8 U+2028 inside tool_call line (Node 26 readline splits raw U+2028/U+2029 while Node 22 does not; fallback guarantees cross-Node parity)
+    // 2. Literal UTF-8 U+2028: readline splitting varies across Node majors;
+    // the caller tells Rust which line boundary semantics to use.
     const sU2028 = '33333333-3333-4333-8333-333333333303';
     const u2028Line = makeToolCallLine({
       sessionId: sU2028,
@@ -646,10 +647,10 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       ),
     );
     expect(direct?.get(gluedPath)?.status).toBe('fallback');
-    expect(direct?.get(u2028Path)?.status).toBe('fallback');
+    expect(direct?.get(u2028Path)?.status).toBe('ok');
     expect(direct?.get(rfcPath)?.status).toBe('fallback');
     expect(direct?.get(surrPath)?.status).toBe('fallback');
-    expect(direct?.get(u2029Path)?.status).toBe('fallback');
+    expect(direct?.get(u2029Path)?.status).toBe('ok');
     expect(direct?.get(protoPath)?.status).toBe('fallback');
 
     const recs = await runUsageHistoryParity();
@@ -721,8 +722,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       }),
     ]);
 
-    // Nested-only forkedFrom (a payload key, not a top-level key): JS keeps and
-    // re-stringifies the row, which the Rust scan cannot reproduce -> fallback.
+    // Nested-only forkedFrom (a payload key, not a top-level key) with no `\u`
+    // escape and a single top-level timestamp: JS re-stringification is invariant -> ok.
     const sNestedFork = '33333333-3333-4333-8333-333333333309';
     const nestedForkPath = writeSessionTranscript(project, sNestedFork, [
       makeTranscriptHeader(sNestedFork, project, '2026-12-01T10:00:00.000Z'),
@@ -858,7 +859,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       }),
     ]);
 
-    // All-forkedFrom file -> empty; escaped top-level forkedFrom -> fallback.
+    // All-forkedFrom file -> empty; an escaped top-level fork key does not
+    // trigger JS's raw fork-retention gate and keeps the native record.
     const sAllFork = '33333333-3333-4333-8333-333333333314';
     const allForkPath = writeSessionTranscript(project, sAllFork, [
       JSON.stringify({
@@ -963,8 +965,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     ]);
 
     // Corrupt <=64 KiB UTF-16 trailing line (including a 90 KiB UTF-8 CJK
-    // line whose UTF-16 length is <= 65536) with nested-before-top timestamp:
-    // Rust must fail closed so JS parseLineTolerant falls back to lastTsFallback.
+    // line): no object can be recovered, so the raw timestamp survives while
+    // the trailing end falls back to lastTsFallback, as in JS.
     const sCorruptNested = '33333333-3333-4333-8333-333333333319';
     const corruptNestedPath = writeSessionTranscript(project, sCorruptNested, [
       makeTranscriptHeader(sCorruptNested, project, '2026-12-01T10:00:00.000Z'),
@@ -981,8 +983,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     ]);
 
     // Missing comma before depth-1 `"timestamp":` on a >64 KiB trailing line:
-    // JS extractLastTopLevelTimestamp still extracts the depth-1 timestamp, so
-    // Rust must fall back instead of ignoring it and returning the nested ts.
+    // JS extracts the depth-1 timestamp without JSON.parse; Rust's raw tail
+    // scanner must preserve that value instead of returning the nested ts.
     const sMissingCommaLarge = '33333333-3333-4333-8333-333333333320';
     const missingCommaLargePath = writeSessionTranscript(
       project,
@@ -1056,15 +1058,15 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     );
     expect(direct?.get(forkPath)?.status).toBe('ok');
     expect(direct?.get(forkHeadPath)?.status).toBe('ok');
-    expect(direct?.get(nestedForkPath)?.status).toBe('fallback');
+    expect(direct?.get(nestedForkPath)?.status).toBe('ok');
     expect(direct?.get(allForkPath)?.status).toBe('empty');
-    expect(direct?.get(escForkPath)?.status).toBe('fallback');
+    expect(direct?.get(escForkPath)?.status).toBe('ok');
     expect(direct?.get(gluedForkFirstPath)?.status).toBe('fallback');
     expect(direct?.get(gluedForkSecondPath)?.status).toBe('fallback');
     expect(direct?.get(badEscTsPath)?.status).toBe('fallback');
-    expect(direct?.get(corruptNestedPath)?.status).toBe('fallback');
-    expect(direct?.get(missingCommaLargePath)?.status).toBe('fallback');
-    expect(direct?.get(subtypeTsColonPath)?.status).toBe('fallback');
+    expect(direct?.get(corruptNestedPath)?.status).toBe('ok');
+    expect(direct?.get(missingCommaLargePath)?.status).toBe('ok');
+    expect(direct?.get(subtypeTsColonPath)?.status).toBe('ok');
 
     // Pin the exact row_ts_differs -> first_timestamp_field wiring directly on
     // the Rust payload: endTimestamp is structural top-level, while
@@ -1098,11 +1100,10 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(direct?.get(largeMultiTsPath)?.status).toBe('ok');
 
     const recs = await runUsageHistoryParity();
-    // allForkPath is empty (no retained rows). escForkPath has an escaped
-    // `"forked\u0046rom"` key: JS retainTranscriptRows gates on the raw
-    // `'"forkedFrom"'` substring so it KEEPS the row; Rust falls back so both
-    // arms retain it. Plus the 6 glued-fork (2) / bad-escape / corrupt-nested /
-    // missing-comma / subtype-ts-colon fallback sessions -> 14 records.
+    // allForkPath contributes no record. Escaped fork keys, nested forks, and
+    // malformed rows without recovered telemetry stay native; the remaining
+    // glued-fork and bad-escape rows still use JS recovery. All 14 baseline
+    // records must match on both arms.
     expect(recs).toHaveLength(14);
     const gluedFirstRec = recs.find((r) => r.sessionId === sGluedForkFirst);
     expect(gluedFirstRec?.timestamp).toBe(
@@ -3611,7 +3612,8 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       }),
     ]);
 
-    // >192 KiB line carrying raw UTF-8 U+2028 inside string -> must fail closed to fallback
+    // >192 KiB line carrying raw UTF-8 U+2028 must use host-equivalent
+    // readline boundaries rather than forcing a whole-file JS replay.
     const u2028Path = writeSessionTranscript(project, sidU2028, [
       makeTranscriptHeader(sidU2028, project, '2026-12-05T10:00:00.000Z'),
       `{"uuid":"u2028","sessionId":"${sidU2028}","timestamp":"2026-12-05T10:00:05.000Z","type":"user","cwd":${JSON.stringify(project)},"text":"${bigPad}\u2028tail"}`,
@@ -3635,7 +3637,7 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
       { filePath: u2028Path, size: fs.statSync(u2028Path).size },
     ]);
     expect(direct?.get(fastPath)?.status).toBe('ok');
-    expect(direct?.get(u2028Path)?.status).toBe('fallback');
+    expect(direct?.get(u2028Path)?.status).toBe('ok');
 
     const recs = await runUsageHistoryParity({
       sinceMs: 0,

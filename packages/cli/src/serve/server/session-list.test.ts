@@ -87,6 +87,14 @@ vi.mock(
   },
 );
 
+function mockSidecarWatcher(available: boolean) {
+  vi.spyOn(fsSync, 'watch').mockImplementation(() => {
+    if (!available) throw new Error('watch unavailable');
+    return { on: vi.fn(), close: vi.fn() } as unknown as fsSync.FSWatcher;
+  });
+  return available && process.platform !== 'darwin';
+}
+
 describe('merged session catalog pagination', () => {
   let directory: string;
   let workspaceCwd: string;
@@ -163,15 +171,15 @@ describe('merged session catalog pagination', () => {
     };
   }
 
-  it.each([undefined, 'organized'] as const)(
-    'reads sidecars only for the selected page (%s)',
-    async (view) => {
-      // This case requires a settled catalog across pages. Watch invalidation
-      // is exercised by the real filesystem watcher test below.
-      vi.spyOn(fsSync, 'watch').mockReturnValue({
-        on: vi.fn(),
-        close: vi.fn(),
-      } as unknown as fsSync.FSWatcher);
+  it.each([
+    [undefined, true],
+    ['organized', true],
+    [undefined, false],
+    ['organized', false],
+  ] as const)(
+    'reads sidecars only for the selected page (%s, watch available: %s)',
+    async (view, watchAvailable) => {
+      const watched = mockSidecarWatcher(watchAvailable);
       const first = summary(2);
       const second = summary(1);
       const live = summary(0);
@@ -261,6 +269,7 @@ describe('merged session catalog pagination', () => {
       expect(ledger.mock.calls).toEqual([
         [first.sessionId],
         [second.sessionId],
+        ...(watched ? [] : [[second.sessionId]]),
       ]);
     },
   );
@@ -1664,49 +1673,54 @@ describe('merged session catalog pagination', () => {
       expect(hit?.session.artifactCount).toBe(3);
     });
 
-    it('rejects when the signal aborts during page enrichment', async () => {
-      // Seed more rows than the page sidecar concurrency (8) so at least one
-      // row finishes before the 9th read aborts and the 10th row never starts.
-      const rows = Array.from({ length: 10 }, (_, index) => summary(index));
-      await Promise.all(
-        rows.map(async (row, index) => {
-          await persist(row);
-          await writeArtifactSummarySidecar(row, sidecarBody(index + 3));
-        }),
-      );
-      const { bridge } = bridgeFor([]);
-      abortHarness.controller = new AbortController();
-      abortHarness.abortOnRead = 9;
-      abortHarness.reads = 0;
+    it.each([true, false])(
+      'rejects when the signal aborts during page enrichment (watch available: %s)',
+      async (watchAvailable) => {
+        const watched = mockSidecarWatcher(watchAvailable);
+        // Seed more rows than the page sidecar concurrency (8) so at least one
+        // row finishes before the 9th read aborts and the 10th row never starts.
+        const rows = Array.from({ length: 10 }, (_, index) => summary(index));
+        await Promise.all(
+          rows.map(async (row, index) => {
+            await persist(row);
+            await writeArtifactSummarySidecar(row, sidecarBody(index + 3));
+          }),
+        );
+        const { bridge } = bridgeFor([]);
+        abortHarness.controller = new AbortController();
+        abortHarness.abortOnRead = 9;
+        abortHarness.reads = 0;
 
-      await expect(
-        listWorkspaceSessionsForResponse(
+        await expect(
+          listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized' },
+            { runtimeBaseDir, signal: abortHarness.controller.signal },
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        // The request stops once the 9th read aborts and never starts the 10th row.
+        expect(abortHarness.reads).toBe(9);
+
+        // Only a healthy watcher permits reuse of rows completed before abort.
+        const readsBeforeRetry = abortHarness.reads;
+        const retry = await listWorkspaceSessionsForResponse(
           bridge,
           workspaceCwd,
           { view: 'organized' },
-          { runtimeBaseDir, signal: abortHarness.controller.signal },
-        ),
-      ).rejects.toMatchObject({ name: 'AbortError' });
-      // The request stops once the 9th read aborts and never starts the 10th row.
-      expect(abortHarness.reads).toBe(9);
-
-      // Rows that already completed before cancellation stay cached so the
-      // retry does not re-read all 10 rows.
-      const readsBeforeRetry = abortHarness.reads;
-      const retry = await listWorkspaceSessionsForResponse(
-        bridge,
-        workspaceCwd,
-        { view: 'organized' },
-        { runtimeBaseDir },
-      );
-      expect(abortHarness.reads - readsBeforeRetry).toBeLessThan(rows.length);
-      expect(
-        retry.sessions
-          .map((session) => session.artifactCount)
-          .sort((a, b) => (a ?? 0) - (b ?? 0)),
-      ).toEqual(rows.map((_, index) => index + 3));
-      abortHarness.controller = undefined;
-    });
+          { runtimeBaseDir },
+        );
+        const retryReads = abortHarness.reads - readsBeforeRetry;
+        if (watched) expect(retryReads).toBeLessThan(rows.length);
+        else expect(retryReads).toBe(rows.length);
+        expect(
+          retry.sessions
+            .map((session) => session.artifactCount)
+            .sort((a, b) => (a ?? 0) - (b ?? 0)),
+        ).toEqual(rows.map((_, index) => index + 3));
+        abortHarness.controller = undefined;
+      },
+    );
   });
 
   describe('goal sidecar projection', () => {
@@ -2788,8 +2802,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(listSpy).toHaveBeenCalledTimes(1);
 
       if (process.platform === 'darwin') {
-        // darwin deliberately disables fs.watch, so row sidecars refresh once
-        // PERSISTED_SIDECAR_TTL_MS (2s) expires.
+        // darwin deliberately disables fs.watch, so the degraded watcher
+        // bypasses retained row sidecars and every read refreshes them.
         await vi.waitFor(
           async () => {
             const refreshed = await listWorkspaceSessionsForResponse(
@@ -3159,9 +3173,9 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(listSpy).toHaveBeenCalledTimes(1);
 
       // On watched platforms (Linux/Windows), update the sidecar well inside
-      // the 2s PERSISTED_SIDECAR_TTL_MS window and assert immediate
-      // invalidation with zero full rescans. On darwin (no fs.watch), allow
-      // the 2s TTL window to settle.
+      // the 15s WATCHED_PERSISTED_SIDECAR_TTL_MS window and assert immediate
+      // invalidation with zero full rescans. On darwin (no fs.watch), the
+      // degraded watcher reads through, so the refresh is immediate too.
       expect(
         writeSessionArtifactSummarySidecar(
           sessionArtifactSummarySidecarPath(chats, recordId),
@@ -3659,7 +3673,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
     }
   });
 
-  it('keeps row sidecars cached past 2s while a healthy filesystem watcher is active and refreshes on sidecar writes or unwatched fallback (issue #19594)', async () => {
+  it('keeps row sidecars cached past 2s with a healthy watcher, evicts exact writes, and reads through degraded watchers (issue #19594)', async () => {
     const sid = '00000000-0000-4000-8000-000000000960';
     const chats = path.join(
       new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
@@ -3698,8 +3712,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       expect(first.sessions[0]?.artifactCount).toBe(3);
       expect(abortHarness.reads).toBe(1);
 
-      // Wait past the 2s unwatched sidecar TTL without mutating the sidecar.
-      await new Promise((r) => setTimeout(r, 2_100));
+      // An unhealthy watcher must not reuse even a just-settled sidecar read.
       const second = await listWorkspaceSessionsForResponse(
         bridge,
         workspaceCwd,
@@ -3708,7 +3721,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
       );
       expect(second.sessions[0]?.artifactCount).toBe(3);
       if (process.platform === 'darwin') {
-        // Unwatched platform still falls back to the 2s TTL.
+        // Unwatched platforms read through instead of retaining settled rows.
         expect(abortHarness.reads).toBe(2);
       } else {
         // Healthy watcher avoids re-reading unchanged sidecars every 2s.
@@ -3731,7 +3744,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
         expect(abortHarness.reads).toBe(2);
 
         // Positive control for unwatched fallback on non-darwin: when fs.watch
-        // fails to attach, the 2s sidecar TTL fallback remains active.
+        // fails to attach, even an immediate second list reads the sidecar again.
         clearPersistedSessionListCacheForTest();
         const watchFailSpy = vi
           .spyOn(fsSync, 'watch')
@@ -3748,7 +3761,6 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           );
           expect(unwatched1.sessions[0]?.artifactCount).toBe(8);
           expect(abortHarness.reads).toBe(1);
-          await new Promise((r) => setTimeout(r, 2_100));
           const unwatched2 = await listWorkspaceSessionsForResponse(
             bridge,
             workspaceCwd,
@@ -3765,8 +3777,8 @@ describe('worktree sidecar enrichment (R3-1)', () => {
         // an in-place sidecar overwrite (directory mtime unchanged) while the
         // 30s catalog snapshot stays warm, row sidecars still expire and
         // refresh at the 15s watchdog ceiling instead of staying stale
-        // indefinitely. And if the watcher emits an error, live health
-        // degrades immediately back to the 2s fallback.
+        // indefinitely. If the watcher emits an error, live health degrades
+        // immediately to read-through behavior.
         clearPersistedSessionListCacheForTest();
         let watcherErrorHandler: (() => void) | undefined;
         const silentWatchSpy = vi.spyOn(fsSync, 'watch').mockReturnValue({
@@ -3842,7 +3854,7 @@ describe('worktree sidecar enrichment (R3-1)', () => {
           expect(listSessionsSpy).toHaveBeenCalledTimes(1);
 
           // Watcher error immediately degrades live watcher health to false
-          // while the snapshot is still cached, restoring the 2s TTL fallback.
+          // while the snapshot is still cached, forcing fresh sidecar reads.
           clearPersistedSessionListCacheForTest();
           watcherErrorHandler = undefined;
           const baseNow2 = baseNow + 40_000;
@@ -3877,7 +3889,6 @@ describe('worktree sidecar enrichment (R3-1)', () => {
               updatedAt: new Date(fakeNow).toISOString(),
             }),
           );
-          fakeNow = baseNow2 + 2_100;
           const afterErr = await listWorkspaceSessionsForResponse(
             bridge,
             workspaceCwd,

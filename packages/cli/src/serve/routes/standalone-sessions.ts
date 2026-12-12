@@ -31,6 +31,7 @@ import {
 } from '../server/session-export.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
+import { acceptsGzip } from '../gzip-response.js';
 
 const MAX_PAGE_SIZE = 100;
 
@@ -206,7 +207,7 @@ function parseListOptions(
   res: Response,
 ):
   | {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
       cursor?: string;
       size?: number;
       archiveState?: SessionArchiveState;
@@ -225,12 +226,13 @@ function parseListOptions(
   if (
     sortBy !== undefined &&
     sortBy !== 'updatedAt' &&
+    sortBy !== 'createdAt' &&
     sortBy !== 'lastUserPromptAt' &&
     sortBy !== 'recencyAt'
   ) {
     sendInvalidRequest(
       res,
-      '`sortBy` must be `updatedAt`, `lastUserPromptAt`, or `recencyAt`.',
+      '`sortBy` must be `updatedAt`, `createdAt`, `lastUserPromptAt`, or `recencyAt`.',
     );
     return undefined;
   }
@@ -403,13 +405,21 @@ export function registerStandaloneSessionRoutes(
       const options = parseListOptions(req, res);
       if (!options) return;
       try {
-        const result = await deps.service.list(options);
+        const { result, etag } = await deps.service.listConditional(
+          options,
+          req.header('if-none-match'),
+        );
         options.signal.throwIfAborted();
         if (res.destroyed || !res.writable) return;
-        // Express already emits a weak ETag and answers a matching
-        // If-None-Match with 304. Without this header a poller may reuse a
-        // stored list heuristically instead of revalidating it.
         res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('ETag', etag);
+        if (result === undefined) {
+          if (acceptsGzip(req.headers['accept-encoding'])) {
+            res.vary('Accept-Encoding');
+          }
+          res.status(304).end();
+          return;
+        }
         res.status(200).json(result);
       } catch (error) {
         if (options.signal.aborted || res.destroyed) return;

@@ -1,8 +1,10 @@
+import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
 import {
   SessionSortMenu,
   readSessionGroupBy,
   readSessionSort,
-  resolveSessionSort,
+  resolveSessionSortState,
+  sessionSortStamp,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -45,6 +47,7 @@ import {
   type DaemonSessionGroupHexColor,
   type DaemonSessionGroupPresetColor,
   type DaemonSessionSummary,
+  type DaemonStatusReportLevel,
   type DaemonWorkspaceCapability,
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
@@ -171,7 +174,7 @@ import {
   type WorkspaceOverviewItem,
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
-import { isDesktopShell } from '../../utils/externalOpen';
+import { isDesktopShell, isExternalOpenUrl } from '../../utils/externalOpen';
 import {
   useSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
@@ -200,6 +203,7 @@ import {
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import { SelectableSessionRow } from './SelectableSessionRow';
 import { SessionRenameEditor } from './SessionRenameEditor';
 import { SessionRowMeta, hasMobileSecondaryMeta } from './SessionRowMeta';
@@ -235,7 +239,7 @@ import {
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
-  isWebShellSessionSource,
+  isSplitViewSessionSource,
 } from '../../constants/sessions';
 import styles from './WebShellSidebar.module.css';
 import { UpdateControl } from './UpdateControl';
@@ -764,6 +768,8 @@ interface WebShellSidebarProps {
   diskSpace?: DaemonDiskSpaceSnapshot;
   /** Opens disk diagnostics when the user clicks the disk warning strip. */
   onInspectDiskSpace?: () => void;
+  daemonHealthStatus?: DaemonStatusReportLevel;
+  daemonIssueCount?: number;
   onNewStandaloneSession?: () => Promise<boolean> | boolean;
   standaloneSessionsReloadToken?: number;
   onLoadSession: (
@@ -1462,6 +1468,8 @@ export function WebShellSidebar({
   onInspectOverload,
   diskSpace,
   onInspectDiskSpace,
+  daemonHealthStatus,
+  daemonIssueCount,
   onNewStandaloneSession,
   standaloneSessionsReloadToken = 0,
   onLoadSession,
@@ -1732,20 +1740,21 @@ export function WebShellSidebar({
     sessionContent === undefined &&
       connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE),
   );
-  const questionSortSupported =
-    connection.capabilities?.features?.includes(
-      'session_last_user_prompt_sort',
-    ) === true;
-  const recencySortSupported =
-    connection.capabilities?.features?.includes('session_recency_sort') ===
-    true;
-  const sessionSortSupported = questionSortSupported || recencySortSupported;
   const sortHost = focusedHostOrigin.replace(/\/+$/, '');
   const [sortPreference, setSortPreference] = useState(() => ({
     host: sortHost,
     value: readSessionSort(sortHost, 'recencyAt'),
   }));
-  const sessionSort = resolveSessionSort(
+  const {
+    questionEnabled: questionSortSupported,
+    recencyEnabled: recencySortSupported,
+    createdAtEnabled,
+    sortEnabled: sessionSortSupported,
+    sessionSort,
+    requestSort,
+    recencySort,
+    catalogSort,
+  } = resolveSessionSortState(
     sortHost,
     connection.capabilities?.features,
     sortPreference.host === sortHost ? sortPreference.value : undefined,
@@ -2130,7 +2139,7 @@ export function WebShellSidebar({
     enabled: includePrimaryWorkspaceSessions,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
-    ...(sessionSortSupported ? { sortBy: sessionSort } : {}),
+    ...(requestSort ? { sortBy: requestSort } : {}),
     ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
@@ -2851,7 +2860,7 @@ export function WebShellSidebar({
     enabled: activityEnabled,
     open: activityOpen || activityDateMode,
     liveStateEnabled: workspaceSessionLiveStateEnabled,
-    recencySortSupported,
+    sortBy: activityDateMode && !activityOpen ? catalogSort : recencySort,
     currentKey: activityCurrentKey,
     onArchivedCurrent: (entry) =>
       onSessionArchived?.(entry.session.sessionId, entry.session.workspaceCwd),
@@ -6571,11 +6580,11 @@ export function WebShellSidebar({
     });
   }, []);
 
-  const handleResizePointerDown = useCallback(
+  const startResize = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (collapsed || mobileOpen) return;
+      if (collapsed || mobileOpen || resizeTeardownRef.current) return;
       event.preventDefault();
-      resizeTeardownRef.current?.(true);
+      const { pointerId } = event;
       // Suppress the width transition before measuring so a drag started
       // mid-animation measures the settled width, not an intermediate one.
       sidebarRef.current?.classList.add(styles.resizing);
@@ -6616,6 +6625,7 @@ export function WebShellSidebar({
         onCollapsedChange(true);
       }
       function handlePointerMove(moveEvent: PointerEvent) {
+        if (moveEvent.pointerId !== pointerId) return;
         const rawWidth = getRawWidth(moveEvent.clientX);
         if (rawWidth <= SIDEBAR_COLLAPSE_DRAG_WIDTH) {
           collapseFromDrag();
@@ -6633,10 +6643,12 @@ export function WebShellSidebar({
         window.removeEventListener('pointercancel', handlePointerCancel);
         resizeTeardownRef.current = null;
         if (updateState) {
+          sidebarRef.current?.classList.remove(styles.resizing);
           setIsResizing(false);
         }
       };
       function handlePointerUp(upEvent: PointerEvent) {
+        if (upEvent.pointerId !== pointerId) return;
         // A press-release without movement is a click, not a drag. Persisting
         // here would store the container-capped rendered width over the user's
         // wider preference; pointer moves may also have clamped the state
@@ -6682,15 +6694,15 @@ export function WebShellSidebar({
         writeSidebarWidth(finalWidth);
         teardown(true);
       }
-      function handlePointerCancel() {
+      function handlePointerCancel(cancelEvent: PointerEvent) {
+        if (cancelEvent.pointerId !== pointerId) return;
+        setSidebarWidth(startStateWidth);
         teardown(true);
       }
       resizeTeardownRef.current = teardown;
       window.addEventListener('pointermove', handlePointerMove);
-      window.addEventListener('pointerup', handlePointerUp, { once: true });
-      window.addEventListener('pointercancel', handlePointerCancel, {
-        once: true,
-      });
+      window.addEventListener('pointerup', handlePointerUp);
+      window.addEventListener('pointercancel', handlePointerCancel);
     },
     [
       collapsed,
@@ -6904,10 +6916,7 @@ export function WebShellSidebar({
           (livePresence.callId !== undefined &&
             session.sourceId === `realtime_voice:${livePresence.callId}`));
       const label = getSessionLabel(session, t('sidebar.untitledSession'));
-      const stamp =
-        (sessionSort === 'recencyAt' && !session.isArchived
-          ? session.recencyAt
-          : session.updatedAt) || session.createdAt;
+      const stamp = sessionSortStamp(session, sessionSort);
       // Rows stay text-only; the precise date lives in the hover popover.
       const time = stamp ? formatDateTime(stamp) : '';
       const busy = standalone?.busy || busySessionIds.has(sessionIdentity);
@@ -6936,7 +6945,7 @@ export function WebShellSidebar({
         </span>
       ) : null;
       const hasPrBadge =
-        orderSessionPrsForDisplay(session.prs ?? []).length > 0;
+        session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
         session.worktree?.branch || session.worktree?.slug || undefined;
       const prBadge = (
@@ -7347,7 +7356,7 @@ export function WebShellSidebar({
       const showSplit =
         !standalone &&
         !isArchived &&
-        isWebShellSessionSource(session.sourceType) &&
+        isSplitViewSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -9454,19 +9463,14 @@ export function WebShellSidebar({
             </button>
           )}
         {footerItems.has('daemonStatus') && (
-          <button
-            className={styles.collapseButton}
-            type="button"
-            title={t('sidebar.daemonStatus')}
-            aria-label={t('sidebar.daemonStatus')}
-            aria-current={
-              railLayout && activePage === 'status' ? 'page' : undefined
-            }
+          <DaemonStatusFooterButton
+            buttonClassName={styles.collapseButton}
+            railLayout={railLayout}
+            active={activePage === 'status'}
+            healthStatus={daemonHealthStatus}
+            issueCount={daemonIssueCount}
             onClick={() => openNavigation(onOpenDaemonStatus)}
-          >
-            <ActivityIcon size={16} strokeWidth={1.2} />
-            {railLayout && <span>{t('sidebar.daemonStatus')}</span>}
-          </button>
+          />
         )}
         {footerCustomItems.map((item) => {
           const isActive = item.renderContent
@@ -9539,10 +9543,7 @@ export function WebShellSidebar({
     const { standalone, recent, workspaceLabel } = actionSheetTarget;
     const sessionIdentity = actionSheetTarget.identity;
     const label = getSessionLabel(session, t('sidebar.untitledSession'));
-    const stamp =
-      (sessionSort === 'recencyAt' && !session.isArchived
-        ? session.recencyAt
-        : session.updatedAt) || session.createdAt;
+    const stamp = sessionSortStamp(session, sessionSort);
     const time = stamp ? formatDateTime(stamp) : '';
     const busy = Boolean(
       standalone?.busy || busySessionIds.has(sessionIdentity),
@@ -9633,7 +9634,7 @@ export function WebShellSidebar({
       showGroup = !standalone && canOrganizeSession(session, 'group');
       const showSplit =
         !standalone &&
-        isWebShellSessionSource(session.sourceType) &&
+        isSplitViewSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -9844,7 +9845,8 @@ export function WebShellSidebar({
     <>
       {searchOpen && searchEnabled && (
         <SessionSearchDialog
-          recencySortSupported={recencySortSupported}
+          sortBy={catalogSort}
+          capabilityFeatures={connection.capabilities?.features}
           client={workspace.client}
           workspaces={projectWorkspaces}
           initialSessions={sessions}
@@ -10786,6 +10788,7 @@ export function WebShellSidebar({
                         workspaces={sidebarWorkspaces}
                         sortEnabled={sessionSortSupported}
                         recencyEnabled={recencySortSupported}
+                        createdAtEnabled={createdAtEnabled}
                         questionEnabled={questionSortSupported}
                         triggerClassName={sessionActionButtonClassName}
                       />
@@ -10952,7 +10955,7 @@ export function WebShellSidebar({
                 (!liveNavigationEnabled || liveView) &&
                 liveWorkspaces.map((ws) => (
                   <WorkspaceSection
-                    sortBy={sessionSortSupported ? sessionSort : undefined}
+                    sortBy={requestSort}
                     key={ws.id}
                     workspace={ws}
                     hideHeader={liveView}
@@ -11100,6 +11103,7 @@ export function WebShellSidebar({
                           workspaces={sidebarWorkspaces}
                           sortEnabled={sessionSortSupported}
                           recencyEnabled={recencySortSupported}
+                          createdAtEnabled={createdAtEnabled}
                           questionEnabled={questionSortSupported}
                           triggerClassName={styles.projectsHeaderAction}
                         />
@@ -11269,9 +11273,7 @@ export function WebShellSidebar({
                           }}
                         >
                           <WorkspaceSection
-                            sortBy={
-                              sessionSortSupported ? sessionSort : undefined
-                            }
+                            sortBy={requestSort}
                             activeSessionId={activeSessionIdFor(ws.cwd)}
                             isSessionUnread={isSessionUnread}
                             workspace={ws}
@@ -11855,14 +11857,19 @@ export function WebShellSidebar({
                             }
                           />
                           {ws.primary && projectExpanded ? (
-                            <div
+                            <SessionList
+                              scope={
+                                workspaceDrag
+                                  ? null
+                                  : `${selectedSessionSource}:${sessionSort}`
+                              }
                               className={styles.workspaceSessionBody}
                               style={
                                 workspaceDrag ? { display: 'none' } : undefined
                               }
                             >
                               {body}
-                            </div>
+                            </SessionList>
                           ) : null}
                         </div>
                       ))}
@@ -11881,7 +11888,7 @@ export function WebShellSidebar({
                 handleLoadStandaloneSession &&
                 onStandaloneNotice && (
                   <StandaloneRecents
-                    sortBy={sessionSortSupported ? sessionSort : undefined}
+                    sortBy={requestSort}
                     archiveState="active"
                     currentSessionId={connection.sessionId}
                     currentSessionReady={
@@ -11918,7 +11925,7 @@ export function WebShellSidebar({
                 !hideProjectHeader &&
                 workspaceQualifiedRestCoreEnabled && (
                   <RecentSessions
-                    sortBy={sessionSortSupported ? sessionSort : undefined}
+                    sortBy={requestSort}
                     client={workspace.client}
                     onVisibleRowsChange={setVisibleRecentRows}
                     onNewSession={() => handleNewSession(undefined, true)}
@@ -12095,9 +12102,10 @@ export function WebShellSidebar({
           className={styles.resizeHandle}
           role="separator"
           aria-orientation="vertical"
-          onPointerDown={handleResizePointerDown}
+          onPointerDown={startResize}
         />
       </aside>
+      <div className={styles.touchGrip} onPointerDown={startResize} />
       {archivedSection}
     </>
   );
