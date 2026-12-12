@@ -1039,6 +1039,38 @@ describe('runToolBatch', () => {
       status: 'success',
     });
   });
+
+  it('records a finalized entry the surface passes in the shape of its own', async () => {
+    const { client } = fakeClient([]);
+    const { config, recordToolResult } = fakeConfig();
+    const result = await runToolBatch([toolRequest('c1')], {
+      config,
+      client,
+      signal: new AbortController().signal,
+      duplicates: duplicates(),
+      executor: fakeExecutor().executor,
+      deferRecording: true,
+    });
+    const { record, parts } = result.responses![0];
+
+    record?.();
+    record?.({
+      callId: 'c1',
+      toolName: 'read_file',
+      responseParts: [{ text: 'again' }],
+      persistedOutputFiles: ['/tmp/c1.txt'],
+    });
+
+    const [own, passed] = recordToolResult.mock.calls;
+    expect(own[0]).toEqual(parts);
+    expect(passed[0]).toEqual([{ text: 'again' }]);
+    expect(passed[1]).toEqual({
+      ...own[1],
+      persistedOutputFiles: ['/tmp/c1.txt'],
+      artifacts: undefined,
+    });
+    expect(Object.keys(passed[1])).toEqual(Object.keys(own[1]));
+  });
 });
 
 describe('createSchedulerExecutor', () => {

@@ -839,6 +839,36 @@ async function persistToolResult(
 }
 
 /**
+ * Deletes a result file `persistToolResult` wrote and gives back the session
+ * budget its write reserved, so a rewrite of the same call is charged once.
+ * Only a file in the directory it writes to is touched, and one that cannot be
+ * removed is left, in which case the rewrite falls back to a new name.
+ */
+export async function releasePersistedToolResult(
+  file: string,
+  config: Config,
+): Promise<void> {
+  const directory =
+    config.getExecutionEnvironment?.()?.outputDirectory ??
+    config.storage.getToolResultsDir();
+  if (path.resolve(path.dirname(file)) !== path.resolve(directory)) return;
+  try {
+    const stat = await fs.lstat(file);
+    await fs.unlink(file);
+    // A shared directory's file may have been swapped for a larger one.
+    if (stat.isFile())
+      config.trackToolResultBytes(
+        -Math.min(stat.size, config.getToolResultBytesWritten()),
+      );
+  } catch (error) {
+    debugLogger.debug(
+      `Could not release persisted tool result ${file}:`,
+      error,
+    );
+  }
+}
+
+/**
  * Count lines without materialising a line array. `buildStub` runs on exactly
  * the payloads too large to persist, where splitting would allocate one string
  * per line on the path that exists to avoid that cost.

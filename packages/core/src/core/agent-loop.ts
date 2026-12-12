@@ -9,7 +9,10 @@ import type { Config } from '../config/config.js';
 import type { RuntimeContentGeneratorView } from '../agents/runtime/agent-context.js';
 import { goalToolResultProvenance } from '../goals/goal-tool-result-provenance.js';
 import { findPlanModeEntryBatchBoundaryIndex } from './plan-mode-entry-policy.js';
-import { finalizeToolResponses } from '../tools/tool-response-finalizer.js';
+import {
+  finalizeToolResponses,
+  type ToolResponseBudgetEntry,
+} from '../tools/tool-response-finalizer.js';
 import type { ToolResultDisplay } from '../tools/tools.js';
 import { SendMessageType } from './client.js';
 import type { LlmClient, SendMessageOptions } from './client.js';
@@ -590,8 +593,12 @@ export interface ToolBatchResult {
   responses?: Array<{
     callId: string;
     parts: Part[];
-    /** Records the result, when the batch deferred recording. */
-    record?: () => void;
+    /**
+     * Records the result, when the batch deferred recording. A surface that
+     * finalized the call again passes the entry to record in place of the
+     * batch's own.
+     */
+    record?: (finalized?: ToolResponseBudgetEntry) => void;
   }>;
   stop?: AgentLoopStopReason;
   /** The first hook stop in request order, even if a tool also ended the turn. */
@@ -836,19 +843,19 @@ export async function runToolBatch(
     parts.push(...responseParts);
     // The recorder is resolved when the result is written, as the surface
     // may record it later.
-    const record = () => {
+    const record = (entry: ToolResponseBudgetEntry = finalized[index]) => {
       const provenance = goalToolResultProvenance(
         executionRequest,
-        responseParts,
+        entry.responseParts,
       );
       config.getChatRecordingService?.()?.recordToolResult?.(
-        responseParts,
+        entry.responseParts,
         {
           callId: request.callId,
           status,
           resultDisplay: response.resultDisplay,
-          persistedOutputFiles: finalized[index].persistedOutputFiles,
-          artifacts: finalized[index].artifacts,
+          persistedOutputFiles: entry.persistedOutputFiles,
+          artifacts: entry.artifacts,
           error: response.error,
           errorType: response.errorType,
           executionStatus: response.executionStatus,

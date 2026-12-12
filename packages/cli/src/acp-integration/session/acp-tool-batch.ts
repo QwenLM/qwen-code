@@ -22,7 +22,11 @@ import {
   canonicalToolName,
   ToolNames,
 } from '@qwen-code/qwen-code-core/tools/tool-names.js';
-import { enforceFunctionResponseBudget } from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
+import {
+  enforceFunctionResponseBudget,
+  refinalizeWithoutHookContext,
+  type ToolResponseBudgetEntry,
+} from '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js';
 import {
   isShellProgressData,
   ToolConfirmationOutcome,
@@ -845,19 +849,34 @@ export async function runAcpToolBatch(
     }
     await emissions;
     const preserved = preservedQuestionCallIds([...results.values()]);
-    for (const response of batch.responses ?? []) {
-      if (!preserved?.has(response.callId)) response.record?.();
-    }
+    const ordered = options.requests.flatMap(
+      (request) => results.get(request) ?? [],
+    );
+    const responses = batch.responses ?? [];
+    // A turn aborted while the client was told about the results keeps the
+    // output but not the PreToolUse context. Like the legacy session, redo the
+    // whole finalization (budget, persisted output, recovery notices) over the
+    // context-free parts.
+    const withoutContext =
+      signal.aborted &&
+      ordered.length === responses.length &&
+      ordered.some(({ response }) => response.responsePartsWithoutHookContext)
+        ? await finalizeWithoutHookContext(config, ordered)
+        : undefined;
+    responses.forEach(({ callId, record }, index) => {
+      if (preserved?.has(callId)) return;
+      record?.(withoutContext?.[index]);
+    });
     return {
-      parts: batch.parts,
+      parts: withoutContext
+        ? withoutContext.flatMap(({ responseParts }) => responseParts)
+        : batch.parts,
       stop: batch.stop,
       ...(batch.hookStopReason !== undefined
         ? { hookStopReason: batch.hookStopReason }
         : {}),
       stopAfterPermissionCancel,
-      results: options.requests.flatMap(
-        (request) => results.get(request) ?? [],
-      ),
+      results: ordered,
     };
   } finally {
     closed = true;
@@ -868,6 +887,38 @@ export async function runAcpToolBatch(
       state.cleanupTracker?.();
     }
   }
+}
+
+/**
+ * Finalizes a batch again without its hook context. A call that went through
+ * the scheduler's final budget restarts from the parts it had before it, so a
+ * cut made because of a sibling's context is undone.
+ */
+function finalizeWithoutHookContext(
+  config: Config,
+  results: AgentLoopToolResult[],
+): Promise<ToolResponseBudgetEntry[]> {
+  return refinalizeWithoutHookContext(
+    config,
+    results.map(({ response, executionRequest }) => {
+      const contextFree = response.responsePartsWithoutHookContext;
+      return {
+        callId: response.callId,
+        toolName: executionRequest.name,
+        responseParts: contextFree ?? response.responseParts,
+        persistedOutputFiles: contextFree
+          ? undefined
+          : response.persistedOutputFiles,
+        artifacts: response.artifacts,
+      };
+    }),
+    results.map(({ response }) =>
+      response.responsePartsWithoutHookContext
+        ? response.persistedOutputFiles
+        : undefined,
+    ),
+    new Map(results.map(({ request }) => [request.callId, request.prompt_id])),
+  );
 }
 
 /** The error a response gives the model, for a call that has no `error`. */
@@ -948,8 +999,9 @@ export function startAcpSharedLoopRound(options: {
     config: options.config,
     signal: options.signal,
     // Cancellation intent must settle before ACP decides whether an
-    // interrupted question batch belongs in the durable transcript.
-    deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
+    // interrupted question batch belongs in the durable transcript, and a
+    // turn cancelled while the client is notified records no hook context.
+    deferRecording: true,
     useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
     streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
     // The next prompt waits for this one, so a cancelled batch's

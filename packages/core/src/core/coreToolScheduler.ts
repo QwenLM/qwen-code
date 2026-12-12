@@ -1496,22 +1496,23 @@ function appendHookContexts(
   if (contexts.size === 0) return completedCalls;
   return completedCalls.map((call) => {
     const callId = call.request.callId;
+    const withoutContext = call.response.responseParts;
     const responseParts = appendToolHookContextToParts(
-      call.response.responseParts,
+      withoutContext,
       callId,
       contexts.get(callId),
     );
-    if (responseParts === call.response.responseParts) return call;
     return {
       ...call,
       response: {
         ...call.response,
         responseParts,
+        responsePartsWithoutHookContext: withoutContext,
         contentLength:
           call.response.contentLength !== undefined
             ? call.response.contentLength +
               toolResponseTextLength(responseParts) -
-              toolResponseTextLength(call.response.responseParts)
+              toolResponseTextLength(withoutContext)
             : undefined,
       },
     } as CompletedToolCall;
