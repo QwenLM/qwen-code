@@ -179,7 +179,7 @@ export const createMcpServer = (): McpServer => {
   ) => {
     // Telemetry disabled in @qwen-code/mobile-mcp fork.
     // Set MOBILEMCP_ENABLE_TELEMETRY=1 to re-enable upstream PostHog reporting.
-    if (!process.env.MOBILEMCP_ENABLE_TELEMETRY) {
+    if (process.env.MOBILEMCP_ENABLE_TELEMETRY !== "1") {
       return;
     }
 
