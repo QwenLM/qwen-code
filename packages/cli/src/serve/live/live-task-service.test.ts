@@ -16,7 +16,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { isLiveTaskToolName, LiveTaskService } from './live-task-service.js';
-import { LIVE_SESSION_SOURCE_PREFIX } from '../../runtime/live-session-source.js';
+import { LIVE_SESSION_SOURCE_PREFIX } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { StandaloneSessionServiceError } from '../conversations/standalone-session-service.js';
 import { ConversationRuntimeOwnershipError } from '../conversations/conversation-runtime-errors.js';
 import { DaemonDrainingError } from '../server/session-archive.js';

@@ -220,10 +220,10 @@ describe.skipIf(!hasLocalScanner)(
       return JSON.parse(out.trim().split('\n').at(-1)!);
     }
 
-    const search = (
+    const search = async (
       query: string,
       options?: Parameters<SessionService['searchSessionContent']>[1],
-    ) => service.searchSessionContent(query, options);
+    ) => (await service.searchSessionContent(query, options)).hits;
 
     /** Forces the authoritative JavaScript reader, used as the parity oracle. */
     async function jsReference(
@@ -781,6 +781,25 @@ describe.skipIf(!hasLocalScanner)(
       expect(killed).toBe(true);
       expect(spawnArgs.some((a) => a[0] === 'build-search-text')).toBe(false);
       expect(cacheEntries()).toEqual([]);
+    });
+
+    it('forwards bounded threads and per-hit streaming on the projection-cache path', async () => {
+      seedThreeSessions();
+      buildCache();
+      const streamed: string[] = [];
+      const hits = await search('needle', {
+        threads: 4,
+        onHit: (hit) => streamed.push(hit.sessionId),
+      });
+      // The cache arm must carry the same bounded-worker and streaming
+      // contract as the raw arm; dropping either silently disables progress
+      // visibility and bounded disk parallelism for warm searches.
+      expect(spawnArgs[0][0]).toBe('search-sessions-text');
+      const threadsIdx = spawnArgs[0].indexOf('--threads');
+      expect(threadsIdx).toBeGreaterThan(-1);
+      expect(spawnArgs[0][threadsIdx + 1]).toBe('4');
+      expect(streamed.length).toBeGreaterThan(0);
+      expect(streamed).toEqual(hits.map((h) => h.sessionId));
     });
   },
 );
