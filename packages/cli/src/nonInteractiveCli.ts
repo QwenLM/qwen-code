@@ -176,6 +176,33 @@ function completedTurnReason(reason: FinishReason | undefined): string {
   }
 }
 
+/**
+ * Tracks the finish reason of the round whose text the adapter finalizes.
+ * Each `runOnSharedLoop` call site gets its own tracker: a drained round
+ * delivers its own text, so labelling it with the foreground round's reason
+ * would misreport the outcome the delivered text actually had.
+ */
+function createFinishReasonTracker() {
+  let finishReason: FinishReason | undefined;
+  return {
+    saw(event: ServerLlmStreamEvent) {
+      if (event.type === LlmEventType.Finished) {
+        finishReason = event.value.reason;
+      } else if (
+        event.type === LlmEventType.Retry ||
+        event.type === LlmEventType.ModelFallback
+      ) {
+        finishReason = undefined;
+      }
+    },
+    reasonFor(stopReason: AgentLoopResult['reason']): string {
+      return stopReason === 'completed'
+        ? completedTurnReason(finishReason)
+        : stopReason;
+    },
+  };
+}
+
 function isHeadlessLoopSentinel(prompt: string): boolean {
   return (
     detectLoopSentinel(prompt) !== null ||
@@ -2647,7 +2674,7 @@ export async function runNonInteractive(
           isFirstTurn = false;
           shouldFinalizeTurn = true;
         } else {
-          let finishReason: FinishReason | undefined;
+          const finish = createFinishReasonTracker();
           const result = await runOnSharedLoop(
             {
               parts: currentMessages[0]?.parts || [],
@@ -2677,23 +2704,13 @@ export async function runNonInteractive(
                 isFirstGoalSegment = false;
               },
               onEvent: (event) => {
-                if (event.type === LlmEventType.Finished) {
-                  finishReason = event.value.reason;
-                } else if (
-                  event.type === LlmEventType.Retry ||
-                  event.type === LlmEventType.ModelFallback
-                ) {
-                  finishReason = undefined;
-                }
+                finish.saw(event);
                 modTurn?.saw(event);
               },
               tracksPreview: true,
             },
           );
-          terminalReason =
-            result.reason === 'completed'
-              ? completedTurnReason(finishReason)
-              : result.reason;
+          terminalReason = finish.reasonFor(result.reason);
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
@@ -2946,6 +2963,7 @@ export async function runNonInteractive(
                   todoWorkChainId: item.todoWorkChainId,
                 };
 
+            const itemFinish = createFinishReasonTracker();
             const result = await runOnSharedLoop(
               {
                 parts: itemParts,
@@ -2978,10 +2996,14 @@ export async function runNonInteractive(
                   flushQueuedNotificationsToSdk(localQueue);
                   finalizeOneShotMonitors();
                 },
-                onEvent: (event) => itemTurn?.saw(event),
+                onEvent: (event) => {
+                  itemFinish.saw(event);
+                  itemTurn?.saw(event);
+                },
                 tracksPreview: false,
               },
             );
+            terminalReason = itemFinish.reasonFor(result.reason);
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,

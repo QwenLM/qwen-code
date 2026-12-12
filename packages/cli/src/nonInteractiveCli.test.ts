@@ -1122,13 +1122,22 @@ describe('runNonInteractive', () => {
           createStreamFromEvents([finished]),
         );
       }
+      const delivered: ServerLlmStreamEvent[] = [
+        { type: LlmEventType.Content, value: 'prefix ' },
+        finished,
+        { type: LlmEventType.Retry, isContinuation: true },
+        { type: LlmEventType.Content, value: 'suffix' },
+      ];
+      // The drained round supplies the delivered text, so its own finish
+      // reason must reach the result, not the foreground round's MAX_TOKENS.
+      if (drain) {
+        delivered.push({
+          type: LlmEventType.Finished,
+          value: { reason: FinishReason.SAFETY, usageMetadata: undefined },
+        });
+      }
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'prefix ' },
-          finished,
-          { type: LlmEventType.Retry, isContinuation: true },
-          { type: LlmEventType.Content, value: 'suffix' },
-        ]),
+        createStreamFromEvents(delivered),
       );
 
       await expect(
@@ -1147,7 +1156,9 @@ describe('runNonInteractive', () => {
               .split('\n')
               .map((line) => JSON.parse(line));
       expect(JSON.stringify(messages)).toContain('prefix suffix');
-      if (!drain) expect(messages.at(-1).terminal_reason).toBe('completed');
+      expect(messages.at(-1).terminal_reason).toBe(
+        drain ? 'model_refusal' : 'completed',
+      );
       if (format === OutputFormat.STREAM_JSON) {
         const assistantMessages = messages.filter(
           (message: { type?: string; message?: { content?: unknown[] } }) =>
