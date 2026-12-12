@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { UsageHistory } from '@qwen-code/qwen-code-core/telemetry/usage-history.js';
 import type { HookProgress } from '@qwen-code/qwen-code-core/confirmation-bus/types.js';
 import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { parseHookLifecycle } from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
@@ -2612,6 +2613,7 @@ export class Session implements SessionContext {
   private restoredAskUserQuestionSkipPersistence = false;
 
   // Implement SessionContext interface
+  usageHistory: UsageHistory;
   readonly sessionId: string;
   private mods?: AcpModSession;
   private modsInstalled = false;
@@ -2665,6 +2667,7 @@ export class Session implements SessionContext {
       effort: ReasoningEffort,
     ) => Promise<void>,
   ) {
+    this.usageHistory = new UsageHistory(config, id);
     this.sessionId = id;
     this.requestLifecycleSessionId = id;
     // Config releases the restore projection after this Session is created.
@@ -2870,6 +2873,10 @@ export class Session implements SessionContext {
   rebindGoalRuntimeForNewSession(): void {
     if (this.disposed || this.closing) return;
     this.requestLifecycleSessionId = this.config.getSessionId();
+    this.usageHistory = new UsageHistory(
+      this.config,
+      this.requestLifecycleSessionId,
+    );
     this.goalRuntimeUnsubscribe?.();
     this.goalRuntimeUnsubscribe = undefined;
     this.goalHostUnbind?.();
@@ -7987,6 +7994,9 @@ export class Session implements SessionContext {
               }
             }
 
+            if (isNewUserPrompt)
+              this.usageHistory.beginTurn(promptId, daemonPromptId);
+            if (isRetry) this.usageHistory.mark('retry');
             userTurn.fileHistory = { promptId };
 
             if (
@@ -15712,6 +15722,8 @@ export class Session implements SessionContext {
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse> {
     params = this.#withPermissionTurn(params);
+    const history = this.usageHistory;
+    const waitStart = Date.now();
     const prior = this.permissionRequestTail;
     const transportRequest = prior.then(() =>
       signal.aborted
@@ -15732,6 +15744,7 @@ export class Session implements SessionContext {
         signal.addEventListener('abort', abortListener, { once: true });
       }),
     ]).finally(() => {
+      history.span('wait', waitStart, Date.now());
       if (abortListener) signal.removeEventListener('abort', abortListener);
     });
     this.permissionRequestTail = tail;
@@ -15986,6 +15999,8 @@ export class Session implements SessionContext {
       }
       throw error;
     }
+    if (previousModelId && previousModelId !== effectiveModelId)
+      this.usageHistory.mark('modelChange');
     this.reconcileReasoningSelection(effectiveModelId, {
       persist: persistDefault,
     });

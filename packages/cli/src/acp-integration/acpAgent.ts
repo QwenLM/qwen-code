@@ -10455,6 +10455,7 @@ class QwenAgent implements Agent {
       sessionStartTimeMs: createdAt,
       durationMs: now - createdAt,
       promptCount: session.getTurnCount(),
+      ...session.usageHistory?.snapshot(),
       models,
       sources,
       tools: {

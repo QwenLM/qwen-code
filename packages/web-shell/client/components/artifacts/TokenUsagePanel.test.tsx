@@ -226,6 +226,67 @@ function modelStats(card: Element): Array<[string, string]> {
 }
 
 describe('TokenUsagePanel', () => {
+  it('shows standalone waits without model totals and ignores invalid records', async () => {
+    const wait = { id: 'w', kind: 'wait', startMs: 5, endMs: 10 };
+    const status = {
+      ...statsFixture(),
+      models: {},
+      executionSpans: [
+        null,
+        { ...wait, endMs: 4 },
+        { ...wait, label: {} },
+        { ...wait, label: 'approval' },
+      ],
+    };
+    const panel = await renderLoaded(status, 'zh-CN');
+    expect(panel.textContent).toContain('执行时间线');
+    expect(panel.textContent).toContain('等待: 5');
+    expect(panel.textContent).toContain('等待 · approval');
+    expect((await renderLoaded(statsFixture())).textContent).not.toContain(
+      'Execution timeline',
+    );
+  });
+
+  it('keeps a pinned interval across the first model response', async () => {
+    vi.useFakeTimers();
+    const stats = {
+      ...statsFixture(),
+      executionSpans: [{ id: 'w', kind: 'wait', startMs: 100, endMs: 200 }],
+    };
+    const panel = renderPanel(
+      vi
+        .fn()
+        .mockResolvedValueOnce({ ...stats, models: {} })
+        .mockResolvedValue(stats),
+    );
+    await act(async () => {});
+    act(() =>
+      panel.querySelector<HTMLButtonElement>('details button')!.click(),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000);
+    });
+    expect(section(panel, 'time').nextElementSibling!.textContent).toContain(
+      'Reference',
+    );
+  });
+
+  it('places the timeline directly after Time and loads rows on demand', async () => {
+    const stats = {
+      ...statsFixture(),
+      executionSpans: [{ id: 'm', kind: 'model', startMs: 1, endMs: 2 }],
+    };
+    const panel = await renderLoaded(stats);
+    const timeline = section(panel, 'time').nextElementSibling!;
+    expect(timeline.textContent).toContain('Execution timeline');
+    expect(timeline.querySelector('input')).toBeNull();
+    act(() => {
+      timeline.setAttribute('open', '');
+      timeline.dispatchEvent(new Event('toggle'));
+    });
+    expect(timeline.textContent).toContain('Cumulative work: 1 ms');
+  });
+
   it.each(['en', 'zh-CN'] as const)(
     'answers tokens and time in the hero in %s',
     async (language) => {
@@ -274,27 +335,27 @@ describe('TokenUsagePanel', () => {
     expect(hero.querySelector('[data-level]')).toBeNull();
   });
 
-  it('lists the boards in a fixed order with only Tokens open', async () => {
+  it('opens the trend first followed by Tokens', async () => {
     window.localStorage.clear();
     const container = await renderLoaded(timedStats());
     const boards = Array.from(
       container.querySelectorAll<HTMLDetailsElement>('details[data-testid]'),
     ).filter((node) => node.parentElement?.closest('details') == null);
     expect(boards.map((node) => node.getAttribute('data-testid'))).toEqual([
+      'token-usage-speed',
       'token-usage-tokens',
       'token-usage-time',
       'token-usage-performance',
       'token-usage-tools',
-      'token-usage-speed',
     ]);
     expect(boards.map((board) => board.open)).toEqual([
+      true,
       true,
       false,
       false,
       false,
-      false,
     ]);
-    expect(boards[1]?.querySelector(':scope > summary')?.textContent).toContain(
+    expect(boards[2]?.querySelector(':scope > summary')?.textContent).toContain(
       'API 54.3% · Tools 45.7%',
     );
     // A closed board still says what is inside.
@@ -307,11 +368,11 @@ describe('TokenUsagePanel', () => {
         );
       }),
     ).toEqual([
+      '6 timed requests',
       'Input 1M (cache rate: 30.0%) · Output 350K',
       'API 54.3% · Tools 45.7%',
       '2 models · 4/5',
       '10 calls · 1 unsuccessful',
-      '6 timed requests',
     ]);
   });
 
@@ -1867,9 +1928,9 @@ describe('TokenUsagePanel', () => {
 
   function seriesDots(container: HTMLElement) {
     const trend = container.querySelector('[data-testid="token-usage-trend"]')!;
-    return Array.from(trend.querySelectorAll('circle')).map((dot) =>
-      dot.getAttribute('data-share-color'),
-    );
+    return Array.from(
+      trend.querySelector('svg[role="img"]')!.querySelectorAll('circle'),
+    ).map((dot) => dot.getAttribute('data-share-color'));
   }
 
   it('counts timed requests outside the retained trend samples', async () => {
@@ -1895,7 +1956,11 @@ describe('TokenUsagePanel', () => {
     );
   });
 
-  it('keeps the speed board unrendered until it is opened', async () => {
+  it('respects a previously closed speed board', async () => {
+    window.localStorage.setItem(
+      'qwen-code-web-shell-usage-boards',
+      '["tokens"]',
+    );
     const container = await renderLoaded(timedStats());
     const board = section(container, 'speed') as HTMLDetailsElement;
     expect(board.querySelector('h3')?.textContent).toBe('Speed trend');
@@ -1926,23 +1991,24 @@ describe('TokenUsagePanel', () => {
     // Every sample has a speed, the 50 ms window included; colors follow
     // the model cards.
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
-    expect(trend.querySelectorAll('path[data-share-color]')).toHaveLength(2);
-    expect(trend.textContent).toContain('Failed');
+    const charts = trend.querySelectorAll('svg[role="img"]');
+    expect(charts).toHaveLength(2);
+    expect(charts[0]!.querySelector('path')?.getAttribute('d')).not.toContain(
+      'L',
+    );
     expect(
-      Array.from(trend.querySelectorAll('svg > path')).filter(
-        (path) => !path.hasAttribute('data-share-color'),
-      ),
+      charts[1]!.querySelectorAll('path:not([data-share-color])'),
     ).toHaveLength(3);
-    expect(trend.querySelector('svg')?.getAttribute('aria-label')).toBe(
-      'Output speed per request over time. Median: qwen-plus::hybrid 28, qwen-max::auto 97',
-    );
-
-    const [speedButton, ttftButton] = Array.from(
-      trend.querySelectorAll<HTMLButtonElement>('[role="group"] button'),
-    );
-    expect(speedButton?.getAttribute('aria-pressed')).toBe('true');
-    await act(async () => ttftButton!.click());
-    expect(ttftButton?.getAttribute('aria-pressed')).toBe('true');
+    expect(charts[0]!.getAttribute('aria-label')).toBe('Effective speed');
+    expect(charts[1]!.getAttribute('aria-label')).toContain('TTFT');
+    const generation = Array.from(trend.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Generation speed',
+    )!;
+    await act(async () => generation.click());
+    expect(generation.getAttribute('aria-pressed')).toBe('true');
+    expect(
+      trend.querySelector('svg[role="img"]')?.getAttribute('aria-label'),
+    ).toBe('Generation speed');
     expect(seriesDots(container)).toEqual(['0', '0', '0', '0', '1', '1']);
     expect(trend.textContent).toContain('seconds');
 
@@ -1968,7 +2034,10 @@ describe('TokenUsagePanel', () => {
     const container = await renderLoaded(timedStats());
     await openSpeedDetails(container);
     const trend = container.querySelector('[data-testid="token-usage-trend"]')!;
-    const svg = trend.querySelector('svg')!;
+    const svg = trend.querySelector('svg[role="img"]')!;
+    vi.spyOn(svg, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 300, 70),
+    );
     const move = async (x: number, y: number) =>
       act(async () => {
         svg.dispatchEvent(
@@ -1987,12 +2056,13 @@ describe('TokenUsagePanel', () => {
       Number(lastDot.getAttribute('cy')),
     );
     const tooltip = trend.querySelector('[role="tooltip"]');
-    expect(tooltip?.textContent).toMatch(/^qwen-plus::hybrid/);
-    expect(tooltip?.textContent).toContain('33.3 tok/s · first token 1.0s');
+    expect(tooltip?.textContent).toContain('qwen-plus::hybrid');
+    expect(tooltip?.textContent).toContain('33.3 tok/s');
+    expect(tooltip?.textContent).toContain('First token 1.0s');
     expect(tooltip?.textContent).toContain('100 output tokens in 3.0s');
-
-    const failure = Array.from(svg.querySelectorAll('svg > path')).find(
-      (path) => !path.hasAttribute('data-share-color'),
+    expect(trend.querySelectorAll('line[y1="0"]')).toHaveLength(2);
+    const failure = trend.querySelector(
+      'svg[role="img"] path:not([data-share-color])',
     )!;
     const [, fx, fy] = /^M([\d.]+),([\d.]+)/.exec(failure.getAttribute('d')!)!;
     await move(Number(fx) + 3.5, Number(fy) + 3.5);
@@ -2003,6 +2073,9 @@ describe('TokenUsagePanel', () => {
     await act(async () => {
       svg.dispatchEvent(new MouseEvent('pointerleave', { bubbles: false }));
     });
+    expect(trend.querySelector('[role="tooltip"]')?.textContent).toContain(
+      'Failed · 429',
+    );
     await move(-500, -500);
     expect(trend.querySelector('[role="tooltip"]')).toBeNull();
   });
@@ -2041,6 +2114,42 @@ describe('TokenUsagePanel', () => {
     expect(speedSpread(container, '0')).toBe('p50 50 · p10–p90 34–74 tok/s');
     expect(speedSpread(container, '1')).toBe('p50 140 · p10–p90 132–148 tok/s');
     expect(seriesDots(container)).toEqual(['0', '0', '0', '1', '1']);
+  });
+
+  it('keeps modern short requests in the spread alongside legacy models', async () => {
+    const stats = timedStats();
+    const legacy = {
+      timedRequests: 4,
+      totalTtftMs: 4600,
+      totalGenerationDurationMs: 7000,
+      totalThroughputOutputTokens: 300,
+    };
+    stats.models['qwen-plus::hybrid'].generation = legacy;
+    const modern = stats.models['qwen-max::auto'];
+    modern.generation = {
+      ...legacy,
+      timedRequests: 2,
+      totalTtftMs: 1900,
+      totalGenerationDurationMs: 0,
+      totalThroughputOutputTokens: 0,
+      totalOutputSpeedTokens: 400,
+      totalOutputSpeedDurationMs: 2000,
+    };
+    modern.timingSamples = [1, 2].map((at) => ({
+      at,
+      ttftMs: 950,
+      generationMs: 50,
+      outputTokens: 200,
+    }));
+    const container = await renderLoaded(stats);
+    await openSpeedDetails(container);
+    expect(speedSpread(container, '1')).toBe('p50 200 · p10–p90 200–200 tok/s');
+    const spread = section(container, 'speed').querySelector(
+      '[data-share-color="0"] [data-testid="token-usage-speed-spread"]',
+    );
+    expect(
+      spread?.firstElementChild?.lastElementChild?.getAttribute('style'),
+    ).toContain('25%');
   });
 
   it('omits the speed details for daemons without timing samples', async () => {

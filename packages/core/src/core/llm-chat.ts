@@ -10,6 +10,7 @@ import {
   measureToolOutput,
   type ToolOutputProvenance,
 } from '../tools/tool-output-size.js';
+import { usageHistory } from '../telemetry/usage-history.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
 import { createHash } from 'node:crypto';
@@ -2737,6 +2738,7 @@ export class LlmChat {
       });
     }
     this.chatRecordingService?.recordChatCompression(payload);
+    usageHistory(this.config)?.mark('compression');
   }
 
   setCompletedToolCallIds(toolCallIds: readonly string[] | undefined): void {
@@ -3518,6 +3520,7 @@ export class LlmChat {
       }),
     );
     this.setHistory(newHistory, this.completedToolCallIds);
+    usageHistory(this.config)?.mark('compression');
     this.lastPromptTokenCount = adjustedTokenCount;
     this.lastPromptTokenCountIsEstimated = true;
     this.lastCachedContentTokenCount = 0;

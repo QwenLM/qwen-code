@@ -331,7 +331,7 @@ for (const { width, language, theme } of [
           ),
         );
 
-      // Only Tokens starts open; a closed board still summarizes itself.
+      // Trend and Tokens start open; a closed board still summarizes itself.
       const boards = panel.locator('details[data-testid^="token-usage-"]', {
         has: page.locator(':scope > summary > h3'),
       });
@@ -340,7 +340,7 @@ for (const { width, language, theme } of [
         await boards.evaluateAll((nodes) =>
           nodes.map((node) => (node as HTMLDetailsElement).open),
         ),
-      ).toEqual([true, false, false, false, false]);
+      ).toEqual([true, true, false, false, false]);
       const time = panel.getByTestId('token-usage-time');
       const timeSummary = time.locator(':scope > summary');
       const timeShares = timeSummary.getByText(
@@ -604,19 +604,23 @@ for (const { width, language, theme } of [
       await expect(speedDetails).toContainText(
         zh ? '44 次计时请求' : '44 timed requests',
       );
+      await expect(panel.getByTestId('token-usage-trend')).toBeVisible();
+      await speedDetails.click();
       await expect(panel.getByTestId('token-usage-trend')).toHaveCount(0);
       await expect(panel.getByTestId('token-usage-speed-spread')).toHaveCount(
         0,
       );
       await speedDetails.click();
       const trend = panel.getByTestId('token-usage-trend');
-      await expect(trend.locator('svg circle')).toHaveCount(40);
-      await expect(trend.locator('svg path[data-share-color]')).toHaveCount(2);
+      const charts = trend.locator('svg[role="img"]');
+      await expect(charts).toHaveCount(2);
+      await expect(charts.first().locator('circle')).toHaveCount(40);
       await expect(
-        trend.locator('svg > path:not([data-share-color])'),
+        charts.last().locator('path:not([data-share-color])'),
       ).toHaveCount(7);
-      const trendColors = await trend
-        .locator('svg path[data-share-color]')
+      const trendColors = await charts
+        .first()
+        .locator('path[data-share-color]')
         .evaluateAll((paths) =>
           paths.map((path) => getComputedStyle(path).stroke),
         );
@@ -637,17 +641,37 @@ for (const { width, language, theme } of [
               .backgroundColor,
         ),
       ).not.toBe('rgba(0, 0, 0, 0)');
-      const firstDot = trend.locator('svg circle').first();
+      const firstDot = charts.first().locator('circle').first();
       if (width === 390) await firstDot.tap({ force: true });
       else await firstDot.hover({ force: true });
       const trendTip = trend.getByRole('tooltip');
       await expect(trendTip).toBeVisible();
-      await expect(trendTip).toContainText('qwen3.8-max-0902');
+      const firstModel = trendTip
+        .locator('div[data-share-color]')
+        .filter({ hasText: 'qwen3.8-max-0902' });
+      await expect(firstModel).toContainText('n=1');
+      await expect(firstModel).toContainText('61.9 tok/s');
+      await expect(charts.locator('line[x1="5"][y1="0"]')).toHaveCount(2);
       await page.mouse.move(0, 0);
       await trend
-        .getByRole('button', { name: zh ? '首 token' : 'First token' })
+        .getByRole('button', { name: zh ? '生成速度' : 'Generation speed' })
         .click();
-      await expect(trend.getByText(zh ? '秒' : 'seconds')).toBeVisible();
+      await expect(charts.first()).toHaveAccessibleName(
+        zh ? '生成速度' : 'Generation speed',
+      );
+      await expect(charts.last()).toHaveAccessibleName(/TTFT/);
+      const cursor = trend.getByRole('slider');
+      await cursor.press('Home');
+      await expect(cursor).toHaveAttribute('aria-valuenow', '1');
+      await cursor.press('ArrowRight');
+      await expect(charts.locator('line[x1="15"][y1="0"]')).toHaveCount(2);
+      await trend.getByRole('button', { name: '5m', exact: true }).click();
+      await expect(trendTip).toHaveCount(0);
+      await expect(charts.first().locator('circle')).toHaveCount(8);
+      await trend
+        .getByRole('button', { name: zh ? '全部' : 'All', exact: true })
+        .click();
+      await expect(charts.first().locator('circle')).toHaveCount(40);
 
       const toggle = tokens.locator('[role="group"]');
       await toggle
@@ -695,8 +719,8 @@ for (const { width, language, theme } of [
       const headings = panel.locator('details > summary > h3');
       await expect(headings).toHaveText(
         zh
-          ? ['Token', '耗时', '模型', '工具', '速度趋势']
-          : ['Tokens', 'Time', 'Models', 'Tools', 'Speed trend'],
+          ? ['速度趋势', 'Token', '耗时', '模型', '工具']
+          : ['Speed trend', 'Tokens', 'Time', 'Models', 'Tools'],
       );
       for (const heading of await headings.all()) {
         await checkContrast(heading, 'color', 4.5);

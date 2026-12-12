@@ -1,0 +1,129 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { usageTrend, type TrendSeries } from './usageTrend';
+
+const sample = (at: number, generationMs = 1000, outputTokens = 20) => ({
+  at,
+  generationMs,
+  outputTokens,
+  ttftMs: 1000,
+});
+const model: TrendSeries = {
+  key: 'm',
+  label: 'm',
+  color: '0',
+  errors: 0,
+  legacySpeed: false,
+  failures: [],
+  samples: [
+    sample(600000),
+    sample(0, 1000, 900),
+    sample(300000),
+    sample(1000),
+    sample(599999, 3000, 100),
+  ],
+};
+const trend = (override: Partial<TrendSeries> = {}) =>
+  usageTrend([{ ...model, ...override }], new Set(), '5m');
+
+describe('usage trends', () => {
+  it('uses adjacent right-closed windows and totals, not a mean of rates', () => {
+    const view = trend();
+    expect(view.summary('effective')).toMatchObject({
+      count: 2,
+      value: 20,
+      change: 100,
+      p50: 17.5,
+      p95: 24.25,
+    });
+    expect(view.summary('generation')).toMatchObject({ value: 30, change: 50 });
+    expect(view.summary('ttft')).toMatchObject({ value: 1, change: 0 });
+    expect(view.models[0]!.bins[29]!.effective.value).toBe(20);
+    expect(view.summary('generation').spark.slice(0, 29)).toEqual(
+      Array(29).fill(undefined),
+    );
+  });
+  it('does not compare incomplete history or All', () => {
+    expect(trend({ timed: 6 }).summary('effective').change).toBeUndefined();
+    const capped = trend({
+      samples: [
+        ...model.samples,
+        ...Array.from({ length: 195 }, () => sample(0)),
+      ],
+    });
+    expect(capped.limited).toBe(true);
+    expect(capped.summary('effective').change).toBeUndefined();
+    const events = trend({
+      failures: Array.from({ length: 50 }, () => ({ at: 600000, kind: '429' })),
+    });
+    expect(events.failuresLimited).toBe(true);
+    expect(events.summary('effective').change).toBe(100);
+    const all = usageTrend([model], new Set(), 'All');
+    expect(all.summary('effective').count).toBe(5);
+    expect(all.summary('effective').change).toBeUndefined();
+  });
+  it('keeps missing output out of both rate denominators and guards legacy windows', () => {
+    const samples = [sample(1, 99), sample(2, 100), sample(3, 500, 0)];
+    const legacy = trend({ legacySpeed: true, samples });
+    expect(legacy.summary('effective').value).toBeUndefined();
+    expect(legacy.summary('generation')).toMatchObject({
+      count: 1,
+      value: 200,
+      p50: undefined,
+      p95: undefined,
+      change: undefined,
+    });
+    expect(legacy.summary('ttft').count).toBe(3);
+    expect(trend({ samples }).summary('generation').value).toBeCloseTo(
+      40 / 0.199,
+    );
+  });
+  it('applies the legacy minimum only to the corresponding model', () => {
+    const modern = { ...model, samples: [sample(600000, 50)] };
+    const old = {
+      ...model,
+      key: 'old',
+      legacySpeed: true,
+      samples: [sample(600000, 50)],
+    };
+    const mixed = usageTrend([modern, old], new Set(), '5m');
+    expect(mixed.legacy).toBe(true);
+    expect(mixed.summary('generation')).toMatchObject({ count: 1, value: 400 });
+    expect(mixed.models[0]!.bins[29]!.generation.value).toBe(400);
+    expect(mixed.models[1]!.bins[29]!.generation.value).toBeUndefined();
+    const previousOnly = usageTrend(
+      [model, { ...old, samples: [sample(300000)] }],
+      new Set(),
+      '5m',
+    );
+    expect(previousOnly.legacy).toBe(false);
+    expect(previousOnly.summary('effective').value).toBe(20);
+    expect(previousOnly.summary('effective').change).toBeUndefined();
+    expect(usageTrend([modern, old], new Set(['old']), '5m').legacy).toBe(
+      false,
+    );
+  });
+  it('keeps the clock when filtering and supports failures without timings', () => {
+    const failed = {
+      ...model,
+      key: 'failed',
+      samples: [],
+      errors: 1,
+      failures: [{ at: 1000000, kind: 'timeout' }],
+    };
+    const view = usageTrend([model, failed], new Set(['failed']), '5m');
+    expect(view.end).toBe(1000000);
+    expect(view.summary('ttft').value).toBeUndefined();
+    expect(trend(failed).models[0]!.failures[0]!.index).toBe(29);
+    const single = usageTrend([failed], new Set(), 'All');
+    expect(single.span / single.models[0]!.bins.length).toBeGreaterThanOrEqual(
+      1,
+    );
+    expect(single.models[0]!.failures[0]!.index).toBe(29);
+  });
+});

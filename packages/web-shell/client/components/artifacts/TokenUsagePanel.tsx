@@ -25,12 +25,10 @@ import {
   localizeToolDisplayName,
 } from '../messages/toolFormatting';
 import styles from './TokenUsagePanel.module.css';
-import {
-  SpeedSpread,
-  TokenUsageTrend,
-  sampleSpeed,
-  type TrendSeries,
-} from './TokenUsageTrend';
+import { UsageHistory } from './UsageHistory';
+import { UsageTimeline } from './UsageTimeline';
+import { SpeedSpread, TokenUsageTrend } from './TokenUsageTrend';
+import { sampleSpeed, type TrendSeries } from './usageTrend';
 import {
   formatCompact,
   inputTokens,
@@ -196,8 +194,6 @@ export function TokenUsagePanel({
     };
   }, [refresh, sessionActions]);
 
-  const hasModels = status !== null && flattenModels(status.models).length > 0;
-
   return (
     <div className={styles.panel} data-testid="token-usage-panel">
       {error ? (
@@ -215,11 +211,9 @@ export function TokenUsagePanel({
         <div className={styles.empty}>{t('tokenUsage.unavailable')}</div>
       ) : status === null ? (
         <div className={styles.empty}>{t('common.loading')}</div>
-      ) : !hasModels ? (
-        <div className={styles.empty}>{t('tokenUsage.noData')}</div>
       ) : (
         <TokenUsageBody
-          status={status!}
+          status={status}
           lastUpdated={lastUpdated}
           onRefresh={() => refresh(true)}
         />
@@ -266,6 +260,24 @@ function TokenUsageBody({
   const entries = flattenModels(status.models);
   const totals = summarizeSessionUsage(status);
   const time = useTimeBreakdown(status, entries);
+  const timeline = (
+    <UsageTimeline
+      key={status.sessionId}
+      status={status}
+      fallback={
+        entries.length ? null : (
+          <div className={styles.empty}>{t('tokenUsage.noData')}</div>
+        )
+      }
+    />
+  );
+  if (!entries.length) {
+    return (
+      <div key="boards" className={styles.boards}>
+        {timeline}
+      </div>
+    );
+  }
   const { generation } = totals;
   const speed = outputSpeed(generation, totals.legacySpeed);
   const figures: Array<{ label: string; value: string; wide?: true }> = [
@@ -335,12 +347,14 @@ function TokenUsageBody({
         ))}
       </dl>
 
-      <div className={styles.boards}>
+      <div key="boards" className={styles.boards}>
+        <TrendSection entries={entries} legacySpeed={totals.legacySpeed} />
         <TokenSection status={status} entries={entries} totals={totals} />
+        <UsageHistory status={status} />
         <TimeSection time={time} />
+        {timeline}
         <PerformanceSection entries={entries} totals={totals} />
         <ToolSection status={status} />
-        <TrendSection entries={entries} legacySpeed={totals.legacySpeed} />
       </div>
     </>
   );
@@ -458,7 +472,7 @@ function SuccessRateValue({
 const BOARD_STATE_KEY = 'qwen-code-web-shell-usage-boards';
 
 /** Open until the user says otherwise. */
-const DEFAULT_OPEN_BOARDS = ['tokens'];
+const DEFAULT_OPEN_BOARDS = ['speed', 'tokens'];
 
 function readOpenBoards(): string[] {
   try {
@@ -1050,16 +1064,29 @@ function TrendSection({
       label: entry.label,
       color: entry.color,
       samples: entry.metrics.timingSamples ?? [],
-      legacySpeed,
+      legacySpeed: entry.metrics.generation
+        ? entry.metrics.generation.totalOutputSpeedDurationMs === undefined
+        : legacySpeed,
+      timed: entry.metrics.generation?.timedRequests,
+      errors: Math.max(
+        entry.metrics.api.totalErrors,
+        Object.values(entry.metrics.failures?.byKind ?? {}).reduce(
+          (sum, count) => sum + count,
+          0,
+        ),
+      ),
       failures: entry.metrics.failures?.recent ?? [],
     }))
-    .filter((s) => s.samples.length > 0 || s.failures.length > 0);
-  if (trendSeries.length === 0) return null;
+    .filter(
+      (s) => s.samples.length || s.failures.length || s.timed || s.errors,
+    );
+  if (!trendSeries.some((s) => s.samples.length || s.failures.length))
+    return null;
   // One scale for every model's spread so their positions compare directly.
   const speedScaleMax = Math.max(
     0,
     ...trendSeries.flatMap((s) =>
-      s.samples.map((sample) => sampleSpeed(sample, legacySpeed) ?? 0),
+      s.samples.map((sample) => sampleSpeed(sample, s.legacySpeed) ?? 0),
     ),
   );
   return (
@@ -1091,11 +1118,14 @@ function TrendSection({
             >
               <span className={styles.rowSwatch} aria-hidden="true" />
               <span className={styles.rowLabel} title={series.key}>
-                {series.label}
+                {series.legacySpeed
+                  ? t('tokenUsage.generationSpeed')
+                  : t('tokenUsage.effective')}{' '}
+                · {series.label}
               </span>
               <SpeedSpread
                 samples={series.samples}
-                legacy={legacySpeed}
+                legacy={series.legacySpeed}
                 scaleMax={speedScaleMax}
               />
             </div>

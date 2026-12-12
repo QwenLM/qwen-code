@@ -5,6 +5,7 @@
  */
 
 import { logs } from '@opentelemetry/api-logs';
+import { UsageHistory } from './usage-history.js';
 import { SemanticAttributes } from '@opentelemetry/semantic-conventions';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
@@ -1544,6 +1545,24 @@ describe('loggers', () => {
       );
     };
 
+    it('uses measured tool boundaries without logging commands or inventing a start', () => {
+      const config = recordingConfig();
+      const history = new UsageHistory(config, config.getSessionId());
+      history.beginTurn('p');
+      const event = rawEvent({
+        prompt_id: 'p',
+        function_args: { command: 'secret-command' },
+        error: 'secret-error',
+        duration_ms: 25,
+      });
+      logToolCall(config, { ...event, started_at_ms: undefined });
+      logToolCall(config, { ...event, started_at_ms: 300 });
+      expect(history.snapshot().executionSpans).toEqual([
+        { id: '1', kind: 'tool', startMs: 300, endMs: 325, turnId: 'p' },
+      ]);
+      expect(JSON.stringify(history.snapshot())).not.toContain('secret');
+    });
+
     it('normalizes an unclassified error before every consumer', () => {
       const recordUiTelemetryEvent = vi.fn();
       const configWithRecording = recordingConfig(recordUiTelemetryEvent);
@@ -2395,6 +2414,18 @@ describe('loggers', () => {
         retryDelayMs: 1500,
         subagentName,
       });
+
+    it('excludes internal retries from live history', () => {
+      const config = makeFakeConfig({ sessionId: 's' });
+      const history = new UsageHistory(config, 's');
+      logApiRetry(config, {
+        ...buildEvent(),
+        prompt_id: 'side-query:vision-bridge',
+      });
+      expect(history.snapshot().usageHistory.minutes).toEqual([]);
+      logApiRetry(config, buildEvent());
+      expect(history.snapshot().usageHistory.minutes[0].retry).toBe(1);
+    });
 
     it('fans out to all 3 sinks: QwenLogger, OTel log, and metric counter', () => {
       const mockConfig = makeFakeConfig({ sessionId: 'test-session-id' });

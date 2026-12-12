@@ -3,6 +3,7 @@ import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
 } from './vision-timeout-command.js';
+import { UsageNavigation } from './components/artifacts/UsageHistory';
 import { useWorkspaceFileChanges } from './components/artifacts/useWorkspaceFileChanges';
 import {
   filterWorkspaceFileChanges,
@@ -27089,6 +27090,16 @@ export function App({
           <CompactModeContext.Provider value={true}>
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <UsageNavigation.Provider value={(status, promptId) => {
+            if (status.sessionId !== connection.sessionId || status.workspaceCwd !== connection.workspaceCwd) return undefined;
+            const matches = blocks.filter((block) => block.kind === 'user' && block.promptId === promptId);
+            if (matches.length !== 1) return undefined;
+            const id = messages.find((message) => message.role === 'user' && message.sourceBlockIds?.includes(matches[0].id))?.id;
+            if (!id) return undefined;
+            return () => {
+              if (messageListRef.current?.scrollToMessage(id) && (artifactPanelFullscreen || useFloatingArtifactPanel)) closeArtifactPanel();
+            };
+          }}>
           <DaemonStatusCardsContext.Provider
             value={DAEMON_STATUS_CARD_RENDERERS}
           >
@@ -31139,6 +31150,7 @@ export function App({
         </div>
         </ArrowKeyHistoryProvider>
         </DaemonStatusCardsContext.Provider>
+        </UsageNavigation.Provider>
         </WorkspaceRuntimeContext.Provider>
         </AutofixPrContext.Provider>
         </CompactModeContext.Provider>
