@@ -8,6 +8,7 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
 import { TokenUsagePanel } from './TokenUsagePanel';
+import type { SessionUsagePanelSnapshot } from './tokenUsageTotals';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -2052,5 +2053,114 @@ describe('TokenUsagePanel', () => {
     expect(
       container.querySelector('[data-testid="token-usage-trend"]'),
     ).toBeNull();
+  });
+});
+
+describe('TokenUsagePanel neutral backend contract', () => {
+  function neutralFixture(): SessionUsagePanelSnapshot {
+    const stats = statsFixture();
+    return {
+      sessionId: stats.sessionId,
+      promptCount: stats.promptCount,
+      models: stats.models,
+    };
+  }
+
+  it('renders API-only time and an unavailable note without tool stats', async () => {
+    const container = await renderLoaded(neutralFixture());
+    expect(section(container, 'hero').textContent).toBe(
+      'Total tokens1.35MCache hit30.0%API time4.4s',
+    );
+    const time = section(container, 'time');
+    expect(
+      time.querySelector('[data-testid="token-usage-tool-time-unavailable"]')
+        ?.textContent,
+    ).toBe('Tool time is unavailable from this backend.');
+    expect(legend(time)).toEqual(['API 4.4s · 100.0%']);
+    expect(time.textContent).not.toContain(
+      'Tool durations include time spent waiting for approval.',
+    );
+    expect(
+      container.querySelector('[data-testid="token-usage-tools"]'),
+    ).toBeNull();
+    expect(rows(time).map((row) => rowCells(row)[0])).toEqual([
+      'qwen-plus::hybrid',
+      'qwen-max::auto',
+    ]);
+  });
+
+  it('marks unknown cache usage unavailable across hero, legend and details', async () => {
+    const stats = neutralFixture();
+    const models = Object.fromEntries(
+      Object.entries(stats.models).map(([key, metrics]) => [
+        key,
+        { ...metrics, tokens: { ...metrics.tokens, cached: 0 } },
+      ]),
+    );
+    const container = await renderLoaded({
+      ...stats,
+      models,
+      cacheHitUnknown: true,
+    });
+    expect(section(container, 'hero').textContent).toBe(
+      'Total tokens1.35MCache hitUnavailableAPI time4.4s',
+    );
+    const tokens = section(container, 'tokens');
+    expect(legend(tokens)).toContain('Cache: Unavailable');
+    const [first] = rows(tokens);
+    expect(rowCells(first!)[1]).toBeNull();
+    await act(async () => {
+      (first as HTMLDetailsElement).open = true;
+    });
+    expect(rowDetails(first!)).toContainEqual(['Input', '900K']);
+    expect(rowDetails(first!)).toContainEqual(['Cache', 'Unavailable']);
+  });
+
+  it('shows the model display label while keeping the key as title', async () => {
+    const stats = neutralFixture();
+    const container = await renderLoaded({
+      ...stats,
+      models: {
+        ...stats.models,
+        'qwen-plus::hybrid': {
+          ...stats.models['qwen-plus::hybrid']!,
+          label: 'Qwen Plus',
+        },
+      },
+    });
+    const [first] = rows(section(container, 'tokens'));
+    expect(rowCells(first!)[0]).toBe('Qwen Plus');
+    expect(first!.getAttribute('title')).toBe('qwen-plus::hybrid');
+  });
+
+  it('polls at the provided interval instead of the daemon cadence', async () => {
+    vi.useFakeTimers();
+    const getStats = vi.fn().mockResolvedValue(neutralFixture());
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <TokenUsagePanel
+            sessionActions={{ getStats }}
+            sessionId="s-1"
+            pollIntervalMs={5_000}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {});
+    expect(getStats).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(4_999);
+    });
+    expect(getStats).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      vi.advanceTimersByTime(1);
+    });
+    await act(async () => {});
+    expect(getStats).toHaveBeenCalledTimes(2);
   });
 });

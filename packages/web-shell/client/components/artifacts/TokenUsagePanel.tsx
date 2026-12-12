@@ -12,11 +12,6 @@ import {
   RefreshCwIcon,
   TriangleAlertIcon,
 } from 'lucide-react';
-import type {
-  DaemonSessionActions,
-  DaemonSessionStatsModelMetrics,
-  DaemonSessionStatsStatus,
-} from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { isTransientSessionReadError } from '../../utils/sessionErrors';
 import { formatDuration } from '../messages/StatsMessage';
@@ -38,6 +33,10 @@ import {
   outputTokens,
   summarizeSessionUsage,
   totalTokens,
+  type SessionUsageModelMetrics,
+  type SessionUsagePanelSnapshot,
+  type SessionUsageTokens,
+  type UsageStatsReader,
 } from './tokenUsageTotals';
 
 const POLL_INTERVAL_MS = 2_000;
@@ -54,29 +53,31 @@ const NESTED_RUN_TOOLS = new Set([
 ]);
 
 interface TokenUsagePanelProps {
-  sessionActions?: DaemonSessionActions;
+  sessionActions?: UsageStatsReader;
   sessionId?: string;
+  /** Read cadence while visible; Managed backends poll slower than daemon. */
+  pollIntervalMs?: number;
 }
 
 interface ModelEntry {
   key: string;
   label: string;
-  metrics: DaemonSessionStatsModelMetrics;
+  metrics: SessionUsageModelMetrics;
   /** Color slot by first use, so a model keeps its color as ranks change. */
   color: string;
 }
 
-type TokenCounts = DaemonSessionStatsModelMetrics['tokens'];
+type TokenCounts = SessionUsageTokens;
 
 function flattenModels(
-  models: Record<string, DaemonSessionStatsModelMetrics>,
+  models: Readonly<Record<string, SessionUsageModelMetrics>>,
 ): ModelEntry[] {
   // The daemon serializes models in first-request order.
   return Object.entries(models)
     .filter(([, m]) => m.api.totalRequests > 0)
     .map(([key, metrics], index) => ({
       key,
-      label: key,
+      label: metrics.label ?? key,
       metrics,
       color: index < MODEL_COLOR_COUNT ? String(index) : 'other',
     }))
@@ -122,9 +123,10 @@ const OUTCOME_ICONS = {
 export function TokenUsagePanel({
   sessionActions,
   sessionId,
+  pollIntervalMs = POLL_INTERVAL_MS,
 }: TokenUsagePanelProps) {
   const { t } = useI18n();
-  const [status, setStatus] = useState<DaemonSessionStatsStatus | null>(null);
+  const [status, setStatus] = useState<SessionUsagePanelSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [sessionMismatch, setSessionMismatch] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<number>(0);
@@ -189,12 +191,12 @@ export function TokenUsagePanel({
     refresh();
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') refresh();
-    }, POLL_INTERVAL_MS);
+    }, pollIntervalMs);
     return () => {
       mountedRef.current = false;
       window.clearInterval(interval);
     };
-  }, [refresh, sessionActions]);
+  }, [refresh, sessionActions, pollIntervalMs]);
 
   const hasModels = status !== null && flattenModels(status.models).length > 0;
 
@@ -251,6 +253,8 @@ interface TimeBreakdown {
   hasOverlap: boolean;
   hasUnallocated: boolean;
   legacyToolMs: number;
+  /** The backend reports no tool time; only API time is known. */
+  toolsUnavailable: boolean;
 }
 
 function TokenUsageBody({
@@ -258,7 +262,7 @@ function TokenUsageBody({
   lastUpdated,
   onRefresh,
 }: {
-  status: DaemonSessionStatsStatus;
+  status: SessionUsagePanelSnapshot;
   lastUpdated: number;
   onRefresh: () => void;
 }) {
@@ -276,13 +280,17 @@ function TokenUsageBody({
     },
     {
       label: t('tokenUsage.cacheHit'),
-      value: `${percentOf(Math.min(totals.cached, totals.prompt), totals.prompt).toFixed(1)}%`,
+      value: status.cacheHitUnknown
+        ? t('tokenUsage.unknown')
+        : `${percentOf(Math.min(totals.cached, totals.prompt), totals.prompt).toFixed(1)}%`,
     },
     {
       label: t(
-        time.hasUnallocated
-          ? 'tokenUsage.attributedTime'
-          : 'tokenUsage.totalTime',
+        time.toolsUnavailable
+          ? 'tokenUsage.apiTimeOnly'
+          : time.hasUnallocated
+            ? 'tokenUsage.attributedTime'
+            : 'tokenUsage.totalTime',
       ),
       value: formatDuration(time.apiMs + time.toolMs),
     },
@@ -347,7 +355,7 @@ function TokenUsageBody({
 }
 
 function useTimeBreakdown(
-  status: DaemonSessionStatsStatus,
+  status: SessionUsagePanelSnapshot,
   entries: ModelEntry[],
 ): TimeBreakdown {
   const { t } = useI18n();
@@ -361,10 +369,14 @@ function useTimeBreakdown(
     }),
     durationMs: entry.metrics.api.totalLatencyMs,
   }));
-  const byName = status.tools.byName;
+  const byName = status.tools?.byName;
   const toolRows: TimeRow[] = [];
   const excludedTools: TimeBreakdown['excludedTools'] = [];
-  const legacyToolMs = byName ? 0 : status.tools.totalDurationMs;
+  const legacyToolMs = status.tools
+    ? byName
+      ? 0
+      : status.tools.totalDurationMs
+    : 0;
   let hasOverlap = false;
   let hasUnallocated = legacyToolMs > 0;
   for (const [name, tool] of Object.entries(byName ?? {})) {
@@ -425,6 +437,7 @@ function useTimeBreakdown(
     hasOverlap,
     hasUnallocated,
     legacyToolMs,
+    toolsUnavailable: status.tools === undefined,
   };
 }
 
@@ -605,7 +618,7 @@ function TokenSection({
   entries,
   totals,
 }: {
-  status: DaemonSessionStatsStatus;
+  status: SessionUsagePanelSnapshot;
   entries: ModelEntry[];
   totals: ReturnType<typeof summarizeSessionUsage>;
 }) {
@@ -615,6 +628,7 @@ function TokenSection({
   const cached = Math.min(totals.cached, totals.prompt);
   const uncached = totals.prompt - cached;
   const cacheRate = percentOf(cached, totals.prompt).toFixed(1);
+  const cacheHitUnknown = status.cacheHitUnknown === true;
   const showAgents = view === 'agents' && status.sources !== undefined;
 
   return (
@@ -623,11 +637,18 @@ function TokenSection({
       title={t('tokenUsage.tokens')}
       summary={
         <CompositionBar
-          label={t('tokenUsage.tokenComposition', {
-            input: formatCompact(totals.prompt),
-            percent: cacheRate,
-            output: formatCompact(totals.output),
-          })}
+          label={
+            cacheHitUnknown
+              ? t('tokenUsage.tokenCompositionNoCache', {
+                  input: formatCompact(totals.prompt),
+                  output: formatCompact(totals.output),
+                })
+              : t('tokenUsage.tokenComposition', {
+                  input: formatCompact(totals.prompt),
+                  percent: cacheRate,
+                  output: formatCompact(totals.output),
+                })
+          }
           parts={[
             { key: 'cached', kind: 'cached', share: cached },
             { key: 'uncached', kind: 'uncached', share: uncached },
@@ -663,10 +684,12 @@ function TokenSection({
       </div>
       <ul className={styles.legend}>
         <li data-kind="cached">
-          {t('tokenUsage.cachedDetail', {
-            count: formatCompact(cached),
-            percent: cacheRate,
-          })}
+          {cacheHitUnknown
+            ? `${t('tokenUsage.cached')}: ${t('tokenUsage.unknown')}`
+            : t('tokenUsage.cachedDetail', {
+                count: formatCompact(cached),
+                percent: cacheRate,
+              })}
         </li>
         <li data-kind="uncached">
           {t('tokenUsage.uncachedDetail', { count: formatCompact(uncached) })}
@@ -688,15 +711,24 @@ function TokenSection({
               color={entry.color}
               name={entry.label}
               title={entry.key}
-              caption={t('tokenUsage.rowCacheRate', {
-                percent: percentOf(
-                  entry.metrics.tokens.cached,
-                  inputTokens(entry.metrics.tokens),
-                ).toFixed(1),
-              })}
+              caption={
+                cacheHitUnknown
+                  ? undefined
+                  : t('tokenUsage.rowCacheRate', {
+                      percent: percentOf(
+                        entry.metrics.tokens.cached,
+                        inputTokens(entry.metrics.tokens),
+                      ).toFixed(1),
+                    })
+              }
               value={formatCompact(totalTokens(entry.metrics.tokens))}
               share={percentOf(totalTokens(entry.metrics.tokens), grandTotal)}
-              detail={<TokenDetails tokens={entry.metrics.tokens} />}
+              detail={
+                <TokenDetails
+                  tokens={entry.metrics.tokens}
+                  cacheHitUnknown={cacheHitUnknown}
+                />
+              }
             />
           ))
         )}
@@ -709,7 +741,7 @@ function AgentRows({
   status,
   totals,
 }: {
-  status: DaemonSessionStatsStatus;
+  status: SessionUsagePanelSnapshot;
   totals: ReturnType<typeof summarizeSessionUsage>;
 }) {
   const { t } = useI18n();
@@ -751,7 +783,12 @@ function AgentRows({
         title={mainName}
         value={formatCompact(totalTokens(mainTokens))}
         share={percentOf(totalTokens(mainTokens), grandTotal)}
-        detail={<TokenDetails tokens={mainTokens} />}
+        detail={
+          <TokenDetails
+            tokens={mainTokens}
+            cacheHitUnknown={status.cacheHitUnknown === true}
+          />
+        }
         data-main-agent
       />
       {subagentEntries.map((source) => {
@@ -771,7 +808,12 @@ function AgentRows({
             }
             value={formatCompact(totalTokens(source.tokens))}
             share={percentOf(totalTokens(source.tokens), grandTotal)}
-            detail={<TokenDetails tokens={source.tokens} />}
+            detail={
+              <TokenDetails
+                tokens={source.tokens}
+                cacheHitUnknown={status.cacheHitUnknown === true}
+              />
+            }
             data-source-id={source.id}
           />
         );
@@ -780,18 +822,31 @@ function AgentRows({
   );
 }
 
-function TokenDetails({ tokens }: { tokens: TokenCounts }) {
+function TokenDetails({
+  tokens,
+  cacheHitUnknown = false,
+}: {
+  tokens: TokenCounts;
+  cacheHitUnknown?: boolean;
+}) {
   const { t } = useI18n();
   const input = inputTokens(tokens);
   const metrics = [
     {
       label: t('tokenUsage.input'),
-      value: t('tokenUsage.inputWithCacheRate', {
-        count: formatCompact(input),
-        percent: percentOf(tokens.cached, input).toFixed(1),
-      }),
+      value: cacheHitUnknown
+        ? formatCompact(input)
+        : t('tokenUsage.inputWithCacheRate', {
+            count: formatCompact(input),
+            percent: percentOf(tokens.cached, input).toFixed(1),
+          }),
     },
-    { label: t('tokenUsage.cached'), value: formatCompact(tokens.cached) },
+    {
+      label: t('tokenUsage.cached'),
+      value: cacheHitUnknown
+        ? t('tokenUsage.unknown')
+        : formatCompact(tokens.cached),
+    },
     {
       label: t('tokenUsage.output'),
       value: formatCompact(outputTokens(tokens)),
@@ -818,10 +873,12 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
   const visible = showAll ? time.rows : time.rows.slice(0, TIME_ROW_LIMIT);
   const apiShare = percentOf(time.apiMs, total).toFixed(1);
   const toolShare = total > 0 ? (100 - Number(apiShare)).toFixed(1) : '0.0';
-  const compositionLabel = t('tokenUsage.timeComposition', {
-    api: apiShare,
-    tools: toolShare,
-  });
+  const compositionLabel = time.toolsUnavailable
+    ? `${t('tokenUsage.apiTimeOnly')} · ${formatDuration(time.apiMs)}`
+    : t('tokenUsage.timeComposition', {
+        api: apiShare,
+        tools: toolShare,
+      });
   return (
     <Section
       id="time"
@@ -831,24 +888,28 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
           <span className={styles.timeCompositionLabel} aria-hidden="true">
             {compositionLabel}
           </span>
-          <CompositionBar
-            label={compositionLabel}
-            parts={[
-              { key: 'api', kind: 'api', share: time.apiMs },
-              { key: 'tools', kind: 'tools', share: time.toolMs },
-            ]}
-          />
+          {!time.toolsUnavailable && (
+            <CompositionBar
+              label={compositionLabel}
+              parts={[
+                { key: 'api', kind: 'api', share: time.apiMs },
+                { key: 'tools', kind: 'tools', share: time.toolMs },
+              ]}
+            />
+          )}
         </span>
       }
     >
       <div className={styles.bodyHeader}>
         <span className={styles.sectionAside}>
-          {t(
-            time.hasUnallocated
-              ? 'tokenUsage.attributedTimeTotal'
-              : 'tokenUsage.timeTotal',
-            { duration: formatDuration(total) },
-          )}
+          {time.toolsUnavailable
+            ? compositionLabel
+            : t(
+                time.hasUnallocated
+                  ? 'tokenUsage.attributedTimeTotal'
+                  : 'tokenUsage.timeTotal',
+                { duration: formatDuration(total) },
+              )}
         </span>
       </div>
       <ul className={styles.legend}>
@@ -858,13 +919,23 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
             percent: apiShare,
           })}
         </li>
-        <li data-kind="tools">
-          {t('tokenUsage.toolTime', {
-            duration: formatDuration(time.toolMs),
-            percent: toolShare,
-          })}
-        </li>
+        {!time.toolsUnavailable && (
+          <li data-kind="tools">
+            {t('tokenUsage.toolTime', {
+              duration: formatDuration(time.toolMs),
+              percent: toolShare,
+            })}
+          </li>
+        )}
       </ul>
+      {time.toolsUnavailable && (
+        <p
+          className={styles.approvalNote}
+          data-testid="token-usage-tool-time-unavailable"
+        >
+          {t('tokenUsage.toolTimeUnavailable')}
+        </p>
+      )}
       <div className={styles.rows}>
         {visible.map((row) => (
           <UsageRow
@@ -896,7 +967,11 @@ function TimeSection({ time }: { time: TimeBreakdown }) {
               })}
         </button>
       )}
-      <p className={styles.approvalNote}>{t('tokenUsage.approvalTimeNote')}</p>
+      {!time.toolsUnavailable && (
+        <p className={styles.approvalNote}>
+          {t('tokenUsage.approvalTimeNote')}
+        </p>
+      )}
       {(time.hasOverlap || time.hasUnallocated) && (
         <details
           className={styles.note}
@@ -981,8 +1056,9 @@ function PerformanceSection({
 }
 
 /** Tools by how often they ran; the Time board ranks them by duration. */
-function ToolSection({ status }: { status: DaemonSessionStatsStatus }) {
+function ToolSection({ status }: { status: SessionUsagePanelSnapshot }) {
   const { t } = useI18n();
+  if (status.tools === undefined) return null;
   const { byName, totalCalls, totalFail } = status.tools;
   if (byName === undefined) return null;
   const tools = Object.entries(byName)

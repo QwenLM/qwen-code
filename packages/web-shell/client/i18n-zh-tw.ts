@@ -4221,6 +4221,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tokenUsage.speedSpread': (v) =>
     `p50 ${v?.p50 ?? ''} · p10–p90 ${v?.p10 ?? ''}–${v?.p90 ?? ''} tok/s`,
   'tokenUsage.failuresByKind': (v) => `失敗：${v?.kinds ?? ''}`,
+  'tokenUsage.unknown': '不可用',
+  'tokenUsage.apiTimeOnly': 'API 耗時',
+  'tokenUsage.toolTimeUnavailable': '此後端不提供工具耗時。',
+  'tokenUsage.allModels': '全部模型',
+  'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.tokenCompositionNoCache': (v) =>
+    `輸入 ${v?.input ?? 0} · 輸出 ${v?.output ?? 0}`,
   'tokenUsage.unavailable': '當前會話無法讀取用量。',
   'tokenUsage.bar.turns': (v) => `${v?.count ?? 0} 輪`,
   'tokenUsage.bar.tokens': (v) => `${v?.count ?? 0} tok`,

@@ -12,20 +12,20 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import type { DaemonSessionStatsModelMetrics } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { formatDuration } from '../messages/StatsMessage';
-import { isLegacySpeed, tokensPerSecond } from './tokenUsageTotals';
+import {
+  isLegacySpeed,
+  tokensPerSecond,
+  type SessionUsageFailures,
+  type SessionUsageTimingSample,
+} from './tokenUsageTotals';
 import styles from './TokenUsageTrend.module.css';
 
 export { isLegacySpeed, tokensPerSecond };
 
-type TimingSample = NonNullable<
-  DaemonSessionStatsModelMetrics['timingSamples']
->[number];
-type FailureSample = NonNullable<
-  DaemonSessionStatsModelMetrics['failures']
->['recent'][number];
+type TimingSample = SessionUsageTimingSample;
+type FailureSample = SessionUsageFailures['recent'][number];
 
 export interface TrendSeries {
   key: string;
