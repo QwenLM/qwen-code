@@ -227,7 +227,7 @@ export function AutofixPrActionButton({
     const hint = t('autofixPr.action.openWatchHint', { number: prNumber });
     return (
       <AutofixPrWatchDetails
-        key={`${entry.workspaceKey}:${entry.watch.url}:${entry.watch.session}:${entry.watch.watch?.task}`}
+        key={`${entry.workspaceKey}:${surfaceCwd ?? ''}:${targetSession?.sessionId ?? ''}:${entry.watch.url}:${entry.watch.session}:${entry.watch.watch?.task}`}
         entry={entry}
         ctx={ctx}
         session={targetSession}

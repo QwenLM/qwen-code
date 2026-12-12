@@ -166,19 +166,38 @@ async function gotoSession(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
-test('inspects an active watch without leaving the session', async ({
+test('inspects an active watch without leaving the session @smoke', async ({
   page,
 }, testInfo) => {
   const { scenario, daemon } = await setup(page, testInfo);
   await gotoSession(page, scenario, daemon);
   await page.getByText('Cache strategy', { exact: true }).first().hover();
-  const trigger = page
-    .locator('[data-web-shell-session-details-content]')
-    .getByTestId('autofix-pr-action');
+  const tooltip = page.locator('[data-web-shell-session-details-content]');
+  const trigger = tooltip.getByTestId('autofix-pr-action');
   await trigger.press('Enter');
   const details = page.getByTestId('watch-details');
   await expect(details.getByText(/Should the cache key/)).toBeVisible();
-  await details.hover();
+  const tooltipBox = await tooltip.boundingBox();
+  const detailsBox = await details.boundingBox();
+  expect(tooltipBox).not.toBeNull();
+  expect(detailsBox).not.toBeNull();
+  const outsidePoint = {
+    x: detailsBox!.x + detailsBox!.width - 12,
+    y: detailsBox!.y + detailsBox!.height - 12,
+  };
+  expect(
+    outsidePoint.x < tooltipBox!.x ||
+      outsidePoint.x > tooltipBox!.x + tooltipBox!.width ||
+      outsidePoint.y < tooltipBox!.y ||
+      outsidePoint.y > tooltipBox!.y + tooltipBox!.height,
+  ).toBe(true);
+  await page.mouse.move(
+    tooltipBox!.x + tooltipBox!.width / 2,
+    tooltipBox!.y + 12,
+  );
+  await page.mouse.move(outsidePoint.x, outsidePoint.y);
+  await page.waitForTimeout(250);
+  await expect(details).toBeVisible();
   await expect(details).toContainText('Every 2 min');
   await expect(
     details.getByRole('button', { name: 'Stop watch' }),
@@ -190,7 +209,7 @@ test('inspects an active watch without leaving the session', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
-test('lists the PR watches and stops one in the session that owns it', async ({
+test('lists the PR watches and stops one in the session that owns it @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });

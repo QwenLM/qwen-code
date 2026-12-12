@@ -4,7 +4,7 @@ import {
   installMockDaemon,
 } from './utils/mockDaemon';
 
-test('inspects a watch in a bottom sheet and returns to its trigger', async ({
+test('inspects a watch in a bottom sheet and returns to its trigger @smoke', async ({
   page,
 }, testInfo) => {
   const scenario = createWebShellDaemonScenario({
@@ -92,7 +92,10 @@ test('inspects a watch in a bottom sheet and returns to its trigger', async ({
       ),
     )
     .toBeLessThan(2);
-  await page.screenshot({ path: testInfo.outputPath('watch-sheet.png') });
+  await page.screenshot({
+    path: testInfo.outputPath('watch-sheet.png'),
+    animations: 'disabled',
+  });
   await sheet.getByRole('button', { name: 'close', exact: true }).tap();
   await expect(sheet).toBeHidden();
   await expect(trigger).toBeFocused();
@@ -109,6 +112,9 @@ test('inspects a watch in a bottom sheet and returns to its trigger', async ({
     management.getByRole('button', { name: 'Stop watch' }),
   ).toHaveCount(0);
   await expect(management.getByRole('searchbox')).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('mobile-management.png') });
+  await page.screenshot({
+    path: testInfo.outputPath('mobile-management.png'),
+    animations: 'disabled',
+  });
   expect(daemon.promptRequests()).toHaveLength(0);
 });
