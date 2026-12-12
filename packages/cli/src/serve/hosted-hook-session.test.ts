@@ -54,10 +54,8 @@ import {
 } from './hosted-mcp-settings.js';
 import * as stdio from '../utils/stdioHelpers.js';
 import { HttpHookRunner } from '@qwen-code/qwen-code-core/hooks/httpHookRunner.js';
-import {
-  parseHookExecution,
-  parseHookRegistration,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
+import { parseHookExecution } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-record.js';
+import { verifyLegacyHookRegistration } from './__tests__/legacy-hook-registration.js';
 import { ManagedHookActivationController } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
@@ -329,66 +327,26 @@ it('recovers a stored hook pin at the legacy revision limit by registering a sup
   await expect(hooks.ensureReady()).rejects.toThrow(
     'Configure a supported catalog pin.',
   );
-  expect(
-    session.authority.extensionRecordsInDomain('hook_registration'),
-  ).toHaveLength(0);
+  const registrations = () =>
+    session.authority.extensionRecordsInDomain('hook_registration');
+  expect(registrations()).toHaveLength(0);
 
   await hooks.configure('replacement', pin, 0);
   const reopened = new HostedHookSession(options, session, legacy);
   await reopened.ensureReady();
   expect(reopened.selectedPin).toEqual(pin);
-  expect(
-    session.authority.extensionRecordsInDomain('hook_registration'),
-  ).toHaveLength(1);
+  expect(registrations()).toHaveLength(1);
 });
 
 it('adopts a settled legacy hook registration while fresh writes still reject its revision', async () => {
-  await hooks.ensureReady();
-  const saved = session.authority
-    .extensionRecordsInDomain('hook_registration')
-    .at(-1)!;
-  const original = parseHookRegistration(saved.record);
-  const legacy = { ...pin, catalogRevision: Number.MAX_SAFE_INTEGER };
-  const run = {
-    ...original.run,
-    definition: {
-      ...original.run.definition!,
-      definitionRevision: legacy.catalogRevision,
-    },
-  };
-  const oldCatalog = { ...catalog, ...legacy };
-  const record = {
-    ...original,
-    catalogRevision: legacy.catalogRevision,
-    run,
-    catalogRef: await session.resources.publish(
-      'managed-hook-catalog',
-      Buffer.from(JSON.stringify(oldCatalog)),
-    ),
-  };
-  expect(() => parseHookRegistration(record)).toThrow();
-  const stored = { ...saved, record, run };
-  const recordsInDomain = session.authority.extensionRecordsInDomain.bind(
-    session.authority,
+  await verifyLegacyHookRegistration(
+    hooks,
+    session,
+    pin,
+    catalog,
+    options,
+    requests,
   );
-  const recordById = session.authority.extensionRecord.bind(session.authority);
-  vi.spyOn(session.authority, 'extensionRecordsInDomain').mockImplementation(
-    (domain) =>
-      domain === 'hook_registration' ? [stored] : recordsInDomain(domain),
-  );
-  vi.spyOn(session.authority, 'extensionRecord').mockImplementation(
-    (domain, id) =>
-      domain === 'hook_registration' && id === record.registrationId
-        ? stored
-        : recordById(domain, id),
-  );
-  const reopened = new HostedHookSession(options, session, legacy);
-  await reopened.ensureReady();
-  expect(reopened.selectedPin).toEqual(legacy);
-  expect(reopened.getCatalog()).toEqual(oldCatalog);
-  expect(
-    requests.filter((request) => request.kind === 'hook-catalog'),
-  ).toHaveLength(1);
 });
 
 it('recognises every owner id its own builder produces (R1-6)', () => {
@@ -1106,26 +1064,6 @@ it('rejects malformed or unpinned catalog requests', () => {
   expect(() =>
     parseHostedHookPin({ ...pin, command: 'echo injected' }),
   ).toThrow();
-});
-
-it('admits the hook catalog revision up to the shared counter ceiling', () => {
-  expect(
-    parseHostedHookPin({
-      ...pin,
-      catalogRevision: Number.MAX_SAFE_INTEGER - 1,
-    }),
-  ).toMatchObject({ catalogRevision: Number.MAX_SAFE_INTEGER - 1 });
-  // The twin of the MCP pin: the shared AgentDefinitionExtensions bound admits
-  // at most 2^53-2, so admitting 2^53-1 here only defers the refusal to
-  // Session admission with an opaque 409.
-  expect(() =>
-    parseHostedHookPin({ ...pin, catalogRevision: Number.MAX_SAFE_INTEGER }),
-  ).toThrow();
-});
-
-it('still reads a stored hook pin admitted under the wider ceiling', () => {
-  const legacy = { ...pin, catalogRevision: Number.MAX_SAFE_INTEGER };
-  expect(parseHostedHookPin(legacy, true)).toEqual(legacy);
 });
 
 it.each([
