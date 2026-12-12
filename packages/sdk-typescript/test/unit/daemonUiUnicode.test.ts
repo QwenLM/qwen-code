@@ -54,6 +54,22 @@ describe('daemon transcript Unicode truncation', () => {
     expect(state.blocks[0]).toMatchObject({ text: text + 'z' });
   });
 
+  it.each(['shell.output', 'user.shell.output'] as const)(
+    'preserves a truncation on the first %s chunk when another chunk arrives',
+    (type) => {
+      const suffix = '\n[truncated]\n';
+      const prefix = 'x'.repeat(100_000 - suffix.length - 1);
+      const clipped = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        [{ type, text: prefix + '\u{1F600}' + 'y'.repeat(20) }],
+      );
+      const state = reduceDaemonTranscriptEvents(clipped, [
+        { type, text: 'z' },
+      ]);
+      expect(state.blocks).toMatchObject([{ text: prefix + suffix }]);
+    },
+  );
+
   it('keeps the transcript marker intact across subsequent deltas', () => {
     const suffix = '\n[truncated]\n';
     const prefix = 'x'.repeat(100_000 - suffix.length - 1);
