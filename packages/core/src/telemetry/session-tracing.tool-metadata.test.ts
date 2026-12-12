@@ -264,4 +264,23 @@ describe('session-tracing tool span correlation and metadata', () => {
     expect(toolRecord?.attributes['error.type']).toBeUndefined();
     expect(toolRecord?.statuses).toHaveLength(0);
   });
+
+  it('prefers explicit errorType over failureKind for error.type on failed tool spans', () => {
+    const span = startToolSpan(
+      'run_shell_command',
+      { 'tool.call_id': 'call-errtype-1' },
+      undefined,
+      'prompt-errtype-1',
+    );
+    endToolSpan(span, {
+      success: false,
+      failureKind: 'tool_error',
+      errorType: 'EXECUTION_FAILED',
+      error: 'exit code 1',
+    });
+
+    const toolRecord = mockSpans.find((s) => s.name === 'qwen-code.tool');
+    expect(toolRecord?.attributes['tool.failure_kind']).toBe('tool_error');
+    expect(toolRecord?.attributes['error.type']).toBe('EXECUTION_FAILED');
+  });
 });

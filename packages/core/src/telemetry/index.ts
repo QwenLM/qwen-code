@@ -208,6 +208,7 @@ export type {
   InteractionSpanResultStatus,
   LLMRequestMetadata,
   ToolSpanMetadata,
+  ToolFailureKind,
   ToolApprovalOutcome,
   ToolApprovalSource,
   ToolBlockedDecision,

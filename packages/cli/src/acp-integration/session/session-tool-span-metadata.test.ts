@@ -141,4 +141,170 @@ describe('Session tool span correlation and metadata', () => {
       }),
     );
   });
+
+  it('records tool_exception when tool execution throws an unhandled error', async () => {
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+    mockConfig.getApprovalMode = vi
+      .fn()
+      .mockReturnValue(core.ApprovalMode.YOLO);
+    const throwingTool = {
+      name: 'boom_tool',
+      displayName: 'Boom',
+      description: 'Throws during execute',
+      kind: core.Kind.Other,
+      schema: { name: 'boom_tool', parametersJsonSchema: { type: 'object' } },
+      build: () => ({
+        params: {},
+        getDescription: () => 'Boom',
+        toolLocations: () => [],
+        getDefaultPermission: async () => 'allow',
+        shouldConfirmExecute: vi.fn().mockResolvedValue(false),
+        execute: vi.fn().mockRejectedValue(new Error('kaboom')),
+      }),
+    };
+    mockToolRegistry.getTool.mockReturnValue(throwingTool);
+
+    await (session as unknown as ToolCallInternals).runToolCalls(
+      new AbortController().signal,
+      'prompt-acp-throw-1',
+      [{ id: 'call-acp-throw-1', name: 'boom_tool', args: {} }],
+    );
+
+    expect(endToolSpanSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        success: false,
+        failureKind: 'tool_exception',
+        approvalOutcome: 'auto_approved',
+      }),
+    );
+  });
+
+  it('records post_hook_stopped and preserves approval outcome when PostToolUse stops execution', async () => {
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+    mockConfig.getApprovalMode = vi
+      .fn()
+      .mockReturnValue(core.ApprovalMode.YOLO);
+    vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
+      shouldProceed: true,
+    });
+    vi.spyOn(core, 'firePostToolUseHook').mockResolvedValue({
+      shouldStop: true,
+      stopReason: 'Stopped by PostToolUse hook',
+    });
+    const okTool = {
+      name: 'ok_tool',
+      displayName: 'OK',
+      description: 'Succeeds',
+      kind: core.Kind.Read,
+      schema: { name: 'ok_tool', parametersJsonSchema: { type: 'object' } },
+      build: () => ({
+        params: {},
+        getDescription: () => 'OK',
+        toolLocations: () => [],
+        getDefaultPermission: async () => 'allow',
+        shouldConfirmExecute: vi.fn().mockResolvedValue(false),
+        execute: vi.fn().mockResolvedValue({
+          llmContent: 'ok',
+          returnDisplay: 'ok',
+        }),
+      }),
+    };
+    mockToolRegistry.getTool.mockReturnValue(okTool);
+
+    await (session as unknown as ToolCallInternals).runToolCalls(
+      new AbortController().signal,
+      'prompt-acp-poststop-1',
+      [{ id: 'call-acp-poststop-1', name: 'ok_tool', args: {} }],
+    );
+
+    expect(endToolSpanSpy).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        success: false,
+        failureKind: 'post_hook_stopped',
+        approvalOutcome: 'auto_approved',
+      }),
+    );
+  });
+
+  it('records hook approval source for PreToolUse block and PermissionRequest allow', async () => {
+    mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
+    mockConfig.getMessageBus = vi.fn().mockReturnValue({});
+    mockConfig.getApprovalMode = vi
+      .fn()
+      .mockReturnValue(core.ApprovalMode.DEFAULT);
+
+    const confirmTool = {
+      name: 'write_hook_tool',
+      displayName: 'Write Hook',
+      description: 'Confirmable tool',
+      kind: core.Kind.Edit,
+      schema: {
+        name: 'write_hook_tool',
+        parametersJsonSchema: { type: 'object' },
+      },
+      build: () => ({
+        params: {},
+        getDescription: () => 'Write Hook',
+        toolLocations: () => [],
+        getDefaultPermission: async () => 'ask',
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'info',
+          title: 'Confirm',
+          prompt: 'Allow?',
+          onConfirm: vi.fn().mockResolvedValue(undefined),
+        }),
+        execute: vi.fn().mockResolvedValue({
+          llmContent: 'written',
+          returnDisplay: 'written',
+        }),
+      }),
+    };
+    mockToolRegistry.getTool.mockReturnValue(confirmTool);
+
+    vi.spyOn(core, 'firePreToolUseHook').mockResolvedValueOnce({
+      shouldProceed: false,
+      blockReason: 'Blocked by PreToolUse',
+    });
+    await (session as unknown as ToolCallInternals).runToolCalls(
+      new AbortController().signal,
+      'prompt-acp-preblock-1',
+      [{ id: 'call-acp-preblock-1', name: 'write_hook_tool', args: {} }],
+    );
+    expect(endToolSpanSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        success: false,
+        failureKind: 'pre_hook_blocked',
+        approvalOutcome: 'denied',
+        approvalSource: 'hook',
+      }),
+    );
+
+    vi.spyOn(core, 'firePreToolUseHook').mockResolvedValueOnce({
+      shouldProceed: true,
+    });
+    vi.spyOn(core, 'firePermissionRequestHook').mockResolvedValueOnce({
+      hasDecision: true,
+      shouldAllow: true,
+    });
+    vi.spyOn(core, 'firePostToolUseHook').mockResolvedValueOnce({
+      shouldStop: false,
+    });
+    await (session as unknown as ToolCallInternals).runToolCalls(
+      new AbortController().signal,
+      'prompt-acp-permallow-1',
+      [{ id: 'call-acp-permallow-1', name: 'write_hook_tool', args: {} }],
+    );
+    expect(endToolSpanSpy).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        success: true,
+        approvalOutcome: 'proceed_once',
+        approvalSource: 'hook',
+      }),
+    );
+  });
 });

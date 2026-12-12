@@ -75,8 +75,18 @@ vi.mock('@opentelemetry/api', async () => {
 
 import type { Config } from '../config/config.js';
 import { ApprovalMode } from '../config/config.js';
-import { CoreToolScheduler } from './coreToolScheduler.js';
+import { CoreToolScheduler, type ToolCall } from './coreToolScheduler.js';
 import { DiscoveredMCPTool } from '../tools/mcp-tool.js';
+import { ToolNames } from '../tools/tool-names.js';
+import {
+  ToolConfirmationOutcome,
+  type AnyDeclarativeTool,
+} from '../tools/tools.js';
+import { MockTool } from '../test-utils/mock-tool.js';
+import {
+  MessageBusType,
+  type HookExecutionResponse,
+} from '../confirmation-bus/types.js';
 import { clearSessionTracingForTesting } from '../telemetry/session-tracing.js';
 
 function createMcpTool(serverName: string, serverToolName: string) {
@@ -100,10 +110,14 @@ function createMcpTool(serverName: string, serverToolName: string) {
 }
 
 function createSchedulerConfig(options: {
-  tools?: Map<string, DiscoveredMCPTool>;
+  tools?: Map<string, AnyDeclarativeTool>;
   mcpIdentities?: Map<string, { serverName: string; serverToolName: string }>;
   isToolEnabled?: (name: string) => Promise<boolean>;
   approvalMode?: ApprovalMode;
+  ideMode?: boolean;
+  messageBus?: {
+    request: (request: { eventName: string }) => Promise<HookExecutionResponse>;
+  };
 }): Config {
   const tools = options.tools ?? new Map();
   const mcpIdentities = options.mcpIdentities ?? new Map();
@@ -121,23 +135,40 @@ function createSchedulerConfig(options: {
         isToolDisabledByCoreToolsAllowList: vi.fn(() => false),
       }
     : undefined;
+  const hooksEnabled = options.messageBus !== undefined;
   return {
     getSessionId: () => 'sess-core-1',
     getTargetDir: () => process.cwd(),
+    getCwd: () => process.cwd(),
+    getModel: () => 'test-model',
+    getLlmClient: () => null,
     getShellExecutionConfig: () => ({}),
     getToolRegistry: () => toolRegistry,
     getPermissionManager: () => permissionManager,
+    getOnPersistPermissionRule: () => undefined,
     getApprovalMode: () => options.approvalMode ?? ApprovalMode.YOLO,
-    getDisableAllHooks: () => true,
-    hasHooksForEvent: () => false,
-    getMessageBus: () => undefined,
-    isInteractive: () => false,
+    setApprovalMode: vi.fn(),
+    getDisableAllHooks: () => !hooksEnabled,
+    hasHooksForEvent: () => hooksEnabled,
+    getMessageBus: () => options.messageBus,
+    getHookSystem: () => undefined,
+    isInteractive: () => true,
+    getIdeMode: () => options.ideMode ?? false,
     getExperimentalZedIntegration: () => false,
     getShouldAvoidPermissionPrompts: () => false,
     getSdkMode: () => false,
     getUsageStatisticsEnabled: () => false,
     getTelemetryIncludeSensitiveSpanAttributes: () => false,
     getTelemetrySensitiveSpanAttributeMaxLength: () => 4096,
+    getTruncateToolOutputThreshold: () => 40_000,
+    getTruncateToolOutputLines: () => 1_000,
+    getToolOutputBatchBudget: () => Number.POSITIVE_INFINITY,
+    getToolResultBytesWritten: () => 0,
+    trackToolResultBytes: vi.fn(),
+    storage: {
+      getProjectTempDir: () => '/tmp',
+      getToolResultsDir: () => '/tmp/tool-results',
+    },
     getChatRecordingService: () => undefined,
     getToolMode: () => undefined,
     getPermissionsDeny: () => undefined,
@@ -277,5 +308,298 @@ describe('CoreToolScheduler tool span correlation and metadata', () => {
       'tool.failure_kind': 'tool_exception',
       success: false,
     });
+  });
+
+  it.each([
+    {
+      outcome: ToolConfirmationOutcome.ProceedOnce,
+      expectedOutcome: 'proceed_once',
+      expectedDecision: 'proceed_once',
+      ideMode: false,
+      expectedSource: 'cli',
+      cancelled: false,
+    },
+    {
+      outcome: ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault,
+      expectedOutcome: 'proceed_once',
+      expectedDecision: 'proceed_once',
+      ideMode: false,
+      expectedSource: 'cli',
+      cancelled: false,
+    },
+    {
+      outcome: ToolConfirmationOutcome.RestorePrevious,
+      expectedOutcome: 'proceed_once',
+      expectedDecision: 'proceed_once',
+      ideMode: true,
+      expectedSource: 'ide',
+      cancelled: false,
+    },
+    {
+      outcome: ToolConfirmationOutcome.ProceedAlways,
+      expectedOutcome: 'proceed_always',
+      expectedDecision: 'proceed_always',
+      ideMode: false,
+      expectedSource: 'cli',
+      cancelled: false,
+    },
+    {
+      outcome: ToolConfirmationOutcome.ProceedAlwaysServer,
+      expectedOutcome: 'proceed_always',
+      expectedDecision: 'proceed_always',
+      ideMode: true,
+      expectedSource: 'ide',
+      cancelled: false,
+    },
+    {
+      outcome: ToolConfirmationOutcome.Cancel,
+      expectedOutcome: 'cancel',
+      expectedDecision: 'cancel',
+      ideMode: false,
+      expectedSource: 'cli',
+      cancelled: true,
+    },
+  ])(
+    'maps confirmation outcome $outcome (ideMode=$ideMode) consistently on tool and blocked spans',
+    async ({
+      outcome,
+      expectedOutcome,
+      expectedDecision,
+      ideMode,
+      expectedSource,
+      cancelled,
+    }) => {
+      const tool = new MockTool({
+        name: 'confirm_tool',
+        getDefaultPermission: async () => 'ask',
+        getConfirmationDetails: vi.fn().mockResolvedValue({
+          type: 'info',
+          title: 'Confirm',
+          prompt: 'Allow?',
+          onConfirm: vi.fn().mockResolvedValue(undefined),
+        }),
+        execute: vi.fn().mockResolvedValue({
+          llmContent: 'done',
+          returnDisplay: 'done',
+        }),
+      });
+      const config = createSchedulerConfig({
+        tools: new Map([[tool.name, tool]]),
+        approvalMode: ApprovalMode.DEFAULT,
+        ideMode,
+      });
+      let confirmed = false;
+      let finishBatch!: () => void;
+      const done = new Promise<void>((resolve) => {
+        finishBatch = resolve;
+      });
+      const scheduler = new CoreToolScheduler({
+        config,
+        getPreferredEditor: () => undefined,
+        onEditorClose: () => {},
+        onToolCallsUpdate: (calls: ToolCall[]) => {
+          const waiting = calls.find((c) => c.status === 'awaiting_approval');
+          if (waiting && waiting.status === 'awaiting_approval' && !confirmed) {
+            confirmed = true;
+            void waiting.confirmationDetails.onConfirm(outcome);
+          }
+        },
+        onAllToolCallsComplete: async () => {
+          finishBatch();
+        },
+      });
+
+      await scheduler.schedule(
+        {
+          callId: `call-confirm-${outcome}`,
+          name: tool.name,
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'prompt-confirm-1',
+        },
+        new AbortController().signal,
+      );
+      await done;
+
+      const toolSpan = mockSpans.find(
+        (s) =>
+          s.name === 'qwen-code.tool' &&
+          s.attributes['tool.call_id'] === `call-confirm-${outcome}`,
+      );
+      const blockedSpan = mockSpans.find(
+        (s) => s.name === 'qwen-code.tool.blocked_on_user',
+      );
+      expect(blockedSpan?.ended).toBe(true);
+      expect(blockedSpan?.attributes).toMatchObject({
+        decision: expectedDecision,
+        source: expectedSource,
+      });
+      expect(toolSpan?.ended).toBe(true);
+      expect(toolSpan?.attributes).toMatchObject({
+        'tool.approval.outcome': expectedOutcome,
+        'tool.approval.source': expectedSource,
+        ...(cancelled
+          ? { 'tool.failure_kind': 'cancelled', success: false }
+          : { success: true }),
+      });
+    },
+  );
+
+  it('records hook approval source for PreToolUse block and PermissionRequest allow/deny', async () => {
+    const tool = new MockTool({
+      name: 'hooked_tool',
+      getDefaultPermission: async () => 'ask',
+      getConfirmationDetails: vi.fn().mockResolvedValue({
+        type: 'info',
+        title: 'Confirm',
+        prompt: 'Allow?',
+        onConfirm: vi.fn().mockResolvedValue(undefined),
+      }),
+      execute: vi.fn().mockResolvedValue({
+        llmContent: 'ok',
+        returnDisplay: 'ok',
+      }),
+    });
+
+    const runWithHook = async (
+      callId: string,
+      respond: (eventName: string) => Record<string, unknown>,
+    ) => {
+      const config = createSchedulerConfig({
+        tools: new Map([[tool.name, tool]]),
+        approvalMode: ApprovalMode.DEFAULT,
+        messageBus: {
+          request: vi.fn(
+            async (req: {
+              eventName: string;
+            }): Promise<HookExecutionResponse> => ({
+              type: MessageBusType.HOOK_EXECUTION_RESPONSE,
+              correlationId: `${req.eventName}-1`,
+              success: true,
+              output: respond(req.eventName),
+            }),
+          ),
+        },
+      });
+      const scheduler = new CoreToolScheduler({
+        config,
+        getPreferredEditor: () => undefined,
+        onEditorClose: () => {},
+      });
+      await scheduler.schedule(
+        {
+          callId,
+          name: tool.name,
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'prompt-hook-1',
+        },
+        new AbortController().signal,
+      );
+      return mockSpans.find(
+        (s) =>
+          s.name === 'qwen-code.tool' &&
+          s.attributes['tool.call_id'] === callId,
+      );
+    };
+
+    const preBlocked = await runWithHook('call-pre-block', (ev) =>
+      ev === 'PreToolUse'
+        ? { decision: 'block', reason: 'blocked by pre hook' }
+        : { decision: 'allow' },
+    );
+    expect(preBlocked?.attributes).toMatchObject({
+      'tool.approval.outcome': 'denied',
+      'tool.approval.source': 'hook',
+      'tool.failure_kind': 'pre_hook_blocked',
+      success: false,
+    });
+
+    const permAllowed = await runWithHook('call-perm-allow', (ev) =>
+      ev === 'PermissionRequest'
+        ? { hookSpecificOutput: { decision: { behavior: 'allow' } } }
+        : { decision: 'allow' },
+    );
+    expect(permAllowed?.attributes).toMatchObject({
+      'tool.approval.outcome': 'proceed_once',
+      'tool.approval.source': 'hook',
+      success: true,
+    });
+
+    const permDenied = await runWithHook('call-perm-deny', (ev) =>
+      ev === 'PermissionRequest'
+        ? {
+            hookSpecificOutput: {
+              decision: { behavior: 'deny', message: 'denied by perm hook' },
+            },
+          }
+        : { decision: 'allow' },
+    );
+    expect(permDenied?.attributes).toMatchObject({
+      'tool.approval.outcome': 'denied',
+      'tool.approval.source': 'hook',
+      'tool.failure_kind': 'permission_hook_denied',
+      success: false,
+    });
+  });
+
+  it('stamps plan_mode_blocked without approval outcome on enter_plan_mode sibling skips', async () => {
+    const enterPlan = new MockTool({
+      name: ToolNames.ENTER_PLAN_MODE,
+      execute: vi.fn().mockResolvedValue({
+        llmContent: 'Entered plan mode',
+        returnDisplay: 'Entered plan mode',
+      }),
+    });
+    const siblingWrite = new MockTool({
+      name: ToolNames.WRITE_FILE,
+      execute: vi.fn(),
+    });
+    const config = createSchedulerConfig({
+      tools: new Map([
+        [enterPlan.name, enterPlan],
+        [siblingWrite.name, siblingWrite],
+      ]),
+      approvalMode: ApprovalMode.YOLO,
+    });
+    const scheduler = new CoreToolScheduler({
+      config,
+      getPreferredEditor: () => undefined,
+      onEditorClose: () => {},
+    });
+
+    await scheduler.schedule(
+      [
+        {
+          callId: 'call-enter-plan',
+          name: ToolNames.ENTER_PLAN_MODE,
+          args: {},
+          isClientInitiated: false,
+          prompt_id: 'prompt-plan-sibling-1',
+        },
+        {
+          callId: 'call-sibling-write',
+          name: ToolNames.WRITE_FILE,
+          args: { file_path: 'a.txt', content: 'hi' },
+          isClientInitiated: false,
+          prompt_id: 'prompt-plan-sibling-1',
+        },
+      ],
+      new AbortController().signal,
+    );
+
+    const siblingSpan = mockSpans.find(
+      (s) =>
+        s.name === 'qwen-code.tool' &&
+        s.attributes['tool.call_id'] === 'call-sibling-write',
+    );
+    expect(siblingSpan?.ended).toBe(true);
+    expect(siblingSpan?.attributes).toMatchObject({
+      'qwen-code.prompt_id': 'prompt-plan-sibling-1',
+      'tool.failure_kind': 'plan_mode_blocked',
+      'error.type': 'plan_mode_blocked',
+      success: false,
+    });
+    expect(siblingSpan?.attributes['tool.approval.outcome']).toBeUndefined();
   });
 });

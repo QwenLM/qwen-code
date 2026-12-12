@@ -40,16 +40,17 @@
 ### 3.1 Core `session-tracing.ts` 契约
 
 1. **Prompt ID 解析与继承**：
-   - `qwen-code.prompt_id` 优先取显式 `promptId`（或 `attrs['qwen-code.prompt_id']`），否则依次回退至父 `SpanContext` 属性（`qwen-code.prompt_id`、子 Agent 下的 `qwen-code.subagent.invoking_request_id`，以及 `interactionParentCtx['qwen-code.prompt_id']`）。
+   - `qwen-code.prompt_id` 优先取显式 `promptId`，否则依次回退至父 `SpanContext` 属性（`qwen-code.prompt_id`、子 Agent 下的 `qwen-code.subagent.invoking_request_id`，以及 `interactionParentCtx['qwen-code.prompt_id']`）。
    - 在 `qwen-code.tool`、`qwen-code.tool.execution`（`StartToolExecutionSpanOptions` 支持可选 `promptId`）与 `qwen-code.tool.blocked_on_user`（attrs 支持可选 `prompt_id`）上写入 `qwen-code.prompt_id`。
    - 将 `qwen-code.prompt_id` 保存到 `SpanContext.attributes`，即使外层 interaction span 已结束，嵌套工具与执行/阻塞子 span 仍可稳定继承。
 
-2. **结构化审批元数据**：
+2. **结构化审批与失败元数据**：
    - 新增闭集类型：
      - `ToolApprovalOutcome`：`'proceed_once' | 'proceed_always' | 'auto_approved' | 'modify' | 'cancel' | 'denied' | 'expired' | 'parked' | 'aborted' | 'error'`
      - `ToolApprovalSource`：`ToolBlockedSource | 'policy'`（`'cli' | 'ide' | 'user' | 'hook' | 'auto' | 'policy' | 'system'`）
+     - `ToolFailureKind`：由 `packages/core/src/telemetry/constants.ts` 中 `TOOL_FAILURE_KIND_*` 常量构成的闭集联合类型。
    - 新增 `setToolSpanApproval(span, outcome, source?)`，写入 `tool.approval.outcome` 与可选 `tool.approval.source`。
-   - 扩展 `endToolSpan` 的 `ToolSpanMetadata`，新增可选 `failureKind`、`errorType`、`approvalOutcome`、`approvalSource`：
+   - 扩展 `endToolSpan` 的 `ToolSpanMetadata`，新增可选 `failureKind`（`ToolFailureKind`）、`errorType`（`string`）、`approvalOutcome`、`approvalSource`：
      - 非取消失败且提供 `failureKind` 时，写入 `tool.failure_kind = failureKind` 且 `error.type = errorType ?? failureKind`。
      - 提供 `approvalOutcome` 时，写入 `tool.approval.outcome`（及可选 `tool.approval.source`）。
    - 保持 parked 等待语义不变：Hosted 审批挂起时 `qwen-code.tool.blocked_on_user` 记录 `decision: 'parked', source: 'system'`，`qwen-code.tool` 仍以无终态结果结束（`endToolSpan(span)`）。
@@ -59,20 +60,20 @@
 
 ### 3.2 Hosted Harness（`hosted-workspace-tool-tracing.ts`、`hosted-workspace-tool-turn.ts`）
 
-- `HostedToolSpanTracker.ensureToolSpan` 写入 `tool.call_id`、`gen_ai.tool.call.id`（`providerCallId ?? callId`）、可选 `tool.parent_call_id` / `tool.source`、`tool.type` 及 MCP 身份（`mcp.server.name`、`mcp.tool.name`），同时覆盖新批次与恢复批次。
-- 在 `HostedToolSpanTracker` 上新增 `recordApproval(callId, outcome, source?)`：若 span 已打开则立即写入，否则暂存至 `ensureToolSpan` 打开时写入，避免自动放行的调用过早开 span 或在前序兄弟调用 park 时泄漏未结束 span。
-- 覆盖所有 Hosted 审批决策点：策略拒绝（`'denied'`, `'policy'`）、PreToolUse/PermissionRequest hook 拦截（`'denied'`, `'hook'`）、auto 分类器拦截（`'denied'`, `'auto'`）、超时/未响应（`'expired'`, `'system'`）、`runApprovalWait` / `ask` 的人工/自动结果（`'proceed_once'`/`'auto_approved'`/`'cancel'`/`'expired'`/`'aborted'`），以及自动放行路径（`'auto_approved'`, `'policy'`/`'hook'`/`'auto'`）。
-- 确保所有未启动终态调用均产出 `qwen-code.tool` span：`refuseBatch`、整批拒绝、单条拒绝与 `finishUnstartedCall` 均传入 `call` 与元数据，先 `ensureToolSpan` 再以准确的 `failureKind`、`approvalOutcome`、`approvalSource` 和 `cancelled` 状态结束 span。
+- `HostedToolSpanTracker.ensureToolSpan` 写入 `tool.call_id`、`gen_ai.tool.call.id`（`providerCallId ?? callId`）、可选 `tool.parent_call_id` / `tool.source`、`tool.type` 及 MCP 身份（`mcp.server.name`、`mcp.tool.name`），同时覆盖新批次、恢复批次以及计划模式拒绝的 MCP 批次（在计划模式拒绝覆写 `input` 前即从 `mcpInput` 提取 `spanMeta`）。
+- 在 `HostedToolSpanTracker` 上新增 `recordApproval(callId, outcome, source?, failureKind?)` 及语义辅助方法（`recordHookBlock`、`recordPermissionDeny`、`recordAskOutcome`）：若 span 已打开则立即写入，否则暂存至 `ensureToolSpan` 打开时写入，避免自动放行的调用过早开 span 或在前序兄弟调用 park 时泄漏未结束 span。
+- 覆盖所有 Hosted 审批决策点：策略拒绝（`'denied'`, `'policy'`）、PreToolUse/PermissionRequest hook 拦截（`'denied'`, `'hook'`）、无审批策略时的 PreToolUse `ask`（`'denied'`, `'policy'`, `'non_interactive_denied'`）、auto 分类器拦截（`'denied'`, `'auto'`）、超时/未响应含命令阶段审批超时（`'expired'`, `'system'`, `'permission_denied'`）、`runApprovalWait` / `ask` 的人工/自动结果（`'proceed_once'`/`'auto_approved'`/`'cancel'`/`'expired'`/`'aborted'`），以及自动放行路径（`'auto_approved'`, `'policy'`/`'hook'`/`'auto'`）。
+- 确保所有未启动终态调用均产出 `qwen-code.tool` span，并在 `refuseBatch` 中保留已缓冲的 hook 归因：`refuseBatch`、整批拒绝、单条拒绝与 `finishUnstartedCall` 经由 `finishRefusedBatch` / `finishRefusedRequest` / `finishUnstartedCall` 先 `ensureToolSpan` 再以准确的 `failureKind`、`approvalOutcome`、`approvalSource` 和 `cancelled` 状态结束 span。
 
 ### 3.3 `CoreToolScheduler` 与 ACP `Session` 对齐
 
-- **`packages/core/src/core/coreToolScheduler.ts`**：
+- **`packages/core/src/core/coreToolScheduler.ts` + `tool-span-helpers.ts`**：
   - 允许 `openToolSpan` 接受可选 `tool`（覆盖注册表查找前即被拒的调用），从 `DiscoveredMCPTool` 或 `toolRegistry.getMcpToolIdentity(canonicalName)` 填充 `tool.type`、`mcp.server.name`、`mcp.tool.name`。
-  - 对 `prepareToolCall` / `finishToolCall` 中早退失败、被拒、取消的调用补齐 tool span 并终结，同时记录已在 `applyPreToolUse` 中终结的 callId 防止重复创建 span。
-  - 在 `setToolCallOutcome`、`finalizeBlockedSpan`、`applyPreToolUse` 拦截与各类策略/计划/非交互/后台拒绝分支向 `toolSpan` 写入 `tool.approval.outcome` / `tool.approval.source`。
-- **`packages/cli/src/acp-integration/session/Session.ts`**：
+  - 对 `prepareToolCall` / `finishToolCall` 中早退失败、被拒、取消的调用补齐 tool span 并终结，同时记录已在 `applyPreToolUse` 中终结的 callId 防止重复创建 span；`enter_plan_mode` 同批兄弟调用跳过记为 `plan_mode_blocked` 且不附带审批拒绝结果。
+  - 在 `setToolCallOutcome`、`finalizeBlockedSpan`（将 `ProceedOnce`、`ProceedOnceAndSwitchToDefault`、`RestorePrevious` 统一映射为 `'proceed_once'`）、`applyPreToolUse` 拦截与各类策略/计划/非交互/后台拒绝分支向 `toolSpan` 与 `qwen-code.tool.blocked_on_user` 写入一致的 `tool.approval.outcome` / `tool.approval.source`。
+- **`packages/cli/src/acp-integration/session/Session.ts` + `session-tool-span.ts`**：
   - 在 `startToolSpan` 上补全 `tool.type`、`mcp.server.name`、`mcp.tool.name`。
-  - 当 `earlyErrorResponse` 在工具解析前触发（`TOOL_NOT_REGISTERED`、`CodeModeOnly` 拒绝、禁用 `tool_call` 桥接、前置取消等）时产出并终结 `qwen-code.tool` span。
+  - 当 `earlyErrorResponse` 在工具解析前触发（`TOOL_NOT_REGISTERED`、`CodeModeOnly` 拒绝、禁用 `tool_call` 桥接、前置取消等）时产出并终结 `qwen-code.tool` span；并将 `UNHANDLED_EXCEPTION` 映射为 `tool_exception`、`EXECUTION_TIMEOUT` 映射为 `timeout`、`PostToolUse` 中止映射为 `post_hook_stopped` 同时保留原有审批结果。
   - 在自动放行、策略/hook/计划拒绝与用户确认分支记录 `tool.approval.outcome` / `tool.approval.source` 及 `failureKind`。
 
 ## 4. 约束与风险
@@ -83,8 +84,10 @@
 
 ## 5. 验证计划与验收标准
 
-- `npm run build && npm run typecheck` 全部通过。
+- `npm run build && npm run typecheck` 与 `node scripts/ts-file-size-ratchet.mjs` 全部通过。
 - 单元测试覆盖：
-  - `session-tracing.tool-metadata.test.ts` 与 `session-tracing.test.ts`：`tool`、`tool.execution`、`tool.blocked_on_user` 上的 `qwen-code.prompt_id`（显式、无 interaction 父 span 独立调用、嵌套工具、子 Agent 上下文）；`setToolSpanApproval` 与 `endToolSpan` 的 `failureKind` / `approvalOutcome` / `approvalSource`。
-  - `hosted-workspace-tool-tracing.test.ts` 与 `hosted-harness-telemetry.test.ts`：完成的 Hosted MCP 调用包含 `qwen-code.prompt_id`、`tool.call_id`、`gen_ai.tool.call.id`、`tool.type='mcp'`、`mcp.server.name`、`mcp.tool.name`；无结果注入事件的拒绝/失败调用仍产出带 `qwen-code.prompt_id`、`tool.call_id`、`tool.failure_kind`、`tool.approval.outcome` 的 `qwen-code.tool` span；审批等待结果同步写入 `qwen-code.tool`，保持 parked 行为并区分已放行后的配额拒绝（`tool_error`）与权限拒绝（`permission_denied`）。
-  - `core-tool-scheduler-span-metadata.test.ts`、`coreToolScheduler.test.ts`、`session-tool-span-metadata.test.ts` 与 `session-tools.test.ts`：早退拒绝/未知工具 span、MCP 元数据、嵌套 `parent_call_id` + `prompt_id` 以及审批结果。
+  - `session-tracing.tool-metadata.test.ts`（及现有 `session-tracing.test.ts` 回归验证）：`tool`、`tool.execution`、`tool.blocked_on_user` 上的 `qwen-code.prompt_id`（无 interaction 父 span 独立调用、嵌套工具/执行/阻塞继承、子 Agent `invoking_request_id` 继承）；`setToolSpanApproval`、`endToolSpan` 的 `failureKind` / 显式 `errorType` 覆盖 / `approvalOutcome` / `approvalSource` 与取消 span 的 UNSET 状态。
+  - `hosted-workspace-tool-tracing.test.ts`：tracker 侧完成的 MCP span 元数据（`qwen-code.prompt_id`、`tool.call_id`、`gen_ai.tool.call.id`、`tool.parent_call_id`、`tool.source`、`tool.type='mcp'`、`mcp.server.name`、`mcp.tool.name`）、`runExecution` 抛异常（`tool_exception`）、命令阶段审批超时（`expired` / `system` / `permission_denied`）、未启动拒绝/取消调用与已放行配额拒绝（`tool_error`）；turn 侧 `HostedWorkspaceToolTurn` 校验拒绝、策略拒绝、计划模式下哈希 MCP 调用保留 `mcp.server.name`/`mcp.tool.name`、`refuseBatch` 在非法 Unicode 兄弟调用下保留 PreToolUse hook 归因，以及无审批策略时 PreToolUse `ask` 记为 `policy` / `non_interactive_denied`。
+  - `hosted-harness-telemetry.test.ts`：端到端 Hosted turn 审批等待（`qwen-code.tool.blocked_on_user`）、parked 行为，以及 `qwen-code.tool` 上的 `qwen-code.prompt_id` / `tool.approval.outcome`。
+  - `core-tool-scheduler-span-metadata.test.ts`（及现有 `coreToolScheduler.test.ts` 回归验证）：完成的 MCP tool span 与嵌套 `parent_call_id` + `prompt_id`、早退 L1 拒绝 MCP 与未知工具 span、`cli`/`ide` 来源下的确认结果映射表（`ProceedOnce`、`ProceedOnceAndSwitchToDefault`、`RestorePrevious`、`ProceedAlways`、`ProceedAlwaysServer`、`Cancel`）、PreToolUse 拦截与 PermissionRequest 放行/拒绝的 hook 来源，以及 `enter_plan_mode` 同批兄弟跳过（`plan_mode_blocked`）。
+  - `session-tool-span-metadata.test.ts`（及现有 `session-tools.test.ts` 回归验证）：未知工具早退 span、MCP 身份与审批结果、L1 禁用工具拒绝、抛异常 `tool_exception`、`PostToolUse` 中止（`post_hook_stopped` 并保留审批结果），以及 PreToolUse 拦截与 PermissionRequest 放行的 hook 来源。

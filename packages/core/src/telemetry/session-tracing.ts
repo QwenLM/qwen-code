@@ -27,7 +27,9 @@ import {
   SPAN_TOOL_EXECUTION,
   TOOL_FAILURE_KIND_ATTRIBUTE,
   TOOL_FAILURE_KIND_CANCELLED,
+  type ToolFailureKind,
 } from './constants.js';
+export type { ToolFailureKind };
 import { ApiRequestPhase, recordApiRequestBreakdown } from './metrics.js';
 import { isTelemetrySdkInitialized } from './sdk.js';
 import {
@@ -195,7 +197,7 @@ export interface ToolSpanMetadata {
   success?: boolean;
   error?: string;
   cancelled?: boolean;
-  failureKind?: string;
+  failureKind?: ToolFailureKind;
   errorType?: string;
   approvalOutcome?: ToolApprovalOutcome;
   approvalSource?: ToolApprovalSource;
@@ -1122,12 +1124,7 @@ export function startToolSpan(
   try {
     // Prefer subagentContext over interactionContext (see startLLMRequestSpan
     // for rationale; wenshao @ #4410).
-    const explicitPromptId =
-      promptId ??
-      (typeof attrs?.['qwen-code.prompt_id'] === 'string'
-        ? attrs['qwen-code.prompt_id']
-        : undefined);
-    const interactionParentCtx = getInteractionContext(explicitPromptId);
+    const interactionParentCtx = getInteractionContext(promptId);
     touchInteractionContext(interactionParentCtx);
     const parentCtx =
       subagentContext.getStore() ??
@@ -1137,10 +1134,10 @@ export function startToolSpan(
     const ctx = resolveGenAiParentContext(parentCtx);
 
     const sessionId = resolveSessionId(parentCtx, undefined, ctx);
-    const userId = resolveGenAiUserId(parentCtx, explicitPromptId);
+    const userId = resolveGenAiUserId(parentCtx, promptId);
     const resolvedPromptId = resolvePromptId(
       parentCtx,
-      explicitPromptId,
+      promptId,
       interactionParentCtx,
     );
     const agentName = (subagentContext.getStore() ?? interactionParentCtx)

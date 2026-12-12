@@ -15,8 +15,13 @@ import {
   addToolCallResultAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import {
+  TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+  TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
   TOOL_FAILURE_KIND_TOOL_ERROR,
   TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+  type ToolFailureKind,
 } from '@qwen-code/qwen-code-core/telemetry/constants.js';
 import {
   endSubagentSpan,
@@ -76,6 +81,39 @@ export interface HostedToolSpanMeta {
   mcpToolName?: string;
 }
 
+export function extractHostedMcpSpanMeta(
+  input: { serverId?: unknown; request?: unknown } | undefined,
+): HostedToolSpanMeta | undefined {
+  if (!input) return undefined;
+  const serverId = input.serverId;
+  const rawRequest = input.request as { name?: unknown } | undefined;
+  const toolName = rawRequest?.name;
+  return {
+    toolType: 'mcp',
+    ...(typeof serverId === 'string' && serverId
+      ? { mcpServerName: serverId }
+      : {}),
+    ...(typeof toolName === 'string' && toolName
+      ? { mcpToolName: toolName }
+      : {}),
+  };
+}
+
+export function resolveHostedToolSpanMeta(
+  request:
+    | {
+        mcp?: boolean;
+        spanMeta?: HostedToolSpanMeta;
+        input?: Record<string, unknown>;
+      }
+    | undefined,
+): HostedToolSpanMeta | undefined {
+  if (!request) return undefined;
+  if (request.spanMeta) return request.spanMeta;
+  if (!request.mcp) return undefined;
+  return extractHostedMcpSpanMeta(request.input) ?? { toolType: 'mcp' };
+}
+
 export type HostedTrackedToolCall = Pick<
   ToolCallRequestInfo,
   'name' | 'callId'
@@ -94,7 +132,7 @@ export class HostedToolSpanTracker {
     {
       outcome: ToolApprovalOutcome;
       source?: ToolApprovalSource;
-      failureKind?: string;
+      failureKind?: ToolFailureKind;
     }
   >();
   private blockedSpan?: Span;
@@ -110,7 +148,7 @@ export class HostedToolSpanTracker {
     callId: string,
     outcome: ToolApprovalOutcome,
     source?: ToolApprovalSource,
-    failureKind?: string,
+    failureKind?: ToolFailureKind,
   ): void {
     const existing = this.activeToolSpans.get(callId);
     if (existing) {
@@ -127,6 +165,65 @@ export class HostedToolSpanTracker {
       source,
       ...(failureKind !== undefined ? { failureKind } : {}),
     });
+  }
+
+  recordHookBlock(
+    callId: string,
+    kind: 'pre' | 'permission' | 'no_policy',
+  ): void {
+    if (kind === 'pre') {
+      this.recordApproval(
+        callId,
+        'denied',
+        'hook',
+        TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
+      );
+      return;
+    }
+    if (kind === 'permission') {
+      this.recordApproval(
+        callId,
+        'denied',
+        'hook',
+        TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+      );
+      return;
+    }
+    this.recordApproval(
+      callId,
+      'denied',
+      'policy',
+      TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+    );
+  }
+
+  recordPermissionDeny(
+    callId: string,
+    source: ToolApprovalSource,
+    outcome: ToolApprovalOutcome = 'denied',
+  ): void {
+    this.recordApproval(
+      callId,
+      outcome,
+      source,
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+    );
+  }
+
+  recordAskOutcome(
+    callId: string,
+    actionState: ManagedSessionAction['state'],
+    allowed: boolean,
+  ): void {
+    if (actionState === 'decided') {
+      if (!allowed) this.recordPermissionDeny(callId, 'user', 'cancel');
+      return;
+    }
+    if (actionState === 'expired') {
+      this.recordPermissionDeny(callId, 'system', 'expired');
+      return;
+    }
+    this.recordApproval(callId, 'aborted', 'system');
   }
 
   ensureToolSpan(call: HostedTrackedToolCall, meta?: HostedToolSpanMeta): Span {
@@ -208,6 +305,64 @@ export class HostedToolSpanTracker {
   ): void {
     this.ensureToolSpan(call, meta);
     this.finishToolSpan(call.callId, metadata);
+  }
+
+  finishRefusedRequest(
+    request: {
+      call: HostedTrackedToolCall;
+      mcp?: boolean;
+      spanMeta?: HostedToolSpanMeta;
+      input?: Record<string, unknown>;
+    },
+    error: string | undefined,
+    cancelled: boolean,
+  ): void {
+    this.finishCall(
+      request.call,
+      { success: false, cancelled, error },
+      resolveHostedToolSpanMeta(request),
+    );
+  }
+
+  finishRefusedBatch(
+    calls: readonly HostedTrackedToolCall[],
+    errors: ReadonlyArray<string | undefined>,
+    admissions: ReadonlyArray<'invalid' | 'denied'>,
+    cancelledReason: string,
+    prepared?: ReadonlyArray<{
+      mcp?: boolean;
+      spanMeta?: HostedToolSpanMeta;
+      input?: Record<string, unknown>;
+    }>,
+  ): void {
+    for (const [index, call] of calls.entries()) {
+      const reason = errors[index];
+      const isCancelled = reason === cancelledReason;
+      const admission = reason === undefined ? 'unknown' : admissions[index];
+      const hasBuffered = this.pendingApprovals.has(call.callId);
+      this.finishCall(
+        call,
+        {
+          success: false,
+          cancelled: isCancelled,
+          error:
+            reason ??
+            'This tool was not executed because another call in the batch has invalid arguments. Retry the batch with corrected arguments.',
+          ...(isCancelled
+            ? { approvalOutcome: 'aborted', approvalSource: 'system' }
+            : hasBuffered
+              ? {}
+              : admission === 'denied'
+                ? {
+                    failureKind: TOOL_FAILURE_KIND_PERMISSION_DENIED,
+                    approvalOutcome: 'denied',
+                    approvalSource: 'policy',
+                  }
+                : { failureKind: TOOL_FAILURE_KIND_TOOL_ERROR }),
+        },
+        resolveHostedToolSpanMeta(prepared?.[index]),
+      );
+    }
   }
 
   finishUnstartedCall(
@@ -359,11 +514,8 @@ export class HostedToolSpanTracker {
           success,
           cancelled: isCancelled,
           ...(errorText ? { error: errorText } : {}),
-          ...(!success && !isCancelled
-            ? {
-                failureKind: TOOL_FAILURE_KIND_TOOL_ERROR,
-                ...(runtimeErrorType ? { errorType: runtimeErrorType } : {}),
-              }
+          ...(!success && !isCancelled && runtimeErrorType
+            ? { errorType: runtimeErrorType }
             : {}),
         });
       }
