@@ -349,8 +349,14 @@ describe('mobile pending draft handoff across workspace switches', () => {
     mockTouchDevice();
     const mounted = await mount({ atWorkspaceCwd: '/work/a' });
     typeText('investigate flaky test');
-    // Still inside the 2s debounce window — not flushed to localStorage yet.
-    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+    // Flush the source slot to localStorage before the carry so the cleanup
+    // assertion below is load-bearing rather than asserting null stayed null.
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBe(
+      'investigate flaky test',
+    );
 
     await act(async () => {
       await latest!.handle.carryDraftToWorkspace?.('/work/b');
@@ -475,8 +481,10 @@ describe('mobile pending draft handoff across workspace switches', () => {
     expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
   });
 
-  it('carries an attachment-only draft to the target workspace', async () => {
+  it('carries an attachment-only draft to the target workspace and clears the source attachment record', async () => {
     mockTouchDevice();
+    const fake = createFakeIndexedDB();
+    vi.stubGlobal('indexedDB', fake.factory);
     const mounted = await mount({ atWorkspaceCwd: '/work/a' });
     // An oversized paste folds into a file, leaving the editor text empty —
     // the carry then has to move the attachment, not just text.
@@ -498,6 +506,11 @@ describe('mobile pending draft handoff across workspace switches', () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
+    // Source attachment record must exist before carry so post-carry removal is
+    // non-vacuous.
+    expect(fake.stores.get('attachments')?.has(pendingKey('/work/a'))).toBe(
+      true,
+    );
 
     await act(async () => {
       await latest!.handle.carryDraftToWorkspace?.('/work/b');
@@ -510,5 +523,11 @@ describe('mobile pending draft handoff across workspace switches', () => {
     expect(latest!.pastedFiles).toHaveLength(1);
     expect(latest!.pastedFiles[0].text).toBe(text);
     expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+    expect(fake.stores.get('attachments')?.has(pendingKey('/work/a'))).toBe(
+      false,
+    );
+    expect(fake.stores.get('attachments')?.has(pendingKey('/work/b'))).toBe(
+      true,
+    );
   });
 });

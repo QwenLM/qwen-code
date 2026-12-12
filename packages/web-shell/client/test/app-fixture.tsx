@@ -353,7 +353,7 @@ function activeGoalSnapshot(
 type ChatEditorTestProps = {
   slashArgumentCompleter?: import('../completions/slashCompletion').SlashArgumentCompleter;
   btwEnabled?: boolean;
-  contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   liveVoicePortalContainer?: HTMLElement | null;
   collapsedVoice?: import('../components/composer/CollapsedComposerBar').CollapsedComposerVoiceBridge;
@@ -450,6 +450,27 @@ type ChatEditorTestProps = {
     name?: string;
     slug?: string;
   }) => void;
+  activeContextMenu?: 'workspace' | 'git' | 'branch' | null;
+  onActiveContextMenuChange?: (
+    next:
+      | ('workspace' | 'git' | 'branch' | null)
+      | ((
+          current: 'workspace' | 'git' | 'branch' | null,
+        ) => 'workspace' | 'git' | 'branch' | null),
+  ) => void;
+  gitModeDraft?: {
+    selectedMode: 'current' | 'branch' | 'worktree';
+    branchName: string;
+  };
+  onGitModeDraftChange?: (
+    update: (current: {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    }) => {
+      selectedMode: 'current' | 'branch' | 'worktree';
+      branchName: string;
+    },
+  ) => void;
   gitBranch?: string;
   gitStatus?: DaemonWorkspaceGitStatus;
   gitWorktree?: boolean;

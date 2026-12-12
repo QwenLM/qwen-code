@@ -22,6 +22,7 @@ import {
 } from '../hooks/useIsTouchComposer';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
+import { getShadowAwareActiveElement } from '../utils/dom';
 import {
   deriveStatus,
   GitBranchChipContent,
@@ -131,14 +132,26 @@ export function GitModePopover({
   const { t } = useI18n();
   const [internalOpen, setInternalOpen] = useState(false);
   const open = openProp ?? internalOpen;
+  const openRef = useRef(open);
+  openRef.current = open;
+  const [tooltipOpen, setTooltipOpen] = useState(false);
+  const suppressTooltipRef = useRef(false);
+  const pointerDismissedRef = useRef(false);
+  const switchingToSiblingRef = useRef(false);
   const setOpen = useCallback(
     (value: boolean) => {
+      if (value) {
+        pointerDismissedRef.current = false;
+        switchingToSiblingRef.current = false;
+      }
+      openRef.current = value;
+      suppressTooltipRef.current = true;
+      setTooltipOpen(false);
       setInternalOpen(value);
       onOpenChange?.(value);
     },
     [onOpenChange],
   );
-  const [tooltipOpen, setTooltipOpen] = useState(false);
   const [internalSelectedMode, setInternalSelectedMode] = useState<
     'current' | 'branch' | 'worktree'
   >(intent.mode);
@@ -171,7 +184,10 @@ export function GitModePopover({
   useEffect(() => {
     if (!mobileSheet || !open) return;
     queueMicrotask(() => {
-      sheetBodyRef.current?.focus();
+      const body = sheetBodyRef.current;
+      if (!body) return;
+      const active = getShadowAwareActiveElement(body);
+      if (!active || !body.contains(active)) body.focus();
     });
   }, [mobileSheet, open]);
 
@@ -249,6 +265,7 @@ export function GitModePopover({
       type="button"
       className={`${styles.chip} ${isBranch ? styles.chipBranch : ''} ${isWorktree ? styles.chipWorktree : ''} ${compact ? styles.chipCompact : ''}`}
       data-web-shell-git-branch
+      data-web-shell-context-picker-trigger
       data-compact={compact ? 'true' : undefined}
       data-git-mode={intent.mode}
       data-detached={
@@ -259,6 +276,20 @@ export function GitModePopover({
         statusPhrases.length > 0 ? ` — ${statusPhrases.join(', ')}` : ''
       }`}
       {...touchDownGuard}
+      onPointerEnter={() => {
+        if (!openRef.current) {
+          suppressTooltipRef.current = false;
+        }
+      }}
+      onPointerLeave={() => {
+        setTooltipOpen(false);
+      }}
+      onBlur={() => {
+        if (!openRef.current) {
+          suppressTooltipRef.current = false;
+          setTooltipOpen(false);
+        }
+      }}
     >
       <GitBranchChipContent
         branch={chipLabel}
@@ -439,15 +470,19 @@ export function GitModePopover({
     <span className={styles.wrap}>
       {mobileSheet ? (
         <Drawer
+          modal={false}
           open={open}
-          onOpenChange={(next) => {
-            if (next) setTooltipOpen(false);
-            handleOpenChange(next);
-          }}
+          onOpenChange={handleOpenChange}
           shouldScaleBackground={false}
         >
           <TooltipProvider delayDuration={300}>
-            <Tooltip open={!open && tooltipOpen} onOpenChange={setTooltipOpen}>
+            <Tooltip
+              open={!open && tooltipOpen}
+              onOpenChange={(next) => {
+                if (next && (open || suppressTooltipRef.current)) return;
+                setTooltipOpen(next);
+              }}
+            >
               <TooltipTrigger asChild>
                 <DrawerTrigger ref={triggerRef} asChild>
                   {chipTrigger}
@@ -464,11 +499,82 @@ export function GitModePopover({
           <DrawerContent
             aria-describedby={undefined}
             data-web-shell-git-mode-sheet
-            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
+            // Override vaul's runtime-injected unlayered `[data-vaul-drawer]{touch-action:none}`
+            // so native vertical touch scrolling works inside the sheet on iOS/Android.
+            style={{ touchAction: 'pan-y' }}
+            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg"
             onClick={(e) => e.stopPropagation()}
             onOpenAutoFocus={(e) => e.preventDefault()}
+            onPointerDownOutside={(event) => {
+              const target =
+                (event.detail?.originalEvent?.composedPath?.()[0] ??
+                  event.target) as EventTarget | null;
+              const targetElement =
+                target instanceof Element
+                  ? target
+                  : target instanceof Node
+                    ? target.parentElement
+                    : null;
+              if (
+                target instanceof Node &&
+                triggerRef.current?.contains(target)
+              ) {
+                switchingToSiblingRef.current = false;
+                return;
+              }
+              pointerDismissedRef.current = true;
+              if (
+                openProp !== undefined &&
+                targetElement?.closest(
+                  '[data-web-shell-context-picker-trigger]:not(:disabled)',
+                )
+              ) {
+                // Keep the current sheet open through pointerup so the
+                // sibling trigger's click switches activeContextMenu
+                // atomically without collapsing the below-composer row mid-tap.
+                switchingToSiblingRef.current = true;
+                event.preventDefault();
+              } else {
+                switchingToSiblingRef.current = false;
+              }
+            }}
+            onFocusOutside={(event) => {
+              if (!switchingToSiblingRef.current) return;
+              switchingToSiblingRef.current = false;
+              const target =
+                (event.detail?.originalEvent?.composedPath?.()[0] ??
+                  event.target) as EventTarget | null;
+              const targetElement =
+                target instanceof Element
+                  ? target
+                  : target instanceof Node
+                    ? target.parentElement
+                    : null;
+              if (
+                targetElement?.closest(
+                  '[data-web-shell-context-picker-trigger]:not(:disabled)',
+                )
+              ) {
+                event.preventDefault();
+              }
+            }}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
+              const skipFocusReturn = pointerDismissedRef.current;
+              pointerDismissedRef.current = false;
+              if (skipFocusReturn) return;
+              // If focus already moved to a sibling sheet or newly opened
+              // dialog (e.g. direct keyboard/click switch), do not yank it
+              // back to this trigger and dismiss the sibling on focusin.
+              const active = getShadowAwareActiveElement(triggerRef.current);
+              const root = triggerRef.current?.getRootNode();
+              if (
+                active &&
+                active !== (root instanceof Document ? root.body : null) &&
+                active !== triggerRef.current
+              ) {
+                return;
+              }
               if (
                 triggerRef.current?.isConnected &&
                 !triggerRef.current.disabled
@@ -499,7 +605,13 @@ export function GitModePopover({
       ) : (
         <Popover open={open} onOpenChange={handleOpenChange}>
           <TooltipProvider delayDuration={300}>
-            <Tooltip open={!open && tooltipOpen} onOpenChange={setTooltipOpen}>
+            <Tooltip
+              open={!open && tooltipOpen}
+              onOpenChange={(next) => {
+                if (next && (open || suppressTooltipRef.current)) return;
+                setTooltipOpen(next);
+              }}
+            >
               <TooltipTrigger asChild>
                 <PopoverTrigger ref={triggerRef} asChild>
                   {chipTrigger}

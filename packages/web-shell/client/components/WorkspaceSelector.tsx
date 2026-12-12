@@ -23,7 +23,9 @@ import {
   MODEL_SHEET_QUERY,
 } from '../hooks/useIsTouchComposer';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { cn } from '../lib/utils';
+import { getShadowAwareActiveElement } from '../utils/dom';
 import { Button } from './ui/button';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import {
@@ -183,7 +185,19 @@ export function WorkspaceSelector({
   const { t } = useI18n();
   const [internalMenuOpen, setInternalMenuOpen] = useState(false);
   const menuOpen = openProp ?? internalMenuOpen;
+  const menuOpenRef = useRef(menuOpen);
+  menuOpenRef.current = menuOpen;
+  const suppressTooltipRef = useRef(false);
+  const pointerDismissedRef = useRef(false);
+  const switchingToSiblingRef = useRef(false);
   const setMenuOpen = (value: boolean) => {
+    if (value) {
+      pointerDismissedRef.current = false;
+      switchingToSiblingRef.current = false;
+    }
+    menuOpenRef.current = value;
+    suppressTooltipRef.current = true;
+    setTooltipOpen(false);
     setInternalMenuOpen(value);
     onOpenChange?.(value);
   };
@@ -198,6 +212,7 @@ export function WorkspaceSelector({
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const sheetBodyRef = useRef<HTMLDivElement | null>(null);
+  const sheetListRef = useRef<HTMLDivElement | null>(null);
   const pressWasTouchRef = useRef(false);
   const subMountSettledRef = useRef(false);
   useEffect(() => {
@@ -211,10 +226,6 @@ export function WorkspaceSelector({
       subMountSettledRef.current = false;
     };
   }, []);
-  const menuOpenRef = useRef(menuOpen);
-  menuOpenRef.current = menuOpen;
-  const suppressTooltipRef = useRef(false);
-  const pointerDismissedRef = useRef(false);
 
   const structuredMenuItems = isWorkspaceSelectorMenuItemList(menuItems)
     ? menuItems
@@ -226,6 +237,16 @@ export function WorkspaceSelector({
   const hasExtraMenuItems = hasStructuredItems || hasOpaqueMenuItems;
   const wantsMobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
   const mobileSheet = wantsMobileSheet && !hasOpaqueMenuItems;
+  const canCreate = scratchSupported || existingFolderSupported;
+  const standaloneSelectable = Boolean(
+    standaloneSupported && onSelectStandalone,
+  );
+  const selectableTotal =
+    workspaces.length +
+    (standaloneSelectable ? 1 : 0) +
+    (structuredMenuItems?.filter((entry) => entry.kind !== 'separator')
+      .length ?? 0);
+  const showSearch = selectableTotal >= WORKSPACE_SHEET_SEARCH_THRESHOLD;
 
   useEffect(() => {
     if (!menuOpen) setSearchQuery('');
@@ -234,18 +255,21 @@ export function WorkspaceSelector({
   useEffect(() => {
     if (!mobileSheet || !menuOpen) return;
     queueMicrotask(() => {
-      sheetBodyRef.current?.focus();
+      const body = sheetBodyRef.current;
+      if (!body) return;
+      const active = getShadowAwareActiveElement(body);
+      if (!active || !body.contains(active)) body.focus();
     });
   }, [mobileSheet, menuOpen]);
+
+  // Cancelling a CJK candidate in the search field with Escape must not
+  // dismiss the sheet and discard the typed filter.
+  usePreserveImeEscape(mobileSheet && menuOpen && showSearch);
 
   const selected = workspaces.find((workspace) =>
     selectedWorkspaceCwd
       ? workspace.cwd === selectedWorkspaceCwd
       : workspace.primary,
-  );
-  const canCreate = scratchSupported || existingFolderSupported;
-  const standaloneSelectable = Boolean(
-    standaloneSupported && onSelectStandalone,
   );
   if (
     !alwaysVisible &&
@@ -305,12 +329,6 @@ export function WorkspaceSelector({
   };
 
   if (mobileSheet) {
-    const selectableTotal =
-      workspaces.length +
-      (standaloneSelectable ? 1 : 0) +
-      (structuredMenuItems?.filter((entry) => entry.kind !== 'separator')
-        .length ?? 0);
-    const showSearch = selectableTotal >= WORKSPACE_SHEET_SEARCH_THRESHOLD;
     // The field unmounts below the threshold, so a query left over from a
     // larger catalog must stop filtering — otherwise the sheet shows a subset
     // with no control to clear it.
@@ -349,14 +367,11 @@ export function WorkspaceSelector({
     return (
       <TooltipProvider delayDuration={300}>
         <Drawer
+          modal={false}
           open={menuOpen}
           onOpenChange={(open) => {
-            if (open) pointerDismissedRef.current = false;
-            menuOpenRef.current = open;
             setMenuOpen(open);
             if (!open) setNewWorkspaceOpen(false);
-            suppressTooltipRef.current = true;
-            setTooltipOpen(false);
           }}
           shouldScaleBackground={false}
         >
@@ -378,6 +393,7 @@ export function WorkspaceSelector({
                 <button
                   type="button"
                   className={className}
+                  data-web-shell-context-picker-trigger
                   aria-label={t('sidebar.workspaceSelectLabel')}
                   disabled={disabled || busy}
                   {...triggerTouchDownGuard}
@@ -410,14 +426,79 @@ export function WorkspaceSelector({
           <DrawerContent
             aria-describedby={undefined}
             data-web-shell-workspace-sheet
-            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
+            // Override vaul's runtime-injected unlayered `[data-vaul-drawer]{touch-action:none}`
+            // so native vertical touch scrolling works inside the sheet on iOS/Android.
+            style={{ touchAction: 'pan-y' }}
+            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))] shadow-lg"
             onClick={(event) => event.stopPropagation()}
             onOpenAutoFocus={(event) => event.preventDefault()}
+            onPointerDownOutside={(event) => {
+              const target =
+                (event.detail?.originalEvent?.composedPath?.()[0] ??
+                  event.target) as EventTarget | null;
+              const targetElement =
+                target instanceof Element
+                  ? target
+                  : target instanceof Node
+                    ? target.parentElement
+                    : null;
+              if (
+                target instanceof Node &&
+                triggerRef.current?.contains(target)
+              ) {
+                switchingToSiblingRef.current = false;
+                return;
+              }
+              pointerDismissedRef.current = true;
+              if (
+                openProp !== undefined &&
+                targetElement?.closest(
+                  '[data-web-shell-context-picker-trigger]:not(:disabled)',
+                )
+              ) {
+                // Keep the current sheet open through pointerup so the
+                // sibling trigger's click switches activeContextMenu
+                // atomically without collapsing the below-composer row mid-tap.
+                switchingToSiblingRef.current = true;
+                event.preventDefault();
+              } else {
+                switchingToSiblingRef.current = false;
+              }
+            }}
+            onFocusOutside={(event) => {
+              if (!switchingToSiblingRef.current) return;
+              switchingToSiblingRef.current = false;
+              const target =
+                (event.detail?.originalEvent?.composedPath?.()[0] ??
+                  event.target) as EventTarget | null;
+              const targetElement =
+                target instanceof Element
+                  ? target
+                  : target instanceof Node
+                    ? target.parentElement
+                    : null;
+              if (
+                targetElement?.closest(
+                  '[data-web-shell-context-picker-trigger]:not(:disabled)',
+                )
+              ) {
+                event.preventDefault();
+              }
+            }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
               const launchedSurface = pointerDismissedRef.current;
               pointerDismissedRef.current = false;
               if (launchedSurface) return;
+              const active = getShadowAwareActiveElement(triggerRef.current);
+              const root = triggerRef.current?.getRootNode();
+              if (
+                active &&
+                active !== (root instanceof Document ? root.body : null) &&
+                active !== triggerRef.current
+              ) {
+                return;
+              }
               if (
                 triggerRef.current?.isConnected &&
                 !triggerRef.current.disabled
@@ -433,6 +514,43 @@ export function WorkspaceSelector({
               tabIndex={-1}
               className={styles.sheetBody}
               data-vaul-no-drag
+              // Announcing a menu obliges the arrow/Home/End model; handle it
+              // on the focusable sheet body as well as the list so pressing
+              // ArrowDown immediately after opening enters the menu, while
+              // leaving caret navigation intact inside the search input.
+              onKeyDown={(event) => {
+                if (
+                  event.target instanceof HTMLInputElement ||
+                  !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
+                ) {
+                  return;
+                }
+                const list = sheetListRef.current;
+                if (!list) return;
+                const items = Array.from(
+                  list.querySelectorAll<HTMLButtonElement>(
+                    '[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled])',
+                  ),
+                );
+                if (items.length === 0) return;
+                const active = getShadowAwareActiveElement(list);
+                const current = items.indexOf(active as HTMLButtonElement);
+                const last = items.length - 1;
+                const next =
+                  event.key === 'Home'
+                    ? 0
+                    : event.key === 'End'
+                      ? last
+                      : current < 0
+                        ? event.key === 'ArrowDown'
+                          ? 0
+                          : last
+                        : event.key === 'ArrowDown'
+                          ? (current + 1) % items.length
+                          : (current - 1 + items.length) % items.length;
+                event.preventDefault();
+                items[next]?.focus();
+              }}
             >
               <div className={styles.sheetHeader}>
                 <span className={styles.sheetTitle}>
@@ -460,42 +578,10 @@ export function WorkspaceSelector({
                 />
               )}
               <div
+                ref={sheetListRef}
                 role="menu"
                 aria-label={t('sidebar.workspaceSelectLabel')}
                 className={styles.sheetList}
-                // Announcing a menu obliges the arrow/Home/End model; without
-                // it ArrowDown only scrolls and assistive tech gets a contract
-                // the control does not deliver.
-                onKeyDown={(event) => {
-                  if (
-                    !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)
-                  )
-                    return;
-                  const items = Array.from(
-                    event.currentTarget.querySelectorAll<HTMLButtonElement>(
-                      '[role="menuitemradio"]:not([disabled])',
-                    ),
-                  );
-                  if (items.length === 0) return;
-                  const current = items.indexOf(
-                    document.activeElement as HTMLButtonElement,
-                  );
-                  const last = items.length - 1;
-                  const next =
-                    event.key === 'Home'
-                      ? 0
-                      : event.key === 'End'
-                        ? last
-                        : current < 0
-                          ? event.key === 'ArrowDown'
-                            ? 0
-                            : last
-                          : event.key === 'ArrowDown'
-                            ? (current + 1) % items.length
-                            : (current - 1 + items.length) % items.length;
-                  event.preventDefault();
-                  items[next]?.focus();
-                }}
               >
                 {filteredGroups.map((group, groupIndex) => (
                   <Fragment key={group.hostOrigin}>
@@ -667,6 +753,10 @@ export function WorkspaceSelector({
                           className={styles.sheetItem}
                           onClick={() => {
                             if (entry.disabled) return;
+                            // Host extra rows commonly launch dialogs (CWD,
+                            // managed binding); prevent the deferred sheet
+                            // unmount from yanking focus back to the trigger.
+                            pointerDismissedRef.current = true;
                             setMenuOpen(false);
                             entry.onSelect();
                           }}
@@ -679,7 +769,7 @@ export function WorkspaceSelector({
                     )}
                   </>
                 )}
-                {!hasVisibleOptions && (
+                {!hasVisibleOptions && normalizedQuery && (
                   <div className={styles.sheetEmpty} role="status">
                     {t('common.noResults')}
                   </div>

@@ -2932,6 +2932,12 @@ button.livePendingSession:hover {
   padding: 0;
 }
 
+@media (hover: none) and (pointer: coarse) {
+  .collapsed .newChatButton {
+    width: 44px;
+  }
+}
+
 .collapsed .overloadStrip {
   width: 32px;
   justify-content: center;

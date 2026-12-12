@@ -1,11 +1,23 @@
+import {
+  useCallback,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react';
 import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
-import { GitModePopover, type SessionGitIntent } from './GitModePopover';
+import {
+  GitModePopover,
+  type GitModePopoverDraft,
+  type SessionGitIntent,
+} from './GitModePopover';
 import {
   WorkspaceSelector,
   type WorkspaceSelectorMenuItems,
   type WorkspaceSelectorOption,
 } from './WorkspaceSelector';
 import styles from './MobileNewSessionHeaderContext.module.css';
+
+export type HeaderContextMenuOwner = 'workspace' | 'git' | 'branch';
 
 /** Git slot inputs, assembled by the caller only when the header owns git. */
 export interface MobileNewSessionHeaderGitContext {
@@ -14,6 +26,10 @@ export interface MobileNewSessionHeaderGitContext {
   intent?: SessionGitIntent;
   onIntentChange?: (intent: SessionGitIntent) => void;
   worktreeRoot?: string;
+  draft?: GitModePopoverDraft;
+  onDraftChange?: (
+    update: (current: GitModePopoverDraft) => GitModePopoverDraft,
+  ) => void;
 }
 
 export interface MobileNewSessionHeaderContextProps {
@@ -36,6 +52,10 @@ export interface MobileNewSessionHeaderContextProps {
   onCreateScratchWorkspace?: () => void;
   onOpenExistingWorkspace?: () => void;
   git?: MobileNewSessionHeaderGitContext;
+  activeContextMenu?: HeaderContextMenuOwner | null;
+  onActiveContextMenuChange?: Dispatch<
+    SetStateAction<HeaderContextMenuOwner | null>
+  >;
 }
 
 export function MobileNewSessionHeaderContext({
@@ -55,7 +75,28 @@ export function MobileNewSessionHeaderContext({
   onCreateScratchWorkspace,
   onOpenExistingWorkspace,
   git,
+  activeContextMenu: activeContextMenuProp,
+  onActiveContextMenuChange,
 }: MobileNewSessionHeaderContextProps) {
+  const [internalActiveMenu, setInternalActiveMenu] =
+    useState<HeaderContextMenuOwner | null>(null);
+  const activeContextMenu =
+    activeContextMenuProp !== undefined
+      ? activeContextMenuProp
+      : internalActiveMenu;
+  const setContextMenuOpen = useCallback(
+    (owner: 'workspace' | 'git', open: boolean) => {
+      const update: SetStateAction<HeaderContextMenuOwner | null> = open
+        ? owner
+        : (current) => (current === owner ? null : current);
+      if (onActiveContextMenuChange) {
+        onActiveContextMenuChange(update);
+        return;
+      }
+      setInternalActiveMenu(update);
+    },
+    [onActiveContextMenuChange],
+  );
   const showWorkspace = Boolean(workspaces && onSelectWorkspace);
   const showGitMode = Boolean(git?.branch && git.intent && git.onIntentChange);
   if (!showWorkspace && !showGitMode) return null;
@@ -76,6 +117,8 @@ export function MobileNewSessionHeaderContext({
           selectedStandalone={selectedStandaloneTarget}
           className={styles.workspaceBtn}
           contentSide="bottom"
+          open={activeContextMenu === 'workspace'}
+          onOpenChange={(open) => setContextMenuOpen('workspace', open)}
           onSelectWorkspace={onSelectWorkspace}
           onSelectHostedWorkspace={onSelectHostedWorkspace}
           onSelectStandalone={onSelectStandaloneTarget}
@@ -92,6 +135,10 @@ export function MobileNewSessionHeaderContext({
             intent={git.intent}
             onIntentChange={git.onIntentChange}
             worktreeRoot={git.worktreeRoot}
+            open={activeContextMenu === 'git'}
+            onOpenChange={(open) => setContextMenuOpen('git', open)}
+            draft={git.draft}
+            onDraftChange={git.onDraftChange}
           />
         </span>
       )}

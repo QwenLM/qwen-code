@@ -240,8 +240,10 @@ function defaultRemotesResult(): DaemonGitRemotesResult {
 }
 
 afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
+  if (root) act(() => root.unmount());
+  container?.remove();
+  root = undefined as unknown as Root;
+  container = undefined as unknown as HTMLDivElement;
   vi.clearAllMocks();
   workspaceGitPull.mockReset();
   workspaceGitCheckout.mockReset();
@@ -454,6 +456,126 @@ describe('BranchPickerPopover mobile bottom sheet', () => {
         }) as unknown as MediaQueryList,
     );
     try {
+      const onOpenChange = vi.fn();
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <BranchPickerPopover
+              open
+              onOpenChange={onOpenChange}
+              workspaceCwd="/repo"
+            >
+              <button type="button">main</button>
+            </BranchPickerPopover>
+          </I18nProvider>,
+        );
+      });
+      await flush();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+      });
+      const sheet = () =>
+        document.body.querySelector<HTMLElement>(
+          '[data-web-shell-branch-picker-sheet]',
+        );
+      expect(sheet()).not.toBeNull();
+      expect(sheet()!.style.touchAction).toBe('pan-y');
+      // Sheet and overlay must stack above WorkspaceDetailsTooltip's popover z-index.
+      expect(sheet()!.className).toContain(
+        'z-[calc(var(--web-shell-popover-z-index,1000)+2)]',
+      );
+      const overlay = document.body.querySelector<HTMLElement>(
+        '[data-slot="drawer-overlay"]',
+      );
+      expect(overlay?.className).toContain(
+        'z-[calc(var(--web-shell-popover-z-index,1000)+2)]',
+      );
+      // In-sheet Done footer sits outside the scrollable sheet body and dismisses.
+      const doneBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-web-shell-branch-picker-sheet-done]',
+      );
+      expect(doneBtn).not.toBeNull();
+      expect(doneBtn!.closest('[data-vaul-no-drag]')).toBeNull();
+
+      await act(async () => {
+        document
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="branch-picker-manage-remotes"]',
+          )!
+          .click();
+      });
+      await flush();
+      expect(
+        sheet()!.querySelector('[data-testid="remote-add-form"]'),
+      ).not.toBeNull();
+
+      // Pressing Enter in the URL field while name is blank must advance focus
+      // to the name input instead of dead-ending.
+      setInput('remote-add-url', 'https://example.com/o/new.git');
+      const urlInput = sheet()!.querySelector<HTMLInputElement>(
+        '[data-testid="remote-add-url"]',
+      )!;
+      const nameInput = sheet()!.querySelector<HTMLInputElement>(
+        '[data-testid="remote-add-name"]',
+      )!;
+      await act(async () => {
+        urlInput.focus();
+        urlInput.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Enter',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(document.activeElement).toBe(nameInput);
+
+      const escape = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      await act(async () => {
+        document.dispatchEvent(escape);
+      });
+      await flush();
+      // Escape steps back a tier and cancels Radix dismissal rather than tearing
+      // down the whole sheet.
+      expect(escape.defaultPrevented).toBe(true);
+      expect(onOpenChange).not.toHaveBeenCalled();
+      expect(sheet()).not.toBeNull();
+      expect(
+        sheet()!.querySelector('[data-testid="remote-add-form"]'),
+      ).toBeNull();
+
+      await act(async () => {
+        doneBtn!.click();
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      matchMediaSpy.mockRestore();
+    }
+  });
+
+  it('keeps focus on the auto-focused search input in a narrow fine-pointer window', async () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    workspaceGitBranches.mockResolvedValue(BRANCHES);
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches: query === MODEL_SHEET_QUERY,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    try {
       act(() => {
         root.render(
           <I18nProvider language="en">
@@ -471,31 +593,13 @@ describe('BranchPickerPopover mobile bottom sheet', () => {
       await act(async () => {
         await new Promise((resolve) => setTimeout(resolve, 75));
       });
-      const sheet = () =>
-        document.body.querySelector('[data-web-shell-branch-picker-sheet]');
-      expect(sheet()).not.toBeNull();
-      await act(async () => {
-        document
-          .querySelector<HTMLButtonElement>(
-            '[data-testid="branch-picker-manage-remotes"]',
-          )!
-          .click();
-      });
-      await flush();
-      expect(
-        sheet()!.querySelector('[data-testid="remote-add-form"]'),
-      ).not.toBeNull();
-      await act(async () => {
-        document.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
-      });
-      await flush();
-      // Escape steps back a tier; it must not tear the whole sheet down.
-      expect(sheet()).not.toBeNull();
-      expect(
-        sheet()!.querySelector('[data-testid="remote-add-form"]'),
-      ).toBeNull();
+      const sheet = document.body.querySelector<HTMLElement>(
+        '[data-web-shell-branch-picker-sheet]',
+      );
+      expect(sheet).not.toBeNull();
+      const search = sheet!.querySelector<HTMLInputElement>('input');
+      expect(search).not.toBeNull();
+      expect(document.activeElement).toBe(search);
     } finally {
       matchMediaSpy.mockRestore();
     }
@@ -663,5 +767,9 @@ describe('BranchPickerPopover mobile bottom sheet', () => {
         decls: expect.arrayContaining(['min-height: 44px']),
       });
     }
+    const listRule = touchRules.find((entry) =>
+      entry.selector.endsWith('.list'),
+    );
+    expect(listRule?.decls).toContain('scroll-padding-block: 56px 56px');
   });
 });

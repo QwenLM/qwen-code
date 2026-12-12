@@ -66,6 +66,8 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         <AddWorkspaceDialog
           onClose={vi.fn()}
           onAdd={vi.fn()}
+          onPick={vi.fn()}
+          browseDirectories
           displayNameEnabled
           gitClone={{
             start: vi.fn(),
@@ -79,6 +81,17 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         expect(input.className).toContain('md:text-base');
         expect(input.className).toContain('h-11');
       }
+      // Adjacent row buttons must match the 44px touch input height.
+      const parentBtn = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Parent folder"]',
+      )!;
+      expect(parentBtn).not.toBeNull();
+      expect(parentBtn.className.split(/\s+/)).toContain('size-11');
+      const dirBrowseBtn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => button.textContent?.includes('Browse'))!;
+      expect(dirBrowseBtn).not.toBeNull();
+      expect(dirBrowseBtn.className.split(/\s+/)).toContain('h-11');
 
       await selectGitSource();
       for (const id of [
@@ -89,12 +102,17 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         expect(input.className).toContain('md:text-base');
         expect(input.className).toContain('h-11');
       }
+      const gitBrowseBtn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => button.textContent?.includes('Browse'))!;
+      expect(gitBrowseBtn).not.toBeNull();
+      expect(gitBrowseBtn.className.split(/\s+/)).toContain('h-11');
     } finally {
       matchMediaSpy.mockRestore();
     }
   });
 
-  it('leaves desktop inputs at their compact size on a fine pointer', async () => {
+  it('leaves desktop inputs and adjacent buttons at their compact size on a fine pointer', async () => {
     // Paired negative control: without it, making the touch class
     // unconditional would keep the coarse-pointer case green.
     const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
@@ -115,6 +133,8 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         <AddWorkspaceDialog
           onClose={vi.fn()}
           onAdd={vi.fn()}
+          onPick={vi.fn()}
+          browseDirectories
           displayNameEnabled
           gitClone={{ start: vi.fn(), poll: vi.fn(), cancel: vi.fn() }}
         />,
@@ -126,6 +146,14 @@ describe('AddWorkspaceDialog touch input sizing', () => {
         expect(tokens).not.toContain('h-11');
         expect(tokens).not.toContain('md:text-base');
       }
+      const parentBtn = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Parent folder"]',
+      )!;
+      expect(parentBtn.className.split(/\s+/)).not.toContain('size-11');
+      const dirBrowseBtn = Array.from(
+        document.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((button) => button.textContent?.includes('Browse'))!;
+      expect(dirBrowseBtn.className.split(/\s+/)).not.toContain('h-11');
     } finally {
       matchMediaSpy.mockRestore();
     }

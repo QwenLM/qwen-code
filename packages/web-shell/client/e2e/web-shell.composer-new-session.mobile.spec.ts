@@ -8,13 +8,8 @@
 // handoff, and the session-header New chat action. Runs under the
 // `mobile-chromium` (Pixel 7) and `mobile-webkit` (iPhone 13) projects.
 
-import {
-  expect,
-  test,
-  type Locator,
-  type Page,
-  type TestInfo,
-} from '@playwright/test';
+import type { Locator } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   installMockDaemon,
   type MockDaemonController,
@@ -204,9 +199,17 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
   // Unsent draft carries over into the empty target workspace.
   await expect(textarea).toHaveValue('Investigate iPhone checkout bug');
 
-  // Open Git mode bottom sheet from the header, enter a new branch name.
+  // Open Git mode bottom sheet from the header, verify one-tap switching to
+  // Workspace and back, and verify unconfirmed branch input survives 390↔528
+  // rotation across the header/composer handoff.
   await gitBtn.tap();
   const gitSheet = page.locator('[data-web-shell-git-mode-sheet]');
+  await waitForSheetSettled(gitSheet);
+  await workspaceBtn.tap();
+  await expect(gitSheet).toHaveCount(0);
+  await waitForSheetSettled(wsSheet);
+  await gitBtn.tap();
+  await expect(wsSheet).toHaveCount(0);
   await waitForSheetSettled(gitSheet);
   const newBranchRadio = gitSheet.getByRole('radio', { name: /New branch/i });
   expect((await newBranchRadio.boundingBox())!.height).toBeGreaterThanOrEqual(
@@ -218,6 +221,14 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
   await expect(branchInput).toHaveAttribute('autocapitalize', 'none');
   await expect(branchInput).toHaveAttribute('autocorrect', 'off');
   await branchInput.fill('feat/iphone-sheets');
+  await page.setViewportSize({ width: 528, height: 844 });
+  await expect(headerContext).toHaveCount(0);
+  await expect(branchInput).toBeVisible();
+  await expect(branchInput).toHaveValue('feat/iphone-sheets');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(headerContext).toBeVisible();
+  await expect(branchInput).toBeVisible();
+  await expect(branchInput).toHaveValue('feat/iphone-sheets');
   await waitForSheetSettled(gitSheet);
   await page.screenshot({
     path: testInfo.outputPath('mobile-git-mode-sheet-390.png'),
@@ -245,12 +256,13 @@ test('narrow mobile new-session header context, bottom sheets, draft handoff, an
   await modeOption.tap();
   await expect(modeSheet).toHaveCount(0);
 
-  // Send the prompt to create a populated session, then verify the direct
-  // New chat header button (>= 44x44) leaves readable room for the title and
-  // starts a new session in one tap.
+  // Send the prompt to create a populated session, then verify the empty-state
+  // header context bar disappears and the direct New chat header button
+  // (>= 44x44) leaves readable room for the title and starts a new session.
   await page.locator('[data-web-shell-composer-submit]').tap();
   const headerNewBtn = page.getByTestId('chat-header-new-session');
   await expect(headerNewBtn).toBeVisible({ timeout: 10_000 });
+  await expect(headerContext).toHaveCount(0);
   const newBtnBox = (await headerNewBtn.boundingBox())!;
   expect(newBtnBox.width).toBeGreaterThanOrEqual(44);
   expect(newBtnBox.height).toBeGreaterThanOrEqual(44);

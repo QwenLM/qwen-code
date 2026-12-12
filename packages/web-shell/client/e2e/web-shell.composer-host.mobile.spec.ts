@@ -88,14 +88,15 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
     'true',
   );
   await expect(branchInput).toHaveCount(0);
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('radio')).toHaveCount(0);
   const workspace = page.getByRole('button', {
     name: 'Workspace',
     exact: true,
   });
   await expect(workspace).toHaveAttribute('aria-expanded', 'false');
+  // Switching directly from Git to Workspace without Escape must close Git
+  // and open Workspace exclusively.
   await workspace.tap();
+  await expect(page.getByRole('radio')).toHaveCount(0);
   await expect(page.locator('[data-web-shell-workspace-sheet]')).toBeVisible();
   await expect(page.getByRole('menu')).toBeVisible();
   const scratchItem = page.getByRole('menuitem', {
@@ -120,21 +121,25 @@ test('a tap during a sheet exit animation reaches the adjacent control @smoke', 
   page,
 }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await go(page, 'interactive-git');
-  const workspace = page.getByRole('button', {
-    name: 'Workspace',
+  await go(page, 'long-mode');
+  const historyBtn = page.getByRole('button', {
+    name: 'Input history',
     exact: true,
   });
-  await page.getByTestId('git-mode-chip').tap();
-  await expect(page.locator('[data-web-shell-git-mode-sheet]')).toBeVisible();
+  await expect(historyBtn).toBeVisible();
+  // Open the modal Mode drawer so Vaul mounts its full-viewport backdrop
+  // overlay, then dismiss it and verify the closing overlay does not swallow a
+  // tap on the adjacent Input history control during the 500ms exit animation.
+  await page.locator('[data-web-shell-mode-button]').tap();
+  await expect(page.locator('[data-web-shell-mode-sheet]')).toBeVisible();
   await page.keyboard.press('Escape');
   // Vaul keeps the closed sheet and its full-viewport overlay mounted for the
   // exit animation, and sets inline `pointer-events: auto` on it. Playwright's
   // own tap retries past the overlay, so the load-bearing witness is the hit
-  // test at the trigger's centre while that overlay is still on screen.
+  // test at the adjacent control's centre while that overlay is still on screen.
   const hit = await page.evaluate(() => {
     const trigger = Array.from(document.querySelectorAll('button')).find(
-      (button) => button.getAttribute('aria-label') === 'Workspace',
+      (button) => button.getAttribute('aria-label') === 'Input history',
     );
     const rect = trigger?.getBoundingClientRect();
     const target = rect
@@ -154,8 +159,10 @@ test('a tap during a sheet exit animation reaches the adjacent control @smoke', 
   });
   expect(hit.closedOverlayMounted).toBe(true);
   expect(hit.hitsTrigger).toBe(true);
-  await workspace.tap();
-  await expect(page.locator('[data-web-shell-workspace-sheet]')).toBeVisible();
+  await historyBtn.tap();
+  await expect(
+    page.locator('[data-web-shell-composer-history-search]'),
+  ).toBeVisible();
 });
 
 test('narrow below-composer context buttons receive their first top-edge tap @smoke', async ({

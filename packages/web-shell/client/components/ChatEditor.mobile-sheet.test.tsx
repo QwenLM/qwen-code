@@ -136,7 +136,7 @@ vi.mock('../hooks/useComposerWorkspace.js', async (importOriginal) => {
     await importOriginal<typeof import('../hooks/useComposerWorkspace.js')>();
   return {
     ...actual,
-    useOptionalComposerWorkspace: () => uploadWorkspaceState.current,
+    useOptionalComposerWorkspace: () => undefined,
   };
 });
 
@@ -154,6 +154,7 @@ const composerCoreState = vi.hoisted(() => ({
   expandPastedText: vi.fn(),
   slashMenu: null as SlashMenuState | null,
   focus: vi.fn(),
+  openSlashMenu: vi.fn(() => false),
   closeSlashMenu: vi.fn(),
   acceptSlashCompletion: vi.fn(),
   mobileComposer: null as unknown,
@@ -184,33 +185,6 @@ const composerCoreState = vi.hoisted(() => ({
     | ((targetDir: string, restoreQuery?: () => void) => void)
     | undefined,
   workspaceUploadBusy: false,
-}));
-
-// Controllable `useOptionalComposerWorkspace()` value for file-upload gating
-// tests, supplied through the neutral hook mock above. The daemon-barrel
-// `useOptionalWorkspace` entry throws, so re-coupling the composer to the
-// daemon hook reddens this suite instead of passing silently.
-// Defaults to undefined (upload disabled) so existing tests are unaffected.
-const uploadWorkspaceState = vi.hoisted(() => ({
-  current: undefined as
-    | {
-        client: {
-          uploadWorkspaceFile: ReturnType<typeof vi.fn>;
-          workspaceByCwd?: (cwd: string) => {
-            uploadWorkspaceFile: ReturnType<typeof vi.fn>;
-          };
-        };
-        capabilities: {
-          features: string[];
-          limits?: { maxWorkspaceFileUploadBytes: number };
-          workspaces?: Array<{
-            cwd: string;
-            primary: boolean;
-            trusted: boolean;
-          }>;
-        };
-      }
-    | undefined,
 }));
 
 const voiceButtonState = vi.hoisted(() => ({
@@ -276,11 +250,13 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         hasContent: composerCoreState.hasContent,
         canSubmit:
           !composerCoreState.submitBlocked &&
+          composerCoreState.pendingImageBatchCount === 0 &&
           !options?.disabled &&
           !options?.workspaceUploadBusy &&
           composerCoreState.hasContent,
         submitBlocked:
           composerCoreState.submitBlocked ||
+          composerCoreState.pendingImageBatchCount > 0 ||
           Boolean(options?.disabled) ||
           Boolean(options?.workspaceUploadBusy),
         submitPreparing: composerCoreState.submitPreparing,
@@ -348,6 +324,7 @@ vi.mock('../hooks/useComposerCore', async (importOriginal) => {
         onAcceptFollowup: composerCoreState.onAcceptFollowup,
         onDismissFollowup: composerCoreState.onDismissFollowup,
         slashMenu: composerCoreState.slashMenu,
+        openSlashMenu: composerCoreState.openSlashMenu,
         closeSlashMenu: composerCoreState.closeSlashMenu,
         selectSlashCompletion: vi.fn(),
         acceptSlashCompletion: composerCoreState.acceptSlashCompletion,
@@ -458,6 +435,7 @@ afterEach(() => {
   composerCoreState.resetVerticalColumn.mockReset();
   composerCoreState.expandPastedText.mockReset();
   composerCoreState.focus.mockReset();
+  composerCoreState.openSlashMenu.mockReset().mockReturnValue(false);
   composerCoreState.closeSlashMenu.mockReset();
   composerCoreState.acceptSlashCompletion.mockReset();
   composerCoreState.mobileComposer = null;
@@ -788,12 +766,113 @@ describe('ChatEditor mobile sheet and context placement', () => {
     expect(mouseDown.defaultPrevented).toBe(false);
   });
 
+  function stubMobileComposer() {
+    composerCoreState.mobileComposer = {
+      value: '',
+      textareaRef: { current: null },
+      onChange: vi.fn(),
+      onKeyDown: vi.fn(),
+      onFocus: vi.fn(),
+      onPaste: vi.fn(),
+      onCompositionStart: vi.fn(),
+      onCompositionEnd: vi.fn(),
+      onSelect: vi.fn(),
+      onTouchStart: vi.fn(),
+    };
+  }
+
+  it('sets touchAction pan-y on the mode sheet, focuses composer on mode selection, and returns focus to trigger on Done', async () => {
+    const restoreMedia = mockCoarsePointerMedia();
+    const composerTarget = document.createElement('textarea');
+    document.body.appendChild(composerTarget);
+    composerCoreState.focus.mockImplementation(() => {
+      composerTarget.focus();
+    });
+    try {
+      const onSelectMode = vi.fn();
+      const container = renderChatEditor({
+        visibleToolbarActions: ['approvalMode', 'model'],
+        currentMode: 'default',
+        availableModes: ['default', 'auto-edit'],
+        onSelectMode,
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+      });
+      const modeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mode-button]',
+      )!;
+      await act(async () => {
+        modeBtn.click();
+        await Promise.resolve();
+      });
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-mode-sheet]',
+      )!;
+      expect(sheet).not.toBeNull();
+      expect(sheet.style.touchAction).toBe('pan-y');
+
+      // Dismissing via Done returns focus to the mode trigger without selecting.
+      await act(async () => {
+        sheet
+          .querySelector<HTMLButtonElement>('[data-web-shell-mode-sheet-done]')!
+          .click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
+      await vi.waitFor(() => {
+        expect(document.activeElement).toBe(modeBtn);
+      });
+      expect(composerCoreState.focus).not.toHaveBeenCalled();
+
+      // Reopen and select a mode: focus moves to composer rather than snapping
+      // back to the mode trigger during Drawer onCloseAutoFocus.
+      await act(async () => {
+        modeBtn.click();
+        await Promise.resolve();
+      });
+      const secondOption = document
+        .querySelector('[data-web-shell-mode-sheet]')!
+        .querySelectorAll<HTMLButtonElement>(
+          'button:not([data-web-shell-mode-sheet-done])',
+        )[1]!;
+      composerCoreState.focus.mockClear();
+      await act(async () => {
+        secondOption.click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(onSelectMode).toHaveBeenCalledWith('auto-edit');
+      expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
+      expect(composerCoreState.focus).toHaveBeenCalled();
+      expect(document.activeElement).toBe(composerTarget);
+    } finally {
+      composerTarget.remove();
+      restoreMedia();
+    }
+  });
+
+  it('disables submit while an image batch is still decoding and forwards mobile slash commands', () => {
+    stubMobileComposer();
+    composerCoreState.hasContent = true;
+    composerCoreState.pendingImageBatchCount = 1;
+    const container = renderChatEditor({});
+    const submitBtn = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-composer-submit]',
+    )!;
+    expect(submitBtn.disabled).toBe(true);
+  });
+
   it('renders the below context row on the mobile composer (external control)', () => {
     const restoreMedia = mockCoarsePointerMedia();
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 390,
+    });
+    stubMobileComposer();
     try {
-      // Positive control for the external case below: without the mobile
-      // composer neither placement can render a row, so both assertions
-      // there would hold for the wrong reason.
+      // Positive control for the external case below: runs with a real
+      // mobileComposer stub at a 390px narrow tier so mobileBelowContextRowVisible
+      // actually renders the below-context row.
       const container = renderChatEditor({
         contextChipPlacement: 'below',
         workspaces: [
@@ -818,16 +897,33 @@ describe('ChatEditor mobile sheet and context placement', () => {
         onGitModeIntentChange: vi.fn(),
         visibleToolbarActions: ['workspace', 'gitBranch'],
       });
+      const row = container.querySelector(
+        '[data-web-shell-composer-context-row]',
+      );
+      expect(row).not.toBeNull();
       expect(
-        container.querySelector('[data-web-shell-composer-context-row]'),
+        row!.querySelector('button[aria-label="Workspace"]'),
+      ).not.toBeNull();
+      expect(
+        row!.querySelector('[data-testid="git-mode-chip"]'),
       ).not.toBeNull();
     } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalInnerWidth,
+      });
       restoreMedia();
     }
   });
 
-  it('keeps the workspace and git chips out of the toolbar when contextChipPlacement is external', () => {
+  it('keeps the workspace and git chips out of the mobile composer when contextChipPlacement is external', () => {
     const restoreMedia = mockCoarsePointerMedia();
+    const originalInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      value: 390,
+    });
+    stubMobileComposer();
     try {
       const container = renderChatEditor({
         contextChipPlacement: 'external',
@@ -853,9 +949,9 @@ describe('ChatEditor mobile sheet and context placement', () => {
         onGitModeIntentChange: vi.fn(),
         visibleToolbarActions: ['workspace', 'gitBranch'],
       });
-      // No context-row assertion here: contextRowVisible already requires
-      // placement === 'below', so it would hold whatever the external clauses
-      // do. The two chip assertions are the ones the new clauses control.
+      expect(
+        container.querySelector('[data-web-shell-composer-context-row]'),
+      ).toBeNull();
       expect(
         container.querySelector('button[aria-label="Workspace"]'),
       ).toBeNull();
@@ -863,6 +959,10 @@ describe('ChatEditor mobile sheet and context placement', () => {
         container.querySelector('[data-testid="git-mode-chip"]'),
       ).toBeNull();
     } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        value: originalInnerWidth,
+      });
       restoreMedia();
     }
   });

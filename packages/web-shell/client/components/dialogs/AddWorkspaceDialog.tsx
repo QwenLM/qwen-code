@@ -168,9 +168,12 @@ export function AddWorkspaceDialog({
   gitClone,
 }: AddWorkspaceDialogProps) {
   const { t } = useI18n();
-  const touchInputClass = isCoarsePointerDevice()
+  const coarsePointer = isCoarsePointerDevice();
+  const touchInputClass = coarsePointer
     ? 'h-11 min-h-11 md:text-base'
     : undefined;
+  const touchButtonClass = coarsePointer ? 'h-11' : undefined;
+  const touchIconButtonClass = coarsePointer ? 'size-11' : undefined;
   const [path, setPath] = useState(initialPath);
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -1202,6 +1205,7 @@ export function AddWorkspaceDialog({
                             type="button"
                             size="icon"
                             variant="outline"
+                            className={touchIconButtonClass}
                             title={t('workspaceHost.parent')}
                             aria-label={t('workspaceHost.parent')}
                             disabled={submitting || browsing}
@@ -1231,6 +1235,7 @@ export function AddWorkspaceDialog({
                           ref={browseButtonRef}
                           type="button"
                           variant="outline"
+                          className={touchButtonClass}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => void pickDirectory()}
                           disabled={submitting || browsing}
@@ -1458,6 +1463,7 @@ export function AddWorkspaceDialog({
                           ref={browseButtonRef}
                           type="button"
                           variant="outline"
+                          className={touchButtonClass}
                           onMouseDown={(event) => event.preventDefault()}
                           onClick={() => void pickDirectory()}
                           disabled={

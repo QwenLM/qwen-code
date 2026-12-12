@@ -4,6 +4,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
+import {
+  MODEL_SHEET_QUERY,
+  TOUCH_COMPOSER_QUERY,
+} from '../hooks/useIsTouchComposer';
 import { MobileNewSessionHeaderContext } from './MobileNewSessionHeaderContext';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -22,8 +26,7 @@ afterEach(async () => {
 
 function mockMobileSheetMedia() {
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-    matches:
-      query.includes('pointer: coarse') || query.includes('max-width: 639px'),
+    matches: query === MODEL_SHEET_QUERY || query === TOUCH_COMPOSER_QUERY,
     media: query,
     onchange: null,
     addEventListener: vi.fn(),
@@ -135,5 +138,63 @@ describe('MobileNewSessionHeaderContext', () => {
     expect(onGitModeIntentChange).toHaveBeenCalledExactlyOnceWith({
       mode: 'worktree',
     });
+  });
+
+  it('switches directly between Workspace and Git bottom sheets in one tap without Escape', async () => {
+    mockMobileSheetMedia();
+    const view = mount({
+      workspaces: [
+        {
+          id: 'primary',
+          cwd: '/repo/a',
+          label: 'repo-a',
+          primary: true,
+          trusted: true,
+        },
+        {
+          id: 'secondary',
+          cwd: '/repo/b',
+          label: 'repo-b',
+          primary: false,
+          trusted: true,
+        },
+      ],
+      onSelectWorkspace: vi.fn(),
+      git: {
+        branch: 'main',
+        intent: { mode: 'current' },
+        onIntentChange: vi.fn(),
+      },
+    });
+
+    const wsBtn = view.querySelector<HTMLButtonElement>(
+      'button[aria-label="Workspace"]',
+    )!;
+    const gitBtn = view.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-chip"]',
+    )!;
+
+    await act(async () => gitBtn.click());
+    expect(
+      document.querySelector('[data-web-shell-git-mode-sheet]'),
+    ).not.toBeNull();
+
+    // Direct tap on Workspace closes Git and opens Workspace exclusively.
+    await act(async () => wsBtn.click());
+    expect(
+      document.querySelector('[data-web-shell-git-mode-sheet]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-workspace-sheet]'),
+    ).not.toBeNull();
+
+    // And the reverse direction works in one tap too.
+    await act(async () => gitBtn.click());
+    expect(
+      document.querySelector('[data-web-shell-workspace-sheet]'),
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-web-shell-git-mode-sheet]'),
+    ).not.toBeNull();
   });
 });

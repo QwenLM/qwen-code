@@ -4,6 +4,10 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
+import {
+  MODEL_SHEET_QUERY,
+  TOUCH_COMPOSER_QUERY,
+} from '../hooks/useIsTouchComposer';
 import { WorkspaceSelector } from './WorkspaceSelector';
 
 let root: Root | undefined;
@@ -493,9 +497,7 @@ describe('WorkspaceSelector', () => {
 
     function mockMobileSheetMedia() {
       window.matchMedia = vi.fn().mockImplementation((query: string) => ({
-        matches:
-          query.includes('pointer: coarse') ||
-          query.includes('max-width: 639px'),
+        matches: query === MODEL_SHEET_QUERY || query === TOUCH_COMPOSER_QUERY,
         media: query,
         onchange: null,
         addEventListener: vi.fn(),
@@ -826,7 +828,7 @@ describe('WorkspaceSelector', () => {
       expect(realMouseDown.defaultPrevented).toBe(false);
     });
 
-    it('moves focus with ArrowDown/ArrowUp/Home/End inside the sheet menu', async () => {
+    it('moves focus with ArrowDown/ArrowUp/Home/End across workspace and creation rows in the sheet menu', async () => {
       mockMobileSheetMedia();
       const element = renderSelector({
         workspaces: [
@@ -841,7 +843,9 @@ describe('WorkspaceSelector', () => {
       const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
       const rows = () =>
         Array.from(
-          menu.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'),
+          menu.querySelectorAll<HTMLButtonElement>(
+            '[role="menuitemradio"]:not([disabled]), [role="menuitem"]:not([disabled])',
+          ),
         );
       const press = async (key: string) => {
         await act(async () => {
@@ -850,15 +854,19 @@ describe('WorkspaceSelector', () => {
           );
         });
       };
+      expect(rows()).toHaveLength(5);
       await act(async () => rows()[0]!.focus());
       await press('ArrowDown');
       expect(document.activeElement).toBe(rows()[1]);
       await press('End');
-      expect(document.activeElement).toBe(rows()[2]);
+      expect(document.activeElement).toBe(rows()[4]);
+      expect(rows()[4]!.getAttribute('data-testid')).toBe(
+        'workspace-sheet-new-existing',
+      );
       await press('ArrowDown');
       expect(document.activeElement).toBe(rows()[0]);
       await press('ArrowUp');
-      expect(document.activeElement).toBe(rows()[2]);
+      expect(document.activeElement).toBe(rows()[4]);
       await press('Home');
       expect(document.activeElement).toBe(rows()[0]);
     });

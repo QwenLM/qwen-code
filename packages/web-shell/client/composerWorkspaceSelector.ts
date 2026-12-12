@@ -42,7 +42,11 @@ export function composerWorkspaceSelectorProps(
   const { enabled } = input;
   const showWorkspace = enabled && input.workspaceActionVisible;
   return {
-    workspaces: showWorkspace ? input.workspaces : undefined,
+    // Keep workspaces populated even when the host hides the 'workspace'
+    // toolbar action: ChatEditor derives selectedWorkspace?.cwd for
+    // BranchPickerPopover from this list, while gating onSelectWorkspace keeps
+    // both the composer and mobile-header workspace switchers hidden.
+    workspaces: enabled ? input.workspaces : undefined,
     workspaceSelectorAlwaysVisible: input.hasManagedProvider && enabled,
     workspaceMenuItems: input.menuItems,
     selectedWorkspaceCwd: input.workspaceContextActive

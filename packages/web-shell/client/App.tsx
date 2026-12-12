@@ -172,7 +172,10 @@ import {
   buildWaitingActivity,
   buildWaitingTokenUsage,
 } from './utils/waitingActivity';
-import { type SessionGitIntent } from './components/GitModePopover';
+import {
+  type GitModePopoverDraft,
+  type SessionGitIntent,
+} from './components/GitModePopover';
 import { gitModeIntentMustReset } from './utils/gitModeIntent';
 import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
@@ -4227,6 +4230,7 @@ export function App({
   // Split view still needs desktop-scale horizontal room.
   const largeViewport = useIsLargeScreen();
   const isNarrowMobileViewport = useIsLargeScreen('(max-width: 459px)');
+  const isExtraNarrowMobileViewport = useIsLargeScreen('(max-width: 359px)');
   const isLargeScreen =
     sidebarLayoutWidth === undefined
       ? largeViewport
@@ -5147,6 +5151,13 @@ export function App({
   /** Git mode intent for the next lazily-created session (branch or worktree). */
   const [gitModeIntent, setGitModeIntent] = useState<SessionGitIntent>({
     mode: 'current',
+  });
+  const [activeContextMenu, setActiveContextMenu] = useState<
+    'workspace' | 'git' | 'branch' | null
+  >(null);
+  const [gitModeDraft, setGitModeDraft] = useState<GitModePopoverDraft>({
+    selectedMode: 'current',
+    branchName: '',
   });
   const gitModeIntentRef = useRef(gitModeIntent);
   useEffect(() => {
@@ -26443,6 +26454,8 @@ export function App({
           intent: gitModeIntent,
           onIntentChange: handleGitModeIntentChange,
           worktreeRoot: effectiveWorktreeRoot,
+          draft: gitModeDraft,
+          onDraftChange: setGitModeDraft,
         }
       : undefined;
   const headerNewSessionAction =
@@ -26450,9 +26463,18 @@ export function App({
     mainView === 'chat' &&
     !managedMode &&
     !approvalOverlayActive &&
+    !isExtraNarrowMobileViewport &&
     (isTouchComposer || isNarrowMobileViewport)
       ? () => void createNewSession({ kind: 'inherit', leaveLive: true })
       : undefined;
+  const headerWorkspaceMenuRenderable = Boolean(
+    composerWorkspaceSelector.workspaces &&
+      composerWorkspaceSelector.onSelectWorkspace &&
+      (composerWorkspaceSelector.workspaceSelectorAlwaysVisible ||
+        (Array.isArray(composerWorkspaceMenuItems)
+          ? composerWorkspaceMenuItems.length > 0
+          : Boolean(composerWorkspaceMenuItems))),
+  );
   const mobileEmptyHeaderContextActive =
     isChatEmptyState &&
     chatHeaderEnabled &&
@@ -26466,7 +26488,32 @@ export function App({
     !(headerGitBranchEligible && !gitModeEligible) &&
     (composerNamesWorkspace ||
       (headerGitBranchEligible && gitModeEligible) ||
-      Boolean(composerWorkspaceMenuItems));
+      headerWorkspaceMenuRenderable);
+  useEffect(() => {
+    setActiveContextMenu(null);
+  }, [connection.sessionId, activeWorkspaceCwd, effectiveSessionContext?.kind]);
+  useEffect(() => {
+    if (
+      activeContextMenu !== null &&
+      (Boolean(activePanel) ||
+        mainView !== 'chat' ||
+        managedMode ||
+        (activeContextMenu === 'workspace' &&
+          !composerWorkspaceSelector.onSelectWorkspace) ||
+        (activeContextMenu === 'git' &&
+          !(headerGitBranchEligible && gitModeEligible)))
+    ) {
+      setActiveContextMenu(null);
+    }
+  }, [
+    activeContextMenu,
+    activePanel,
+    mainView,
+    managedMode,
+    composerWorkspaceSelector.onSelectWorkspace,
+    headerGitBranchEligible,
+    gitModeEligible,
+  ]);
   const showEmptyStateChatHeader =
     emptyStateChatHeader || mobileEmptyHeaderContextActive;
   // The rail adds 56px of persistent navigation chrome beside the Home
@@ -28280,6 +28327,8 @@ export function App({
                           <MobileNewSessionHeaderContext
                             {...composerWorkspaceSelector}
                             git={mobileHeaderGitContext}
+                            activeContextMenu={activeContextMenu}
+                            onActiveContextMenuChange={setActiveContextMenu}
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
                           (sessionDisplayName ?? t('session.new'))
@@ -30652,6 +30701,10 @@ export function App({
                           onGitModeIntentChange: gitModeEligible
                             ? handleGitModeIntentChange
                             : undefined,
+                          activeContextMenu,
+                          onActiveContextMenuChange: setActiveContextMenu,
+                          gitModeDraft,
+                          onGitModeDraftChange: setGitModeDraft,
                           gitWorktreeRoot: gitModeEligible
                             ? effectiveWorktreeRoot
                             : undefined,

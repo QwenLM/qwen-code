@@ -39,6 +39,7 @@ import {
   isCoarsePointerDevice,
   MODEL_SHEET_QUERY,
 } from '../hooks/useIsTouchComposer';
+import { Button } from './ui/button';
 import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { validateBranchName } from './GitModePopover';
@@ -47,6 +48,12 @@ import { getShadowAwareActiveElement } from '../utils/dom';
 import { CONFUSABLE_PROTOTYPES } from '../utils/unicodeConfusables';
 import { remoteNameSkeleton } from '../utils/remote-name-skeleton';
 import styles from './BranchPickerPopover.module.css';
+
+// Stay above WorkspaceDetailsTooltip's popover (z = --web-shell-popover-z-index)
+// while open, then drop behind modal dialogs during the closing animation so
+// Commit / Worktrees / Diff dialogs handed off from the sheet are interactive.
+const BRANCH_PICKER_SHEET_Z_CLASS =
+  'z-[calc(var(--web-shell-popover-z-index,1000)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)]';
 
 // The daemon's stash/force pull flows chain git commands, each with its own
 // 30s budget. The stash flow's worst case is 16 of them (guards, fetch,
@@ -561,11 +568,16 @@ export function BranchPickerPopover({
 
   // The sheet cancels Radix's mount autofocus and a coarse pointer skips the
   // search-input focus, so without this the modal would open with focus still
-  // on the composer behind it. Focus a non-editable container instead.
+  // on the composer behind it. Focus a non-editable container only when focus
+  // has not already landed inside the sheet (e.g. a narrow fine-pointer window
+  // where search autoFocus ran on mount).
   useEffect(() => {
     if (!mobileSheet || !open) return;
     queueMicrotask(() => {
-      sheetBodyRef.current?.focus();
+      const body = sheetBodyRef.current;
+      if (!body) return;
+      const active = getShadowAwareActiveElement(body);
+      if (!active || !body.contains(active)) body.focus();
     });
   }, [mobileSheet, open]);
   // Focus target when leaving the remotes view, so the view switch does not
@@ -2284,7 +2296,11 @@ export function BranchPickerPopover({
           ref={contentRef}
           aria-describedby={undefined}
           data-web-shell-branch-picker-sheet
-          className={`${styles.sheet} max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]`}
+          overlayProps={{ className: BRANCH_PICKER_SHEET_Z_CLASS }}
+          // Override vaul's runtime-injected unlayered `[data-vaul-drawer]{touch-action:none}`
+          // so native vertical touch scrolling works inside the sheet on iOS/Android.
+          style={{ touchAction: 'pan-y' }}
+          className={`${BRANCH_PICKER_SHEET_Z_CLASS} ${styles.sheet} max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]`}
           onClick={(e) => e.stopPropagation()}
           onOpenAutoFocus={(e) => e.preventDefault()}
           onEscapeKeyDown={handleEscapeKeyDown}
@@ -2301,6 +2317,15 @@ export function BranchPickerPopover({
             data-vaul-no-drag
           >
             {pickerBody}
+          </div>
+          <div className={styles.sheetFooter}>
+            <Button
+              className="w-full"
+              data-web-shell-branch-picker-sheet-done
+              onClick={() => onOpenChange(false)}
+            >
+              {t('common.done')}
+            </Button>
           </div>
         </DrawerContent>
       </Drawer>
@@ -2489,6 +2514,7 @@ function RemotesView({
 }) {
   const { t } = useI18n();
   const backRef = useRef<HTMLButtonElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
   const urlInputRef = useRef<HTMLInputElement>(null);
   // The view replaces the branch list, so focus must land inside it rather
   // than on the unmounted rows' former position (document.body).
@@ -2763,6 +2789,7 @@ function RemotesView({
           )}
           <div className={styles.addRemoteForm} data-testid="remote-add-form">
             <input
+              ref={nameInputRef}
               className={styles.inlineInputField}
               placeholder={t('branchPicker.remotes.namePlaceholder')}
               value={name}
@@ -2800,7 +2827,12 @@ function RemotesView({
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229)
                   return;
-                if (e.key === 'Enter' && name.trim() && url.trim()) onAdd();
+                if (e.key !== 'Enter') return;
+                if (name.trim() && url.trim()) {
+                  onAdd();
+                } else if (url.trim() && !name.trim()) {
+                  nameInputRef.current?.focus();
+                }
               }}
               spellCheck={false}
               autoCapitalize="none"

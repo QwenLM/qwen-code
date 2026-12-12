@@ -489,19 +489,29 @@ describe('ChatContextHeader', () => {
       ),
     );
     let headerCoarseHeight44 = false;
+    let headerCoarsePadding4 = false;
     let newSessionCoarseWidth44 = false;
+    let headerBaseHeight44 = false;
     headerCss.walkRules((rule) => {
       const parent = rule.parent;
+      const decls = new Map<string, string>();
+      rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
       if (
         parent?.type === 'atrule' &&
         parent.name === 'media' &&
         parent.params === '(hover: none) and (pointer: coarse)'
       ) {
-        const decls = new Map<string, string>();
-        rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+        if (
+          rule.selector.includes('.header') &&
+          decls.get('padding-block') === '4px'
+        ) {
+          headerCoarsePadding4 = true;
+        }
         if (
           rule.selector.includes('.workspaceIcon') &&
-          rule.selector.includes('.action') &&
+          rule.selector.includes(
+            '.action:not([data-web-shell-session-pr-summary])',
+          ) &&
           decls.get('min-height') === '44px'
         ) {
           headerCoarseHeight44 = true;
@@ -512,10 +522,18 @@ describe('ChatContextHeader', () => {
         ) {
           newSessionCoarseWidth44 = true;
         }
+      } else if (
+        (rule.selector.includes('.workspaceIcon') ||
+          rule.selector.includes('.action')) &&
+        decls.get('min-height') === '44px'
+      ) {
+        headerBaseHeight44 = true;
       }
     });
+    expect(headerCoarsePadding4).toBe(true);
     expect(headerCoarseHeight44).toBe(true);
     expect(newSessionCoarseWidth44).toBe(true);
+    expect(headerBaseHeight44).toBe(false);
 
     const sidebarCss = postcss.parse(
       readFileSync(
@@ -524,22 +542,39 @@ describe('ChatContextHeader', () => {
       ),
     );
     let sidebarNewChatCoarse44 = false;
+    let sidebarCollapsedNewChatCoarse44 = false;
+    let sidebarBaseHeight44 = false;
     sidebarCss.walkRules((rule) => {
       const parent = rule.parent;
+      if (!rule.selector.includes('.newChatButton')) return;
       if (
         parent?.type === 'atrule' &&
         parent.name === 'media' &&
-        parent.params === '(hover: none) and (pointer: coarse)' &&
-        rule.selector.includes('.newChatButton')
+        parent.params === '(hover: none) and (pointer: coarse)'
       ) {
         rule.walkDecls((decl) => {
           if (decl.prop === 'min-height' && decl.value === '44px') {
             sidebarNewChatCoarse44 = true;
           }
+          if (
+            rule.selector.includes('.collapsed') &&
+            decl.prop === 'width' &&
+            decl.value === '44px'
+          ) {
+            sidebarCollapsedNewChatCoarse44 = true;
+          }
+        });
+      } else {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'min-height' && decl.value === '44px') {
+            sidebarBaseHeight44 = true;
+          }
         });
       }
     });
     expect(sidebarNewChatCoarse44).toBe(true);
+    expect(sidebarCollapsedNewChatCoarse44).toBe(true);
+    expect(sidebarBaseHeight44).toBe(false);
   });
 
   it('renders a clickable parent session breadcrumb when parentSession and content are present', () => {

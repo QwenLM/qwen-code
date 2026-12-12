@@ -577,7 +577,16 @@
   outline: none;
 }
 
+.sheetFooter {
+  flex-shrink: 0;
+  padding: 8px 12px 0;
+}
+
 @media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-branch-picker-sheet]) .list {
+    scroll-padding-block: 56px 56px;
+  }
+
   :global([data-web-shell-branch-picker-sheet]) .searchWrap {
     padding: 8px 12px;
   }

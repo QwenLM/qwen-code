@@ -128,7 +128,11 @@ import {
   GitBranchIndicator,
   gitBranchAriaLabel,
 } from './GitBranchIndicator';
-import { GitModePopover, type SessionGitIntent } from './GitModePopover';
+import {
+  GitModePopover,
+  type GitModePopoverDraft,
+  type SessionGitIntent,
+} from './GitModePopover';
 import type { BranchPickerPreservedState } from './BranchPickerPopover';
 import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
 import {
@@ -312,6 +316,20 @@ interface ChatEditorProps {
   gitModeIntent?: SessionGitIntent;
   /** Callback when the user changes the git mode intent via the composer chip popover. */
   onGitModeIntentChange?: (intent: SessionGitIntent) => void;
+  /** Shared open owner when an external host (e.g. mobile header) shares the workspace/git sheets. */
+  activeContextMenu?: 'workspace' | 'git' | 'branch' | null;
+  onActiveContextMenuChange?: (
+    next:
+      | ('workspace' | 'git' | 'branch' | null)
+      | ((
+          current: 'workspace' | 'git' | 'branch' | null,
+        ) => 'workspace' | 'git' | 'branch' | null),
+  ) => void;
+  /** Shared unconfirmed Git mode draft across header/composer remounts. */
+  gitModeDraft?: GitModePopoverDraft;
+  onGitModeDraftChange?: (
+    update: (current: GitModePopoverDraft) => GitModePopoverDraft,
+  ) => void;
   /** Effective repository-relative worktree root directory (default `.qwen/worktrees`). */
   gitWorktreeRoot?: string;
   /** Enriched working-tree summary (dirty / ahead-behind / stash / operation). */
@@ -1029,6 +1047,7 @@ function ToolbarPopover({
   submenu,
   compact = false,
   modePopover = false,
+  onSelectCloseAutoFocus,
   itemTooltipMount,
   modelPicker,
   pickerContext,
@@ -1054,6 +1073,7 @@ function ToolbarPopover({
   };
   compact?: boolean;
   modePopover?: boolean;
+  onSelectCloseAutoFocus?: () => void;
   itemTooltipMount?: WebShellUnavailableModelTooltipMount;
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
@@ -1238,7 +1258,10 @@ function ToolbarPopover({
     return (
       <Drawer
         open={open}
-        onOpenChange={onOpenChange}
+        onOpenChange={(nextOpen) => {
+          if (nextOpen) selectionRef.current = false;
+          onOpenChange(nextOpen);
+        }}
         shouldScaleBackground={false}
       >
         <DrawerTrigger ref={triggerRef} asChild>
@@ -1248,11 +1271,20 @@ function ToolbarPopover({
           aria-describedby={undefined}
           data-web-shell-model-sheet={modePopover ? undefined : ''}
           data-web-shell-mode-sheet={modePopover ? '' : undefined}
+          // Override vaul's runtime-injected unlayered `[data-vaul-drawer]{touch-action:none}`
+          // so native vertical touch scrolling works inside the sheet on iOS/Android.
+          style={{ touchAction: 'pan-y' }}
           className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))]! pb-[max(1rem,env(safe-area-inset-bottom))]"
           onClick={(event) => event.stopPropagation()}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (modePopover && selectionRef.current) {
+              selectionRef.current = false;
+              onSelectCloseAutoFocus?.();
+              return;
+            }
+            selectionRef.current = false;
             triggerRef.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
@@ -2171,6 +2203,10 @@ export const ChatEditor = memo(
       gitCwd,
       gitModeIntent,
       onGitModeIntentChange,
+      activeContextMenu: activeContextMenuProp,
+      onActiveContextMenuChange,
+      gitModeDraft: gitModeDraftProp,
+      onGitModeDraftChange,
       gitWorktreeRoot,
       gitStatus,
       onOpenGitDiff,
@@ -2939,9 +2975,15 @@ export const ChatEditor = memo(
       if (modelControlsDisabled && !mobileModelSheet)
         setModelDropdownOpen(false);
     }, [modelControlsDisabled, mobileModelSheet]);
-    const [activeContextMenu, setActiveContextMenu] = useState<
+    const [internalActiveContextMenu, setInternalActiveContextMenu] = useState<
       'workspace' | 'git' | 'branch' | null
     >(null);
+    const activeContextMenu =
+      activeContextMenuProp !== undefined
+        ? activeContextMenuProp
+        : internalActiveContextMenu;
+    const setActiveContextMenu =
+      onActiveContextMenuChange ?? setInternalActiveContextMenu;
     const [workspaceNewSubOpen, setWorkspaceNewSubOpen] = useState(false);
     const branchPickerPreservedStateRef =
       useRef<BranchPickerPreservedState | null>(null);
@@ -2953,12 +2995,15 @@ export const ChatEditor = memo(
         }
         setActiveContextMenu((current) => (current === owner ? null : current));
       },
-      [],
+      [setActiveContextMenu],
     );
-    const [gitModeDraft, setGitModeDraft] = useState({
-      selectedMode: gitModeIntent?.mode ?? ('current' as const),
-      branchName: gitModeIntent?.mode === 'branch' ? gitModeIntent.name : '',
-    });
+    const [internalGitModeDraft, setInternalGitModeDraft] =
+      useState<GitModePopoverDraft>({
+        selectedMode: gitModeIntent?.mode ?? 'current',
+        branchName: gitModeIntent?.mode === 'branch' ? gitModeIntent.name : '',
+      });
+    const gitModeDraft = gitModeDraftProp ?? internalGitModeDraft;
+    const setGitModeDraft = onGitModeDraftChange ?? setInternalGitModeDraft;
     const isMobile = Boolean(core.mobileComposer);
     // Touch-down blur guard shared by the mobile Send and Stop controls. Do
     // not dismiss the software keyboard between touch-down and click: the
@@ -3669,17 +3714,23 @@ export const ChatEditor = memo(
         branchPickerPreservedStateRef.current = null;
       }
       if (
-        (activeContextMenu === 'workspace' && !workspaceContextAvailable) ||
-        (activeContextMenu === 'git' && !gitModeContextAvailable) ||
+        (activeContextMenu === 'workspace' &&
+          contextChipPlacement !== 'external' &&
+          !workspaceContextAvailable) ||
+        (activeContextMenu === 'git' &&
+          contextChipPlacement !== 'external' &&
+          !gitModeContextAvailable) ||
         (activeContextMenu === 'branch' && !branchPickerContextAvailable)
       ) {
         setActiveContextMenu(null);
       }
     }, [
       activeContextMenu,
+      contextChipPlacement,
       workspaceContextAvailable,
       gitModeContextAvailable,
       branchPickerContextAvailable,
+      setActiveContextMenu,
     ]);
     const { mobileLayoutTier, pendingFocusSelectorRef } = useMobileComposerTier(
       {
@@ -4128,6 +4179,7 @@ export const ChatEditor = memo(
                 if (open) setModelDropdownOpen(false);
               }}
               onSelect={handleModeSelect}
+              onSelectCloseAutoFocus={core.focus}
               tooltip={modeLabel}
               trigger={
                 <button

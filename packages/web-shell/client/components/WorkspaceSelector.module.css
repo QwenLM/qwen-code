@@ -59,6 +59,10 @@
   cursor: pointer;
 }
 
+.sheetItemSelected {
+  background: color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
 .sheetItem:hover:not(:disabled),
 .sheetItem:focus-visible {
   background: var(--accent);
@@ -68,10 +72,6 @@
 .sheetItem:disabled {
   opacity: 0.5;
   cursor: not-allowed;
-}
-
-.sheetItemSelected {
-  background: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
 .sheetItemContent {

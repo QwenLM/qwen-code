@@ -315,6 +315,7 @@ button.workspaceIcon {
 
 @media (hover: none) and (pointer: coarse) {
   .header {
+    padding-block: 4px;
     padding-inline: 8px 10px;
   }
 
@@ -323,8 +324,7 @@ button.workspaceIcon {
   }
 
   .workspaceIcon,
-  .action {
-    min-width: 32px;
+  .action:not([data-web-shell-session-pr-summary]) {
     min-height: 44px;
   }
 

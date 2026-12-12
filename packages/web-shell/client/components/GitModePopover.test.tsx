@@ -398,8 +398,11 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
         .querySelector<HTMLButtonElement>('[data-testid="git-mode-chip"]')!
         .click();
     });
-    const sheet = document.querySelector('[data-web-shell-git-mode-sheet]');
+    const sheet = document.querySelector<HTMLElement>(
+      '[data-web-shell-git-mode-sheet]',
+    );
     expect(sheet).not.toBeNull();
+    expect(sheet!.style.touchAction).toBe('pan-y');
     expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
     // Opening the sheet must move focus into it, onto a non-editable body.
     expect(sheet!.contains(document.activeElement)).toBe(true);
@@ -414,6 +417,8 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
       '[data-testid="git-mode-branch-input"]',
     )!;
     expect(input).not.toBeNull();
+    // Coarse pointers must not auto-focus the branch input when revealing it.
+    expect(document.activeElement).not.toBe(input);
     expect(input.getAttribute('autocapitalize')).toBe('none');
     expect(input.getAttribute('autocorrect')).toBe('off');
     expect(input.getAttribute('spellcheck')).toBe('false');
@@ -470,6 +475,118 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
     // The surface is chosen by width; suppressing the keyboard is a pointer
     // concern, so a narrow mouse-driven window still gets the field focused.
     expect(document.activeElement).toBe(input);
+  });
+
+  it('keeps focus on the auto-focused branch input when reopening a branch intent in a narrow fine-pointer window', async () => {
+    mockWidthOnlyMedia();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover
+            branch="main"
+            intent={{ mode: 'branch', name: 'feat/existing' }}
+            onIntentChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="git-mode-chip"]')!
+        .click();
+      await Promise.resolve();
+    });
+    const sheet = document.querySelector('[data-web-shell-git-mode-sheet]')!;
+    expect(sheet).not.toBeNull();
+    const input = sheet.querySelector<HTMLInputElement>(
+      '[data-testid="git-mode-branch-input"]',
+    )!;
+    expect(input).not.toBeNull();
+    expect(document.activeElement).toBe(input);
+  });
+
+  it('keeps the trigger tooltip closed after dismissing the sheet until the trigger blurs or re-hovers', async () => {
+    mockMobileSheetMedia();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover
+            branch="main"
+            intent={{ mode: 'current' }}
+            onIntentChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-chip"]',
+    )!;
+    await act(async () => chip.click());
+    expect(
+      document.querySelector('[data-web-shell-git-mode-sheet]'),
+    ).not.toBeNull();
+
+    // Dismiss via Done: focus returns to the chip without pointerleave/blur,
+    // so only the tooltip suppression latch prevents focus-open flashing.
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-git-mode-sheet-done]',
+        )!
+        .click();
+    });
+    expect(
+      document.querySelector('[data-web-shell-git-mode-sheet]'),
+    ).toBeNull();
+    await act(async () => {
+      chip.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+  });
+
+  it('guards the git clear button touch-down mousedown while leaving mouse presses alone', () => {
+    mockMobileSheetMedia();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover
+            branch="main"
+            intent={{ mode: 'worktree' }}
+            onIntentChange={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const clearBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-clear"]',
+    )!;
+    expect(clearBtn).not.toBeNull();
+    act(() => {
+      clearBtn.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    });
+    const touchMouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      clearBtn.dispatchEvent(touchMouseDown);
+    });
+    expect(touchMouseDown.defaultPrevented).toBe(true);
+
+    act(() => {
+      const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
+      Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+      clearBtn.dispatchEvent(mousePointer);
+    });
+    const realMouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      clearBtn.dispatchEvent(realMouseDown);
+    });
+    expect(realMouseDown.defaultPrevented).toBe(false);
   });
 
   it('keeps the sheet and the typed branch name through an IME-cancelling Escape', async () => {
