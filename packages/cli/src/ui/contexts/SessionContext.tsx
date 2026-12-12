@@ -23,7 +23,7 @@ import type {
   SkillCallStats,
   SkillMetrics,
 } from '@qwen-code/qwen-code-core';
-import { uiTelemetryService } from '@qwen-code/qwen-code-core';
+import { uiTelemetryService } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 
 const EMPTY_SKILL_METRICS: SkillMetrics = {
   totalCalls: 0,
