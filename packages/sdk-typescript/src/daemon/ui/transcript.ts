@@ -34,7 +34,12 @@ import {
   createDaemonToolPreview,
   createDaemonToolResultPreview,
 } from './toolPreview.js';
-import { detachString, getFirstString, isRecord } from './utils.js';
+import {
+  detachString,
+  getFirstString,
+  isRecord,
+  sliceTextPrefix,
+} from './utils.js';
 
 const DEFAULT_MAX_BLOCKS = 1_000;
 /**
@@ -75,6 +80,9 @@ export function isTrimmedPermissionBlockId(
 }
 const MAX_TEXT_BLOCK_LENGTH = 100_000;
 const TEXT_TRUNCATED_SUFFIX = '\n[truncated]\n';
+// A surrogate-safe cut can leave one code unit free. Track the cut across
+// copy-on-write clones without interpreting a literal marker as metadata.
+const TEXT_TRUNCATED = Symbol('textTruncated');
 const MAX_PENDING_TOOL_NAMES = 256;
 const MAX_CLONE_DEPTH = 16;
 const truncationCallbacks = new WeakMap<
@@ -947,7 +955,7 @@ function appendTextDelta(
       !text.startsWith('\n')
         ? '\n'
         : '';
-    existing.text = appendBoundedText(state, existing, separator + text);
+    appendBoundedText(state, existing, separator + text);
     existing.updatedAt = state.now;
     if (event.eventId !== undefined) existing.eventId = event.eventId;
     if (event.serverTimestamp !== undefined) {
@@ -1585,7 +1593,7 @@ function appendShellBlock(
   ) {
     const writable = getWritableBlockById(state, last.id);
     if (writable?.kind === 'shell') {
-      writable.text = appendBoundedText(state, writable, event.text);
+      appendBoundedText(state, writable, event.text);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
     }
@@ -1596,7 +1604,7 @@ function appendShellBlock(
   const block: DaemonShellTranscriptBlock = {
     id: blockId,
     kind: 'shell',
-    text: truncateText(state, blockId, undefined, event.text),
+    ...truncateText(state, blockId, undefined, event.text),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
@@ -1631,7 +1639,7 @@ function appendUserShellBlock(
   ) {
     const writable = getWritableBlockById(state, last.id);
     if (writable?.kind === 'user_shell') {
-      writable.text = appendBoundedText(state, writable, event.text);
+      appendBoundedText(state, writable, event.text);
       writable.updatedAt = state.now;
       if (event.eventId !== undefined) writable.eventId = event.eventId;
     }
@@ -1644,7 +1652,7 @@ function appendUserShellBlock(
   const block: DaemonUserShellTranscriptBlock = {
     id: blockId,
     kind: 'user_shell',
-    text: truncateText(state, blockId, undefined, event.text),
+    ...truncateText(state, blockId, undefined, event.text),
     command: pending?.command ?? previous?.command ?? '',
     ...(pending?.cwd || previous?.cwd
       ? { cwd: pending?.cwd ?? previous?.cwd }
@@ -1875,7 +1883,7 @@ function appendStatusBlock(
   const block: DaemonStatusTranscriptBlock = {
     id: blockId,
     kind,
-    text: truncateText(state, blockId, undefined, text),
+    ...truncateText(state, blockId, undefined, text),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
@@ -2006,7 +2014,7 @@ function createTextBlock(
   return {
     id: blockId,
     kind,
-    text: truncateText(state, blockId, sourceRecordIds, text),
+    ...truncateText(state, blockId, sourceRecordIds, text),
     clientReceivedAt: state.now,
     createdAt: state.now,
     updatedAt: state.now,
@@ -2740,24 +2748,26 @@ function clearActiveText(
 
 function appendBoundedText(
   state: DaemonTranscriptState,
-  block: DaemonTranscriptBlock,
+  block:
+    | DaemonTextTranscriptBlock
+    | DaemonShellTranscriptBlock
+    | DaemonUserShellTranscriptBlock,
   text: string,
-): string {
-  const existing = 'text' in block ? block.text : '';
-  let next: string;
-  if (existing.length >= MAX_TEXT_BLOCK_LENGTH) {
+): void {
+  const previousLength = block.text.length;
+  if (previousLength >= MAX_TEXT_BLOCK_LENGTH || TEXT_TRUNCATED in block) {
     if (text) reportTextTruncation(state, block.id, block.sourceRecordIds);
-    next = existing;
+    return;
+  }
+  if (previousLength + text.length <= MAX_TEXT_BLOCK_LENGTH) {
+    block.text += text;
   } else {
-    next = truncateText(
-      state,
-      block.id,
-      block.sourceRecordIds,
-      existing + text,
+    Object.assign(
+      block,
+      truncateText(state, block.id, block.sourceRecordIds, block.text + text),
     );
   }
-  state.retainedBytes += (next.length - existing.length) * 2;
-  return next;
+  state.retainedBytes += (block.text.length - previousLength) * 2;
 }
 
 function truncateTextAtLimit(text: string): string {
@@ -2768,7 +2778,7 @@ function truncateTextAtLimit(text: string): string {
   );
   // detach: a bare slice would keep the oversized parent string's backing
   // store alive for as long as the block is retained.
-  return `${detachString(text.slice(0, keepLength))}${TEXT_TRUNCATED_SUFFIX}`;
+  return `${detachString(sliceTextPrefix(text, keepLength))}${TEXT_TRUNCATED_SUFFIX}`;
 }
 
 function truncateText(
@@ -2776,10 +2786,10 @@ function truncateText(
   blockId: string,
   sourceRecordIds: readonly string[] | undefined,
   text: string,
-): string {
-  if (text.length <= MAX_TEXT_BLOCK_LENGTH) return text;
+): { text: string; [TEXT_TRUNCATED]?: true } {
+  if (text.length <= MAX_TEXT_BLOCK_LENGTH) return { text };
   reportTextTruncation(state, blockId, sourceRecordIds);
-  return truncateTextAtLimit(text);
+  return { text: truncateTextAtLimit(text), [TEXT_TRUNCATED]: true };
 }
 
 function reportTextTruncation(
