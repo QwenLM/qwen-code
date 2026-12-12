@@ -174,6 +174,10 @@ sessionId 键控面板，跨会话 id 不冲突）。菜单项与空态动作由
   （一个 100 条页）；为保持 S2 契约与面板窗口所有权不变而接受。
 - 本机无真实托管 Managed 后端；E2E 以真实 `JavaManagedAgentProvider` 走路由
   的契约忠实 HTTP 响应。
+- parity 集成期 follow-up（与 S1 约定、非阻塞）：注册处按 provider 转录面
+  门控，故 server 未声明轨迹能力时 Trajectory 标签仍出现、内容为面板诚实
+  空态——不同于 tool_results 的注册处 capabilities 门控。reads 仍在 render
+  按服务端声明门控、不伪造。待服务端声明键存在后于集成期收紧注册门控。
 
 ## 验证计划
 

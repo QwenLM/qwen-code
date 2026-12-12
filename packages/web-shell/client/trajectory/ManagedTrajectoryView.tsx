@@ -130,7 +130,10 @@ export function ManagedTrajectoryView({
         const feed = createManagedTrajectoryLiveFeed(provider, sessionId, {
           request: { clientId, signal: controller.signal },
           lastEventId: bootstrap.lastEventId,
-          onTurnSettled: () => setRefreshRevision((revision) => revision + 1),
+          onTurnSettled: () => {
+            // An in-flight settlement can land after unmount/session switch.
+            if (!disposed) setRefreshRevision((revision) => revision + 1);
+          },
         });
         for await (const frame of feed) {
           if (disposed) break;

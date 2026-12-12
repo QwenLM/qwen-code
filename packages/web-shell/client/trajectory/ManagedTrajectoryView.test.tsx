@@ -170,7 +170,55 @@ interface StreamControl {
     lastEventId?: number;
     onEstablished?: () => void;
   };
+  iterable: AsyncIterable<ManagedAgentSessionEvent>;
 }
+
+function makeStream(options: StreamControl['options']): StreamControl {
+  const queue: ManagedAgentSessionEvent[] = [];
+  let notify: (() => void) | undefined;
+  let closed = false;
+  const wake = () => {
+    const resolve = notify;
+    notify = undefined;
+    resolve?.();
+  };
+  options.signal?.addEventListener('abort', () => {
+    closed = true;
+    wake();
+  });
+  return {
+    push(item) {
+      queue.push(item);
+      wake();
+    },
+    close() {
+      closed = true;
+      wake();
+    },
+    established() {
+      options.onEstablished?.();
+    },
+    options,
+    iterable: {
+      [Symbol.asyncIterator]() {
+        return {
+          async next() {
+            while (queue.length === 0 && !closed) {
+              await new Promise<void>((resolve) => {
+                notify = resolve;
+              });
+            }
+            if (queue.length > 0)
+              return { value: queue.shift()!, done: false as const };
+            return { value: undefined, done: true as const };
+          },
+        };
+      },
+    },
+  };
+}
+
+const ACTIVITY_PAGE = toolsPage([measuredInvocation('call-1', 'read_file')]);
 
 function stubProvider(
   events: ManagedAgentSessionEvent[] = [],
@@ -187,49 +235,9 @@ function stubProvider(
   const listActivity = vi.fn(async () => toolsPage(activity));
   const subscribeEvents = vi.fn(
     (_sessionId: string, options: StreamControl['options']) => {
-      const queue: ManagedAgentSessionEvent[] = [];
-      let notify: (() => void) | undefined;
-      let closed = false;
-      const wake = () => {
-        const resolve = notify;
-        notify = undefined;
-        resolve?.();
-      };
-      options.signal?.addEventListener('abort', () => {
-        closed = true;
-        wake();
-      });
-      const control: StreamControl = {
-        push(item) {
-          queue.push(item);
-          wake();
-        },
-        close() {
-          closed = true;
-          wake();
-        },
-        established() {
-          options.onEstablished?.();
-        },
-        options,
-      };
+      const control = makeStream(options);
       streams.push(control);
-      return {
-        [Symbol.asyncIterator]() {
-          return {
-            async next() {
-              while (queue.length === 0 && !closed) {
-                await new Promise<void>((resolve) => {
-                  notify = resolve;
-                });
-              }
-              if (queue.length > 0)
-                return { value: queue.shift()!, done: false as const };
-              return { value: undefined, done: true as const };
-            },
-          };
-        },
-      };
+      return control.iterable;
     },
   );
   const provider = {
@@ -477,5 +485,148 @@ describe('ManagedTrajectoryView', () => {
       await vi.advanceTimersByTimeAsync(31_000);
     });
     expect(subscribeEvents.mock.calls.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('session switch aborts the old feed and never ingests its late frames', async () => {
+    const streamsBySession = new Map<string, StreamControl[]>();
+    const getTranscript = vi.fn(async (sessionId: string) => ({
+      events: sessionId === 's1' ? HISTORY_EVENTS : [],
+      lastEventId: sessionId === 's1' ? 3 : 0,
+      history: 'items' as const,
+    }));
+    const subscribeEvents = vi.fn(
+      (sessionId: string, options: StreamControl['options']) => {
+        const control = makeStream(options);
+        const list = streamsBySession.get(sessionId) ?? [];
+        list.push(control);
+        streamsBySession.set(sessionId, list);
+        return control.iterable;
+      },
+    );
+    const provider = {
+      storageKey: 'tenant-a',
+      getTranscript,
+      subscribeEvents,
+      diagnostics: { listActivity: vi.fn(async () => ACTIVITY_PAGE) },
+    } as unknown as ManagedAgentProvider;
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const view = (sessionId: string) => (
+      <I18nProvider language="en">
+        <ManagedTrajectoryView
+          provider={provider}
+          sessionId={sessionId}
+          clientId="client-1"
+          session={{ capabilities: SESSION_CAPABILITIES }}
+        />
+      </I18nProvider>
+    );
+    await act(async () => {
+      root.render(view('s1'));
+    });
+    await flush();
+    const s1Stream = streamsBySession.get('s1')![0]!;
+    await act(async () => {
+      s1Stream.established();
+      s1Stream.push(
+        event(
+          4,
+          'tool_started',
+          { toolCallId: 'call-9', toolName: 'glob' },
+          6000,
+        ),
+      );
+    });
+    await flush();
+    expect(container.textContent).toContain('glob');
+    await act(async () => {
+      root.render(view('s2'));
+    });
+    await flush();
+    expect(getTranscript).toHaveBeenCalledWith('s2', expect.anything());
+    expect(s1Stream.options.signal?.aborted).toBe(true);
+    // Late frames from the abandoned session must not enter the new snapshot.
+    await act(async () => {
+      s1Stream.push(
+        event(
+          5,
+          'tool_started',
+          { toolCallId: 'call-10', toolName: 'leak' },
+          7000,
+        ),
+      );
+    });
+    await flush();
+    expect(container.textContent).not.toContain('leak');
+  });
+
+  it('late capabilities toggle stops timing reads but keeps history', async () => {
+    const { provider, listActivity } = stubProvider(HISTORY_EVENTS);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const view = (diagnostics: boolean) => (
+      <I18nProvider language="en">
+        <ManagedTrajectoryView
+          provider={provider}
+          sessionId="s1"
+          clientId="client-1"
+          session={{
+            capabilities: { ...SESSION_CAPABILITIES, diagnostics },
+          }}
+        />
+      </I18nProvider>
+    );
+    await act(async () => {
+      root.render(view(true));
+    });
+    await flush();
+    const withTiming = listActivity.mock.calls.length;
+    expect(withTiming).toBeGreaterThan(0);
+    await act(async () => {
+      root.render(view(false));
+    });
+    await flush();
+    expect(listActivity.mock.calls.length).toBe(withTiming);
+    expect(container.textContent).toContain('read note.txt');
+    expect(container.textContent).not.toContain('3.0s');
+  });
+
+  it('surfaces a read failure and retries the bootstrap with backoff', async () => {
+    vi.useFakeTimers();
+    const getTranscript = vi.fn(async () => {
+      throw Object.assign(new Error('projection changed'), {
+        code: 'message_projection_changed',
+      });
+    });
+    const provider = {
+      storageKey: 'tenant-a',
+      getTranscript,
+      subscribeEvents: vi.fn(() => makeStream({}).iterable),
+      diagnostics: { listActivity: vi.fn(async () => ACTIVITY_PAGE) },
+    } as unknown as ManagedAgentProvider;
+    const container = await render(provider);
+    await flush();
+    // S2 maps 409 message_projection_changed onto the window expired path:
+    // the panel offers return-to-latest instead of a raw error.
+    expect(container.textContent).toContain(
+      'This history snapshot is unavailable',
+    );
+    const before = getTranscript.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(31_000);
+    });
+    await flush();
+    expect(getTranscript.mock.calls.length).toBeGreaterThan(before);
+  });
+
+  it('renders the honest empty state for an empty transcript', async () => {
+    const { provider } = stubProvider([]);
+    const container = await render(provider);
+    await flush();
+    expect(container.textContent).toContain('No records in this session yet.');
   });
 });

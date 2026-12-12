@@ -207,6 +207,13 @@ the contribution list automatically.
   the S2 contract and the panel's window ownership unchanged.
 - A live hosted Managed backend is not available locally; E2E rides the real
   `JavaManagedAgentProvider` over routed contract-faithful HTTP responses.
+- Parity follow-up (integration, non-blocking, agreed with S1): registration
+  gates on the provider transcript surface, so when the server declares no
+  trajectory capability the Trajectory tab still appears and renders the
+  panel's honest empty state — unlike `tool_results`, whose registration is
+  capability-gated. Reads stay gated server-declared at render; nothing is
+  fabricated. Tightening registration to a server-declared key is an
+  integration-period follow-up once such a key exists.
 
 ## Validation plan
 
