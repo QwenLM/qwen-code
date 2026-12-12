@@ -162,27 +162,41 @@ exactly one contribution to the list in `ManagedRightPanel.tsx` (one import
 plus one array entry — the only shared-file edit allowed per slice):
 
 ```ts
-interface ManagedRightPanelContribution {
+// Exported from ManagedRightPanel.tsx so a slice can type its contribution
+// object in its own module and import it here.
+export interface ManagedRightPanelContribution {
   kind: string; // stable tab kind, e.g. 'trajectory'
-  available: boolean; // capability gate, e.g. provider.trajectory != null
   title: string; // resolved i18n title
+  hint: string; // resolved i18n empty-state hint
   icon: ReactNode; // tab icon node
-  open: (scope) => ManagedRightPanelTab; // tab factory (id, content props)
-  render: (tab, host) => ReactNode; // tab content
+  tabId: (itemId?: string) => string; // namespaced tab id factory
+  render: (tab: ManagedRightPanelTab, host: ManagedRightPanelHost) => ReactNode;
+}
+
+export interface ManagedRightPanelHost {
+  reader: ManagedToolResultReader; // tool-results reader (S1 consumer)
+  provider: ManagedAgentProvider; // neutral Managed provider for other slices
+  sessionId: string;
+  clientId: string;
 }
 ```
 
-Rules:
+Gating is expressed by conditionally including the entry in the contributions
+list, e.g. `...(provider.trajectory ? [trajectoryContribution] : [])`, and any
+gating input must join the list's `useMemo` dependencies. Rules:
 
 - Gate on capabilities/provider fields, never on `managedMode`-style host
   checks; an unavailable contribution renders no tab, menu entry, or empty
-  action.
+  action. Follow the existing convention: an optional provider reader (like
+  `provider.toolResults`) plus the session capability flag when the backend
+  advertises one (like `capabilities.artifacts`).
 - Tab ids are namespaced by kind and session-scoped; the composition remounts
   per session, so contributions never see another session's state.
 - Contributions must not call daemon APIs or import daemon React SDK hooks;
-  data comes from the Managed provider passed through `host`.
+  data comes from `host.provider` / `host.reader`.
 - No placeholder entries are added ahead of time; the list contains only
-  landed consumers (S1: tool results).
+  landed consumers (S1: tool results). Each slice lands its own single entry
+  together with its module.
 
 ## Design decisions and rationale
 

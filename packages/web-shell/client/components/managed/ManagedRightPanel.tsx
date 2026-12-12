@@ -24,6 +24,7 @@ import {
 import shellStyles from '../artifacts/ArtifactPanel.module.css';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { ManagedToolResultsTab } from './ManagedToolResultsTab';
+import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
 
 /**
@@ -40,17 +41,18 @@ import type { ManagedToolResultReader } from './managed-tool-result-types';
 
 export interface ManagedRightPanelHost {
   reader: ManagedToolResultReader;
+  provider: ManagedAgentProvider;
   sessionId: string;
   clientId: string;
 }
 
-interface ManagedRightPanelTab {
+export interface ManagedRightPanelTab {
   id: string;
   kind: string;
   itemId?: string;
 }
 
-interface ManagedRightPanelContribution {
+export interface ManagedRightPanelContribution {
   kind: string;
   title: string;
   hint: string;
@@ -61,6 +63,7 @@ interface ManagedRightPanelContribution {
 
 export interface ManagedRightPanelProps {
   reader: ManagedToolResultReader;
+  provider: ManagedAgentProvider;
   sessionId: string;
   clientId: string;
   initialItemId?: string;
@@ -77,6 +80,7 @@ const DRAWER_FULLSCREEN_CLASSES =
 
 export function ManagedRightPanel({
   reader,
+  provider,
   sessionId,
   clientId,
   initialItemId,
@@ -94,7 +98,12 @@ export function ManagedRightPanel({
   useEffect(() => {
     if (canDock) setFullscreen(false);
   }, [canDock]);
-  const host: ManagedRightPanelHost = { reader, sessionId, clientId };
+  const host: ManagedRightPanelHost = {
+    reader,
+    provider,
+    sessionId,
+    clientId,
+  };
 
   const contributions = useMemo<ManagedRightPanelContribution[]>(
     () => [

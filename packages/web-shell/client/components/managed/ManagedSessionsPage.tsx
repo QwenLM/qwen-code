@@ -3790,6 +3790,7 @@ function ManagedSessionsContent({
             <ManagedRightPanel
               key={sessionId}
               reader={provider.toolResults}
+              provider={provider}
               sessionId={sessionId}
               clientId={clientId}
               initialItemId={outputTarget.itemId}

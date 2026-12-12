@@ -127,25 +127,38 @@ Outputs 按钮、工具调用的 `openResult(itemId)`。`outputTarget` 仍是开
 改动）：
 
 ```ts
-interface ManagedRightPanelContribution {
+// 从 ManagedRightPanel.tsx 导出，切片可在自己模块里给贡献对象标类型后导入。
+export interface ManagedRightPanelContribution {
   kind: string; // 稳定的标签 kind，如 'trajectory'
-  available: boolean; // 能力门控，如 provider.trajectory != null
   title: string; // 已解析的 i18n 标题
+  hint: string; // 已解析的 i18n 空态提示
   icon: ReactNode; // 标签图标节点
-  open: (scope) => ManagedRightPanelTab; // 标签工厂（id、内容 props）
-  render: (tab, host) => ReactNode; // 标签内容
+  tabId: (itemId?: string) => string; // 命名空间化的标签 id 工厂
+  render: (tab: ManagedRightPanelTab, host: ManagedRightPanelHost) => ReactNode;
+}
+
+export interface ManagedRightPanelHost {
+  reader: ManagedToolResultReader; // 工具结果 reader（S1 消费者）
+  provider: ManagedAgentProvider; // 供其它切片使用的中立 Managed provider
+  sessionId: string;
+  clientId: string;
 }
 ```
 
-规则：
+门控通过在贡献列表里条件性加入条目表达，如
+`...(provider.trajectory ? [trajectoryContribution] : [])`；门控输入必须加入
+列表 `useMemo` 的依赖。规则：
 
 - 按 capability/provider 字段门控，绝不按 `managedMode` 之类的宿主判断；不可用
-  的贡献不渲染标签、菜单项或空态动作。
+  的贡献不渲染标签、菜单项或空态动作。沿用现有惯例：可选 provider reader（如
+  `provider.toolResults`）加后端广告时的会话 capability 标志（如
+  `capabilities.artifacts`）。
 - 标签 id 按 kind 命名空间化且会话作用域；组合模块按会话重挂载，贡献永远看不到
   别的会话的状态。
-- 贡献不得调用 daemon API 或导入 daemon React SDK hooks；数据经 `host` 传入的
-  Managed provider 获取。
-- 不提前加占位条目；列表只包含已落地的消费者（S1：工具结果）。
+- 贡献不得调用 daemon API 或导入 daemon React SDK hooks；数据经 `host.provider`
+  / `host.reader` 获取。
+- 不提前加占位条目；列表只包含已落地的消费者（S1：工具结果）。每切片随自己的
+  模块落地自己那一项。
 
 ## 设计决策与理由
 

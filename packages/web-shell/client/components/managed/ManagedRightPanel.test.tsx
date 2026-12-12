@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { ManagedRightPanel } from './ManagedRightPanel';
 import { artifact, result } from './managed-tool-result.test-fixtures';
+import type { ManagedAgentProvider } from './managed-agent-provider';
 import type { ManagedToolResultReader } from './managed-tool-result-types';
 
 function stubMatchMedia(docked: boolean) {
@@ -27,6 +28,7 @@ describe('ManagedRightPanel', () => {
   let root: Root;
   let container: HTMLDivElement;
   let reader: ManagedToolResultReader;
+  let provider: ManagedAgentProvider;
   let onClose: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -55,6 +57,7 @@ describe('ManagedRightPanel', () => {
         ),
       downloadArtifact: vi.fn().mockResolvedValue(undefined),
     };
+    provider = { toolResults: reader } as ManagedAgentProvider;
   });
 
   afterEach(async () => {
@@ -74,6 +77,7 @@ describe('ManagedRightPanel', () => {
           <ManagedRightPanel
             key={sessionId}
             reader={reader}
+            provider={provider}
             sessionId={sessionId}
             clientId="client"
             initialItemId={initialItemId}
@@ -196,6 +200,7 @@ describe('ManagedRightPanel', () => {
           <ManagedRightPanel
             key="session-1"
             reader={reader}
+            provider={provider}
             sessionId="session-1"
             clientId="client"
             floating
@@ -236,6 +241,7 @@ describe('ManagedRightPanel', () => {
           <ManagedRightPanel
             key="session-1"
             reader={reader}
+            provider={provider}
             sessionId="session-1"
             clientId="client"
             initialItemId="item-1"
