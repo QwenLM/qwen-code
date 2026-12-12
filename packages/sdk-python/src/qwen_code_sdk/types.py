@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
 from dataclasses import dataclass
 from functools import partial
 from inspect import Signature, isasyncgenfunction, iscoroutinefunction, signature
+from threading import TIMEOUT_MAX
 from typing import (
     Any,
     Literal,
@@ -15,6 +17,8 @@ from typing import (
 )
 
 from typing_extensions import NotRequired
+
+_SYNC_TIMEOUT_MARGIN = 5.0
 
 PermissionMode: TypeAlias = Literal["default", "plan", "auto-edit", "auto", "yolo"]
 AuthType: TypeAlias = Literal[
@@ -80,29 +84,47 @@ class TimeoutOptionsDict(TypedDict, total=False):
     stream_close: float
 
 
+def _validate_timeout_seconds(name: str, raw: object) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise TypeError(f"timeout.{name} must be a positive finite number")
+    try:
+        value = float(raw)
+    except OverflowError as exc:
+        raise ValueError(f"timeout.{name} must be a positive finite number") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"timeout.{name} must be a positive finite number")
+    if name == "control_request" and value > TIMEOUT_MAX - _SYNC_TIMEOUT_MARGIN:
+        raise ValueError(
+            "timeout.control_request must not exceed "
+            f"{TIMEOUT_MAX - _SYNC_TIMEOUT_MARGIN} seconds"
+        )
+    return value
+
+
 @dataclass(frozen=True)
 class TimeoutOptions:
     can_use_tool: float = 60.0
     control_request: float = 60.0
     stream_close: float = 60.0
 
+    def __post_init__(self) -> None:
+        for field_name in ("can_use_tool", "control_request", "stream_close"):
+            validated = _validate_timeout_seconds(field_name, getattr(self, field_name))
+            object.__setattr__(self, field_name, validated)
+
     @classmethod
     def from_mapping(cls, value: Mapping[str, Any] | None) -> TimeoutOptions:
         if value is None:
             return cls()
-
-        def _read(name: str, default: float) -> float:
-            raw = value.get(name, default)
-            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-                raise TypeError(f"timeout.{name} must be a positive number")
-            if raw <= 0:
-                raise ValueError(f"timeout.{name} must be a positive number")
-            return float(raw)
+        if isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            raise TypeError("timeout must be a mapping")
 
         return cls(
-            can_use_tool=_read("can_use_tool", 60.0),
-            control_request=_read("control_request", 60.0),
-            stream_close=_read("stream_close", 60.0),
+            can_use_tool=value.get("can_use_tool", 60.0),
+            control_request=value.get("control_request", 60.0),
+            stream_close=value.get("stream_close", 60.0),
         )
 
 

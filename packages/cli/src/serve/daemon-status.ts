@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { SessionScannerUnavailableReason } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { MAX_REGISTERED_WORKSPACES } from './workspace-inputs.js';
 import type { ServeProtocolVersions } from './capabilities.js';
 import type { AcpHttpHandle, AcpHttpSnapshot } from './acp-http/index.js';
@@ -187,8 +188,33 @@ export interface DaemonStatusNativeScanner {
    */
   sessionScanShipped: boolean;
   expectedPackage?: string;
+  unavailableReason?: SessionScannerUnavailableReason;
   retired?: true;
   retiredReason?: string;
+}
+
+function formatNativeScannerUnavailableMessage(
+  health: DaemonStatusNativeScanner,
+): string {
+  const reason: SessionScannerUnavailableReason =
+    health.unavailableReason ??
+    (health.retired ? 'retired' : 'missing_package');
+  switch (reason) {
+    case 'env_override':
+      return 'Native session-scan helper override (QWEN_SESSION_SCAN_BIN) could not be resolved; falling back to JavaScript scanners.';
+    case 'retired':
+      return health.retiredReason
+        ? `Native session-scan helper was retired at runtime (${health.retiredReason}); falling back to JavaScript scanners.`
+        : 'Native session-scan helper was retired at runtime; falling back to JavaScript scanners.';
+    case 'missing_package':
+      return health.expectedPackage
+        ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
+        : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.';
+    default: {
+      const exhaustive: never = reason;
+      return `Native session-scan helper is unavailable (${String(exhaustive)}); falling back to JavaScript scanners.`;
+    }
+  }
 }
 
 export function summarizeNativeScannerHealth(
@@ -204,6 +230,9 @@ export function summarizeNativeScannerHealth(
     ...(health.expectedPackage
       ? { expectedPackage: health.expectedPackage }
       : {}),
+    ...(!health.available && !health.disabled && health.unavailableReason
+      ? { unavailableReason: health.unavailableReason }
+      : {}),
     ...(health.retired ? { retired: true } : {}),
     ...(health.retiredReason ? { retiredReason: health.retiredReason } : {}),
   };
@@ -213,9 +242,7 @@ export function summarizeNativeScannerHealth(
       issue: {
         code: 'native_scanner_unavailable',
         severity: 'warning',
-        message: health.expectedPackage
-          ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
-          : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
+        message: formatNativeScannerUnavailableMessage(nativeScanner),
       },
     };
   }
