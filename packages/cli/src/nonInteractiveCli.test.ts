@@ -584,6 +584,18 @@ describe('runNonInteractive', () => {
     };
   }
 
+  /** Queues one monitor notification, which makes the loop run a drain round. */
+  function queueMonitorNotification(monitorId: string) {
+    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
+      cb?.('Monitor ready', '<task-notification>ready</task-notification>', {
+        monitorId,
+        toolUseId: 'tool_monitor',
+        status: 'running',
+        eventCount: 1,
+      });
+    });
+  }
+
   async function* createStreamFromEvents(
     events: ServerLlmStreamEvent[],
   ): AsyncGenerator<ServerLlmStreamEvent> {
@@ -944,19 +956,7 @@ describe('runNonInteractive', () => {
         value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
       };
       if (drain) {
-        mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-          if (cb)
-            cb(
-              'Monitor ready',
-              '<task-notification>ready</task-notification>',
-              {
-                monitorId: 'mon_retry',
-                toolUseId: 'tool_monitor',
-                status: 'running',
-                eventCount: 1,
-              },
-            );
-        });
+        queueMonitorNotification('mon_retry');
         mockLlmClient.sendMessageStream.mockReturnValueOnce(
           createStreamFromEvents([finished]),
         );
@@ -1096,10 +1096,12 @@ describe('runNonInteractive', () => {
   );
 
   it.each([
-    [OutputFormat.JSON, false, 'completed'],
-    [OutputFormat.JSON, true, 'model_refusal'],
-    [OutputFormat.STREAM_JSON, false, 'completed'],
-    [OutputFormat.STREAM_JSON, true, 'model_refusal'],
+    [OutputFormat.JSON, 'none', 'completed'],
+    [OutputFormat.JSON, 'authored', 'model_refusal'],
+    [OutputFormat.JSON, 'silent', 'max_tokens'],
+    [OutputFormat.STREAM_JSON, 'none', 'completed'],
+    [OutputFormat.STREAM_JSON, 'authored', 'model_refusal'],
+    [OutputFormat.STREAM_JSON, 'silent', 'max_tokens'],
   ] as const)(
     'preserves delivered text across a continuation Retry in %s (drain=%s)',
     async (format, drain, terminalReason) => {
@@ -1109,32 +1111,29 @@ describe('runNonInteractive', () => {
       }
       setupMetricsMock();
       const finished = finishedEvent(FinishReason.MAX_TOKENS);
-      if (drain) {
-        mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-          cb?.(
-            'Monitor ready',
-            '<task-notification>ready</task-notification>',
-            {
-              monitorId: 'mon_continuation',
-              toolUseId: 'tool_monitor',
-              status: 'running',
-              eventCount: 1,
-            },
-          );
-        });
+      // The round that authors the delivered text owns its reason, so a drain
+      // round that stays silent keeps the foreground answer's `max_tokens`.
+      const silent = drain === 'silent';
+      const foreground: ServerLlmStreamEvent[] = silent
+        ? [{ type: LlmEventType.Content, value: 'prefix suffix' }, finished]
+        : [finished];
+      const continuation: ServerLlmStreamEvent[] = [
+        { type: LlmEventType.Content, value: 'prefix ' },
+        finished,
+        { type: LlmEventType.Retry, isContinuation: true },
+        { type: LlmEventType.Content, value: 'suffix' },
+        ...(drain === 'authored' ? [finishedEvent(FinishReason.SAFETY)] : []),
+      ];
+      if (drain !== 'none') {
+        queueMonitorNotification('mon_continuation');
         mockLlmClient.sendMessageStream.mockReturnValueOnce(
-          createStreamFromEvents([finished]),
+          createStreamFromEvents(foreground),
         );
       }
-      // The drained round owns the delivered text, so its finish reason wins.
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'prefix ' },
-          finished,
-          { type: LlmEventType.Retry, isContinuation: true },
-          { type: LlmEventType.Content, value: 'suffix' },
-          ...(drain ? [finishedEvent(FinishReason.SAFETY)] : []),
-        ]),
+        createStreamFromEvents(
+          silent ? [finishedEvent(FinishReason.STOP)] : continuation,
+        ),
       );
 
       await expect(
@@ -1268,14 +1267,7 @@ describe('runNonInteractive', () => {
       type: LlmEventType.Finished,
       value: { reason: undefined, usageMetadata: { totalTokenCount: 1 } },
     };
-    mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
-      cb?.('Monitor ready', '<task-notification>ready</task-notification>', {
-        monitorId: 'mon_fallback',
-        toolUseId: 'tool_monitor',
-        status: 'running',
-        eventCount: 1,
-      });
-    });
+    queueMonitorNotification('mon_fallback');
     const request = (callId: string): ServerLlmStreamEvent => ({
       type: LlmEventType.ToolCallRequest,
       value: {

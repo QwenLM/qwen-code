@@ -184,6 +184,9 @@ function completedTurnReason(reason: FinishReason | undefined): string {
  */
 function createFinishReasonTracker() {
   let finishReason: FinishReason | undefined;
+  let authoredText = false;
+  const reasonFor = (stopReason: AgentLoopResult['reason']): string =>
+    stopReason === 'completed' ? completedTurnReason(finishReason) : stopReason;
   return {
     saw(event: ServerLlmStreamEvent) {
       if (event.type === LlmEventType.Finished) {
@@ -193,12 +196,21 @@ function createFinishReasonTracker() {
         event.type === LlmEventType.ModelFallback
       ) {
         finishReason = undefined;
+      } else if (event.type === LlmEventType.Content && event.value !== '') {
+        authoredText = true;
       }
     },
-    reasonFor(stopReason: AgentLoopResult['reason']): string {
-      return stopReason === 'completed'
-        ? completedTurnReason(finishReason)
-        : stopReason;
+    reasonFor,
+    /**
+     * A drained round that authored no text leaves the adapter holding the
+     * previous round's answer, so it may not classify that answer. Explicit
+     * terminal outcomes are run-level rather than text attribution and still
+     * apply.
+     */
+    reasonForDrain(stopReason: AgentLoopResult['reason']): string | undefined {
+      return stopReason !== 'completed' || authoredText
+        ? reasonFor(stopReason)
+        : undefined;
     },
   };
 }
@@ -3003,7 +3015,8 @@ export async function runNonInteractive(
                 tracksPreview: false,
               },
             );
-            terminalReason = itemFinish.reasonFor(result.reason);
+            terminalReason =
+              itemFinish.reasonForDrain(result.reason) ?? terminalReason;
             if (result.reason === 'duplicate_provider_call') {
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
