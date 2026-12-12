@@ -4351,6 +4351,36 @@ describe('AppContainer State Management', () => {
       );
     });
 
+    it('keeps the live paste distinct from a literal label popped from the queue', () => {
+      const label = '[Pasted Content 1200 chars]';
+      const body = 'x'.repeat(1200);
+      const pastes = new Map([[label, body]]);
+      mockedUseTextBuffer.mockReturnValue({ text: label, setText: vi.fn() });
+      mockedUseMessageQueue.mockReturnValue({
+        ...mockedUseMessageQueue(),
+        popAllMessages: () => ({ modelText: label }),
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      const history = () =>
+        mockedUseTextBuffer.mock.calls.at(-1)?.[0].pasteHistory;
+      act(() => history().restore(pastes));
+      expect(history().capture()).toEqual(pastes);
+      act(() => {
+        expect(capturedUIActions.popAllQueuedMessages()).toEqual({
+          text: label,
+          currentText: label + ' #2',
+        });
+      });
+      expect(history().capture()).toEqual(new Map([[label + ' #2', body]]));
+    });
+
     it('preserves unchanged queue provenance across the input clear before submit', () => {
       const modelText =
         '<system-reminder>\nmanaged context\n</system-reminder>\n\nreview this';

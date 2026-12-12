@@ -6683,32 +6683,36 @@ describe('InputPrompt', () => {
       unmount();
     });
 
-    it('keeps the cursor after a renamed paste when prepending a literal label', async () => {
-      const base = '[Pasted Content 1200 chars]';
-      const text = base + ' #2';
-      const currentText = base + ' #3';
-      vi.mocked(useUIState).mockReturnValue({
-        isFeedbackDialogOpen: false,
-        messageQueue: [text],
-      } as unknown as ReturnType<typeof useUIState>);
-      vi.mocked(useUIActions).mockReturnValue({
-        popAllQueuedMessages: () => ({ text, currentText }),
-      } as unknown as ReturnType<typeof useUIActions>);
-      props.buffer.setText(base);
-      const { stdin, unmount } = renderWithProviders(
-        <InputPrompt {...props} />,
-      );
-      await wait();
-      stdin.write('\u001B[A');
-      await wait();
-      expect(props.buffer.setText).toHaveBeenLastCalledWith(
-        `${text}\n${currentText}`,
-      );
-      expect(props.buffer.moveToOffset).toHaveBeenCalledWith(
-        text.length + 1 + currentText.length,
-      );
-      unmount();
-    });
+    it.each(['', ' tail'])(
+      'keeps the cursor after a renamed paste with suffix "%s"',
+      async (tail) => {
+        const base = '[Pasted Content 1200 chars]';
+        const text = base + ' #2';
+        const currentText = base + ' #3' + tail;
+        vi.mocked(useUIState).mockReturnValue({
+          isFeedbackDialogOpen: false,
+          messageQueue: [text],
+        } as unknown as ReturnType<typeof useUIState>);
+        vi.mocked(useUIActions).mockReturnValue({
+          popAllQueuedMessages: () => ({ text, currentText }),
+        } as unknown as ReturnType<typeof useUIActions>);
+        props.buffer.setText(base + tail);
+        mockBuffer.cursor = [0, base.length];
+        const { stdin, unmount } = renderWithProviders(
+          <InputPrompt {...props} />,
+        );
+        await wait();
+        stdin.write('\u001B[A');
+        await wait();
+        expect(props.buffer.setText).toHaveBeenLastCalledWith(
+          `${text}\n${currentText}`,
+        );
+        expect(props.buffer.moveToOffset).toHaveBeenCalledWith(
+          text.length + 1 + currentText.length - tail.length,
+        );
+        unmount();
+      },
+    );
 
     it('should prepend queued messages before existing input text', async () => {
       const mockPopAll = vi.fn(() => 'queued msg');

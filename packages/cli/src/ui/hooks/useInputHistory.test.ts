@@ -251,6 +251,14 @@ describe('useInputHistory', () => {
         result.current.navigateUp(); // Navigates to 'message 3', stores 'originalQuery'
       });
       expect(mockOnChange).toHaveBeenCalledWith(userMessages[2], 'recall');
+      act(() => {
+        result.current.navigateUp();
+      });
+      mockOnChange.mockClear();
+      act(() => {
+        result.current.navigateDown();
+      });
+      expect(mockOnChange).toHaveBeenLastCalledWith(userMessages[2], 'recall');
       mockOnChange.mockClear();
 
       act(() => {

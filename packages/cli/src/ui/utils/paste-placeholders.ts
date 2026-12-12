@@ -114,6 +114,26 @@ export function visiblePasteLabels(text: string): Set<string> {
   return labels;
 }
 
+// Queue merging changes only label suffixes, never the surrounding text.
+// Offsets in the editor count code points, while RegExp indices count UTF-16.
+export function remapPasteCursor(
+  before: string,
+  after: string,
+  offset: number,
+): number {
+  if (before === after) return offset;
+  const cursor = Array.from(before).slice(0, offset).join('').length;
+  const replacements = after.matchAll(visiblePattern);
+  let moved = offset;
+  for (const match of before.matchAll(visiblePattern)) {
+    if (match.index + match[0].length > cursor) break;
+    const replacement = replacements.next().value;
+    if (!replacement) break;
+    moved += replacement[0].length - match[0].length;
+  }
+  return moved;
+}
+
 /** Reserve literal labels before assigning ids, regardless of queue order. */
 export function joinPasteDrafts(
   drafts: ReadonlyArray<{
@@ -123,16 +143,25 @@ export function joinPasteDrafts(
   separator: string,
   pending: ReadonlyMap<string, string> = new Map(),
 ) {
-  const literals = drafts.flatMap(({ displayText, pasteExpansions }) =>
-    (displayText.match(visiblePattern) ?? []).filter(
-      (label) => !pasteExpansions?.has(label),
-    ),
-  );
-  let pasteExpansions = new Map(pending);
-  const occupied = literals.join('\n');
-  for (const label of visiblePasteLabels(occupied)) {
-    pasteExpansions.delete(label);
+  const occupied = new Set<string>();
+  for (const { displayText, pasteExpansions } of drafts) {
+    for (const label of displayText.match(visiblePattern) ?? []) {
+      if (pasteExpansions?.has(label)) continue;
+      // A typed digit after a paste extends the visible number. Reserve the
+      // longer spellings, but leave the actual paste's own ID alone.
+      const prefixes = visiblePasteLabels(label);
+      let mappedLength = 0;
+      for (const prefix of prefixes) {
+        if (pasteExpansions?.has(prefix))
+          mappedLength = Math.max(mappedLength, prefix.length);
+      }
+      for (const prefix of prefixes) {
+        if (prefix.length > mappedLength) occupied.add(prefix);
+      }
+    }
   }
+  let pasteExpansions = new Map(pending);
+  for (const label of occupied) pasteExpansions.delete(label);
   // Renaming #3 followed by a typed 5 to #2 would alias a sibling's #25.
   const batchLabels = visiblePasteLabels(
     drafts.map((draft) => draft.displayText).join('\n'),
@@ -160,11 +189,14 @@ export function restorePasteDraft(
   text: string,
   restored: ReadonlyMap<string, string>,
   pending: ReadonlyMap<string, string>,
-  occupiedText = '',
+  occupiedText: string | ReadonlySet<string> = '',
   batchLabels: ReadonlySet<string> = new Set(),
 ): { text: string; pasteExpansions: Map<string, string> } {
   const pasteExpansions = new Map(pending);
-  const occupied = visiblePasteLabels(occupiedText);
+  const occupied =
+    typeof occupiedText === 'string'
+      ? visiblePasteLabels(occupiedText)
+      : occupiedText;
   const keys = [...pending.keys(), ...restored.keys()];
   const reserved = new Set([
     ...keys,

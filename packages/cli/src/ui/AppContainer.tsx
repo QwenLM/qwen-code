@@ -1637,6 +1637,10 @@ export const AppContainer = (props: AppContainerProps) => {
     shellModeActive,
     preferredEditor,
     onChange: handleBufferChange,
+    pasteHistory: {
+      capture: () => pendingPastes,
+      restore: (snapshot) => setPendingPastes(new Map(snapshot)),
+    },
   });
   const setBufferText = buffer.setText;
   setBufferTextRef.current = setBufferText;

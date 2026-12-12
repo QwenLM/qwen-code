@@ -19,6 +19,7 @@ import {
   collapsePastes,
   expandPendingPastePlaceholders,
   framePasteExpansion,
+  remapPasteCursor,
   visiblePasteLabels,
   unframeClipboardPastes,
 } from '../utils/paste-placeholders.js';
@@ -1247,12 +1248,13 @@ export const InputPrompt: React.FC<InputPromptProps> = ({
             buffer.cursor[0],
             buffer.cursor[1],
           );
-          const offset =
-            currentCursorOffset === buffer.text.length
-              ? currentText.length
-              : currentCursorOffset;
+          const offset = remapPasteCursor(
+            buffer.text,
+            currentText,
+            currentCursorOffset,
+          );
           buffer.setText(`${text}\n${currentText}`);
-          buffer.moveToOffset(text.length + 1 + offset);
+          buffer.moveToOffset(cpLen(text) + 1 + offset);
         } else {
           buffer.setText(text);
         }

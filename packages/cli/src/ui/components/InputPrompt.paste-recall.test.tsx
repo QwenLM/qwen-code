@@ -17,6 +17,7 @@ import {
 import { renderWithProviders, withProviders } from '../../test-utils/render.js';
 import { act } from '@testing-library/react';
 import { useState } from 'react';
+import { useTextBuffer } from './shared/text-buffer.js';
 import {
   InputPrompt,
   wrapClipboardPaste,
@@ -35,6 +36,48 @@ describe('InputPrompt paste recall', () => {
       await Promise.resolve();
     });
   };
+  it('submits the draft paste restored by Ctrl+Z after recall', async () => {
+    const label = '[Pasted Content 1200 chars]';
+    const body = 'B'.repeat(1200);
+    function Prompt() {
+      const [pastes, setPastes] = useState(new Map([[label, body]]));
+      const buffer = useTextBuffer({
+        initialText: label,
+        viewport: { height: 5, width: 90 },
+        isValidPath: () => false,
+        pasteHistory: {
+          capture: () => pastes,
+          restore: (snapshot) => setPastes(new Map(snapshot)),
+        },
+      });
+      return (
+        <InputPrompt
+          {...props}
+          buffer={buffer}
+          pendingPastes={pastes}
+          onPendingPastesChange={setPastes}
+        />
+      );
+    }
+    const { stdin, unmount } = renderWithProviders(<Prompt />);
+    const history = mockedUseInputHistory.mock.calls.at(-1)?.[0];
+    if (!history) throw new Error('useInputHistory was not called');
+    act(() => history.onChange('recalled prompt', 'recall'));
+    await flush();
+    act(() => stdin.write('\x1a'));
+    await flush();
+    act(() => stdin.write('\r'));
+    await flush();
+    expect(props.onSubmit).toHaveBeenCalledWith(
+      markedPaste(body),
+      expect.objectContaining({
+        humanInput: { text: body },
+        pasteExpansions: new Map([[label, body]]),
+      }),
+    );
+    unmount();
+  });
+
   it('restores the paste map when history recalls a collapsed paste', async () => {
     const placeholder = '[Pasted Content 1200 chars]';
     const body = 'pasted body'.padEnd(1200, 'x');

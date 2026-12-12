@@ -59,6 +59,19 @@ describe('restorePasteDraft', () => {
     },
   );
 
+  it('keeps a numbered paste followed by a digit stable over repeated merges', () => {
+    const label = '[Pasted Content 1200 chars] #2';
+    const draft = {
+      displayText: label + '5',
+      pasteExpansions: new Map([[label, 'body']]),
+    };
+    const first = joinPasteDrafts([draft], '');
+    const second = joinPasteDrafts([first], '');
+    expect(first.displayText).toBe(draft.displayText);
+    expect(second.displayText).toBe(draft.displayText);
+    expect(second.pasteExpansions).toEqual(draft.pasteExpansions);
+  });
+
   it('expands a numbered paste followed by a digit and prefers a longer live id', () => {
     const base = '[Pasted Content 1200 chars]';
     const typed = base + ' #25';
