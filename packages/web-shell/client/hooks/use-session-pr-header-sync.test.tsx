@@ -460,8 +460,9 @@ describe('mergeSessionSummary', () => {
         .prs?.[0]?.url,
     ).toBe('https://github.com/example/repo-b/pull/42');
 
-    // Unstamped catalog rebind vs. stamped older /status: `hasPrevObs` must
-    // hold so an observed /status entry cannot beat an un-observed new URL.
+    // Unstamped catalog rebind vs. newer stamped /status: the cross-URL guard
+    // requires BOTH sides observed, so an un-observed prev URL is never
+    // displaced by a newer /status stamp.
     expect(
       mergeSessionSummary(reboundCatalog, newerOtherRepoStatus, 'status')
         .prs?.[0]?.url,

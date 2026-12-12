@@ -222,6 +222,57 @@ describe('mergeSessionSummary under-cap overflow eviction', () => {
     );
     expect(undefinedDoesNotBlockReview.prs?.[0]?.source).toBe('review');
   });
+
+  it('keeps the cross-repository rebind /status carries when unseen rows overflow the cap', () => {
+    // R2-2: prev holds #42 at repo-a plus #1..#8; /status rebinds #42 to repo-b
+    // and adds three unseen numbers. The rebind consumes that /status entry, so
+    // the merged binding must rank as carried and survive while the two oldest
+    // unmatched prev rows are evicted.
+    const repoPr = (
+      repo: string,
+      observedAt?: string,
+    ): DaemonSessionPrInfo => ({
+      ...makePr(42),
+      url: `https://github.com/example/${repo}/pull/42`,
+      ...(observedAt === undefined ? {} : { activity: { observedAt } }),
+    });
+    const eightRetained = Array.from({ length: 8 }, (_, index) =>
+      makePr(1 + index),
+    );
+    const unseen = [makePr(10), makePr(11), makePr(12)];
+
+    const rebound = mergeSessionSummary(
+      makeSummary('s1', [
+        repoPr('repo-a', '2026-12-10T06:00:00.000Z'),
+        ...eightRetained,
+      ]),
+      makeSummary('s1', [
+        repoPr('repo-b', '2026-12-10T07:00:00.000Z'),
+        ...unseen,
+      ]),
+      'status',
+    );
+    expect(rebound.prs?.map((pr) => pr.number)).toEqual([
+      42, 3, 4, 5, 6, 7, 8, 10, 11, 12,
+    ]);
+    expect(rebound.prs?.[0]?.url).toBe(
+      'https://github.com/example/repo-b/pull/42',
+    );
+
+    // The unstamped catalog rebind keeps its own URL and is still carried by
+    // /status, so the same overflow must not evict it either.
+    const unstamped = mergeSessionSummary(
+      makeSummary('s1', [repoPr('repo-a'), ...eightRetained]),
+      makeSummary('s1', [repoPr('repo-b'), ...unseen]),
+      'status',
+    );
+    expect(unstamped.prs?.map((pr) => pr.number)).toEqual([
+      42, 3, 4, 5, 6, 7, 8, 10, 11, 12,
+    ]);
+    expect(unstamped.prs?.[0]?.url).toBe(
+      'https://github.com/example/repo-a/pull/42',
+    );
+  });
 });
 
 function stripTsComments(source: string): string {
