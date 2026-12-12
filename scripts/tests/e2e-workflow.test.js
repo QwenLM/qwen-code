@@ -42,6 +42,7 @@ describe('specialized workflow triggers', () => {
         'packages/cli/src/config/**',
         'packages/settings/src/config/**',
         'packages/cli/src/utils/write-with-backup*',
+        'packages/settings/src/utils/write-with-backup*',
         'packages/cli/src/utils/flush-output*',
         'integration-tests/fake-openai-server.ts',
         'packages/core/src/services/shellExecutionService.ts',
@@ -212,6 +213,11 @@ describe('TUI product evidence', () => {
     [
       'packages/serve/src/support/ui/voice/voice-stream-retry.ts',
       ['component'],
+    ],
+    ['packages/settings/src/utils/jsonc-editor.ts', ['component', 'input']],
+    [
+      'packages/settings/src/utils/jsonc-editor.test.ts',
+      ['component', 'input'],
     ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
