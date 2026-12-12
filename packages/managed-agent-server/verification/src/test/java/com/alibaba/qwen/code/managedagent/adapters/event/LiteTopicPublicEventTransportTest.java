@@ -20,6 +20,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -195,6 +196,24 @@ class LiteTopicPublicEventTransportTest {
         lent.clear();
         queued.forEach(Runnable::run);
 
+        verify(producer, times(1)).sendAsync(any());
+    }
+
+    @Test
+    void publishDropsWhileDegradedAndSendsOnceProducerAttaches() {
+        Producer producer = acceptingProducer();
+        AtomicReference<Producer> holder = new AtomicReference<>();
+        LiteTopicPublicEventTransport transport = new LiteTopicPublicEventTransport(
+                holder::get, ClientServiceProvider.loadService(), TOPIC, JSON,
+                (tenant, session) -> Optional.of("w1"), DIRECT);
+
+        // Degraded (no producer yet): drops cleanly without throwing.
+        transport.publish(List.of(event("s1", 1, "turn.started")));
+        verify(producer, never()).sendAsync(any());
+
+        // Once background reconnect attaches a producer, subsequent events flow normally.
+        holder.set(producer);
+        transport.publish(List.of(event("s1", 2, "turn.completed")));
         verify(producer, times(1)).sendAsync(any());
     }
 }
