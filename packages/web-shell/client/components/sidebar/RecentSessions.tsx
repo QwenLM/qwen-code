@@ -318,7 +318,7 @@ async function readBatchedWorkspacePages(
           }
           if (isBatchMemberNotModified(member)) {
             const cached = pageCache.get(cacheKey) ?? sentEntries.get(state);
-            if (cached?.etag === member.etag) {
+            if (cached && cached.etag === member.etag) {
               member = cached.page;
             } else if (!cached) {
               // Protocol violation: notModified arrived for a selector that

@@ -600,45 +600,48 @@ describe('recent sessions', () => {
     ]);
   });
 
-  it('falls back to single-workspace GET when notModified arrives without a cached page', async () => {
-    listSessionsCatalog.mockResolvedValueOnce({
-      v: 1,
-      workspaces: [
-        {
-          workspace: '/project',
-          workspaceId: 'p',
-          cwd: '/project',
-          ok: true,
-          status: 304,
-          notModified: true,
-          etag: 'W/"missing-cache"',
-        },
-        {
-          workspace: '/other',
-          workspaceId: 'other',
-          cwd: '/other',
-          sessions: [session('o1', '2026-10-20T11:00:00Z')],
-        },
-      ],
-    });
-    listWorkspaceSessionsPage.mockResolvedValue({
-      sessions: [session('p1', '2026-10-20T10:00:00Z')],
-    });
+  it.each(['W/"missing-cache"', undefined])(
+    'falls back to single-workspace GET when notModified arrives without a cached page (etag: %s)',
+    async (etag) => {
+      listSessionsCatalog.mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            ok: true,
+            status: 304,
+            notModified: true,
+            ...(etag ? { etag } : {}),
+          },
+          {
+            workspace: '/other',
+            workspaceId: 'other',
+            cwd: '/other',
+            sessions: [session('o1', '2026-10-20T11:00:00Z')],
+          },
+        ],
+      });
+      listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: [session('p1', '2026-10-20T10:00:00Z')],
+      });
 
-    await render(undefined, false, undefined, undefined, undefined, {
-      batchCatalogEnabled: true,
-    });
+      await render(undefined, false, undefined, undefined, undefined, {
+        batchCatalogEnabled: true,
+      });
 
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
-      '/project',
-      expect.any(Object),
-    );
-    expect(buttons().map((button) => button.title)).toEqual([
-      'o1 · other',
-      'p1 · project',
-    ]);
-  });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
+        '/project',
+        expect.any(Object),
+      );
+      expect(buttons().map((button) => button.title)).toEqual([
+        'o1 · other',
+        'p1 · project',
+      ]);
+    },
+  );
 
   it('replays the page sent with a validator even after another chunk evicts it', async () => {
     vi.useFakeTimers();
