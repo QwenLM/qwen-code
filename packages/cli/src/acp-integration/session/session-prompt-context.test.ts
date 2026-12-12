@@ -1513,6 +1513,35 @@ describe('Session', () => {
       });
     });
 
+    it('rebinds the transport context after Config rotates its session id', async () => {
+      vi.mocked(mockConfig.getSessionId).mockReturnValue(
+        'rotated-config-session',
+      );
+      let observed: core.InvocationContextV1 | undefined;
+      mockChat.sendMessageStream = vi.fn().mockImplementation(() => {
+        observed = core.getInvocationContext();
+        return Promise.resolve(createEmptyStream());
+      });
+      const trustedContext: core.InvocationContextV1 = {
+        version: 1,
+        sessionId: 'test-session-id',
+        promptId: 'daemon-prompt-id',
+      };
+
+      await session.prompt(
+        {
+          sessionId: 'test-session-id',
+          prompt: [{ type: 'text', text: 'after clear' }],
+        },
+        trustedContext,
+      );
+
+      expect(observed).toMatchObject({
+        sessionId: 'rotated-config-session',
+        promptId: 'daemon-prompt-id',
+      });
+    });
+
     it('rejects a trusted context for a different session', async () => {
       const trustedContext: core.InvocationContextV1 = {
         version: 1,

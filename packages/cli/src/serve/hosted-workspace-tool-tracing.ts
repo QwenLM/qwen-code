@@ -15,17 +15,29 @@ import {
   addToolCallResultAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import {
+  TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_DENIED,
+  TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+  TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
+  TOOL_FAILURE_KIND_TOOL_ERROR,
+  TOOL_FAILURE_KIND_TOOL_EXCEPTION,
+  type ToolFailureKind,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import {
   endSubagentSpan,
   endToolBlockedOnUserSpan,
   endToolExecutionSpan,
   endToolSpan,
   runInSubagentSpanContext,
   runInToolSpanContext,
+  setToolSpanApproval,
   startSubagentSpan,
   startToolBlockedOnUserSpan,
   startToolExecutionSpan,
   startToolSpan,
   type SubagentStatus,
+  type ToolApprovalOutcome,
+  type ToolApprovalSource,
   type ToolBlockedDecision,
   type ToolBlockedSource,
   type ToolSpanMetadata,
@@ -63,8 +75,66 @@ export interface HostedSubagentTraceOptions {
   modelOverride?: string;
 }
 
+export interface HostedToolSpanMeta {
+  toolType?: 'native' | 'mcp';
+  mcpServerName?: string;
+  mcpToolName?: string;
+}
+
+export function extractHostedMcpSpanMeta(
+  input: { serverId?: unknown; request?: unknown } | undefined,
+): HostedToolSpanMeta | undefined {
+  if (!input) return undefined;
+  const serverId = input.serverId;
+  const rawRequest = input.request as { name?: unknown } | undefined;
+  const toolName = rawRequest?.name;
+  return {
+    toolType: 'mcp',
+    ...(typeof serverId === 'string' && serverId
+      ? { mcpServerName: serverId }
+      : {}),
+    ...(typeof toolName === 'string' && toolName
+      ? { mcpToolName: toolName }
+      : {}),
+  };
+}
+
+export function resolveHostedToolSpanMeta(
+  request:
+    | {
+        mcp?: boolean;
+        spanMeta?: HostedToolSpanMeta;
+        input?: Record<string, unknown>;
+      }
+    | undefined,
+): HostedToolSpanMeta | undefined {
+  if (!request) return undefined;
+  if (request.spanMeta) return request.spanMeta;
+  if (!request.mcp) return undefined;
+  return extractHostedMcpSpanMeta(request.input) ?? { toolType: 'mcp' };
+}
+
+export type HostedTrackedToolCall = Pick<
+  ToolCallRequestInfo,
+  'name' | 'callId'
+> &
+  Partial<
+    Pick<
+      ToolCallRequestInfo,
+      'args' | 'providerCallId' | 'parentCallId' | 'source' | 'prompt_id'
+    >
+  >;
+
 export class HostedToolSpanTracker {
   private readonly activeToolSpans = new Map<string, Span>();
+  private readonly pendingApprovals = new Map<
+    string,
+    {
+      outcome: ToolApprovalOutcome;
+      source?: ToolApprovalSource;
+      failureKind?: ToolFailureKind;
+    }
+  >();
   private blockedSpan?: Span;
   private config?: Config;
 
@@ -74,17 +144,121 @@ export class HostedToolSpanTracker {
     this.config = config;
   }
 
-  ensureToolSpan(
-    call: Pick<ToolCallRequestInfo, 'name' | 'callId'> &
-      Partial<Pick<ToolCallRequestInfo, 'args'>>,
-  ): Span {
+  recordApproval(
+    callId: string,
+    outcome: ToolApprovalOutcome,
+    source?: ToolApprovalSource,
+    failureKind?: ToolFailureKind,
+  ): void {
+    const existing = this.activeToolSpans.get(callId);
+    if (existing) {
+      setToolSpanApproval(existing, outcome, source);
+      if (failureKind !== undefined) {
+        this.pendingApprovals.set(callId, { outcome, source, failureKind });
+      } else {
+        this.pendingApprovals.delete(callId);
+      }
+      return;
+    }
+    this.pendingApprovals.set(callId, {
+      outcome,
+      source,
+      ...(failureKind !== undefined ? { failureKind } : {}),
+    });
+  }
+
+  recordHookBlock(
+    callId: string,
+    kind: 'pre' | 'permission' | 'no_policy',
+  ): void {
+    if (kind === 'pre') {
+      this.recordApproval(
+        callId,
+        'denied',
+        'hook',
+        TOOL_FAILURE_KIND_PRE_HOOK_BLOCKED,
+      );
+      return;
+    }
+    if (kind === 'permission') {
+      this.recordApproval(
+        callId,
+        'denied',
+        'hook',
+        TOOL_FAILURE_KIND_PERMISSION_HOOK_DENIED,
+      );
+      return;
+    }
+    this.recordApproval(
+      callId,
+      'denied',
+      'policy',
+      TOOL_FAILURE_KIND_NON_INTERACTIVE_DENIED,
+    );
+  }
+
+  recordPermissionDeny(
+    callId: string,
+    source: ToolApprovalSource,
+    outcome: ToolApprovalOutcome = 'denied',
+  ): void {
+    this.recordApproval(
+      callId,
+      outcome,
+      source,
+      TOOL_FAILURE_KIND_PERMISSION_DENIED,
+    );
+  }
+
+  recordAskOutcome(
+    callId: string,
+    actionState: ManagedSessionAction['state'],
+    allowed: boolean,
+  ): void {
+    if (actionState === 'decided') {
+      if (!allowed) this.recordPermissionDeny(callId, 'user', 'cancel');
+      return;
+    }
+    if (actionState === 'expired') {
+      this.recordPermissionDeny(callId, 'system', 'expired');
+      return;
+    }
+    this.recordApproval(callId, 'aborted', 'system');
+  }
+
+  ensureToolSpan(call: HostedTrackedToolCall, meta?: HostedToolSpanMeta): Span {
     let span = this.activeToolSpans.get(call.callId);
     if (!span) {
+      const pending = this.pendingApprovals.get(call.callId);
+      if (pending && pending.failureKind === undefined) {
+        this.pendingApprovals.delete(call.callId);
+      }
+      const attrs: Record<string, string | number | boolean> = {
+        'tool.call_id': call.callId,
+        'gen_ai.tool.call.id': call.providerCallId ?? call.callId,
+        'tool.type': meta?.toolType ?? 'native',
+        ...(call.parentCallId
+          ? { 'tool.parent_call_id': call.parentCallId }
+          : {}),
+        ...(call.source ? { 'tool.source': call.source } : {}),
+        ...(meta?.mcpServerName
+          ? { 'mcp.server.name': meta.mcpServerName }
+          : {}),
+        ...(meta?.mcpToolName ? { 'mcp.tool.name': meta.mcpToolName } : {}),
+        ...(pending
+          ? {
+              'tool.approval.outcome': pending.outcome,
+              ...(pending.source !== undefined
+                ? { 'tool.approval.source': pending.source }
+                : {}),
+            }
+          : {}),
+      };
       span = startToolSpan(
         call.name,
-        { 'tool.call_id': call.callId },
+        attrs,
         undefined,
-        this.getPromptId(),
+        call.prompt_id || this.getPromptId(),
       );
       this.activeToolSpans.set(call.callId, span);
       if (this.config && call.args !== undefined) {
@@ -96,16 +270,107 @@ export class HostedToolSpanTracker {
 
   finishToolSpan(callId: string, metadata?: ToolSpanMetadata): void {
     const span = this.activeToolSpans.get(callId);
+    const pending = this.pendingApprovals.get(callId);
+    this.pendingApprovals.delete(callId);
     if (!span) return;
     this.activeToolSpans.delete(callId);
-    endToolSpan(span, metadata);
+    const enriched = metadata
+      ? {
+          ...metadata,
+          ...(pending && metadata.approvalOutcome === undefined
+            ? {
+                approvalOutcome: pending.outcome,
+                ...(pending.source !== undefined
+                  ? { approvalSource: pending.source }
+                  : {}),
+              }
+            : {}),
+          ...(!metadata.cancelled && metadata.success === false
+            ? {
+                failureKind:
+                  metadata.failureKind ??
+                  pending?.failureKind ??
+                  TOOL_FAILURE_KIND_TOOL_ERROR,
+              }
+            : {}),
+        }
+      : metadata;
+    endToolSpan(span, enriched);
+  }
+
+  finishCall(
+    call: HostedTrackedToolCall,
+    metadata: ToolSpanMetadata,
+    meta?: HostedToolSpanMeta,
+  ): void {
+    this.ensureToolSpan(call, meta);
+    this.finishToolSpan(call.callId, metadata);
+  }
+
+  finishRefusedRequest(
+    request: {
+      call: HostedTrackedToolCall;
+      mcp?: boolean;
+      spanMeta?: HostedToolSpanMeta;
+      input?: Record<string, unknown>;
+    },
+    error: string | undefined,
+    cancelled: boolean,
+  ): void {
+    this.finishCall(
+      request.call,
+      { success: false, cancelled, error },
+      resolveHostedToolSpanMeta(request),
+    );
+  }
+
+  finishRefusedBatch(
+    calls: readonly HostedTrackedToolCall[],
+    errors: ReadonlyArray<string | undefined>,
+    admissions: ReadonlyArray<'invalid' | 'denied'>,
+    cancelledReason: string,
+    prepared?: ReadonlyArray<{
+      mcp?: boolean;
+      spanMeta?: HostedToolSpanMeta;
+      input?: Record<string, unknown>;
+    }>,
+  ): void {
+    for (const [index, call] of calls.entries()) {
+      const reason = errors[index];
+      const isCancelled = reason === cancelledReason;
+      const admission = reason === undefined ? 'unknown' : admissions[index];
+      const hasBuffered = this.pendingApprovals.has(call.callId);
+      this.finishCall(
+        call,
+        {
+          success: false,
+          cancelled: isCancelled,
+          error:
+            reason ??
+            'This tool was not executed because another call in the batch has invalid arguments. Retry the batch with corrected arguments.',
+          ...(isCancelled
+            ? { approvalOutcome: 'aborted', approvalSource: 'system' }
+            : hasBuffered
+              ? {}
+              : admission === 'denied'
+                ? {
+                    failureKind: TOOL_FAILURE_KIND_PERMISSION_DENIED,
+                    approvalOutcome: 'denied',
+                    approvalSource: 'policy',
+                  }
+                : { failureKind: TOOL_FAILURE_KIND_TOOL_ERROR }),
+        },
+        resolveHostedToolSpanMeta(prepared?.[index]),
+      );
+    }
   }
 
   finishUnstartedCall(
-    callId: string,
+    call: HostedTrackedToolCall,
     parts: readonly Part[],
     fallbackReason: string,
     cancelled: boolean,
+    meta?: HostedToolSpanMeta,
   ): void {
     const responseObj = parts.find((part) => part.functionResponse)
       ?.functionResponse?.response as Record<string, unknown> | undefined;
@@ -113,10 +378,19 @@ export class HostedToolSpanTracker {
       typeof responseObj?.['error'] === 'string'
         ? responseObj['error']
         : fallbackReason;
-    this.finishToolSpan(callId, { success: false, cancelled, error });
+    this.finishCall(
+      call,
+      {
+        success: false,
+        cancelled,
+        error,
+      },
+      meta,
+    );
   }
 
   closeActive(cancelled: boolean): void {
+    this.pendingApprovals.clear();
     for (const [callId, span] of [...this.activeToolSpans.entries()]) {
       this.activeToolSpans.delete(callId);
       endToolSpan(span, { success: false, cancelled });
@@ -129,6 +403,7 @@ export class HostedToolSpanTracker {
    */
   parked(frozen: boolean): boolean {
     if (!frozen) return false;
+    this.pendingApprovals.clear();
     if (this.blockedSpan)
       endToolBlockedOnUserSpan(this.blockedSpan, {
         decision: 'parked',
@@ -145,8 +420,9 @@ export class HostedToolSpanTracker {
     signal: AbortSignal,
     fn: () => Promise<void>,
     producedParts: () => readonly Part[],
+    meta?: HostedToolSpanMeta,
   ): Promise<void> {
-    const toolSpan = this.ensureToolSpan(call);
+    const toolSpan = this.ensureToolSpan(call, meta);
     if (this.config && call.args !== undefined) {
       addToolArgumentsAttributes(this.config, toolSpan, call.args);
     }
@@ -158,6 +434,7 @@ export class HostedToolSpanTracker {
         execSpan = startToolExecutionSpan({
           toolName: call.name,
           callId: call.callId,
+          promptId: call.prompt_id || this.getPromptId(),
         });
         await otelContext.with(
           trace.setSpan(otelContext.active(), execSpan),
@@ -178,12 +455,18 @@ export class HostedToolSpanTracker {
             success: false,
             cancelled,
             error: message,
+            ...(cancelled
+              ? {}
+              : { errorType: TOOL_FAILURE_KIND_TOOL_EXCEPTION }),
           });
         }
         this.finishToolSpan(call.callId, {
           success: false,
           cancelled,
           error: message,
+          ...(cancelled
+            ? {}
+            : { failureKind: TOOL_FAILURE_KIND_TOOL_EXCEPTION }),
         });
       } else {
         const parts = producedParts();
@@ -205,6 +488,12 @@ export class HostedToolSpanTracker {
           execStatus !== undefined
             ? execStatus === 'success'
             : errorText === undefined && !isCancelled;
+        const runtimeErrorType =
+          typeof (
+            responseObj?.['runtimeError'] as { type?: unknown } | undefined
+          )?.type === 'string'
+            ? (responseObj?.['runtimeError'] as { type: string }).type
+            : undefined;
         if (execSpan) {
           endToolExecutionSpan(execSpan, {
             success,
@@ -216,20 +505,26 @@ export class HostedToolSpanTracker {
             execStatus === 'not_started'
               ? { executionStatus: execStatus }
               : {}),
+            ...(!success && !isCancelled && runtimeErrorType
+              ? { errorType: runtimeErrorType }
+              : {}),
           });
         }
         this.finishToolSpan(call.callId, {
           success,
           cancelled: isCancelled,
           ...(errorText ? { error: errorText } : {}),
+          ...(!success && !isCancelled && runtimeErrorType
+            ? { errorType: runtimeErrorType }
+            : {}),
         });
       }
     }
   }
 
   async runApprovalWait(params: {
-    call: Pick<ToolCallRequestInfo, 'name' | 'callId'> &
-      Partial<Pick<ToolCallRequestInfo, 'args'>>;
+    call: HostedTrackedToolCall;
+    meta?: HostedToolSpanMeta;
     blockedToolName?: string;
     session: ManagedSession;
     waiters: HostedApprovalWaiters;
@@ -244,8 +539,16 @@ export class HostedToolSpanTracker {
     customWait?: () => Promise<void>;
     onFinally: () => void;
   }): Promise<void> {
-    const { call, session, waiters, requestId, options, signal, livePoll } =
-      params;
+    const {
+      call,
+      meta,
+      session,
+      waiters,
+      requestId,
+      options,
+      signal,
+      livePoll,
+    } = params;
     const authority = session.authority;
     await this.runBlockedOnUser(
       call,
@@ -291,12 +594,12 @@ export class HostedToolSpanTracker {
         );
       },
       params.blockedToolName,
+      meta,
     );
   }
 
   async runBlockedOnUser<T>(
-    call: Pick<ToolCallRequestInfo, 'name' | 'callId'> &
-      Partial<Pick<ToolCallRequestInfo, 'args'>>,
+    call: HostedTrackedToolCall,
     fn: (
       setDecision: (
         decision: ToolBlockedDecision,
@@ -304,8 +607,9 @@ export class HostedToolSpanTracker {
       ) => void,
     ) => Promise<T>,
     blockedToolName = call.name,
+    meta?: HostedToolSpanMeta,
   ): Promise<T> {
-    const toolSpan = this.ensureToolSpan(call);
+    const toolSpan = this.ensureToolSpan(call, meta);
     const blockedSpan = startToolBlockedOnUserSpan(toolSpan, {
       tool_name: blockedToolName,
       call_id: call.callId,
@@ -322,6 +626,7 @@ export class HostedToolSpanTracker {
       if (this.blockedSpan === blockedSpan) {
         this.blockedSpan = undefined;
         endToolBlockedOnUserSpan(blockedSpan, { decision, source });
+        setToolSpanApproval(toolSpan, decision, source);
       }
     }
   }
