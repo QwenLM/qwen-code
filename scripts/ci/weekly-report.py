@@ -20,6 +20,7 @@ UNIT = "Test (ubuntu-latest, Node 22.x)"
 INTEGRATION = "Integration Tests (no-AK, No Sandbox)"
 REQUIRED = {"Classify PR", LINT, UNIT, INTEGRATION}
 SHARDS = {f"Linux unit tests (shard {i}/2)" for i in (1, 2)}
+NO_AK = {f"Integration Tests (no-AK, shard {i}/2)" for i in (1, 2)}
 TEST_PATH = re.compile(r"(?:packages|integrations)/[a-zA-Z0-9_./-]{1,180}\.(?:test|spec)\.[cm]?[jt]sx?")
 
 
@@ -112,6 +113,10 @@ def record_peaks(peaks, message):
             peaks[key] = max(peaks.get(key, 0), seconds)
 
 
+def step_results(job):
+    return {step["name"]: step["conclusion"] for step in job.get("steps", [])}
+
+
 def summarize(event, days, rules, get):
     durations = defaultdict(list)
     peaks, build_hits, lint_hits = {}, [], []
@@ -156,7 +161,7 @@ def summarize(event, days, rules, get):
                     failed.remove(name)
 
             build = latest.get(BUILD, {})
-            steps = {step["name"]: step["conclusion"] for step in build.get("steps", [])}
+            steps = step_results(build)
             # ci.yml packs a fresh tree on PR cache miss, including a miss
             # after a successful restore step. Push always packs a clean tree.
             pack = steps.get("Pack the build cache")
@@ -183,10 +188,25 @@ def summarize(event, days, rules, get):
                 # Skip fast profiles and drafts. Include queue time and any
                 # reruns by measuring from creation to the last required check.
                 targets_main = any(pr["base"]["ref"] == "main" for pr in run["pull_requests"])
-                if not targets_main or INTEGRATION not in latest or steps.get("Build") == "skipped":
+                # Reduced profiles can pass both shard jobs and the aggregate
+                # without running the integration gate in either shard.
+                integration = {
+                    step_results(latest.get(name, {})).get("Run required no-AK integration gate")
+                    for name in NO_AK
+                }
+                if (
+                    not targets_main
+                    or INTEGRATION not in latest
+                    or steps.get("Build") == "skipped"
+                    or (
+                        integration == {"skipped"}
+                        and all(latest[name]["conclusion"] == "success" for name in NO_AK)
+                    )
+                ):
                     skipped += 1
                 elif (
                     steps.get("Build") != "success"
+                    or integration != {"success"}
                     or not (SHARDS | REQUIRED) <= latest.keys()
                     or any(latest[key]["conclusion"] != "success" for key in SHARDS | REQUIRED)
                 ):
@@ -232,7 +252,7 @@ def summarize(event, days, rules, get):
             ):
                 verdict = "sample below 15 minutes; compare consecutive weeks before review"
         print(
-            f"- Merge queue: **{verdict}**. Excluded {skipped} runs without a known main base, full build profile or integration gate."
+            f"- Merge queue: **{verdict}**. Excluded {skipped} due to an unknown or non-main base, reduced profile or missing integration gate."
         )
         print("- Measures four automated main checks, excluding human Approval gate. No settings changed.")
     print("\n### Slowest test files by observed peak JUnit seconds (up to 20)\n")

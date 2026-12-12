@@ -61,19 +61,25 @@ def get(path):
     if path == 'rules/branches/main':
         return []
     if 'workflows/' in path:
-        runs = [{'id': 1, 'conclusion': 'success', 'pull_requests': [{'base': {'ref': 'main'}}], 'created_at': '2026-12-09T00:00:00Z'}] if 'pull_request' in path and '2026-12-09' in path else []
+        runs = []
+        if 'pull_request' in path and '2026-12-09' in path:
+            runs = [dict(id=i, conclusion='success', pull_requests=[{'base': {'ref': 'main'}}],
+                         created_at='2026-12-09T00:00:00Z') for i in (1, 2)]
         return dict(total_count=len(runs), workflow_runs=runs)
     if '/annotations?' in path:
         title, message = ('CI linter archive', 'hit') if '/1/' in path else ('CI slow tests', slow)
         return [dict(annotation_level='notice', title=title, message=message)]
     assert 'jobs?filter=all' in path
     jobs = []
-    for name in m['REQUIRED'] | m['SHARDS'] | {m['BUILD']}:
+    for name in m['REQUIRED'] | m['SHARDS'] | m['NO_AK'] | {m['BUILD']}:
         job = dict(name=name, run_attempt=1, conclusion='success', started_at='2026-12-09T00:13:00Z',
                    completed_at='2026-12-09T00:15:00Z', check_run_url='checks/1' if name==m['LINT'] else 'checks/2')
         if name == m['BUILD']:
             job['steps'] = [dict(name=step, conclusion='skipped' if step.startswith('Pack') else 'success')
                             for step in ('Restore the build cache', 'Build', 'Pack the build cache')]
+        if name in m['NO_AK']:
+            job['steps'] = [dict(name='Run required no-AK integration gate',
+                                 conclusion='skipped' if '/runs/2/' in path else 'success')]
         if name == m['LINT']:
             jobs.append(dict(job, conclusion='failure'))
             job['run_attempt'] = 2
@@ -86,9 +92,11 @@ m['report'](date(2026,12,10), get)
     );
     const [pr, push] = output.split('## push');
     expect(pr).toContain('15-minute target missed');
-    expect(pr).toContain('including fallback: 1/1 (100%)');
-    expect(pr).toContain('archive cache: 1/1 (100%)');
-    expect(pr).toContain('2.00 runner-min');
+    expect(pr).toContain('1 / 15.00 / 15.00');
+    expect(pr).toContain('Excluded 1 due to');
+    expect(pr).toContain('including fallback: 2/2 (100%)');
+    expect(pr).toContain('archive cache: 2/2 (100%)');
+    expect(pr).toContain('4.00 runner-min');
     expect(pr).toContain('91.50s `packages/core/src/slow.test.ts`');
     expect(pr).not.toContain('<img>');
     expect(push).toContain('disabled on push');
