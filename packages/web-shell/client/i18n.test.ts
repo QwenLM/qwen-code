@@ -2369,3 +2369,52 @@ describe('splitView slice 1 catalog parity', () => {
     }
   });
 });
+
+describe('settings validation and scope-policy catalog parity', () => {
+  it('ships all settings validation and tighten-only copy across every language', () => {
+    const entries: Array<
+      [string, Record<string, string | number> | undefined]
+    > = [
+      ['settings.invalidInteger', undefined],
+      // Bounds whose digits are not already substrings of the surrounding
+      // copy, so a template that dropped its interpolation could not pass.
+      ['settings.numberOutOfRange', { min: 7, max: 42 }],
+      ['settings.numberTooSmall', { min: 7 }],
+      ['settings.numberTooLarge', { max: 42 }],
+      ['settings.tightenOnlyHint', undefined],
+    ];
+    for (const [key, vars] of entries) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      // The source catalog must interpolate too, not only the translations.
+      if (vars?.min !== undefined) expect(en).toContain(String(vars.min));
+      if (vars?.max !== undefined) expect(en).toContain(String(vars.max));
+      // A range must read low→high; `toContain` alone would let a locale ship
+      // "between 42 and 7" for every bounded numeric setting.
+      if (vars?.min !== undefined && vars?.max !== undefined) {
+        expect(en.indexOf(String(vars.min))).toBeLessThan(
+          en.indexOf(String(vars.max)),
+        );
+      }
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (vars?.min !== undefined) {
+          expect(translated).toContain(String(vars.min));
+        }
+        if (vars?.max !== undefined) {
+          expect(translated).toContain(String(vars.max));
+        }
+        if (vars?.min !== undefined && vars?.max !== undefined) {
+          expect(translated.indexOf(String(vars.min))).toBeLessThan(
+            translated.indexOf(String(vars.max)),
+          );
+        }
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
