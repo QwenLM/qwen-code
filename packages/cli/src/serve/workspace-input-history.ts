@@ -398,10 +398,12 @@ export async function appendWorkspaceInputHistory(
       ? recordUsage
         ? {
             text: trimmed,
-            // An entry created solely by pinning an unstored prompt carries
-            // `lastUsedAt === 0`; its first genuine submission counts as 1.
+            // An entry that has never been submitted carries `lastUsedAt === 0`
+            // whether it was seeded by pinning an unstored prompt or by a
+            // `recordUsage: false` draft preservation; its first genuine
+            // submission counts as 1, not 2.
             count:
-              existing.pinned === true && existing.lastUsedAt === 0
+              existing.lastUsedAt === 0 && existing.count <= 1
                 ? 1
                 : existing.count + 1,
             lastUsedAt: now,
@@ -464,24 +466,17 @@ export async function setWorkspaceInputHistoryPinned(
         return buildPromptSnapshot(items);
       }
       const existing = items[index]!;
-      const demoted: InputHistoryItem = {
+      const nextItems = items.slice();
+      // Demoting never reorders the array: the entry was already there, so its
+      // position is exactly the one the merge base reported. Re-sorting here
+      // would move a never-stamped entry off the newest tail to the oldest
+      // slot, where `ArrowUp` recalls it last and the cap prune drops it first.
+      // Only the pin path may place a text that was absent.
+      nextItems[index] = {
         text: existing.text,
         count: existing.count,
         lastUsedAt: existing.lastUsedAt,
       };
-      // Re-insert the demoted entry at its recency position and exempt it from
-      // this prune pass so unpinning an old prompt at the 100-entry cap never
-      // deletes it nor falsely stamps it as newest for ArrowUp MRU recall.
-      const without = items.filter((_, i) => i !== index);
-      let insertAt = without.findIndex(
-        (item) => item.lastUsedAt > demoted.lastUsedAt,
-      );
-      if (insertAt === -1) insertAt = without.length;
-      const nextItems = [
-        ...without.slice(0, insertAt),
-        demoted,
-        ...without.slice(insertAt),
-      ];
       const bounded = pruneInputHistoryItems(
         nextItems,
         now,
@@ -505,13 +500,22 @@ export async function setWorkspaceInputHistoryPinned(
         pinnedAt: now,
       };
     } else {
-      nextItems.push({
+      const seeded: InputHistoryItem = {
         text: trimmed,
         count: 1,
         lastUsedAt: 0,
         pinned: true,
         pinnedAt: now,
-      });
+      };
+      // A text pinned while absent has no recency of its own, so it belongs at
+      // the oldest end, not the newest tail: appending it there would make an
+      // unsubmitted prompt the first `ArrowUp` recall, and demoting it later
+      // could not undo that without reordering the rest.
+      let insertAt = nextItems.findIndex(
+        (item) => item.lastUsedAt >= seeded.lastUsedAt,
+      );
+      if (insertAt === -1) insertAt = nextItems.length;
+      nextItems.splice(insertAt, 0, seeded);
     }
     const bounded = pruneInputHistoryItems(
       nextItems,
