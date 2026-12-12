@@ -9,11 +9,17 @@ import {
   RequestError,
   type SessionConfigOption,
 } from '@agentclientprotocol/sdk';
+import { ApprovalMode } from '@qwen-code/qwen-code-core';
 import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
+import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import {
   applySessionStartupConfig,
+  assertStartupPlanModeApplied,
+  isSessionStartupConfigError,
   parseSessionStartupConfig,
+  parseStartupOptions,
+  validateStartupPlanMode,
 } from './session-startup-config.js';
 
 const startupConfig = {
@@ -395,6 +401,194 @@ describe('session startup configuration', () => {
           prompt: [{ type: 'text', text: 'still works' }],
         }),
       ).resolves.toBeDefined();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+});
+
+describe('validateStartupPlanMode', () => {
+  it('accepts undefined planMode', () => {
+    expect(() => validateStartupPlanMode({})).not.toThrow();
+    expect(() =>
+      validateStartupPlanMode({ planMode: undefined }),
+    ).not.toThrow();
+  });
+
+  it('accepts boolean planMode with a non-plan approvalMode', () => {
+    expect(() =>
+      validateStartupPlanMode({ planMode: true, approvalMode: 'default' }),
+    ).not.toThrow();
+    expect(() =>
+      validateStartupPlanMode({ planMode: false, approvalMode: 'yolo' }),
+    ).not.toThrow();
+  });
+
+  it('rejects non-boolean planMode', () => {
+    expect(() =>
+      validateStartupPlanMode({
+        planMode: 'true' as unknown as boolean,
+        approvalMode: 'default',
+      }),
+    ).toThrow('`planMode` must be a boolean with a non-plan approvalMode');
+  });
+
+  it('rejects planMode without approvalMode', () => {
+    expect(() => validateStartupPlanMode({ planMode: true })).toThrow(
+      '`planMode` must be a boolean with a non-plan approvalMode',
+    );
+  });
+
+  it('rejects planMode with approvalMode "plan"', () => {
+    expect(() =>
+      validateStartupPlanMode({ planMode: true, approvalMode: 'plan' }),
+    ).toThrow('`planMode` must be a boolean with a non-plan approvalMode');
+  });
+
+  it('rejects planMode with sessionScope "single"', () => {
+    expect(() =>
+      validateStartupPlanMode({
+        planMode: true,
+        approvalMode: 'default',
+        sessionScope: 'single',
+      }),
+    ).toThrow('`planMode` cannot be combined with sessionScope "single"');
+  });
+
+  it('accepts planMode with sessionScope "thread"', () => {
+    expect(() =>
+      validateStartupPlanMode({
+        planMode: true,
+        approvalMode: 'default',
+        sessionScope: 'thread',
+      }),
+    ).not.toThrow();
+  });
+
+  it('assertStartupPlanModeApplied attests plan entry and the requested execution policy', () => {
+    const session = { sessionId: 's-1' };
+    const plan = (planExecutionMode?: string) => ({
+      mode: 'plan',
+      ...(planExecutionMode ? { planExecutionMode } : {}),
+    });
+    expect(() =>
+      assertStartupPlanModeApplied(undefined, 'yolo', plan(), session),
+    ).not.toThrow();
+    expect(() =>
+      assertStartupPlanModeApplied(false, 'yolo', plan(), session),
+    ).not.toThrow();
+    expect(() =>
+      assertStartupPlanModeApplied(true, 'yolo', plan('yolo'), session),
+    ).not.toThrow();
+
+    // Not plan at all.
+    expect(() =>
+      assertStartupPlanModeApplied(true, 'yolo', { mode: 'yolo' }, session),
+    ).toThrow('Agent did not confirm Plan mode.');
+    // Entered plan but kept a different policy than the caller asked for.
+    expect(() =>
+      assertStartupPlanModeApplied(true, 'yolo', plan('default'), session),
+    ).toThrow('Agent did not confirm the requested Plan execution mode.');
+    // Entered plan without attesting the policy at all.
+    expect(() =>
+      assertStartupPlanModeApplied(true, 'yolo', plan(), session),
+    ).toThrow('Agent did not confirm the requested Plan execution mode.');
+  });
+
+  it('rejects an unconfirmed plan with startup_config_rejected carrying the session id so the route can roll the recording back', () => {
+    for (const applied of [
+      { mode: 'yolo' },
+      { mode: 'plan', planExecutionMode: 'default' },
+      { mode: 'plan' },
+    ]) {
+      let caught: unknown;
+      try {
+        assertStartupPlanModeApplied(true, 'yolo', applied, {
+          sessionId: 'orphan-1',
+        });
+      } catch (error) {
+        caught = error;
+      }
+      expect(isSessionStartupConfigError(caught)).toBe(true);
+      expect(caught).toMatchObject({
+        code: 'startup_config_rejected',
+        sessionId: 'orphan-1',
+      });
+    }
+  });
+
+  it('parseStartupOptions forces thread scope for planMode=true and treats planMode=false as a no-op', () => {
+    expect(
+      parseStartupOptions({ approvalMode: 'yolo', planMode: true }, 'single'),
+    ).toEqual({
+      startupConfig: undefined,
+      effectiveScope: 'thread',
+    });
+    expect(
+      parseStartupOptions(
+        { planMode: false, sessionScope: 'single' },
+        'single',
+      ),
+    ).toEqual({
+      startupConfig: undefined,
+      effectiveScope: 'single',
+    });
+  });
+
+  it('sets planModeApplied only when the agent confirms plan and the policy, and tears down otherwise', async () => {
+    const handle = makeChannel();
+    vi.spyOn(handle.agent, 'newSession')
+      .mockResolvedValueOnce({ sessionId: 'confirmed-plan' })
+      .mockResolvedValueOnce({ sessionId: 'unconfirmed-plan' })
+      .mockResolvedValueOnce({ sessionId: 'skewed-policy-plan' });
+    vi.spyOn(handle.agent, 'extMethod').mockImplementation(
+      async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionApprovalMode) {
+          const sid = (params as { sessionId?: string }).sessionId;
+          if (sid === 'confirmed-plan') {
+            return {
+              previous: 'default',
+              current: 'plan',
+              planExecutionMode: 'yolo',
+            };
+          }
+          if (sid === 'skewed-policy-plan') {
+            return {
+              previous: 'default',
+              current: 'plan',
+              planExecutionMode: 'default',
+            };
+          }
+          return { previous: 'default', current: 'yolo' };
+        }
+        return {};
+      },
+    );
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const spawnPlan = () =>
+      bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        approvalMode: ApprovalMode.YOLO,
+        planMode: true,
+      });
+    try {
+      const ok = await spawnPlan();
+      expect(ok.sessionId).toBe('confirmed-plan');
+      expect(ok.planModeApplied).toBe(true);
+
+      // Child ignores planMode entirely.
+      await expect(spawnPlan()).rejects.toMatchObject({
+        code: 'startup_config_rejected',
+        sessionId: 'unconfirmed-plan',
+      });
+      // Child enters plan but keeps a policy the caller never asked for.
+      await expect(spawnPlan()).rejects.toMatchObject({
+        code: 'startup_config_rejected',
+        sessionId: 'skewed-policy-plan',
+      });
+      expect(() => bridge.getSessionSummary('unconfirmed-plan')).toThrow();
+      expect(() => bridge.getSessionSummary('skewed-policy-plan')).toThrow();
+      expect(bridge.getSessionSummary('confirmed-plan')).toBeDefined();
     } finally {
       await bridge.shutdown();
     }

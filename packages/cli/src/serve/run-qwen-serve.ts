@@ -2360,7 +2360,7 @@ function runtimeStartupEnvelope(runtimeError: string | undefined) {
     : RUNTIME_STARTUP_STARTING_ENVELOPE;
 }
 
-function createBootstrapServeApp(input: {
+export function createBootstrapServeApp(input: {
   opts: ServeOptions;
   getPort: () => number;
   boundWorkspace: string;
