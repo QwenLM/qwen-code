@@ -1085,6 +1085,18 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     tap(portalRoot.querySelector('button[aria-label="Table density"]')!);
     tap(cells[1]!);
     expect(details()).toBe(false);
+    const finger = { clientX: 10, clientY: 20 };
+    const other = { clientX: 100, clientY: 20 };
+    const header = portalRoot.querySelector('th')!;
+    act(() => {
+      cells[1]!.dispatchEvent(touchEvent('touchstart', [finger]));
+      header.dispatchEvent(touchEvent('touchstart', [finger, other]));
+      cells[1]!.dispatchEvent(touchEvent('touchend', [other]));
+      header.dispatchEvent(touchEvent('touchend', []));
+    });
+    expect(details()).toBe(false);
+    tap(cells[1]!);
+    expect(details()).toBe(false);
     tap(cells[1]!);
     expect(details()).toBe(true);
   });

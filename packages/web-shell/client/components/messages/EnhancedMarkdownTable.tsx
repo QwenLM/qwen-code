@@ -4460,9 +4460,10 @@ export function EnhancedTable({
         tableContent
       )}
       <DialogContent
-        onTouchStart={() => {
+        onTouchStart={(event) => {
           // Cells consume the first tap before bubbling; toolbar taps interrupt it.
           lastTapRef.current = null;
+          if (event.touches.length > 1) cancelPendingTouchSelection();
         }}
         onTouchMove={(event) => {
           // Radix's document scroll lock checks physical axes, including for
