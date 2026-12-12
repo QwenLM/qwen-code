@@ -177,6 +177,9 @@ export function injectPermissionRulesIfMissing(
     !confirmationDetails.permissionRules
   ) {
     confirmationDetails.permissionRules = buildPermissionRules(pmCtx);
+    if (confirmationDetails.permissionRules.length === 0) {
+      confirmationDetails.hideAlwaysAllow = true;
+    }
   }
 }
 
@@ -226,6 +229,14 @@ export async function persistPermissionOutcome(
 
   const scope =
     outcome === ToolConfirmationOutcome.ProceedAlwaysUser ? 'user' : 'project';
+
+  // A legacy client can still submit an always-allow payload for a one-time prompt.
+  if (
+    confirmationDetails.hideAlwaysAllow &&
+    confirmationDetails.permissionRules?.length === 0
+  ) {
+    return;
+  }
 
   // Read permissionRules from the stored confirmation details first,
   // falling back to payload for backward compatibility.
