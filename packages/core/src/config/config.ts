@@ -4368,6 +4368,17 @@ export class Config {
     options?.signal?.throwIfAborted();
     this.debugLogger.debug('Extension manager initialized');
 
+    // loadCliConfig discovers LSP servers before this cache is populated, so an
+    // extension-declared server is only visible now; reconcile once to admit it.
+    try {
+      await this.reinitializeLsp();
+    } catch (error) {
+      this.debugLogger.warn(
+        'LSP reinitialization after extension load failed:',
+        error,
+      );
+    }
+
     // Bare mode and read-only replay helpers skip all hook loading and execution.
     recordStartupEvent('config_initialize_hooks_start');
     this.hooksInitializationSkipped = options?.skipHooks === true;
