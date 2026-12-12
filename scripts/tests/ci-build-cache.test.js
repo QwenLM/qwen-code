@@ -500,6 +500,12 @@ describe('ci-build-cache CLI', () => {
       expect(cold).toContain(
         'test-tree corepack pnpm -r --filter {./packages/a}... --fail-if-no-match run build',
       );
+      // A scoped closure can reach the CLI, whose tsc reads the generated
+      // git-commit module, so the cold build has to generate it first.
+      expect(cold).toContain('npm run generate');
+      expect(cold.indexOf('npm run generate')).toBeLessThan(
+        cold.indexOf('corepack pnpm -r --filter {./packages/a}...'),
+      );
       expect(cold).not.toContain('npm run bundle');
       run('pack', cache);
       const outputs = execFileSync('tar', ['-tzf', join(cache, 'tree.tgz')], {

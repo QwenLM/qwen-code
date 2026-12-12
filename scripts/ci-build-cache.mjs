@@ -377,6 +377,9 @@ export async function main(argv) {
       execFileSync('tar', ['-xzf', join(cacheDir, TREE)], { cwd: root });
     } else {
       console.log(`Building ${scope} and its dependencies`);
+      // The closure can reach the CLI, whose tsc reads the git-ignored
+      // `src/generated/git-commit.ts` that only `npm run generate` writes.
+      run('npm run generate');
       execFileSync(
         'corepack',
         [
