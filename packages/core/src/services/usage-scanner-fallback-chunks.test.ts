@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -393,6 +393,125 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     expect(dataOf(spacedPath).endTimestamp).toBe('2026-12-01T00:00:06.000Z');
     expect(dataOf(spacedPath).lastTsFallback).toBe('2026-12-01T00:00:05.000Z');
   });
+
+  const prlimitBin =
+    process.platform === 'linux' && process.getuid?.() !== 0
+      ? ['/usr/bin/prlimit', '/bin/prlimit', 'prlimit'].find(
+          (bin) => spawnSync(bin, ['--version']).status === 0,
+        )
+      : undefined;
+
+  it.skipIf(!prlimitBin)(
+    'completes all three native usage queues when worker creation is refused',
+    () => {
+      const ids = ['one', 'three', 'two', 'big'];
+      const bigRows = 3;
+      const paths = ids.map((id, i) => {
+        const dir = path.join(qwenDir, 'projects', id, 'chats');
+        fs.mkdirSync(dir, { recursive: true });
+        const file = path.join(dir, `${id}.jsonl`);
+        const rows = id === 'big' ? bigRows : i + 1;
+        const lines = Array.from({ length: rows }, (_, n) =>
+          apiLine(id, '/repo', `2026-12-01T10:00:0${n}.000Z`, id),
+        );
+        if (id === 'big') {
+          // Cross USAGE_SINGLE_FILE_MT_MIN_BYTES so the per-file partition pool
+          // is refused as well, not just the three outer queues.
+          const filler = JSON.stringify({
+            sessionId: id,
+            cwd: '/repo',
+            timestamp: '2026-12-01T10:00:09.000Z',
+            type: 'user',
+            text: 'x'.repeat(700_000),
+          });
+          for (let n = 0; n < 25; n += 1) lines.push(filler);
+        }
+        fs.writeFileSync(file, `${lines.join('\n')}\n`);
+        return file;
+      });
+      expect(fs.statSync(paths[ids.indexOf('big')]!).size).toBeGreaterThan(
+        16 * 1024 * 1024,
+      );
+      const parseNormalized = (stdout: string) => {
+        const frames = stdout
+          .trim()
+          .split('\n')
+          .map(
+            (line) =>
+              JSON.parse(line) as {
+                type: string;
+                idx?: number;
+                sessionId?: string;
+                models?: Array<[string, number[]]>;
+              },
+          );
+        return {
+          header: frames[0],
+          files: frames
+            .slice(1, -1)
+            .sort((a, b) => Number(a.idx) - Number(b.idx)),
+          done: frames.at(-1),
+        };
+      };
+      const helper = resolveSessionScanner()!;
+      for (const mode of [
+        ['--files-stdin'],
+        ['--projects-dir', path.join(qwenDir, 'projects')],
+      ]) {
+        const input =
+          mode[0] === '--files-stdin' ? `${paths.join('\n')}\n` : '';
+        const helperArgs = ['summarize-usage', '--threads', '4', ...mode];
+        const control = spawnSync(helper, helperArgs, {
+          encoding: 'utf8',
+          input,
+        });
+        expect(control.status).toBe(0);
+        const restricted = spawnSync(
+          prlimitBin!,
+          ['--nproc=1', '--', helper, ...helperArgs],
+          { encoding: 'utf8', input },
+        );
+        expect(restricted.status).toBe(0);
+        const expected = parseNormalized(control.stdout);
+        const actual = parseNormalized(restricted.stdout);
+        expect(actual).toEqual(expected);
+        expect(actual.header.type).toBe('header');
+        expect(actual.done).toMatchObject(
+          mode[0] === '--projects-dir'
+            ? { type: 'done', discovered: ids.length }
+            : { type: 'done' },
+        );
+        expect(
+          actual.files
+            .map((file) => file.idx)
+            .sort((a, b) => Number(a) - Number(b)),
+        ).toEqual(ids.map((_, idx) => idx));
+        // Discovery emits directory order, so align frames to the manifest.
+        const bySession = [...actual.files].sort(
+          (a, b) =>
+            ids.indexOf(String(a.sessionId)) - ids.indexOf(String(b.sessionId)),
+        );
+        expect(bySession).toMatchObject(
+          ids.map((sessionId) => {
+            const rows =
+              sessionId === 'big' ? bigRows : ids.indexOf(sessionId) + 1;
+            return {
+              type: 'file',
+              sessionId,
+              status: 'ok',
+              hasEvents: true,
+              models: [
+                [
+                  sessionId,
+                  [rows, 0, 10 * rows, 5 * rows, 0, 0, 15 * rows, 10 * rows, 0],
+                ],
+              ],
+            };
+          }),
+        );
+      }
+    },
+  );
 
   it('counts only telemetry rows kept intact by the host readline', async () => {
     const sessionId = '50000000-0000-4000-8000-000000000014';

@@ -106,3 +106,61 @@ export function isSessionArchivedHttpError(error: unknown): boolean {
 export function isWorkspaceChangedHttpError(error: unknown): boolean {
   return conflictCode(error) === 'workspace_changed';
 }
+
+const RESTORE_IN_PROGRESS_RETRY_MAX_MS = 60_000;
+
+export function isRetryablePayloadTooLargeHttpError(error: unknown): boolean {
+  const status = extractHttpStatus(error);
+  return (
+    status === 413 &&
+    error instanceof DaemonHttpError &&
+    isRecord(error.body) &&
+    error.body['retryable'] === true
+  );
+}
+
+export function isClosingSessionLoadError(
+  error: unknown,
+  allowLegacyMessage = false,
+): boolean {
+  if (!(error instanceof DaemonHttpError) || error.status !== 404) return false;
+  const body = isRecord(error.body) ? error.body : undefined;
+  return (
+    body?.['code'] === 'session_closing' ||
+    (allowLegacyMessage &&
+      typeof body?.['error'] === 'string' &&
+      body['error'].endsWith(
+        'The session is closing; retry after close completes',
+      ))
+  );
+}
+
+export function isRestoreInProgressLoadError(
+  error: unknown,
+): error is DaemonHttpError {
+  if (!(error instanceof DaemonHttpError) || error.status !== 409) return false;
+  const body = isRecord(error.body) ? error.body : undefined;
+  return body?.['code'] === 'restore_in_progress';
+}
+
+export function getRestoreInProgressRetryDelayMs(
+  error: unknown,
+): number | undefined {
+  if (!isRestoreInProgressLoadError(error)) return undefined;
+  const body = isRecord(error.body) ? error.body : undefined;
+  if (
+    body?.['retryable'] !== true ||
+    body['reason'] === 'awaiting_abandoned_cleanup'
+  ) {
+    return undefined;
+  }
+  const retryAfterSeconds = body['retryAfterSeconds'];
+  return typeof retryAfterSeconds === 'number' &&
+    Number.isFinite(retryAfterSeconds) &&
+    retryAfterSeconds > 0
+    ? Math.min(
+        Math.ceil(retryAfterSeconds * 1000),
+        RESTORE_IN_PROGRESS_RETRY_MAX_MS,
+      )
+    : 5000;
+}

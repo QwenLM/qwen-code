@@ -46,13 +46,16 @@ import {
 import { SplitViewMaximizedTabs } from './SplitViewMaximizedTabs';
 import { SplitViewSessionPicker } from './SplitViewSessionPicker';
 import { ErrorBoundary } from './ErrorBoundary';
+import { useSuspendDaemonSessionEventStream } from '../daemon/session/session-event-stream.js';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 import type {
   TurnOutputKind,
   TurnOutputOpenRequest,
 } from './artifacts/TurnOutputs';
 import {
+  SCHEDULED_TASK_SESSION_SOURCE_TYPE,
   SESSION_LIST_PAGE_SIZE,
+  isSplitViewSessionSource,
   SESSION_ORGANIZATION_FEATURE,
   WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
@@ -115,6 +118,30 @@ function TerminalArchivedReporter({
     onReport(sessionId, true);
     return () => onReport(sessionId, false);
   }, [archived, onReport, sessionId]);
+  return null;
+}
+
+/**
+ * Reports, from inside a pane's ErrorBoundary and DaemonSessionProvider, while
+ * that pane holds a live connected stream for `sessionId`. Crashing into the
+ * ErrorBoundary, disconnecting, or unmounting the pane immediately clears the
+ * report so the outer session resumes its SSE stream and approval notices.
+ */
+function PaneLiveReporter({
+  sessionId,
+  onReport,
+}: {
+  sessionId: string;
+  onReport: (sessionId: string, live: boolean) => void;
+}) {
+  const { connection } = useSession();
+  const live =
+    connection.status === 'connected' && connection.sessionId === sessionId;
+  useEffect(() => {
+    if (!live) return;
+    onReport(sessionId, true);
+    return () => onReport(sessionId, false);
+  }, [live, onReport, sessionId]);
   return null;
 }
 
@@ -249,6 +276,18 @@ export function SplitView({
     connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE) ??
     false;
   const workspace = useWorkspace();
+  // The picker reads two source-scoped pages, never one unfiltered page: the
+  // daemon clamps every list to 100 rows, so an unfiltered request lets newer
+  // `channel` rows fill the only page the picker reads and hide the ordinary
+  // sessions the sidebar still lists.
+  const catalogOptions = {
+    autoLoad: true,
+    pageSize: SESSION_LIST_PAGE_SIZE,
+    archiveState: 'active' as const,
+    ...(organizationEnabled
+      ? { view: 'organized' as const, group: 'all' }
+      : {}),
+  };
   const {
     sessions,
     reload,
@@ -266,13 +305,21 @@ export function SplitView({
     // from it proves nothing, so the prune guard waits for it too.
     error: activeSessionError,
     stale: activeSessionStale,
+  } = useScopedSessions(workspaceCwd, catalogOptions);
+  // Scheduled-task bound sessions live outside the default catalog above, so
+  // they get their own page rather than widening that one.
+  const {
+    sessions: taskSessions,
+    data: taskSessionPage,
+    nextCursor: taskSessionNextCursor,
+    liveMergeFailed: taskSessionLiveMergeFailed,
+    truncated: taskSessionTruncated,
+    error: taskSessionError,
+    stale: taskSessionStale,
+    reload: reloadTasks,
   } = useScopedSessions(workspaceCwd, {
-    autoLoad: true,
-    pageSize: SESSION_LIST_PAGE_SIZE,
-    archiveState: 'active',
-    ...(organizationEnabled
-      ? { view: 'organized' as const, group: 'all' }
-      : {}),
+    ...catalogOptions,
+    sourceType: SCHEDULED_TASK_SESSION_SOURCE_TYPE,
   });
   // Live sessions from the daemon's other workspaces, so the picker can offer —
   // and a pane can attach to — sessions that aren't in the primary workspace.
@@ -290,9 +337,26 @@ export function SplitView({
     notReadyCwds: otherNotReadyCwds,
     reload: reloadOther,
   } = useOtherWorkspaceSessions(includeOtherWorkspaces && !workspaceCwd);
+  // Same two-page split for the fan-out, so another workspace's bound task
+  // sessions reach the picker without widening its default page.
+  const {
+    sessions: otherTaskSessions,
+    loading: otherTaskSessionsLoading,
+    notReadyCwds: otherTaskNotReadyCwds,
+    reload: reloadOtherTasks,
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    undefined,
+    undefined,
+    SCHEDULED_TASK_SESSION_SOURCE_TYPE,
+  );
   const allSessions = useMemo(
-    () => mergeSessionsById(sessions, otherSessions),
-    [sessions, otherSessions],
+    () =>
+      mergeSessionsById(
+        mergeSessionsById(sessions, otherSessions),
+        mergeSessionsById(taskSessions, otherTaskSessions),
+      ),
+    [sessions, otherSessions, taskSessions, otherTaskSessions],
   );
   const knownSessionIds = useMemo(
     () => new Set(allSessions.map((session) => session.sessionId)),
@@ -300,6 +364,16 @@ export function SplitView({
   );
   const knownSessionIdsRef = useRef(knownSessionIds);
   knownSessionIdsRef.current = knownSessionIds;
+  // The scheduled-task page is a second source of truth for the prune guard: a
+  // bound task pane missing from a task page that never landed, errored, or
+  // came back incomplete is not gone, so neither guard may infer from it.
+  const taskPageProvesAbsence =
+    taskSessionPage !== undefined &&
+    taskSessionError === undefined &&
+    !taskSessionStale &&
+    !taskSessionTruncated &&
+    taskSessionNextCursor === undefined &&
+    !taskSessionLiveMergeFailed;
   // The workspaces where the catalog can *prove* a session is gone: the
   // primary workspace when its page landed fresh and complete, plus each
   // fan-out workspace whose page is ready. Everything else — a workspace the
@@ -315,10 +389,17 @@ export function SplitView({
       !activeSessionStale &&
       !activeSessionTruncated &&
       activeSessionNextCursor === undefined &&
-      !activeSessionLiveMergeFailed;
+      !activeSessionLiveMergeFailed &&
+      taskPageProvesAbsence;
     if (primaryCwd !== undefined && primaryReady) set.add(primaryCwd);
     for (const cwd of otherQueriedCwds) {
-      if (!otherNotReadyCwds.includes(cwd)) set.add(cwd);
+      if (
+        otherNotReadyCwds.includes(cwd) ||
+        otherTaskNotReadyCwds.includes(cwd)
+      ) {
+        continue;
+      }
+      set.add(cwd);
     }
     return set;
   }, [
@@ -330,8 +411,10 @@ export function SplitView({
     activeSessionTruncated,
     activeSessionNextCursor,
     activeSessionLiveMergeFailed,
+    taskPageProvesAbsence,
     otherQueriedCwds,
     otherNotReadyCwds,
+    otherTaskNotReadyCwds,
   ]);
   // Sessions a pane's own provider has already answered terminal: parked on
   // the daemon's 409 session_archived. Authoritative per pane, so it prunes
@@ -442,6 +525,30 @@ export function SplitView({
     },
     [],
   );
+  const [livePaneIds, setLivePaneIds] = useState<Set<string>>(() => new Set());
+  const reportPaneLive = useCallback((sessionId: string, live: boolean) => {
+    setLivePaneIds((current) => {
+      if (current.has(sessionId) === live) return current;
+      const next = new Set(current);
+      if (live) next.add(sessionId);
+      else next.delete(sessionId);
+      return next;
+    });
+  }, []);
+  // Suspend the outer session's duplicate SSE stream only while a healthy,
+  // connected split pane owns the same session AND the outer session has fully
+  // settled. Pausing a still-connecting/catching-up outer stream would strand it
+  // in that transient state forever, which keeps the sidebar's session-transition
+  // gate latched and stalls unrelated loaders. Pane crash, disconnect, close, or
+  // SplitView unmount resumes the outer stream via Last-Event-ID.
+  useSuspendDaemonSessionEventStream(
+    currentSessionId !== undefined &&
+      paneIds.includes(currentSessionId) &&
+      livePaneIds.has(currentSessionId) &&
+      connection.status === 'connected' &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+  );
   // Which pane, if any, is maximized to fill the whole split. Purely visual and
   // ephemeral (not deep-linked via `?split=`, like the dialog fullscreen toggle
   // it mirrors): the other panes stay mounted and streaming, just hidden.
@@ -493,8 +600,10 @@ export function SplitView({
     if (pickerOpen) {
       void reload().catch(() => undefined);
       void reloadOther().catch(() => undefined);
+      void reloadTasks().catch(() => undefined);
+      void reloadOtherTasks().catch(() => undefined);
     }
-  }, [pickerOpen, reload, reloadOther]);
+  }, [pickerOpen, reload, reloadOther, reloadTasks, reloadOtherTasks]);
 
   // Last-seen summary per session id (refreshed on every render). A pane the
   // prune guard keeps can temporarily leave the merged catalog — e.g. its
@@ -650,7 +759,13 @@ export function SplitView({
   // whose own provider parked on the terminal `session_archived` answer is
   // pruned on that answer alone, whatever the page state.
   useEffect(() => {
-    if (activeSessionPage === undefined || otherSessionsLoading) return;
+    if (
+      activeSessionPage === undefined ||
+      otherSessionsLoading ||
+      otherTaskSessionsLoading
+    ) {
+      return;
+    }
     const terminalIds = paneIds.filter(
       (id) => id !== seedSessionId && terminalArchivedIds.has(id),
     );
@@ -659,7 +774,8 @@ export function SplitView({
       activeSessionNextCursor !== undefined ||
       activeSessionLiveMergeFailed ||
       activeSessionError !== undefined ||
-      activeSessionStale;
+      activeSessionStale ||
+      !taskPageProvesAbsence;
     const staleIds = listInferenceOff
       ? []
       : paneIds.filter((id) => {
@@ -672,7 +788,12 @@ export function SplitView({
           // only while every fan-out workspace can prove absence: the probe's
           // not-found means "not a standalone session", which a live
           // workspace session answers too.
-          if (cwd === undefined) return otherNotReadyCwds.length === 0;
+          if (cwd === undefined) {
+            return (
+              otherNotReadyCwds.length === 0 &&
+              otherTaskNotReadyCwds.length === 0
+            );
+          }
           return provenCwds.has(cwd);
         });
     if (staleIds.length === 0) {
@@ -765,7 +886,9 @@ export function SplitView({
     activeSessionLiveMergeFailed,
     activeSessionError,
     activeSessionStale,
+    taskPageProvesAbsence,
     otherSessionsLoading,
+    otherTaskSessionsLoading,
     provenCwds,
     paneIds,
     knownSessionIds,
@@ -773,6 +896,7 @@ export function SplitView({
     seedSessionId,
     terminalArchivedIds,
     otherNotReadyCwds,
+    otherTaskNotReadyCwds,
     connection.capabilities,
     workspace.client,
     sessionIdsControlled,
@@ -876,7 +1000,13 @@ export function SplitView({
   });
 
   const available = useMemo(
-    () => allSessions.filter((session) => !paneIds.includes(session.sessionId)),
+    () =>
+      allSessions.filter(
+        (session) =>
+          !paneIds.includes(session.sessionId) &&
+          (isSplitViewSessionSource(session.sourceType) ||
+            session.sourceType === 'qwen-live'),
+      ),
     [allSessions, paneIds],
   );
   const pickerTitleFor = useCallback(
@@ -1095,6 +1225,10 @@ export function SplitView({
                     <TerminalArchivedReporter
                       sessionId={sessionId}
                       onReport={reportTerminalArchived}
+                    />
+                    <PaneLiveReporter
+                      sessionId={sessionId}
+                      onReport={reportPaneLive}
                     />
                     {onAssistantTurnSettled ? (
                       <AssistantTurnSettlementObserver

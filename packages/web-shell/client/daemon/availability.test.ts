@@ -806,3 +806,33 @@ it('clears cached /capabilities ETag when a 200 response body is null or unparse
   ).toBeUndefined();
   expect(connection.recoveredCapabilities?.features).toEqual(['c']);
 });
+
+it('forwards setMultiplexEnabled through wrapTransport when capabilities advertise session_events_multiplex (R1-15)', () => {
+  const native = vi.fn<typeof fetch>().mockImplementation(async () => health());
+  const connection = connectionWith(native);
+  const rest = new RestSseTransport('https://daemon', undefined, native);
+  const setMuxSpy = vi.spyOn(rest, 'setMultiplexEnabled');
+  const wrapped = new AutoReconnectTransport({
+    baseUrl: 'https://daemon',
+    initial: rest,
+  });
+
+  const client = createDaemonClient(
+    {
+      baseUrl: 'https://daemon',
+      transport: wrapped,
+      initialCapabilities: {
+        v: 1,
+        features: ['session_events', 'session_events_multiplex'],
+      },
+    },
+    connection,
+  );
+  try {
+    expect(setMuxSpy).toHaveBeenCalledWith(true);
+    client.seedCapabilities({ v: 1, features: ['session_events'] });
+    expect(setMuxSpy).toHaveBeenLastCalledWith(false);
+  } finally {
+    client.transport.dispose();
+  }
+});

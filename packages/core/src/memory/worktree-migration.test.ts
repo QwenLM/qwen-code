@@ -13,6 +13,10 @@ import {
   getLegacyWorkspaceProjectMemoryRoot,
   getWorkspaceProjectMemoryRoot,
 } from './paths.js';
+import {
+  detectLegacyProjectMemoryDivergence,
+  readAutoMemoryIndexWithStats,
+} from './store.js';
 import { prepareWorktreeMemoryMigration } from './worktree-migration.js';
 
 const original =
@@ -58,6 +62,7 @@ describe('worktree memory migration', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await fs.rm(base, { recursive: true, force: true });
   });
 
@@ -336,5 +341,118 @@ describe('worktree memory migration', () => {
       prepareWorktreeMemoryMigration(config, source, signal),
     ).rejects.toThrow('too large for a single request');
     expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('clears legacy divergence after reconciling the project legacy directory, not an unrelated worktree', async () => {
+    vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
+    const cwd = config.getWorkingDir();
+    await fs.mkdir(cwd, { recursive: true });
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(cwd, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const owner = config.getProjectMemoryOwner();
+    await readAutoMemoryIndexWithStats(owner.cwd, owner);
+
+    // Simulate a rollback write into legacy after the one-time import.
+    const rollbackFile = path.join(legacy, 'rollback.md');
+    await fs.writeFile(rollbackFile, original);
+    const later = new Date(Date.now() + 5_000);
+    await fs.utimes(rollbackFile, later, later);
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    // Migrating an unrelated worktree must not silence this project's legacy divergence.
+    const unrelatedPlan = await prepareWorktreeMemoryMigration(
+      config,
+      source,
+      signal,
+    );
+    expect(unrelatedPlan.acknowledgeReconciled).toBeUndefined();
+    await unrelatedPlan.apply();
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    // Neither an empty plan nor an unrelated write covers rollback.md.
+    generateJson.mockResolvedValueOnce({ topics: [], conflicts: [] });
+    const empty = await prepareWorktreeMemoryMigration(config, legacy, signal);
+    expect(empty.acknowledgeReconciled).toBeUndefined();
+    const partial = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(partial.acknowledgeReconciled).toBeUndefined();
+    await partial.apply();
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    generateJson.mockResolvedValueOnce({
+      topics: [{ ...topic, filename: 'rollback.md', content: original }],
+      conflicts: [],
+    });
+    const legacyPlan = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(legacyPlan.acknowledgeReconciled).toBeDefined();
+    await legacyPlan.apply();
+    expect(await fs.readFile(path.join(target, 'rollback.md'), 'utf8')).toBe(
+      original,
+    );
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).toBeNull();
+
+    generateJson.mockResolvedValueOnce({ topics: [], conflicts: [] });
+    const identical = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(identical.acknowledgeReconciled).toBeDefined();
+  });
+
+  it('keeps legacy divergence flagged when reconciliation leaves unresolved conflicts', async () => {
+    vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
+    const cwd = config.getWorkingDir();
+    await fs.mkdir(cwd, { recursive: true });
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(cwd, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const owner = config.getProjectMemoryOwner();
+    await readAutoMemoryIndexWithStats(owner.cwd, owner);
+
+    // Simulate a rollback write into legacy after the one-time import.
+    const rollbackFile = path.join(legacy, 'rollback.md');
+    await fs.writeFile(rollbackFile, original);
+    const later = new Date(Date.now() + 5_000);
+    await fs.utimes(rollbackFile, later, later);
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    // A migration that proposes changes but still reports conflicts has not
+    // reconciled the legacy directory, so applying it must not advance the
+    // watermark and silence the divergence warning for the topics left behind.
+    generateJson.mockResolvedValue({
+      topics: [{ ...topic, filename: 'rollback.md' }],
+      conflicts: ['rollback.md differs in both directories'],
+    });
+    const conflictedPlan = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(conflictedPlan.acknowledgeReconciled).toBeUndefined();
+    await conflictedPlan.apply();
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
   });
 });
