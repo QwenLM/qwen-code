@@ -100,3 +100,17 @@ Web Shell 设置面板目前在移动端/窄屏交互、路由持久化与信息
   - 使用 Chromium 与 `node:22-bookworm` 容器内 WebKit（`iPhone 13`）抓取移动端（`390x844`）与桌面端（`1280x900`）改前/改后对比截图。
 - **仓库门禁**：
   - `npm run build`、`npm run typecheck`、`npm run lint`、相关 vitest 套件、`scripts/tests/ts-file-size-ratchet.test.js` 以及 `npm run test:scripts:unit` 全部通过。
+
+## 跟进：组合框 IME 安全性与分类 memo 稳定性
+
+在首个切片合入后单独落地，闭合其随合并带入 `main` 的 4 条 non-blocking 评审意见。上文的计数与棘轮数值描述的是最初那次改动，作为其历史记录保留。
+
+- **IME 组合态安全性**：输出语言字段接受自由填写的语言名，因此中文组合输入是主路径。两条 Escape 路径现在都忽略组合态输入——输入框的 `onKeyDown`，以及弹层的 `onEscapeKeyDown`（后者从 Radix 的 document 级监听收到原生事件，会绕过输入框守卫）。组合态 Enter 不再把半成品草稿持久化，组合态 Escape 也不再丢弃草稿或关闭候选列表。
+- **Escape 重置高亮**：Escape 不会让输入框失焦，因此该路径上 `onFocus` 不会执行。两条 Escape 分支都重置激活索引，使下一次 ArrowDown 从首行开始，而不是沿用过期索引。
+- **单一归一化候选列表**：列表框与 Enter/失焦解析器消费同一个共享 memo，因此将来改动归一化逻辑不会让「展示的候选」与「提交的值」失同步。
+- **分类 memo 稳定性**：分组改为依赖各区块的**存在性**布尔量，而非区块节点本身。App 每次渲染都传入全新 JSX 与全新的 model-management 对象，依赖节点会导致设置页打开期间每次 live-state 轮询都重建分组，并重跑选择与 URL 修复 effect。
+
+### 跟进验证
+
+- 变异见证：删除任一 IME 守卫、删除弹层分支的索引重置、让解析器列表与列表框漂移、以及恢复基于节点的 deps，都会让对应用例变红。输入框分支的索引重置属防御性冗余（该手势下弹层分支同样执行），其变异存活，已如实披露而不声称承重。
+- 真实环境：对隔离的真实 `qwen serve` 守护进程，Chromium 与容器 WebKit（`iPhone 13`）均确认正常输入/点选提交仍可用，且 Escape+ArrowDown 高亮首行。Chromium 额外通过 **CDP `Input.imeSetComposition` 驱动真实 IME 组合态**：组合中的草稿在 Enter 后保持原样，候选列表仍打开。
