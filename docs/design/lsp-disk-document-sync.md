@@ -132,7 +132,9 @@ retryable stale error. Ordinary non-file requests pass through unchanged.
   retrieves nothing rejects when a recorded failure belongs to a server the
   queried file does not exclude, when a declared owner's refusal stands
   unbacked, or when a server that could own the queried file was unreachable;
-  the tool surfaces the rejection as `ToolErrorType.EXECUTION_FAILED`. An
+  the tool surfaces the rejection as `ToolErrorType.EXECUTION_FAILED`. When
+  several server failures exceed the combined detail budget, each shortened
+  entry keeps its server label and uses the remaining space for the end of its cause. An
   authoritative empty report is clean only when it is both relevant and, for an
   extension the tables or an explicit mapping can place, positively owned; a
   file whose extension neither can place (an unknown extension without a
