@@ -56,6 +56,7 @@ describe('page deep links', () => {
     '/scheduled-tasks',
     '/pr-watches',
     '/goals',
+    '/todos',
     '/artifacts',
     '/settings',
   ])('only exempts document GET/HEAD on exact %s', (path) => {

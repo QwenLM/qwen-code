@@ -199,6 +199,80 @@ describe('TodosDialog', () => {
     );
   });
 
+  it('keeps the second tag write on top of the first one in flight', async () => {
+    // Two quick clicks must not both compute from the last loaded
+    // snapshot: the second write has to carry the first tag too, or the
+    // first click is lost while looking applied [R11-2].
+    mockActions.listTodos.mockResolvedValue({
+      ...defaultSnapshot,
+      tagDefinitions: {
+        urgent: { color: '#ff0000' },
+        alpha: { color: '#00ff00' },
+        beta: { color: '#0000ff' },
+      },
+    });
+    // The first write never resolves — the second click lands while it is
+    // still in flight.
+    mockActions.updateTodo.mockImplementationOnce(
+      () => new Promise<void>(() => {}),
+    );
+    render(<TodosDialog />);
+    await waitFor(() => {
+      expect(screen.getByText('Write the deployment guide')).toBeDefined();
+    });
+    fireEvent.click(screen.getAllByTitle('todos.editTags')[0]);
+    fireEvent.click(screen.getByText('+ alpha'));
+    fireEvent.click(screen.getByText('+ beta'));
+    expect(mockActions.updateTodo).toHaveBeenCalledTimes(2);
+    const second = mockActions.updateTodo.mock.calls[1];
+    expect(second[0]).toBe('aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee');
+    expect(second[1]).toBe('1');
+    // The second write carries the first click's tag as well.
+    expect(second[2].tags).toEqual(['urgent', 'alpha', 'beta']);
+  });
+
+  it('clears the due date even though the click blurs the date input', async () => {
+    mockActions.listTodos.mockResolvedValue({
+      ...defaultSnapshot,
+      groups: [
+        {
+          ...defaultSnapshot.groups[0],
+          sessions: [
+            {
+              ...defaultSnapshot.groups[0].sessions[0],
+              todos: [
+                {
+                  ...defaultSnapshot.groups[0].sessions[0].todos[0],
+                  dueDate: '2026-12-25',
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    render(<TodosDialog />);
+    await waitFor(() => {
+      expect(screen.getByText('Write the deployment guide')).toBeDefined();
+    });
+    fireEvent.click(screen.getAllByTitle('todos.setDueDate')[0]);
+    const input = document.querySelector('input[type="date"]');
+    const clearButton = screen.getByTitle('todos.clearDueDate');
+    mockActions.updateTodo.mockClear();
+    // Landing the pointer on the clear button blurs the input first. That
+    // blur must not commit a half-typed date nor unmount the editor, or
+    // the click never reaches the button and clearing does nothing.
+    fireEvent.mouseDown(clearButton);
+    fireEvent.blur(input as Element, { relatedTarget: clearButton });
+    expect(screen.getByTitle('todos.clearDueDate')).toBeDefined();
+    fireEvent.click(clearButton);
+    expect(mockActions.updateTodo).toHaveBeenCalledWith(
+      'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+      '1',
+      { dueDate: null },
+    );
+  });
+
   it('scopes the aggregate to the locked workspace when set', async () => {
     mockActions.listTodos.mockResolvedValue({
       ...defaultSnapshot,

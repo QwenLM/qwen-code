@@ -235,6 +235,9 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
   // to win — silently reverting a flip the server already accepted. A
   // response whose sequence is no longer newest is dropped.
   const loadSeqRef = useRef(0);
+  // The clear button of the due-date editor, so the input's blur can tell a
+  // blur caused by the pointer landing on it apart from a real edit.
+  const clearDueButtonRef = useRef<HTMLButtonElement | null>(null);
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
     try {
@@ -283,6 +286,32 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
       }
     },
     [actions, load],
+  );
+
+  // A tag write replaces the item's whole tag set on the daemon, and every
+  // write is computed from the last loaded snapshot. Two quick clicks would
+  // each send that same stale set, and the second would overwrite the
+  // first — the click looked applied but was lost. Keep the set each todo
+  // is being written with, so the next click builds on top of the pending
+  // write instead of over it.
+  const pendingTagsRef = useRef(new Map<string, string[]>());
+  const writeTags = useCallback(
+    async (
+      key: string,
+      snapshotTags: string[],
+      mutate: (current: string[]) => string[],
+      extra?: { tagDefinition?: { name: string; color: string } },
+    ) => {
+      const current = pendingTagsRef.current.get(key) ?? snapshotTags;
+      const next = mutate(current);
+      pendingTagsRef.current.set(key, next);
+      await update(key, { tags: next, ...extra });
+      // Only clear when no later write for the same todo superseded this one.
+      if (pendingTagsRef.current.get(key) === next) {
+        pendingTagsRef.current.delete(key);
+      }
+    },
+    [update],
   );
 
   const toggleSelect = useCallback((key: string) => {
@@ -521,6 +550,16 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
               // when typing is done. Empty on blur just closes; the ✕
               // button remains the explicit clear.
               onBlur={(e) => {
+                // Clicking the clear button blurs the input first. The
+                // blur must neither commit a half-typed date nor unmount
+                // the editor, or the ✕ click never lands and clearing
+                // silently does nothing.
+                if (
+                  clearDueButtonRef.current &&
+                  e.relatedTarget === clearDueButtonRef.current
+                ) {
+                  return;
+                }
                 const value = e.target.value;
                 if (value && value !== todo.dueDate) {
                   void update(todo.key, { dueDate: value });
@@ -537,6 +576,11 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
                 type="button"
                 className={styles.miniButton}
                 title={t('todos.clearDueDate')}
+                ref={clearDueButtonRef}
+                // Keep the focus in the date input when the pointer lands
+                // on this button, so the input's blur cannot unmount the
+                // editor before the click is delivered.
+                onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   void update(todo.key, { dueDate: null });
                   setDateKey(null);
@@ -563,9 +607,9 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
                         : undefined
                     }
                     onClick={() => {
-                      void update(todo.key, {
-                        tags: todo.tags.filter((t) => t !== tag),
-                      });
+                      void writeTags(todo.key, todo.tags, (current) =>
+                        current.filter((t) => t !== tag),
+                      );
                     }}
                   >
                     {tag} ✕
@@ -583,7 +627,9 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
                     className={styles.tagChipAdd}
                     style={{ backgroundColor: def.color, color: '#fff' }}
                     onClick={() => {
-                      void update(todo.key, { tags: [...todo.tags, name] });
+                      void writeTags(todo.key, todo.tags, (current) =>
+                        current.includes(name) ? current : [...current, name],
+                      );
                     }}
                   >
                     + {name}
@@ -617,12 +663,14 @@ export function TodosDialog({ lockedWorkspaceCwd }: TodosDialogProps) {
                   // yet — retyping an existing name must not overwrite
                   // its colour with the editor's current swatch.
                   const exists = snapshot?.tagDefinitions?.[name] !== undefined;
-                  void update(todo.key, {
-                    tags: [...new Set([...todo.tags, name])],
-                    ...(exists
-                      ? {}
-                      : { tagDefinition: { name, color: newTagColor } }),
-                  });
+                  void writeTags(
+                    todo.key,
+                    todo.tags,
+                    (current) => [...new Set([...current, name])],
+                    exists
+                      ? undefined
+                      : { tagDefinition: { name, color: newTagColor } },
+                  );
                   setNewTagName('');
                 }}
               >
