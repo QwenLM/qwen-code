@@ -128,6 +128,8 @@ export const KNOWN_RECORD_SUBTYPES: ReadonlySet<string> = new Set([
   'chat_compression',
   'microcompaction',
   'memory_catalog_snapshot',
+  'startup_context',
+  'context_reminder',
   'permission_context_snapshot',
   'slash_command',
   'session_clear',

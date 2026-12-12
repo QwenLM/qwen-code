@@ -5705,7 +5705,11 @@ export class Session implements SessionContext {
       .readActiveTranscriptChain();
     const restored = buildSessionHistoryFromConversation({ messages: records });
     const current = this.captureHistorySnapshot();
-    const prelude = current.slice(0, getStartupContextLength(current));
+    // The builder already restores a record-backed prelude; only a legacy
+    // in-memory prelude still needs carrying over.
+    const prelude = restored.hasStartupContext
+      ? []
+      : current.slice(0, getStartupContextLength(current));
     const llmClient = this.config.getLlmClient()!;
     llmClient.setHistory([...prelude, ...restored.apiHistory]);
     resetAcpToolRetryCounts(this);
