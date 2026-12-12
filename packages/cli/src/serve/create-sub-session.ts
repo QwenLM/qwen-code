@@ -2827,7 +2827,11 @@ export function createSubSessionLauncher(
         record.endTime = Date.now();
         record.waitingForInput = false;
         if (lostContact) record.lostContact = true;
-        if (!record.byPerson && result !== undefined) {
+        if (
+          !record.byPerson &&
+          status === 'completed' &&
+          result !== undefined
+        ) {
           results.set(record, truncateUtf16(result, MAX_QUERY_RESULT_CHARS));
         }
         const list = outgoing.get(key);

@@ -114,6 +114,35 @@ describe('plain sent sub-session launches', () => {
     expect(fake.notifications).toEqual([]);
   });
 
+  it.each(['sent', 'first-turn'] as const)(
+    'does not cache a partial %s response when the stream ends early',
+    async (completion) => {
+      const fake = makeFakeBridge({ events: () => [chunk('fragment')] });
+      const launcher = createSubSessionLauncher({
+        getBridge: () => fake.bridge,
+        boundWorkspace: WS,
+      });
+      const callerSessionId = 'parent';
+      const launch = await launcher.launch({
+        prompt: 'work',
+        completion,
+        callerSessionId,
+      });
+      if (completion === 'first-turn') {
+        expect(launch.result).toBe('fragment');
+      }
+      const snapshot = await launcher.queryOutgoing(
+        { callerSessionId, taskIds: [launch.sessionId] },
+        new AbortController().signal,
+      );
+      expect(snapshot).toMatchObject({
+        tasks: [{ status: 'failed', resultUnavailable: true }],
+      });
+      expect(snapshot).not.toHaveProperty('tasks.0.result');
+      launcher.stop();
+    },
+  );
+
   it('releases only the pending wait on abort and all remaining waits on stop', async () => {
     const fake = makeFakeBridge({ blockAfterEvents: true });
     const launcher = createSubSessionLauncher({
@@ -226,10 +255,8 @@ describe('plain sent sub-session launches', () => {
   it('does not let failed tasks without result text evict cached results', async () => {
     let fail = false;
     const fake = makeFakeBridge({
-      events: (pid) => [chunk('keep-me'), turnComplete(pid)],
-      beforePromptDispatch: () => {
-        if (fail) throw new Error('dispatch failed');
-      },
+      events: (pid) =>
+        fail ? [chunk('partial')] : [chunk('keep-me'), turnComplete(pid)],
     });
     const launcher = createSubSessionLauncher({
       getBridge: () => fake.bridge,
@@ -247,13 +274,20 @@ describe('plain sent sub-session launches', () => {
     );
     fail = true;
     for (let i = 0; i < 130; i++) {
-      await launcher
-        .launch({
-          callerSessionId: `fail-${i}`,
-          prompt: 'bad',
-          completion: 'sent',
-        })
-        .catch(() => undefined);
+      const callerSessionId = `fail-${i}`;
+      const failed = await launcher.launch({
+        callerSessionId,
+        prompt: 'bad',
+        completion: 'sent',
+      });
+      await expect(
+        launcher.queryOutgoing(
+          { callerSessionId, taskIds: [failed.sessionId] },
+          signal,
+        ),
+      ).resolves.toMatchObject({
+        tasks: [{ status: 'failed', resultUnavailable: true }],
+      });
     }
     await expect(
       launcher.queryOutgoing(
