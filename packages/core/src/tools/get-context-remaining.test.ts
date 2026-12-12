@@ -291,9 +291,10 @@ describe('GetContextRemainingTool', () => {
         countsMatchRequestRoute: false,
       }),
     );
-    expect(text).toContain('Used: 79000 tokens');
+    // The qualifier shares the count's line, so the count cannot be quoted
+    // without it.
     expect(text).toContain(
-      'recorded for a different route and do not describe it',
+      'Used: 79000 tokens (recorded for a different route; they do not describe this one)',
     );
     expect(text).not.toContain('Remaining window headroom: 49000');
   });

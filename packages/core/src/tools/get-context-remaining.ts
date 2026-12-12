@@ -81,13 +81,21 @@ class GetContextRemainingInvocation extends BaseToolInvocation<
     const estimateNote = snapshot.promptTokensIsEstimated
       ? ' (estimated until the model reports real counts)'
       : '';
+    // The route qualifier rides on the count itself: on a line of its own the
+    // model can quote "Used: N tokens" and drop the caveat.
+    const usedNote =
+      used === 0
+        ? ' (no token count has been reported for this model route yet)'
+        : snapshot.countsMatchRequestRoute
+          ? estimateNote
+          : ' (recorded for a different route; they do not describe this one)';
     const lines = [
       `Context window: ${snapshot.contextWindowTokens} tokens`,
       // A call can only follow a model response, which is a turn in the
       // history by the time this runs. Zero counts therefore mean the route
       // reported none for that response — never that the session is empty,
       // and not something to pin on a model switch (#17320).
-      `Used: ${used} tokens${used === 0 ? ' (no token count has been reported for this model route yet)' : estimateNote}`,
+      `Used: ${used} tokens${usedNote}`,
     ];
     if (measured) {
       // Derived figures only when a real measurement backs them: printing
@@ -98,9 +106,7 @@ class GetContextRemainingInvocation extends BaseToolInvocation<
         `Remaining window headroom: ${remaining} tokens (against the window; ${headroomToBound} until ${bindingLabel})`,
       );
     } else if (used > 0) {
-      lines.push(
-        `Remaining window headroom: unmeasured on this model route — the counts above were recorded for a different route and do not describe it.`,
-      );
+      lines.push(`Remaining window headroom: unmeasured on this model route.`);
     } else {
       lines.push(
         `Remaining window headroom: unmeasured — withheld until a response reports token counts for this route.`,
