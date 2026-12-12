@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import type { DaemonSettingDescriptor } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   createWebShellDaemonScenario,
