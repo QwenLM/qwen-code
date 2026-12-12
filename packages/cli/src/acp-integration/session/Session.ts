@@ -2723,9 +2723,7 @@ export class Session implements SessionContext {
     this.toolCallEmitter = new ToolCallEmitter(this);
     this.planEmitter = new PlanEmitter(this);
     this.historyReplayer = new HistoryReplayer(this);
-    this.messageEmitter = new MessageEmitter(this, {
-      deliver: (update) => this.#deliver(update),
-    });
+    this.messageEmitter = new MessageEmitter(this, (u) => this.#deliver(u));
     this.unsubscribeHookBusChange = this.config.onMessageBusChange?.((bus) => {
       this.unsubscribeHookProgress?.();
       const listener = (message: HookProgress) => {
@@ -11101,7 +11099,6 @@ export class Session implements SessionContext {
     }
     return this.messageEmitter.runNonCoalesced(() => this.#deliver(update));
   }
-
   async #deliver(update: SessionUpdate): Promise<void> {
     const projectedUpdate = projectAcpToolResultUpdate(update);
     observeAcpToolResultProjection(update, projectedUpdate, this.sessionId);
@@ -13888,11 +13885,10 @@ export class Session implements SessionContext {
               this.todoStopGuard.pauseForTrustedRetry();
               cronHadError = true;
               debugLogger.error('Error processing cron prompt:', error);
-              const msg =
-                error instanceof Error ? error.message : String(error);
-              await this.messageEmitter.emitNotice(
-                `[${item.source} error] ${msg}`,
-              );
+              const msg = `[${item.source} error] ${
+                error instanceof Error ? error.message : String(error)
+              }`;
+              await this.messageEmitter.emitNotice(msg);
             } finally {
               await this.messageEmitter.flushBestEffort();
               await this.#keepUnsentEarlyMidTurnInput(ac.signal);

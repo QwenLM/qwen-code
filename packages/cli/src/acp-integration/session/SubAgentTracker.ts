@@ -88,7 +88,9 @@ export class SubAgentTracker {
     this.toolCallEmitter = new ToolCallEmitter(ctx);
     // Tool updates go straight through `ctx.sendUpdate` without an ordering
     // barrier to this standalone emitter, so keep subagent stream text direct.
-    this.messageEmitter = new MessageEmitter(ctx, { coalesce: false });
+    this.messageEmitter = new MessageEmitter(ctx, undefined, {
+      coalesce: false,
+    });
     this.subagentMeta = {
       parentToolCallId,
       subagentType,

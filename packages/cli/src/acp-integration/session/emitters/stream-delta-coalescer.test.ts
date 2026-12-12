@@ -557,9 +557,7 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
           sessionId,
           sendUpdate: (update) => sendUpdate(update),
         },
-        {
-          deliver: (update) => sendUpdateDirect(update, true),
-        },
+        (update) => sendUpdateDirect(update, true),
       );
 
       const sendUpdate = (update: SessionUpdate): Promise<void> =>
@@ -629,13 +627,11 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
           sessionId: 'ordered-session',
           sendUpdate: vi.fn(),
         },
-        {
-          deliver: (update) => {
-            order.push(`chunk:${textOf(update)}`);
-            const gate = createDeferred();
-            gates.push(gate);
-            return gate.promise;
-          },
+        (update) => {
+          order.push(`chunk:${textOf(update)}`);
+          const gate = createDeferred();
+          gates.push(gate);
+          return gate.promise;
         },
       );
 
@@ -767,7 +763,7 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
 
   describe('coalesce: false opt-out', () => {
     it('emits every chunk immediately without buffering when disabled', async () => {
-      const direct = new MessageEmitter(ctx, { coalesce: false });
+      const direct = new MessageEmitter(ctx, undefined, { coalesce: false });
       await direct.emitAgentMessage('x');
       await direct.emitAgentMessage('y');
       await direct.emitAgentMessage('z');

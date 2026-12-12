@@ -39,12 +39,6 @@ export interface MessageEmitterOptions {
    * every chunk immediately.
    */
   coalesce?: boolean;
-  /**
-   * Low-level delivery callback invoked by the coalescer. Callers like
-   * `Session.sendUpdate` that flush `MessageEmitter` on entry pass a direct
-   * sender here to avoid re-entrancy. Defaults to `ctx.sendUpdate`.
-   */
-  deliver?: (update: SessionUpdate) => Promise<void>;
 }
 
 /**
@@ -101,15 +95,24 @@ export class MessageEmitter extends BaseEmitter {
   private readonly coalescer: StreamDeltaCoalescer | null;
   private readonly hasCustomDeliver: boolean;
 
-  constructor(ctx: SessionEmitterContext, options?: MessageEmitterOptions) {
+  /**
+   * `deliver` is the low-level wire callback invoked by the coalescer. Callers
+   * like `Session.sendUpdate` that flush `MessageEmitter` on entry pass a
+   * direct sender here to avoid re-entrancy. Defaults to `ctx.sendUpdate`.
+   */
+  constructor(
+    ctx: SessionEmitterContext,
+    deliver?: (update: SessionUpdate) => Promise<void>,
+    options?: MessageEmitterOptions,
+  ) {
     super(ctx);
-    this.hasCustomDeliver = options?.deliver !== undefined;
-    const coalesceOption = options?.coalesce;
-    if (coalesceOption === false) {
+    this.hasCustomDeliver = deliver !== undefined;
+    if (options?.coalesce === false) {
       this.coalescer = null;
     } else {
-      const deliver = options?.deliver ?? ((update) => this.sendUpdate(update));
-      this.coalescer = new StreamDeltaCoalescer(deliver);
+      this.coalescer = new StreamDeltaCoalescer(
+        deliver ?? ((update) => this.sendUpdate(update)),
+      );
     }
   }
 
