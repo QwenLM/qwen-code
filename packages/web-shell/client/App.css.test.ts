@@ -197,6 +197,11 @@ describe('Collapsed composer FAB contract', () => {
       base.some((decls) => decls.get('color') === 'var(--foreground)'),
     ).toBe(true);
 
+    const iconRules = findRules(appCss, '.collapsedComposerIcon');
+    expect(iconRules).toHaveLength(1);
+    expect(iconRules[0]?.get('width')).toBe('15px');
+    expect(iconRules[0]?.get('height')).toBe('15px');
+
     const ringRules = findRules(appCss, '.collapsedComposerRunningRing');
     expect(ringRules).toHaveLength(2);
     const defaultRing = ringRules[0]!;

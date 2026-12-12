@@ -64,7 +64,7 @@
 - **仅隐藏不卸载**：`App.tsx` 通过向 `ChatSurface` 的 `composerClassName` 附加 `styles.composerHidden`（`display: none`）隐藏输入框，保持 `ChatEditor` 及其内部 `useComposerCore` / `useFileUpload` 挂载，确保草稿、选区、标签、附件和上传状态完整留存。
 - **隐藏内置 `ComposerUsageStats`**：收起态下暂停渲染 `footerTrailing` 中的 `ComposerUsageStats`，使 `.footer` 真正归零文档流占位高度（存在宿主 `CustomFooter` 时除外）。
 - **渲染右下角悬浮展开入口**（`data-web-shell-collapsed-composer-fab`）：挂载在 `.footer` 内、定位在 `bottom: calc(100% + 12px); right: max(16px, env(safe-area-inset-right))`，外层 `pointer-events: none`、按钮 `pointer-events: auto`：
-  - **展开按钮**（`data-web-shell-collapsed-composer-expand`）：唯一一颗 44×44px 圆形按钮，图标使用 `PanelBottomOpenIcon`，沿用与 `.scrollToBottomButton` 一致的半透明毛玻璃浮层风格。收起态不渲染独立停止按钮，避免在右下角滚动/展开拇指热区误触中止运行中的回合。
+  - **展开按钮**（`data-web-shell-collapsed-composer-expand`）：唯一一颗 44×44px 圆形按钮，图标使用 `PenLineIcon`（通过 `.collapsedComposerIcon` 设为 15px 以在视觉上与相邻的 Live / 麦克风图标保持一致；收起态下提供更直观的“撰写/唤起输入”语义，侧边栏与会话总览中的重命名入口统一使用 `PencilIcon`，展开态第 6 槽收起按钮仍保留 `PanelBottomCloseIcon`），沿用与 `.scrollToBottomButton` 一致的半透明毛玻璃浮层风格。收起态不渲染独立停止按钮，避免在右下角滚动/展开拇指热区误触中止运行中的回合。
   - **草稿/排队角标**（`data-web-shell-collapsed-composer-draft-dot`）：当 `hasComposerText || Boolean(hasComposerAttachments) || queuedPrompts.length > 0` 时，在展开按钮右上角显示 9px 强调色圆点（`z-index: 1`），并将 `aria-label` 切换为 `composerMobile.expandComposerWithDraft`（回合运行中则为 `composerMobile.expandComposerRunningWithDraft`）。
   - **运行态提示环**（`data-web-shell-collapsed-composer-running-indicator`）：当 `streamingState !== 'idle' || sessionHasActivePrompt` 时，在展开按钮外缘渲染一圈不可交互（`pointer-events: none`）的 `--status-running-fg` 旋转环（在 `prefers-reduced-motion: reduce` 下退化为静态淡色运行边框），并将 `aria-label` 切换为 `composerMobile.expandComposerRunning`（或 `composerMobile.expandComposerRunningWithDraft`）。中止回合统一通过两步安全路径完成：先点展开（不弹出软键盘），再点输入框内或 `StreamingStatus` 中的停止按钮。
 
@@ -129,4 +129,4 @@
 
 ## 未决问题
 
-无。所有交互细节（切换会话自动展开、`PanelBottomCloseIcon` / `PanelBottomOpenIcon` 图标配对、展开不自动拉起软键盘）均已确认。
+无。所有交互细节（切换会话自动展开、展开态第 6 槽收起按钮保留 `PanelBottomCloseIcon` / 收起态展开入口采用 `PenLineIcon`、展开不自动拉起软键盘）均已确认。

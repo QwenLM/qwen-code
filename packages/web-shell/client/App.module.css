@@ -1034,9 +1034,11 @@
   box-shadow: 0 0 0 2px var(--ring, var(--agent-blue-500));
 }
 
+/* Optically match the 18px Live Voice / Mic icons whose glyphs have wider
+   internal viewBox padding than Lucide's edge-to-edge PenLineIcon. */
 .collapsedComposerIcon {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
 }
 
 /* Non-destructive in-flight turn indicator around the expand FAB. Keeps

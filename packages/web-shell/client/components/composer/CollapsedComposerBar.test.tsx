@@ -7,6 +7,7 @@ import {
   CollapsedComposerBar,
   useCollapsedComposerVoice,
 } from './CollapsedComposerBar';
+import appStyles from '../../App.module.css';
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -133,5 +134,46 @@ describe('useCollapsedComposerVoice & CollapsedComposerBar', () => {
     expect(latest.liveVoicePortalContainer).toBeNull();
     expect(latest.composerBridge.voicePortalContainer).toBeNull();
     expect(latest.hasExtras).toBe(false);
+  });
+
+  it('renders PenLineIcon inside the collapsed expand button', () => {
+    const onExpand = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <CollapsedComposerBar
+          expandLabel="Show input"
+          running={false}
+          hasDraft={false}
+          hasExtras={false}
+          voiceActive={false}
+          liveActive={false}
+          onExpand={onExpand}
+          onLiveSlotChange={() => {}}
+          onVoiceSlotChange={() => {}}
+        />,
+      );
+    });
+
+    const expandButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    const icon = expandButton?.querySelector('svg');
+    expect(icon).not.toBeNull();
+    expect(icon?.classList.contains('lucide-pen-line')).toBe(true);
+    expect(icon?.classList.contains(appStyles.collapsedComposerIcon)).toBe(
+      true,
+    );
+    expect(icon?.getAttribute('aria-hidden')).toBe('true');
+
+    act(() => {
+      expandButton?.click();
+    });
+    expect(onExpand).toHaveBeenCalledTimes(1);
   });
 });
