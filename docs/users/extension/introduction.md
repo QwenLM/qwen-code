@@ -168,6 +168,8 @@ qwen extensions install https://github.com/github/github-mcp-server
 
 This will install the github mcp server extension.
 
+For an SSH remote such as `git@gitlab.com:group/extension.git`, Qwen Code uses the Git source directly and skips GitHub marketplace and release lookups.
+
 #### From Local Path
 
 ```bash

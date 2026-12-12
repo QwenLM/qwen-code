@@ -4515,6 +4515,18 @@ describe('extension tests', () => {
         ).toBe(hashValue(source));
       });
 
+      it('keeps GitLab and GitHub plugin identities separate for SCP paths with dot segments', () => {
+        const idFor = (source: string) =>
+          getExtensionId(testExt(), {
+            type: 'git',
+            source,
+            pluginName: 'chosen',
+          });
+        const source = 'git@gitlab.com:group/../owner/repo.git';
+        expect(idFor(source)).toBe(hashValue(`${source}:chosen`));
+        expect(idFor(source)).not.toBe(idFor('https://github.com/owner/repo'));
+      });
+
       it('gives plugins from the same repository distinct ids (#7568)', () => {
         const repo = 'https://github.com/dotnet/skills';
         const idFor = (pluginName: string) =>
