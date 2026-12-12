@@ -1177,6 +1177,7 @@ function SidebarSessionSurface({
     anchor: RefObject<HTMLButtonElement | null>;
     hidden: boolean;
     section: 'home' | 'channels' | 'live';
+    actionSheet: boolean;
   };
   children: ReactNode;
   content?: ReactNode;
@@ -1364,6 +1365,7 @@ function SidebarSessionSurface({
             } as CSSProperties
           }
           aria-label={home ? label : undefined}
+          data-action-sheet={home?.actionSheet ? '' : undefined}
           data-web-shell-home-popover={home ? '' : undefined}
           data-web-shell-collapsed-session-switcher={home ? undefined : ''}
           onOpenAutoFocus={(event) => {
@@ -1683,9 +1685,7 @@ export function WebShellSidebar({
   const [narrowViewport, setNarrowViewport] = useState(
     () => window.matchMedia('(max-width: 280px)').matches,
   );
-  const [viewportWidth, setViewportWidth] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth : undefined,
-  );
+  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const isUltraNarrowHost = isUltraNarrowSidebarHost(
     containerWidth,
     narrowViewport,
@@ -10634,6 +10634,7 @@ export function WebShellSidebar({
             anchor: homeTriggerRef,
             hidden: homeHidden,
             section: liveView ? 'live' : channelView ? 'channels' : 'home',
+            actionSheet: useActionSheet,
           }}
         >
           {sectionView && (

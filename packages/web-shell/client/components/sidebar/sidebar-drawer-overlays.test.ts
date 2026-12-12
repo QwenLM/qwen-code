@@ -67,6 +67,39 @@ describe('mobile drawer overlay guards', () => {
     }
   });
 
+  it('lets an open overlay inside the sidebar shadow root keep Escape', () => {
+    // Production passes sidebarLayoutRef.current?.getRootNode(), which is a
+    // ShadowRoot under `shadowDom: true`. document.querySelector cannot see
+    // into it, so this arm is the only thing keeping Escape off the drawer.
+    const shell = document.createElement('div');
+    document.body.appendChild(shell);
+    const root = shell.attachShadow({ mode: 'open' });
+    const trigger = document.createElement('button');
+    const overlay = document.createElement('div');
+    overlay.setAttribute('data-slot', 'dropdown-menu-content');
+    overlay.setAttribute('data-state', 'open');
+    root.append(trigger, overlay);
+    expect(
+      document.querySelector('[data-slot="dropdown-menu-content"]'),
+    ).toBeNull();
+    expect(
+      mobileDrawerKeepsEscape(
+        escapeEvent(trigger),
+        owners({ sidebarRoot: root }),
+      ),
+    ).toBe(true);
+    // Control: the same DOM without the root reaches the drawer, so the arm
+    // above is what answers, not the light-DOM query or the target's ancestors.
+    expect(mobileDrawerKeepsEscape(escapeEvent(trigger), owners())).toBe(false);
+    overlay.remove();
+    expect(
+      mobileDrawerKeepsEscape(
+        escapeEvent(trigger),
+        owners({ sidebarRoot: root }),
+      ),
+    ).toBe(false);
+  });
+
   it('lets Escape aimed inside a closed overlay keep it, and an editable outside the drawer keep it', () => {
     const overlay = document.createElement('div');
     overlay.setAttribute('data-slot', 'dropdown-menu-sub-content');

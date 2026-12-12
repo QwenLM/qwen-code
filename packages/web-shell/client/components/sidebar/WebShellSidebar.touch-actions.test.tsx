@@ -1505,6 +1505,113 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     ).toBeNull();
   });
 
+  it('marks an open drawer as an action sheet on a fine-pointer host too', async () => {
+    // Every device-emulated drawer e2e run is coarse, so the drawer arm of the
+    // drawer-OR-coarse union needs a fine-pointer witness: a desktop user who
+    // narrows the window gets the two-line DOM and must get the touch layout
+    // with it, not base absolute positioning over the title.
+    setTouchMedia(false);
+    active.sessions = [makeSession('alpha', { displayName: 'Alpha session' })];
+    active.data = active.sessions;
+    renderSidebar({ mobileOpen: true, layout: 'rail', containerWidth: 390 });
+    await flushSidebar();
+    expect(
+      container.querySelector('aside')!.hasAttribute('data-action-sheet'),
+    ).toBe(true);
+
+    renderSidebar({ mobileOpen: false, layout: 'rail', containerWidth: 1280 });
+    await flushSidebar();
+    expect(
+      container.querySelector('aside')!.hasAttribute('data-action-sheet'),
+    ).toBe(false);
+  });
+
+  // The preview renders the whole session surface with its own `.sidebar` root,
+  // so the component-level two-line DOM inside it needs the attribute on that
+  // root as well — otherwise its More button falls back to 26px and the 40px row
+  // / 36px slot sizing stops matching the DOM it contains. Each arm mounts
+  // fresh: the touch media state is read once on mount, so re-rendering the same
+  // root would keep the previous arm's answer.
+  it.each([
+    ['coarse', true],
+    ['fine', false],
+  ] as const)(
+    'carries the action-sheet attribute into the rail Home preview on a %s pointer',
+    async (_label, coarse) => {
+      setTouchMedia(coarse);
+      active.sessions = [
+        makeSession('alpha', { displayName: 'Alpha session' }),
+      ];
+      active.data = active.sessions;
+      renderSidebar({ collapsed: true, layout: 'rail', containerWidth: 1280 });
+      await flushSidebar();
+      expect(
+        container.querySelector('aside')!.hasAttribute('data-action-sheet'),
+      ).toBe(coarse);
+
+      const home = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-home-trigger]',
+      );
+      expect(home).not.toBeNull();
+      const hover = new PointerEvent('pointerover', { bubbles: true });
+      Object.defineProperty(hover, 'pointerType', { value: 'mouse' });
+      act(() => home!.dispatchEvent(hover));
+      await flushSidebar();
+      const preview = document.querySelector('[data-web-shell-home-popover]');
+      expect(preview).not.toBeNull();
+      expect(preview!.querySelector('[class*="sessionRow"]')).not.toBeNull();
+      expect(preview!.hasAttribute('data-action-sheet')).toBe(coarse);
+    },
+  );
+
+  it('keeps the collapsed session surface open while the pointer is inside a nested submenu', async () => {
+    // The hover-close guard runs on document pointermove, so a submenu portaled
+    // outside the popover content must classify as inside. The slot name is
+    // pinned against a real Radix submenu in SessionSortMenu.test.tsx; here the
+    // call site itself is exercised, with the negative control proving the
+    // guard is live rather than the surface simply never closing.
+    setTouchMedia(false);
+    renderSidebar({ collapsed: true, containerWidth: 1280 });
+    await flushSidebar();
+    const trigger = container.querySelector<HTMLElement>(
+      '[data-web-shell-collapsed-session-trigger]',
+    );
+    expect(trigger).not.toBeNull();
+    act(() => {
+      trigger!.dispatchEvent(
+        new PointerEvent('pointerover', { bubbles: true }),
+      );
+    });
+    await flushSidebar();
+    const switcher = () =>
+      document.querySelector<HTMLElement>(
+        '[data-web-shell-collapsed-session-switcher]',
+      );
+    expect(switcher()?.dataset.state).toBe('open');
+
+    const submenu = document.createElement('div');
+    submenu.setAttribute('data-slot', 'dropdown-menu-sub-content');
+    const item = document.createElement('button');
+    submenu.appendChild(item);
+    document.body.appendChild(submenu);
+    const move = async (node: HTMLElement) => {
+      act(() => {
+        node.dispatchEvent(new PointerEvent('pointermove', { bubbles: true }));
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      });
+    };
+    await move(item);
+    expect(switcher()?.dataset.state).toBe('open');
+
+    const outside = document.createElement('div');
+    document.body.appendChild(outside);
+    await move(outside);
+    const after = switcher();
+    expect(after === null || after.dataset.state === 'closed').toBe(true);
+  });
+
   it('requires :focus-visible for desktop rail navigation hints', async () => {
     setTouchMedia(false);
     active.sessions = [makeSession('alpha', { displayName: 'Alpha session' })];
@@ -1548,9 +1655,9 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     // trackpad or a Surface in tablet mode reports a coarse primary pointer, and
     // WorkspaceDetailsTooltip / SessionDetailsTooltip have no sheet equivalent.
     // The rail arm below witnesses the component gate with :focus-visible
-    // stubbed; the real app does not render that label on keyboard focus on any
-    // pointer type, a pre-existing gap measured on a real daemon and recorded in
-    // the design doc rather than claimed here.
+    // stubbed; on a real daemon Chromium does not render that label on keyboard
+    // focus while WebKit does, a pre-existing engine gap recorded in the design
+    // doc rather than claimed here.
     setTouchMedia(true);
     active.sessions = [makeSession('alpha', { displayName: 'Alpha session' })];
     active.data = active.sessions;
