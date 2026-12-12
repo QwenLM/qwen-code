@@ -276,7 +276,7 @@ describe.skipIf(!hasLocalScanner)(
         (f) => fs.statSync(path.join(cacheDir(), f)).ino,
       );
 
-      // Enable the detached builder so the negative assertion is non-vacuous.
+      // Enable the background builder so the negative assertion is non-vacuous.
       setSessionSearchTextBuildForTesting(true);
       const realSpawn: SessionSearchSpawn = spawn;
       const builderSpawns: string[][] = [];
@@ -304,6 +304,12 @@ describe.skipIf(!hasLocalScanner)(
       spawnArgs = [];
       const readOnly = await search('needle', { allowSidecarWrite: false });
       expect(readOnly.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
+      // Pin the read half of the read-only contract: an existing valid cache
+      // must still be searched through the text subcommand. Without this, a
+      // regression that returned no cache dir for allowWrite:false would fall
+      // back to legacy and every other assertion here would still pass.
+      expect(spawnArgs[0]?.[0]).toBe('search-sessions-text');
+      expect(spawnArgs.map((a) => a[0])).not.toContain('search-sessions');
       expect(builderSpawns).toHaveLength(0);
       expect(
         entries.map((f) => fs.statSync(path.join(cacheDir(), f)).ino),
