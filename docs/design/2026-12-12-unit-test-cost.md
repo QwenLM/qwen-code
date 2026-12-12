@@ -15,6 +15,18 @@ figure measures the time a contributor waits.
   Review paths, ledgers and transcripts use the same filename sanitizer as the
   agent transcript API. Its original export stays available. Keep the locale
   matrix that checks both translated and distinct labels, including Chinese.
+- Use direct imports for environment and trust checks, plugin reloads, command
+  filtering, review leases and installation detection. Mock the same modules
+  the CLI reads so these tests need no unrelated Core initialization.
+- Copy a clean, committed Git repository per case. Each copy owns its index,
+  refs and hooks. Branch operations still run the real Git executable.
+- Store the real interpreter in a level-zero gzip stream for standalone update
+  tests. Hash and serve the archive from disk. Keep regular compression for
+  small fixtures, and keep the real extraction, launch and rollback checks.
+- For PRs and merge groups, the build and Linux unit jobs check out the same
+  head. Extract the built tree with the local time so the later checkout does
+  not make a compiled Mod worker look stale. Keep the runtime's checks for
+  missing or newer sources and coverage. Preserve archive times on other runs.
 - For skill discovery, keep the real scans pending while advancing the scheduling
   timer through four windows. Check that at most two scans are admitted.
 - Wait for the Git child's PID before advancing the timer. Keep the real

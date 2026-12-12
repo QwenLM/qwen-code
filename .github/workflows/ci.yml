@@ -1254,7 +1254,14 @@ jobs:
       - name: 'Unpack the built tree'
         if: "${{ needs.test_build.result == 'success' && needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}"
         run: |-
-          tar -xzf "${RUNNER_TEMP}/unit-test-tree/unit-test-tree.tgz"
+          # Both jobs verify the same head on PRs and merge groups. Restoring
+          # older build-host mtimes makes the Mod worker fall back to tsx on
+          # every launch in the shard's newer checkout.
+          flags=-xzf
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|merge_group) flags=-mxzf ;;
+          esac
+          tar "$flags" "${RUNNER_TEMP}/unit-test-tree/unit-test-tree.tgz"
           rm -rf "${RUNNER_TEMP}/unit-test-tree"
           # PR checkouts may predate the build-cache host-assets command.
           if [ -f dist/cli.js ]; then

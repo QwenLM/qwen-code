@@ -36,6 +36,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -527,11 +528,16 @@ it('pins the build-to-shard artifact handoff on both ends', () => {
   );
 });
 
-it
-  .skipIf(process.platform === 'win32')
-  .each(['test', 'web_shell_e2e_smoke', 'integration_no_ak'])(
-  'refreshes host assets on older PR checkouts in %s',
-  (job) => {
+it.skipIf(process.platform === 'win32').each([
+  ['test', 'pull_request', true],
+  ['test', 'merge_group', true],
+  ['test', 'workflow_dispatch', false],
+  ['test', 'push', false],
+  ['web_shell_e2e_smoke', 'pull_request', false],
+  ['integration_no_ak', 'pull_request', false],
+])(
+  'restores host assets and build timestamps in %s on %s',
+  (job, event, fresh) => {
     const root = mkdtempSync(join(tmpdir(), 'ci-host-assets-'));
     try {
       mkdirSync(join(root, 'scripts'));
@@ -551,6 +557,7 @@ export function copyOpenTuiAssets() {
       );
       writeFileSync(join(root, 'host-native.so'), 'consumer-host');
       writeFileSync(join(root, 'dist', 'cli.js'), 'built-bundle');
+      utimesSync(join(root, 'dist', 'cli.js'), 1, 1);
       writeFileSync(
         join(root, 'dist', 'opentui-assets', 'native.so'),
         'build-host',
@@ -572,9 +579,14 @@ export function copyOpenTuiAssets() {
       );
       execFileSync('bash', ['-e', '-o', 'pipefail', '-c', unpack.run], {
         cwd: root,
-        env: { ...process.env, RUNNER_TEMP: runnerTemp },
+        env: {
+          ...process.env,
+          RUNNER_TEMP: runnerTemp,
+          GITHUB_EVENT_NAME: event,
+        },
       });
 
+      expect(statSync(join(root, 'dist', 'cli.js')).mtimeMs > 1000).toBe(fresh);
       expect(readFileSync(join(root, 'dist', 'cli.js'), 'utf8')).toBe(
         'built-bundle',
       );
