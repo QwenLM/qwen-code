@@ -10,8 +10,8 @@ import type { AddressInfo } from 'node:net';
 import { expect, it, vi } from 'vitest';
 import { RestSseTransport } from '../../src/daemon/RestSseTransport.js';
 
-it.each(['headers', 'body'])(
-  'withdraws mux during a real subscription POST waiting for %s',
+it.each(['connect', 'headers', 'body', '503'])(
+  'handles cancellation of a real mux handshake during %s',
   async (phase) => {
     const requests: string[] = [];
     let started!: () => void;
@@ -26,6 +26,10 @@ it.each(['headers', 'body'])(
           res.end('unexpected mux retry');
           return;
         }
+        if (phase === 'connect') {
+          started();
+          return;
+        }
         res.writeHead(200, {
           'Content-Type': 'text/event-stream',
           'X-Qwen-SSE-Stream-Id': 'stream-1',
@@ -34,8 +38,9 @@ it.each(['headers', 'body'])(
         res.write(': ready\n\n');
       } else if (req.method === 'POST') {
         req.resume();
-        if (phase === 'body') res.write('{');
-        else started();
+        if (phase === '503') res.writeHead(503);
+        if (phase === 'headers') started();
+        else res.write('{');
       } else if (req.method === 'DELETE') {
         res.end('{}');
       } else {
@@ -57,21 +62,35 @@ it.each(['headers', 'body'])(
     try {
       transport.setMultiplexEnabled(true);
       const callback = vi.fn();
+      const caller = new AbortController();
       const task = transport
         .subscribeEvents('session', {
+          signal: caller.signal,
           onEpoch: callback,
           onEventStreamReady: callback,
           onSseStreamAccepted: callback,
         })
         .next();
       await pending;
-      transport.setMultiplexEnabled(false);
-      await expect(task).resolves.toMatchObject({ done: true });
+      if (phase === '503') {
+        caller.abort(new Error('caller cancelled during 503'));
+        await expect(task).rejects.toBe(caller.signal.reason);
+        transport.setMultiplexEnabled(false);
+      } else {
+        transport.setMultiplexEnabled(false);
+        if (phase === 'connect') {
+          await expect(task).rejects.toMatchObject({ name: 'AbortError' });
+        } else {
+          await expect(task).resolves.toMatchObject({ done: true });
+        }
+      }
       expect(callback).not.toHaveBeenCalled();
       await transport.subscribeEvents('session').next();
       expect(requests.filter((r) => !r.startsWith('DELETE'))).toEqual([
         'GET /events/multiplex',
-        'POST /events/multiplex/stream-1/subscriptions',
+        ...(phase === 'connect'
+          ? []
+          : ['POST /events/multiplex/stream-1/subscriptions']),
         'GET /session/session/events',
       ]);
     } finally {
