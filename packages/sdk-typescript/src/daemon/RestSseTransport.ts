@@ -200,8 +200,7 @@ export class RestSseTransport implements DaemonTransport {
       }
 
       if (!res.ok) {
-        const { error } = await toHttpError(res, 'GET /session/:id/events');
-        throw error;
+        throw await toHttpError(res, 'GET /session/:id/events');
       }
 
       const sseBody = await assertEventStream(res, 'GET /session/:id/events');

@@ -180,7 +180,7 @@ export type DaemonSessionRestoreStrategy =
 export interface DaemonSessionSubscribeOptions
   extends Omit<
     SubscribeOptions,
-    'clientId' | 'previousSseStreamId' | 'onSseStreamAccepted'
+    'clientId' | 'workspaceCwd' | 'previousSseStreamId' | 'onSseStreamAccepted'
   > {
   /**
    * Reuse this client's last seen SSE event id when `lastEventId` is not
@@ -1748,6 +1748,7 @@ export class DaemonSessionClient {
       // untyped JavaScript cannot override session-owned REST stream identity.
       const subscribeOpts: SubscribeOptions = { ...sessionSubscribeOpts };
       delete subscribeOpts.clientId;
+      delete subscribeOpts.workspaceCwd;
       delete subscribeOpts.previousSseStreamId;
       delete subscribeOpts.onSseStreamAccepted;
       const lastEventId =

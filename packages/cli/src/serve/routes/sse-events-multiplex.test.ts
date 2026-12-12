@@ -43,6 +43,7 @@ vi.mock('../server/telemetry.js', async () => {
 });
 
 import { SessionNotFoundError } from '../acp-session-bridge.js';
+import { bearerAuth } from '../auth.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
 import { MAX_SELECTOR_CHARS } from '../workspace-route-runtime.js';
@@ -1201,7 +1202,13 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     expect(retryRes.status).toBe(200);
 
     bus.publish({ type: 'message_chunk', data: { leaked: false } });
-    await mux.waitForFrame((f) => f['subscriptionId'] === 'sub-race-cancel');
+    const replacement = await mux.waitForFrame(
+      (f) => f['subscriptionId'] === 'sub-race-cancel',
+    );
+    expect(replacement).toMatchObject({
+      type: 'mux_event',
+      event: { type: 'message_chunk', data: { leaked: false } },
+    });
     expect(
       mux.frames.filter((f) => f.data?.['subscriptionId'] === 'sub-race-cancel')
         .length,
@@ -1518,6 +1525,11 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       trusted: true,
       sessions: new Map([['s-ok', healthyBus]]),
       customSubscribe: (sessionId, subOpts) => {
+        if (sessionId === 's-complete') {
+          return (async function* () {
+            yield* [];
+          })();
+        }
         if (sessionId === 's-evict') {
           return (async function* () {
             yield {
@@ -1566,6 +1578,13 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     expect((await postSub('sub-ok', 's-ok')).status).toBe(200);
     expect((await postSub('sub-evict', 's-evict')).status).toBe(200);
     expect((await postSub('sub-term', 's-term')).status).toBe(200);
+    expect((await postSub('sub-complete', 's-complete')).status).toBe(200);
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_subscription_closed' &&
+        f['subscriptionId'] === 'sub-complete' &&
+        f['reason'] === 'source_complete',
+    );
 
     await mux.waitForFrame(
       (f) =>
@@ -2015,6 +2034,15 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
       },
     );
     expect(ownDelete.status).toBe(200);
+    expect(await ownDelete.json()).toMatchObject({ removed: true });
+    const rejected = await fetch(
+      `${baseUrl}/events/multiplex/${b.streamId}/subscriptions/x`,
+      {
+        method: 'DELETE',
+        headers: { [MUX_STREAM_TOKEN_HEADER]: b.streamToken },
+      },
+    );
+    expect(await rejected.json()).toMatchObject({ removed: false });
   });
 
   it('counts in-flight attaches against duplicate-id and capacity limits (R2-13)', async () => {
@@ -2231,13 +2259,7 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     });
     const app = express();
     app.use(express.json());
-    app.use((req, res, next) => {
-      if (req.headers['authorization'] !== 'Bearer test-token') {
-        res.status(401).json({ error: 'Unauthorized', code: 'unauthorized' });
-        return;
-      }
-      next();
-    });
+    app.use(bearerAuth('test-token'));
     const registry = createWorkspaceRegistry([primary]);
     registerSseEventsRoutes(app, {
       bridge: registry.primary.bridge,

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { composeAbortSignals } from './acpTransportUtils.js';
+import { composeAbortSignals, isRecord } from './acpTransportUtils.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   DaemonTransportClosedError,
@@ -42,7 +42,6 @@ interface MuxSub {
   readonly maxQ: number;
   readonly buffer: DaemonEvent[];
   ended: boolean;
-  cancelled?: boolean;
   error: unknown;
   waiter: (() => void) | undefined;
 }
@@ -54,13 +53,10 @@ interface MuxStream {
   readonly subs: Map<string, MuxSub>;
   pendingPosts: number;
   closed: boolean;
+  cancelled?: boolean;
 }
 
 let fallbackSubSeq = 0;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 function isValidEvent(v: unknown): v is DaemonEvent {
   if (!isRecord(v) || v['v'] !== 1 || typeof v['type'] !== 'string') {
@@ -105,7 +101,7 @@ export function startConnectTimer(
 export async function toHttpError(
   res: Response,
   label: string,
-): Promise<{ error: DaemonHttpError; body: unknown }> {
+): Promise<DaemonHttpError> {
   let body: unknown;
   try {
     const text = await res.text();
@@ -121,10 +117,7 @@ export async function toHttpError(
     isRecord(body) && 'error' in body
       ? String(body['error'])
       : `HTTP ${res.status}`;
-  return {
-    error: new DaemonHttpError(res.status, body, `${label}: ${detail}`),
-    body,
-  };
+  return new DaemonHttpError(res.status, body, `${label}: ${detail}`);
 }
 
 export async function assertEventStream(
@@ -166,15 +159,11 @@ function raceAbort<T>(
   signal: AbortSignal | undefined,
 ): Promise<T> {
   if (!signal) return p;
-  if (signal.aborted) {
-    return Promise.reject(
-      signal.reason ?? new DOMException('Aborted', 'AbortError'),
-    );
-  }
   return new Promise<T>((resolve, reject) => {
     const onAbort = () =>
       reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
-    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
     p.then(
       (v) => {
         signal.removeEventListener('abort', onAbort);
@@ -234,7 +223,7 @@ export function createRestSseMultiplexer(
     }).catch(() => {});
   };
 
-  const closeStream = () => {
+  const closeStream = (cancelled = false) => {
     clearIdle();
     openCtrl?.abort();
     openCtrl = undefined;
@@ -244,15 +233,11 @@ export function createRestSseMultiplexer(
       if (s.pendingPosts > 0) {
         for (const id of s.subs.keys()) unsub(s, id);
       }
+      // Idle cleanup after source_complete must not suppress buffered events.
+      s.cancelled = cancelled;
       s.closed = true;
       s.ctrl.abort();
-      // Local close is intentional EOF; disconnect failures are reported by pump.
-      for (const sub of s.subs.values()) {
-        // A local close suppresses callbacks, but a completed source may still
-        // deliver accepted/epoch/ready and its buffered events.
-        sub.cancelled = true;
-        finishSub(sub);
-      }
+      for (const sub of s.subs.values()) finishSub(sub);
       s.subs.clear();
     }
   };
@@ -319,8 +304,10 @@ export function createRestSseMultiplexer(
     } finally {
       s.closed = true;
       s.ctrl.abort();
-      if (stream === s) stream = undefined;
-      clearIdle();
+      if (stream === s) {
+        stream = undefined;
+        clearIdle();
+      }
       for (const sub of s.subs.values()) finishSub(sub, err);
       s.subs.clear();
     }
@@ -347,7 +334,7 @@ export function createRestSseMultiplexer(
       });
 
       if (!res.ok) {
-        const { error } = await toHttpError(res, `GET ${MUX_PATH}`);
+        const error = await toHttpError(res, `GET ${MUX_PATH}`);
         if (res.status === 404) {
           unavailable = true;
           throw new SseMultiplexUnavailableError();
@@ -389,6 +376,7 @@ export function createRestSseMultiplexer(
         throw new DaemonTransportClosedError();
       }
 
+      ctrl.signal.throwIfAborted();
       const s: MuxStream = {
         id,
         token: tok,
@@ -467,12 +455,16 @@ export function createRestSseMultiplexer(
       : postCtrl.signal;
 
     try {
-      for (let attempt = 0; attempt < 2; attempt += 1) {
+      for (let attempt = 0; ; attempt += 1) {
         const s = await acquireStream(
-          opts.signal,
+          attempt ? joinSignal : opts.signal,
           joinSignal,
           opts.connectTimeoutMs,
         );
+        if (s.cancelled) {
+          s.pendingPosts -= 1;
+          return;
+        }
         if (disposed) {
           s.pendingPosts -= 1;
           throw new DaemonTransportClosedError();
@@ -530,20 +522,20 @@ export function createRestSseMultiplexer(
             });
           } catch (e) {
             drop(s, subId);
-            if (opts.signal?.aborted) {
-              throw e;
-            }
-            if (s.closed && attempt === 0 && !disposed) continue;
+            if (s.cancelled) return;
+            if (s.closed && attempt === 0 && !joinSignal.aborted) continue;
             throw e;
           }
 
           if (!res.ok) {
+            const error = await toHttpError(res, 'POST mux subs');
             s.subs.delete(subId);
-            const { error, body } = await toHttpError(res, 'POST mux subs');
+            if (s.cancelled) return;
+            joinSignal.throwIfAborted();
             if (
               res.status === 404 &&
-              isRecord(body) &&
-              body['code'] === 'mux_stream_not_found' &&
+              isRecord(error.body) &&
+              error.body['code'] === 'mux_stream_not_found' &&
               attempt === 0
             ) {
               if (stream === s) closeStream();
@@ -556,6 +548,7 @@ export function createRestSseMultiplexer(
             json = (await res.json()) as { eventEpoch?: unknown };
           } catch (e) {
             drop(s, subId);
+            if (s.cancelled) return;
             throw e;
           }
         } finally {
@@ -569,7 +562,7 @@ export function createRestSseMultiplexer(
           return;
         }
 
-        if (sub.cancelled) return;
+        if (s.cancelled) return;
 
         bound = {
           s,
@@ -586,8 +579,6 @@ export function createRestSseMultiplexer(
       if (postTimer !== undefined) clearTimeout(postTimer);
     }
 
-    if (!bound) throw new Error('mux subscribe failed');
-
     const { s, sub, epoch } = bound;
     const onAbort = () => wakeSub(sub);
     opts.signal?.addEventListener('abort', onAbort, { once: true });
@@ -596,8 +587,8 @@ export function createRestSseMultiplexer(
       // throws must still release the subscription and let the shared stream
       // idle-close, otherwise it pins the stream open and leaks daemon slots.
       opts.onSseStreamAccepted?.(s.id);
-      if (!sub.cancelled && epoch) opts.onEpoch?.(epoch);
-      if (!sub.cancelled) opts.onEventStreamReady?.();
+      if (!s.cancelled && epoch) opts.onEpoch?.(epoch);
+      if (!s.cancelled) opts.onEventStreamReady?.();
       while (true) {
         while (sub.buffer.length > 0) {
           if (opts.signal?.aborted) return;
@@ -631,11 +622,11 @@ export function createRestSseMultiplexer(
     resetAvailability() {
       unavailable = false;
     },
-    closeStream,
+    closeStream: () => closeStream(true),
     dispose() {
       if (disposed) return;
       disposed = true;
-      closeStream();
+      closeStream(true);
     },
     subscribe,
   };

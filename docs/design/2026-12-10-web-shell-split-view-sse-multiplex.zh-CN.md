@@ -89,7 +89,7 @@ useSuspendDaemonSessionEventStream(
 - 在 `SERVE_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`）、`CAPABILITY_PARITY`（标记 `LEGACY_ONLY`）、`DAEMON_CHAT_CAPABILITY_MAP` 与 `EXPECTED_STAGE1_FEATURES` 中注册 `session_events_multiplex: { since: 'v1' }`。
 - `DaemonClient` 直接从已有 `capabilitiesCache`（由 `capabilities()` 或 `seedCapabilities()` 填充）通过可选接口 `DaemonTransport.setMultiplexEnabled?.(boolean)`（由 `RestSseTransport` 实现，并经 `AutoReconnectTransport` 与 Web Shell 的 `availability.wrapTransport` 透传）同步开关，零额外网络往返。
 - 不包含 `session_events_multiplex` 的旧版 daemon（或未查询 `/capabilities` 的既有 SDK 单测）完全走原单会话 `GET /session/:id/events` 路径，零行为变化。
-- 若建立 `GET /events/multiplex` 意外返回 HTTP `404` 或抛出浏览器 CORS/网络级 `TypeError`（例如反向代理未转发新路由/未放行新请求头，或 daemon 降级重启），`RestSseTransport` 将多路复用标记为暂不可用（直至下次能力刷新）并透明降级回 `GET /session/:id/events`。
+- 若建立 `GET /events/multiplex` 意外返回 HTTP `404` 或抛出浏览器 CORS/网络级 `TypeError`（例如反向代理未转发新路由/未放行新请求头，或 daemon 降级重启），`RestSseTransport` 暂时降级回 `GET /session/:id/events`。单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用，不中断已有单会话流。能力刷新启用多路复用时也允许重新探测。
 - Daemon CORS（`packages/cli/src/serve/auth.ts`）已在 `Access-Control-Allow-Headers` 中放行 `Cache-Control` 与 `X-Qwen-Mux-Stream-Token`，并在 `Access-Control-Expose-Headers` 中暴露 `X-Qwen-Mux-Stream-Token`。
 
 #### Daemon 路由契约与所有权分类
@@ -204,7 +204,7 @@ useSuspendDaemonSessionEventStream(
    - 当外层会话不在 `splitSessionIds` 中时，外层 SSE 不挂起，后台审批仍正确展示 `splitApprovalNotice`。
 4. **真实隔离 `qwen serve` HTTP/1.1 端到端验证：**
    - 启动隔离的真实 `qwen serve` HTTP/1.1 进程。
-   - 实测 6 个并发会话订阅在改造前/改造后的底层 HTTP/1.1 长连接数与 `GET /daemon/status` 中的 `streamOccupancy`。
+   - 通过同一个 `DaemonClient` 实测 6 个并发会话订阅在改造前/改造后的底层 HTTP/1.1 长连接数与 `GET /daemon/status` 中的 `streamOccupancy`。
    - 在严格模拟浏览器 6 连接上限的 `http.Agent({ maxSockets: 6 })` 下，验证同时订阅 6 个会话时并发 REST 请求（`GET /daemon/status`、`GET /workspaces/:ws/sessions`、会话操作）零队列阻塞。
    - 验证动态增删窗格、底层断连后 `Last-Event-ID` 增量补齐以及旧 capability 降级路径。
 

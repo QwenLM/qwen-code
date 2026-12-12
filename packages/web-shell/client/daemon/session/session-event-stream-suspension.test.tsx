@@ -18,19 +18,26 @@ import { Response as UndiciResponse } from 'undici';
 import { act, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonEvent, DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonCapabilities,
+  DaemonEvent,
+  DaemonTranscriptBlock,
+} from '@qwen-code/sdk/daemon';
 import { ErrorBoundary } from '../../components/ErrorBoundary.js';
 import {
   DaemonSessionProvider,
   useDaemonConnection,
   useDaemonTranscriptBlocks,
 } from './DaemonSessionProvider.js';
-import { useSuspendDaemonSessionEventStream } from './session-event-stream.js';
+import {
+  createSessionEventStreamSuspension,
+  useSuspendDaemonSessionEventStream,
+} from './session-event-stream.js';
 import { DaemonWorkspaceProvider } from '../workspace/DaemonWorkspaceProvider.js';
 import type { DaemonConnectionState } from './types.js';
 
 const suspensionProbe = vi.hoisted(() => ({
-  pending: new Set<Promise<void>>(),
+  pending: new Map<Promise<void>, AbortSignal>(),
   observed: new WeakSet<object>(),
 }));
 vi.mock('./session-event-stream.js', async (importOriginal) => {
@@ -48,7 +55,7 @@ vi.mock('./session-event-stream.js', async (importOriginal) => {
         const wait = suspension.waitWhileSuspended.bind(suspension);
         suspension.waitWhileSuspended = (signal) => {
           const pending = wait(signal);
-          suspensionProbe.pending.add(pending);
+          suspensionProbe.pending.set(pending, signal);
           void pending.then(() => suspensionProbe.pending.delete(pending));
           return pending;
         };
@@ -160,6 +167,21 @@ async function startWireServer(multiplexed = false) {
   const openRes = new Set<ServerResponse>();
   const muxSockets = new Map<string, ServerResponse>();
   let muxSequence = 0;
+  const capabilities: DaemonCapabilities = {
+    v: 1,
+    mode: 'http-bridge',
+    workspaceCwd: '/work/primary',
+    modelServices: [],
+    features: [
+      'session_load',
+      'session_events',
+      ...(multiplexed ? ['session_events_multiplex'] : []),
+    ],
+  };
+  const epochs = new Map([
+    ['sess-outer', 'epoch-outer-1'],
+    ['sess-sibling', 'epoch-sibling-1'],
+  ]);
 
   const server = createServer(
     async (req: IncomingMessage, res: ServerResponse) => {
@@ -170,12 +192,8 @@ async function startWireServer(multiplexed = false) {
       // A stale/foreign session id must 404 rather than silently resolve to an
       // existing session, so a re-subscribe regression cannot pass unnoticed.
       const sessionRoute = /^\/session\/([^/]+)\//.exec(url.pathname);
-      if (
-        sessionRoute &&
-        !['sess-outer', 'sess-sibling'].includes(
-          decodeURIComponent(sessionRoute[1]!),
-        )
-      ) {
+      const sessionId = sessionRoute && decodeURIComponent(sessionRoute[1]!);
+      function unknownSession() {
         res.writeHead(404, { 'Content-Type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -183,21 +201,20 @@ async function startWireServer(multiplexed = false) {
             code: 'session_not_found',
           }),
         );
-        return;
       }
+      if (sessionId && !epochs.has(sessionId)) return unknownSession();
 
       if (method === 'GET' && url.pathname === '/capabilities') {
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            v: 1,
-            features: [
-              'session_load',
-              'session_events',
-              ...(multiplexed ? ['session_events_multiplex'] : []),
-            ],
-          }),
-        );
+        res.end(JSON.stringify(capabilities));
+        return;
+      }
+      if (
+        url.pathname.startsWith('/events/multiplex') &&
+        !capabilities.features.includes('session_events_multiplex')
+      ) {
+        res.writeHead(404);
+        res.end();
         return;
       }
 
@@ -207,13 +224,13 @@ async function startWireServer(multiplexed = false) {
         res.end(
           JSON.stringify({
             v: 1,
-            sessionId: sessionRoute![1]!,
+            sessionId,
             workspaceCwd: '/work/primary',
             compactedReplay: [],
             liveJournal: [],
             lastEventId: 1,
-            eventEpoch: 'epoch-outer-1',
-            state: { sessionId: 'sess-outer', title: 'Outer Session' },
+            eventEpoch: epochs.get(sessionId!),
+            state: { sessionId, title: sessionId },
           }),
         );
         return;
@@ -267,6 +284,8 @@ async function startWireServer(multiplexed = false) {
         const options = JSON.parse(body) as Record<string, unknown>;
         const subscriptionId = String(options['subscriptionId']);
         const sessionId = String(options['sessionId']);
+        const eventEpoch = epochs.get(sessionId);
+        if (!eventEpoch) return unknownSession();
         const rec: RecordedStream = {
           sessionId,
           subscriptionId,
@@ -292,14 +311,14 @@ async function startWireServer(multiplexed = false) {
         streams.push(rec);
         res.writeHead(200, {
           'Content-Type': 'application/json',
-          'X-Qwen-Event-Epoch': 'epoch-outer-1',
+          'X-Qwen-Event-Epoch': eventEpoch,
         });
         res.end(
           JSON.stringify({
             subscriptionId,
             sessionId,
             streamId,
-            eventEpoch: 'epoch-outer-1',
+            eventEpoch,
           }),
         );
         return;
@@ -326,13 +345,13 @@ async function startWireServer(multiplexed = false) {
           'Content-Type': 'text/event-stream; charset=utf-8',
           'Cache-Control': 'no-cache',
           Connection: 'keep-alive',
-          'X-Qwen-Event-Epoch': 'epoch-outer-1',
+          'X-Qwen-Event-Epoch': epochs.get(sessionId!),
         });
         res.flushHeaders();
         res.write(': heartbeat\n\n');
         const lastHeader = req.headers['last-event-id'];
         const rec: RecordedStream = {
-          sessionId: decodeURIComponent(sessionRoute![1]!),
+          sessionId: sessionId!,
           lastEventId:
             typeof lastHeader === 'string' ? Number(lastHeader) : undefined,
           epoch:
@@ -365,7 +384,7 @@ async function startWireServer(multiplexed = false) {
         res.end(
           JSON.stringify({
             v: 1,
-            sessionId: sessionRoute![1]!,
+            sessionId,
             workspaceCwd: '/work/primary',
             state: { configOptions: [] },
           }),
@@ -404,6 +423,7 @@ async function startWireServer(multiplexed = false) {
 
   return {
     baseUrl: `http://127.0.0.1:${port}`,
+    capabilities,
     requests,
     streams,
     get loadCount() {
@@ -574,6 +594,9 @@ describe('DaemonSessionProvider event stream suspension', () => {
       return m !== null && decodeURIComponent(m[1]!) !== 'sess-outer';
     });
     expect(foreignSessionRequests).toEqual([]);
+    expect(wire.requests).toContain('GET /capabilities');
+    expect(wire.requests).toContain('GET /session/sess-outer/events');
+    expect(wire.requests).not.toContain('GET /events/multiplex');
   });
 
   it('holds the stream closed while a context suspender is mounted from the first render, then opens on resume', async () => {
@@ -584,7 +607,9 @@ describe('DaemonSessionProvider event stream suspension', () => {
     document.body.appendChild(container);
     root = createRoot(container);
 
+    let connection: DaemonConnectionState | undefined;
     function Suspender({ suspended }: { suspended: boolean }) {
+      connection = useDaemonConnection();
       useSuspendDaemonSessionEventStream(suspended);
       return null;
     }
@@ -615,6 +640,7 @@ describe('DaemonSessionProvider event stream suspension', () => {
       root!.render(renderWith(false));
     });
     await waitFor(() => wire!.streams.length === 1);
+    await waitFor(() => connection?.status === 'connected');
     expect(wire.loadCount).toBe(1);
     expect(wire.streams[0]!.lastEventId).toBe(1);
   });
@@ -656,14 +682,7 @@ describe('DaemonSessionProvider event stream suspension', () => {
         workspaceCwd="/work/primary"
         initialCapabilities={{
           baseUrl: wire!.baseUrl,
-          data: {
-            v: 1,
-            features: [
-              'session_load',
-              'session_events',
-              'session_events_multiplex',
-            ],
-          },
+          data: wire!.capabilities,
         }}
       >
         <Session sessionId="sess-outer">
@@ -684,6 +703,11 @@ describe('DaemonSessionProvider event stream suspension', () => {
 
     const outer = wire.streams.find((s) => s.sessionId === 'sess-outer')!;
     const sibling = wire.streams.find((s) => s.sessionId === 'sess-sibling')!;
+    expect(wire.requests).not.toContain('GET /capabilities');
+    expect(outer.epoch).toBe('epoch-outer-1');
+    expect(sibling.epoch).toBe('epoch-sibling-1');
+    expect(outer.streamId).toBeDefined();
+    expect(sibling.streamId).toBe(outer.streamId);
     expect(
       wire.requests.filter((r) => r === 'GET /events/multiplex'),
     ).toHaveLength(1);
@@ -712,12 +736,63 @@ describe('DaemonSessionProvider event stream suspension', () => {
     ).toHaveLength(1);
   });
 
+  it('rejects unadvertised mux streams on the wire', async () => {
+    wire = await startWireServer();
+    const response = await createNodeHttpFetch()(
+      `${wire.baseUrl}/events/multiplex`,
+    );
+    expect(response.status).toBe(404);
+  });
+
+  it('returns the subscribed session epoch and rejects foreign mux sessions', async () => {
+    wire = await startWireServer(true);
+    const fetchWire = createNodeHttpFetch();
+    const url = `${wire.baseUrl}/events/multiplex`;
+    const stream = await fetchWire(url);
+    const id = stream.headers.get('X-Qwen-SSE-Stream-Id');
+    const token = stream.headers.get('X-Qwen-Mux-Stream-Token');
+    const subscribe = (sessionId: string) =>
+      fetchWire(`${url}/${id}/subscriptions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Qwen-Mux-Stream-Token': token!,
+        },
+        body: JSON.stringify({ subscriptionId: `sub-${sessionId}`, sessionId }),
+      });
+    const sibling = await subscribe('sess-sibling');
+    expect(sibling.headers.get('X-Qwen-Event-Epoch')).toBe('epoch-sibling-1');
+    expect(await sibling.json()).toMatchObject({
+      eventEpoch: 'epoch-sibling-1',
+    });
+    const stale = await subscribe('sess-stale');
+    expect(stale.status).toBe(404);
+    expect(await stale.json()).toMatchObject({ code: 'session_not_found' });
+    expect(wire.streams).toHaveLength(1);
+  });
+
+  it('releases a parked waiter on abort without lifting suspension', async () => {
+    const suspension = createSessionEventStreamSuspension({
+      current: undefined,
+    });
+    suspension.setContextSuspended(true);
+    const controller = new AbortController();
+    const done = vi.fn();
+    void suspension.waitWhileSuspended(controller.signal).then(done);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    controller.abort();
+    await Promise.resolve();
+    expect(done).toHaveBeenCalledOnce();
+    expect(suspension.isSuspended()).toBe(true);
+  });
+
   it('releases the parked suspension loop when the provider unmounts while still suspended', async () => {
     wire = await startWireServer();
     globalThis.fetch = createNodeHttpFetch();
 
     // Park the loop on an open stream, then tear the provider down without
-    // resuming. The parked wait must be released by the teardown abort signal.
+    // resuming. Child cleanup also wakes waiters, so check the signal itself.
     let setSuspended!: (next: boolean) => void;
     function Suspender() {
       const [suspended, set] = useState(false);
@@ -747,12 +822,15 @@ describe('DaemonSessionProvider event stream suspension', () => {
       setSuspended(true);
     });
     await waitFor(() => wire!.streams[0]!.closed);
-    await waitFor(() => suspensionProbe.pending.size > 0);
+    await waitFor(() => suspensionProbe.pending.size === 1);
+    const [signal] = suspensionProbe.pending.values();
+    expect(signal!.aborted).toBe(false);
 
     await act(async () => {
       root!.unmount();
     });
     root = null;
+    expect(signal!.aborted).toBe(true);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 120));
     });

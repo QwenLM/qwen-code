@@ -89,6 +89,7 @@ describe('DaemonSessionClient multiplexed workspace attribution', () => {
       });
       const ctrl = new AbortController();
       for await (const _ of session.events({
+        ...{ workspaceCwd: '/foreign' },
         signal: ctrl.signal,
         onEventStreamReady: () => ctrl.abort(),
       })) {

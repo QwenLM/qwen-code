@@ -371,6 +371,8 @@ function sdkMethods(root: object = DaemonClient.prototype): Set<string> {
 }
 
 describe('REST integration documentation contract', () => {
+  const registered = registeredOperations();
+
   it('keeps the guide, OpenAPI document, and daemon registrations aligned', () => {
     const expected = [...GUIDE_OPERATIONS].sort();
     expect(guideOperations().sort()).toEqual(expected);
@@ -380,7 +382,6 @@ describe('REST integration documentation contract', () => {
       routeRows.filter((row) => rowToOperations(row).length === 0),
     ).toEqual([]);
 
-    const registered = registeredOperations();
     expect(GUIDE_OPERATIONS.filter((entry) => !registered.has(entry))).toEqual(
       [],
     );
@@ -991,6 +992,7 @@ describe('REST integration documentation contract', () => {
   it('publishes the runtime-owned multiplex bounds in the protocol prose', () => {
     const protocol = readFileSync(PROTOCOL, 'utf8');
     expect(protocol).toContain(SUBSCRIPTION_ID_RE.source);
+    expect(protocol).toContain(`over-long (\`> ${MAX_SELECTOR_CHARS}\` chars)`);
     expect(protocol).toContain(
       `per stream at \`${MAX_SUBSCRIPTIONS_PER_MUX_STREAM}\``,
     );
@@ -1002,7 +1004,20 @@ describe('REST integration documentation contract', () => {
     );
   });
 
+  it('documents when future subscriptions can retry multiplexing', () => {
+    const design = path.join(
+      REPO_ROOT,
+      'docs/design/2026-12-10-web-shell-split-view-sse-multiplex',
+    );
+    expect(readFileSync(`${design}.md`, 'utf8')).toContain(
+      'A successful legacy handshake re-arms the mux probe',
+    );
+    expect(readFileSync(`${design}.zh-CN.md`, 'utf8')).toContain(
+      '单会话 SSE 握手成功后，在通知 ready 回调前允许后续订阅重新探测多路复用',
+    );
+  });
+
   it('still sees the bulk of the route surface', () => {
-    expect(registeredOperations().size).toBeGreaterThan(100);
+    expect(registered.size).toBeGreaterThan(100);
   });
 });

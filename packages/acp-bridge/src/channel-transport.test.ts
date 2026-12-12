@@ -147,6 +147,10 @@ describe('channel transport', () => {
       expect(retry).not.toBe(shutdown);
       expect(bridge.shutdown()).toBe(retry);
       expect(kill).toHaveBeenCalledTimes(2);
+      const settled = vi.fn();
+      void retry.then(settled, settled);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settled).not.toHaveBeenCalled();
       release();
       await expect(retry).resolves.toBeUndefined();
       await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(

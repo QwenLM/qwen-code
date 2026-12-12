@@ -185,11 +185,20 @@ class ControlledMuxServer {
           ? (JSON.parse(body) as Record<string, unknown>)
           : {};
         if (this.onPostSubscribe) {
-          const custom = await this.onPostSubscribe(
-            req,
-            parsed,
-            streamId,
-            (frame) => this.push(streamId, frame),
+          const signal = req.signal;
+          signal?.throwIfAborted();
+          const custom = await new Promise<Response | undefined>(
+            (resolve, reject) => {
+              const abort = () => reject(signal?.reason);
+              signal?.addEventListener('abort', abort, { once: true });
+              Promise.resolve(
+                this.onPostSubscribe!(req, parsed, streamId, (frame) =>
+                  this.push(streamId, frame),
+                ),
+              )
+                .then(resolve, reject)
+                .finally(() => signal?.removeEventListener('abort', abort));
+            },
           );
           if (custom) return custom;
         }
@@ -328,6 +337,10 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
         (async () => {
           for await (const ev of transport.subscribeEvents(sid, {
             workspaceCwd: `/work/ws-${i}`,
+            clientId: `client-${i}`,
+            maxQueued: 32 + i,
+            sseConnectReason: 'resume',
+            previousSseStreamId: `00000000-0000-4000-8000-00000000000${i}`,
             signal: ctrl.signal,
             onEpoch: (ep) => epochs.set(sid, ep),
             onEventStreamReady: () => resolveReady(),
@@ -353,6 +366,15 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     for (let i = 1; i <= 6; i += 1) {
       const sid = `sess-${i}`;
       expect(seenWorkspaces.get(sid)).toBe(`/work/ws-${i}`);
+      expect(postSubs.map((req) => JSON.parse(req.body!))).toContainEqual(
+        expect.objectContaining({
+          sessionId: sid,
+          clientId: `client-${i}`,
+          maxQueued: 32 + i,
+          connectReason: 'resume',
+          previousStreamId: `00000000-0000-4000-8000-00000000000${i}`,
+        }),
+      );
       expect(epochs.get(sid)).toBe(`epoch-${sid}`);
       server.push(streamIdRef.current, {
         v: 1,
@@ -538,6 +560,18 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
 
     ctrl.abort();
     await run;
+    const before = server.requests.filter((r) => r.method === 'POST').length;
+    server.onPostSubscribe = () =>
+      Response.json({ code: 'mux_stream_not_found' }, { status: 404 });
+    await expect(
+      transport.subscribeEvents('stale-twice').next(),
+    ).rejects.toMatchObject({
+      status: 404,
+      body: { code: 'mux_stream_not_found' },
+    });
+    expect(server.requests.filter((r) => r.method === 'POST')).toHaveLength(
+      before + 2,
+    );
     transport.dispose();
   });
 
@@ -649,85 +683,97 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     transport.dispose();
   });
 
-  it('fans out disconnect to all subscribers and coalesces their reconnects onto 1 new stream', async () => {
-    const server = new ControlledMuxServer();
-    const transport = new RestSseTransport(
-      'http://daemon.local',
-      undefined,
-      server.fetch,
-      { idleCloseMs: 1_000 },
-    );
-    transport.setMultiplexEnabled(true);
+  it.each(['EOF', 'error'])(
+    'fans out disconnect (%s) to all subscribers and coalesces their reconnects onto 1 new stream',
+    async (mode) => {
+      const server = new ControlledMuxServer();
+      const transport = new RestSseTransport(
+        'http://daemon.local',
+        undefined,
+        server.fetch,
+        { idleCloseMs: 1_000 },
+      );
+      transport.setMultiplexEnabled(true);
 
-    const ready = [0, 1].map(() => {
-      let r!: () => void;
-      const p = new Promise<void>((res) => (r = res));
-      return { p, r };
-    });
-    const run1 = [0, 1].map((i) =>
-      (async () => {
-        for await (const _ of transport.subscribeEvents(`s-${i}`, {
-          onEventStreamReady: () => ready[i]!.r(),
-        })) {
-          /* drain */
+      const ready = [0, 1].map(() => {
+        let r!: () => void;
+        const p = new Promise<void>((res) => (r = res));
+        return { p, r };
+      });
+      const run1 = [0, 1].map((i) =>
+        (async () => {
+          for await (const _ of transport.subscribeEvents(`s-${i}`, {
+            onEventStreamReady: () => ready[i]!.r(),
+          })) {
+            /* drain */
+          }
+        })(),
+      );
+      await Promise.all(ready.map((x) => x.p));
+      expect(server.streamCounter).toBe(1);
+
+      if (mode === 'EOF') {
+        server.closeStream('00000000-0000-4000-8000-000000000001');
+        await Promise.all(run1);
+      } else {
+        const failure = new TypeError('socket disconnected');
+        server.streams
+          .get('00000000-0000-4000-8000-000000000001')!
+          .controller.error(failure);
+        for (const result of await Promise.allSettled(run1)) {
+          expect(result.status).toBe('rejected');
+          if (result.status === 'rejected') expect(result.reason).toBe(failure);
         }
-      })(),
-    );
-    await Promise.all(ready.map((x) => x.p));
-    expect(server.streamCounter).toBe(1);
+      }
+      // Both reconnect concurrently with their Last-Event-ID -> still only 1 new GET.
+      const c2 = [new AbortController(), new AbortController()];
+      const ready2 = [0, 1].map(() => {
+        let r!: () => void;
+        const p = new Promise<void>((res) => (r = res));
+        return { p, r };
+      });
+      const run2 = [0, 1].map((i) =>
+        (async () => {
+          for await (const _ of transport.subscribeEvents(`s-${i}`, {
+            lastEventId: 100 + i,
+            epoch: `epoch-s-${i}`,
+            signal: c2[i]!.signal,
+            onEventStreamReady: () => ready2[i]!.r(),
+          })) {
+            /* drain */
+          }
+        })(),
+      );
+      await Promise.all(ready2.map((x) => x.p));
+      expect(server.streamCounter).toBe(2);
 
-    // Server closes the underlying physical stream -> both subscribers finish cleanly.
-    server.closeStream('00000000-0000-4000-8000-000000000001');
-    await Promise.all(run1);
+      const secondStreamPosts = server.requests.filter(
+        (r) =>
+          r.method === 'POST' &&
+          r.url.includes('00000000-0000-4000-8000-000000000002'),
+      );
+      expect(secondStreamPosts).toHaveLength(2);
+      const parsedBodies = secondStreamPosts.map((r) => JSON.parse(r.body!));
+      expect(parsedBodies).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            sessionId: 's-0',
+            lastEventId: 100,
+            epoch: 'epoch-s-0',
+          }),
+          expect.objectContaining({
+            sessionId: 's-1',
+            lastEventId: 101,
+            epoch: 'epoch-s-1',
+          }),
+        ]),
+      );
 
-    // Both reconnect concurrently with their Last-Event-ID -> still only 1 new GET.
-    const c2 = [new AbortController(), new AbortController()];
-    const ready2 = [0, 1].map(() => {
-      let r!: () => void;
-      const p = new Promise<void>((res) => (r = res));
-      return { p, r };
-    });
-    const run2 = [0, 1].map((i) =>
-      (async () => {
-        for await (const _ of transport.subscribeEvents(`s-${i}`, {
-          lastEventId: 100 + i,
-          epoch: `epoch-s-${i}`,
-          signal: c2[i]!.signal,
-          onEventStreamReady: () => ready2[i]!.r(),
-        })) {
-          /* drain */
-        }
-      })(),
-    );
-    await Promise.all(ready2.map((x) => x.p));
-    expect(server.streamCounter).toBe(2);
-
-    const secondStreamPosts = server.requests.filter(
-      (r) =>
-        r.method === 'POST' &&
-        r.url.includes('00000000-0000-4000-8000-000000000002'),
-    );
-    expect(secondStreamPosts).toHaveLength(2);
-    const parsedBodies = secondStreamPosts.map((r) => JSON.parse(r.body!));
-    expect(parsedBodies).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          sessionId: 's-0',
-          lastEventId: 100,
-          epoch: 'epoch-s-0',
-        }),
-        expect.objectContaining({
-          sessionId: 's-1',
-          lastEventId: 101,
-          epoch: 'epoch-s-1',
-        }),
-      ]),
-    );
-
-    c2.forEach((c) => c.abort());
-    await Promise.all(run2);
-    transport.dispose();
-  });
+      c2.forEach((c) => c.abort());
+      await Promise.all(run2);
+      transport.dispose();
+    },
+  );
 
   it('cleans up local subscription and issues best-effort DELETE when POST JSON body fails to parse', async () => {
     const server = new ControlledMuxServer();
@@ -1001,7 +1047,7 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     // Abort the sole waiter BEFORE GET /events/multiplex resolves.
     await new Promise((r) => setTimeout(r, 5));
     ctrl.abort();
-    await expect(subPromise).rejects.toThrow();
+    await expect(subPromise).rejects.toBe(ctrl.signal.reason);
 
     // Now let the in-flight GET /events/multiplex settle; it must be torn down
     // after idleCloseMs rather than leaking for the life of the page.
@@ -1518,6 +1564,31 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     }
   });
 
+  it('does not post a second subscription acquired just before withdrawal', async () => {
+    const server = new ControlledMuxServer();
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      undefined,
+      server.fetch,
+    );
+    transport.setMultiplexEnabled(true);
+    const ready = vi.fn();
+    let second!: Promise<IteratorResult<DaemonEvent>>;
+    const first = transport.subscribeEvents('first', {
+      onEventStreamReady() {
+        second = transport
+          .subscribeEvents('second', { onEventStreamReady: ready })
+          .next();
+        transport.setMultiplexEnabled(false);
+      },
+    });
+    await expect(first.next()).resolves.toMatchObject({ done: true });
+    await expect(second).resolves.toMatchObject({ done: true });
+    expect(ready).not.toHaveBeenCalled();
+    expect(server.requests.filter((r) => r.method === 'POST')).toHaveLength(1);
+    transport.dispose();
+  });
+
   it('skips accepted, epoch and ready callbacks after closing during a pending POST', async () => {
     const server = new ControlledMuxServer();
     let resolveSubscribe!: (res: Response) => void;
@@ -1552,16 +1623,18 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     })();
 
     await postStartedP;
-    const transportInternal = transport as unknown as {
-      multiplexer: { closeStream(): void };
-    };
-    await Promise.resolve();
-    transportInternal.multiplexer.closeStream();
+    transport.setMultiplexEnabled(false);
+    expect(
+      server.requests.find((r) => r.method === 'POST')?.signal?.aborted,
+    ).toBe(true);
     resolveSubscribe(
       new Response(JSON.stringify({ eventEpoch: 'epoch-close' }), {
         headers: { 'content-type': 'application/json' },
       }),
     );
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(server.streamCounter).toBe(1);
+    expect(server.requests.filter((r) => r.method === 'POST')).toHaveLength(1);
     await task;
     expect(accepted).not.toHaveBeenCalled();
     expect(onEpoch).not.toHaveBeenCalled();
@@ -1571,45 +1644,35 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
 
   it('keeps the subscription deadline valid through a stream-not-found retry', async () => {
     const server = new ControlledMuxServer();
-    let firstPost = true;
-    server.onPostSubscribe = () => {
-      if (firstPost) {
-        firstPost = false;
-        return new Response(
-          JSON.stringify({ error: 'Closed', code: 'mux_stream_not_found' }),
-          { status: 404, headers: { 'content-type': 'application/json' } },
-        );
-      }
-      return undefined;
+    let posts = 0;
+    server.onPostSubscribe = async () => {
+      posts++;
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      return Response.json({ code: 'mux_stream_not_found' }, { status: 404 });
     };
     const transport = new RestSseTransport(
       'http://daemon.local',
       undefined,
       server.fetch,
-      { idleCloseMs: 0 },
     );
     transport.setMultiplexEnabled(true);
-    const ctrl = new AbortController();
-    let ready!: () => void;
-    const readyP = new Promise<void>((resolve) => {
-      ready = resolve;
-    });
-    const task = (async () => {
-      for await (const _ of transport.subscribeEvents('s-retry-deadline', {
-        signal: ctrl.signal,
-        connectTimeoutMs: 200,
-        onEventStreamReady: () => ready(),
-      })) {
-        /* hold */
-      }
-    })();
-    await readyP;
-    expect(
-      server.requests.filter((r) => r.url.endsWith('/events/multiplex')),
-    ).toHaveLength(2);
-    ctrl.abort();
-    await task;
-    transport.dispose();
+    vi.useFakeTimers();
+    try {
+      const result = transport
+        .subscribeEvents('s-retry-deadline', { connectTimeoutMs: 200 })
+        .next()
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(199);
+      expect(posts).toBe(2);
+      const retry = server.requests.filter((r) => r.method === 'POST')[1]!;
+      expect(retry.signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(retry.signal?.reason).toMatchObject({ name: 'TimeoutError' });
+      await expect(result).resolves.toBe(retry.signal?.reason);
+    } finally {
+      transport.dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('degrades to legacy SSE when the mux connect phase times out, and retries a fresh GET later (R2-21)', async () => {
@@ -1995,6 +2058,7 @@ describe('RestSseMultiplexer & RestSseTransport multiplexing', () => {
     await expect(task).rejects.toBeInstanceOf(DaemonTransportClosedError);
     await new Promise((r) => setTimeout(r, 60));
     const entry = server.streams.get('00000000-0000-4000-8000-000000000001');
-    expect(entry === undefined || entry.aborted).toBe(true);
+    expect(entry?.aborted).toBe(true);
+    expect(server.requests.some((req) => req.method === 'POST')).toBe(false);
   });
 });
