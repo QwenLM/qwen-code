@@ -230,6 +230,7 @@ export function useSessionSearch({
         : {}),
     };
 
+    const fullSearch = Array.from(normalizedQuery).length >= 2;
     const runStandalone = async () => {
       if (
         !client ||
@@ -259,7 +260,7 @@ export function useSessionSearch({
         }
         publish(true);
         cursor = page.nextCursor;
-        if (!normalizedQuery || !cursor || cursors.has(cursor)) break;
+        if (!fullSearch || !cursor || cursors.has(cursor)) break;
         cursors.add(cursor);
       } while (!controller.signal.aborted);
     };
@@ -272,9 +273,8 @@ export function useSessionSearch({
         // never the (possibly later) generation it finished in.
         const crawlGeneration = crawlGenerationRef.current;
         const cacheKey = JSON.stringify([cwd, listOptions, qualified]);
-        // An empty query must fetch one recent page, never replay a whole
-        // completed crawl as if it were the recent-sessions list.
-        const cached = normalizedQuery
+        // Short queries only show recent pages, not a cached full crawl.
+        const cached = fullSearch
           ? pageCacheRef.current.get(cacheKey)
           : undefined;
         if (cached) {
@@ -311,12 +311,11 @@ export function useSessionSearch({
             reachedEnd = true;
             break;
           }
-          if (!normalizedQuery) break;
+          if (!fullSearch) break;
           cursors.add(cursor);
         } while (!controller.signal.aborted);
-        // Only cache a complete crawl: an empty-query first-page fetch stops
-        // before nextCursor and must not shadow later pages once the user types.
         if (
+          fullSearch &&
           reachedEnd &&
           !controller.signal.aborted &&
           crawlGenerationRef.current === crawlGeneration
@@ -338,10 +337,7 @@ export function useSessionSearch({
       ) {
         tasks.push(runStandalone());
       }
-      if (
-        normalizedQuery.length >= 2 &&
-        typeof client.searchWorkspaceSessions === 'function'
-      ) {
+      if (fullSearch && typeof client.searchWorkspaceSessions === 'function') {
         tasks.push(
           ...cwds.map(async (cwd) => {
             try {
@@ -490,7 +486,7 @@ export function useSessionSearch({
 
     // Keep the streaming path behind the same two-character floor as legacy
     // content search; one keystroke must not start a catalog-wide crawl.
-    const useStreaming = streamingSupported && normalizedQuery.length >= 2;
+    const useStreaming = streamingSupported && fullSearch;
     const timer = setTimeout(
       () => void (useStreaming ? runStreaming() : runLegacy()),
       normalizedQuery ? 300 : 0,

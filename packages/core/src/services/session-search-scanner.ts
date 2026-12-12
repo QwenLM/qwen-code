@@ -1145,7 +1145,12 @@ export async function searchSessionsWithRust(
     deadlineTimer.unref?.();
     void runSearchSessionsAttempt(
       binary,
-      { ...options, signal: deadline.signal },
+      {
+        ...options,
+        signal: deadline.signal,
+        onHit: undefined,
+        onProgress: undefined,
+      },
       verdict,
       true,
     )
@@ -1301,9 +1306,19 @@ export async function searchSessionContentInDir(options: {
     signal,
     threads,
     onProgress,
-    onHit,
+    onHit: notifyHit,
     allowSidecarWrite,
   } = searchOptions;
+  // A failed native stream may already have delivered hits before JS retries.
+  const delivered = new Set<string>();
+  const onHit = notifyHit
+    ? (hit: SessionContentSearchHit) => {
+        if (delivered.has(hit.sessionId) || delivered.size >= maxResults)
+          return;
+        delivered.add(hit.sessionId);
+        notifyHit(hit);
+      }
+    : undefined;
 
   // Normalize whitespace the same way snippets collapse it, so matching
   // and excerpting see the same text (`a  b` matches "a b" and the query

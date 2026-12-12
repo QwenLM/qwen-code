@@ -152,8 +152,9 @@ runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命�
 
 `use-session-search.ts`：
 
-- daemon 公告该能力且查询至少两个字符时走流式路由（空查询仍仅拉首页最近会话，且不写入
-  完整爬取缓存）；方法缺失或路由回 404/501 或 400 `invalid_search_workspaces` 时
+- daemon 公告该能力且查询至少两个 Unicode 码点时走流式路由。空查询和单码点查询
+  仅拉各工作区和 standalone 来源的最近会话首页，不读写完整爬取缓存，也不搜索内容。
+  方法缺失或路由回 404/501 或 400 `invalid_search_workspaces` 时
   干净地回退到旧路径。
 - 当允许搜索的工作区集合为空（例如 `当前工作区` 下 primary 不受信任或未解析）时，
   绝不省略 `workspaces` 字段发请求，避免扩大到全部受信任工作区。

@@ -689,14 +689,34 @@ describe('useSessionSearch', () => {
       expect(result.progress?.truncatedWorkspaces).toEqual(['/b']);
     });
 
-    it('does not scan every workspace for a single-character query', async () => {
-      await render({ query: 'a', streamingSupported: true });
-      await advance();
-      expect(searchSessionsStream).not.toHaveBeenCalled();
-      await render({ query: 'ab', streamingSupported: true });
-      await advance();
-      expect(searchSessionsStream).toHaveBeenCalledOnce();
-    });
+    it.each(['a', '🌍'])(
+      'bounds %s to one recent page per source',
+      async (query) => {
+        listWorkspaceSessionsPage.mockResolvedValue({
+          sessions: [],
+          nextCursor: 'more',
+        });
+        listStandaloneSessionsPage.mockResolvedValue({
+          sessions: [],
+          nextCursor: 'more',
+        });
+        await render({
+          query,
+          streamingSupported: true,
+          includeStandalone: true,
+        });
+        await advance();
+        expect(searchSessionsStream).not.toHaveBeenCalled();
+        expect(searchWorkspaceSessions).not.toHaveBeenCalled();
+        expect(
+          listWorkspaceSessionsPage.mock.calls.map(([cwd]) => cwd),
+        ).toEqual(['/a', '/b']);
+        expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
+        await render({ query: 'ab', streamingSupported: true });
+        await advance();
+        expect(searchSessionsStream).toHaveBeenCalledOnce();
+      },
+    );
 
     it('stop aborts the stream signal and keeps the hits already received', async () => {
       let captured: AbortSignal | undefined;

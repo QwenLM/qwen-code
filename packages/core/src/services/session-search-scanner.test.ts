@@ -2396,6 +2396,50 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     },
     300_000,
   );
+  it.skipIf(process.platform === 'win32').each([0, 3])(
+    'delivers one hit across native exit %i and JS fallback',
+    async (code) => {
+      writeRawSession(
+        SESSION_1,
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'native-replay',
+            message: { role: 'user', parts: [{ text: 'replay-token' }] },
+          }),
+        ) + '\n',
+      );
+      const binaryPath = path.join(runtimeBaseDir, 'replay-helper');
+      const frames = [
+        { version: 1, type: 'header' },
+        { type: 'progress', scannedFiles: 0, totalFiles: 1 },
+        { type: 'fallback', name: `${SESSION_1}.jsonl` },
+        ...(code === 0 ? [{ type: 'done' }] : []),
+      ];
+      fs.writeFileSync(
+        binaryPath,
+        `#!/bin/sh\ncat >/dev/null\ncat <<'EOF'\n${frames.map((frame) => JSON.stringify(frame)).join('\n')}\nEOF\nexit ${code}\n`,
+        { mode: 0o755 },
+      );
+      vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+      const onHit = vi.fn();
+      const onProgress = vi.fn();
+      const result = await searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        binaryPath,
+        query: 'replay-token',
+        belongsToProject: async () => true,
+        searchOptions: { onHit, onProgress },
+      });
+      expect(onProgress).toHaveBeenCalledOnce();
+      expect(result.hits).toEqual([
+        { sessionId: SESSION_1, snippet: 'replay-token' },
+      ]);
+      expect(onHit).toHaveBeenCalledExactlyOnceWith(result.hits[0]);
+    },
+  );
+
   it('settles a detached recovery probe to transient and re-arms the cooldown on deadline', async () => {
     const fakeBin = path.join(runtimeBaseDir, 'fake-probe-helper');
     fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
@@ -2439,15 +2483,23 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
             return true;
           },
         });
+        stdout.write('{"version":1,"type":"header"}\n');
+        stdout.write('{"type":"progress","scannedFiles":0,"totalFiles":1}\n');
         return child;
       }) as unknown as SessionSearchSpawn);
-      void searchSessionContentInDir({
+      const onProgress = vi.fn();
+      const onHit = vi.fn();
+      const foreground = searchSessionContentInDir({
+        searchOptions: { onProgress, onHit },
         chatsDir: chatsDir(),
         query: 'repeat-deadline',
         belongsToProject: async () => true,
         binaryPath: fakeBin,
       });
       await vi.advanceTimersByTimeAsync(5_000);
+      expect((await foreground).hits).toHaveLength(1);
+      expect(onHit).toHaveBeenCalledOnce();
+      expect(onProgress).not.toHaveBeenCalled();
       // A background deadline must settle transient, climbing the ladder. A
       // foreground-style release here would erase it and hand the slot back.
       expect(

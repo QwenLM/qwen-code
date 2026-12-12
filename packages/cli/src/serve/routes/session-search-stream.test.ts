@@ -6,6 +6,7 @@
 
 import express from 'express';
 import request from 'supertest';
+import * as workspaceRuntime from '../workspace-route-runtime.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import {
@@ -395,6 +396,31 @@ describe('POST /sessions/search/stream', () => {
     expect((done?.data['error'] as Record<string, unknown>)['code']).toBe(
       'workspace_unavailable',
     );
+  });
+
+  it('stops resolving selectors when the socket closes during lookup', async () => {
+    const app = express();
+    let disconnect!: () => void;
+    app.use(express.json(), (_req, res, next) => {
+      disconnect = () => res.destroy();
+      next();
+    });
+    registerSessionSearchStreamRoutes(app, {
+      workspaceRegistry: makeRegistry([]),
+    });
+    const resolve = vi
+      .spyOn(workspaceRuntime, 'resolveWorkspaceEntryBySelectorAsync')
+      .mockImplementation(async () => {
+        disconnect();
+        return undefined;
+      });
+    await expect(
+      request(app)
+        .post('/sessions/search/stream')
+        .send({ q: 'needle', workspaces: ['/a', '/b'] }),
+    ).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(resolve).toHaveBeenCalledOnce();
+    expect(listWorkspaceSessionsForResponse).not.toHaveBeenCalled();
   });
 
   it('aborts the scan signal when the client closes the stream', async () => {

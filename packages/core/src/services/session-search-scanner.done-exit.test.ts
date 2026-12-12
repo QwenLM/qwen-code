@@ -15,6 +15,7 @@ import { resetSessionScannerCacheForTesting } from './session-scanner.js';
 import {
   resetSessionSearchScannerForTesting,
   searchSessionContentInDir,
+  setSearchTotalTimeoutForTesting,
   setSessionSearchSpawnForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
@@ -70,6 +71,8 @@ it('keeps done hits complete when the helper then hangs on exit', async () => {
   vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   try {
+    setSearchTotalTimeoutForTesting(5_000);
+    const killed = vi.fn();
     let stdout!: PassThrough;
     setSessionSearchSpawnForTesting((() => {
       const child = new EventEmitter();
@@ -81,6 +84,7 @@ it('keeps done hits complete when the helper then hangs on exit', async () => {
         exitCode: null,
         signalCode: null,
         kill: () => {
+          killed();
           Object.assign(child, { killed: true });
           stdout.end();
           child.emit('close', null, 'SIGTERM');
@@ -108,22 +112,24 @@ it('keeps done hits complete when the helper then hangs on exit', async () => {
       return child;
     }) as unknown as SessionSearchSpawn);
 
+    let confirm!: () => void;
+    const confirmed = new Promise<void>((resolve) => {
+      confirm = resolve;
+    });
     const result = searchSessionContentInDir({
       chatsDir,
       query: 'done-needle',
       belongsToProject: async () => true,
       binaryPath: fakeBin,
+      searchOptions: { onHit: confirm },
     });
-    const flushIo = async () => {
-      for (let i = 0; i < 4; i++) {
-        await new Promise<void>((r) => setImmediate(r));
-      }
-    };
-    await flushIo();
-    await vi.advanceTimersByTimeAsync(1_000);
-    await flushIo();
-    await vi.advanceTimersByTimeAsync(31_000);
-    await flushIo();
+    await confirmed;
+    // Let the reader consume the queued done frame after real file I/O.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(killed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(killed).toHaveBeenCalled();
     expect(await result).toEqual({
       hits: [{ sessionId, snippet: 'done-needle' }],
       timedOut: false,

@@ -196,8 +196,9 @@ this keeps `DaemonClient.ts` under its size-ratchet ceiling.
 `use-session-search.ts`:
 
 - Uses the streaming route when the daemon advertises the capability and at
-  least two characters are present (empty queries still fetch only the first recent
-  page via the legacy path and never populate the full-crawl cache). Degrades
+  least two Unicode code points are present. Empty and single-code-point queries
+  fetch only the first recent page per workspace and standalone source, bypass
+  the full-crawl cache, and skip content search. Degrades
   to the legacy path when the method is absent or the route answers 404/501 or
   400 `invalid_search_workspaces`.
 - Never omits `workspaces` when the allowed set is empty (e.g. `Current
