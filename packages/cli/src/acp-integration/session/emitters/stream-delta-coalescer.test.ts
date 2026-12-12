@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { backgroundTurnContext, type Config } from '@qwen-code/qwen-code-core';
 import type { SessionContext, SubagentMeta } from '../types.js';
+import { emitHookBlock } from '../pre-tool-use-ask.js';
 import { MessageEmitter } from './MessageEmitter.js';
 import {
   DEFAULT_STREAM_COALESCE_MAX_BYTES,
@@ -698,6 +699,20 @@ describe('StreamDeltaCoalescer & MessageEmitter coalescing', () => {
       'a',
       'b',
       'c',
+    ]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps hook blocks separate from a pending answer and the next reply', async () => {
+    await emitter.emitAgentMessage('first');
+    await emitter.emitAgentMessage('tail');
+    await emitHookBlock(emitter, 'read_file', 'denied');
+    await emitter.emitAgentMessage('next');
+    expect(sendUpdateSpy.mock.calls.map(([u]) => textOf(u))).toEqual([
+      'first',
+      'tail',
+      '✗ **PreToolUse blocked**: read_file - denied',
+      'next',
     ]);
     expect(vi.getTimerCount()).toBe(0);
   });
