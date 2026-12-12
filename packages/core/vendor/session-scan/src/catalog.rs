@@ -19,7 +19,8 @@ const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 pub(crate) const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
-const MAX_ANNOTATED_PROMPT_BYTES: usize = LITE_READ_BUF_SIZE;
+// The dual-track catalog contract caps serialized output independently of read buffering.
+const MAX_ANNOTATED_PROMPT_BYTES: usize = 64 * 1024;
 const MAX_TOTAL_ANNOTATED_BYTES: usize = 16 * 1024 * 1024;
 
 struct CarriageBudget {
@@ -1929,6 +1930,25 @@ mod tests {
             scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
         charge_carriage_budget(&mut entry, &mut exhausted);
         assert_eq!(entry.status, "fallback");
+
+        let plain_id = "11111111-1111-4111-8111-111111111113";
+        let plain_name = format!("{plain_id}.jsonl");
+        let plain_line = format!(
+            r#"{{"sessionId":"{plain_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"plain prompt"}}}}"#,
+        );
+        fs::write(dir.join(&plain_name), plain_line).unwrap();
+        let mut plain = scan_one_catalog_entry(
+            &dir.0,
+            plain_name,
+            1.0,
+            &titles,
+            &recencies,
+            &mut Vec::new(),
+        );
+        assert!(plain.prompt_input_annotations.is_none());
+        charge_carriage_budget(&mut plain, &mut exhausted);
+        assert_eq!(plain.status, "ok");
+        assert_eq!(plain.prompt_text.as_deref(), Some("plain prompt"));
     }
 
     #[test]
