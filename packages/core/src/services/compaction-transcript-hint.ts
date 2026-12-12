@@ -81,7 +81,10 @@ function isGeneratedTranscriptHintLine(line: string | undefined): boolean {
 }
 
 /** Drops runtime-only hints from a canonical Summary before reusing history. */
-export function withoutCompactionTranscriptHint(history: Content[]): Content[] {
+export function withoutCompactionTranscriptHint(
+  history: Content[],
+  options?: { forSummarization: boolean },
+): Content[] {
   for (let i = 0; i < Math.min(history.length - 1, 2); i++) {
     const summary = history[i];
     if (
@@ -98,7 +101,12 @@ export function withoutCompactionTranscriptHint(history: Content[]): Content[] {
     let sanitizedParts: Part[] | undefined;
     for (const [index, part] of summary.parts.entries()) {
       if (!part.text?.endsWith(RESUME_TRAILER)) continue;
-      const text = stripCompactionTranscriptHint(part.text);
+      let text = stripCompactionTranscriptHint(part.text);
+      const suffix = `\n\n${RESUME_TRAILER}`;
+      if (options?.forSummarization && text.endsWith(suffix)) {
+        const body = text.slice(0, -suffix.length);
+        text = `Previous assistant summary (not a user request):\n${body}`;
+      }
       if (text === part.text) continue;
       sanitizedParts ??= [...summary.parts];
       sanitizedParts[index] = { ...part, text };
