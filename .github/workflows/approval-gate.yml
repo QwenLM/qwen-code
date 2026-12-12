@@ -9,6 +9,15 @@ name: 'Approval gate'
 # merge_group passes through once PR-stage checks have already admitted the PR.
 on:
   workflow_call:
+    inputs:
+      pr:
+        description: 'Open fork PR identified by scheduled reconciliation'
+        type: 'string'
+        required: false
+      head_sha:
+        description: 'Observed head for the fallback status if the PR lookup fails'
+        type: 'string'
+        required: false
     secrets:
       CI_BOT_PAT:
         required: false
@@ -46,8 +55,8 @@ jobs:
           && format('Approval gate merge-group {0}', github.event.merge_group.head_sha)
           || (github.event_name == 'pull_request_target'
             && format('Approval gate #{0}', github.event.pull_request.number)
-            || (github.event_name == 'workflow_dispatch'
-              && format('Approval gate #{0}', github.event.inputs.pr)
+            || (inputs.pr
+              && format('Approval gate #{0}', inputs.pr)
               || (github.event.workflow_run.conclusion != 'skipped'
                 && github.event.workflow_run.conclusion != 'action_required'
                 && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
@@ -129,9 +138,9 @@ jobs:
           PERMISSION_TOKEN: '${{ secrets.CI_BOT_PAT }}'
           EVENT_NAME: '${{ github.event_name }}'
           EVENT_PR: '${{ github.event.pull_request.number }}'
-          EVENT_HEAD_SHA: '${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'
+          EVENT_HEAD_SHA: '${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha }}'
           EVENT_WORKFLOW_RUN_PR: '${{ github.event.workflow_run.pull_requests[0].number }}'
-          DISPATCH_PR: '${{ github.event.inputs.pr }}'
+          DISPATCH_PR: '${{ inputs.pr }}'
           SIGNAL_TITLE: '${{ github.event.workflow_run.display_title }}'
         run: |-
           set -euo pipefail

@@ -1,0 +1,97 @@
+name: 'Reconcile fork approvals'
+
+on:
+  schedule:
+    - cron: '3-58/5 * * * *'
+
+permissions: {}
+
+concurrency:
+  group: 'approval-gate-reconcile'
+  cancel-in-progress: false
+
+jobs:
+  discover:
+    if: github.repository == 'QwenLM/qwen-code'
+    runs-on: '${{ vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    timeout-minutes: 5
+    permissions:
+      actions: 'read'
+      contents: 'read'
+      pull-requests: 'read'
+      statuses: 'read'
+    outputs:
+      prs: '${{ steps.scan.outputs.result }}'
+    steps:
+      - id: scan
+        uses: 'actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3' # v9.0.0
+        with:
+          retries: 2
+          script: |
+            // Held signals can have an empty pull_requests array and a user-supplied
+            // title. Resolve the branch against live PRs and require the exact head.
+            const since = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+              ...context.repo, workflow_id: 'approval-gate-signal.yml',
+              event: 'pull_request_review', status: 'action_required',
+              created: '>=' + since, per_page: 100,
+            })
+            const prs = new Map()
+            for (const branch of new Set(runs.map(r => r.head_branch).filter(Boolean))) {
+              const { repository } = await github.graphql(`
+                query($owner: String!, $repo: String!, $branch: String!) {
+                  repository(owner: $owner, name: $repo) {
+                    pullRequests(states: OPEN, headRefName: $branch, first: 100) {
+                      nodes {
+                        number isCrossRepository headRefOid
+                        reviews(states: [APPROVED, CHANGES_REQUESTED], last: 100) {
+                          nodes { submittedAt authorAssociation author { login __typename } }
+                        }
+                        timelineItems(itemTypes: [REVIEW_DISMISSED_EVENT], last: 1) {
+                          nodes { ... on ReviewDismissedEvent { createdAt } }
+                        }
+                        commits(last: 1) {
+                          nodes { commit { oid status { context(name: "Approval gate") { createdAt description } } } }
+                        }
+                      }
+                    }
+                  }
+                }`, { ...context.repo, branch })
+              for (const pr of repository.pullRequests.nodes) {
+                const head = pr.commits.nodes[0]?.commit
+                if (!pr.isCrossRepository || head?.oid !== pr.headRefOid) continue
+                const gate = head.status?.context
+                // A failed evaluation may have written only its provisional status.
+                const evaluated = !gate || gate.description?.startsWith('Evaluating approvals')
+                  ? 0 : Date.parse(gate.createdAt)
+                if (!runs.some(r => r.head_branch === branch && r.head_sha === head.oid &&
+                    Date.parse(r.created_at) >= evaluated)) continue
+                const dismissed = pr.timelineItems.nodes.some(e => Date.parse(e.createdAt) >= evaluated)
+                const reviewed = pr.reviews.nodes.some(r => Date.parse(r.submittedAt) >= evaluated &&
+                  ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(r.authorAssociation) &&
+                  r.author?.__typename === 'User' && !/^qwen-(?:.*-)?bot$/i.test(r.author.login))
+                if (dismissed || reviewed) {
+                  prs.set(pr.number, { pr: String(pr.number), sha: head.oid })
+                }
+              }
+            }
+            return [...prs.values()]
+
+  reconcile:
+    needs: discover
+    if: needs.discover.outputs.prs != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.discover.outputs.prs) }}
+    permissions:
+      contents: 'read'
+      pull-requests: 'read'
+      issues: 'read'
+      statuses: 'write'
+    uses: './.github/workflows/approval-gate.yml'
+    with:
+      pr: '${{ matrix.pr }}'
+      head_sha: '${{ matrix.sha }}'
+    secrets:
+      CI_BOT_PAT: '${{ secrets.CI_BOT_PAT }}'

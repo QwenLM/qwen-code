@@ -168,6 +168,10 @@ describe('resolvePrNumber & parseSignalTitle', () => {
       '202',
     );
     assert.equal(
+      resolvePrNumber({ eventName: 'schedule', dispatchPr: '19891' }),
+      '19891',
+    );
+    assert.equal(
       resolvePrNumber({
         eventName: 'workflow_run',
         signalTitle: 'Approval gate #303',
@@ -1055,6 +1059,72 @@ describe('workflow wiring', () => {
   );
   const runsOnExpression = (yml) => /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
 
+  it('recovers held fork approvals and revocations once per stale head', async () => {
+    const workflow = readFileSync(
+      join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
+      'utf8',
+    );
+    assert.match(
+      workflow,
+      /uses: '\.\/\.github\/workflows\/approval-gate\.yml'/,
+    );
+    assert.match(workflow, /pr: '\$\{\{ matrix\.pr \}\}'/);
+    assert.match(workflow, /head_sha: '\$\{\{ matrix\.sha \}\}'/);
+    const script = workflow
+      .split('script: |\n')[1]
+      .split('\n\n  reconcile:')[0];
+    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+    const discover = new AsyncFunction('github', 'context', script);
+    const run = {
+      head_branch: 'fix/omni',
+      head_sha: HEAD,
+      created_at: '2026-12-12T05:38:33Z',
+      pull_requests: [],
+      display_title: 'Approval gate #999',
+    };
+    const review = {
+      submittedAt: '2026-12-12T05:38:30Z',
+      author: { login: 'maintainer', __typename: 'User' },
+      authorAssociation: 'COLLABORATOR',
+    };
+    const gate = { createdAt: '2026-12-11T06:38:58Z' };
+    const commit = { oid: HEAD, status: { context: gate } };
+    const pr = {
+      number: 19891,
+      isCrossRepository: true,
+      headRefOid: HEAD,
+      reviews: { nodes: [review] },
+      timelineItems: { nodes: [] },
+      commits: { nodes: [{ commit }] },
+    };
+    const github = {
+      rest: { actions: {} },
+      paginate: async (_, options) => {
+        assert.equal(options.workflow_id, 'approval-gate-signal.yml');
+        assert.equal(options.status, 'action_required');
+        return [run, run];
+      },
+      graphql: async (_, { branch }) => {
+        assert.equal(branch, run.head_branch);
+        return { repository: { pullRequests: { nodes: [pr] } } };
+      },
+    };
+    const scan = () => discover(github, { repo: {} });
+    const expected = [{ pr: '19891', sha: HEAD }];
+    assert.deepEqual(await scan(), expected);
+    review.author.login = 'qwen-code-review-bot';
+    assert.deepEqual(await scan(), []);
+    pr.timelineItems.nodes.push({ createdAt: review.submittedAt });
+    assert.deepEqual(await scan(), expected);
+    run.head_sha = OLD;
+    assert.deepEqual(await scan(), []);
+    run.head_sha = HEAD;
+    gate.createdAt = '2026-12-12T05:39:00Z';
+    assert.deepEqual(await scan(), []);
+    gate.description = 'Evaluating approvals';
+    assert.deepEqual(await scan(), expected);
+  });
+
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
     assert.equal(
@@ -1194,7 +1264,7 @@ describe('workflow wiring', () => {
 
     assert.equal(
       extractFoldedScalar(gateYml, /^ {6}group:\s*>-\s*$/),
-      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (github.event_name == 'workflow_dispatch' && format('Approval gate #{0}', github.event.inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
+      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (inputs.pr && format('Approval gate #{0}', inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
     );
     assert.equal(
       extractFoldedScalar(gateYml, /^ {4}if:\s*>-\s*$/),
@@ -1216,13 +1286,13 @@ describe('workflow wiring', () => {
     assert.equal(stepEnv.EVENT_PR, "'${{ github.event.pull_request.number }}'");
     assert.equal(
       stepEnv.EVENT_HEAD_SHA,
-      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}'",
+      "'${{ github.event.merge_group.head_sha || github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha }}'",
     );
     assert.equal(
       stepEnv.EVENT_WORKFLOW_RUN_PR,
       "'${{ github.event.workflow_run.pull_requests[0].number }}'",
     );
-    assert.equal(stepEnv.DISPATCH_PR, "'${{ github.event.inputs.pr }}'");
+    assert.equal(stepEnv.DISPATCH_PR, "'${{ inputs.pr }}'");
     assert.equal(
       stepEnv.SIGNAL_TITLE,
       "'${{ github.event.workflow_run.display_title }}'",

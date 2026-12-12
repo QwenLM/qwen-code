@@ -55,7 +55,7 @@ export function resolvePrNumber({
   let pr = null;
   if (eventName === 'pull_request_target') {
     pr = eventPr;
-  } else if (eventName === 'workflow_dispatch') {
+  } else if (eventName === 'workflow_dispatch' || eventName === 'schedule') {
     pr = dispatchPr;
   } else if (eventName === 'workflow_run') {
     pr = parseSignalTitle(signalTitle);
