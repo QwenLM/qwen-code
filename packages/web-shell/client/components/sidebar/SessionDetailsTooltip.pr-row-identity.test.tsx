@@ -263,6 +263,10 @@ describe('SessionDetailsContent PR row identity', () => {
       // newer PR has to keep showing it and take the merged glyph along.
       renderCatalog([older, { ...newer, state: 'merged' } as typeof newer]);
       expect(newerLink.getAttribute('href')).toBe(newer.url);
+      // A remount would leave that captured link detached with its old href,
+      // so it also has to still be the connected node rendering the PR.
+      expect(newerLink.isConnected).toBe(true);
+      expect(groupShowing(newer.url)?.querySelector('a')).toBe(newerLink);
       expect(
         groupShowing(newer.url)?.querySelector('svg.lucide-git-merge'),
       ).not.toBeNull();

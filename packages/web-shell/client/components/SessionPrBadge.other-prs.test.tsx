@@ -105,6 +105,55 @@ describe('SessionPrBadge other-PR summary', () => {
     ).toEqual([602]);
   });
 
+  it('parses each binding URL once per binding list, not once per render', () => {
+    // Deduplication canonicalizes every binding URL. Hover, focus and
+    // attention acknowledgements re-render far more often than the catalog
+    // changes, so that work has to be keyed to the binding list.
+    const entries = [pr(601, 'open'), pr(602, 'open'), pr(603, 'open')];
+    const primaryNumber = orderSessionPrsForDisplay(entries)[0]!.number;
+    const nonPrimary = entries.filter(
+      (entry) => entry.number !== primaryNumber,
+    );
+    const RealURL = globalThis.URL;
+    const constructed: string[] = [];
+    class CountingURL extends RealURL {
+      constructor(url: string | URL, base?: string | URL) {
+        super(url, base);
+        constructed.push(String(url));
+      }
+    }
+    vi.stubGlobal('URL', CountingURL);
+    try {
+      const { root } = mountRoot();
+      const renderAt = (tabIndex: number) => {
+        act(() => {
+          root.render(
+            <I18nProvider language="en">
+              <SessionPrBadge
+                prs={entries}
+                sessionId="s-dedupe-once"
+                tabIndex={tabIndex}
+              />
+            </I18nProvider>,
+          );
+        });
+      };
+      renderAt(0);
+      // The primary PR's own key is derived on every render, so only the
+      // non-primary bindings can show whether the dedupe ran again.
+      expect(
+        constructed.filter((url) => url === nonPrimary[0]!.url),
+      ).toHaveLength(1);
+      constructed.length = 0;
+      renderAt(1);
+      for (const entry of nonPrimary) {
+        expect(constructed).not.toContain(entry.url);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('pins terminal classification for every state in the SDK union', () => {
     const expected = {
       open: false,

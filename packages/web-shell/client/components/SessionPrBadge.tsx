@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from 'react';
@@ -571,9 +572,10 @@ export function PrAttentionSignals({
  * first). The input must already be in binding order: a binding that a later
  * entry repeats is one entry, and the newest occurrence is the one kept.
  * Bindings whose URL the external opener refuses are filtered out as a
- * defense-in-depth measure on top of the daemon-side validators. Callers that
- * lay out around the badge use this to know whether it renders, and the
- * session details tooltip lists the same set.
+ * defense-in-depth measure on top of the daemon-side validators. The session
+ * details tooltip lists the same set. A caller that only needs to know whether
+ * the badge renders asks whether any binding is openable instead:
+ * deduplication cannot empty a non-empty set.
  */
 export function openableSessionPrs(
   prs: readonly DaemonSessionPrInfo[],
@@ -608,7 +610,12 @@ export function isTerminalSessionPr(
 export function partitionSessionPrsForDisplay(
   prs: readonly DaemonSessionPrInfo[],
 ): { active: DaemonSessionPrInfo[]; terminal: DaemonSessionPrInfo[] } {
-  const openable = openableSessionPrs(prs);
+  return partitionOpenableSessionPrs(openableSessionPrs(prs));
+}
+
+function partitionOpenableSessionPrs(
+  openable: readonly DaemonSessionPrInfo[],
+): { active: DaemonSessionPrInfo[]; terminal: DaemonSessionPrInfo[] } {
   const active: DaemonSessionPrInfo[] = [];
   const terminal: DaemonSessionPrInfo[] = [];
   for (let i = openable.length - 1; i >= 0; i -= 1) {
@@ -735,16 +742,23 @@ export function SessionPrBadge({
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
-  const { active, terminal } = partitionSessionPrsForDisplay(prs);
+  // Deduplicating canonicalizes every binding URL, so it runs once per
+  // binding list, not once per render: the partition, the primary PR and the
+  // attention baseline all read this one set.
+  const openable = useMemo(() => openableSessionPrs(prs), [prs]);
+  const { active, terminal } = useMemo(
+    () => partitionOpenableSessionPrs(openable),
+    [openable],
+  );
   const ordered = [...active, ...terminal];
   const primary = ordered[0];
   useEffect(() => {
     // Baseline every bound openable PR at list render time so non-primary PRs
     // also detect later comments before the details popover is first opened.
-    for (const entry of openableSessionPrs(prs)) {
+    for (const entry of openable) {
       ensurePrAttentionBaseline(sessionId, entry);
     }
-  }, [sessionId, prs]);
+  }, [sessionId, openable]);
   if (!primary) return null;
   const multiple = ordered.length > 1;
   const otherPrs = ordered.slice(1);
