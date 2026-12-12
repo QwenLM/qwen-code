@@ -264,8 +264,8 @@ def summarize(event, days, rules, get):
                         gate_days.add(day)
                     elif integration == {"skipped"}:
                         skipped += 1
-                        # Only an isolated workspace runs Build but skips the
-                        # CLI bundle check. A green unit job can also be a no-op.
+                        # Only an isolated workspace (#20236) runs Build but skips
+                        # the CLI bundle check. A green unit job can also be a no-op.
                         if units_ran and steps.get("Check serve fast-path bundle closure") == "skipped":
                             scoped.append(seconds)
                     else:
