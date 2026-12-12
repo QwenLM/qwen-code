@@ -2644,8 +2644,22 @@ export class BridgeClient implements Client {
         `\`groupId\` must be a non-empty string of at most ${MAX_CRON_TASK_ROUTING_ID_LENGTH} characters without control characters and is only supported for scheduled-task runs`,
       );
     }
+    const isolation = params['isolation'];
+    if (
+      isolation !== undefined &&
+      (isolation !== 'worktree' ||
+        workspace !== undefined ||
+        sessionId !== undefined ||
+        isScheduledTaskRunSource(source))
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Only new local, unscheduled sub-sessions support isolation: "worktree".',
+      );
+    }
     const result = await this.onCreateSubSession({
       prompt,
+      ...(isolation === 'worktree' ? { isolation } : {}),
       completion,
       ...(typeof model === 'string' ? { model } : {}),
       ...(typeof groupId === 'string' ? { groupId } : {}),
@@ -2666,6 +2680,7 @@ export class BridgeClient implements Client {
     });
     return {
       sessionId: result.sessionId,
+      ...(result.worktreePath ? { worktreePath: result.worktreePath } : {}),
       ...(result.workspaceCwd !== undefined
         ? { workspaceCwd: result.workspaceCwd }
         : {}),

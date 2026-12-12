@@ -2180,6 +2180,8 @@ export default {
     'Não foi possível verificar atualizações: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Atualização bem-sucedida! A nova versão será usada na próxima execução.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Uma atualização já está em andamento. Reinicie o Qwen Code quando ela terminar.',
   'Update downloaded. It will be applied after you exit this session.':
     'Atualização baixada. Será aplicada após você sair desta sessão.',
   'Update failed: {{error}}': 'Falha na atualização: {{error}}',
