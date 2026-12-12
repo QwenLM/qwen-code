@@ -67,6 +67,11 @@ const SECRET_KEY_NAMES = [
   // (scripts/verify-pr-bwrap-host.mjs SECRET_ENV_NAME_RE) lists as exceptions.
   'pgpassword',
   'mysql[_-]?pwd',
+  // The authority also marks the whole connection string secret, not just its
+  // userinfo: an opaque `DATABASE_URL=<token>` carries no `user:pass@` for the
+  // URL rule to catch.
+  '(?:database|redis|mongo(?:db)?|postgres|mysql|pg)[_-]?(?:url|uri)',
+  'access[_-]?keys?',
 ].join('|');
 
 // Structural rule, not another spelling list: mirrors that same authority's
@@ -74,19 +79,26 @@ const SECRET_KEY_NAMES = [
 // underscore-delimited segment (`X_TOKEN`, `X_PASSWORD`, `AWS_SECRET_…_KEY`).
 // Underscore-only and segment-anchored so `sort-key`, `tokenizer`, `keyword`,
 // `monkey` and a bare `pwd=/work/demo` stay byte-identical.
-const SECRET_ENV_SEGMENT_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,120}_(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|COOKIE|AUTH|KEY)S?(?:_[A-Za-z0-9]+)*`;
+// `AUTH`/`KEY` are absent here: the authority anchors them at the END of the
+// name (`_(?:AUTH|KEY)$`), so `SORT_KEY_PREFIX` is not a credential. They live in
+// SECRET_ENV_SUFFIX_KEY, which has no trailing-segment tail.
+const SECRET_ENV_SEGMENT_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,120}_(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|COOKIE)(?:_[A-Za-z0-9]+)*`;
 
-// Whole-segment mirror of that authority for env-style `NAME=value` assignments.
+// Whole-segment mirror of that authority, for every assignment spelling.
 // The authority's test is `(?:^|_)WORD(?:_|$)`: the credential word may be the
 // entire name or ANY underscore-delimited segment, with any number of prefix
 // segments. A single-prefix rule missed `MY_APP_JWT`, `CI_BOT_PAT` and bare
 // `JWT`. Bounded, `_`-free segments keep the split unambiguous (linear scanning)
 // and keep `tokenizer`, `keyword`, `monkey`, `secretary` intact, because the word
 // must be a whole segment delimited by `_` or the name's ends.
-const SECRET_ENV_NAME_KEY = String.raw`(?:[A-Za-z][A-Za-z0-9]{0,60}_){0,4}(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)S?(?:_[A-Za-z0-9]{1,60}){0,4}`;
-// `…_AUTH` / `…_KEY` require a preceding segment: bare `auth`/`key` are ordinary
-// words, and the authority itself anchors these two on a leading underscore.
-const SECRET_ENV_SUFFIX_KEY = String.raw`[A-Za-z][A-Za-z0-9_]{0,120}_(?:AUTH|KEY)S?`;
+// No plural `S?`: the authority's whole-segment test does not match `TOKENS` or
+// `CREDENTIALS`, so `TOKENS_LIMIT=100000` / `CREDENTIALS_SUPPORTED=2` are limits,
+// not credentials, and must stay readable in a pasted report.
+const SECRET_ENV_NAME_KEY = String.raw`(?:[A-Za-z][A-Za-z0-9]{0,60}_){0,4}(?:TOKEN|SECRET|API_KEY|PRIVATE_KEY|JWT|PASSWORD|PASS|PAT|CREDENTIAL|AUTH_SOCK|AUTH_CONFIG|COOKIE)(?:_[A-Za-z0-9]{1,60}){0,4}`;
+// `…_AUTH` / `…_KEY` require a preceding segment AND end the name: bare
+// `auth`/`key` are ordinary words, and the authority anchors these two as
+// `_(?:AUTH|KEY)$`, so neither a plural nor a trailing segment qualifies.
+const SECRET_ENV_SUFFIX_KEY = String.raw`[A-Za-z][A-Za-z0-9_]{0,120}_(?:AUTH|KEY)`;
 
 // `<prefix>_<suffix>` names (OPENAI_API_KEY, GITHUB_TOKEN, x-acs-…-access-token).
 // Require underscore before `key` (hyphenated secret key names like `api-key`
@@ -118,8 +130,10 @@ const QUOTED = String.raw`(?:\\"(?:[^"\\\r\n]|\\(?!").)*(?:\\"|(?=[\r\n]|$))|"(?
 // One value matcher: a structured scheme's first `param="value"`, a quoted span
 // (apostrophes included), or a bare token. The `param=` alternative comes first
 // so a Digest/OAuth first parameter is consumed whole instead of leaving its
-// quoted value behind.
-const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|[^\s,;'"}\]]+)`;
+// quoted value behind. An already-redacted span is consumed as one unit: an
+// earlier pass may have rewritten part of the value (`postgres://[REDACTED]@h`),
+// and stopping at its `]` used to emit a second marker plus a stray bracket.
+const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|(?:\[REDACTED\]|[^\s,;'"}\]])+)`;
 
 // A listed scheme's bare credential runs to END OF LINE. The single-token value
 // matcher left the tail of a multi-word or bracketed dump verbatim
@@ -131,8 +145,11 @@ const AUTH_SCHEME_LINE_RE = new RegExp(
   'gi',
 );
 
+// A scheme word with no value after it is a mechanism name, not a credential:
+// `Authorization: Bearer` must keep `Bearer` rather than redact the only word
+// that says which scheme failed.
 const AUTH_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?!(?:${FOLDABLE_AUTH_SCHEMES})[ \t]+\[REDACTED\])(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*)|([A-Za-z][A-Za-z0-9._+-]*)([ \t]*\r?\n[ \t]+))?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?!(?:${FOLDABLE_AUTH_SCHEMES})[ \t]+\[REDACTED\])(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*)|([A-Za-z][A-Za-z0-9._+-]*)([ \t]*\r?\n[ \t]+))?(?!\[REDACTED\])(?!(?:${FOLDABLE_AUTH_SCHEMES})[ \t]*(?=[\r\n]|$))(${SECRET_VALUE})`,
   'gi',
 );
 
@@ -141,11 +158,15 @@ const SECRET_ASSIGNMENT_RE = new RegExp(
   'gi',
 );
 
-// The authority governs ENV NAMES, so its whole-segment mirror is applied to
-// `NAME=value` assignments only. A colon-form prose key such as `pass: 12` is a
-// count, not an env credential, and stays byte-identical.
+// The authority governs credential NAMES, and a name does not stop being a
+// credential when the dump spells the assignment with a colon or quotes the
+// key: `MY_APP_JWT: <token>` and `{"MY_APP_JWT":"<token>"}` are the same env
+// assignment as `MY_APP_JWT=<token>`, so the mirror uses ASSIGN_SEP and the
+// optional quote pair. The cost is deliberate and bounded: a colon-form key the
+// authority marks secret (`pass: 12`, `AUTH_SOCK: /tmp/daemon.sock`) is redacted
+// too. Every label this module's own formatter emits was measured byte-identical.
 const SECRET_ENV_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\\"|["']?)(\b(?:${SECRET_ENV_NAME_KEY}|${SECRET_ENV_SUFFIX_KEY})\b)\1(\s*=\s*)(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${SECRET_ENV_NAME_KEY}|${SECRET_ENV_SUFFIX_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
@@ -221,13 +242,18 @@ function redactAuthValue(raw: string): string {
  * entire name or any underscore-delimited segment with any number of prefix
  * segments: `JWT`, `MY_APP_JWT`, `CI_BOT_PAT`, `SERVICE_APP_CREDENTIAL`,
  * `FOO_BAR_CREDENTIAL`, `…_AUTH`, `…_KEY`, plus the authority's separator-less
- * exceptions (`PGPASSWORD`, `MYSQL_PWD`).
+ * exceptions (`PGPASSWORD`, `MYSQL_PWD`) and its whole-connection-string names
+ * (`DATABASE_URL`, `REDIS_URI`, `MONGO_URL`, …).
  *
- * Scope of the mirror: that authority governs ENV NAMES, so it is applied to
- * `NAME=value` assignments. A colon-form prose key (`pass: 12`,
- * `AUTH_SOCK: /tmp/daemon.sock`) is a count or a path rather than an env
- * credential and stays byte-identical; colon-form credential keys are still
- * covered by the explicit list and the compound/segment rules.
+ * Scope of the mirror: every assignment spelling. `NAME=value`, `NAME: value`
+ * and `{"NAME":"value"}` are the same env assignment, so all three redact
+ * identically. Two authority details are mirrored exactly: a plural credential
+ * word is not a whole segment (`TOKENS_LIMIT`, `CREDENTIALS_SUPPORTED` stay
+ * readable), and `AUTH`/`KEY` qualify only at the END of a name
+ * (`SORT_KEY_PREFIX` stays readable). The deliberate cost is that a colon-form
+ * key the authority marks secret (`pass: 12`, `AUTH_SOCK: /tmp/daemon.sock`) is
+ * redacted too; every label this module's own formatter emits was measured
+ * byte-identical, so no diagnostic field is lost.
  *
  * Residual boundary: a secret carried under a name that is not a credential word
  * at all (or in unmarked free-form prose) cannot be detected heuristically. The

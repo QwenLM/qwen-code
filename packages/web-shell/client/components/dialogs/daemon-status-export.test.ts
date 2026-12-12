@@ -829,6 +829,36 @@ describe('daemon-status-export', () => {
       ['env auth_sock', 'AUTH_SOCK=/tmp/authSockSecret99'],
       ['env auth_config', 'AUTH_CONFIG=/tmp/authConfigSecret99'],
       ['env suffix auth', 'MY_APP_AUTH=suffixAuthSecret99'],
+      // The same authority names spelled with a colon or a quoted JSON key are
+      // the same assignment: a provider error dump uses either, and the `=`-only
+      // mirror leaked every one of these.
+      ['colon multi-segment jwt', 'MY_APP_JWT: colonJwtSecret99'],
+      ['colon multi-segment pat', 'CI_BOT_PAT: colonPatSecret99'],
+      ['colon bare jwt', 'JWT: colonBareJwt99'],
+      ['colon trailing segment', 'MY_APP_TOKEN_PROD: colonTrailSecret99'],
+      ['colon suffix auth', 'MY_APP_AUTH: colonSuffixSecret99'],
+      ['json multi-segment jwt', '{"MY_APP_JWT":"jsonJwtSecret99"}'],
+      [
+        'json multi-segment credential',
+        '{"SERVICE_APP_CREDENTIAL":"jsonCredSecret99"}',
+      ],
+      ['json bare jwt', '{"JWT":"jsonBareJwt99"}'],
+      ['json trailing segment', '{"MY_APP_TOKEN_PROD":"jsonTrailSecret99"}'],
+      // The authority marks the WHOLE connection string secret. An opaque value
+      // carries no `user:pass@` for the URL userinfo rule to catch.
+      ['db url opaque', 'DATABASE_URL=dbUrlSecret99'],
+      ['db url colon', 'DATABASE_URL: dbUrlColonSecret99'],
+      ['db uri json', '{"REDIS_URI":"redisUriSecret99"}'],
+      ['mongo url export', 'export MONGO_URL=mongoUrlSecret99'],
+      ['mongodb uri', 'MONGODB_URI=mongoDbUriSecret99'],
+      ['postgres url', 'POSTGRES_URL=pgUrlSecret99'],
+      ['mysql uri', 'MYSQL_URI=mysqlUriSecret99'],
+      ['pg uri', 'PG_URI=pgUriSecret99'],
+      ['db url camel json', '{"databaseUrl":"camelDbUrlSecret99"}'],
+      ['db uri camel colon', 'redisUri: camelRedisUri99'],
+      // A hyphenated access key is a credential; `sort-key` stays benign because
+      // the compound rule still requires an underscore before `key`.
+      ['hyphenated access key', 'access-key=hyphenAccessKey99'],
       // A wrapped Digest/SigV4 header keeps its credentials on folded
       // continuation lines; the structured-auth clause must cross them.
       [
@@ -920,6 +950,27 @@ describe('daemon-status-export', () => {
       'moreTailSecret99',
       'bracketSecret99',
       'basicTailSecret99',
+      'colonJwtSecret99',
+      'colonPatSecret99',
+      'colonBareJwt99',
+      'colonTrailSecret99',
+      'colonSuffixSecret99',
+      'jsonJwtSecret99',
+      'jsonCredSecret99',
+      'jsonBareJwt99',
+      'jsonTrailSecret99',
+      'dbUrlSecret99',
+      'dbUrlColonSecret99',
+      'redisUriSecret99',
+      'mongoUrlSecret99',
+      'mongoDbUriSecret99',
+      'pgUrlSecret99',
+      'mysqlUriSecret99',
+      'pgUriSecret99',
+      'hyphenAccessKey99',
+      'camelDbUrlSecret99',
+      'camelRedisUri99',
+      'Sup3rS3cret',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
@@ -957,6 +1008,53 @@ describe('daemon-status-export', () => {
         'Authorization: CustomScheme\n  foldedSecret99\nnext log line',
       ),
     ).toBe('Authorization: [REDACTED]\nnext log line');
+    // A scheme word with no value is a mechanism name, not a credential: the
+    // word that says WHICH scheme failed must survive.
+    expect(redactDiagnosticText('Authorization: Bearer')).toBe(
+      'Authorization: Bearer',
+    );
+    expect(redactDiagnosticText('Authorization: Basic')).toBe(
+      'Authorization: Basic',
+    );
+    // The colon and quoted-key entrances redact exactly like `=`, and a JSON
+    // object keeps its shape (balanced quotes, no stray bracket).
+    expect(redactDiagnosticText('MY_APP_JWT: colonJwtSecret99')).toBe(
+      'MY_APP_JWT: [REDACTED]',
+    );
+    expect(redactDiagnosticText('{"MY_APP_JWT":"jsonJwtSecret99"}')).toBe(
+      '{"MY_APP_JWT":"[REDACTED]"}',
+    );
+    expect(redactDiagnosticText('MY_APP_TOKEN_PROD: colonTrailSecret99')).toBe(
+      'MY_APP_TOKEN_PROD: [REDACTED]',
+    );
+    // A connection string is secret as a whole. When an earlier pass already
+    // redacted its userinfo, the value is consumed as one unit instead of
+    // emitting a second marker and a stray `]`.
+    expect(
+      redactDiagnosticText(
+        'DATABASE_URL=postgres://admin:Sup3rS3cret@db.internal:5432/app',
+      ),
+    ).toBe('DATABASE_URL=[REDACTED]');
+    expect(
+      redactDiagnosticText(
+        'DATABASE_URL: postgres://admin:Sup3rS3cret@db.internal:5432/app',
+      ),
+    ).toBe('DATABASE_URL: [REDACTED]');
+    expect(redactDiagnosticText('access-key=hyphenAccessKey99')).toBe(
+      'access-key=[REDACTED]',
+    );
+    // Deliberate cost of mirroring the authority on every separator: a
+    // colon-form key the authority marks secret is redacted even when its value
+    // looks like a count or a path. `AUTH_SOCK=` was already redacted; the colon
+    // spelling no longer differs.
+    expect(redactDiagnosticText('pass: 12')).toBe('pass: [REDACTED]');
+    expect(redactDiagnosticText('pat: 3')).toBe('pat: [REDACTED]');
+    expect(redactDiagnosticText('AUTH_SOCK: /tmp/daemon.sock')).toBe(
+      'AUTH_SOCK: [REDACTED]',
+    );
+    expect(redactDiagnosticText('AUTH_CONFIG: /etc/daemon/config')).toBe(
+      'AUTH_CONFIG: [REDACTED]',
+    );
     // Ordinary prose and diagnostic facts must stay byte-identical.
     for (const benign of [
       'Basic authentication failed',
@@ -988,12 +1086,17 @@ describe('daemon-status-export', () => {
       'OAuth login failed: response=401',
       'oauth token refresh failed, response=invalid_grant',
       'workspace digest mismatch: response=409',
-      // The authority governs ENV names (`NAME=value`). A colon-form prose key
-      // is a count or a path, not an env credential, and must stay intact.
-      'pass: 12',
-      'pat: 3',
-      'AUTH_SOCK: /tmp/daemon.sock',
-      'AUTH_CONFIG: /etc/daemon/config',
+      // Names the authority does NOT mark secret stay readable in every
+      // spelling: a plural credential word is not a whole segment, and
+      // `AUTH`/`KEY` only qualify at the END of the name.
+      'TOKENS_LIMIT=100000',
+      'CREDENTIALS_SUPPORTED=2',
+      'TOKENS_LIMIT: 100000',
+      'SORT_KEY_PREFIX=partition42',
+      'SORT_KEY_PREFIX: partition42',
+      'MY_APP_TOKENIZER: foo',
+      'SESSION_TOKENS_LIMIT=100000',
+      'MY_APP_AUTHS=2',
     ]) {
       expect(redactDiagnosticText(benign)).toBe(benign);
     }
