@@ -831,6 +831,28 @@ endpoint that is not public. See the
 [English design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.md)
 and [Chinese design](../../docs/design/2026-12-02-managed-harness-pull-remove-push.zh-CN.md).
 
+Under the same Micrometer configuration, Action parking lifecycle events and
+acknowledged suspension deltas reported over `/internal/managed-harness-work/v1/poll`
+are exported as counters and timers: `managed.action_park.parks`,
+`managed.action_park.cas_refusals` (tagged by `reason`: `delayed_delivery`,
+`race`), `managed.action_park.unparks` and `managed.action_park.duration`
+(tagged by `reason`: `decision`, `approval_change`, `background_stage`,
+`cancel`, `expiry`), the three-way reopen latency split
+`managed.action_park.reopen.dispatch_sweep` (tagged by `reason`),
+`managed.action_park.reopen.cold_open_store` (plus `cold_open_total`), and
+`managed.action_park.reopen.recovery_driver_start`, as well as Harness
+suspension counters (`managed.harness.suspension.*`,
+`managed.harness.cold_opens`, and `managed.harness.action_park.refusals` tagged
+by `reason`). Each Java instance records only the events and acknowledged poll
+deltas it handles, so aggregate them across instances with `sum`. Because
+`dispatch_sweep` and `expiry` unparks/durations rely on bounded per-instance
+tracking maps, turns claimed on a different replica (or after a restart) skip
+those samples rather than misattributing them, while DB-driven
+`unparks`/`duration` (`decision`, `approval_change`, `background_stage`,
+`cancel`) and Harness reopen samples remain complete. In listener-less pull mode,
+the Harness also writes its cumulative `suspension` snapshot to
+`hosted-harness-health.json`.
+
 ## Managed automation (H6)
 
 The control plane runs the H6 automation runtime for `persistent`

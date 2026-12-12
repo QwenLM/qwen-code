@@ -14,6 +14,7 @@ import { Storage } from '../config/storage.js';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
 import {
   resolveSessionScanner,
+  resetSessionScannerCacheForTesting,
   setSessionScannerSpawnForTesting,
   type SessionScannerSpawn,
 } from './session-scanner.js';
@@ -36,6 +37,7 @@ import {
 import { setPersistedTranscriptIndexBodyDecodeHookForTest } from './session-transcript-index-cache.js';
 import {
   buildProjectionUuidBloom,
+  clearTurnProjectionCache,
   decodeProjectionUuidBloom,
   encodeProjectionUuidBloom,
   parsePersistedTurnHookProjection,
@@ -129,6 +131,7 @@ describe('session-transcript-turn-projection', () => {
   afterEach(async () => {
     setPersistedTranscriptIndexBodyDecodeHookForTest(undefined);
     setSessionScannerSpawnForTesting(undefined);
+    resetSessionScannerCacheForTesting();
     vi.unstubAllEnvs();
     resetSessionTranscriptIndexCacheForTest();
     if (prevRuntimeDir === undefined) {
@@ -1431,10 +1434,10 @@ describe('session-transcript-turn-projection', () => {
       proc.kill = () => true;
       queueMicrotask(() => {
         proc.stdout.write(
-          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true })}\n`,
+          `${JSON.stringify({ version: 1, bytesRead: Buffer.byteLength(deltaPayload), endsWithNewline: true, projection: 'compact-turn-v1' })}\n`,
         );
         proc.stdout.write(
-          `${baseSizeBeforeCrash}\t${Buffer.byteLength(crashLine1)}\t${crashLine1}\n`,
+          `0\t0\t${JSON.stringify([[baseSizeBeforeCrash, Buffer.byteLength(crashLine1), JSON.parse(crashLine1)]])}\n`,
         );
         proc.stdout.end();
         proc.stderr.end();
@@ -1627,4 +1630,59 @@ describe('session-transcript-turn-projection', () => {
       );
     }
   });
+
+  it.skipIf(!resolveSessionScanner())(
+    'keeps the #19341 large-delta dense fallback when no scanner helper resolves',
+    async () => {
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+      await writeLines([
+        makeRecord({
+          uuid: 'u1',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'base prompt' }] },
+        }),
+      ]);
+      const reader = newTrustedReader();
+      const events: TurnProjectionModeEvent[] = [];
+      setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+        events.push(event),
+      );
+      const basePage = await reader.readTurnIndexPage(SESSION_ID);
+      expect(basePage.totalTurns).toBe(1);
+      expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+      const baseSize = (await fs.stat(filePath)).size;
+
+      // Released x64-darwin / x64-win32 builds ship no scanner binary: the
+      // large-delta rule must still steer a dominating delta to dense rebuild
+      // instead of the memory-holding JS extension path.
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', path.join(tmpDir, 'missing-scanner'));
+      resetSessionScannerCacheForTesting();
+      clearTurnProjectionCache();
+      clearSessionTranscriptIndexCacheEntriesForTest();
+
+      await appendLines(
+        Array.from({ length: 40 }, (_, i) =>
+          makeRecord({
+            uuid: `ld-${i}`,
+            parentUuid: i === 0 ? 'u1' : `ld-${i - 1}`,
+            type: 'assistant',
+            message: { role: 'model', parts: [{ text: 'z'.repeat(1024) }] },
+          }),
+        ),
+      );
+      const deltaBytes = (await fs.stat(filePath)).size - baseSize;
+      expect(deltaBytes).toBeGreaterThan(baseSize * 16);
+      events.length = 0;
+      const page = await reader.readTurnIndexPage(SESSION_ID);
+      expect(events.map((event) => event.mode)).toEqual(['fallback']);
+      expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1073741824');
+      expect(page).toEqual(
+        await newColdOracleReader().readTurnIndexPage(SESSION_ID),
+      );
+    },
+  );
 });

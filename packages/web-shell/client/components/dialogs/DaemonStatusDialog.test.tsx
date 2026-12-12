@@ -3888,6 +3888,7 @@ describe('DaemonStatusDialog', () => {
   it('renders DiskSpaceDiagnosticsCard, suppresses duplicate daemon_disk_* issues, copies diagnostics, and clears when fresher summary recovers', async () => {
     const GIB = 1024 ** 3;
     const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
@@ -3958,95 +3959,103 @@ describe('DaemonStatusDialog', () => {
         );
       });
     };
-    renderView(1);
 
-    const card = container.querySelector('[data-daemon-disk-card]');
-    expect(card).not.toBeNull();
-    expect(card!.getAttribute('data-level')).toBe('critical');
-    expect(card!.textContent).toContain('磁盘空间诊断');
-    expect(card!.textContent).toContain('/home/dev/.qwen');
-    expect(card!.textContent).toContain('420 MB');
-    expect(card!.textContent).toContain('< 5.0 GB / < 1.0 GB');
-    // Raw English issue row is suppressed while the localized card accounts for it.
-    expect(container.textContent).not.toContain(
-      'Disk space critically low on /home/dev',
-    );
-    // Toolbar badge reflects critical error status and Runtime card shows Disk space row.
-    expect(
-      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
-    ).toContain('错误');
-    expect(container.textContent).toContain('磁盘空间');
-    expect(container.textContent).toContain('危急（剩余 420 MB）');
+    try {
+      renderView(1);
 
-    // Copy diagnostics copies plain text summary.
-    const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('复制诊断信息'),
-    );
-    expect(copyBtn).not.toBeNull();
-    await act(async () => {
-      copyBtn!.click();
-      await Promise.resolve();
-    });
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0]?.[0]).toContain(
-      'Daemon disk space diagnostics (critical)',
-    );
+      const card = container.querySelector('[data-daemon-disk-card]');
+      expect(card).not.toBeNull();
+      expect(card!.getAttribute('data-level')).toBe('critical');
+      expect(card!.textContent).toContain('磁盘空间诊断');
+      expect(card!.textContent).toContain('/home/dev/.qwen');
+      expect(card!.textContent).toContain('420 MB');
+      expect(card!.textContent).toContain('< 5.0 GB / < 1.0 GB');
+      // Raw English issue row is suppressed while the localized card accounts for it.
+      expect(container.textContent).not.toContain(
+        'Disk space critically low on /home/dev',
+      );
+      // Toolbar badge reflects critical error status and Runtime card shows Disk space row.
+      expect(
+        container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+      ).toContain('错误');
+      expect(container.textContent).toContain('磁盘空间');
+      expect(container.textContent).toContain('危急（剩余 420 MB）');
 
-    // Fresher summary recovery clears card, stale full issue, and toolbar Error badge.
-    fullState = {
-      report: {
-        ...fullReport,
-        generatedAt: '2026-12-10T08:00:00.000Z',
-        status: 'error',
-        issues: [
-          {
-            code: 'daemon_disk_critical',
-            severity: 'error',
-            message: 'Disk space critically low on /home/dev (420 MB free).',
-          },
-        ],
-        runtime: {
-          ...fullReport.runtime,
-          diskSpace: criticalDisk,
-        },
-      },
-      loading: false,
-      error: undefined,
-    };
-    summaryState = {
-      report: {
-        ...summaryReport,
-        generatedAt: '2026-12-10T08:01:00.000Z',
-        status: 'ok',
-        issues: [],
-        runtime: {
-          ...summaryReport.runtime,
-          diskSpace: {
-            ...criticalDisk,
-            level: 'ok',
-            mounts: [
-              {
-                ...criticalDisk.mounts[0]!,
-                level: 'ok',
-                reason: null,
-                freeBytes: 25 * GIB,
-                freeRatio: 25 / 200,
-              },
-            ],
+      // Copy diagnostics copies plain text summary.
+      const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('复制诊断信息'),
+      );
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0]?.[0]).toContain(
+        'Daemon disk space diagnostics (critical)',
+      );
+
+      // Fresher summary recovery clears card, stale full issue, and toolbar Error badge.
+      fullState = {
+        report: {
+          ...fullReport,
+          generatedAt: '2026-12-10T08:00:00.000Z',
+          status: 'error',
+          issues: [
+            {
+              code: 'daemon_disk_critical',
+              severity: 'error',
+              message: 'Disk space critically low on /home/dev (420 MB free).',
+            },
+          ],
+          runtime: {
+            ...fullReport.runtime,
+            diskSpace: criticalDisk,
           },
         },
-      },
-      loading: false,
-      error: undefined,
-    };
-    renderView(2);
-    expect(container.querySelector('[data-daemon-disk-card]')).toBeNull();
-    expect(container.textContent).not.toContain(
-      'Disk space critically low on /home/dev',
-    );
-    expect(
-      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
-    ).toContain('正常');
+        loading: false,
+        error: undefined,
+      };
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-10T08:01:00.000Z',
+          status: 'ok',
+          issues: [],
+          runtime: {
+            ...summaryReport.runtime,
+            diskSpace: {
+              ...criticalDisk,
+              level: 'ok',
+              mounts: [
+                {
+                  ...criticalDisk.mounts[0]!,
+                  level: 'ok',
+                  reason: null,
+                  freeBytes: 25 * GIB,
+                  freeRatio: 25 / 200,
+                },
+              ],
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      renderView(2);
+      expect(container.querySelector('[data-daemon-disk-card]')).toBeNull();
+      expect(container.textContent).not.toContain(
+        'Disk space critically low on /home/dev',
+      );
+      expect(
+        container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+      ).toContain('正常');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
   });
 
   it('renders Memory & pressure card with pressure levels, child coverage, child heap peaks, and budget policy', () => {

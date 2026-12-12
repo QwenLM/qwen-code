@@ -93,6 +93,24 @@ export function formatPathTail(path: string, segments = 2): string {
   return parts.slice(-segments).join('/');
 }
 
+/**
+ * Shared summary-vs-full freshness arbitration for the dialog's overload
+ * source and the clipboard export, so the two surfaces cannot drift apart.
+ * Strictly newer valid timestamps win. Ties and unparseable timestamps keep
+ * the live summary unless its poll errored, in which case the full report is
+ * the last coherent reading on screen.
+ */
+export function isFullReportFresher(
+  summaryTs: number,
+  fullTs: number,
+  summaryErrored: boolean,
+): boolean {
+  const bothValid = Number.isFinite(summaryTs) && Number.isFinite(fullTs);
+  if (bothValid && fullTs > summaryTs) return true;
+  if (bothValid && summaryTs > fullTs) return false;
+  return summaryErrored;
+}
+
 export function resolveRelativeAnchorMs(
   epochMs: number,
   generatedAt?: string,
