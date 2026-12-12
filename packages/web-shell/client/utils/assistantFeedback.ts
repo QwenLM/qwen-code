@@ -180,11 +180,12 @@ function keepMostRecentSessions(
 
 function recordEditRevisions(
   edited: ReadonlyArray<{ sessionId: string; turnId: string }>,
+  intended: AssistantFeedbackStore,
   kept: AssistantFeedbackStore,
 ): void {
   for (const { sessionId, turnId } of edited) {
     // Capacity eviction retains the revision for the snapshot restored later.
-    if (!kept[sessionId]) continue;
+    if (intended[sessionId] && !kept[sessionId]) continue;
     const key = editRevisionKey(sessionId, turnId);
     editRevisions.set(key, (editRevisions.get(key) ?? 0) + 1);
   }
@@ -268,7 +269,7 @@ export function writeAssistantFeedbackStore(
   }
   // Revisions only advance for persisted edits; a failed write leaves disk
   // unchanged, so bumping them would retire other panes' queued edits.
-  if (persisted) recordEditRevisions(edited, kept);
+  if (persisted) recordEditRevisions(edited, store, kept);
   // Snapshots must track the intended state of every session whose content is
   // not on disk after this attempt — a session evicted at the cap, or one a
   // failed write left on disk with stale content (a cleared rating a sibling
@@ -282,6 +283,8 @@ export function writeAssistantFeedbackStore(
     const intended = store[sessionId] ?? {};
     const landed = onDisk[sessionId];
     if (JSON.stringify(landed ?? {}) !== JSON.stringify(intended)) {
+      // Evicting a stale disk copy must not undo a sibling's failed clear.
+      if (!touched.has(sessionId) && prunedSessions.has(sessionId)) continue;
       prunedSessions.set(sessionId, { ...intended });
     } else if (touched.has(sessionId)) {
       // Only this write's own sessions may forget a snapshot on landing; an

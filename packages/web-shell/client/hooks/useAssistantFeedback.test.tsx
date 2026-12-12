@@ -444,6 +444,56 @@ describe('useAssistantFeedback through the answer footer', () => {
     }
   });
 
+  it('retires a failed edit when a sibling clears the last rating', () => {
+    writeAssistantFeedbackStore({ other: { turn: 'up' } });
+    mountPair('shared-session', 'shared-session');
+    try {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+        throw new Error('quota exceeded');
+      });
+      rateInPane('first', 'Not satisfied');
+      rateInPane('second', 'Not satisfied');
+      renderPairTurns('turn-a', 'turn-a');
+      rateInPane('second', 'Not satisfied');
+      renderPairTurns('turn-c', 'turn-b');
+      rateInPane('second', 'Not satisfied');
+      expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
+      rateInPane('first', 'Satisfied');
+      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+        'turn-c': 'up',
+      });
+    } finally {
+      unmount();
+    }
+  });
+
+  it('keeps a failed clear when an unrelated write evicts the session', () => {
+    const stored: AssistantFeedbackStore = {
+      'shared-session': { 'turn-a': 'up' },
+    };
+    for (let i = 1; i < MAX_ASSISTANT_FEEDBACK_SESSIONS; i++)
+      stored['session-' + i] = { turn: 'up' };
+    writeAssistantFeedbackStore(stored);
+    mountPair('shared-session', 'shared-session');
+    try {
+      vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+        throw new Error('quota exceeded');
+      });
+      rateInPane('first', 'Satisfied');
+      writeAssistantFeedbackStore(
+        { ...readAssistantFeedbackStore(), other: { turn: 'up' } },
+        [{ sessionId: 'other', turnId: 'turn' }],
+      );
+      expect(readAssistantFeedbackStore()['shared-session']).toBeUndefined();
+      rateInPane('second', 'Satisfied');
+      expect(readAssistantFeedbackStore()['shared-session']).toEqual({
+        'turn-b': 'up',
+      });
+    } finally {
+      unmount();
+    }
+  });
+
   it('does not retire a queued edit when a sibling restores an evicted session', () => {
     const stored: AssistantFeedbackStore = {
       'shared-session': { 'turn-a': 'up' },
