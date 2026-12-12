@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
+import fs, { promises as fsPromises } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -96,7 +96,7 @@ describe('persisted session recency cache invalidation', () => {
 
   it('evicts only the named recency entry and incrementally refreshes its transcript', async () => {
     const h = setup(initialSnapshot());
-    const lstat = vi.spyOn(fs, 'lstatSync');
+    const lstat = vi.spyOn(fsPromises, 'lstat');
     await h.lookup();
 
     h.emit('s-0.recency.json');
@@ -114,6 +114,31 @@ describe('persisted session recency cache invalidation', () => {
     expect([...h.refreshFiles.mock.calls[0]![0]]).toEqual(['s-1.jsonl']);
     expect(h.loader).toHaveBeenCalledOnce();
     expect(lstat.mock.calls.every(([file]) => file !== h.tempDir)).toBe(true);
+  });
+
+  it('evicts on a transcript event even inside an armed echo window', async () => {
+    const initial = initialSnapshot();
+    initial.recencyBySessionId = new Map([
+      [
+        's-1',
+        {
+          value: '2026-06-01T00:01:00.000Z',
+          persisted: true,
+          ignoreSidecarEchoUntil: Date.now() + 5_000,
+        },
+      ],
+    ]);
+    const h = setup(initial);
+    await h.lookup();
+    await new Promise((resolve) => setTimeout(resolve, 70));
+    const version = (await h.cache.peekFreshVersion(SCOPE, h.tempDir))
+      ?.sidecarVersion;
+    expect(version).toBeDefined();
+    h.emit('s-1.jsonl');
+    expect(initial.recencyBySessionId?.has('s-1')).toBe(false);
+    expect(
+      (await h.cache.peekFreshVersion(SCOPE, h.tempDir))?.sidecarVersion,
+    ).not.toBe(version);
   });
 
   it('suppresses only an active recency self-write echo', async () => {
@@ -192,6 +217,19 @@ describe('persisted session recency cache invalidation', () => {
     expect(initial.recencyBySessionId.has('aA-1')).toBe(false);
     expect(initial.recencyBySessionId.has('aa-1')).toBe(false);
     expect(initial.recencyBySessionId.has('other')).toBe(true);
+    expect(inFlight.epoch).toBe(1);
+  });
+
+  it('reconcile evicts the named recency entry and bumps its in-flight epoch', async () => {
+    const initial = initialSnapshot();
+    const inFlight = { count: 1, epoch: 0 };
+    initial.recencyInFlight = new Map([['s-0', inFlight]]);
+    const h = setup(initial);
+    await h.lookup();
+
+    h.cache.reconcile(SCOPE, { sessionIds: ['s-0'] });
+    expect(initial.recencyBySessionId?.has('s-0')).toBe(false);
+    expect(initial.recencyBySessionId?.has('s-1')).toBe(true);
     expect(inFlight.epoch).toBe(1);
   });
 });

@@ -80,7 +80,7 @@ watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 
 
 ## 验收标准
 
-- `getSessionRecencyAt()` 不再同步读取 recency sidecar。
+- `getSessionRecencyAt()` 在命中路径异步读取 sidecar；fallback 初始化（`initializeSessionRecency`）按设计保留同步读写，因此对尚无 `.recency.json` 的会话，第一条写使能请求仍会在 daemon 主线程做一次同步 sidecar 读写。
 - 非 live recency enrichment 在快照项未失效前的热请求不调用 `getSessionRecencyAt()`。
 - recency-only 事件不触发工作区全扫；transcript 变化不能遗留旧缓存项。
 - live、只读、abort、软链、非常规文件、大小上限和 schema 行为都有聚焦测试。
@@ -91,7 +91,7 @@ watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 
 
 本机 Linux、Node v26.14.0，测量时没有并行构建或测试负载。两臂各自在随机回环端口启动隔离 daemon，使用等价夹具：2,048 份合法 UUID transcript 和 2,048 份预先存在的 recency sidecar。修改前臂使用编辑前构建的原始 `d891a1c91653f89ce7da67c9e3048bbf37442958` bundle（其涉及的 4 个 recency/session-list 生产文件与合入后的 `95cc58ece57f` main 逐字节一致）；修改后臂使用改用有界 4-op `handle.read(...)` 后的最终本地 `build && typecheck && bundle` 产物。
 
-先以单行默认请求预热目录并触及一条 recency；计时冷请求使用 `sortBy=recencyAt&size=100`，对应 2,047 个未缓存候选项。随后 5 次请求测量热中位数。测试专用 preload 在每个 daemon 内采样 1 ms timer 的真实延迟，分别覆盖单个冷、热窗口；信号快照包含请求工作以及窗口内其他 daemon 活动。修改后独立复测两轮以验证稳定性：
+先以单行默认请求预热目录并触及一条 recency；计时冷请求使用 `sortBy=recencyAt&size=100`，对应 2,047 个未缓存候选项。夹具预建了全部 `.recency.json`，故同步 fallback 初始化成本（见验收标准）在结构上不在这些测量之内。随后 5 次请求测量热中位数。测试专用 preload 在每个 daemon 内采样 1 ms timer 的真实延迟，分别覆盖单个冷、热窗口；信号快照包含请求工作以及窗口内其他 daemon 活动。修改后独立复测两轮以验证稳定性：
 
 | 指标                    | 修改前（`d891`） | 修改后（第 1 轮） | 修改后（第 2 轮） | 变化（第 1 轮 / 第 2 轮） |
 | ----------------------- | ---------------: | ----------------: | ----------------: | ------------------------: |

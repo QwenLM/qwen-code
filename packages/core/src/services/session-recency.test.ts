@@ -16,6 +16,7 @@ import {
   recordSessionRecency,
   sessionRecencyPath,
 } from './session-recency.js';
+import * as recencyModule from './session-recency.js';
 import { SessionService } from './sessionService.js';
 import { Storage } from '../config/storage.js';
 
@@ -183,6 +184,61 @@ describe('session recency', () => {
       await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
     } finally {
       fs.closeSync(pipe);
+    }
+  });
+
+  it('settles quickly on a writer-less FIFO (non-blocking open)', async () => {
+    if (process.platform === 'win32') return;
+    fs.rmSync(file, { force: true });
+    execFileSync('mkfifo', [file]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const outcome = await Promise.race([
+        readSessionRecencyAsync(file).then(() => 'settled'),
+        new Promise<string>((resolve) => {
+          timer = setTimeout(() => resolve('hung'), 1_500);
+        }),
+      ]);
+      expect(outcome).toBe('settled');
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
+
+  it('assembles a successful read across multiple handle.read chunks', async () => {
+    const raw = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: 'x'.repeat(120),
+    });
+    fs.writeFileSync(file, raw);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          vi.spyOn(handle, 'read').mockImplementation((async (opts: {
+            buffer: Buffer;
+            offset: number;
+            length: number;
+            position: number;
+          }) => {
+            const chunk = Math.min(10, opts.length);
+            const slice = Buffer.from(raw).subarray(
+              opts.position,
+              opts.position + chunk,
+            );
+            slice.copy(opts.buffer, opts.offset);
+            return { bytesRead: slice.length, buffer: opts.buffer };
+          }) as unknown as typeof handle.read);
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBe(PROMPT);
+    } finally {
+      open.mockRestore();
     }
   });
 
@@ -361,26 +417,19 @@ describe('session recency', () => {
     const reason = new Error('stop during stalled read');
     const realOpen = fs.promises.open.bind(fs.promises);
     let close: ReturnType<typeof vi.spyOn> | undefined;
-    let readSignal: AbortSignal | undefined;
+    let readStarted = false;
     const open = vi
       .spyOn(fs.promises, 'open')
       .mockImplementationOnce(
         async (...args: Parameters<typeof fs.promises.open>) => {
           const handle = await realOpen(...args);
           close = vi.spyOn(handle, 'close');
-          vi.spyOn(handle, 'read').mockImplementation(
-            ((opts: { signal?: AbortSignal }) =>
-              new Promise<{ bytesRead: number; buffer: Buffer }>(
-                (_resolve, reject) => {
-                  readSignal = opts.signal;
-                  opts.signal?.addEventListener(
-                    'abort',
-                    () => reject(opts.signal?.reason),
-                    { once: true },
-                  );
-                },
-              )) as unknown as typeof handle.read,
-          );
+          // A wedged read that never settles and ignores any signal: only the
+          // reader's own abort race can reject before the I/O lands.
+          vi.spyOn(handle, 'read').mockImplementation((() => {
+            readStarted = true;
+            return new Promise<{ bytesRead: number; buffer: Buffer }>(() => {});
+          }) as unknown as typeof handle.read);
           return handle;
         },
       );
@@ -388,10 +437,8 @@ describe('session recency', () => {
       const pending = readSessionRecencyAsync(file, {
         signal: controller.signal,
       });
-      await vi.waitFor(() => expect(readSignal).toBeDefined());
-      expect(readSignal).toBe(controller.signal);
+      await vi.waitFor(() => expect(readStarted).toBe(true));
       controller.abort(reason);
-      // Rejects via the forwarded signal before the stalled read ever resolves.
       await expect(pending).rejects.toBe(reason);
       expect(close).toHaveBeenCalledOnce();
     } finally {
@@ -485,7 +532,7 @@ describe('session recency', () => {
       service.getSessionRecencyAt(SESSION_ID, 'active', { onSidecarWrite }),
     ).resolves.toBe(PROMPT);
     expect(onSidecarWrite).toHaveBeenCalledOnce();
-    const syncRead = vi.spyOn(service, 'readSessionRecencyAt');
+    const syncRead = vi.spyOn(recencyModule, 'readSessionRecency');
     await expect(
       service.getSessionRecencyAt(SESSION_ID, 'active', { onSidecarWrite }),
     ).resolves.toBe(PROMPT);

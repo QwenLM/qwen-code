@@ -80,7 +80,7 @@ Only a resolver whose fallback initialization actually returns a readable sideca
 
 ## Acceptance criteria
 
-- No synchronous recency sidecar read remains in `getSessionRecencyAt()`.
+- `getSessionRecencyAt()` reads the sidecar asynchronously on the lookup path; fallback initialization (`initializeSessionRecency`) keeps its synchronous read and write by design, so the first write-enabled request against sessions with no `.recency.json` still performs a synchronous sidecar read/write on the daemon main thread.
 - Warm non-live recency enrichment performs no `getSessionRecencyAt()` calls until the relevant snapshot entry is invalidated.
 - Recency-only events never trigger a full workspace rescan; transcript changes cannot leave a stale entry behind.
 - Live, read-only, abort, symlink, non-regular-file, size-limit, and schema behavior is covered by focused tests.
@@ -91,7 +91,7 @@ Only a resolver whose fallback initialization actually returns a readable sideca
 
 Measured on this Linux host with Node v26.14.0 and no concurrent build/test workload. Each arm ran an isolated daemon on a random loopback port against an equivalent fixture of 2,048 valid UUID transcripts and 2,048 pre-existing recency sidecars. The before arm was the unmodified `d891a1c91653f89ce7da67c9e3048bbf37442958` bundle built before editing (whose four recency/session-list production files are byte-identical to the merged `95cc58ece57f` main); the after arm was the final local `build && typecheck && bundle` output with bounded 4-op `handle.read(...)`.
 
-A one-row default request first warmed the catalog and touched one recency entry. The timed cold request used `sortBy=recencyAt&size=100`, so it exercised 2,047 uncached candidates. Five subsequent requests measured the warm median. A test-only preload sampled the actual delay of a 1 ms timer inside each daemon for one cold and one warm window; the signal snapshot covered request work plus any daemon activity in that window. Two independent after trials were run for repeatability:
+A one-row default request first warmed the catalog and touched one recency entry. The timed cold request used `sortBy=recencyAt&size=100`, so it exercised 2,047 uncached candidates. The fixture pre-creates every `.recency.json`, so the synchronous fallback-initialization cost (see Acceptance criteria) is structurally outside these measurements. Five subsequent requests measured the warm median. A test-only preload sampled the actual delay of a 1 ms timer inside each daemon for one cold and one warm window; the signal snapshot covered request work plus any daemon activity in that window. Two independent after trials were run for repeatability:
 
 | Metric                                | Before (`d891`) | After (Trial 1) | After (Trial 2) | Change (Trial 1 / Trial 2) |
 | ------------------------------------- | --------------: | --------------: | --------------: | -------------------------: |

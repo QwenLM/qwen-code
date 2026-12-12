@@ -3748,11 +3748,15 @@ export class SessionService {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
     const file = sessionRecencyPath(this.getChatsDirForState(state), sessionId);
     const existing = await readSessionRecencyAsync(file, options);
-    if (existing !== undefined) return existing;
+    if (existing !== undefined) {
+      options.onSidecarRead?.();
+      return existing;
+    }
     const item = await this.getSessionListItem(sessionId, state);
     options.signal?.throwIfAborted();
     if (!item) return undefined;
-    const { onSidecarWrite, ...opts } = options;
+    const { onSidecarWrite, onSidecarRead, ...opts } = options;
+    void onSidecarRead;
     const prompt = await this.getLastUserPromptAt(sessionId, state, opts);
     options.signal?.throwIfAborted();
     const time = Math.max(

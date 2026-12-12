@@ -23,6 +23,8 @@ interface SessionRecency {
 export interface SessionRecencyReadOptions {
   signal?: AbortSignal;
   allowSidecarWrite?: boolean;
+  /** Called when the lookup path reads an existing, valid sidecar. */
+  onSidecarRead?: () => void;
   /** Called only when fallback initialization returns a readable sidecar. */
   onSidecarWrite?: () => void;
 }
@@ -85,12 +87,27 @@ export async function readSessionRecencyAsync(
   filePath: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<string | undefined> {
+  signal?.throwIfAborted();
   let handle: FileHandle | undefined;
-  try {
-    signal?.throwIfAborted();
+  let closed = false;
+  const closeHandle = () => {
+    if (handle !== undefined && !closed) {
+      closed = true;
+      handle.close().catch(() => {
+        // A close failure cannot make already validated data unsafe to return.
+      });
+    }
+  };
+  // Node's FileHandle.read does not honour an AbortSignal, so race the whole
+  // operation against the signal and close the handle on abort to release the
+  // libuv threadpool slot promptly. The abandoned read's rejection is swallowed.
+  const work = (async () => {
     handle = await openNoFollow(filePath, { nonBlocking: true });
+    if (signal?.aborted) {
+      closeHandle();
+      signal.throwIfAborted();
+    }
     const stat = await handle.stat();
-    signal?.throwIfAborted();
     if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_RECENCY_BYTES)
       return undefined;
     const buffer = Buffer.allocUnsafe(MAX_RECENCY_BYTES + 1);
@@ -101,24 +118,39 @@ export async function readSessionRecencyAsync(
         offset: totalRead,
         length: buffer.length - totalRead,
         position: totalRead,
-        ...(signal ? { signal } : {}),
       });
-      signal?.throwIfAborted();
+      if (signal?.aborted) {
+        closeHandle();
+        signal.throwIfAborted();
+      }
       if (bytesRead === 0) break;
       totalRead += bytesRead;
       if (totalRead === stat.size) break;
     }
     if (totalRead === 0 || totalRead > MAX_RECENCY_BYTES) return undefined;
-    const recency = parseRecency(buffer.toString('utf8', 0, totalRead));
-    signal?.throwIfAborted();
-    return recency?.recencyAt;
+    return parseRecency(buffer.toString('utf8', 0, totalRead))?.recencyAt;
+  })();
+  work.catch(() => {
+    // Swallow the abandoned operation's rejection after an abort/close.
+  });
+  let onAbort: (() => void) | undefined;
+  const abortPromise = signal
+    ? new Promise<never>((_resolve, reject) => {
+        onAbort = () => {
+          closeHandle();
+          reject(signal?.reason);
+        };
+        signal.addEventListener('abort', onAbort, { once: true });
+      })
+    : null;
+  try {
+    return await (abortPromise ? Promise.race([work, abortPromise]) : work);
   } catch {
     if (signal?.aborted) signal.throwIfAborted();
     return undefined;
   } finally {
-    await handle?.close().catch(() => {
-      // A close failure cannot make already validated data unsafe to return.
-    });
+    if (onAbort && signal) signal.removeEventListener('abort', onAbort);
+    closeHandle();
   }
 }
 

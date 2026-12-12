@@ -66,10 +66,6 @@ function bridgeFor(live: Array<Record<string, unknown>>): {
     list,
     bridge: {
       listWorkspaceSessions: list,
-      getSessionWorkspaceCwd: vi.fn((id: string) =>
-        id === id ? workspaceCwd : undefined,
-      ),
-      getSessionSourceIdentity: vi.fn(() => ({ sourceType: 'default' })),
     } as unknown as AcpSessionBridge,
   };
 }
@@ -412,10 +408,15 @@ describe('session recency async cache', () => {
     await persist(row);
     const { bridge } = bridgeFor([]);
     const fresh = summary(15).createdAt;
+    let calls = 0;
     const read = vi
       .spyOn(SessionService.prototype, 'getSessionRecencyAt')
-      .mockResolvedValueOnce(undefined)
-      .mockResolvedValueOnce(fresh);
+      .mockImplementation(async (_id, _state, opts) => {
+        calls += 1;
+        if (calls === 1) return undefined;
+        opts?.onSidecarRead?.();
+        return fresh;
+      });
     const options = { sortBy: 'recencyAt' as const, size: 10 };
 
     const first = await listWorkspaceSessionsForResponse(
@@ -443,5 +444,73 @@ describe('session recency async cache', () => {
     );
     expect(third.sessions[0]?.recencyAt).toBe(fresh);
     expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it.skipIf(process.platform === 'darwin')(
+    'reuses recency cache on default-sort warm requests',
+    async () => {
+      const rows = [summary(1), summary(2)];
+      await Promise.all(rows.map((row) => persist(row)));
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      for (const row of rows) {
+        await fs.writeFile(
+          path.join(chats, `${row.sessionId}.recency.json`),
+          JSON.stringify({ version: 1, recencyAt: row.createdAt }),
+        );
+      }
+      let emit = (_filename: string) => {};
+      vi.spyOn(fsSync, 'watch').mockImplementation(((...args: unknown[]) => {
+        const listener = args[2] as fsSync.WatchListener<string>;
+        emit = (filename) => listener('rename', filename);
+        return {
+          on: vi.fn(),
+          close: vi.fn(),
+        } as unknown as fsSync.FSWatcher;
+      }) as typeof fsSync.watch);
+      const { bridge } = bridgeFor([]);
+      const read = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
+      const options = { size: 10 };
+
+      await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
+        runtimeBaseDir,
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+
+      await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
+        runtimeBaseDir,
+      });
+      expect(read).toHaveBeenCalledTimes(2);
+
+      emit(`${rows[0]!.sessionId}.recency.json`);
+      await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
+        runtimeBaseDir,
+      });
+      expect(read).toHaveBeenCalledTimes(3);
+    },
+  );
+
+  it('does not cache a write-enabled result whose initialization failed', async () => {
+    const row = summary(1);
+    await persist(row);
+    const { bridge } = bridgeFor([]);
+    const init = vi
+      .spyOn(SessionService.prototype, 'initializeSessionRecencyAt')
+      .mockReturnValue(undefined);
+    const read = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
+    const options = { sortBy: 'recencyAt' as const, size: 10 };
+
+    await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
+      runtimeBaseDir,
+    });
+    expect(read).toHaveBeenCalledOnce();
+
+    await listWorkspaceSessionsForResponse(bridge, workspaceCwd, options, {
+      runtimeBaseDir,
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    init.mockRestore();
   });
 });
