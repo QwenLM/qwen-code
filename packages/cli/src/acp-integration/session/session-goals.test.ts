@@ -21,6 +21,7 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   mockConfirmingTool,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -241,6 +242,9 @@ describe('Session', () => {
     );
 
     it('revokes approval when Plan mode begins during runtime loading', async () => {
+      // The shared loop's client also loads the Goal runtime each round, so
+      // the third load below is the tool's, not the settlement's.
+      pinLegacyLoop();
       useRealApprovalState();
       vi.mocked(mockConfig.getGoalRuntimeReady)
         .mockReset()
@@ -327,6 +331,7 @@ describe('Session', () => {
     });
 
     it('applies an approved proposal when a sibling permission is rejected', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(
@@ -435,6 +440,7 @@ describe('Session', () => {
     });
 
     it('does not apply after cancellation while the Goal runtime loads', async () => {
+      pinLegacyLoop();
       let finishRuntimeLoad!: () => void;
       const runtimeLoad = new Promise<core.GoalRuntime>((resolve) => {
         finishRuntimeLoad = () =>
@@ -598,6 +604,7 @@ describe('Session', () => {
     });
 
     it('holds a cancelled Goal when pause persistence fails, then permits a user pause and resume', async () => {
+      pinLegacyLoop();
       const goal = {
         goalId: 'approved-goal',
         revision: 1,
@@ -884,6 +891,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a guard continuation stops on an unreliable queue drain', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: DaemonTodoStopGuard;
       };

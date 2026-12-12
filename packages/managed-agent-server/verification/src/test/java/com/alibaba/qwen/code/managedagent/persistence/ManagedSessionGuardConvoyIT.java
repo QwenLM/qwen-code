@@ -869,7 +869,8 @@ class ManagedSessionGuardConvoyIT {
      */
     @Test
     void ordinaryAuthorizationLocksTheSessionRootBeforeTheHead() throws Exception {
-        assertNoDeadlockAgainstOrdinaryWriter("SELECT phase FROM ma_session_head WHERE phase <> 'OPEN'",
+        assertNoDeadlockAgainstOrdinaryWriter("SELECT " + ManagedSchemaProjection.SESSION_HEAD.columns()
+                        + " FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ? FOR UPDATE",
                 (store, grant) -> {
                     store.authorizeOrdinary(TENANT, "victim", TOKEN,
                             new AuthorizeLifecycleRequest(WORKSPACE, "writer-victim", grant.writerGeneration()));

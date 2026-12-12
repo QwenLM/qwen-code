@@ -529,6 +529,26 @@ describe('ToolRegistry', () => {
       expect(toolRegistry.getTool('eager')).toBeUndefined();
     });
 
+    it('unregisters an unwarmed lazy factory and clears deferred state', async () => {
+      toolRegistry.registerPermissionDeferredFactory('lazy_tool', async () =>
+        deferred('lazy_tool'),
+      );
+      toolRegistry.revealDeferredTool('lazy_tool');
+      expect(toolRegistry.getAllToolNames()).toContain('lazy_tool');
+      expect(toolRegistry.isDeferredToolRevealed('lazy_tool')).toBe(true);
+
+      toolRegistry.unregisterTool('lazy_tool');
+
+      expect(toolRegistry.getAllToolNames()).not.toContain('lazy_tool');
+      expect(await toolRegistry.ensureTool('lazy_tool')).toBeUndefined();
+      expect(toolRegistry.isDeferredToolRevealed('lazy_tool')).toBe(false);
+
+      // Re-registering a non-deferred tool under the same name must not inherit
+      // the removed entry's permissionDeferred flag.
+      register(toolRegistry, 'lazy_tool');
+      expect(toolRegistry.isDeferredAndHidden('lazy_tool')).toBe(false);
+    });
+
     it('renames an MCP tool whose name shadows a registered lazy factory', async () => {
       // The synthetic `structured_output` tool registers via `registerFactory`
       // (lazy). Without this guard, an MCP server discovering a tool named

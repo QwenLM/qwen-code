@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   compareHostedLatency,
+  HOSTED_TOOL_PREAMBLE,
+  HOSTED_TOOL_PREAMBLE_CHUNKS,
   validateHostedLatency,
   type HostedLatencyMeasurement,
 } from '../helpers/hosted-latency-baseline.js';
@@ -23,6 +25,7 @@ function fixture(): HostedLatencyMeasurement {
         warmRequestedMs: 10,
         runtimeReadyMs: 15_200,
         firstVisibleTextMs: 800,
+        toolPreambleFrames: null,
         turnCompleteMs: 900,
         acquireMs: null,
         executionStartMs: null,
@@ -35,7 +38,8 @@ function fixture(): HostedLatencyMeasurement {
         scenario: 'tool',
         warmRequestedMs: 10,
         runtimeReadyMs: 15_200,
-        firstVisibleTextMs: 16_000,
+        firstVisibleTextMs: 500,
+        toolPreambleFrames: [...HOSTED_TOOL_PREAMBLE_CHUNKS],
         turnCompleteMs: 16_010,
         acquireMs: 15_210,
         executionStartMs: 15_220,
@@ -70,6 +74,12 @@ describe('Hosted latency baseline gate', () => {
     );
   });
 
+  it('rejects a tool preamble projected as one commit-at-finish frame', () => {
+    const report = fixture();
+    report.samples[1].toolPreambleFrames = [HOSTED_TOOL_PREAMBLE];
+    expect(() => validateHostedLatency(report)).toThrow(/commit-at-finish/);
+  });
+
   it.each([
     ['missing scenario', (r: HostedLatencyMeasurement) => r.samples.pop()],
     [
@@ -98,6 +108,54 @@ describe('Hosted latency baseline gate', () => {
       'text before model output',
       (r: HostedLatencyMeasurement) => {
         r.samples[0].firstVisibleTextMs = 100;
+      },
+    ],
+    [
+      'tool preamble first observed at readiness',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].firstVisibleTextMs = r.samples[1].runtimeReadyMs;
+      },
+    ],
+    [
+      'tool preamble collapsed into one commit-shaped frame',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = [HOSTED_TOOL_PREAMBLE];
+      },
+    ],
+    [
+      'tool preamble frames out of order',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = [
+          ...r.samples[1].toolPreambleFrames!,
+        ].reverse();
+      },
+    ],
+    [
+      'tool preamble frames missing',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = null;
+      },
+    ],
+    [
+      'tool preamble frames include an empty frame',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = [HOSTED_TOOL_PREAMBLE, ''];
+      },
+    ],
+    [
+      'tool preamble split into three frames',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[1].toolPreambleFrames = [
+          'Preparing ',
+          'the Workspace ',
+          'file.',
+        ];
+      },
+    ],
+    [
+      'no-tool sample carries tool preamble frames',
+      (r: HostedLatencyMeasurement) => {
+        r.samples[0].toolPreambleFrames = ['unexpected'];
       },
     ],
     [

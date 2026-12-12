@@ -36,7 +36,7 @@ Phase 3B wires these existing host components into a single fail-closed local wo
 
 ### 3.1 `verify-pr-prepare.mjs --execution microvm`
 
-- `EXECUTION_MODES` expands to `['container', 'microvm', 'vm', 'host']`; omitted `--execution` stays `'container'`.
+- `EXECUTION_MODES` expands to `['container', 'bwrap', 'microvm', 'vm', 'host']`; omitted `--execution` stays `'container'`.
 - `--execution microvm` rejects all waiver/approval flags (`--trust-pr-head`, `--approval`, `--state-root`, `--round`, `--reason`, `--attestation`) because `verify-pr-check.mjs` enforces that `mode: "microvm"` is certified by a host-held `execution-record.json` and contradicts a host `executionApproval` waiver.
 - `--execution microvm` requires `--context-out <host-snapshot-path>` outside the PR clone, writes `trustClassification` into the host snapshot without `executionApproval`, removes any stale `boundary.json`, and prints the follow-up `verify-pr-vm-local.mjs --skip-prepare --context ... --context-sha256 ...` command.
 

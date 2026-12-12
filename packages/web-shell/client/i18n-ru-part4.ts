@@ -21,6 +21,13 @@ export const RU_PART4: Record<
   'sidebar.loadFailed':
     'Не удалось загрузить сессии. Нажмите, чтобы повторить.',
   'sidebar.renameFailed': 'Не удалось переименовать сессию',
+  'sidebar.renameAiSuggest': 'Сгенерировать название с ИИ',
+  'sidebar.renameAiSuggesting': 'Генерация названия…',
+  'sidebar.renameAiSuggestEmpty':
+    'Недостаточно сообщений для генерации названия',
+  'sidebar.renameAiSuggestTooLarge':
+    'История слишком велика для генерации названия',
+  'sidebar.renameAiSuggestFailed': 'Не удалось сгенерировать название',
   'sidebar.deleteFailed': 'Не удалось удалить сессию',
   'sidebar.newSessionFailed': 'Не удалось создать новую сессию',
   'sidebar.switchFailed': 'Не удалось переключить сессию',
@@ -55,6 +62,22 @@ export const RU_PART4: Record<
   'sidebar.exitSelection': 'Выйти из выбора',
   'sidebar.selectedSessions': (v) =>
     `Выбрано ${v?.count ?? 0} ${ruPlural(v?.count, 'сессия', 'сессии', 'сессий')}`,
+  'sidebar.selectAll': 'Выбрать все',
+  'sidebar.deselectAll': 'Снять выбор',
+  'sidebar.selectAllInWorkspace': (v) =>
+    `Выбрать все видимые сессии в ${v?.name ?? ''}`,
+  'sidebar.deselectAllInWorkspace': (v) =>
+    `Снять выбор со всех видимых сессий в ${v?.name ?? ''}`,
+  'sidebar.bulkDeleteConfirmTitle': (v) =>
+    `Удалить ${v?.count ?? 0} ${ruPlural(v?.count, 'сессию', 'сессии', 'сессий')}?`,
+  'sidebar.bulkDeleteConfirmDescription': (v) =>
+    v?.count === 1
+      ? '1 выбранная сессия и её история переписки будут удалены навсегда. Это действие нельзя отменить.'
+      : `Выбранные сессии (${v?.count ?? 0}) и их история переписки будут удалены навсегда. Это действие нельзя отменить.`,
+  'sidebar.bulkDeleteIncludesCurrent':
+    'Включает текущий разговор — после удаления он будет закрыт.',
+  'sidebar.bulkDeleteSkippedNote': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'выбранная сессия выполняется или не может быть удалена и будет пропущена', 'выбранные сессии выполняются или не могут быть удалены и будут пропущены', 'выбранных сессий выполняются или не могут быть удалены и будут пропущены')}.`,
   'sidebar.unpin': 'Открепить',
   'sidebar.sessionGroup': 'Группа',
   'sidebar.moveToWorkspace': 'Переместить в рабочую область…',
@@ -294,6 +317,12 @@ export const RU_PART4: Record<
   'error.loopDetected.providerDuplicateId':
     'Служба модели отправила вызов инструмента, который уже выполнялся, поэтому ход остановлен вместо повторного запуска. Сессия по-прежнему открыта — отправьте новое сообщение, чтобы продолжить.',
   'shell.command': 'Команда shell',
+  'managed.shell.unavailable': 'Команды shell недоступны в этой сессии.',
+  'managed.shell.idle':
+    'Дождитесь завершения текущей операции перед запуском команды shell.',
+  'managed.shell.textOnly': 'Введите команду без вложений.',
+  'managed.userShell.timedOut': 'Время ожидания истекло',
+  'managed.userShell.exitCode': (v) => `Код выхода: ${v?.code}`,
   'shell.result.timedOut': 'Время ожидания истекло',
   'shell.result.notices': 'Замечания',
   'shell.result.truncated': 'Предпросмотр вывода обрезан',
@@ -433,7 +462,6 @@ export const RU_PART4: Record<
     'Превратить размытое намерение в проверяемую цель /goal',
   'skilldesc.loop':
     'Запускать запрос по расписанию или по собственным пробуждениям',
-  'skilldesc.newApp': 'Воркфлоу создания нового приложения с нуля',
   'skilldesc.qcHelper': 'Отвечать на вопросы об использовании Qwen Code',
   'skilldesc.review':
     'Проверять изменённый код на ошибки, безопасность и качество',

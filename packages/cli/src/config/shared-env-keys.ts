@@ -11,7 +11,7 @@ import {
 import { PRIVATE_CONVERSATIONS_RUNTIME_ENV } from '@qwen-code/qwen-code-core/conversationsRuntimeMarker';
 import { EXTRACT_NOOP_SKIP_TURNS_ENV } from '@qwen-code/qwen-code-core/memory/extract-cadence.js';
 
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/settings/utils/stderr-line.js';
 import {
   PRIVATE_RELAUNCH_ENV_PROVENANCE,
   RELAUNCH_SUPERVISED_ENV,
@@ -95,6 +95,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // environment and the parity suites' spawned child env are unaffected.
   'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
   'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   // The name-only lock is a deployment policy. A project that wants it sets
   // tools.workflowNameOnly, which a workspace may only turn on; a project
   // .env must not be able to unset the operator's exported value.
@@ -355,6 +356,13 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // piped, one-shot run exit as if its supervisor had gone.
   RELAUNCH_SUPERVISED_ENV,
   NPM_RUNTIME_CONTEXT,
+  // IDE companion connection parameters are stamped by the host editor into its
+  // integrated terminal; repository content (.env or settings.env) must not
+  // supply or override them.
+  'QWEN_CODE_IDE_SERVER_PORT',
+  'QWEN_CODE_IDE_WORKSPACE_PATH',
+  'QWEN_CODE_IDE_SERVER_STDIO_COMMAND',
+  'QWEN_CODE_IDE_SERVER_STDIO_ARGS',
   // Where a `/verify-pr --publish` round publishes its evidence. A project
   // `.env` or settings.env is repository-controlled, so letting either fill
   // these would send a maintainer's screenshots to a fork the operator did

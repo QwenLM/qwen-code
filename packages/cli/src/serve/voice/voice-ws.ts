@@ -18,14 +18,16 @@ import {
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
 } from '../../services/voice-transcriber.js';
-import { openVoiceStream } from '../../ui/voice/voice-stream-session.js';
-import { openQwenAsrRealtimeStream } from '../../ui/voice/qwen-asr-realtime-session.js';
-import { openVoiceStreamWithRetry } from '../../ui/voice/voice-stream-retry.js';
+import { openVoiceStream } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
+import { openQwenAsrRealtimeStream } from '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js';
+import { openVoiceStreamWithRetry } from '@qwen-code/serve/support/ui/voice/voice-stream-retry.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
+import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 import type {
   VoiceStreamCallbacks,
   VoiceStreamSession,
-} from '../../ui/voice/voice-stream-session.js';
+} from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import {
   MAX_CONCURRENT_VOICE_SESSIONS,
   type VoiceAdmissionLease,
@@ -83,8 +85,11 @@ export interface VoiceWsDeps {
     ctx: DaemonVoiceContext,
     pcm: Uint8Array,
     abortSignal?: AbortSignal,
+    onUsage?: (usage: ProviderUsage, model: string) => void,
   ) => Promise<string>;
   acquireVoiceLease?: () => VoiceAdmissionResult;
+  /** Add a dictation's usage to the session named by the client's `stop`. */
+  recordUsage?: (sessionId: string, usage: SessionModelUsage) => Promise<void>;
 }
 
 async function defaultOpenStream(
@@ -117,6 +122,7 @@ function defaultTranscribe(
   ctx: DaemonVoiceContext,
   pcm: Uint8Array,
   abortSignal?: AbortSignal,
+  onUsage?: (usage: ProviderUsage, model: string) => void,
 ): Promise<string> {
   return transcribeVoiceAudio(
     { data: encodeWav(pcm), mimeType: 'audio/wav' },
@@ -126,6 +132,7 @@ function defaultTranscribe(
       voiceModel: ctx.voiceModel,
       env: ctx.env,
       abortSignal,
+      ...(onUsage ? { onUsage } : {}),
     },
   ).catch((error: unknown) => {
     debugLogger.debug(
@@ -174,7 +181,10 @@ function toBuffer(data: RawData): Buffer {
 
 interface ControlMessage {
   type: 'start' | 'stop' | 'abort';
+  sessionId?: string;
 }
+
+const MAX_SESSION_ID_LENGTH = 256;
 
 function parseControl(text: string): ControlMessage | undefined {
   let parsed: unknown;
@@ -183,11 +193,17 @@ function parseControl(text: string): ControlMessage | undefined {
   } catch {
     return undefined;
   }
-  const type = (parsed as { type?: unknown })?.type;
-  if (type === 'start' || type === 'stop' || type === 'abort') {
-    return { type };
-  }
-  return undefined;
+  const { type, sessionId } = (parsed ?? {}) as {
+    type?: unknown;
+    sessionId?: unknown;
+  };
+  if (type === 'start' || type === 'abort') return { type };
+  if (type !== 'stop') return undefined;
+  return typeof sessionId === 'string' &&
+    sessionId.length > 0 &&
+    sessionId.length <= MAX_SESSION_ID_LENGTH
+    ? { type, sessionId }
+    : { type };
 }
 
 /**
@@ -197,7 +213,8 @@ function parseControl(text: string): ControlMessage | undefined {
  *   - text  `{"type":"start"}`  open the upstream session (optional; lazily
  *           opened on first audio frame otherwise)
  *   - binary  raw s16le/16 kHz/mono PCM frames
- *   - text  `{"type":"stop"}`   finalize and return the transcript
+ *   - text  `{"type":"stop","sessionId"?:string}`  finalize and return the
+ *           transcript; its usage is added to the named session, if any
  *   - text  `{"type":"abort"}`  discard and close
  *
  * server → client:
@@ -222,6 +239,7 @@ export function createVoiceWsConnectionHandler(
       }));
   const openStream = deps.openStream ?? defaultOpenStream;
   const transcribe = deps.transcribe ?? defaultTranscribe;
+  const recordUsage = deps.recordUsage;
   // Kept only for direct embeds that have not supplied the daemon-wide
   // coordinator. Production always uses `acquireVoiceLease`.
   let activeSessions = 0;
@@ -283,6 +301,21 @@ export function createVoiceWsConnectionHandler(
     let bufferedBytes = 0;
     let queuedBytes = 0;
     let pendingOperations = 0;
+    let usage: { model: string; total: ProviderUsage } | undefined;
+    const addUsage = (next: ProviderUsage, model: string): void => {
+      const total = usage?.total;
+      usage = {
+        model,
+        total: total
+          ? {
+              inputTokens: total.inputTokens + next.inputTokens,
+              outputTokens: total.outputTokens + next.outputTokens,
+              cachedTokens: total.cachedTokens + next.cachedTokens,
+              totalTokens: total.totalTokens + next.totalTokens,
+            }
+          : next,
+      };
+    };
     const operationController = new AbortController();
     // Serialize message handling so async start/push/finalize never interleave.
     let chain: Promise<void> = Promise.resolve();
@@ -378,6 +411,7 @@ export function createVoiceWsConnectionHandler(
       if (ctx.streaming) {
         const callbacks: VoiceStreamCallbacks = {
           onInterim: (text) => sendJson({ type: 'interim', text }),
+          onUsage: addUsage,
           onError: (error) => {
             debugLogger.debug(
               `[voice-ws] upstream error: ${errMessage(error)}`,
@@ -401,9 +435,10 @@ export function createVoiceWsConnectionHandler(
       if (state === 'idle') state = 'active';
     }
 
-    async function finalize(): Promise<void> {
+    async function finalize(sessionId?: string): Promise<void> {
       if (state === 'closed' || state === 'finalizing') return;
       state = 'finalizing';
+      const stoppedAt = Date.now();
       await ensureStarted();
       if (isClosed()) return;
       let transcript = '';
@@ -423,9 +458,22 @@ export function createVoiceWsConnectionHandler(
           ctx!,
           Buffer.concat(pcmChunks),
           operationController.signal,
+          addUsage,
         );
       }
       sendJson({ type: 'final', text: transcript });
+      if (sessionId && usage && recordUsage) {
+        recordUsage(sessionId, {
+          model: usage.model,
+          source: 'voice',
+          ...usage.total,
+          durationMs: Date.now() - stoppedAt,
+        }).catch((error: unknown) =>
+          debugLogger.debug(
+            `[voice-ws] usage not recorded: ${errMessage(error)}`,
+          ),
+        );
+      }
       writeStderrLine('qwen serve: voice websocket finalized successfully');
       cleanup();
       releaseSlotWhenIdle();
@@ -467,7 +515,7 @@ export function createVoiceWsConnectionHandler(
           return;
         case 'stop':
           writeStderrLine('qwen serve: voice websocket stop received');
-          await finalize();
+          await finalize(control.sessionId);
           return;
         default:
           return;

@@ -75,6 +75,35 @@ describe('Hosted Harness instance lifecycle', () => {
     expect(JSON.stringify(metrics.body)).not.toContain('tenantId');
   });
 
+  it('reads the counters for its state only once draining', () => {
+    const counters = {
+      attachedSessions: 1,
+      activeTurns: 0,
+      openingSessions: 0,
+      pendingInputs: 0,
+      heldResources: 0,
+      pendingPublications: 0,
+    };
+    let reads = 0;
+    const instance = new HostedHarnessInstance(
+      {
+        ...createHostedHarnessContract(digest, bootId, [], 'pod-a'),
+        instanceId: 'pod-a',
+      },
+      () => {
+        reads += 1;
+        return counters;
+      },
+    );
+    expect(instance.state()).toBe('ACCEPTING');
+    expect(reads).toBe(0);
+    instance.beginDrain(operationId);
+    expect(instance.state()).toBe('QUIESCING');
+    counters.attachedSessions = 0;
+    expect(instance.state()).toBe('DRAINED');
+    expect(reads).toBe(2);
+  });
+
   it('reports suspension counts on the metrics route only', async () => {
     const app = express();
     const contract = {

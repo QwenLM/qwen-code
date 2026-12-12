@@ -15,7 +15,7 @@ import {
   type Locator,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -980,6 +980,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
   expect(welcomeSendEvents[0]?.top).toBe(welcomeSendEvents[1]?.top);
 
   await expect(page).toHaveURL(new RegExp(`/session/${scenario.sessionId}`));
+  await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
   await daemon.sse.waitForConnection(scenario.sessionId);
   await expect(
     page.locator('[data-web-shell-composer-submit]'),
@@ -1021,6 +1023,8 @@ test('submits welcome and follow-up prompts on the first tap above a software ke
     'click',
   ]);
   expect(followUpSendEvents[0]?.top).toBe(followUpSendEvents[1]?.top);
+  await expect(followUp).not.toBeFocused();
+  await expect(page.locator('[data-test-software-keyboard]')).toHaveCount(0);
 });
 
 test('keeps the custom-footer mobile welcome group inside the pane above a software keyboard @smoke', async ({
@@ -1419,13 +1423,18 @@ test('typing / in the touch composer opens the slash menu and selects a skill @s
     .locator('[data-composer]')
     .first()
     .boundingBox();
+  const textareaBox = await page.locator(COMPOSER_TEXTAREA).boundingBox();
   const menuBox = await menu.boundingBox();
   expect(composerBox).not.toBeNull();
+  expect(textareaBox).not.toBeNull();
   expect(menuBox).not.toBeNull();
   const viewportWidth = page.viewportSize()!.width;
   expect(menuBox!.x).toBeGreaterThanOrEqual(0);
   expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(viewportWidth + 1);
-  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(composerBox!.y + 2);
+  // The panel reaches into the composer to cover the editing-keys row, which
+  // is unreachable while the menu is open, but stops above the input itself.
+  expect(menuBox!.y + menuBox!.height).toBeGreaterThanOrEqual(composerBox!.y);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(textareaBox!.y + 2);
 
   await page.keyboard.type('ver');
   await expect(verifyOption).toBeVisible();
@@ -1436,6 +1445,87 @@ test('typing / in the touch composer opens the slash menu and selects a skill @s
   await expect(textarea).toHaveValue('/verify-pr ');
   await expect(textarea).toBeFocused();
   expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('mobile @ shortcut opens the reference menu at the selection @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 430 });
+  const scenario = createWebShellDaemonScenario();
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/list?*', (route) =>
+    route.fulfill({
+      json: {
+        kind: 'list',
+        path: '.',
+        entries: [{ name: 'notes.md', kind: 'file', ignored: false }],
+        truncated: false,
+      },
+    }),
+  );
+  await gotoSession(page, scenario, daemon);
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  const referenceMenu = page.locator(
+    '[data-web-shell-mobile-at-mention-panel]',
+  );
+  const insertAt = page
+    .locator('[data-web-shell-mobile-editing-actions]')
+    .getByRole('button', { name: 'Insert @', exact: true });
+
+  await insertAt.tap();
+  await expect(textarea).toHaveValue('@');
+  await expect(textarea).toBeFocused();
+  await expect(referenceMenu).toBeVisible();
+  await expect(insertAt).toHaveAttribute('aria-expanded', 'true');
+  await insertAt.tap();
+  await expect(textarea).toHaveValue('@');
+  await expect(referenceMenu).toBeVisible();
+  await textarea.press('Escape');
+  await expect(referenceMenu).toBeHidden();
+  await expect(textarea).toHaveValue('@');
+
+  await textarea.fill('prefixREMOVE suffix');
+  await textarea.evaluate((element: HTMLTextAreaElement) =>
+    element.setSelectionRange(6, 12),
+  );
+  await insertAt.tap();
+  await expect(textarea).toHaveValue('prefix@ suffix');
+  await expect(textarea).toBeFocused();
+  await expect
+    .poll(() =>
+      textarea.evaluate(
+        (element: HTMLTextAreaElement) => element.selectionStart,
+      ),
+    )
+    .toBe(7);
+
+  await referenceMenu.getByRole('option', { name: /^Files\b/ }).tap();
+  await expect(
+    referenceMenu.getByRole('textbox', { name: 'Search' }),
+  ).toBeFocused();
+  await referenceMenu.getByRole('option', { name: /notes\.md/ }).tap();
+  await expect(referenceMenu).toBeHidden();
+  await expect(textarea).toHaveValue('prefix suffix');
+  await expect(textarea).toBeFocused();
+  await expect(page.locator('[data-web-shell-composer-tag]')).toContainText(
+    'notes.md',
+  );
+  await expect
+    .poll(() =>
+      textarea.evaluate(
+        (element: HTMLTextAreaElement) => element.selectionStart,
+      ),
+    )
+    .toBe(6);
+  await page.keyboard.type('!');
+  await expect(textarea).toHaveValue('prefix! suffix');
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await page.locator('[data-web-shell-composer-submit]').tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expectPromptBodyToContainText(
+    firstRequestBody(daemon.promptRequests()),
+    '@notes.md\n\nprefix! suffix',
+  );
 });
 
 test('?composer=codemirror escape hatch forces the CodeMirror path', async ({
@@ -1464,7 +1554,7 @@ function minEditingKeyWidth(viewportWidth: number): number {
 }
 
 for (const width of [390, 320, 310, 240]) {
-  test(`editing row keeps all 7 editing keys on one row at ${width}px @smoke`, async ({
+  test(`editing row keeps all 8 editing keys on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
     await page.setViewportSize({ width, height: 844 });
@@ -1482,7 +1572,7 @@ for (const width of [390, 320, 310, 240]) {
     await expect(
       page.getByRole('button', { name: 'Hide keyboard', exact: true }),
     ).toHaveCount(1);
-    expect(await buttons.count()).toBe(7);
+    expect(await buttons.count()).toBe(8);
     const row = page.locator('[data-web-shell-mobile-editing-actions]');
     const rowBox = (await row.boundingBox())!;
     const boxes = await Promise.all(
@@ -1903,7 +1993,7 @@ async function expectInlineEditingKeysUsable(
   viewportWidth: number,
 ) {
   const buttons = await editingKeys.locator('button').all();
-  expect(buttons).toHaveLength(7);
+  expect(buttons).toHaveLength(8);
   const actionsBox = (await actions.boundingBox())!;
   const minKeyWidth = minEditingKeyWidth(viewportWidth);
   const boxes = await Promise.all(
@@ -2033,7 +2123,7 @@ test('ordinary branch picker preserves an unconfirmed New Branch draft across mo
   await expect(newBranchInput).toHaveCount(0);
 });
 
-for (const width of [240, 310, 320, 345, 390, 480]) {
+for (const width of [240, 310, 320, 345, 390, 460, 480]) {
   test(`mobile workspace opens on the first tap and keeps editing controls on one row at ${width}px @smoke`, async ({
     page,
   }, testInfo) => {
@@ -2103,7 +2193,7 @@ for (const width of [240, 310, 320, 345, 390, 480]) {
     await expect(value).not.toHaveText(initialWorkspaceLabel);
 
     const branchLabel = composer.locator('[data-web-shell-git-branch-label]');
-    if (width >= 480) {
+    if (width >= 460) {
       // Medium iPad split: workspace and compact git share the single editing row.
       await expect(
         actions.locator('button[aria-label="Workspace"]'),
@@ -2151,7 +2241,7 @@ for (const width of [240, 310, 320, 345, 390, 480]) {
 
     await expectInlineEditingKeysUsable(actions, editingKeys, width);
 
-    if (width >= 480) {
+    if (width >= 460) {
       const workspaceBox = (await workspace.boundingBox())!;
       const caretUpBox = (await editingKeys
         .locator('[data-web-shell-mobile-caret-up]')
@@ -2551,7 +2641,7 @@ for (const width of [240, 360]) {
     ).toHaveCount(0);
 
     const buttons = actions.getByRole('button');
-    await expect(buttons).toHaveCount(7);
+    await expect(buttons).toHaveCount(8);
     const actionBox = (await actions.boundingBox())!;
     for (const button of await buttons.all()) {
       const box = (await button.boundingBox())!;
@@ -2738,7 +2828,7 @@ test('mobile composer collapses to reclaim reading height, preserves draft, and 
   );
 });
 
-test('collapsed mobile composer exposes a direct Stop button while running and clears cleanly on 320px viewports @smoke', async ({
+test('collapsed mobile composer omits Stop while running, shows a non-destructive running ring on Expand, and clears cleanly on 320px viewports @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 844 });
@@ -2755,7 +2845,7 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   await gotoSession(page, scenario, daemon);
 
   // Start a streaming turn and emit an active todo_write so both the running
-  // Stop button and floating TodoPanel are active on the 320px viewport.
+  // expand indicator and floating TodoPanel are active on the 320px viewport.
   const textarea = page.locator(COMPOSER_TEXTAREA);
   await textarea.fill('run long analysis');
   await page.locator('[data-web-shell-composer-submit]').tap();
@@ -2791,20 +2881,52 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   );
   await textarea.evaluate((el) => el.blur());
 
-  // 7-key editing row still stays within bounds at 320px.
+  // The editing row still stays within bounds at 320px.
   const actions = page.locator('[data-web-shell-mobile-editing-actions]');
-  await expect(actions.getByRole('button')).toHaveCount(7);
+  await expect(actions.getByRole('button')).toHaveCount(8);
   expect(
     await actions.evaluate((el) => el.scrollWidth - el.clientWidth <= 1),
   ).toBe(true);
 
   await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
-  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
+  const fabButtons = page.locator(
+    '[data-web-shell-collapsed-composer-fab] button',
+  );
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
-  await expect(stopButton).toBeVisible();
+  const runningIndicator = page.locator(
+    '[data-web-shell-collapsed-composer-running-indicator]',
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-stop]'),
+  ).toHaveCount(0);
+  await expect(fabButtons).toHaveCount(1);
   await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute(
+    'aria-label',
+    'Show input (response in progress)',
+  );
+  await expect(runningIndicator).toBeVisible();
+
+  const ringMetrics = await runningIndicator.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const cs = getComputedStyle(el);
+    return {
+      width: rect.width,
+      height: rect.height,
+      pointerEvents: cs.pointerEvents,
+      borderRadius: cs.borderRadius,
+      borderTopColor: cs.borderTopColor,
+      animationName: cs.animationName,
+    };
+  });
+  expect(ringMetrics.width).toBeGreaterThanOrEqual(43);
+  expect(ringMetrics.height).toBeGreaterThanOrEqual(43);
+  expect(ringMetrics.pointerEvents).toBe('none');
+  expect(ringMetrics.borderRadius).toBe('50%');
+  expect(ringMetrics.borderTopColor).not.toBe('rgba(0, 0, 0, 0)');
+  expect(ringMetrics.animationName).not.toBe('none');
 
   // Scroll up with an explicit user-scroll intent event so MessageList leaves
   // follow-bottom mode even during the post-collapse bottomOverlayInset
@@ -2825,16 +2947,10 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
     })
     .toBe(true);
 
-  const stopBox = (await stopButton.boundingBox())!;
   const expandBox = (await expandButton.boundingBox())!;
   const scrollBox = (await scrollToBottom.boundingBox())!;
-  expect(stopBox.width).toBeGreaterThanOrEqual(44);
-  expect(stopBox.height).toBeGreaterThanOrEqual(44);
   expect(expandBox.width).toBeGreaterThanOrEqual(44);
   expect(expandBox.height).toBeGreaterThanOrEqual(44);
-  expect(expandBox.x - (stopBox.x + stopBox.width)).toBeGreaterThanOrEqual(6);
-  expect(boxesOverlap(stopBox, expandBox)).toBe(false);
-  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
   expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
 
   const todoPanel = page.getByRole('region', {
@@ -2843,12 +2959,9 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
   });
   await expect(todoPanel).toBeVisible();
   const todoBox = (await todoPanel.boundingBox())!;
-  expect(boxesOverlap(stopBox, todoBox)).toBe(false);
   expect(boxesOverlap(expandBox, todoBox)).toBe(false);
   expect(boxesOverlap(scrollBox, todoBox)).toBe(false);
-  expect(todoBox.y + todoBox.height).toBeLessThanOrEqual(
-    Math.min(stopBox.y, expandBox.y) + 1,
-  );
+  expect(todoBox.y + todoBox.height).toBeLessThanOrEqual(expandBox.y + 1);
   expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(todoBox.y + 1);
 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
@@ -2857,7 +2970,7 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
 
   // Scroll back to the bottom and verify the bottom-most transcript block
   // (after status rows and the emitted todo_write card) clears above the
-  // floating TodoPanel + collapsed bar.
+  // floating TodoPanel + collapsed expand FAB.
   await messageList.evaluate((el) => {
     el.scrollTop = el.scrollHeight;
   });
@@ -2872,9 +2985,21 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
     path: testInfo.outputPath('mobile-composer-collapsed-320-running.png'),
   });
 
-  // Tapping Stop cancels the turn directly while still collapsed, and once the
-  // daemon settles the turn as cancelled the Stop button disappears.
-  await stopButton.tap();
+  // Tapping Expand restores the composer without cancelling or opening the
+  // keyboard; cancelling happens from the in-composer Stop button, and once
+  // settled, re-collapsing drops the running indicator ring.
+  await expandButton.tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).not.toBeFocused();
+  expect(
+    daemon.requests.some((request) => request.path.endsWith('/cancel')),
+  ).toBe(false);
+
+  const composerStop = page
+    .locator('[data-web-shell-composer]')
+    .getByRole('button', { name: 'Stop', exact: true });
+  await expect(composerStop).toBeVisible();
+  await composerStop.tap();
   await expect
     .poll(() =>
       daemon.requests.some((request) => request.path.endsWith('/cancel')),
@@ -2885,10 +3010,14 @@ test('collapsed mobile composer exposes a direct Stop button while running and c
       id: 101,
     }),
   );
-  await expect(stopButton).toHaveCount(0);
+
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(expandButton).toBeVisible();
+  await expect(expandButton).toHaveAttribute('aria-label', 'Show input');
+  await expect(runningIndicator).toHaveCount(0);
 });
 
-test('collapsed mobile composer stacks scroll-to-bottom above the running Stop cluster at 240px so taps never cancel @smoke', async ({
+test('collapsed mobile composer stacks scroll-to-bottom above the running expand FAB at 240px without exposing Stop @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 240, height: 844 });
@@ -2910,7 +3039,7 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
 
   const textarea = page.locator(COMPOSER_TEXTAREA);
   // Open an active /btw card first so we verify the stacked scroll-to-bottom
-  // button at <=280px clears both the running Stop cluster below and the
+  // button at <=280px clears both the collapsed expand FAB below and the
   // /btw card above.
   await textarea.fill('/btw Quick side check');
   await page.locator('[data-web-shell-composer-submit]').tap();
@@ -2923,12 +3052,16 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
   await textarea.evaluate((el) => el.blur());
 
   await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
-  const stopButton = page.locator('[data-web-shell-collapsed-composer-stop]');
   const expandButton = page.locator(
     '[data-web-shell-collapsed-composer-expand]',
   );
-  await expect(stopButton).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-stop]'),
+  ).toHaveCount(0);
   await expect(expandButton).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
+  ).toBeVisible();
 
   const messageList = page.locator('[data-web-shell-message-list]');
   const scrollToBottom = page.getByRole('button', {
@@ -2946,22 +3079,18 @@ test('collapsed mobile composer stacks scroll-to-bottom above the running Stop c
     })
     .toBe(true);
 
-  const stopBox = (await stopButton.boundingBox())!;
   const expandBox = (await expandButton.boundingBox())!;
   const scrollBox = (await scrollToBottom.boundingBox())!;
   const btwCard = page.locator('[class*="btwPanel"] > *').first();
   await expect(btwCard).toBeVisible();
   const btwCardBox = (await btwCard.boundingBox())!;
-  expect(boxesOverlap(stopBox, scrollBox)).toBe(false);
   expect(boxesOverlap(expandBox, scrollBox)).toBe(false);
   expect(boxesOverlap(btwCardBox, scrollBox)).toBe(false);
-  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(
-    Math.min(stopBox.y, expandBox.y) + 1,
-  );
+  expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(expandBox.y + 1);
   expect(btwCardBox.y + btwCardBox.height).toBeLessThanOrEqual(scrollBox.y + 1);
 
   // Hit-testing and tapping the center of Scroll to bottom must resolve to the
-  // scroll button itself and must never fire /cancel on the Stop button.
+  // scroll button itself and must never fire /cancel.
   const centerHitLabel = await page.evaluate(
     ({ x, y }) => {
       const hit = document.elementFromPoint(x, y);
@@ -3188,4 +3317,890 @@ test('collapsed mobile composer shows attachment draft dot, suspends during appr
   } finally {
     await desktopContext.close();
   }
+});
+
+test('shows approval mode and model labels on a dedicated row in narrow new-session viewports without affecting existing sessions @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () => new Promise(() => undefined),
+      },
+    });
+  });
+
+  const reasoningConfigOption = {
+    id: 'reasoning_effort',
+    name: 'Reasoning effort',
+    type: 'select',
+    currentValue: 'default',
+    options: [
+      { value: 'none', name: 'Off' },
+      { value: 'default', name: 'Default' },
+      { value: 'high', name: 'High' },
+    ],
+    _meta: { 'qwenCode/reasoning': { defaultEffort: 'high' } },
+  };
+  const longModelId = 'qwen3.5-max-preview-thinking-2026-05-01';
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'yolo',
+    currentModel: 'qwen3.5-plus',
+    capabilities: {
+      features: ['voice_transcribe', 'workspace_voice'],
+    },
+    voice: { enabled: true },
+  });
+  scenario.providers.providers[0]!.models = [
+    {
+      modelId: 'qwen3.5-plus',
+      baseModelId: 'qwen3.5-plus',
+      name: 'qwen3.5-plus',
+      isCurrent: true,
+      isRuntime: true,
+      configOptions: [reasoningConfigOption],
+    },
+    {
+      modelId: longModelId,
+      baseModelId: longModelId,
+      name: longModelId,
+      isCurrent: false,
+      isRuntime: true,
+      configOptions: [reasoningConfigOption],
+    },
+  ];
+  scenario.state.models = {
+    currentModelId: 'qwen3.5-plus',
+    availableModels: [
+      {
+        modelId: 'qwen3.5-plus',
+        baseModelId: 'qwen3.5-plus',
+        name: 'qwen3.5-plus',
+      },
+      {
+        modelId: longModelId,
+        baseModelId: longModelId,
+        name: longModelId,
+      },
+    ],
+  };
+
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.goto('/?language=zh-CN');
+
+  const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
+  const modeButton = controlsRow.locator('[data-web-shell-mode-button]');
+  const modelButton = controlsRow.locator('[data-web-shell-model-button]');
+  const addButton = page.getByTestId('composer-add-menu-trigger');
+  const sendButton = page.locator('[data-web-shell-composer-submit]');
+
+  await expect(controlsRow).toBeVisible();
+  await expect(page.locator('[data-web-shell-mode-button]')).toHaveCount(1);
+  await expect(page.locator('[data-web-shell-model-button]')).toHaveCount(1);
+  await expect(modeButton).toContainText('完全访问权限');
+  await expect(modelButton).toContainText('qwen3.5-plus · 高');
+
+  // The relocated approval-mode trigger must still be live, not just painted.
+  // Opening/counting/Escape would stay green even if an engine-specific
+  // pointer/blur dismissal swallowed the row tap, so complete a real selection
+  // and assert the trigger label actually flips.
+  // Focus the editor first: a touch press that blurs it collapses the keyboard
+  // placeholder and shifts the row out from under the finger, so mouseup lands
+  // on the toolbar and the click never reaches the trigger.
+  await page.locator('[data-web-shell-composer] textarea').focus();
+  await modeButton.tap();
+  const modePopover = page.locator('[data-web-shell-mode-popover]');
+  await expect(modePopover).toBeVisible();
+  await expect
+    .poll(() => modePopover.locator('button').count())
+    .toBeGreaterThan(1);
+  const labelBefore = (await modeButton.innerText()).trim();
+  await modePopover
+    .locator('button')
+    .filter({ hasNotText: '完全访问权限' })
+    .first()
+    .tap();
+  await expect(modePopover).toHaveCount(0);
+  await expect(modeButton).not.toContainText('完全访问权限');
+  expect((await modeButton.innerText()).trim()).not.toBe(labelBefore);
+  // Restore the fixture's mode so the geometry and screenshot cells below keep
+  // measuring the same shape.
+  await modeButton.tap();
+  await expect(modePopover).toBeVisible();
+  await modePopover
+    .locator('button')
+    .filter({ hasText: '完全访问权限' })
+    .first()
+    .tap();
+  await expect(modePopover).toHaveCount(0);
+  await expect(modeButton).toContainText('完全访问权限');
+  // The trigger must still reopen after a selection while the editor holds
+  // focus — the row-specific dead-control shape found on a live daemon.
+  await page.locator('[data-web-shell-composer] textarea').focus();
+  await modeButton.tap();
+  await expect(modePopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modePopover).toHaveCount(0);
+
+  const measureGeometry = async () => {
+    const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
+      controlsRow.boundingBox(),
+      modeButton.boundingBox(),
+      modelButton.boundingBox(),
+      addButton.boundingBox(),
+      sendButton.boundingBox(),
+    ]);
+    const textMetrics = await controlsRow.evaluate((row) => {
+      const modeText = row.querySelector<HTMLElement>(
+        '[data-web-shell-mode-button] span:nth-of-type(2)',
+      );
+      const modelText = row.querySelector<HTMLElement>(
+        '[data-web-shell-model-button] span:nth-of-type(2)',
+      );
+      const metric = (el: HTMLElement | null) =>
+        el
+          ? {
+              width: el.getBoundingClientRect().width,
+              clientWidth: el.clientWidth,
+              scrollWidth: el.scrollWidth,
+              display: getComputedStyle(el).display,
+              textOverflow: getComputedStyle(el).textOverflow,
+            }
+          : null;
+      return {
+        rowClientWidth: row.clientWidth,
+        rowScrollWidth: row.scrollWidth,
+        pageScrollWidth: document.documentElement.scrollWidth,
+        modeText: metric(modeText),
+        modelText: metric(modelText),
+      };
+    });
+    return { rowBox, modeBox, modelBox, addBox, sendBox, textMetrics };
+  };
+
+  const initial = await measureGeometry();
+  expect(initial.modeBox!.height).toBeGreaterThanOrEqual(44);
+  expect(initial.modelBox!.height).toBeGreaterThanOrEqual(44);
+  expect(
+    Math.abs(initial.modeBox!.y - initial.modelBox!.y),
+  ).toBeLessThanOrEqual(1);
+  // Controls row sits cleanly above the primary action row (+ / Voice / Send).
+  expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
+    initial.sendBox!.y + 1,
+  );
+  expect(initial.rowBox!.y + initial.rowBox!.height).toBeLessThanOrEqual(
+    initial.addBox!.y + 1,
+  );
+  expect(initial.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modelText!.width).toBeGreaterThan(0);
+  expect(initial.textMetrics.modeText!.display).toBe('block');
+  expect(initial.textMetrics.modelText!.display).toBe('block');
+  expect(initial.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
+    initial.textMetrics.rowClientWidth + 1,
+  );
+  expect(initial.textMetrics.pageScrollWidth).toBeLessThanOrEqual(390);
+
+  const initialShot = testInfo.outputPath(
+    'mobile-new-session-controls-row-390-zh.png',
+  );
+  await page.screenshot({ path: initialShot });
+  await testInfo.attach('mobile-new-session-controls-row-390-zh', {
+    path: initialShot,
+    contentType: 'image/png',
+  });
+
+  // Switch to an ultra-long model name: approval mode stays intact while the
+  // model label ellipsizes cleanly on the same single row.
+  await modelButton.tap();
+  const sheet = page.locator('[data-web-shell-model-sheet]');
+  await expect(sheet).toBeVisible();
+  const submenu = sheet.locator('[data-web-shell-model-submenu-trigger]');
+  if (await submenu.count()) await submenu.tap();
+  await sheet.locator(`[data-model-id="${longModelId}"]`).tap();
+  const doneButton = sheet.locator('[data-web-shell-model-sheet-done]');
+  if (await doneButton.isVisible()) await doneButton.tap();
+  await expect(sheet).toHaveCount(0);
+  await expect(modelButton).toContainText(longModelId);
+
+  const withLongModel = await measureGeometry();
+  expect(
+    Math.abs(withLongModel.modeBox!.y - withLongModel.modelBox!.y),
+  ).toBeLessThanOrEqual(1);
+  expect(withLongModel.textMetrics.modeText!.scrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.modeText!.clientWidth + 1,
+  );
+  expect(withLongModel.textMetrics.modelText!.textOverflow).toBe('ellipsis');
+  expect(withLongModel.textMetrics.modelText!.scrollWidth).toBeGreaterThan(
+    withLongModel.textMetrics.modelText!.clientWidth,
+  );
+  expect(withLongModel.textMetrics.rowScrollWidth).toBeLessThanOrEqual(
+    withLongModel.textMetrics.rowClientWidth + 1,
+  );
+  expect(withLongModel.textMetrics.pageScrollWidth).toBeLessThanOrEqual(390);
+
+  const longShot = testInfo.outputPath(
+    'mobile-new-session-controls-row-390-long.png',
+  );
+  await page.screenshot({ path: longShot });
+  await testInfo.attach('mobile-new-session-controls-row-390-long', {
+    path: longShot,
+    contentType: 'image/png',
+  });
+
+  // Narrowest iPhone SE width (375px) still keeps both controls legible on one
+  // row with no horizontal page overflow.
+  await page.setViewportSize({ width: 375, height: 667 });
+  const se = await measureGeometry();
+  expect(Math.abs(se.modeBox!.y - se.modelBox!.y)).toBeLessThanOrEqual(1);
+  expect(se.textMetrics.modeText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.modelText!.width).toBeGreaterThan(0);
+  expect(se.textMetrics.pageScrollWidth).toBeLessThanOrEqual(375);
+
+  // Rotating across the 420px boundary collapses/restores the dedicated row
+  // while preserving focus on the active mode or model trigger (and textarea).
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await modeButton.focus();
+  await expect(modeButton).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeFocused();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+  // Label rendering in the wide tier stays space-dependent (the pre-existing
+  // measurement/hysteresis path): measured at 844x390 the toolbar legitimately
+  // collapses to compact triggers, so only presence and focus are pinned here.
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await expect(modeButton).toBeFocused();
+
+  await modelButton.focus();
+  await expect(modelButton).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-model-button]')).toBeFocused();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  const textarea = page.locator('[data-web-shell-composer] textarea');
+  await textarea.focus();
+  await expect(textarea).toBeFocused();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  await expect(textarea).toBeFocused();
+
+  // Blurring a focused trigger to body before rotating must NOT steal focus
+  // back to the trigger on the subsequent tier change.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+  await modeButton.focus();
+  await expect(modeButton).toBeFocused();
+  await modeButton.blur();
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(controlsRow).toHaveCount(0);
+  // Assert where focus actually landed: `not.toBeFocused()` alone would also
+  // pass if the restore had stolen focus onto the model trigger.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.tagName))
+    .toBe('BODY');
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(controlsRow).toBeVisible();
+
+  // Existing session view must keep its single-row toolbar unchanged.
+  await gotoSession(page, scenario, daemon);
+  await expect(controlsRow).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-mode-button]')).toBeVisible();
+  await expect(page.locator('[data-web-shell-model-button]')).toBeVisible();
+});
+
+test('keeps the new-session controls row at its 44px touch floor with a tall draft and attachments @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  const scenario = createWebShellDaemonScenario({
+    currentMode: 'yolo',
+    currentModel: 'qwen3.5-plus',
+  });
+  await installMockDaemon(page, scenario);
+  // The layout harness seeds 18 attachment tags, which is what binds the 96px
+  // strip cap this row's vertical budget depends on.
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true',
+  );
+  const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
+  await expect(controlsRow).toBeVisible();
+  const strip = page.locator('[data-web-shell-composer-attachments]');
+  await expect(strip).toBeVisible();
+  await expect
+    .poll(() => strip.locator('[data-web-shell-composer-tag]').count())
+    .toBeGreaterThan(0);
+  await page
+    .locator('[data-web-shell-composer] textarea')
+    .fill('draft line\n'.repeat(40));
+  // The row's vertical budget depends on this cap; the strip is floored at
+  // 56px, so assert the range rather than one exact height.
+  const stripBox = await strip.boundingBox();
+  expect(stripBox!.height).toBeGreaterThanOrEqual(56);
+  expect(stripBox!.height).toBeLessThanOrEqual(96);
+
+  const geometry = await controlsRow.evaluate((row) => {
+    const rowRect = row.getBoundingClientRect();
+    const triggers = Array.from(
+      row.querySelectorAll<HTMLElement>(
+        '[data-web-shell-mode-button], [data-web-shell-model-button]',
+      ),
+    );
+    return {
+      rowHeight: rowRect.height,
+      pageScrollWidth: document.documentElement.scrollWidth,
+      rowScrollWidth: row.scrollWidth,
+      rowClientWidth: row.clientWidth,
+      triggers: triggers.map((trigger) => {
+        const rect = trigger.getBoundingClientRect();
+        return {
+          height: rect.height,
+          clipped:
+            rect.top < rowRect.top - 0.5 ||
+            rect.bottom > rowRect.bottom + 0.5 ||
+            rect.left < rowRect.left - 0.5 ||
+            rect.right > rowRect.right + 0.5,
+        };
+      }),
+    };
+  });
+  expect(geometry.triggers.length).toBe(2);
+  expect(geometry.rowHeight).toBeGreaterThanOrEqual(44);
+  expect(geometry.rowScrollWidth).toBeLessThanOrEqual(
+    geometry.rowClientWidth + 1,
+  );
+  for (const trigger of geometry.triggers) {
+    expect(trigger.height).toBeGreaterThanOrEqual(44);
+    expect(trigger.clipped).toBe(false);
+  }
+  expect(geometry.pageScrollWidth).toBeLessThanOrEqual(375);
+});
+
+async function installFakeAudioCapture(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const createdDuringClick: number[] = [];
+    const resumedDuringClick: number[] = [];
+    let inClick = false;
+    window.addEventListener(
+      'click',
+      () => {
+        inClick = true;
+      },
+      true,
+    );
+    window.addEventListener(
+      'click',
+      () => {
+        inClick = false;
+      },
+      false,
+    );
+    (
+      window as unknown as {
+        __audioContextsCreatedInClick: number[];
+        __audioContextsResumedInClick: number[];
+      }
+    ).__audioContextsCreatedInClick = createdDuringClick;
+    (
+      window as unknown as {
+        __audioContextsResumedInClick: number[];
+      }
+    ).__audioContextsResumedInClick = resumedDuringClick;
+
+    class FakeAudioContext {
+      sampleRate: number;
+      state: AudioContextState = 'suspended';
+      destination = {};
+      currentTime = 0;
+      constructor(options?: AudioContextOptions) {
+        this.sampleRate = options?.sampleRate ?? 16_000;
+        if (inClick) {
+          createdDuringClick.push(this.sampleRate);
+        }
+      }
+      resume() {
+        this.state = 'running';
+        if (inClick) {
+          resumedDuringClick.push(this.sampleRate);
+        }
+        return Promise.resolve();
+      }
+      close() {
+        this.state = 'closed';
+        return Promise.resolve();
+      }
+      createMediaStreamSource() {
+        return { connect() {}, disconnect() {} };
+      }
+      createScriptProcessor() {
+        return { connect() {}, disconnect() {}, onaudioprocess: null };
+      }
+      createGain() {
+        return { gain: { value: 0 }, connect() {}, disconnect() {} };
+      }
+      createBuffer(_channels: number, length: number, sampleRate: number) {
+        return {
+          duration: length / sampleRate,
+          getChannelData: () => new Float32Array(length),
+        };
+      }
+      createBufferSource() {
+        return {
+          buffer: null,
+          connect() {},
+          disconnect() {},
+          start() {},
+          stop() {},
+          onended: null,
+        };
+      }
+    }
+
+    Object.defineProperty(window, 'AudioContext', {
+      configurable: true,
+      value: FakeAudioContext,
+    });
+    Object.defineProperty(navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: () =>
+          Promise.resolve({
+            getTracks: () => [{ stop() {} }],
+            getAudioTracks: () => [{ stop() {} }],
+          }),
+      },
+    });
+  });
+}
+
+test('collapsed mobile composer surfaces voice dictation and active Live Voice capsule with zero overlap at 320px and 240px @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFakeAudioCapture(page);
+
+  const streamingLongText =
+    'Please check the collapsed composer diff on line 42, verify that long dictated sentences wrap cleanly onto multiple lines without ellipsis truncation, and confirm the send button stays reachable. Also double-check the scroll container auto-scrolls to the newest words when a multi-paragraph voice prompt exceeds the preview height on mobile screens so the tail remains visible before sending.';
+  const batchReviewText =
+    'Batch transcript ready to review in place before sending, editing, or discarding without expanding the full input box.';
+  const editReviewText = 'Review in full composer before sending';
+
+  let voiceTurn = 0;
+  await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
+    const turn = ++voiceTurn;
+    ws.send(JSON.stringify({ type: 'ready' }));
+    if (turn === 1) {
+      ws.send(
+        JSON.stringify({
+          type: 'interim',
+          text: streamingLongText,
+        }),
+      );
+    }
+    ws.onMessage((message) => {
+      if (typeof message !== 'string') return;
+      if (message.includes('"stop"')) {
+        const finalText =
+          turn === 1
+            ? streamingLongText
+            : turn === 2
+              ? batchReviewText
+              : editReviewText;
+        ws.send(JSON.stringify({ type: 'final', text: finalText }));
+        ws.close();
+      }
+    });
+  });
+
+  const historyEvents = Array.from({ length: 14 }, (_, index) => [
+    userTextEvent(`Voice history prompt ${index + 1}`, { id: index * 3 + 1 }),
+    assistantTextEvent(
+      `Voice history answer ${index + 1} with enough vertical prose to make the mobile transcript scrollable while collapsed.`,
+      { id: index * 3 + 2 },
+    ),
+    turnCompleteEvent(`prompt-voice-${index + 1}`, { id: index * 3 + 3 }),
+  ]).flat();
+
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      features: [
+        'voice_transcribe',
+        'workspace_voice',
+        'realtime_voice',
+        'realtime_voice_web',
+      ],
+    },
+    voice: { enabled: true, mode: 'tap' },
+    events: historyEvents,
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+
+  let liveStatus: Record<string, unknown> = {
+    v: 1,
+    available: true,
+    state: 'idle',
+    shortcut: '',
+    inputMuted: false,
+    host: { kind: 'native' },
+    requirements: { host: 'ready', provider: 'ready' },
+  };
+  const muteBodies: Array<Record<string, unknown>> = [];
+  await page.route('**/live/**', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === '/live/status') {
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    if (url.pathname === '/live/new' || url.pathname === '/live/start') {
+      liveStatus = { ...liveStatus, state: 'speaking', inputMuted: false };
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    if (url.pathname === '/live/mute') {
+      const body = JSON.parse(route.request().postData() ?? '{}') as Record<
+        string,
+        unknown
+      >;
+      muteBodies.push(body);
+      liveStatus = { ...liveStatus, ...body };
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    if (url.pathname === '/live/stop') {
+      liveStatus = { ...liveStatus, state: 'idle', inputMuted: false };
+      await route.fulfill({ json: liveStatus });
+      return;
+    }
+    await route.fallback();
+  });
+
+  await gotoSession(page, scenario, daemon);
+
+  // Wait for both voice and live probes before collapsing.
+  await expect(
+    page.getByRole('button', { name: 'Start voice dictation' }),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+
+  const bar = page.locator('[data-web-shell-collapsed-composer-fab]');
+  const liveTrigger = page.locator('[data-web-shell-collapsed-live-trigger]');
+  const voiceTrigger = page.locator('[data-web-shell-collapsed-voice-trigger]');
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+
+  await expect(bar).toHaveAttribute('data-collapsed-multi-slot', 'true');
+  await expect(liveTrigger).toBeVisible();
+  await expect(voiceTrigger).toBeVisible();
+  await expect(expandButton).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-stop]'),
+  ).toHaveCount(0);
+  await expect(bar.locator('[data-live-hangup]')).toHaveCount(0);
+
+  for (const control of [liveTrigger, voiceTrigger, expandButton]) {
+    const box = (await control.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.screenshot({
+    path: testInfo.outputPath('collapsed-capsule-390-idle.png'),
+  });
+
+  // 1) Streaming collapsed Direct Send: tap voice -> multi-line interim card +
+  //    recording pill + direct send render in place while hiding inactive Live
+  //    trigger, and tapping Send submits while staying collapsed.
+  await voiceTrigger.tap();
+  const voicePill = page.locator('[data-web-shell-collapsed-voice-pill]');
+  const directSend = page.locator('[data-web-shell-collapsed-voice-send]');
+  const interimCard = page.locator('[data-web-shell-collapsed-voice-interim]');
+  await expect(voicePill).toBeVisible();
+  await expect(directSend).toBeVisible();
+  await expect(interimCard).toBeVisible();
+  await expect(interimCard).toContainText(streamingLongText);
+  const interimBox = (await interimCard.boundingBox())!;
+  expect(interimBox.height).toBeGreaterThan(44);
+  expect(interimBox.x).toBeGreaterThanOrEqual(15);
+  expect(interimBox.x + interimBox.width).toBeLessThanOrEqual(390 - 15);
+  // Overflowing streaming preview must auto-scroll to the newest spoken words (pins M6).
+  const interimScroll = await interimCard.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+    scrollTop: el.scrollTop,
+  }));
+  expect(interimScroll.scrollHeight).toBeGreaterThan(
+    interimScroll.clientHeight,
+  );
+  expect(interimScroll.scrollTop).toBeGreaterThan(0);
+  expect(
+    interimScroll.scrollTop + interimScroll.clientHeight,
+  ).toBeGreaterThanOrEqual(interimScroll.scrollHeight - 2);
+  await expect(liveTrigger).toBeHidden();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await page.screenshot({
+    path: testInfo.outputPath('collapsed-capsule-390-recording.png'),
+  });
+
+  await directSend.tap();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  expect(JSON.stringify(daemon.promptRequests()[0]?.body)).toContain(
+    'verify that long dictated sentences wrap cleanly',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  const sentMeta = (
+    daemon.promptRequests()[0]?.body as { _meta?: { promptId?: string } }
+  )?._meta;
+  await daemon.sendEvent(
+    turnCompleteEvent(sentMeta?.promptId ?? 'prompt-e2e', { id: 100 }),
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
+  ).toHaveCount(0);
+
+  // 2) Non-streaming / batch ASR review card: no interim arrives so Direct Send
+  //    stays hidden during recording (no blind send); stopping opens the in-place
+  //    review card with full multi-line text and Discard / Edit / Send actions.
+  await voiceTrigger.tap();
+  await expect(voicePill).toBeVisible();
+  await expect(directSend).toHaveCount(0);
+  await voicePill.tap();
+
+  const reviewCard = page.locator('[data-web-shell-collapsed-voice-review]');
+  const reviewText = page.locator(
+    '[data-web-shell-collapsed-voice-review-text]',
+  );
+  const reviewSend = page.locator(
+    '[data-web-shell-collapsed-voice-review-send]',
+  );
+  const reviewEdit = page.locator('[data-web-shell-collapsed-voice-edit]');
+  const reviewDiscard = page.locator(
+    '[data-web-shell-collapsed-voice-discard]',
+  );
+  await expect(reviewCard).toBeVisible();
+  await expect(reviewText).toHaveText(batchReviewText);
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const reviewBox = (await reviewCard.boundingBox())!;
+  expect(reviewBox.height).toBeGreaterThan(80);
+  expect(reviewBox.x).toBeGreaterThanOrEqual(15);
+  expect(reviewBox.x + reviewBox.width).toBeLessThanOrEqual(390 - 15);
+  for (const action of [reviewDiscard, reviewEdit, reviewSend]) {
+    await expect(action).toBeVisible();
+    const box = (await action.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.screenshot({
+    path: testInfo.outputPath('collapsed-capsule-390-review.png'),
+  });
+
+  // Verify RTL alignment on the Web Shell root stays strictly inside the
+  // viewport with zero horizontal overflow.
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'rtl');
+  });
+  const rtlReviewBox = (await reviewCard.boundingBox())!;
+  expect(rtlReviewBox.x).toBeGreaterThanOrEqual(15);
+  expect(rtlReviewBox.x + rtlReviewBox.width).toBeLessThanOrEqual(390 - 15);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    390,
+  );
+  await page.evaluate(() => {
+    document.querySelector('[data-web-shell-root]')?.setAttribute('dir', 'ltr');
+  });
+
+  // Tap Send on the review card -> submits directly and stays collapsed.
+  await reviewSend.tap();
+  await expect(reviewCard).toHaveCount(0);
+  await expect.poll(() => daemon.promptRequests().length).toBe(2);
+  expect(JSON.stringify(daemon.promptRequests()[1]?.body)).toContain(
+    batchReviewText,
+  );
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const sentMeta2 = (
+    daemon.promptRequests()[1]?.body as { _meta?: { promptId?: string } }
+  )?._meta;
+  await daemon.sendEvent(
+    turnCompleteEvent(sentMeta2?.promptId ?? 'prompt-e2e', { id: 101 }),
+  );
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-running-indicator]'),
+  ).toHaveCount(0);
+
+  // 3) Review card -> Edit: inserts transcript and expands composer without
+  //    focusing the textarea (no forced iOS keyboard popup).
+  await voiceTrigger.tap();
+  await expect(voicePill).toBeVisible();
+  await voicePill.tap();
+  await expect(reviewCard).toBeVisible();
+  await expect(reviewText).toHaveText(editReviewText);
+  await reviewEdit.tap();
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).toHaveValue(`${editReviewText} `);
+  await expect(textarea).not.toBeFocused();
+
+  // Clear draft and re-collapse to verify active Live Voice capsule.
+  await textarea.fill('');
+  await textarea.evaluate((el) => el.blur());
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  await expect(liveTrigger).toBeVisible();
+
+  // Start Live call from collapsed trigger, then close dialog to read transcript.
+  await liveTrigger.tap();
+  await expect(page.locator('[data-live-hangup]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-live-hangup]')).toHaveCount(0);
+  await expect(page.locator('[data-slot="dialog-overlay"]')).toHaveCount(0);
+
+  const liveActiveGroup = page.locator(
+    '[data-web-shell-collapsed-live-active]',
+  );
+  const liveMute = page.locator('[data-web-shell-collapsed-live-mute]');
+  await expect(liveActiveGroup).toBeVisible();
+  await expect(voiceTrigger).toBeHidden();
+  await expect(liveTrigger).toHaveAttribute('data-active', 'true');
+  await expect(liveTrigger).toHaveAttribute('data-state', 'speaking');
+  await expect(liveMute).toHaveAttribute('aria-pressed', 'false');
+  await expect(liveMute).toBeEnabled();
+  await expect(bar.locator('[data-live-hangup]')).toHaveCount(0);
+
+  await liveMute.tap();
+  await expect.poll(() => muteBodies.length).toBe(1);
+  expect(muteBodies[0]).toEqual({ inputMuted: true });
+  await expect(liveMute).toHaveAttribute('aria-pressed', 'true');
+
+  // Verify zero overlap with scroll-to-bottom and zero horizontal overflow at
+  // both 320px and 240px portrait widths.
+  const messageList = page.locator('[data-web-shell-message-list]');
+  const scrollToBottom = page.getByRole('button', {
+    name: 'Scroll to bottom',
+    exact: true,
+  });
+
+  for (const width of [320, 240] as const) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect
+      .poll(async () => {
+        await messageList.evaluate((el) => {
+          el.dispatchEvent(new Event('touchstart', { bubbles: true }));
+          el.scrollTop = 0;
+          el.dispatchEvent(new Event('scroll'));
+        });
+        return scrollToBottom.isVisible();
+      })
+      .toBe(true);
+    const barBox = (await bar.boundingBox())!;
+    const scrollBox = (await scrollToBottom.boundingBox())!;
+    expect(boxesOverlap(barBox, scrollBox)).toBe(false);
+    expect(scrollBox.y + scrollBox.height).toBeLessThanOrEqual(barBox.y + 1);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBe(width);
+    await page.screenshot({
+      path: testInfo.outputPath(`collapsed-capsule-${width}-live-active.png`),
+    });
+  }
+
+  // Tapping the active Live status trigger opens the dialog with Hangup inside.
+  await liveTrigger.tap();
+  await expect(page.locator('[data-live-hangup]')).toBeVisible();
+});
+
+test('collapsed Live trigger and mobile AddMenu construct browser AudioContext synchronously inside tap gesture @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installFakeAudioCapture(page);
+
+  await page.routeWebSocket(/\/live\/web(?:\?|$)/, (ws) => {
+    ws.onMessage(() => {});
+  });
+
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      features: ['realtime_voice', 'realtime_voice_web'],
+    },
+    events: [
+      userTextEvent('Hello Live', { id: 1 }),
+      assistantTextEvent('Ready to talk.', { id: 2 }),
+      turnCompleteEvent('prompt-live-sync', { id: 3 }),
+    ],
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await page.route('**/live/status', async (route) => {
+    await route.fulfill({
+      json: {
+        v: 1,
+        available: false,
+        state: 'unavailable',
+        shortcut: '',
+        blocker: 'host_missing',
+        requirements: { host: 'missing', provider: 'ready' },
+      },
+    });
+  });
+
+  await gotoSession(page, scenario, daemon);
+
+  // 1) Collapsed Live trigger connects and resumes both AudioContexts synchronously inside the click gesture.
+  await page.locator('[data-web-shell-mobile-collapse-composer]').tap();
+  const collapsedLive = page.locator('[data-web-shell-collapsed-live-trigger]');
+  await expect(collapsedLive).toBeVisible();
+  await collapsedLive.tap();
+  const collapsedAudio = await page.evaluate(() => {
+    const w = window as unknown as {
+      __audioContextsCreatedInClick: number[];
+      __audioContextsResumedInClick: number[];
+    };
+    return {
+      created: w.__audioContextsCreatedInClick.slice(),
+      resumed: w.__audioContextsResumedInClick.slice(),
+    };
+  });
+  expect(collapsedAudio.created).toEqual([16_000, 24_000]);
+  expect(collapsedAudio.resumed).toEqual([16_000, 24_000]);
+
+  // Close dialog, expand composer, clear log, and verify AddMenu Live row
+  // ALSO connects and resumes synchronously inside the tap gesture before drawer close.
+  await page.keyboard.press('Escape');
+  await page.locator('[data-web-shell-collapsed-composer-expand]').tap();
+  await page.evaluate(() => {
+    const w = window as unknown as {
+      __audioContextsCreatedInClick: number[];
+      __audioContextsResumedInClick: number[];
+    };
+    w.__audioContextsCreatedInClick.length = 0;
+    w.__audioContextsResumedInClick.length = 0;
+  });
+
+  await page.getByTestId('composer-add-menu-trigger').tap();
+  const liveRow = page.getByRole('button', { name: 'Open Live Voice' });
+  await expect(liveRow).toBeVisible();
+  await liveRow.tap();
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const w = window as unknown as {
+          __audioContextsCreatedInClick: number[];
+          __audioContextsResumedInClick: number[];
+        };
+        return {
+          created: w.__audioContextsCreatedInClick.slice(),
+          resumed: w.__audioContextsResumedInClick.slice(),
+        };
+      }),
+    )
+    .toEqual({ created: [16_000, 24_000], resumed: [16_000, 24_000] });
 });

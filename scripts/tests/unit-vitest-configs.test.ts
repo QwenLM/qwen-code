@@ -37,6 +37,8 @@ import networkPolicyConfig from '../../packages/network-policy/vitest.config.js'
 import nodeReplConfig from '../../packages/node-repl/vitest.config.js';
 import qwenConfig from '../../packages/qwen/vitest.config.js';
 import sdkTypescriptConfig from '../../packages/sdk-typescript/vitest.config.js';
+import serveConfig from '../../packages/serve/vitest.config.js';
+import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
@@ -130,6 +132,8 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/node-repl': nodeReplConfig,
   'packages/qwen': qwenConfig,
   'packages/sdk-typescript': sdkTypescriptConfig,
+  'packages/serve': serveConfig,
+  'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
   'scripts/tests': scriptsTestsConfig,
@@ -354,6 +358,8 @@ const configModules: Record<
     import('../../packages/qwen-live/vitest.config.js'),
   'packages/sdk-typescript': () =>
     import('../../packages/sdk-typescript/vitest.config.js'),
+  'packages/serve': () => import('../../packages/serve/vitest.config.js'),
+  'packages/settings': () => import('../../packages/settings/vitest.config.js'),
   'packages/vscode-ide-companion': () =>
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
@@ -428,6 +434,8 @@ describe('shared-pool test timeout', () => {
     'packages/channels/weixin',
     'packages/chrome-extension',
     'packages/qwen',
+    'packages/serve',
+    'packages/settings',
     'packages/web-shell',
   ] as const;
 
