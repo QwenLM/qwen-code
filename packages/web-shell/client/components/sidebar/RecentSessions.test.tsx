@@ -67,6 +67,7 @@ async function render(
     refreshKey?: number;
     liveStateChangeToken?: number;
   },
+  sessionSource?: 'default' | 'channel' | 'scheduled_task',
 ) {
   const client = (stableClient ??= {
     listWorkspaceSessionsPage,
@@ -93,6 +94,7 @@ async function render(
         }
         includeStandalone={scope?.includeStandalone ?? true}
         sourceMetadataEnabled
+        sessionSource={sessionSource}
         organizationEnabled
         batchCatalogEnabled={extra?.batchCatalogEnabled}
         liveStateEnabled={extra?.liveStateEnabled}
@@ -248,6 +250,102 @@ describe('recent sessions', () => {
     );
     expect(renderedScopes).not.toContain('/project');
     expect(renderedScopes).not.toContain(undefined);
+  });
+
+  it('scopes the recent section to the active source switch', async () => {
+    // A daemon that ignores the sourceType filter: only the client-side
+    // scope may keep the section honest.
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions:
+        cwd === '/project'
+          ? [
+              session('default', '2026-10-22'),
+              session('bound', '2026-10-21', {
+                sourceType: 'scheduled_task',
+              }),
+            ]
+          : [],
+    }));
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        session('standalone', '2026-10-23', { sourceType: 'standalone' }),
+      ],
+    });
+    await render(
+      'standalone',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'scheduled_task',
+    );
+    expect(buttons().map((button) => button.title)).toEqual([
+      'bound · project',
+    ]);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/project',
+      expect.objectContaining({ sourceType: 'scheduled_task' }),
+    );
+    expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
+  });
+
+  it('keeps standalone rows and the standalone page for the explicit default source', async () => {
+    // The Tasks tab passes sessionSource='default' (not undefined) when the
+    // daemon advertises source metadata, so the production scope must keep
+    // standalone rows on that arm too.
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions: [session(`${cwd}-row`, '2026-10-20')],
+    }));
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [session('chat', '2026-10-20', { sourceType: 'standalone' })],
+    });
+    await render(
+      'standalone',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'default',
+    );
+    expect(
+      buttons().some((button) => button.title === 'chat · sidebar.noWorkspace'),
+    ).toBe(true);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-queries the workspace catalogs on a default to scheduled-task switch', async () => {
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions: [session(`${cwd}-row`, '2026-10-20')],
+    }));
+    await render(
+      'standalone',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'default',
+    );
+    listWorkspaceSessionsPage.mockClear();
+    listStandaloneSessionsPage.mockClear();
+    await render(
+      'standalone',
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      'scheduled_task',
+    );
+    // The switch must trigger a fresh workspace query scoped to the new
+    // source, and drop the standalone request.
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    for (const call of listWorkspaceSessionsPage.mock.calls) {
+      expect(call[1]).toMatchObject({ sourceType: 'scheduled_task' });
+    }
+    expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
   });
 
   it('keeps existing row nodes visible while a session switch refresh is pending', async () => {

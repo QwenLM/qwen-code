@@ -562,7 +562,7 @@ async function openArchiveSettings(): Promise<void> {
 }
 
 async function switchSessionSource(
-  label: 'Tasks' | 'Channels',
+  label: 'Tasks' | 'Channels' | 'Scheduled tasks',
 ): Promise<HTMLButtonElement> {
   const tab = Array.from(
     container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
@@ -5457,6 +5457,89 @@ describe('WebShellSidebar session source switch', () => {
     ).toBe(true);
   });
 
+  it('lists bound scheduled-task sessions under the Scheduled tasks tab', async () => {
+    const taskSession: DaemonSessionSummary = {
+      sessionId: 'task-session',
+      displayName: 'Task session',
+      workspaceCwd: '/tmp/project',
+      sourceType: 'default',
+    };
+    const boundSession: DaemonSessionSummary = {
+      sessionId: 'bound-session',
+      displayName: 'Hourly review',
+      workspaceCwd: '/tmp/project',
+      sourceType: 'scheduled_task',
+      sourceId: 'task-1',
+    };
+    useSessions.mockImplementation(
+      (options?: { archiveState?: string; sourceType?: string }) => {
+        if (options?.archiveState === 'archived') return archived;
+        return options?.sourceType === 'scheduled_task'
+          ? { ...active, sessions: [boundSession] }
+          : { ...active, sessions: [taskSession] };
+      },
+    );
+
+    renderSidebar();
+    await ensureWorkspaceExpanded('project');
+
+    // The default Tasks tab stays unchanged: the bound controller session
+    // stays outside the default catalog (#12576).
+    expect(container.textContent).toContain('Task session');
+    expect(container.textContent).not.toContain('Hourly review');
+
+    const scheduledTab = await switchSessionSource('Scheduled tasks');
+    expect(scheduledTab?.getAttribute('data-state')).toBe('active');
+    expect(container.textContent).toContain('Hourly review');
+    expect(container.textContent).not.toContain('Task session');
+    // The row carries the scheduled-task marker.
+    expect(
+      container.querySelector('[data-web-shell-scheduled-task-session]'),
+    ).not.toBeNull();
+    // The catalog query is scoped to the exact source.
+    expect(
+      useSessions.mock.calls.some(
+        ([options]) =>
+          options?.archiveState !== 'archived' &&
+          options?.sourceType === 'scheduled_task',
+      ),
+    ).toBe(true);
+  });
+
+  it('hides the default-source create affordances on the Scheduled tasks tab', async () => {
+    // A default-source session created from this tab would not appear in
+    // the scoped list, so the create paths must not offer it.
+    const standaloneCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'standalone_sessions_v1'],
+    };
+    connection.capabilities = standaloneCapabilities;
+    workspace.capabilities = standaloneCapabilities;
+    renderSidebar({
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    // The standalone section is listed on the default tab...
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).not.toBeNull();
+    await switchSessionSource('Scheduled tasks');
+
+    // ...but is scoped away from this tab entirely: no visible list with a
+    // dead create button.
+    expect(
+      container.querySelector('[data-testid="standalone-active-group"]'),
+    ).toBeNull();
+
+    // The workspace overflow menu drops both create entries.
+    act(() => click(workspaceAction('/tmp/project')!));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(menuItemLabels()).not.toContain('New session');
+    expect(menuItemLabels()).not.toContain('New worktree session');
+  });
+
   it('returns to task sessions when the switch is hidden at runtime', async () => {
     const taskSessions: DaemonSessionSummary[] = [
       {
@@ -5957,6 +6040,143 @@ describe('WebShellSidebar session source switch', () => {
     ).toBe('default');
   });
 
+  it('keeps archived standalone chats out of the scheduled-task filter', async () => {
+    const standaloneCapabilities = {
+      ...capabilities,
+      features: [...capabilities.features, 'standalone_sessions_v1'],
+    };
+    connection.capabilities = standaloneCapabilities;
+    workspace.capabilities = standaloneCapabilities;
+    archived.sessions.push({
+      sessionId: 'archived-bound-session',
+      displayName: 'Archived bound session',
+      workspaceCwd: '/tmp/project',
+      sourceType: 'scheduled_task',
+      sourceId: 'task-1',
+      isArchived: true,
+    });
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'archived-standalone-chat',
+          displayName: 'Archived standalone chat',
+          context: { kind: 'standalone' },
+        },
+      ],
+    });
+    renderSidebar({
+      layout: 'rail',
+      activePage: 'settings',
+      primaryNav: { items: ['channels'] },
+      onLoadStandaloneSession: vi.fn(),
+      onStandaloneNotice: vi.fn(),
+    });
+    await openArchiveSettings();
+    const filterTrigger =
+      archivedSessionsTarget.querySelector<HTMLButtonElement>(
+        'button[aria-label="Filter and sort archived conversations"]',
+      )!;
+    expect(filterTrigger).not.toBeNull();
+
+    const pickArchiveFilterOption = async (label: string) => {
+      await act(async () => {
+        click(filterTrigger, true);
+        await Promise.resolve();
+      });
+      const item = Array.from(
+        document.body.querySelectorAll<HTMLElement>('[role="menuitemradio"]'),
+      ).find((candidate) => candidate.textContent?.trim() === label)!;
+      expect(item).toBeDefined();
+      await act(async () => {
+        click(item, true);
+        await Promise.resolve();
+      });
+    };
+
+    // R5-1 regression: pick the `__standalone__` workspace filter first,
+    // then switch the type. The stale filter must reset with the switch,
+    // not leave the panel empty under a control that reads "All workspaces".
+    // The status callback that feeds the workspace-filter option lands one
+    // parent re-render behind the group's rows, so flush one extra tick.
+    await vi.waitFor(() =>
+      expect(
+        archivedSessionsTarget.querySelector(
+          '[data-testid="standalone-archived-group"]',
+        )?.textContent,
+      ).toContain('Archived standalone chat'),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const workspaceFilterTrigger =
+      archivedSessionsTarget.querySelector<HTMLButtonElement>(
+        'button[aria-label="All workspaces"]',
+      );
+    expect(workspaceFilterTrigger).not.toBeNull();
+    await act(async () => {
+      workspaceFilterTrigger!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      workspaceFilterTrigger!.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true }),
+      );
+      workspaceFilterTrigger!.click();
+      await Promise.resolve();
+    });
+    // The option renders its count badge inside the item, so match the
+    // label by prefix rather than an exact textContent.
+    const noWorkspaceOption = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((candidate) =>
+      candidate.textContent?.trim().startsWith('No-workspace sessions'),
+    );
+    expect(noWorkspaceOption).toBeDefined();
+    await act(async () => {
+      noWorkspaceOption!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      noWorkspaceOption!.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true }),
+      );
+      noWorkspaceOption!.click();
+      await Promise.resolve();
+    });
+    // The filter is applied: the standalone row is listed, the bound group is not.
+    expect(archivedSessionsTarget.textContent).toContain(
+      'Archived standalone chat',
+    );
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'Archived bound session',
+    );
+
+    listStandaloneSessionsPage.mockClear();
+    await pickArchiveFilterOption('Scheduled tasks');
+
+    // The archived read is scoped to bound controller sessions...
+    expect(
+      useSessions.mock.calls.findLast(
+        ([options]) => options?.archiveState === 'archived',
+      )?.[0]?.sourceType,
+    ).toBe('scheduled_task');
+    // ...and the standalone catalog is neither fetched nor rendered in the
+    // archived panel under it (the live list keeps showing it: default source).
+    expect(archivedSessionsTarget.textContent).toContain(
+      'Archived bound session',
+    );
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'Archived standalone chat',
+    );
+    expect(listStandaloneSessionsPage).not.toHaveBeenCalled();
+    // The stale `__standalone__` filter reset with the switch: no
+    // workspace-scoped empty state lingers over the bound row.
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'No archived conversations in this workspace.',
+    );
+    expect(archivedSessionsTarget.textContent).not.toContain(
+      'Show all workspaces',
+    );
+  });
+
   it('switches primary and workspace-qualified lists from tasks to channels', async () => {
     renderSidebar();
 
@@ -5994,6 +6214,21 @@ describe('WebShellSidebar session source switch', () => {
         ([options]) => options?.sourceType === 'channel',
       ),
     ).toBe(true);
+  });
+
+  it('disables New session while a non-default source is selected', async () => {
+    renderSidebar();
+    const newTask = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="New session"]',
+    );
+    expect(newTask).not.toBeNull();
+    expect(newTask?.disabled).toBe(false);
+
+    await switchSessionSource('Scheduled tasks');
+    expect(newTask?.disabled).toBe(true);
+
+    await switchSessionSource('Tasks');
+    expect(newTask?.disabled).toBe(false);
   });
 
   it('hides the switch and keeps legacy session requests unfiltered', async () => {

@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  Fragment,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
@@ -38,6 +45,7 @@ export interface RecentSessionEntry {
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
   sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  allowedSources: readonly string[] = ['default', 'standalone'],
 ) {
   const unique = new Map<string, RecentSessionEntry>();
   for (const entry of entries) {
@@ -48,8 +56,7 @@ export function sortRecentSessions(
       session.isPinned ||
       session.sourceType === 'qwen-live' ||
       session.sourceId?.startsWith('realtime_voice:') ||
-      (session.sourceType &&
-        !['default', 'standalone'].includes(session.sourceType))
+      !allowedSources.includes(session.sourceType ?? 'default')
     )
       continue;
     unique.set(JSON.stringify([entry.workspaceCwd, session.sessionId]), entry);
@@ -80,6 +87,7 @@ async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
   sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  allowedSources: readonly string[] = ['default', 'standalone'],
   isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
@@ -98,8 +106,11 @@ async function readRecentPage(
     } else {
       cursor = undefined;
     }
-  } while (cursor && sortRecentSessions(entries, sortBy).length < LIMIT);
-  return sortRecentSessions(entries, sortBy);
+  } while (
+    cursor &&
+    sortRecentSessions(entries, sortBy, allowedSources).length < LIMIT
+  );
+  return sortRecentSessions(entries, sortBy, allowedSources);
 }
 
 function isBatchCatalogUnsupportedError(error: unknown): boolean {
@@ -403,6 +414,7 @@ interface RecentSessionsProps {
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
   sourceMetadataEnabled: boolean;
+  sessionSource?: 'default' | 'channel' | 'scheduled_task';
   organizationEnabled: boolean;
   batchCatalogEnabled?: boolean;
   liveStateEnabled?: boolean;
@@ -429,6 +441,7 @@ export function RecentSessions({
   workspaces,
   includeStandalone,
   sourceMetadataEnabled,
+  sessionSource,
   organizationEnabled,
   batchCatalogEnabled = false,
   liveStateEnabled = false,
@@ -442,6 +455,17 @@ export function RecentSessions({
   onNewSession,
   newSessionDisabled,
 }: RecentSessionsProps) {
+  // The section follows the active source switch, so a non-default source
+  // never leaks default sessions into Recent (and standalone rows only
+  // belong to the default source).
+  const activeSource = sourceMetadataEnabled ? sessionSource : undefined;
+  const allowedRecentSources = useMemo(
+    () =>
+      activeSource === undefined || activeSource === 'default'
+        ? (['default', 'standalone'] as const)
+        : ([activeSource] as const),
+    [activeSource],
+  );
   const { t } = useI18n();
   const daemonAvailable = useDaemonAvailability() === 'available';
   const [expanded, setExpanded] = useState(() =>
@@ -481,6 +505,7 @@ export function RecentSessions({
     workspaceKey,
     includeStandalone,
     sourceMetadataEnabled,
+    sessionSource,
     organizationEnabled,
     sortBy,
   ]);
@@ -570,7 +595,11 @@ export function RecentSessions({
             ? { view: 'organized' as const, group: 'all' }
             : {}),
           pageSize: PAGE_SIZE,
-          ...(sourceMetadataEnabled ? { sourceType: 'default' } : {}),
+          ...(activeSource
+            ? { sourceType: activeSource }
+            : sourceMetadataEnabled
+              ? { sourceType: 'default' as const }
+              : {}),
         };
         const readSingleWorkspace = (cwd: string) =>
           readRecentPage(
@@ -581,6 +610,7 @@ export function RecentSessions({
               }),
             cwd,
             sortBy,
+            allowedRecentSources,
             () => disposed,
           );
         const readStandalone = () =>
@@ -594,9 +624,12 @@ export function RecentSessions({
               }),
             undefined,
             sortBy,
+            allowedRecentSources,
             () => disposed,
           );
-
+        const includeStandaloneRows =
+          includeStandalone &&
+          (activeSource === undefined || activeSource === 'default');
         const useBatch =
           batchCatalogEnabled &&
           cwds.length > 1 &&
@@ -621,7 +654,7 @@ export function RecentSessions({
               () => disposed,
               controller.signal,
             ),
-            includeStandalone
+            includeStandaloneRows
               ? readStandalone().then(
                   (value) => ({ status: 'fulfilled' as const, value }),
                   (reason) => ({ status: 'rejected' as const, reason }),
@@ -638,7 +671,7 @@ export function RecentSessions({
             batchResult.failed || standaloneResult?.status === 'rejected';
         } else {
           const requests = cwds.map((cwd) => readSingleWorkspace(cwd));
-          if (includeStandalone) requests.push(readStandalone());
+          if (includeStandaloneRows) requests.push(readStandalone());
           const results = await Promise.allSettled(requests);
           allEntries = results.flatMap((result) =>
             result.status === 'fulfilled' ? result.value : [],
@@ -646,7 +679,9 @@ export function RecentSessions({
           anyFailed = results.some((result) => result.status === 'rejected');
         }
         if (disposed) return;
-        setEntries(sortRecentSessions(allEntries, sortBy));
+        setEntries(
+          sortRecentSessions(allEntries, sortBy, allowedRecentSources),
+        );
         setFailed(anyFailed);
         setLoading(false);
       } finally {
@@ -706,6 +741,7 @@ export function RecentSessions({
     workspaceKey,
     includeStandalone,
     sourceMetadataEnabled,
+    sessionSource,
     organizationEnabled,
     liveStateCoversWorkspaces,
     sortBy,
@@ -715,6 +751,8 @@ export function RecentSessions({
     currentSessionId,
     refreshKey,
     retry,
+    activeSource,
+    allowedRecentSources,
   ]);
 
   useEffect(() => {
