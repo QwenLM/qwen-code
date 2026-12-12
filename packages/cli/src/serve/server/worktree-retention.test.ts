@@ -1764,6 +1764,17 @@ describe('worktree retention with real repositories', () => {
         .spyOn(GitWorktreeService.prototype, 'removeUserWorktree')
         .mockResolvedValue({ success: false, error: 'injected refusal' });
 
+      const registry = createWorkspaceRegistry([target.runtime]);
+      const { withWorkspaceSnapshotConsumerMutation } = await import(
+        '../workspace-runtime-storage.js'
+      );
+      // Establish the initialized-history state this release assertion requires.
+      await withWorkspaceSnapshotConsumerMutation(
+        registry,
+        target.runtime,
+        undefined,
+        () => undefined,
+      );
       expect((await sweep(target)).removed).toEqual([]);
       expect(fs.existsSync(old.worktreePath)).toBe(true);
       expect(
@@ -2512,12 +2523,13 @@ describe('worktree retention with real repositories', () => {
       // happen after the first sweep finishes. Wait for the first sweep to
       // finish, then for a second sweep to start and finish, before asserting:
       // without the wired backoff map the second sweep re-captures the failing
-      // checkout, so a slow first sweep cannot mask a missing wire.
+      // checkout, so a slow first sweep cannot mask a missing wire. Real Git I/O
+      // can exceed vi.waitFor's default one-second deadline under contention.
       await vi.waitFor(
         () => {
           expect(controller.activeWork).toBe(false);
         },
-        { interval: 10 },
+        { interval: 10, timeout: 10_000 },
       );
       await vi.waitFor(
         () => {
