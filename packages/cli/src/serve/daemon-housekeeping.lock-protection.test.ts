@@ -658,4 +658,41 @@ describe('daemon housekeeping session-writer lock protection', () => {
     expect(fs.existsSync(deadRegFile)).toBe(false);
     expect(fs.existsSync(orphanArtifacts.fh)).toBe(false);
   });
+
+  it('withholds the throttle marker when a category throws an unexpected error', async () => {
+    const throwingController = createDaemonHousekeepingController({
+      primaryWorkspace: path.join(rootDir, 'workspace'),
+      workspaceRegistry: {
+        list: () => [],
+        listAll: () => [],
+      } as unknown as WorkspaceRegistry,
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+    const fakeCategory = 'nonexistent-category' as unknown as 'agent-worktrees';
+    const report = await throwingController.runCleanup({
+      categories: [
+        'empty-projects',
+        'file-history',
+        'debug-logs',
+        'subagents',
+        'tool-results',
+        'updates',
+        fakeCategory,
+      ],
+      reason: 'manual',
+    });
+    expect(report.categories[6]).toMatchObject({
+      errors: 1,
+      skipped: true,
+      skipReason: 'category_failed',
+    });
+    expect(
+      fs.existsSync(
+        daemonHousekeepingMarkerPath(path.join(rootDir, 'workspace')),
+      ),
+    ).toBe(false);
+    await throwingController.stop();
+  });
 });

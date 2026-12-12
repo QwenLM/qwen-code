@@ -182,12 +182,18 @@ describe('registerDaemonControlRoutes', () => {
     });
   });
 
-  it('acquires and releases the version lease even for hosted-harness', async () => {
+  it('acquires and registers drain release for the version lease even for hosted-harness', async () => {
+    const addAppDrain = vi.fn();
     const handle = registerDaemonControlRoutes(
       {} as Application,
-      makeOptions({ hostedHarness: true }),
+      makeOptions({
+        hostedHarness: true,
+        serveAppLifecycle: { addAppDrain } as never,
+      }),
     );
     expect(mocks.acquireManagedNpmVersionLease).toHaveBeenCalledTimes(1);
+    expect(addAppDrain).toHaveBeenCalledWith(handle.stop);
+    await handle.stop();
     await handle.stop();
     expect(mocks.release).toHaveBeenCalledTimes(1);
   });

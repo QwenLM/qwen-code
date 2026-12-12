@@ -56,15 +56,26 @@ export function registerDaemonControlRoutes(
     registerDaemonStatusRoutes(app, statusDeps);
     // This profile runs no housekeeping of its own, but the process may still
     // run an older managed release: hold the version lease so another daemon's
-    // pruner cannot delete it mid-run.
+    // pruner cannot delete it mid-run, and release it on graceful app drain.
     const versionLeasePromise = acquireManagedNpmVersionLease().catch(
       () => null,
     );
-    return {
+    const hostedHandle: DaemonMaintenanceHandle = {
       getHousekeepingSnapshot: () => undefined,
-      stop: () =>
-        versionLeasePromise.then((lease) => lease?.release()).then(() => {}),
+      stop: (() => {
+        let pending: Promise<void> | undefined;
+        return (): Promise<void> => {
+          if (!pending) {
+            pending = versionLeasePromise
+              .then((lease) => lease?.release())
+              .then(() => undefined);
+          }
+          return pending;
+        };
+      })(),
     };
+    serveAppLifecycle.addAppDrain(hostedHandle.stop);
+    return hostedHandle;
   }
 
   const housekeeping = createDaemonHousekeepingController({

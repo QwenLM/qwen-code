@@ -1770,7 +1770,22 @@ export async function pruneManagedNpmUpdateVersions(
           const bytes = await measurePathBytes(realVersionDir);
           if (!dryRun) {
             const leasesDir = path.join(realLauncherRoot, LEASES_DIR_NAME);
-            await fsPromises.mkdir(leasesDir, { recursive: true, mode: 0o700 });
+            try {
+              await fsPromises.mkdir(leasesDir, {
+                recursive: true,
+                mode: 0o700,
+              });
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+                throw error;
+              }
+            }
+            const leasesStat = await fsPromises.lstat(leasesDir);
+            if (!leasesStat.isDirectory() || leasesStat.isSymbolicLink()) {
+              markIncomplete('managed_updates_unreadable');
+              result.kept++;
+              continue;
+            }
             const realLeasesDir = await fsPromises.realpath(leasesDir);
             if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {
               markIncomplete('managed_updates_unreadable');

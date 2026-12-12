@@ -1133,12 +1133,23 @@ export function createDaemonHousekeepingController(
                 );
               }
             }
-            reports.push({
-              category,
-              removed,
-              reclaimedBytes,
-              errors,
-            });
+            reports.push(
+              errors > 0
+                ? {
+                    category,
+                    removed,
+                    reclaimedBytes,
+                    errors,
+                    skipped: true,
+                    skipReason: 'enumeration_incomplete',
+                  }
+                : {
+                    category,
+                    removed,
+                    reclaimedBytes,
+                    errors,
+                  },
+            );
             break;
           }
 
@@ -1156,6 +1167,8 @@ export function createDaemonHousekeepingController(
           removed: 0,
           reclaimedBytes: 0,
           errors: 1,
+          skipped: true,
+          skipReason: 'category_failed',
         });
       }
     }

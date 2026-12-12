@@ -28,6 +28,7 @@ const fixture = vi.hoisted(() => ({
   linkErrorCode: '',
   linkCalls: 0,
   wxWriteFailCode: '',
+  symlinkLeasesTarget: '',
 }));
 
 // Keep production deletion, creation and linking operations on the real
@@ -37,6 +38,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const lstat = actual.lstat.bind(actual);
   const link = actual.link.bind(actual);
+  const mkdir = actual.mkdir.bind(actual);
   const writeFile = actual.writeFile.bind(actual);
   return {
     ...actual,
@@ -52,6 +54,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
         throw error;
       }
       return lstat(...args);
+    },
+    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
+      const target = String(args[0]);
+      if (
+        fixture.symlinkLeasesTarget &&
+        path.basename(target) === 'leases' &&
+        !fs.existsSync(target)
+      ) {
+        fs.symlinkSync(fixture.symlinkLeasesTarget, target, 'dir');
+      }
+      return mkdir(...args);
     },
     link: async (...args: Parameters<typeof actual.link>) => {
       fixture.linkCalls++;
@@ -93,6 +106,7 @@ beforeEach(() => {
   fixture.linkErrorCode = '';
   fixture.linkCalls = 0;
   fixture.wxWriteFailCode = '';
+  fixture.symlinkLeasesTarget = '';
 });
 
 afterEach(() => {
@@ -416,6 +430,49 @@ describe('managed npm lease concurrency', () => {
       });
       expect(lease).toBeNull();
       expect(fs.readdirSync(path.join(root, launcherId, 'leases'))).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to lock or delete when leases/ becomes an in-root symlink before per-version lock', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-prune-symlink-'));
+    const launcherId = '574c8526593fb595';
+    const launcherRoot = path.join(root, launcherId);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    const target = path.join(versionsDir, '0.29.0');
+    const current = path.join(versionsDir, '0.29.4');
+    try {
+      for (const directory of [target, current]) {
+        fs.mkdirSync(path.join(directory, 'node_modules'), { recursive: true });
+        fs.writeFileSync(
+          path.join(directory, 'node_modules', 'bundle.js'),
+          'runtime',
+        );
+      }
+      fs.writeFileSync(
+        path.join(launcherRoot, 'active.json'),
+        JSON.stringify({ version: '0.29.4' }),
+      );
+      // Plant an in-root symlink (`leases -> versions/0.29.4`) only when prune
+      // creates `leases/` for the per-version lock after initial read saw ENOENT.
+      fixture.symlinkLeasesTarget = current;
+      const lockSpy = vi.spyOn(lockfile, 'lock');
+
+      const pruned = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(pruned.removed).toBe(0);
+      expect(pruned.incomplete).toBe(true);
+      expect(pruned.incompleteReason).toBe('managed_updates_unreadable');
+      expect(fs.existsSync(target)).toBe(true);
+      const pruneLockCalls = lockSpy.mock.calls.filter((call) =>
+        String(call[0]).includes('.prune-'),
+      );
+      expect(pruneLockCalls).toEqual([]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
