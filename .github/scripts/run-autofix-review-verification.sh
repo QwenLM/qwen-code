@@ -522,12 +522,12 @@ run_check_no_ab() {
   # computation than the one that failed, so a baseline verdict proves
   # nothing. The contracts check consumes its file list from stdin, which
   # the first run drains — the baseline leg would re-check an empty list
-  # and pass vacuously. The schema check reads packages/core/dist, which
-  # the core-rebuild guard built from the ROUND's sources and which,
-  # being gitignored, survives the detach and confounds the baseline. Their
-  # rejections stay charged to the round — which is also where the repair
-  # agent can actually act on them (generate:settings-schema is in its
-  # allowlist).
+  # and pass vacuously. The schema check reads packages/core/dist and
+  # packages/settings/dist, which the builds before it made from the
+  # ROUND's sources and which, being gitignored, survive the detach and
+  # confound the baseline. Their rejections stay charged to the round —
+  # which is also where the repair agent can actually act on them
+  # (generate:settings-schema is in its allowlist).
   local label="${1}"
   shift
   if ! strip_runner_channels "$@" 2>&1 | tee -a "${GATE_LOG}"; then
@@ -563,6 +563,14 @@ if git diff --name-only "origin/main...${BRANCH}" \
   | grep -Eq '^packages/core/(src/|index\.ts$)'; then
   run_check 'core rebuild failed on the agent-committed fix' \
     npm run build --workspace packages/core
+fi
+# The generator also resolves '@qwen-code/settings' to that package's dist,
+# which the restored bundle does not carry: build it from branch sources. Its
+# output is git-ignored like core's. A branch cut before the package existed
+# neither has it nor imports it.
+if [[ -f packages/settings/package.json ]]; then
+  run_check 'settings build failed on the agent-committed fix' \
+    npm run build --workspace packages/settings
 fi
 
 # Load clamps for every vitest this gate launches.

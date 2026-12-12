@@ -542,6 +542,8 @@ function extractSessionUpdateArtifacts(
   updateMeta: Record<string, unknown> | undefined,
   limit: number,
   sessionId: string,
+  turnId?: string,
+  turnOrder?: number,
 ): SessionArtifactInput[] {
   const rawArtifacts = updateMeta?.['artifacts'];
   if (!Array.isArray(rawArtifacts)) {
@@ -574,6 +576,8 @@ function extractSessionUpdateArtifacts(
     (artifact) => ({
       ...artifactPayloadFields(artifact),
       source: 'tool' as const,
+      ...(turnId ? { turnId } : {}),
+      ...(turnOrder !== undefined ? { turnOrder } : {}),
       toolCallId,
       toolName,
     }),
@@ -1399,6 +1403,7 @@ export class BridgeClient implements Client {
   prepareSessionUpdateFrames(
     params: SessionNotification,
     entry?: BridgeClientSessionEntry,
+    source: 'live' | 'replay' = 'live',
   ): PreparedSessionUpdateFrames {
     const executionMeta = params.update._meta;
     const backgroundWorkflowApproval =
@@ -1409,12 +1414,14 @@ export class BridgeClient implements Client {
     const backgroundTurn = backgroundWorkflowApproval
       ? undefined
       : parseBackgroundNotificationTurn(executionMeta?.['backgroundTurn']);
-    const toolPromptId = executionMeta?.['promptId'];
+    const rawPromptId = executionMeta?.['promptId'];
+    const metadataPromptId =
+      typeof rawPromptId === 'string' && rawPromptId.length > 0
+        ? rawPromptId
+        : undefined;
     const explicitToolPromptId =
-      params.update.sessionUpdate === 'tool_call_update' &&
-      typeof toolPromptId === 'string' &&
-      toolPromptId.length > 0
-        ? toolPromptId
+      params.update.sessionUpdate === 'tool_call_update'
+        ? metadataPromptId
         : undefined;
     const promptId = outsideTurn
       ? undefined
@@ -1486,12 +1493,25 @@ export class BridgeClient implements Client {
       typeof originalTs === 'number' && Number.isFinite(originalTs)
         ? originalTs
         : undefined;
+    // Foreground replay carries the admitted id on the user frame, not the
+    // tool result. Remember it for late writes without changing the envelope.
+    const orderTurnId =
+      source === 'replay' &&
+      params.update.sessionUpdate === 'user_message_chunk'
+        ? (metadataPromptId ?? turn.promptId)
+        : turn.promptId;
+    const turnOrder =
+      orderTurnId && entry?.artifacts
+        ? entry.artifacts.resolveTurnOrder?.(orderTurnId, source)
+        : undefined;
     const artifacts = entry?.artifacts
       ? extractSessionUpdateArtifacts(
           params,
           updateMeta,
           entry.artifacts.inputBatchLimit(),
           entry.sessionId,
+          turn.promptId,
+          turnOrder,
         )
       : [];
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
@@ -1524,6 +1544,7 @@ export class BridgeClient implements Client {
       const prepared = this.prepareSessionUpdateFrames(
         { sessionId: entry.sessionId, update },
         entry,
+        'replay',
       );
       frames.push(...prepared.frames);
       if (options.ingestArtifacts !== false && prepared.artifacts.length > 0) {
@@ -1555,6 +1576,7 @@ export class BridgeClient implements Client {
       const prepared = this.prepareSessionUpdateFrames(
         { sessionId: entry.sessionId, update },
         entry,
+        'replay',
       );
       if (prepared.artifacts.length === 0) continue;
       const ingested = await this.upsertAndPublishArtifactsReady(
@@ -3492,6 +3514,29 @@ export class BridgeClient implements Client {
       typeof params['toolCallId'] === 'string'
         ? params['toolCallId']
         : undefined;
+    const daemonPromptId =
+      typeof params['daemonPromptId'] === 'string' &&
+      params['daemonPromptId'].trim()
+        ? params['daemonPromptId'].trim()
+        : undefined;
+    const fallbackPromptId =
+      typeof params['promptId'] === 'string' && params['promptId'].trim()
+        ? params['promptId'].trim()
+        : undefined;
+    const baseTurn = currentTurnMetadata(entry);
+    // Prefer the daemon's admitted turn ID (`daemonPromptId` from invocation
+    // context, then active daemon turn metadata) over the child-generated
+    // history `promptId`, and never promote a child history key to the SSE
+    // envelope's `promptId` correlation field.
+    const envelopePromptId = daemonPromptId ?? baseTurn.promptId;
+    const turnId = envelopePromptId ?? fallbackPromptId;
+    const turnOrder = turnId
+      ? entry.artifacts.resolveTurnOrder?.(turnId)
+      : undefined;
+    const turn =
+      envelopePromptId === baseTurn.promptId
+        ? baseTurn
+        : { promptId: envelopePromptId };
     const artifacts = extractCappedArtifactInputs(
       rawArtifacts,
       entry.artifacts.inputBatchLimit(),
@@ -3500,12 +3545,13 @@ export class BridgeClient implements Client {
       (artifact) => ({
         ...artifactPayloadFields(artifact),
         source: 'hook' as const,
+        ...(turnId ? { turnId } : {}),
+        ...(turnOrder !== undefined ? { turnOrder } : {}),
         hookEventName,
         toolName,
         toolCallId,
       }),
     );
-    const turn = currentTurnMetadata(entry);
     await this.upsertAndPublishArtifacts(entry, artifacts, undefined, turn);
   }
 
