@@ -4,23 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  ApprovalMode,
-  BaseDeclarativeTool,
-  BaseToolInvocation,
-  Config,
   FileReadCache,
-  Kind,
   ToolNames,
   ToolRegistry,
   type LlmClient,
   type ToolCallRequestInfo,
-  type ToolInvocation,
-  type ToolResult,
 } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
@@ -31,6 +24,10 @@ import type {
   AgentLoopToolResult,
   ToolBatchResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import {
+  CountingReadTool,
+  makeStreamingDispatchConfig,
+} from '../../test-utils/streaming-dispatch-read-tool.js';
 import {
   startSharedLoopRound,
   type SharedLoopBatch,
@@ -1231,51 +1228,6 @@ describe('runAcpToolBatch', () => {
 });
 
 describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {
-  class ProbeReadTool extends BaseDeclarativeTool<
-    { file_path: string },
-    ToolResult
-  > {
-    constructor(
-      private readonly cfg: Config,
-      private readonly onExecute: () => Promise<ToolResult>,
-    ) {
-      super(ToolNames.READ_FILE, 'ReadFile', 'Probe read', Kind.Read, {
-        type: 'object',
-        properties: { file_path: { type: 'string' } },
-        required: ['file_path'],
-      });
-    }
-
-    protected createInvocation(params: {
-      file_path: string;
-    }): ToolInvocation<{ file_path: string }, ToolResult> {
-      const { cfg, onExecute } = this;
-      return new (class extends BaseToolInvocation<
-        { file_path: string },
-        ToolResult
-      > {
-        override getDescription(): string {
-          return params.file_path;
-        }
-        override async getDefaultPermission() {
-          return 'allow' as const;
-        }
-        async execute(signal: AbortSignal): Promise<ToolResult> {
-          const result = await onExecute();
-          if (!signal.aborted && !result.error) {
-            cfg
-              .getFileReadCache()
-              .recordRead(params.file_path, statSync(params.file_path), {
-                full: true,
-                cacheable: true,
-              });
-          }
-          return result;
-        }
-      })(params);
-    }
-  }
-
   it.each([
     {
       label: 'local engine without Mod tool hooks dispatches early',
@@ -1301,16 +1253,11 @@ describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {
       const fileA = join(dir, 'a.txt');
       writeFileSync(fileA, 'acp-body', 'utf8');
       const cache = new FileReadCache();
-      const realConfig = new Config({
-        sessionId: 'acp-round-stream-test',
-        targetDir: dir,
-        cwd: dir,
-        debugMode: false,
-        approvalMode: ApprovalMode.DEFAULT,
-        chatRecording: false,
-        streamingToolDispatch: true,
-      });
-      vi.spyOn(realConfig, 'getFileReadCache').mockReturnValue(cache);
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'acp-round-stream-test',
+      );
       if (managed) {
         vi.spyOn(realConfig, 'getSessionExecutionEngine').mockReturnValue(
           'managed',
@@ -1322,7 +1269,7 @@ describe('startAcpSharedLoopRound streaming tool dispatch gates', () => {
       let startedBeforeStreamDone = false;
       const registry = new ToolRegistry(realConfig);
       registry.registerTool(
-        new ProbeReadTool(realConfig, async () => {
+        new CountingReadTool(realConfig, async () => {
           execCount++;
           if (!streamDone) startedBeforeStreamDone = true;
           return { llmContent: 'acp-early-ok', returnDisplay: 'ok' };

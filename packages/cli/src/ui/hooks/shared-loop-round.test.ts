@@ -9,20 +9,14 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import {
-  ApprovalMode,
-  BaseDeclarativeTool,
-  BaseToolInvocation,
+import type {
   Config,
   FileReadCache,
-  Kind,
   SendMessageType,
   ToolNames,
   ToolRegistry,
   type LlmClient,
   type ToolCallRequestInfo,
-  type ToolInvocation,
-  type ToolResult,
 } from '@qwen-code/qwen-code-core';
 import { getToolCallFingerprint } from '@qwen-code/qwen-code-core/core/toolCallIdUtils.js';
 import {
@@ -30,6 +24,10 @@ import {
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import * as interactiveModSession from '../../services/interactive-mod-session.js';
+import {
+  CountingReadTool,
+  makeStreamingDispatchConfig,
+} from '../../test-utils/streaming-dispatch-read-tool.js';
 import {
   startInkSharedLoopRound,
   startSharedLoopRound,
@@ -248,75 +246,17 @@ describe.each([false, true])('startSharedLoopRound (kernel=%s)', (kernel) => {
 });
 
 describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close cleanup)', () => {
-  class CountingReadTool extends BaseDeclarativeTool<
-    { file_path: string },
-    ToolResult
-  > {
-    constructor(
-      private readonly cfg: Config,
-      private readonly onExecute: (
-        filePath: string,
-        signal: AbortSignal,
-      ) => Promise<ToolResult>,
-    ) {
-      super(ToolNames.READ_FILE, 'ReadFile', 'Counting read tool', Kind.Read, {
-        type: 'object',
-        properties: { file_path: { type: 'string' } },
-        required: ['file_path'],
-      });
-    }
-
-    protected createInvocation(params: {
-      file_path: string;
-    }): ToolInvocation<{ file_path: string }, ToolResult> {
-      const { cfg, onExecute } = this;
-      return new (class extends BaseToolInvocation<
-        { file_path: string },
-        ToolResult
-      > {
-        override getDescription(): string {
-          return params.file_path;
-        }
-        override async getDefaultPermission() {
-          return 'allow' as const;
-        }
-        async execute(signal: AbortSignal): Promise<ToolResult> {
-          const result = await onExecute(params.file_path, signal);
-          if (!signal.aborted && !result.error) {
-            cfg
-              .getFileReadCache()
-              .recordRead(params.file_path, statSync(params.file_path), {
-                full: true,
-                cacheable: true,
-              });
-          }
-          return result;
-        }
-      })(params);
-    }
-  }
-
-  function makeRealConfig(dir: string, cache: FileReadCache): Config {
-    const cfg = new Config({
-      sessionId: 'shared-loop-stream-test',
-      targetDir: dir,
-      cwd: dir,
-      debugMode: false,
-      approvalMode: ApprovalMode.DEFAULT,
-      chatRecording: false,
-      streamingToolDispatch: true,
-    });
-    vi.spyOn(cfg, 'getFileReadCache').mockReturnValue(cache);
-    return cfg;
-  }
-
   it('preserves streaming dispatch context across runBatch AsyncLocalStorage.snapshot so CoreToolScheduler claims the early read without re-running', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'qwen-shared-loop-stream-'));
     try {
       const fileA = join(dir, 'a.txt');
       writeFileSync(fileA, 'hello', 'utf8');
       const cache = new FileReadCache();
-      const realConfig = makeRealConfig(dir, cache);
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'shared-loop-stream-test',
+      );
       let execCount = 0;
       let streamDone = false;
       let startedBeforeStreamDone = false;
@@ -409,7 +349,11 @@ describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close clea
       const fileA = join(dir, 'a.txt');
       writeFileSync(fileA, 'hello', 'utf8');
       const cache = new FileReadCache();
-      const realConfig = makeRealConfig(dir, cache);
+      const realConfig = makeStreamingDispatchConfig(
+        dir,
+        cache,
+        'shared-loop-stream-test',
+      );
       let execStarted = false;
       let aborted = false;
 
@@ -502,7 +446,11 @@ describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close clea
         const fileA = join(dir, 'a.txt');
         writeFileSync(fileA, 'hello', 'utf8');
         const cache = new FileReadCache();
-        const realConfig = makeRealConfig(dir, cache);
+        const realConfig = makeStreamingDispatchConfig(
+          dir,
+          cache,
+          'shared-loop-stream-test',
+        );
         let execCount = 0;
         let streamDone = false;
         let startedBeforeStreamDone = false;
