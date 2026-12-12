@@ -8,6 +8,7 @@ import type { ToolArtifact } from '../tools/tools.js';
 import type { TaskStatus } from '../agents/tasks/types.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { isCommandHookArgs } from '../utils/exec-hook-config.js';
+import { isHookIfRule } from './hook-if-rule.js';
 
 export {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
@@ -114,6 +115,7 @@ export interface CommandHookConfig {
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
   onFailure?: HookOnFailure;
+  if?: string;
 }
 
 /**
@@ -218,6 +220,7 @@ export interface PromptHookConfig {
   description?: string;
   source?: HooksConfigSource;
   statusMessage?: string;
+  if?: string;
 }
 
 /**
@@ -327,6 +330,22 @@ export function withOnFailure(
  * Generate a unique key for a hook configuration
  */
 export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return withIf(hook, getHookKeyWithoutIf(hook, eventName, phase));
+}
+
+/**
+ * Keeps copies of one hook with different `if` conditions apart. A malformed
+ * `if` is ignored, so it does not set its hook apart either.
+ */
+export function withIf(hook: HookConfig, key: string): string {
+  return 'if' in hook && isHookIfRule(hook.if) ? `${key}:if=${hook.if}` : key;
+}
+
+function getHookKeyWithoutIf(
   hook: HookConfig,
   eventName?: HookEventName,
   phase?: HookPhase,

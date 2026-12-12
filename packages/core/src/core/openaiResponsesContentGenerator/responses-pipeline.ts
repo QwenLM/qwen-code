@@ -41,6 +41,7 @@ import {
 } from '../../utils/runtimeFetchOptions.js';
 import {
   normalizeOpenAiWireBaseUrl,
+  resolveResponsesBaseUrl,
   DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   DEFAULT_STREAM_MAX_LIFETIME_MS,
   DISABLED_REQUEST_TIMEOUT_MS,
@@ -455,6 +456,7 @@ export class ResponsesPipeline {
       convertGeminiContentsToResponsesInput(request, freeformExec, {
         modalities: this.config.modalities,
         imageDetail: this.config.imageDetail,
+        splitToolMedia: this.config.splitToolMedia ?? true,
         dialect: this.dialect,
       });
     const tools = convertGeminiToolsToResponsesTools(request, freeformExec);
@@ -718,7 +720,11 @@ export class ResponsesPipeline {
     apiRequest: ResponsesApiRequest,
     signal?: AbortSignal,
   ): Promise<ReadableStreamDefaultReader<Uint8Array>> {
-    const baseUrl = normalizeOpenAiWireBaseUrl(this.config.baseUrl);
+    // Share the dialect's baseUrl resolution so an unset baseUrl with a
+    // configured DashScope proxy routes to that proxy, keeping the wire
+    // shaping and the request target aligned (issue #18731).
+    const effectiveBaseUrl = resolveResponsesBaseUrl(this.config.baseUrl);
+    const baseUrl = normalizeOpenAiWireBaseUrl(effectiveBaseUrl);
     const url = `${baseUrl}/v1/responses`;
 
     const version = this.cliConfig.getCliVersion() || 'unknown';
@@ -786,7 +792,7 @@ export class ResponsesPipeline {
       method: 'POST',
       headers: withDashScopeSourceConfig(
         headers,
-        this.config.baseUrl,
+        effectiveBaseUrl,
         this.cliConfig.getChannel?.(),
       ),
       body,

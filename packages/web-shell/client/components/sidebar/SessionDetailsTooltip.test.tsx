@@ -11,7 +11,10 @@ import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import {
+  SessionDetailsContent,
+  SessionDetailsTooltip,
+} from './SessionDetailsTooltip';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { Button } from '../ui/button';
@@ -380,7 +383,10 @@ describe('SessionDetailsTooltip', () => {
                       checks: 'failing',
                       failingChecks: ['CI / unit'],
                       failingChecksTotal: 6,
+                      pendingChecks: ['CI / e2e'],
+                      pendingChecksTotal: 3,
                       reviewDecision: 'changes_requested',
+                      unresolvedReviewThreads: 2,
                     },
                   },
                 ],
@@ -397,18 +403,43 @@ describe('SessionDetailsTooltip', () => {
       await openDetails(container);
       const details = document.querySelector('[role="dialog"]')!;
       expect(
-        details.querySelector('[data-pr-signal="conflict"]'),
-      ).not.toBeNull();
-      expect(details.querySelector('[data-pr-signal="ci"]')?.textContent).toBe(
-        '6',
-      );
+        details.querySelector('[data-pr-signal="conflict"]')?.textContent,
+      ).toContain('Merge conflict');
       expect(
-        details.querySelector('[data-pr-signal="changes_requested"]'),
-      ).not.toBeNull();
+        details.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toContain('CI failing (6)');
+      expect(
+        details.querySelector('[data-pr-signal="ci"]')?.textContent,
+      ).toContain('CI / unit (+5 more)');
+      expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('Checks pending (3)');
+      expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('CI / e2e (+2 more)');
+      expect(
+        details.querySelector('[data-web-shell-session-pr-primary]'),
+      ).toBeNull();
+      expect(
+        details.querySelector('[data-pr-signal="unresolved_threads"]')
+          ?.textContent,
+      ).toContain('2 unresolved review threads');
+      expect(
+        details.querySelector('[data-pr-signal="changes_requested"]')
+          ?.textContent,
+      ).toContain('Changes requested');
+      expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Remote head aaaaaaa',
+      );
+      expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Synced 2 min ago',
+      );
       const link = details.querySelector(
         'a[href="https://github.com/QwenLM/qwen-code/pull/17417"]',
       );
-      expect(link?.getAttribute('title')).toContain('Synced 2 min ago');
+      expect(link?.getAttribute('title')).toBe(
+        'https://github.com/QwenLM/qwen-code/pull/17417',
+      );
 
       // Re-render with newer headSha and latestComment, then click the details anchor to acknowledge (R2-8).
       act(() =>
@@ -451,9 +482,11 @@ describe('SessionDetailsTooltip', () => {
         ),
       );
       expect(
-        details.querySelector('[data-pr-signal="comment"]'),
-      ).not.toBeNull();
-      expect(details.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+        details.querySelector('[data-pr-signal="comment"]')?.textContent,
+      ).toContain('New comment by @octocat');
+      expect(
+        details.querySelector('[data-pr-signal="remote"]')?.textContent,
+      ).toContain('Remote head bbbbbbb');
 
       act(() => {
         link?.dispatchEvent(
@@ -468,6 +501,113 @@ describe('SessionDetailsTooltip', () => {
       expect(
         details.querySelector('[data-pr-signal="changes_requested"]'),
       ).not.toBeNull();
+
+      // Pending CI renders with matching CircleDotDashed icon in the details list.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:30Z',
+                      commentsObservedAt: '2026-12-01T10:06:30Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'mergeable',
+                      checks: 'pending',
+                      reviewDecision: 'approved',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('Checks pending');
+      expect(
+        details
+          .querySelector('[data-pr-signal="ci_pending"] svg')
+          ?.classList.contains('lucide-circle-dot-dashed'),
+      ).toBe(true);
+      expect(details.querySelector('[data-pr-signal="ci"]')).toBeNull();
+
+      // Ready to merge shows both Ready to merge and Approved in details.
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-details-attention',
+                workspaceCwd: '/workspace',
+                prs: [
+                  {
+                    number: 17417,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:30Z',
+                      commentsObservedAt: '2026-12-01T10:06:30Z',
+                      headSha: 'b'.repeat(40),
+                      mergeable: 'mergeable',
+                      mergeStateStatus: 'clean',
+                      checks: 'passing',
+                      reviewDecision: 'approved',
+                    },
+                  },
+                  {
+                    number: 17418,
+                    url: 'https://github.com/QwenLM/qwen-code/pull/17418',
+                    state: 'open',
+                    activity: {
+                      observedAt: '2026-12-01T10:06:30Z',
+                      commentsObservedAt: '2026-12-01T10:06:30Z',
+                      isDraft: true,
+                      mergeStateStatus: 'draft',
+                      checks: 'passing',
+                    },
+                  },
+                ],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <button type="button">Session</button>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const readyGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="17417"]',
+      )!;
+      expect(
+        readyGroup.querySelector('[data-pr-signal="ready_to_merge"]')
+          ?.textContent,
+      ).toContain('Ready to merge');
+      expect(
+        readyGroup.querySelector('[data-pr-signal="approved"]')?.textContent,
+      ).toContain('Approved');
+      const draftGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="17418"]',
+      )!;
+      expect(
+        draftGroup.querySelector(`svg.${styles.sessionPrStateDraft}`),
+      ).not.toBeNull();
+      expect(draftGroup.textContent).toContain('Draft');
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
@@ -643,13 +783,274 @@ describe('SessionDetailsTooltip', () => {
       );
       await openDetails(container);
       const details = document.querySelector('[role="dialog"]')!;
-      const prALink = details.querySelector(
-        'a[href="https://github.com/QwenLM/qwen-code/pull/101"]',
+      const prAGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="101"]',
       );
-      expect(prALink).not.toBeNull();
+      const prBGroup = details.querySelector(
+        '[data-web-shell-session-pr-group="102"]',
+      );
+      expect(prAGroup).not.toBeNull();
       expect(
-        prALink!.querySelector('[data-pr-signal="comment"]'),
+        prAGroup!.querySelector('[data-pr-signal="comment"]')?.textContent,
+      ).toContain('New comment by @reviewer');
+      expect(prBGroup?.querySelector('[data-pr-signal="comment"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('defers to the PR badge tooltip when hovering over a PR badge inside the row', async () => {
+    vi.useFakeTimers();
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const sessionPr = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsTooltip
+              session={{
+                sessionId: 'pr-badge-avoid-overlap',
+                workspaceCwd: '/workspace',
+                prs: [sessionPr],
+              }}
+              label="Session"
+              time=""
+              completedUnread={false}
+            >
+              <div data-test-row="">
+                <span data-test-title="">Session title</span>
+                <SessionPrBadge
+                  sessionId="pr-badge-avoid-overlap"
+                  prs={[sessionPr]}
+                  compact
+                />
+              </div>
+            </SessionDetailsTooltip>
+          </I18nProvider>,
+        ),
+      );
+      const title = container.querySelector('[data-test-title]')!;
+      const badge = container.querySelector('a[data-web-shell-pr-badge]')!;
+
+      // Hovering directly over the PR badge must not open the outer details popover.
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Sliding off the PR badge back onto the session title opens the outer details popover.
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: badge,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+
+      // Sliding back onto the PR badge immediately closes the outer details popover.
+      act(() => {
+        badge.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: title,
+          }),
+        );
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // Moving between ordinary row children after dismissal must not re-open the popover.
+      const row = container.querySelector('[data-test-row]')!;
+      act(() => {
+        title.dispatchEvent(
+          new MouseEvent('pointerover', {
+            bubbles: true,
+            cancelable: true,
+            relatedTarget: row,
+          }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps keyboard-focused PR badge legend and session details popover mutually exclusive', async () => {
+    vi.useFakeTimers();
+    resetPrAttentionAckForTests();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const sessionPr = {
+      number: 17417,
+      url: 'https://github.com/QwenLM/qwen-code/pull/17417',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-01T10:05:00Z',
+        commentsObservedAt: '2026-12-01T10:05:00Z',
+        headSha: 'a'.repeat(40),
+        mergeable: 'conflicting' as const,
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+      },
+    };
+    try {
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <div>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'row-a',
+                  workspaceCwd: '/workspace',
+                  prs: [sessionPr],
+                }}
+                label="Row A"
+                time=""
+                completedUnread={false}
+              >
+                <div data-test-row="a">
+                  <span data-test-title="a">Row A</span>
+                  <SessionPrBadge sessionId="row-a" prs={[sessionPr]} compact />
+                </div>
+              </SessionDetailsTooltip>
+              <SessionDetailsTooltip
+                session={{
+                  sessionId: 'row-b',
+                  workspaceCwd: '/workspace',
+                  prs: [],
+                }}
+                label="Row B"
+                time=""
+                completedUnread={false}
+              >
+                <div data-test-row="b">
+                  <span data-test-title="b">Row B</span>
+                </div>
+              </SessionDetailsTooltip>
+            </div>
+          </I18nProvider>,
+        ),
+      );
+
+      const titleA = container.querySelector('[data-test-title="a"]')!;
+      const titleB = container.querySelector('[data-test-title="b"]')!;
+      const badgeA = container.querySelector<HTMLAnchorElement>(
+        'a[data-web-shell-pr-badge]',
+      )!;
+
+      // 1. Focus the badge (opening its legend), then hover the same row's
+      // title: once the 300ms hover delay fires, the legend closes so only the
+      // session details popover stays open.
+      act(() => {
+        badgeA.focus();
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
       ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        titleA.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+
+      // 2. Reverse sequence: focusing the badge while the details popover is
+      // open closes the details popover and opens the badge legend.
+      act(() => {
+        badgeA.blur();
+        badgeA.focus();
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      // 3. Cross-row sequence: hovering another row's title while row A's
+      // badge legend is focused closes row A's legend before opening row B.
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).toBeNull();
+
+      // 4. Queued hover timer is cancelled if a badge legend opens before 300ms.
+      act(() => {
+        titleB.dispatchEvent(
+          new MouseEvent('pointerout', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+      act(() => {
+        titleA.dispatchEvent(
+          new MouseEvent('pointerover', { bubbles: true, cancelable: true }),
+        );
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(150);
+      });
+      act(() => {
+        badgeA.blur();
+        badgeA.focus();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(300);
+      });
+      expect(
+        document.querySelector('[data-web-shell-pr-badge-tooltip]'),
+      ).not.toBeNull();
+      expect(document.querySelector('[role="dialog"]')).toBeNull();
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
@@ -1233,16 +1634,8 @@ describe('SessionDetailsTooltip', () => {
       details?.querySelector(`a[href="https://github.com/o/r/pull/${number}"]`);
     const rowIcon = (number: number) =>
       byNumber(number)?.parentElement?.querySelector('svg');
-    expect(rowIcon(9500)?.classList.contains('lucide-git-merge')).toBe(true);
-    expect(rowIcon(9500)?.classList.contains(styles.sessionPrStateMerged)).toBe(
-      true,
-    );
-    expect(
-      rowIcon(9501)?.classList.contains('lucide-git-pull-request-closed'),
-    ).toBe(true);
-    expect(rowIcon(9501)?.classList.contains(styles.sessionPrStateClosed)).toBe(
-      true,
-    );
+    // Active PRs render immediately at the top (newest-bound active first);
+    // 2+ terminal PRs collapse behind a toggle when active PRs are present.
     expect(rowIcon(9502)?.classList.contains('lucide-git-pull-request')).toBe(
       true,
     );
@@ -1255,6 +1648,29 @@ describe('SessionDetailsTooltip', () => {
       true,
     );
     expect(rowIcon(9503)?.className).not.toContain('sessionPrState');
+    expect(byNumber(9500)).toBeNull();
+    expect(byNumber(9501)).toBeNull();
+
+    const terminalToggle = details?.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-terminal-toggle]',
+    );
+    expect(terminalToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(terminalToggle?.textContent).toContain('Merged / closed PRs (2)');
+    act(() => {
+      terminalToggle?.click();
+    });
+    expect(terminalToggle?.getAttribute('aria-expanded')).toBe('true');
+
+    expect(rowIcon(9500)?.classList.contains('lucide-git-merge')).toBe(true);
+    expect(rowIcon(9500)?.classList.contains(styles.sessionPrStateMerged)).toBe(
+      true,
+    );
+    expect(
+      rowIcon(9501)?.classList.contains('lucide-git-pull-request-closed'),
+    ).toBe(true);
+    expect(rowIcon(9501)?.classList.contains(styles.sessionPrStateClosed)).toBe(
+      true,
+    );
 
     // State lives in the icon; visible text stays the bare PR label, with an
     // sr-only " · State" suffix so screen readers keep the information.
@@ -1408,11 +1824,12 @@ describe('SessionDetailsTooltip', () => {
     expect(byNumber(9)?.textContent).toBe('Issue #9');
     expect(byNumber(10)?.textContent).toBe('Issue #10');
     expect(byNumber(11)?.textContent).toBe('Issue #11 · Completed');
-    // Issues follow the PR rows.
+    // Active PRs precede terminal PRs, while issue deduplication still takes
+    // the newest bound PR's state (#9500 completed wins over #9517 open).
     const links = [...(details?.querySelectorAll('a[href^="https://"]') ?? [])];
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      'https://github.com/o/r/pull/9500',
       'https://github.com/o/r/pull/9517',
+      'https://github.com/o/r/pull/9500',
       'https://github.com/o/r/issues/7',
       'https://github.com/o/r/issues/11',
       'https://github.com/other-org/other-repo/issues/7',
@@ -1797,6 +2214,7 @@ describe('SessionDetailsTooltip', () => {
   it('shows autofix-pr actions on open PR rows and hides them for merged or read-only rows', async () => {
     vi.useFakeTimers();
     const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const startInSession = vi.fn().mockResolvedValue(undefined);
     const openWatch = vi.fn().mockResolvedValue(undefined);
     const lists = new Map([
       [
@@ -1845,7 +2263,7 @@ describe('SessionDetailsTooltip', () => {
       reload: vi.fn().mockResolvedValue(undefined),
       canStartInWorkspace: () => true,
       startInNewSession,
-      startInSession: vi.fn().mockResolvedValue(undefined),
+      startInSession,
       openWatch,
     };
 
@@ -1905,11 +2323,12 @@ describe('SessionDetailsTooltip', () => {
       actions[1]!.click();
       await Promise.resolve();
     });
-    expect(startInNewSession).toHaveBeenCalledWith({
-      prompt: '/autofix-pr https://github.com/o/r/pull/9501',
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr https://github.com/o/r/pull/9501 --in-place --watch',
+      sessionId: 'session-1',
       workspaceCwd: '/work/qwen-code',
-      sessionTitle: 'Autofix PR #9501',
     });
+    expect(startInNewSession).not.toHaveBeenCalled();
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 
     await openDetails(container);
@@ -2023,5 +2442,755 @@ describe('SessionDetailsTooltip', () => {
       'Copy session ID',
     );
     act(() => root.unmount());
+  });
+
+  it('enforces session ownership, archived, and removed-worktree rules inside SessionDetailsTooltip', async () => {
+    vi.useFakeTimers();
+    const startInSession = vi.fn().mockResolvedValue(undefined);
+    const startInNewSession = vi.fn().mockResolvedValue(undefined);
+    const openWatch = vi.fn().mockResolvedValue(undefined);
+    const idleOwn = {
+      pr: 9502,
+      repo: 'o/r',
+      host: 'github.com',
+      url: 'https://github.com/o/r/pull/9502',
+      headRefName: 'feat/idle',
+      headSha: 'b'.repeat(40),
+      pushes: 1,
+      maxPushes: 10,
+      session: 'session-owner',
+      preparedAt: null,
+      lastCheck: null,
+      checkedRecently: false,
+      lastRound: null,
+      stopped: null,
+      watch: { every: 5, reply: true, instructions: '', task: null },
+      ended: null,
+      needsHuman: [],
+      worktreeExists: true,
+      fix: null,
+    };
+    const activeOther = {
+      ...idleOwn,
+      pr: 9503,
+      url: 'https://github.com/o/r/pull/9503',
+      session: 'session-live-owner',
+      checkedRecently: true,
+      watch: { every: 2, reply: true, instructions: '', task: 'task-1' },
+    };
+    const lists = new Map([
+      ['', { available: true, watches: [idleOwn, activeOther] }],
+    ]);
+    const ctx: AutofixPrContextValue = {
+      watchIndex: indexAutofixPrWatches(
+        lists,
+        new Map([['', '/work/qwen-code']]),
+      ),
+      lists,
+      error: null,
+      loaded: true,
+      reload: vi.fn().mockResolvedValue(undefined),
+      canStartInWorkspace: () => true,
+      startInNewSession,
+      startInSession,
+      openWatch,
+    };
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+
+    const renderWithSession = (
+      session: Parameters<typeof SessionDetailsTooltip>[0]['session'],
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <AutofixPrContext.Provider value={ctx}>
+              <SessionDetailsTooltip
+                session={session}
+                label="Session"
+                time=""
+                completedUnread={false}
+              >
+                <button type="button">Session</button>
+              </SessionDetailsTooltip>
+            </AutofixPrContext.Provider>
+          </I18nProvider>,
+        );
+      });
+    };
+
+    // Owner session gets Resume and dispatches into itself.
+    renderWithSession({
+      sessionId: 'session-owner',
+      workspaceCwd: '/work/qwen-code',
+      clientCount: 1,
+      prs: [
+        {
+          number: 9502,
+          url: 'https://github.com/o/r/pull/9502',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    const resumeBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="autofix-pr-action"]',
+    );
+    expect(resumeBtn?.textContent).toBe('Resume');
+    await act(async () => {
+      resumeBtn!.click();
+      await Promise.resolve();
+    });
+    expect(startInSession).toHaveBeenCalledWith({
+      prompt: '/autofix-pr resume 9502',
+      sessionId: 'session-owner',
+      workspaceCwd: '/work/qwen-code',
+      failureFallback: 'Could not resume the watch',
+    });
+    expect(startInNewSession).not.toHaveBeenCalled();
+
+    // Non-owner session does not get Resume for somebody else's idle watch.
+    renderWithSession({
+      sessionId: 'session-sibling',
+      workspaceCwd: '/work/qwen-code',
+      clientCount: 1,
+      prs: [
+        {
+          number: 9502,
+          url: 'https://github.com/o/r/pull/9502',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    expect(
+      document.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+
+    // Archived session hides fresh start but keeps active status jump to a
+    // different live owner.
+    renderWithSession({
+      sessionId: 'session-archived',
+      workspaceCwd: '/work/qwen-code',
+      isArchived: true,
+      clientCount: 1,
+      prs: [
+        {
+          number: 9504,
+          url: 'https://github.com/o/r/pull/9504',
+          state: 'open',
+        },
+        {
+          number: 9503,
+          url: 'https://github.com/o/r/pull/9503',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    const archivedActions = Array.from(
+      document.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="autofix-pr-action"]',
+      ),
+    );
+    expect(archivedActions).toHaveLength(1);
+    expect(archivedActions[0]?.textContent).toBe('Watching');
+
+    // Session whose worktree was removed hides fresh start too.
+    renderWithSession({
+      sessionId: 'session-reclaimed',
+      workspaceCwd: '/work/qwen-code',
+      worktree: {
+        slug: 'old',
+        path: '/work/qwen-code/.qwen/worktrees/old',
+        branch: '',
+        worktreeRemoved: { archiveKey: 'snap.tar.gz' },
+      },
+      clientCount: 1,
+      prs: [
+        {
+          number: 9504,
+          url: 'https://github.com/o/r/pull/9504',
+          state: 'open',
+        },
+      ],
+    });
+    await openDetails(container);
+    expect(
+      document.querySelector('[data-testid="autofix-pr-action"]'),
+    ).toBeNull();
+
+    act(() => root.unmount());
+    vi.useRealTimers();
+  });
+
+  it('displays the committed PR returned by onRefreshPr immediately before catalog catches up and yields to newer catalog updates', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const initialPr = {
+      number: 9510,
+      url: 'https://github.com/o/r/pull/9510',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-10T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'pending' as const,
+        pendingChecks: ['CI / build'],
+      },
+    };
+    const refreshedPr = {
+      ...initialPr,
+      activity: {
+        observedAt: '2026-12-10T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+        pendingChecks: [],
+      },
+    };
+    const newerCatalogPr = {
+      ...initialPr,
+      activity: {
+        observedAt: '2026-12-10T10:10:00Z',
+        headSha: 'c'.repeat(40),
+        checks: 'passing' as const,
+        failingChecks: [],
+        pendingChecks: [],
+      },
+    };
+    const onRefreshPr = vi.fn(async () => refreshedPr);
+    const renderPr = (pr: typeof initialPr) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-immediate-refresh',
+                workspaceCwd: '/work/qwen-code',
+                prs: [pr],
+              }}
+              label="Immediate Refresh"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    try {
+      renderPr(initialPr);
+      expect(container.textContent).toContain('Remote head aaaaaaa');
+      expect(container.textContent).toContain('CI / build');
+
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      await act(async () => {
+        btn.click();
+        await Promise.resolve();
+      });
+      // Even without re-rendering with updated catalog props, the returned PR
+      // snapshot is shown immediately.
+      expect(container.textContent).toContain('Remote head bbbbbbb');
+      expect(container.textContent).toContain('CI / unit');
+
+      // When a newer catalog snapshot arrives later, it supersedes the local override.
+      renderPr(newerCatalogPr);
+      expect(container.textContent).toContain('Remote head ccccccc');
+      expect(container.textContent).not.toContain('CI / unit');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('ignores late refresh completion/error from a previous session and preserves consecutive open-to-closed overrides while catalog lags', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const prA = {
+      number: 9511,
+      url: 'https://github.com/o/r/pull/9511',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-10T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'pending' as const,
+        pendingChecks: ['CI / build'],
+      },
+    };
+    const prB = {
+      ...prA,
+      activity: {
+        observedAt: '2026-12-10T10:00:00Z',
+        headSha: 'd'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    let rejectSessionA!: (err: Error) => void;
+    const sessionARequest = new Promise<typeof prA>((_resolve, reject) => {
+      rejectSessionA = reject;
+    });
+    const sessionBRefresh = vi.fn<(pr: typeof prB) => Promise<typeof prB>>();
+    const renderSession = (
+      sessionId: string,
+      pr: typeof prA | typeof prB,
+      onRefreshPr: (p: typeof prA) => Promise<typeof prA>,
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId,
+                workspaceCwd: '/work/qwen-code',
+                prs: [pr],
+              }}
+              label={sessionId}
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderSession('session-a', prA, () => sessionARequest);
+      const btnA = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      act(() => btnA.click());
+      expect(btnA.disabled).toBe(true);
+
+      // Switch to session-b sharing the same PR URL before session-a finishes.
+      renderSession('session-b', prB, sessionBRefresh);
+      const btnB = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      expect(btnB.disabled).toBe(false);
+
+      // Late failure from session-a must not leak an error into session-b.
+      await act(async () => {
+        rejectSessionA(new Error('stale session A error'));
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh-error]'),
+      ).toBeNull();
+
+      // Consecutive refreshes while catalog stays on T1: T1 -> open T2 -> closed.
+      sessionBRefresh
+        .mockResolvedValueOnce({
+          ...prB,
+          activity: {
+            observedAt: '2026-12-10T10:05:00Z',
+            headSha: 'e'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / lint'],
+          },
+        })
+        .mockResolvedValueOnce({
+          number: prB.number,
+          url: prB.url,
+          state: 'closed',
+        } as unknown as typeof prB);
+      await act(async () => {
+        btnB.click();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('Remote head eeeeeee');
+      const btnBSecond = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      await act(async () => {
+        btnBSecond.click();
+        await Promise.resolve();
+      });
+      // Closed snapshot must stick (not revert to catalog's stale open T1) and
+      // hide the refresh button.
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh]'),
+      ).toBeNull();
+      expect(container.textContent).toContain('Closed');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('sanitizes non-JSON HTTP 502 errors without leaking internal route paths and accepts /files and trailing-slash PR URLs', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const filesPr = {
+      number: 91,
+      url: 'https://github.com/octo/demo/pull/91/files',
+      state: 'open' as const,
+    };
+    const trailingSlashPr = {
+      number: 92,
+      url: 'https://github.com/octo/demo/pull/92/',
+      state: 'open' as const,
+    };
+    const http502 = Object.assign(
+      new Error(
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh: HTTP 502',
+      ),
+      { status: 502, body: 'Bad Gateway' },
+    );
+    const http503Json = Object.assign(
+      new Error(
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh: HTTP 503',
+      ),
+      { status: 503, body: { error: 'Fake GitHub unavailable' } },
+    );
+    const onRefreshPr = vi
+      .fn()
+      .mockRejectedValueOnce(http502)
+      .mockRejectedValueOnce(http503Json);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-http-502',
+                workspaceCwd: '/work/qwen-code',
+                prs: [filesPr, trailingSlashPr],
+              }}
+              label="Subpath PRs"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+      const buttons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      );
+      expect(buttons).toHaveLength(2);
+
+      // Non-JSON 502 must display "HTTP 502" and NEVER leak the route path.
+      await act(async () => {
+        buttons[0]!.click();
+        await Promise.resolve();
+      });
+      const err502 = container.querySelector(
+        '[data-web-shell-session-pr-refresh-error]',
+      )?.textContent;
+      expect(err502).toContain('HTTP 502');
+      expect(err502).not.toContain('/workspaces/');
+
+      // JSON 503 error body stays verbatim.
+      await act(async () => {
+        buttons[1]!.click();
+        await Promise.resolve();
+      });
+      const err503 = container.querySelector(
+        '[data-web-shell-session-pr-refresh-error]',
+      )?.textContent;
+      expect(err503).toContain('Fake GitHub unavailable');
+      expect(err503).not.toContain('/workspaces/');
+
+      // Re-opening the sheet (resetSignal toggle) clears stale transient errors.
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-http-502',
+                workspaceCwd: '/work/qwen-code',
+                prs: [filesPr, trailingSlashPr],
+              }}
+              label="Subpath PRs"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              resetSignal={false}
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh-error]'),
+      ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('orders active PRs ahead of terminal PRs, collapses 2+ terminal PRs only when active PRs exist, and resets expansion on reopen or session switch', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderContent = (
+      sessionId: string,
+      prs: Array<{
+        number: number;
+        url: string;
+        state?: 'open' | 'merged' | 'closed';
+      }>,
+      options?: { variant?: 'popover' | 'sheet'; resetSignal?: boolean },
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId,
+                workspaceCwd: '/work/qwen-code',
+                prs,
+              }}
+              label={sessionId}
+              time="1m ago"
+              completedUnread={false}
+              variant={options?.variant ?? 'popover'}
+              resetSignal={options?.resetSignal ?? true}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const prGroupNumbers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ).map((el) => el.getAttribute('data-web-shell-session-pr-group'));
+
+    try {
+      // Lower negative boundary: 2 active + 1 terminal renders all 3 inline
+      // (active newest-first, then the single terminal PR) with no toggle.
+      renderContent('s-one-terminal', [
+        { number: 101, url: 'https://github.com/o/r/pull/101', state: 'open' },
+        { number: 102, url: 'https://github.com/o/r/pull/102', state: 'open' },
+        {
+          number: 103,
+          url: 'https://github.com/o/r/pull/103',
+          state: 'merged',
+        },
+      ]);
+      expect(prGroupNumbers()).toEqual(['102', '101', '103']);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
+      ).toBeNull();
+
+      // Boundary positive: 1 active + 2 terminal collapses the terminal PRs.
+      const mixedPrs = [
+        {
+          number: 201,
+          url: 'https://github.com/o/r/pull/201',
+          state: 'open' as const,
+        },
+        {
+          number: 202,
+          url: 'https://github.com/o/r/pull/202',
+          state: 'merged' as const,
+        },
+        {
+          number: 203,
+          url: 'https://github.com/o/r/pull/203',
+          state: 'closed' as const,
+        },
+      ];
+      renderContent('s-collapse', mixedPrs, {
+        variant: 'sheet',
+        resetSignal: true,
+      });
+      expect(prGroupNumbers()).toEqual(['201']);
+      const toggle = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      )!;
+      expect(toggle).not.toBeNull();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.textContent).toBe('Merged / closed PRs (2)');
+
+      act(() => {
+        toggle.click();
+      });
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(prGroupNumbers()).toEqual(['201', '203', '202']);
+
+      // Re-opening resets collapsed state.
+      renderContent('s-collapse', mixedPrs, {
+        variant: 'sheet',
+        resetSignal: false,
+      });
+      expect(prGroupNumbers()).toEqual(['201']);
+      expect(
+        container
+          .querySelector('[data-web-shell-session-pr-terminal-toggle]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('false');
+
+      // Expand again, then switch sessions: expansion resets for the new session.
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-terminal-toggle]',
+          )
+          ?.click();
+      });
+      expect(prGroupNumbers()).toEqual(['201', '203', '202']);
+      renderContent('s-collapse-other', mixedPrs, {
+        variant: 'sheet',
+        resetSignal: false,
+      });
+      expect(prGroupNumbers()).toEqual(['201']);
+
+      // All-terminal session with 3 PRs never collapses.
+      renderContent('s-all-terminal', [
+        {
+          number: 301,
+          url: 'https://github.com/o/r/pull/301',
+          state: 'merged',
+        },
+        {
+          number: 302,
+          url: 'https://github.com/o/r/pull/302',
+          state: 'closed',
+        },
+        {
+          number: 303,
+          url: 'https://github.com/o/r/pull/303',
+          state: 'merged',
+        },
+      ]);
+      expect(prGroupNumbers()).toEqual(['303', '302', '301']);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
+      ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('keeps catalogPr paired with its reordered active PR during refresh and moves a newly merged PR into the collapsed terminal section', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const activeFirst = {
+      number: 401,
+      url: 'https://github.com/o/r/pull/401',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'pending' as const,
+      },
+    };
+    const activeSecond = {
+      number: 402,
+      url: 'https://github.com/o/r/pull/402',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const mergedTail = {
+      number: 403,
+      url: 'https://github.com/o/r/pull/403',
+      state: 'merged' as const,
+    };
+    const onRefreshPr =
+      vi.fn<(pr: typeof activeFirst) => Promise<typeof activeFirst>>();
+    const renderContent = () => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-reordered-refresh',
+                workspaceCwd: '/work/qwen-code',
+                prs: [activeFirst, activeSecond, mergedTail],
+              }}
+              label="Reordered refresh"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const prGroupNumbers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ).map((el) => el.getAttribute('data-web-shell-session-pr-group'));
+
+    try {
+      renderContent();
+      // Active PRs #402 and #401 precede merged tail #403 (1 terminal = inline).
+      expect(prGroupNumbers()).toEqual(['402', '401', '403']);
+
+      // Refresh #401 (which moved from reverse index 2 to display index 1).
+      // Returning an updated open snapshot must stick immediately (would drop
+      // back to stale catalog if catalogPr were mis-paired with #403).
+      onRefreshPr.mockResolvedValueOnce({
+        ...activeFirst,
+        activity: {
+          observedAt: '2026-12-11T10:05:00Z',
+          headSha: 'c'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / build'],
+        },
+      });
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-refresh="https://github.com/o/r/pull/401"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('Remote head ccccccc');
+      expect(container.textContent).toContain('CI / build');
+
+      // Refresh #402 and observe it merged: now 1 active (#401) + 2 terminal
+      // (#403, #402), so terminal PRs collapse behind the count toggle.
+      onRefreshPr.mockResolvedValueOnce({
+        number: 402,
+        url: activeSecond.url,
+        state: 'merged',
+      } as unknown as typeof activeFirst);
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-refresh="https://github.com/o/r/pull/402"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(prGroupNumbers()).toEqual(['401']);
+      const toggle = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      );
+      expect(toggle?.textContent).toBe('Merged / closed PRs (2)');
+      act(() => {
+        toggle?.click();
+      });
+      expect(prGroupNumbers()).toEqual(['401', '403', '402']);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
   });
 });

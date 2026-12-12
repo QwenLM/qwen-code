@@ -1798,6 +1798,7 @@ public final class HostedHarnessClient implements AutoCloseable {
         if (v2 && !("hosted-workspace-shell/1".equals(request.get("toolProfile"))
                 || "hosted-workspace-shell/3".equals(request.get("toolProfile"))
                 || "hosted-workspace-shell/4".equals(request.get("toolProfile"))
+                || "hosted-workspace-confined-shell/1".equals(request.get("toolProfile"))
                 || "hosted-workspace-mcp/1".equals(request.get("toolProfile"))
                 || "hosted-workspace-files/1".equals(request.get("toolProfile")))) {
             throw new DaemonProtocolException("Unsupported Hosted lifecycle profile");
@@ -2280,24 +2281,48 @@ public final class HostedHarnessClient implements AutoCloseable {
                 && !"turn_error".equals(event.getType())) {
             return;
         }
+        String terminalPromptId = event.terminalPromptId();
+        if (terminalPromptId != null) {
+            retireTerminalPrompt(session.getHarnessSessionId(),
+                    terminalPromptId);
+        }
+    }
+
+    /**
+     * Records a terminal event that reached the caller without this
+     * client's event stream, such as one the Harness pushed through event
+     * ingest. The prompt's admission marker retires exactly as for a
+     * terminal event read from a stream, so the next prompt on the Session
+     * is sent without a status probe.
+     */
+    public void observeTerminal(String harnessSessionId, String promptId) {
+        retireTerminalPrompt(requireUuid(harnessSessionId, "harnessSessionId"),
+                requireUuid(promptId, "promptId"));
+    }
+
+    /** The promptId whose admission marker this client holds for the Session, or null. */
+    public String activePromptId(String harnessSessionId) {
+        ActivePrompt active = activePrompts.get(
+                requireUuid(harnessSessionId, "harnessSessionId"));
+        return active == null ? null : active.promptId;
+    }
+
+    private void retireTerminalPrompt(String sessionId,
+            String terminalPromptId) {
         // Key the terminal clear on the promptId inside the bin lock, not
         // on a snapshotted instance: a same-identity retry's 202 may have
         // republished a fresh entry since any read, and the turn that just
         // ended is the one the ledger tracks regardless of which object
         // currently represents it.
-        activePrompts.compute(session.getHarnessSessionId(),
-                (sessionId, active) -> {
-                    // Written under the same bin lock as the clear: an
-                    // owning same-identity replay answered from the journal
-                    // after this terminal event owes no future terminal
-                    // event, and its 202 arm retires the marker it planted.
-                    String terminalPromptId = event.terminalPromptId();
-                    if (terminalPromptId != null) {
-                        terminalPromptIds.put(sessionId, terminalPromptId);
-                    }
-                    return active != null && event.belongsTo(active.promptId)
-                            ? null : active;
-                });
+        activePrompts.compute(sessionId, (id, active) -> {
+            // Written under the same bin lock as the clear: an owning
+            // same-identity replay answered from the journal after this
+            // terminal event owes no future terminal event, and its 202 arm
+            // retires the marker it planted.
+            terminalPromptIds.put(id, terminalPromptId);
+            return active != null && terminalPromptId.equals(active.promptId)
+                    ? null : active;
+        });
     }
 
     void registerStream(HarnessEventStream stream) {

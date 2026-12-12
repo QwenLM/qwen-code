@@ -1725,6 +1725,13 @@ describe('artifact panel fullscreen', () => {
       // Toasts carry functional messages (connection lost, side-task
       // failures) — the sweep must hide the app without silencing them.
       expect(toastHost.getAttribute('aria-hidden')).toBeNull();
+      // R3-7: the always-mounted portaled overload status live region also
+      // stays outside any aria-hidden="true" subtree during fullscreen.
+      const overloadStatus = document.querySelector(
+        '[data-web-shell-overload-status]',
+      );
+      expect(overloadStatus).not.toBeNull();
+      expect(overloadStatus!.closest('[aria-hidden="true"]')).toBeNull();
       // Control: the sweep still hides the app container.
       expect(container.getAttribute('aria-hidden')).toBe('true');
     } finally {

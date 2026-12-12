@@ -22,12 +22,15 @@ export interface CodeModeContentItem {
 
 export interface ExecuteMessage {
   type: 'execute';
+  persistent?: boolean;
   source: string;
   tools: Array<{
     name: string;
     jsName: string;
     description: string;
     deferred: boolean;
+    signature: string;
+    parametersJsonSchema: unknown;
   }>;
   timeoutMs: number;
   maxOutputChars: number;
@@ -55,6 +58,7 @@ export interface ToolCallMessage {
 
 export interface CompleteMessage {
   type: 'complete';
+  bindingNames?: string;
   output: string;
   value?: unknown;
   content?: CodeModeContentItem[];
@@ -62,6 +66,8 @@ export interface CompleteMessage {
 
 export interface ErrorMessage {
   type: 'error';
+  bindingNames?: string;
+  reset?: boolean;
   error: string;
   output?: string;
   content?: CodeModeContentItem[];
@@ -102,6 +108,15 @@ function hasBoundedImageContent(message: ParentMessage | HostMessage): boolean {
 }
 
 function maxFrameBytes(message: ParentMessage | HostMessage): number {
+  // Large tool catalogs share the absolute frame cap; model source retains its own limit.
+  if (
+    message.type === 'execute' &&
+    typeof message.source === 'string' &&
+    message.source.length <= CODE_MODE_MAX_SOURCE_CHARS &&
+    Array.isArray(message.tools)
+  ) {
+    return CODE_MODE_MAX_FRAME_BYTES;
+  }
   if (message.type === 'complete' || message.type === 'error') {
     return CODE_MODE_MAX_FRAME_BYTES;
   }

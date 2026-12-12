@@ -5,10 +5,10 @@
  */
 
 import { Worker } from 'node:worker_threads';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Semaphore } from 'async-mutex';
 import { resolveBundleDir } from '../utils/bundlePaths.js';
 import { ToolNames } from '../tools/tool-names.js';
@@ -79,12 +79,70 @@ export interface ModRenderHost {
   invalidate: (plugin: string) => void;
 }
 
+// Transitive source modules imported by `mod-worker.ts`. When running from
+// TypeScript source (Vitest / `npm run dev`), reusing the already-built
+// `dist/src/mods/mod-worker.js` avoids bootstrapping `tsx/esm/api` in every
+// worker thread (~3x faster worker startup). Freshness is re-evaluated on every
+// worker launch so a source edit or rebuild during a dev session takes effect
+// on the next worker, and any missing closure file falls back to `tsx`.
+export const MOD_WORKER_CLOSURE = [
+  'mods/mod-worker',
+  'mods/claude-events',
+  'mods/dependencies',
+  'mods/discovery',
+  'mods/dispatch',
+  'mods/guest',
+  'mods/module-loader',
+  'mods/render-tree',
+  'mods/tool-dialect',
+  'mods/tool-events',
+  'mods/types',
+  'tools/tool-names',
+  'utils/file-identity',
+  'utils/no-follow-open',
+] as const;
+
+export function resolveDevModWorkerEntry(
+  srcRoot: string = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    '..',
+  ),
+  distSrcRoot: string = path.resolve(srcRoot, '..', 'dist', 'src'),
+  env: NodeJS.ProcessEnv = process.env,
+): URL | undefined {
+  if (env['QWEN_CI_COVERAGE'] === '1') {
+    return undefined;
+  }
+  const distEntry = path.join(distSrcRoot, 'mods', 'mod-worker.js');
+  if (!existsSync(distEntry)) {
+    return undefined;
+  }
+  try {
+    for (const rel of MOD_WORKER_CLOSURE) {
+      const srcPath = path.join(srcRoot, `${rel}.ts`);
+      const distPath = path.join(distSrcRoot, `${rel}.js`);
+      if (!existsSync(srcPath) || !existsSync(distPath)) {
+        return undefined;
+      }
+      if (statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs) {
+        return undefined;
+      }
+    }
+    return pathToFileURL(distEntry);
+  } catch {
+    return undefined;
+  }
+}
+
 function workerEntry(): URL | string {
   if (import.meta.url.endsWith('.ts')) {
-    return new URL(
-      `data:text/javascript,${encodeURIComponent(
-        `import { register } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm/api')).href)}; register(); await import(${JSON.stringify(new URL('./mod-worker.ts', import.meta.url).href)});`,
-      )}`,
+    return (
+      resolveDevModWorkerEntry() ??
+      new URL(
+        `data:text/javascript,${encodeURIComponent(
+          `import { register } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve('tsx/esm/api')).href)}; register(); await import(${JSON.stringify(new URL('./mod-worker.ts', import.meta.url).href)});`,
+        )}`,
+      )
     );
   }
   const sibling = new URL('./mod-worker.js', import.meta.url);
@@ -181,7 +239,7 @@ export class ModRuntime {
         this.answerTurnAbort(reply, root.id);
       else if (reply.type === 'prompt-queue')
         this.answerPromptQueue(reply, root.id);
-      else if (reply.type === 'read') this.answerRead(reply, root.id);
+      else if (reply.type === 'read') void this.answerRead(reply, root.id);
       else if (reply.type === 'store') {
         const remainingMs = reply.deadline - performance.now();
         if (remainingMs <= 0) return;
@@ -268,7 +326,8 @@ export class ModRuntime {
     store?: ModStore,
     // Whether this host raises `tool.call` and `tool.check`.
     tools = true,
-    // Answers `$.env.get` and `$.settings.read`; absent, Mods read neither.
+    // Answers `$.env.get`, `$.settings.read` and `$.session.messages`;
+    // absent, Mods read none of them.
     reads?: ModHostReads,
     // Whether the host writes telemetry to its debug log.
     isDebugLogEnabled?: () => boolean,
@@ -293,6 +352,7 @@ export class ModRuntime {
             context: { tokens: 0, window: 0 },
             rateLimits: [],
           },
+          identity: { kind: 'none', isVerified: false },
         })),
       plugins.some((plugin) => plugin.toolDialect === 'claude')
         ? resolveTool
@@ -841,17 +901,25 @@ export class ModRuntime {
     this.post({ type: 'prompt-queue-result', id: reply.id, refused }, root);
   }
 
-  private answerRead(
+  private async answerRead(
     reply: Extract<ModReply, { type: 'read' }>,
     root: number,
-  ): void {
+  ): Promise<void> {
     let value: unknown;
     let error: string | undefined;
     try {
       if (!this.reads)
-        throw new Error('This host gives Mods no environment or settings.');
+        throw new Error(
+          'This host gives Mods no environment, settings or transcript.',
+        );
       if (reply.read.method === 'env.get') {
         value = this.reads.env(reply.read.name);
+      } else if (reply.read.method === 'session.messages') {
+        const { last, after } = reply.read;
+        value = await this.reads.messages({
+          ...(last !== undefined && { last }),
+          ...(after !== undefined && { after }),
+        });
       } else {
         const { source } = reply.read;
         const settings = this.reads.settings();

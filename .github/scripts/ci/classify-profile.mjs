@@ -90,6 +90,9 @@ function isDocsOnlyFile(file) {
 // profile, so this Markdown keeps it; classify-profile.test.mjs fails when a
 // test names Markdown on the lightweight path that is missing here.
 export const TEST_READ_MARKDOWN = new Set([
+  // Named by scripts/tests/e2e-workflow.test.js when it asserts the e2e push
+  // path filters, so a change to the template keeps the full profile.
+  '.github/pull_request_template.md',
   '.github/workflows/qwen-autofix.md',
   '.qwen/skills/autofix/SKILL.md',
   '.qwen/skills/bugfix/SKILL.md',
@@ -108,8 +111,16 @@ export const TEST_READ_MARKDOWN = new Set([
   '.qwen/skills/verify-pr/references/web-shell.md',
   'AGENTS.md',
   'CLAUDE.md',
+  'docs/design/2026-11-06-triage-ecs-token-isolation.md',
+  'docs/design/2026-11-06-triage-ecs-token-isolation.zh-CN.md',
+  'docs/design/2026-11-29-verify-pr-on-push.md',
+  'docs/design/2026-11-29-verify-pr-on-push.zh-CN.md',
   'docs/design/2026-11-30-verify-publish-report-recovery.md',
   'docs/design/2026-11-30-verify-publish-report-recovery.zh-CN.md',
+  'docs/design/2026-12-02-triage-draft-guard.md',
+  'docs/design/2026-12-02-triage-draft-guard.zh-CN.md',
+  'docs/design/2026-12-12-triage-container-apt-resilience.md',
+  'docs/design/2026-12-12-triage-container-apt-resilience.zh-CN.md',
   'docs/users/configuration/settings.md',
   'integrations/generated-ui/README.md',
   'integrations/generated-ui/skills/generated-ui/SKILL.md',

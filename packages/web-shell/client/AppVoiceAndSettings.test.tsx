@@ -738,16 +738,11 @@ describe('App session callbacks', () => {
       expect(testState.latestChatEditorProps?.availableModels).toEqual([
         { id: modelId, label: 'Auto' },
       ]);
-      expect(mockStore.dispatch).toHaveBeenCalledWith({
-        type: 'debug',
-        text: 'Using model: Auto',
-        source: 'model_switch_summary',
-        data: summary,
-      });
+      expect(mockStore.dispatch).not.toHaveBeenCalled();
     },
   );
 
-  it('falls back to the effective model ID in confirmation when the label is unavailable', async () => {
+  it('updates the selected model without dispatching confirmation when the label is unavailable', async () => {
     mockConnection.models = [{ id: 'default(openai)' }];
     mockSessionActions.setModel.mockResolvedValueOnce({
       _meta: {
@@ -767,13 +762,11 @@ describe('App session callbacks', () => {
     );
     await flush();
 
-    expect(mockStore.dispatch).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'debug',
-        text: 'Using model: default',
-        source: 'model_switch_summary',
-      }),
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith('default(openai)');
+    expect(testState.latestChatEditorProps?.currentModel).toBe(
+      'default(openai)',
     );
+    expect(mockStore.dispatch).not.toHaveBeenCalled();
   });
 
   it('clears model selection busy state after a same-session reattach', async () => {
@@ -1137,6 +1130,37 @@ describe('App session callbacks', () => {
     expect(onLanguageChange).not.toHaveBeenCalled();
   });
 
+  it('offers the desktop Conversations folder section only inside the desktop shell', async () => {
+    const browser = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(browser.container);
+    await flush();
+    expect(testState.latestSettingsDesktopConversationsSection).toBeNull();
+    browser.unmount();
+
+    (
+      window as { __TAURI__?: { core?: { invoke?: () => Promise<unknown> } } }
+    ).__TAURI__ = {
+      core: {
+        invoke: async () => ({ configuredDir: null, effectiveDir: null }),
+      },
+    };
+    try {
+      const desktop = renderApp();
+      await flush();
+      testState.prompt = '/settings';
+      await clickSubmit(desktop.container);
+      await flush();
+      expect(
+        testState.latestSettingsDesktopConversationsSection,
+      ).not.toBeNull();
+      desktop.unmount();
+    } finally {
+      delete (window as { __TAURI__?: unknown }).__TAURI__;
+    }
+  });
+
   it('aligns the Settings workspace switcher with a secondary session and an explicit primary selection', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/secondary';
@@ -1277,10 +1301,11 @@ describe('App session callbacks', () => {
       testState.onOpenWorkspaceManagement?.('channels', '/work/secondary');
     });
     await flush();
+    // Attribution no longer travels through props: the Channels page reads the
+    // connection itself, so its own suite covers the client-id guard.
     expect(testState.latestChannelsManagerProps).toMatchObject({
       initialWorkspaceCwd: '/work/secondary',
       navigationRequest: 1,
-      sessionWorkspaceCwd: '/work/primary',
     });
 
     await act(async () => {
@@ -2191,6 +2216,7 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
     expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
       dropSessionContext: true,
+      preserveFirstPrompt: true,
     });
     expect(mockConnection.sessionContext).toBeUndefined();
 
@@ -2278,7 +2304,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen',
       approvalMode: 'default',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });
@@ -2335,7 +2364,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen3-max',
       approvalMode: 'yolo',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });
@@ -2379,7 +2411,10 @@ describe('App session callbacks', () => {
       modelServiceId: 'qwen-default',
       approvalMode: 'default',
       keepOnNavigation: true,
-      navigationOutcome: { bound: true },
+      navigationOutcome: {
+        bound: true,
+        retainAttachedSession: expect.any(Function),
+      },
       sourceVersion: expect.any(Number),
       getCurrentSourceVersion: expect.any(Function),
     });

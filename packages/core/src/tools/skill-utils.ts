@@ -327,9 +327,11 @@ export function renderAvailableSkillsBlock(
     .sort(compareSkillEntries)
     .map((entry) => {
       if (entry.level !== undefined) {
+        const levelSuffix =
+          entry.level === 'bundled' ? '' : ` (${entry.level})`;
         const descText = `${escapeXml(entry.description)}${
           entry.whenToUse ? ` — ${escapeXml(entry.whenToUse)}` : ''
-        } (${entry.level})`;
+        }${levelSuffix}`;
         return `<skill>
 <name>
 ${escapeXml(entry.name)}
@@ -485,6 +487,12 @@ export class ReviewWorkflowActivationError extends Error {
   }
 }
 
+export class AutofixPrActivationError extends Error {
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+  }
+}
+
 /**
  * Applies every side effect a skill declares — `allowedTools` session allow
  * rules and frontmatter `hooks:` — behind the single folder-trust gate.
@@ -498,7 +506,8 @@ export class ReviewWorkflowActivationError extends Error {
  *
  * The registrations dedup, so calling this repeatedly for the same
  * skill is safe — and necessary, since folder trust can be granted mid-session.
- * Await review workflow registration before returning the skill to the model.
+ * Await review workflow and autofix_pr tool registration before returning the
+ * skill to the model.
  */
 export async function applySkillSideEffects(
   config:
@@ -507,6 +516,7 @@ export async function applySkillSideEffects(
           Config,
           | 'isExplicitlyTrustedFolder'
           | 'enableReviewWorkflow'
+          | 'enableAutofixPrTool'
           | 'isWorkspaceAgentSession'
         >)
     | null
@@ -518,8 +528,8 @@ export async function applySkillSideEffects(
   }
   // A workspace agent runs inside a read-only capability boundary. The skill's
   // body still reaches the model, but its hooks spawn commands (PreToolUse
-  // fires before the invocation guard), and its grants and workflow
-  // registration have no place there.
+  // fires before the invocation guard), and its grants and tool registrations
+  // have no place there.
   if (config.isWorkspaceAgentSession?.()) {
     if (skill.allowedTools?.length || skill.hooks) {
       debugLogger.warn(
@@ -553,6 +563,13 @@ export async function applySkillSideEffects(
       await config.enableReviewWorkflow();
     } catch (error) {
       throw new ReviewWorkflowActivationError(error);
+    }
+  }
+  if (skill.level === 'bundled' && skill.name === 'autofix-pr') {
+    try {
+      await config.enableAutofixPrTool();
+    } catch (error) {
+      throw new AutofixPrActivationError(error);
     }
   }
 }

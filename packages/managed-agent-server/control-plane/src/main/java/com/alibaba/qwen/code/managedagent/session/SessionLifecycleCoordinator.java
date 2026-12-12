@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.session;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.CwdChangeOutcome;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -117,6 +118,12 @@ public class SessionLifecycleCoordinator {
             Set.of("hosted_lifecycle_recovery_required", "hosted_turn_active",
                     "hosted_session_closing", "hosted_session_open_busy");
     private final AgentStateStore store;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
     private WorkspaceLifecycleStore lifecycle;
     private SessionResourceGcWakeup resourceGcWakeup;
 
@@ -272,6 +279,15 @@ public class SessionLifecycleCoordinator {
         if (claimed == null) {
             return;
         }
+        try (var span = OperationTracing.startOperationExecute(tracer, claimed)) {
+            deliverClaimed(claimed, span);
+        }
+    }
+
+    private void deliverClaimed(OperationRecord claimed, ManagedTracer.SpanScope span) {
+        String tenantId = claimed.tenantId();
+        String sessionId = claimed.sessionId();
+        String operationId = claimed.operationId();
         long period = LeaseRenewalRunner.renewalPeriodMillis(leaseDuration);
         LeaseRenewalRunner.RenewalHandle renewal;
         try {
@@ -322,6 +338,7 @@ public class SessionLifecycleCoordinator {
                 }
             }
         } catch (RuntimeException error) {
+            span.recordError(error);
             // A capability digest mismatch lands here too: nothing may be
             // completed honestly (completing unconfirmed would flip the
             // session while skipping the drain and record a clean row),
@@ -817,7 +834,7 @@ public class SessionLifecycleCoordinator {
                 String profile = session.toolProfile();
                 try {
                     harness.prepareLifecycleResources(operation);
-                    if (WorkspaceToolProfiles.isPublicShell(profile)) {
+                    if (WorkspaceToolProfiles.hasForegroundShell(profile)) {
                         var authority = WorkspaceLifecycleStore.authority(operation);
                         if (store.hasMcpServers(session)) {
                             runtimeWarmer.prepareWorkspaceResources(operation.tenantId(), operation.sessionId(), authority)

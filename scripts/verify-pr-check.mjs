@@ -55,7 +55,7 @@ export const VERDICTS = ['merge-ready', 'findings', 'blocked', 'inconclusive'];
  * maintainer's explicit decision to run on the host, recorded so a host
  * round is a visible exception instead of a silent default.
  */
-export const BOUNDARY_MODES = ['container', 'microvm', 'vm', 'waived'];
+export const BOUNDARY_MODES = ['container', 'bwrap', 'microvm', 'vm', 'waived'];
 export const PR_TRUST_LEVELS = [
   'local-owner',
   'collaborator',
@@ -64,7 +64,16 @@ export const PR_TRUST_LEVELS = [
 ];
 export const EXECUTION_CLASSES = ['hardware-isolated', 'trusted-shared-kernel'];
 export const HARDWARE_BACKENDS = ['firecracker', 'vfkit', 'provider-vm'];
-export const LIGHTWEIGHT_BACKENDS = ['container'];
+export const LIGHTWEIGHT_BACKENDS = ['container', 'bwrap'];
+export const BWRAP_REQUIRED_NAMESPACES = Object.freeze([
+  'user',
+  'mnt',
+  'pid',
+  'net',
+  'ipc',
+  'uts',
+]);
+export const BWRAP_BUDGET_MODES = Object.freeze(['prlimit-only']);
 export const EXECUTION_RECORD_SCHEMA = 'verify-pr-exec-record-v1';
 export const GUARD_VERDICT_SCHEMA = 'verify-pr-guard-verdict-v1';
 export const DEFAULT_GUARD_MAX_AGE_SEC = 600;
@@ -191,7 +200,11 @@ const UNREADABLE = '\u0000unreadable';
 // Artifacts are reports and JSON, never bulk data; a PR-planted sparse file
 // of arbitrary size must not be read whole into memory (R12 deferred).
 const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024;
-function readIfExists(path) {
+// Combined bwrap host snapshots embed both PR metadata and reviewState in one
+// file (previously two separate 16 MiB files), so host context reads share one
+// 32 MiB ceiling across prepare, bwrap-host, and check.
+export const MAX_HOST_CONTEXT_BYTES = 32 * 1024 * 1024;
+function readIfExists(path, maxBytes = MAX_ARTIFACT_BYTES) {
   // lstat, not existsSync + readFileSync: a FIFO blocks open(2) forever with
   // no writer, and a symlink to /dev/zero reads without end — neither raises
   // the synchronous error the catch below relies on. A non-regular file in
@@ -203,7 +216,7 @@ function readIfExists(path) {
   } catch {
     return null;
   }
-  if (!st.isFile() || st.size > MAX_ARTIFACT_BYTES) return UNREADABLE;
+  if (!st.isFile() || st.size > maxBytes) return UNREADABLE;
   try {
     return readFileSync(path, 'utf8');
   } catch {
@@ -946,6 +959,60 @@ export function checkExecutionRecord(
         );
       }
     }
+  } else if (backend === 'bwrap') {
+    if (!Number.isInteger(parsed.workerPid) || parsed.workerPid <= 1) {
+      errors.push(
+        'execution-record.json workerPid must be an integer > 1 for backend bwrap',
+      );
+    }
+    if (!nonEmpty(parsed.workerExe)) {
+      errors.push(
+        'execution-record.json workerExe is required for backend bwrap',
+      );
+    }
+    if (parsed.workerExitEvidence !== 'absent') {
+      errors.push(
+        `execution-record.json workerExitEvidence must be "absent" before publish (got ${JSON.stringify(parsed.workerExitEvidence)})`,
+      );
+    }
+    const iso = parsed.bwrapIsolation;
+    if (iso === null || typeof iso !== 'object' || Array.isArray(iso)) {
+      errors.push(
+        'execution-record.json bwrapIsolation is required for backend bwrap',
+      );
+    } else {
+      const ns = Array.isArray(iso.namespacesUnshared)
+        ? iso.namespacesUnshared
+        : [];
+      const missingNs = BWRAP_REQUIRED_NAMESPACES.filter(
+        (name) => !ns.includes(name),
+      );
+      if (missingNs.length > 0) {
+        errors.push(
+          `execution-record.json bwrapIsolation.namespacesUnshared missing required namespaces: ${missingNs.join(', ')}`,
+        );
+      }
+      if (iso.minimalRoot !== true) {
+        errors.push(
+          'execution-record.json bwrapIsolation.minimalRoot must be true (refusing --ro-bind / / host root exposure)',
+        );
+      }
+      if (iso.credentialFreeEnv !== true) {
+        errors.push(
+          'execution-record.json bwrapIsolation.credentialFreeEnv must be true',
+        );
+      }
+      if (iso.seccompNestedUsernsBlocked !== true) {
+        errors.push(
+          'execution-record.json bwrapIsolation.seccompNestedUsernsBlocked must be true: the nested CLONE_NEWUSER block is required for a bwrap round',
+        );
+      }
+      if (!BWRAP_BUDGET_MODES.includes(iso.resourceBudgetMode)) {
+        errors.push(
+          `execution-record.json bwrapIsolation.resourceBudgetMode must be one of ${BWRAP_BUDGET_MODES.join(' | ')} (got ${JSON.stringify(iso.resourceBudgetMode)})`,
+        );
+      }
+    }
   }
 
   return { errors, record: parsed };
@@ -1020,6 +1087,13 @@ export function checkBoundary(
           ],
         };
       }
+      if (executionRecord.backend !== 'container') {
+        return {
+          errors: [
+            `boundary.json mode container contradicts execution-record.json backend=${JSON.stringify(executionRecord.backend)}`,
+          ],
+        };
+      }
       if (
         parsed.executionClass !== undefined &&
         parsed.executionClass !== executionRecord.executionClass
@@ -1031,6 +1105,54 @@ export function checkBoundary(
         };
       }
     }
+  }
+
+  if (parsed.mode === 'bwrap') {
+    if (!executionRecord) {
+      return {
+        errors: [
+          'boundary.json mode bwrap requires a host-held --execution-record (guest-written declarations cannot self-certify bwrap isolation)',
+        ],
+      };
+    }
+    const errors = [];
+    if (executionRecord.executionClass !== 'trusted-shared-kernel') {
+      errors.push(
+        `boundary.json mode bwrap requires executionClass=trusted-shared-kernel (execution-record.json has ${JSON.stringify(executionRecord.executionClass)})`,
+      );
+    }
+    if (executionRecord.backend !== 'bwrap') {
+      errors.push(
+        `boundary.json mode bwrap requires backend bwrap (execution-record.json has ${JSON.stringify(executionRecord.backend)})`,
+      );
+    }
+    for (const field of [
+      'backend',
+      'executionClass',
+      'prTrust',
+      'runId',
+      'headRefOid',
+    ]) {
+      if (parsed[field] !== executionRecord[field]) {
+        errors.push(
+          `boundary.json ${field} (${JSON.stringify(parsed[field])}) must match execution-record.json (${JSON.stringify(executionRecord[field])})`,
+        );
+      }
+    }
+    if (parsed.writtenAfterTeardown !== true) {
+      errors.push(
+        'boundary.json mode bwrap must set writtenAfterTeardown: true',
+      );
+    }
+    if (
+      executionRecordSha256 &&
+      parsed.executionRecordSha256 !== executionRecordSha256
+    ) {
+      errors.push(
+        'boundary.json executionRecordSha256 must match the host execution record digest',
+      );
+    }
+    return { errors };
   }
 
   const isProviderVmBoundary =
@@ -1191,6 +1313,7 @@ export function executionApprovalErrors(
   if (
     hasSnapshotApproval &&
     (declared?.mode === 'container' ||
+      declared?.mode === 'bwrap' ||
       declared?.mode === 'microvm' ||
       (declared?.mode === 'vm' && declared?.backend === 'provider-vm'))
   ) {
@@ -1471,6 +1594,46 @@ function boundaryLineWarnings(text, label, boundaryMode = null) {
       warnings.push(
         `${label}: boundary.json records a container but the **Boundary.** line claims a waiver or VM — the prose names a boundary the declaration contradicts`,
       );
+    }
+    if (boundaryMode === 'bwrap') {
+      // Require positive disclosure of the recorded backend rather than trying
+      // to parse free-form English negation grammar, which is unbounded and
+      // failed in both directions. Fail-closed protection against forged
+      // bwrap declarations lives in checkExecutionRecord + checkBoundary.
+      if (!/\b(?:bwrap|bubblewrap)\b/i.test(content)) {
+        warnings.push(
+          `${label}: the **Boundary.** line does not name the recorded bwrap sandbox — name the backend boundary.json records, not only what the round did not use`,
+        );
+      }
+      // If the line also echoes a structured `mode=` / `backend=` token (or
+      // JSON-quoted `mode: "..."`), verify it matches bwrap rather than
+      // contradicting boundary.json. Drop `.` from the value class so a
+      // sentence-ending period (`backend=bwrap.`) is not folded into the token,
+      // and for `mode` only treat known boundary/isolation modes as boundary
+      // declarations so labelled phrases (`execution mode=prlimit-only.`) and
+      // unquoted prose (`network mode: unshare-net`) stay silent.
+      const OTHER_BOUNDARY_MODES = new Set([
+        ...BOUNDARY_MODES.filter((m) => m !== 'bwrap'),
+        'docker',
+        'podman',
+        'host',
+        'firecracker',
+        'vfkit',
+        'provider-vm',
+        'qemu',
+      ]);
+      for (const match of content.matchAll(
+        /(?<![a-z0-9_-])(backend|mode)(?:\s*=\s*["'`]?([a-z0-9_-]+)["'`]?|\s*:\s*["'`]([a-z0-9_-]+)["'`])/gi,
+      )) {
+        const key = match[1].toLowerCase();
+        const declared = (match[2] ?? match[3] ?? '').toLowerCase();
+        if (declared === 'bwrap' || declared === 'bubblewrap') continue;
+        if (key === 'mode' && !OTHER_BOUNDARY_MODES.has(declared)) continue;
+        warnings.push(
+          `${label}: boundary.json records a bwrap sandbox but the **Boundary.** line declares ${match[0]} — the structured boundary token contradicts boundary.json`,
+        );
+        break;
+      }
     }
     // A waiver/VM is contradicted by prose naming a container runtime. Probe
     // for a positive container signal (an image, a network policy), not the
@@ -1882,9 +2045,13 @@ export function checkArtifacts({
   ) {
     try {
       const b = JSON.parse(files.boundary);
-      if (b && typeof b === 'object' && b.mode === 'container') {
+      if (
+        b &&
+        typeof b === 'object' &&
+        (b.mode === 'container' || b.mode === 'bwrap')
+      ) {
         errors.push(
-          'boundary.json mode container violates host context requirement executionClass=hardware-isolated',
+          `boundary.json mode ${b.mode} violates host context requirement executionClass=hardware-isolated`,
         );
       }
     } catch {
@@ -2603,7 +2770,7 @@ function main(argv) {
       process.stderr.write(`verify-pr check: ${reason}\n`);
       return 1;
     }
-    const snapshotText = readIfExists(contextPath);
+    const snapshotText = readIfExists(contextPath, MAX_HOST_CONTEXT_BYTES);
     // Content binding (R2-1): the digest prepare computed host-side is the
     // provenance proof. A path outside the root and a single link can both be
     // arranged by the round, but the bytes prepare wrote cannot be forged
@@ -2679,7 +2846,7 @@ function main(argv) {
         'verify-context',
         `pr${dirPrNumber}.json`,
       );
-      snapshotText = readIfExists(snapshotPath);
+      snapshotText = readIfExists(snapshotPath, MAX_HOST_CONTEXT_BYTES);
     }
     if (snapshotText === UNREADABLE) {
       snapshotWarning = `snapshot ${snapshotPath} is unreadable; the head-OID check fell back to presence-only`;
