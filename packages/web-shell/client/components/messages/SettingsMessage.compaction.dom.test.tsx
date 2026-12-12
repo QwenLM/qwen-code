@@ -7,8 +7,11 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   cleanupMounted,
+  clickUserTab,
   makeState,
+  mounted,
   renderPanel,
+  settingsPanel,
 } from '../../test/settingsMessageHarness';
 
 afterEach(cleanupMounted);
@@ -94,6 +97,33 @@ describe('SettingsMessage auto-compaction threshold', () => {
     expect(thresholdInput(container).value).toBe('65');
     expect(container.textContent).toContain('Default: 85%');
     expect(container.textContent).not.toContain('0.85');
+  });
+
+  it('shows the user threshold after switching from Workspace to User', () => {
+    const setting = {
+      ...thresholdSetting(0.5),
+      values: { effective: 0.5, workspace: 0.5, user: 0.65 },
+    };
+    const container = renderPanel(makeState([setting], okSetValue()));
+    expect(thresholdInput(container).value).toBe('50');
+
+    clickUserTab(container);
+
+    expect(thresholdInput(container).value).toBe('65');
+  });
+
+  it('drops a pending edit when the stored threshold changes in place', async () => {
+    const setValue = okSetValue();
+    const container = renderPanel(makeState([thresholdSetting(0.5)], setValue));
+    typePercent(container, '75');
+
+    // The fallback for an invalid value is only saved after an explicit edit.
+    const refreshed = makeState([thresholdSetting(0)], setValue);
+    act(() => mounted[0]!.root.render(settingsPanel(refreshed)));
+
+    expect(thresholdInput(container).value).toBe('85');
+    await blurThreshold(container);
+    expect(setValue).not.toHaveBeenCalled();
   });
 
   it.each(['65%', '065', '65.0'])(
