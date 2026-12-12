@@ -231,6 +231,8 @@ export interface WorkspaceManagementRouteDeps {
 }
 
 export type { WorkspaceRemovalActivity } from '../workspace-activity.js';
+import { WorktreeRetentionFlushError } from '../server/workspace-shutdown.js';
+import { withWorkspaceRegistrationContainment } from '../server/worktree-registration-containment.js';
 
 // Committed forgets stay usable until restart. Their final claims are written
 // after bridge shutdown, and must survive any intervening failed removal.
@@ -252,8 +254,14 @@ export interface WorkspaceRuntimeRemovalController {
   ): Promise<void>;
 }
 
+export interface WorkspaceRetentionDrainOptions {
+  bridgeShutdownErrors: readonly unknown[];
+}
+
 export interface WorkspaceManagementHandle {
   sealAndWait(): Promise<void>;
+  hasPendingForgetClaims?(): boolean;
+  finishDrain?(options?: WorkspaceRetentionDrainOptions): Promise<unknown[]>;
   flushPersistedForgetClaims?(): Promise<void>;
   publishOwnedRuntime(
     canonicalCwd: string,
@@ -584,7 +592,9 @@ export function registerWorkspaceManagementRoutes(
         ) {
           throw new Error('Workspace registration limit reached');
         }
-        workspaceRegistry.add(runtime!);
+        await withWorkspaceRegistrationContainment(runtime!.workspaceCwd, () =>
+          workspaceRegistry.add(runtime!),
+        );
         registered = true;
         try {
           await runtimeRemoval.runtimeAdded?.(runtime!);
@@ -663,6 +673,7 @@ export function registerWorkspaceManagementRoutes(
       }
       try {
         workspaceRegistry.commitDrain(runtime);
+        claimsCommitted = true;
       } catch (error) {
         failures.push(error);
       }
@@ -812,7 +823,9 @@ export function registerWorkspaceManagementRoutes(
         sendSealed(res);
         return;
       }
-      workspaceRegistry.add(runtime);
+      await withWorkspaceRegistrationContainment(runtime!.workspaceCwd, () =>
+        workspaceRegistry.add(runtime!),
+      );
       registered = true;
       try {
         await runtimeRemoval.runtimeAdded?.(runtime);
@@ -1763,7 +1776,10 @@ export function registerWorkspaceManagementRoutes(
             if (validateWorkspaceRuntimeForPublication) {
               runtime = await validateWorkspaceRuntimeForPublication(runtime);
             }
-            workspaceRegistry.add(runtime);
+            await withWorkspaceRegistrationContainment(
+              runtime.workspaceCwd,
+              () => workspaceRegistry.add(runtime),
+            );
             try {
               await runtimeRemoval?.runtimeAdded?.(runtime);
             } catch (err) {
@@ -2191,6 +2207,7 @@ export function registerWorkspaceManagementRoutes(
         }
         try {
           workspaceRegistry.completeDrain(runtime);
+          persistedForgetAwaitingRestart.delete(runtime);
           deps.onWorkspaceRemoved?.(runtime.workspaceCwd);
         } catch (err) {
           logCleanupFailure(
@@ -2206,8 +2223,13 @@ export function registerWorkspaceManagementRoutes(
       };
 
       try {
-        continuePersistedDrain = persistedForgetAwaitingRestart.delete(runtime);
-        registryDraining = workspaceRegistry.beginDrain(runtime);
+        continuePersistedDrain = persistedForgetAwaitingRestart.has(runtime);
+        const pendingDraining =
+          continuePersistedDrain &&
+          workspaceRegistry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)
+            ?.state === 'draining';
+        registryDraining =
+          pendingDraining || workspaceRegistry.beginDrain(runtime);
         if (!registryDraining) {
           res.status(409).json({
             error: 'Workspace removal is in progress',
@@ -2216,10 +2238,10 @@ export function registerWorkspaceManagementRoutes(
           return;
         }
         runtimeCoordinator?.beginDrain();
-        runtimeRemoval.beginDrain(runtime);
-        getAcpHandle?.()?.beginWorkspaceDrain(runtime.workspaceId);
         runtimeCoordinatorDraining = runtimeCoordinator !== undefined;
+        runtimeRemoval.beginDrain(runtime);
         controllerDraining = true;
+        getAcpHandle?.()?.beginWorkspaceDrain(runtime.workspaceId);
         acpDraining = true;
 
         const activity = workspaceActivity(runtime);
@@ -2568,7 +2590,14 @@ export function registerWorkspaceManagementRoutes(
         }
         const active =
           !reservedRegistration && registrationIsActive(registrationId);
-        if (active && runtime?.removable === true) {
+        const anotherActiveRegistration = runtime?.registrationIds?.some(
+          (id) => id !== registrationId && registrationIsActive(id),
+        );
+        if (
+          active &&
+          runtime?.removable === true &&
+          !anotherActiveRegistration
+        ) {
           // Forget does not stop the active runtime. After bridge shutdown, a
           // final snapshot also covers work recorded after this attempt.
           claims = await persistRemovedWorkspaceRetentionClaims(runtime);
@@ -2596,7 +2625,12 @@ export function registerWorkspaceManagementRoutes(
           });
           return;
         }
-        if (claimsCommitted && active && runtime?.removable === true) {
+        if (
+          claimsCommitted &&
+          active &&
+          runtime?.removable === true &&
+          !anotherActiveRegistration
+        ) {
           persistedForgetAwaitingRestart.add(runtime);
         }
         if (runtime?.registrationIds) {
@@ -2633,9 +2667,54 @@ export function registerWorkspaceManagementRoutes(
   return {
     publishOwnedRuntime,
     quarantineOwnedRuntime,
+    async finishDrain(options?: WorkspaceRetentionDrainOptions) {
+      let errors: unknown[];
+      if (options) {
+        errors = [...options.bridgeShutdownErrors];
+      } else {
+        const shutdownResults: Array<PromiseSettledResult<void>> =
+          await Promise.allSettled(
+            workspaceRegistry
+              .listManaged()
+              .map((runtime) => runtime.bridge.shutdown()),
+          );
+        errors = shutdownResults
+          .filter(
+            (result): result is PromiseRejectedResult =>
+              result.status === 'rejected',
+          )
+          .map((result) => result.reason);
+      }
+      try {
+        await this.flushPersistedForgetClaims?.();
+      } catch (error) {
+        errors.push(error);
+      }
+      if (
+        errors.length > 0 &&
+        persistedForgetAwaitingRestart.size > 0 &&
+        !errors.some((error) => error instanceof WorktreeRetentionFlushError)
+      ) {
+        // A rejected shutdown leaves later record writes unknown. Do not let
+        // an update restart discard that uncertainty through its fallback.
+        errors.push(new WorktreeRetentionFlushError(errors));
+      }
+      return errors;
+    },
+    hasPendingForgetClaims() {
+      return persistedForgetAwaitingRestart.size > 0;
+    },
     async flushPersistedForgetClaims() {
+      const errors: unknown[] = [];
       for (const runtime of persistedForgetAwaitingRestart) {
-        await persistRemovedWorkspaceRetentionClaims(runtime);
+        try {
+          await persistRemovedWorkspaceRetentionClaims(runtime);
+        } catch (error) {
+          errors.push(error);
+        }
+      }
+      if (errors.length > 0) {
+        throw new WorktreeRetentionFlushError(errors);
       }
     },
     async sealAndWait() {

@@ -1,0 +1,210 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  makeRetainedSession,
+  makeRetentionRepo,
+} from '../../test-utils/worktree-session-retention-fixtures.js';
+import {
+  workspaceRegistrationId,
+  type WorkspaceRegistrationStore,
+} from '../workspace-registration-store.js';
+import * as claims from '../server/worktree-retention-claims.js';
+import {
+  registerWorkspaceManagementRoutes,
+  type WorkspaceManagementRouteDeps,
+} from './workspace-management.js';
+
+describe('pending-forget delete retry', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-pending-delete-'));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('retains membership across a failed first normal-delete capture and completes retry', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    const beginRegistryDrain = vi.spyOn(registry, 'beginDrain');
+    await makeRetainedSession(owned, {
+      slug: 'pending-retry-checkout',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const store = {
+      removeById: vi.fn().mockResolvedValue(true),
+      removeByIds: vi.fn().mockResolvedValue(1),
+    } as unknown as WorkspaceRegistrationStore;
+    const writeClaims = claims.persistRemovedWorkspaceRetentionClaims;
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    const runtimeRemoval = {
+      beginDrain: vi.fn(),
+      cancelDrain: vi.fn(),
+      completeDrain: vi.fn(),
+      disposeRuntime: vi.fn().mockResolvedValue(undefined),
+      getActivity: vi.fn(() => ({
+        pendingSessionStarts: 0,
+        channelWorkers: 0,
+        voiceSessions: 0,
+      })),
+    };
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: store,
+      runtimeRemoval,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const forgotten = await request(app).delete(
+      `/workspace-registrations/${id}`,
+    );
+    expect(forgotten.status).toBe(200);
+
+    const writeAfterForget = vi
+      .spyOn(claims, 'persistRemovedWorkspaceRetentionClaims')
+      .mockImplementationOnce(async () => {
+        throw new Error('capture failed once');
+      });
+    const failed = await request(app)
+      .delete(`/workspaces/${encodeURIComponent(runtime.workspaceId)}`)
+      .send({ force: false });
+    expect(failed.status).toBe(500);
+    expect(failed.body.code).toBe('workspace_runtime_removal_failed');
+    expect(
+      registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
+    ).toBe('draining');
+
+    const retried = await request(app)
+      .delete(`/workspaces/${encodeURIComponent(runtime.workspaceId)}`)
+      .send({ force: false });
+    expect(retried.status).toBe(200);
+    expect(retried.body.removed).toBe(true);
+    expect(beginRegistryDrain).toHaveBeenCalledTimes(1);
+    expect(writeAfterForget).toHaveBeenCalledTimes(2);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+    await writeClaims(runtime);
+  });
+
+  it('replays pending admission gates before a successful retry commits', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const coordinator = {
+      beginDrain: vi.fn(),
+      cancelDrain: vi.fn(),
+      hasActiveWork: vi.fn(() => false),
+    } as unknown as WorkspaceRuntime['runtimeCoordinator'];
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+      bridge: {
+        ...owned.runtime.bridge,
+        getWorkspaceRuntimeLifecycleSnapshot: vi.fn(),
+      },
+      runtimeCoordinator: coordinator,
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    await makeRetainedSession(owned, {
+      slug: 'pending-gate-retry',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const controllerBegin = vi.fn().mockImplementationOnce(() => {
+      throw new Error('controller gate failed once');
+    });
+    const runtimeRemoval = {
+      beginDrain: controllerBegin,
+      cancelDrain: vi.fn(),
+      completeDrain: vi.fn(),
+      disposeRuntime: vi.fn().mockResolvedValue(undefined),
+      getActivity: vi.fn(() => ({
+        pendingSessionStarts: 0,
+        channelWorkers: 0,
+        voiceSessions: 0,
+      })),
+    };
+    const acpBegin = vi.fn();
+    const acpHandle = {
+      beginWorkspaceDrain: acpBegin,
+      cancelWorkspaceDrain: vi.fn(),
+      disposeWorkspace: vi.fn(),
+      commitWorkspaceRemoval: vi.fn(),
+      getWorkspaceActivity: vi.fn(() => ({
+        acpConnections: 0,
+        memoryTasks: 0,
+      })),
+    } as unknown as ReturnType<
+      NonNullable<WorkspaceManagementRouteDeps['getAcpHandle']>
+    >;
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+        removeByIds: vi.fn().mockResolvedValue(1),
+      } as unknown as WorkspaceRegistrationStore,
+      runtimeRemoval,
+      getAcpHandle: () => acpHandle,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    expect(
+      (await request(app).delete(`/workspace-registrations/${id}`)).status,
+    ).toBe(200);
+    const commit = vi.spyOn(registry, 'commitDrain');
+    const route = `/workspaces/${encodeURIComponent(runtime.workspaceId)}`;
+
+    const failed = await request(app).delete(route).send({ force: true });
+    expect(failed.status).toBe(500);
+    expect(failed.body.code).toBe('workspace_runtime_removal_failed');
+    expect(controllerBegin).toHaveBeenCalledOnce();
+    expect(acpBegin).not.toHaveBeenCalled();
+
+    const retried = await request(app).delete(route).send({ force: true });
+    expect(retried.status).toBe(200);
+    expect(retried.body.removed).toBe(true);
+    expect(controllerBegin).toHaveBeenCalledTimes(2);
+    expect(acpBegin).toHaveBeenCalledOnce();
+    expect(acpBegin.mock.invocationCallOrder[0]!).toBeLessThan(
+      commit.mock.invocationCallOrder[0]!,
+    );
+    expect(commit).toHaveBeenCalledOnce();
+    expect(coordinator?.beginDrain).toHaveBeenCalledTimes(2);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+    await handle.flushPersistedForgetClaims?.();
+  });
+});

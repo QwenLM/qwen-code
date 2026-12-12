@@ -6,6 +6,7 @@
 
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -20,7 +21,7 @@ import {
 import * as claims from '../server/worktree-retention-claims.js';
 import { registerWorkspaceManagementRoutes } from './workspace-management.js';
 
-describe('managed quarantine retention-claim rollback', () => {
+describe('managed quarantine retention-claim commit', () => {
   let root: string;
 
   beforeEach(() => {
@@ -34,7 +35,7 @@ describe('managed quarantine retention-claim rollback', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('finishes operation lifecycle cleanup when both dispose and rollback fail', async () => {
+  it('keeps committed claims when dispose fails after generation closure', async () => {
     const makeRuntime = (name: string, primary: boolean) => {
       const target = makeRetentionRepo(root, name);
       const runtime = {
@@ -51,25 +52,12 @@ describe('managed quarantine retention-claim rollback', () => {
       ...owned.runtime,
       removable: false,
     } as WorkspaceRuntime;
-    await makeRetainedSession(owned.target, {
+    const retained = await makeRetainedSession(owned.target, {
       slug: 'retained-claim',
       dirty: true,
       activity: '2026-01-01T00:00:00.000Z',
     });
     const registry = createWorkspaceRegistry([primary.runtime, owned.runtime]);
-
-    // Write a real claim before forcing only the rollback operation to fail.
-    const writeClaims = claims.persistRemovedWorkspaceRetentionClaims;
-    const rollback = vi.fn().mockRejectedValue(new Error('rollback refused'));
-    let persisted = false;
-    vi.spyOn(
-      claims,
-      'persistRemovedWorkspaceRetentionClaims',
-    ).mockImplementation(async (runtime) => {
-      await writeClaims(runtime);
-      persisted = true;
-      return { rollback };
-    });
     const removal = {
       beginDrain: vi.fn(),
       cancelDrain: vi.fn(),
@@ -92,8 +80,6 @@ describe('managed quarantine retention-claim rollback', () => {
       () => undefined,
       (error: unknown) => error,
     );
-    expect(persisted).toBe(true);
-    expect(rollback).toHaveBeenCalledOnce();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const outcome = await Promise.race([
       handle.sealAndWait().then(() => 'sealed'),
@@ -106,10 +92,29 @@ describe('managed quarantine retention-claim rollback', () => {
     expect(failure).toBeInstanceOf(AggregateError);
     if (failure instanceof AggregateError) {
       expect(failure.message).toContain('Failed to quarantine');
-      expect(failure.errors.map((error) => (error as Error).message)).toEqual(
-        expect.arrayContaining(['dispose refused', 'rollback refused']),
-      );
-      expect(failure.errors).toHaveLength(2);
+      expect(failure.errors.map((error) => (error as Error).message)).toEqual([
+        'dispose refused',
+      ]);
     }
+    expect(
+      registry.getManagedEntryByWorkspaceCwd(owned.runtime.workspaceCwd)?.state,
+    ).toBe('draining');
+    const admin = execFileSync(
+      'git',
+      ['-C', retained.worktreePath, 'rev-parse', '--absolute-git-dir'],
+      { encoding: 'utf8' },
+    ).trim();
+    const markers = fs.readdirSync(
+      path.join(admin, claims.REMOVED_WORKSPACE_CLAIM_DIR),
+    );
+    expect(markers).toHaveLength(1);
+    expect(
+      JSON.parse(
+        fs.readFileSync(
+          path.join(admin, claims.REMOVED_WORKSPACE_CLAIM_DIR, markers[0]!),
+          'utf8',
+        ),
+      ),
+    ).toMatchObject({ workspaceCwd: owned.runtime.workspaceCwd });
   }, 20_000);
 });

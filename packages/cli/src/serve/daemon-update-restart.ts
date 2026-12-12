@@ -9,6 +9,7 @@ import { constants } from 'node:fs';
 import os from 'node:os';
 import { isAbsolute } from 'node:path';
 import semver from 'semver';
+import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 import { EXTERNAL_TOOL_GUARD_TOKEN_ENV } from '@qwen-code/acp-bridge/externalToolGuard';
 import {
   execTrackedGhSubprocess,
@@ -90,6 +91,14 @@ export async function closeDaemonForUpdateRestart(options: {
   try {
     await options.lifecycle.close();
   } catch (error) {
+    // Restarting with an incomplete durable claim would lose ownership. Do
+    // not turn that into an ordinary best-effort teardown warning.
+    if (isWorktreeRetentionFlushError(error)) {
+      options.logWarning(
+        `qwen serve: update restart blocked by unfinished worktree ownership capture: ${formatCloseError(error)}`,
+      );
+      throw error;
+    }
     if (
       !options.lifecycle.isListenerClosed() ||
       options.hasBlockingShutdownState()

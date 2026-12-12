@@ -156,11 +156,14 @@ describe('registration forget claim rollback', () => {
         const files = fs
           .readdirSync(markerDir)
           .filter((entry) => entry.endsWith('.json'));
-        return files.map((entry) => (
-            JSON.parse(
-              fs.readFileSync(path.join(markerDir, entry), 'utf8'),
-            ) as { nonce: string }
-          ).nonce);
+        return files.map(
+          (entry) =>
+            (
+              JSON.parse(
+                fs.readFileSync(path.join(markerDir, entry), 'utf8'),
+              ) as { nonce: string }
+            ).nonce,
+        );
       };
 
       const first = await request(app).delete(
@@ -183,4 +186,51 @@ describe('registration forget claim rollback', () => {
       expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
     },
   );
+
+  it('does not claim a workspace when another active registration remains', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+    } as WorkspaceRuntime;
+    const canonicalId = workspaceRegistrationId(runtime.workspaceCwd);
+    const aliasId = workspaceRegistrationId(
+      path.join(runtime.workspaceCwd, 'aliases', 'second'),
+    );
+    runtime.registrationIds = [canonicalId, aliasId];
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    await makeRetainedSession(owned, {
+      slug: 'alias-worktree',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const persisted = vi.spyOn(
+      claims,
+      'persistRemovedWorkspaceRetentionClaims',
+    );
+    const claimsForRuntime = () =>
+      persisted.mock.calls.filter(([candidate]) => candidate === runtime);
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+      } as unknown as WorkspaceRegistrationStore,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+
+    const response = await request(app).delete(
+      `/workspace-registrations/${aliasId}`,
+    );
+    expect(response.status).toBe(200);
+    expect(response.body.active).toBe(true);
+    expect(claimsForRuntime()).toEqual([]);
+    expect(runtime.registrationIds).toEqual([canonicalId]);
+    expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
+    await handle.flushPersistedForgetClaims?.();
+    expect(claimsForRuntime()).toEqual([]);
+  });
 });

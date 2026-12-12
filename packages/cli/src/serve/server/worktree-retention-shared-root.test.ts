@@ -185,6 +185,27 @@ async function sweepCoordinatedRootOnce(
   );
 }
 
+function makeSiblingNonActive(
+  registry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+  state: 'draining' | 'blocked' | 'transitioning',
+): void {
+  const entry = registry.getManagedEntryByWorkspaceId(runtime.workspaceId)!;
+  if (state === 'draining') {
+    expect(registry.beginDrain(runtime)).toBe(true);
+  } else if (state === 'blocked') {
+    registry.blockReplacement(entry, 'late sibling is blocked');
+  } else {
+    expect(
+      registry.beginReplacement(
+        entry,
+        `late-sibling-${runtime.workspaceId}-${state}`,
+      ),
+    ).toBe(true);
+  }
+  expect(entry.state).toBe(state);
+}
+
 async function writeScheduledTaskFile(
   target: RetentionTestRuntime,
   tasks: readonly DurableCronTask[],
@@ -1825,6 +1846,126 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
       await cA.stop();
     }
   });
+
+  it.each(['draining', 'blocked', 'transitioning'] as const)(
+    'preserves the snapshot pair for a late %s sibling after successful discovery',
+    async (state) => {
+      const base = makeRetentionRepo(root, `late-non-active-${state}`);
+      const customRoot = '.wt-shared';
+      const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+        primary: true,
+      });
+      writeWorkspaceWorktreeSettings(appA, {
+        root: customRoot,
+        maxRetained: 1,
+      });
+      const targetA: RetentionTestRuntime = {
+        ...appA,
+        git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+      };
+      const old = await makeRetainedSession(targetA, {
+        slug: `late-${state}-old`,
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(targetA, {
+        slug: `late-${state}-new`,
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+      const registry = createWorkspaceRegistry([appA.runtime]);
+      const realCapture = snapshotService.captureWorktreeSnapshot;
+      const capture = vi
+        .spyOn(snapshotService, 'captureWorktreeSnapshot')
+        .mockImplementation(async (...args) => {
+          const captured = await realCapture(...args);
+          const appC = makeMonorepoSubdirWorkspace(base, root, 'app-c', {
+            primary: false,
+            limit: 1,
+          });
+          const claim = appC.service.getWorktreeSessionPathForArchiveState(
+            `late-${state}-claim`,
+            'active',
+          );
+          await writeWorktreeSession(claim, {
+            ...old.sidecar,
+            workspaceCwd: appC.repo,
+          });
+          registry.add(appC.runtime);
+          makeSiblingNonActive(registry, appC.runtime, state);
+          return captured;
+        });
+
+      const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+        sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
+      );
+      expect(report.issues).toEqual([]);
+      expect(report.removed).toEqual([]);
+      expect(report.skipped).toContain(old.id);
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(old.worktreePath)).toBe(true);
+      expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(2);
+    },
+  );
+
+  it.each(['draining', 'active'] as const)(
+    'preserves a coordinated attempt pair for a %s sibling added during capture',
+    async (state) => {
+      const base = makeRetentionRepo(root, 'coordinated-late-draining');
+      const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+        primary: true,
+        limit: 1,
+      });
+      const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+        primary: false,
+        limit: 1,
+      });
+      const oldA = await makeRetainedSession(appA, {
+        slug: 'coordinated-late-old',
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(appA, {
+        slug: 'coordinated-late-new',
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+      const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+      const realCapture = snapshotService.captureWorktreeSnapshot;
+      const capture = vi
+        .spyOn(snapshotService, 'captureWorktreeSnapshot')
+        .mockImplementation(async (...args) => {
+          const captured = await realCapture(...args);
+          const appC = makeMonorepoSubdirWorkspace(base, root, 'app-c', {
+            primary: false,
+            limit: 1,
+          });
+          const claim = appC.service.getWorktreeSessionPathForArchiveState(
+            'coordinated-draining-claim',
+            'active',
+          );
+          await writeWorktreeSession(claim, {
+            ...oldA.sidecar,
+            workspaceCwd: appC.repo,
+          });
+          registry.add(appC.runtime);
+          if (state === 'draining')
+            makeSiblingNonActive(registry, appC.runtime, 'draining');
+          return captured;
+        });
+
+      const report = await sweepCoordinatedRootOnce(
+        base,
+        appA,
+        registry,
+        coordinator,
+      );
+      expect(report.issues).toEqual([]);
+      expect(report.removed).toEqual([]);
+      expect(report.skipped).toContain(oldA.id);
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(fs.existsSync(oldA.worktreePath)).toBe(true);
+      expect(worktreeSnapshotFiles(oldA.sidecarPath)).toHaveLength(2);
+    },
+  );
 
   it('preserves a unique-root checkout when a trusted sibling retargets away during capture but its sidecar still names it', async () => {
     const base = makeRetentionRepo(root, 'unique-mid-capture-retarget');

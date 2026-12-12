@@ -110,6 +110,7 @@ import {
 } from '@qwen-code/acp-bridge/sessionArtifacts';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { MAX_WORKSPACE_PATH_LENGTH } from '../fs/paths.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   MAX_READ_BYTES,
   MAX_TEXT_CURSOR_CHARS,
@@ -1389,6 +1390,10 @@ export class AcpDispatcher {
       sessionRuntimeBaseDir,
     }),
     private readonly standaloneSessionService?: LegacyStandaloneSessionRestorer,
+    private readonly isClaimWorkspaceActive: (
+      workspaceCwd: string,
+    ) => boolean = () => false,
+    private readonly workspaceRegistry?: WorkspaceRegistry,
   ) {
     this.agentManager = createDaemonSubagentManager(boundWorkspace);
   }
@@ -5642,6 +5647,8 @@ export class AcpDispatcher {
                 requireIdle,
                 assertCanMutate: assertGenerationOpen,
                 runtimeWorkspaceCwd: this.boundWorkspace,
+                isClaimWorkspaceActive: this.isClaimWorkspaceActive,
+                workspaceRegistry: this.workspaceRegistry,
                 onError: ({ phase, sessionId, error }) => {
                   const safeSessionId = logSafe(sessionId.slice(0, 8));
                   const safeMessage = logSafe(error);

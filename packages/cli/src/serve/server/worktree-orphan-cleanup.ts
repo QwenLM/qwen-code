@@ -46,6 +46,8 @@ import {
   type WorktreeSidecarIndex,
 } from './worktree-sidecar-index.js';
 import { evaluateRemovedWorkspaceRetentionClaim } from './worktree-retention-claims.js';
+import { hasRegisteredWorkspaceInsideCheckout } from './worktree-retention-shared-root.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 
@@ -421,34 +423,66 @@ export async function verifyWorktreeCleanupOwnership(
   isSessionLive: (sessionId: string) => boolean,
   sidecarIndex?: WorktreeSidecarIndex,
   additionalSidecarDirs?: readonly string[],
+  isClaimWorkspaceActive?: (workspaceCwd: string) => boolean,
+  ownSidecarRemoved = false,
+  workspaceRegistry?: WorkspaceRegistry,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const { sessionId, sidecar } = plan;
-  const locked = await readWorktreeSessionStrict(plan.sidecarPath);
-  if (locked.state !== 'valid') {
+  if (
+    workspaceRegistry !== undefined &&
+    hasRegisteredWorkspaceInsideCheckout(workspaceRegistry, plan.lockKey)
+  ) {
     return {
       ok: false,
-      reason:
-        locked.state === 'missing'
-          ? 'sidecar disappeared before delete'
-          : `unreadable sidecar (${locked.reason})`,
+      reason: 'checkout contains a registered workspace',
     };
   }
-  const current = locked.session;
-  if (
-    current.workspaceCwd === undefined ||
-    current.supersededBy !== undefined ||
-    current.slug !== sidecar.slug ||
-    current.worktreePath !== sidecar.worktreePath ||
-    current.originalCwd !== sidecar.originalCwd ||
-    current.workspaceCwd !== sidecar.workspaceCwd
-  ) {
-    // A `supersededBy` link appearing here means the session was
-    // superseded between the advisory read and the lock — its checkout
-    // ownership moved away mid-flight, so there is nothing to clean.
-    return { ok: false, reason: 'sidecar changed before delete' };
+  if (ownSidecarRemoved) {
+    const removed = await readWorktreeSessionStrict(plan.sidecarPath);
+    if (removed.state !== 'missing') {
+      return {
+        ok: false,
+        reason:
+          removed.state === 'valid'
+            ? 'sidecar reappeared after delete'
+            : `unreadable sidecar (${removed.reason})`,
+      };
+    }
+  } else {
+    const locked = await readWorktreeSessionStrict(plan.sidecarPath);
+    if (locked.state !== 'valid') {
+      return {
+        ok: false,
+        reason:
+          locked.state === 'missing'
+            ? 'sidecar disappeared before delete'
+            : `unreadable sidecar (${locked.reason})`,
+      };
+    }
+    const current = locked.session;
+    if (
+      current.workspaceCwd === undefined ||
+      current.supersededBy !== undefined ||
+      current.slug !== sidecar.slug ||
+      current.worktreePath !== sidecar.worktreePath ||
+      current.originalCwd !== sidecar.originalCwd ||
+      current.workspaceCwd !== sidecar.workspaceCwd
+    ) {
+      // A `supersededBy` link appearing here means the session was
+      // superseded between the advisory read and the lock — its checkout
+      // ownership moved away mid-flight, so there is nothing to clean.
+      return { ok: false, reason: 'sidecar changed before delete' };
+    }
+  }
+  const current = sidecar;
+  if (current.workspaceCwd === undefined) {
+    return { ok: false, reason: 'sidecar workspace cwd is unavailable' };
   }
   const marker = await readWorktreeSessionMarkerStrict(plan.lockKey);
-  if (marker.state !== 'valid' || marker.sessionId !== sessionId) {
+  if (
+    marker.state === 'invalid' ||
+    (marker.state === 'valid' && marker.sessionId !== sessionId)
+  ) {
     return {
       ok: false,
       reason:
@@ -456,6 +490,12 @@ export async function verifyWorktreeCleanupOwnership(
           ? 'marker names another session'
           : `marker ${marker.state}`,
     };
+  }
+  if (
+    !ownSidecarRemoved &&
+    (marker.state !== 'valid' || marker.sessionId !== sessionId)
+  ) {
+    return { ok: false, reason: `marker ${marker.state}` };
   }
   let allowedRoots: string[];
   try {
@@ -595,6 +635,10 @@ export async function verifyWorktreeCleanupOwnership(
   }
   const removedWorkspaceClaim = await evaluateRemovedWorkspaceRetentionClaim(
     plan.lockKey,
+    (workspaceCwd) => isClaimWorkspaceActive?.(workspaceCwd) === true,
+    plan.sidecar.workspaceCwd === undefined
+      ? undefined
+      : canonicalPath(plan.sidecar.workspaceCwd),
   );
   if (removedWorkspaceClaim !== undefined) {
     return { ok: false, reason: removedWorkspaceClaim };

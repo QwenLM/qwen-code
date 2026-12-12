@@ -13,15 +13,25 @@ import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktr
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import * as worktreeSessions from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import * as snapshotService from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import * as orphanCleanup from './worktree-orphan-cleanup.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
-import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
 import type { RetentionTestRuntime } from '../../test-utils/worktree-session-retention-fixtures.js';
-import { SessionArchiveCoordinator } from './session-archive.js';
-import { sweepWorktreeRetentionOnce } from './worktree-retention.js';
+import {
+  deleteDaemonSessions,
+  SessionArchiveCoordinator,
+} from './session-archive.js';
+import {
+  startWorktreeRetention,
+  sweepWorktreeRetentionOnce,
+} from './worktree-retention.js';
 import {
   evaluateRemovedWorkspaceRetentionClaim,
   persistRemovedWorkspaceRetentionClaims,
@@ -178,6 +188,81 @@ describe('removed workspace retention claims', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it('does not self-pin an active workspace with its pending claim', async () => {
+    const base = makeRetentionRepo(root, 'active-self-claim');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    configureRetention(appA);
+    const old = await makeRetainedSession(appA, {
+      slug: 'active-self-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const keep = await makeRetainedSession(appA, {
+      slug: 'active-self-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([appA.runtime]);
+    await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+
+    const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+      sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
+    );
+    expect(report.removed).toContain(old.id);
+    expect(report.issues).toEqual([]);
+    expect(fs.existsSync(old.worktreePath)).toBe(false);
+    expect(fs.existsSync(keep.worktreePath)).toBe(true);
+    expect(snapshotService.captureWorktreeSnapshot).toHaveBeenCalledTimes(1);
+  }, 60_000);
+
+  it('does not self-pin a coordinated active workspace with its pending claim', async () => {
+    const base = makeRetentionRepo(root, 'coordinated-self-claim');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const appB = makeRuntime(base, root, 'app-b', false);
+    configureRetention(appA, '.wt-shared');
+    configureRetention(appB, '.wt-shared');
+    const targetA: RetentionTestRuntime = {
+      ...appA,
+      git: new GitWorktreeService(appA.repo, { worktreeRoot: '.wt-shared' }),
+    };
+    const old = await makeRetainedSession(targetA, {
+      slug: 'coordinated-self-old',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const keep = await makeRetainedSession(targetA, {
+      slug: 'coordinated-self-new',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+    expect(claimFiles(old.worktreePath)).toHaveLength(1);
+
+    const cA = startWorktreeRetention(
+      appA.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    const cB = startWorktreeRetention(
+      appB.runtime,
+      registry,
+      coordinator,
+      60 * 60 * 1000,
+    );
+    try {
+      await vi.waitFor(
+        () => expect(fs.existsSync(old.worktreePath)).toBe(false),
+        {
+          timeout: 15_000,
+        },
+      );
+      expect(fs.existsSync(keep.worktreePath)).toBe(true);
+      expect(snapshotService.captureWorktreeSnapshot).toHaveBeenCalledTimes(1);
+    } finally {
+      await Promise.all([cA.stop(), cB.stop()]);
+    }
+  }, 60_000);
+
   it('preserves after removal and a fresh registry, then releases stale claims', async () => {
     const { appA, appB, old, keep, siblingSidecar } =
       await makeClaimScenario(root);
@@ -251,6 +336,101 @@ describe('removed workspace retention claims', () => {
     expect(fs.existsSync(siblingSidecar)).toBe(true);
     expect(claimFiles(old.worktreePath)).toHaveLength(1);
     expect(snapshotService.captureWorktreeSnapshot).not.toHaveBeenCalled();
+  }, 60_000);
+
+  it.each(['active', 'removed'] as const)(
+    'threads the live-source probe through session deletion (%s source)',
+    async (state) => {
+      const { appA, appB, old, siblingSidecar } = await makeClaimScenario(root);
+      fs.unlinkSync(siblingSidecar);
+      const runtime = { ...appA.runtime, primary: false };
+      await persistRemovedWorkspaceRetentionClaims(runtime);
+      const registry = createWorkspaceRegistry([
+        { ...appB.runtime, primary: true },
+        runtime,
+      ]);
+      if (state === 'removed') {
+        expect(registry.beginDrain(runtime)).toBe(true);
+      }
+      const result = await deleteDaemonSessions({
+        sessionIds: [old.id],
+        service: createWorkspaceRuntimeSessionService(runtime),
+        bridge: {
+          ...runtime.bridge,
+          closeSession: vi.fn().mockResolvedValue(undefined),
+          deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+        },
+        coordinator,
+        runtimeWorkspaceCwd: appA.repo,
+        isClaimWorkspaceActive: (cwd) =>
+          registry.getByWorkspaceCwd(cwd) !== undefined,
+      });
+      expect(result.removed).toEqual([old.id]);
+      expect(fs.existsSync(old.worktreePath)).toBe(state === 'removed');
+      const deleted = await worktreeSessions.readWorktreeSessionStrict(
+        old.sidecarPath,
+      );
+      expect(deleted.state).toBe('missing');
+    },
+  );
+
+  it('rechecks a foreign claim published after the initial ownership check', async () => {
+    const { appA, appB, old, siblingSidecar } = await makeClaimScenario(root);
+    await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+    const published = claimDirectory(old.worktreePath);
+    const staged = `${published}-ready`;
+    fs.renameSync(published, staged);
+    const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+    const realCapture = snapshotService.captureWorktreeSnapshot;
+    const capture = vi
+      .spyOn(snapshotService, 'captureWorktreeSnapshot')
+      .mockImplementation(async (...args) => {
+        fs.renameSync(staged, published);
+        const result = await realCapture(...args);
+        expect(
+          await evaluateRemovedWorkspaceRetentionClaim(
+            old.worktreePath,
+            (cwd) => registry.getByWorkspaceCwd(cwd) !== undefined,
+            appA.repo,
+          ),
+        ).toContain('checkout retained by removed workspace');
+        return result;
+      });
+    const realVerify = orphanCleanup.verifyWorktreeCleanupOwnership;
+    const postResults: Array<
+      Awaited<ReturnType<typeof orphanCleanup.verifyWorktreeCleanupOwnership>>
+    > = [];
+    vi.spyOn(
+      orphanCleanup,
+      'verifyWorktreeCleanupOwnership',
+    ).mockImplementation(async (...args) => {
+      const result = await realVerify(...args);
+      if (args[5] === true) postResults.push(result);
+      return result;
+    });
+    const result = await deleteDaemonSessions({
+      sessionIds: [old.id],
+      service: createWorkspaceRuntimeSessionService(appA.runtime),
+      bridge: {
+        ...appA.runtime.bridge,
+        closeSession: vi.fn().mockResolvedValue(undefined),
+        deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+      },
+      coordinator,
+      runtimeWorkspaceCwd: appA.repo,
+      isClaimWorkspaceActive: (cwd) =>
+        registry.getByWorkspaceCwd(cwd) !== undefined,
+    });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(result.removed).toEqual([old.id]);
+    expect(fs.existsSync(old.worktreePath)).toBe(true);
+    expect(fs.existsSync(siblingSidecar)).toBe(true);
+    expect(postResults).toEqual([
+      {
+        ok: false,
+        reason: `checkout retained by removed workspace ${appB.repo}`,
+      },
+    ]);
   }, 60_000);
 
   it('revalidates an archived sidecar moved to active between directory reads', async () => {
@@ -364,5 +544,62 @@ describe('removed workspace retention claims', () => {
     ).rejects.toThrow();
     expect(fs.statSync(blocked).isFile()).toBe(true);
     expect(fs.existsSync(siblingSidecar)).toBe(true);
+  }, 60_000);
+
+  it('preserves a checkout containing a registered workspace during explicit delete', async () => {
+    const base = makeRetentionRepo(root, 'nested-containment');
+    const first = await makeRetainedSession(base, {
+      slug: 'nested-first',
+      dirty: true,
+    });
+    const second = await makeRetainedSession(base, {
+      slug: 'nested-second',
+      dirty: true,
+    });
+    const nestedCwd = path.join(first.worktreePath, 'packages', 'inner');
+    fs.mkdirSync(nestedCwd, { recursive: true });
+    const nested = {
+      ...base.runtime,
+      workspaceId: 'nested-inner',
+      workspaceCwd: nestedCwd,
+      primary: false,
+      removable: true,
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([
+      { ...base.runtime, primary: true },
+      nested,
+    ]);
+    const bridge = {
+      ...base.runtime.bridge,
+      closeSession: vi.fn().mockResolvedValue(undefined),
+      deleteSessionAttachments: vi.fn().mockResolvedValue(undefined),
+    };
+    const service = createWorkspaceRuntimeSessionService(base.runtime);
+    const params = {
+      service,
+      bridge,
+      coordinator,
+      runtimeWorkspaceCwd: base.repo,
+      workspaceRegistry: registry,
+      isClaimWorkspaceActive: (cwd: string) =>
+        registry.getByWorkspaceCwd(cwd) !== undefined,
+    };
+
+    const firstResult = await deleteDaemonSessions({
+      ...params,
+      sessionIds: [first.id],
+    });
+    expect(firstResult.removed).toEqual([first.id]);
+    expect(fs.existsSync(first.worktreePath)).toBe(true);
+    expect(fs.existsSync(nestedCwd)).toBe(true);
+
+    expect(registry.beginDrain(nested)).toBe(true);
+    registry.completeDrain(nested);
+    const secondResult = await deleteDaemonSessions({
+      ...params,
+      sessionIds: [second.id],
+    });
+    expect(secondResult.removed).toEqual([second.id]);
+    expect(fs.existsSync(second.worktreePath)).toBe(false);
   }, 60_000);
 });

@@ -21,6 +21,11 @@ import {
   buildWorktreeSidecarIndex,
   canonicalPath,
 } from './worktree-sidecar-index.js';
+import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
+import {
+  RetentionClaimDirectory,
+  RetentionClaimDirectoryChangedError,
+} from './worktree-retention-claim-directory.js';
 
 export const REMOVED_WORKSPACE_CLAIM_DIR = 'qwen-retention-claims';
 
@@ -46,11 +51,18 @@ function isClaim(value: unknown): value is RemovedWorkspaceClaim {
   return (
     claim['version'] === 1 &&
     typeof claim['nonce'] === 'string' &&
+    claim['nonce'].length > 0 &&
     typeof claim['workspaceCwd'] === 'string' &&
+    path.isAbsolute(claim['workspaceCwd']) &&
     typeof claim['sessionId'] === 'string' &&
+    claim['sessionId'].length > 0 &&
     typeof claim['worktreePath'] === 'string' &&
+    path.isAbsolute(claim['worktreePath']) &&
     Array.isArray(claim['sidecarDirs']) &&
-    claim['sidecarDirs'].every((dir) => typeof dir === 'string')
+    claim['sidecarDirs'].length === 2 &&
+    claim['sidecarDirs'].every(
+      (dir) => typeof dir === 'string' && path.isAbsolute(dir),
+    )
   );
 }
 
@@ -76,6 +88,7 @@ function markerPath(
   workspaceCwd: string,
   sessionId: string,
   nonce: string,
+  sidecarDirs: readonly string[],
 ): string {
   const key = createHash('sha256')
     .update(workspaceCwd)
@@ -84,57 +97,90 @@ function markerPath(
     .update('\0')
     .update(nonce)
     .digest('hex');
-  return path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR, `${key}.json`);
+  const dirsKey = createHash('sha256')
+    .update(sidecarDirs.join('\0'))
+    .digest('hex');
+  return path.join(
+    gitDir,
+    REMOVED_WORKSPACE_CLAIM_DIR,
+    `${key}-${dirsKey}.json`,
+  );
 }
 
-async function readClaim(filePath: string): Promise<RemovedWorkspaceClaim> {
-  const before = await fs.lstat(filePath, { bigint: true });
-  if (
-    before.isSymbolicLink() ||
-    !before.isFile() ||
-    before.nlink !== 1n ||
-    before.ino === 0n ||
-    before.size > BigInt(MAX_CLAIM_BYTES)
-  ) {
-    throw new Error(`unsafe retention claim ${filePath}`);
-  }
-  const handle = await openNoFollow(filePath);
+async function readClaim(
+  filePath: string,
+  openedDirectory?: RetentionClaimDirectory,
+): Promise<RemovedWorkspaceClaim> {
+  const directory =
+    openedDirectory ??
+    (await RetentionClaimDirectory.open(path.dirname(filePath)));
   try {
-    const opened = await handle.stat({ bigint: true });
+    const before = await fs.lstat(directory.file(filePath), { bigint: true });
     if (
-      !opened.isFile() ||
-      opened.nlink !== 1n ||
-      opened.dev !== before.dev ||
-      opened.ino !== before.ino
+      before.isSymbolicLink() ||
+      !before.isFile() ||
+      before.nlink !== 1n ||
+      before.ino === 0n ||
+      before.size > BigInt(MAX_CLAIM_BYTES)
     ) {
-      throw new Error(`retention claim changed before read`);
+      throw new Error(`unsafe retention claim ${filePath}`);
     }
-    const buffer = Buffer.alloc(MAX_CLAIM_BYTES + 1);
-    let bytesRead = 0;
-    while (bytesRead < buffer.length) {
-      const chunk = await handle.read(
-        buffer,
-        bytesRead,
-        buffer.length - bytesRead,
-        bytesRead,
+    const handle = await openNoFollow(directory.file(filePath), {
+      nonBlocking: true,
+    });
+    try {
+      const opened = await handle.stat({ bigint: true });
+      if (
+        !opened.isFile() ||
+        opened.nlink !== 1n ||
+        opened.dev !== before.dev ||
+        opened.ino !== before.ino
+      ) {
+        throw new Error(`retention claim changed before read`);
+      }
+      const buffer = Buffer.alloc(MAX_CLAIM_BYTES + 1);
+      let bytesRead = 0;
+      while (bytesRead < buffer.length) {
+        const chunk = await handle.read(
+          buffer,
+          bytesRead,
+          buffer.length - bytesRead,
+          bytesRead,
+        );
+        if (chunk.bytesRead === 0) break;
+        bytesRead += chunk.bytesRead;
+      }
+      if (bytesRead > MAX_CLAIM_BYTES) {
+        throw new Error(`retention claim exceeds ${MAX_CLAIM_BYTES} bytes`);
+      }
+      const after = await handle.stat({ bigint: true });
+      if (after.dev !== opened.dev || after.ino !== opened.ino) {
+        throw new Error(`retention claim changed during read`);
+      }
+      const parsed: unknown = JSON.parse(
+        buffer.subarray(0, bytesRead).toString('utf8'),
       );
-      if (chunk.bytesRead === 0) break;
-      bytesRead += chunk.bytesRead;
+      if (
+        !isClaim(parsed) ||
+        path.basename(
+          markerPath(
+            '',
+            parsed.workspaceCwd,
+            parsed.sessionId,
+            parsed.nonce,
+            parsed.sidecarDirs,
+          ),
+        ) !== path.basename(filePath)
+      ) {
+        throw new Error(`invalid retention claim`);
+      }
+      await directory.assertIntact();
+      return parsed;
+    } finally {
+      await handle.close();
     }
-    if (bytesRead > MAX_CLAIM_BYTES) {
-      throw new Error(`retention claim exceeds ${MAX_CLAIM_BYTES} bytes`);
-    }
-    const after = await handle.stat({ bigint: true });
-    if (after.dev !== opened.dev || after.ino !== opened.ino) {
-      throw new Error(`retention claim changed during read`);
-    }
-    const parsed: unknown = JSON.parse(
-      buffer.subarray(0, bytesRead).toString('utf8'),
-    );
-    if (!isClaim(parsed)) throw new Error(`invalid retention claim`);
-    return parsed;
   } finally {
-    await handle.close();
+    if (openedDirectory === undefined) await directory.close();
   }
 }
 
@@ -144,12 +190,24 @@ async function rollbackMarkers(
 ): Promise<void> {
   const failures: unknown[] = [];
   for (const filePath of paths) {
+    const directory = await RetentionClaimDirectory.open(
+      path.dirname(filePath),
+    ).catch((error: unknown) => {
+      failures.push(error);
+      return undefined;
+    });
+    if (!directory) continue;
     try {
-      const claim = await readClaim(filePath);
-      if (claim.nonce === nonce) await fs.unlink(filePath);
+      const claim = await readClaim(filePath, directory);
+      if (claim.nonce === nonce) {
+        await directory.assertIntact();
+        await fs.unlink(directory.file(filePath));
+      }
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
       failures.push(error);
+    } finally {
+      await directory.close().catch((error: unknown) => failures.push(error));
     }
   }
   if (failures.length > 0) {
@@ -212,53 +270,67 @@ export async function persistRemovedWorkspaceRetentionClaims(
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
       const snapshot = await readStableSnapshotCandidates(sidecarDirs);
-      for (const [sidecarPath, session] of snapshot) {
-        const entry = path.basename(sidecarPath);
-        const sessionId = entry.slice(0, -SIDECAR_SUFFIX.length);
-        const worktreePath = session.worktreePath;
-        let gitDir: string;
-        try {
-          gitDir = await resolveCheckoutGitDir(worktreePath);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw error;
+      const releases: Array<() => void> = [];
+      let stable = false;
+      try {
+        const lockKeys = [
+          ...new Set(
+            [...snapshot.values()].map((session) =>
+              canonicalPath(session.worktreePath),
+            ),
+          ),
+        ].sort();
+        for (const key of lockKeys) {
+          releases.push(await acquireWorktreeOwnershipOp(key));
         }
-        const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
-        await fs.mkdir(directoryPath, { recursive: true });
-        const directoryStats = await fs.lstat(directoryPath);
-        if (!directoryStats.isDirectory() || directoryStats.isSymbolicLink()) {
-          throw new Error(`retention claim directory is unsafe`);
+        for (const [sidecarPath, session] of snapshot) {
+          const entry = path.basename(sidecarPath);
+          const sessionId = entry.slice(0, -SIDECAR_SUFFIX.length);
+          const worktreePath = session.worktreePath;
+          let gitDir: string;
+          try {
+            gitDir = await resolveCheckoutGitDir(worktreePath);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+            throw error;
+          }
+          const directoryPath = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
+          await fs.mkdir(directoryPath, { recursive: true });
+          const directory = await RetentionClaimDirectory.open(directoryPath);
+          try {
+            const filePath = markerPath(
+              gitDir,
+              runtime.workspaceCwd,
+              sessionId,
+              nonce,
+              sidecarDirs,
+            );
+            await atomicWriteJSON(
+              directory.file(filePath),
+              {
+                version: 1,
+                nonce,
+                workspaceCwd: runtime.workspaceCwd,
+                sessionId,
+                worktreePath: await fs.realpath(worktreePath),
+                sidecarDirs,
+              } satisfies RemovedWorkspaceClaim,
+              { mode: 0o600, noFollow: true },
+            );
+            await directory.assertIntact();
+            paths.push(filePath);
+          } finally {
+            await directory.close();
+          }
         }
-        if (
-          (await fs.realpath(directoryPath)) !==
-          path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR)
-        ) {
-          throw new Error(`retention claim directory escapes the gitdir`);
+        const confirmed = await readStableSnapshotCandidates(sidecarDirs);
+        stable = snapshotSignature(snapshot) === snapshotSignature(confirmed);
+      } finally {
+        for (let index = releases.length - 1; index >= 0; index -= 1) {
+          releases[index]!();
         }
-        const filePath = markerPath(
-          gitDir,
-          runtime.workspaceCwd,
-          sessionId,
-          nonce,
-        );
-        await atomicWriteJSON(
-          filePath,
-          {
-            version: 1,
-            nonce,
-            workspaceCwd: runtime.workspaceCwd,
-            sessionId,
-            worktreePath: await fs.realpath(worktreePath),
-            sidecarDirs,
-          } satisfies RemovedWorkspaceClaim,
-          { mode: 0o600, noFollow: true },
-        );
-        paths.push(filePath);
       }
-      const confirmed = await readStableSnapshotCandidates(sidecarDirs);
-      if (snapshotSignature(snapshot) === snapshotSignature(confirmed)) {
-        return { rollback };
-      }
+      if (stable) return { rollback };
     }
     // An archive move between directory reads must not vanish into a false
     // empty capture. Continuing churn blocks the removal instead.
@@ -281,6 +353,8 @@ export async function persistRemovedWorkspaceRetentionClaims(
  */
 export async function evaluateRemovedWorkspaceRetentionClaim(
   worktreePath: string,
+  isClaimWorkspaceActive: (workspaceCwd: string) => boolean = () => false,
+  currentWorkspaceCwd?: string,
 ): Promise<string | undefined> {
   let gitDir: string;
   try {
@@ -290,44 +364,60 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
   }
   const directory = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
   let entries: string[];
+  let claimDirectory: RetentionClaimDirectory;
   try {
-    const stats = await fs.lstat(directory);
-    if (
-      !stats.isDirectory() ||
-      stats.isSymbolicLink() ||
-      (await fs.realpath(directory)) !== directory
-    ) {
-      return `retention claim directory is unsafe`;
-    }
-    entries = (await fs.readdir(directory)).sort();
+    claimDirectory = await RetentionClaimDirectory.open(directory);
+    entries = (await claimDirectory.entries()).sort();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-    return `retention claims unreadable: ${error instanceof Error ? error.message : String(error)}`;
+    if (
+      !(error instanceof RetentionClaimDirectoryChangedError) &&
+      (error as NodeJS.ErrnoException).code === 'ENOENT'
+    ) {
+      return undefined;
+    }
+    return `retention claim directory is unsafe: ${error instanceof Error ? error.message : String(error)}`;
   }
-  for (const entry of entries) {
-    if (!entry.endsWith('.json')) continue;
-    const filePath = path.join(directory, entry);
-    let claim: RemovedWorkspaceClaim;
-    try {
-      claim = await readClaim(filePath);
-    } catch (error) {
-      return `unreadable removed-workspace claim: ${error instanceof Error ? error.message : String(error)}`;
-    }
-    const index = await buildWorktreeSidecarIndex(claim.sidecarDirs);
-    if (index.scanErrors.size > 0 || index.invalidFiles.size > 0) {
-      return `removed-workspace claim has unreadable sidecars`;
-    }
-    const others = index.byLockKey.get(canonicalPath(claim.worktreePath)) ?? [];
-    if (others.length > 0) {
-      return `checkout retained by removed workspace ${claim.workspaceCwd}`;
-    }
-    try {
-      await fs.unlink(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        return `stale removed-workspace claim cannot be cleared`;
+  try {
+    for (const entry of entries) {
+      if (!entry.endsWith('.json')) continue;
+      const filePath = path.join(directory, entry);
+      let claim: RemovedWorkspaceClaim;
+      try {
+        claim = await readClaim(filePath, claimDirectory);
+      } catch (error) {
+        return `unreadable removed-workspace claim: ${error instanceof Error ? error.message : String(error)}`;
+      }
+      if (canonicalPath(claim.worktreePath) !== canonicalPath(worktreePath)) {
+        return `retention claim is bound to another checkout`;
+      }
+      if (
+        currentWorkspaceCwd !== undefined &&
+        canonicalPath(claim.workspaceCwd) === currentWorkspaceCwd &&
+        isClaimWorkspaceActive(claim.workspaceCwd)
+      ) {
+        continue;
+      }
+      const index = await buildWorktreeSidecarIndex(claim.sidecarDirs);
+      if (index.scanErrors.size > 0 || index.invalidFiles.size > 0) {
+        return `removed-workspace claim has unreadable sidecars`;
+      }
+      const others =
+        index.byLockKey.get(canonicalPath(claim.worktreePath)) ?? [];
+      if (others.length > 0) {
+        return `checkout retained by removed workspace ${claim.workspaceCwd}`;
+      }
+      try {
+        await claimDirectory.assertIntact();
+        await fs.unlink(claimDirectory.file(filePath));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          return `stale removed-workspace claim cannot be cleared`;
+        }
       }
     }
+    await claimDirectory.assertIntact();
+    return undefined;
+  } finally {
+    await claimDirectory.close();
   }
-  return undefined;
 }

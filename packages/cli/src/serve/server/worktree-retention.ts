@@ -49,13 +49,16 @@ import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
 import {
   boundSessionIdsAcrossHolders,
-  collectSiblingSidecarDirs,
+  collectRepoHistorySidecarDirs,
   createPinnedAcrossHoldersChecker,
   evaluateSharedRootCoordination,
   formatRetentionScopeLogSignature,
   freshUniqueSiblingSidecars,
+  hasRegisteredWorkspaceInsideCheckout,
+  isClaimWorkspaceLive,
   isSessionLiveAcrossHolders,
   isSessionRetirementFencedAcrossHolders,
+  mergeRepoSiblingDirs,
   refreshSiblingRetentionSettings,
   repoSiblingsSweepable,
   resolveLiveRepoSiblings,
@@ -98,6 +101,7 @@ export interface RetentionScope {
   runtime: WorkspaceRuntime;
   repoTop: string | undefined;
   repoSiblings?: readonly RetentionScopeDescriptor[];
+  nonActiveRepoSiblings?: readonly WorkspaceRuntime[];
   root: string | undefined;
   worktreeRoot: ParsedWorktreeRoot;
   /**
@@ -257,29 +261,6 @@ async function ownerProcessActive(
  * worktree rather than the primary repository, so root equality does not detect
  * it. Never sweep a checkout that contains any registered workspace.
  */
-function hasRegisteredWorkspaceInsideCheckout(
-  registry: WorkspaceRegistry,
-  checkoutPath: string,
-): boolean {
-  const foldsCase =
-    process.platform === 'win32' || process.platform === 'darwin';
-  const normalizePath = (value: string) =>
-    foldsCase ? value.toLowerCase() : value;
-  const realCheckout = normalizePath(resolveManagedWorktreePath(checkoutPath));
-  for (const entry of registry.listEntries()) {
-    const realWorkspace = normalizePath(
-      resolveManagedWorktreePath(entry.workspaceCwd),
-    );
-    if (
-      realWorkspace === realCheckout ||
-      realWorkspace.startsWith(realCheckout + path.sep)
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
 function assertCurrentRuntime(
   registry: WorkspaceRegistry,
   runtime: WorkspaceRuntime,
@@ -358,15 +339,24 @@ async function discoverRegistryRetentionScopes(
   // Registered siblings in transitioning/blocked/draining states are omitted
   // from registry.list() but still claim their repository until removed.
   const nonActiveRepoTops = new Set<string>();
+  const nonActiveRepoWorkspaces = new Map<string, WorkspaceRuntime[]>();
   for (const entry of registry.listEntries()) {
     if (entry.state === 'active') continue;
     const repoTop = await retentionRepoTop(entry.workspaceCwd);
-    if (repoTop !== undefined) nonActiveRepoTops.add(repoTop);
+    if (repoTop !== undefined) {
+      nonActiveRepoTops.add(repoTop);
+      if (entry.current) {
+        const siblings = nonActiveRepoWorkspaces.get(repoTop) ?? [];
+        siblings.push(entry.current.runtime);
+        nonActiveRepoWorkspaces.set(repoTop, siblings);
+      }
+    }
   }
   for (const scope of scopes) {
-    if (scope.repoTop !== undefined && nonActiveRepoTops.has(scope.repoTop)) {
-      scope.sharedWithNonActive = true;
-    }
+    if (scope.repoTop === undefined) continue;
+    scope.sharedWithNonActive = nonActiveRepoTops.has(scope.repoTop);
+    scope.nonActiveRepoSiblings =
+      nonActiveRepoWorkspaces.get(scope.repoTop) ?? [];
   }
   const repoScopes = new Map<string, RetentionScope[]>();
   for (const scope of scopes) {
@@ -579,6 +569,7 @@ async function collectEligible(
               isSessionLive,
               sidecarIndex,
               siblingSidecarDirs,
+              isClaimWorkspaceLive.bind(undefined, registry),
             );
             const claimed =
               isSessionLive(sessionId) ||
@@ -654,6 +645,7 @@ async function discardPreservedAttemptSnapshot(
     isSessionLive,
     undefined,
     siblingSidecarDirs,
+    isClaimWorkspaceLive.bind(undefined, registry),
   );
   if (!ownership.ok) return;
   if (!assertCurrentRuntime(registry, runtime, canContinue)) {
@@ -700,6 +692,7 @@ async function discardPreservedAttemptSnapshot(
         isSessionLive,
         undefined,
         siblingSidecarDirs,
+        isClaimWorkspaceLive.bind(undefined, registry),
       )
     ).ok
   ) {
@@ -766,6 +759,7 @@ async function clearRejectedAttemptBinding(
   removalAttempted: boolean,
   isSessionLive: (sessionId: string) => boolean,
   siblingSidecarDirs: readonly string[],
+  isClaimWorkspaceLive: (workspaceCwd: string) => boolean = () => false,
 ): Promise<boolean> {
   const archiveKey = path.basename(snapshot.snapshotPath);
   const current = await readWorktreeSessionStrict(plan.sidecarPath);
@@ -778,6 +772,7 @@ async function clearRejectedAttemptBinding(
         isSessionLive,
         undefined,
         siblingSidecarDirs,
+        isClaimWorkspaceLive,
       )
     ).ok
   ) {
@@ -845,11 +840,7 @@ async function removeRetainedCheckout(
     : [scope];
   let siblingSidecarDirs =
     coordinated?.siblingSidecarDirs ??
-    collectSiblingSidecarDirs(
-      (scope.repoSiblings ?? [scope]).filter(
-        (sibling) => sibling.runtime !== runtime,
-      ),
-    );
+    collectRepoHistorySidecarDirs(scope, runtime);
   const isSessionLive = (id: string) =>
     isSessionLiveAcrossHolders(effectiveHolders, id);
   const isSessionPinned = createPinnedAcrossHoldersChecker(effectiveHolders);
@@ -861,6 +852,7 @@ async function removeRetainedCheckout(
         isSessionLive,
         undefined,
         siblingSidecarDirs,
+        isClaimWorkspaceLive.bind(undefined, registry),
       );
       if (!ownership.ok || plan.sidecar.worktreeRemoved !== undefined) {
         return 'skipped';
@@ -962,6 +954,7 @@ async function removeRetainedCheckout(
             if (
               !runtime.trusted ||
               expectedRoot === undefined ||
+              expectedRepoTop === undefined ||
               !assertCurrentRuntime(registry, runtime, canContinue)
             ) {
               return false;
@@ -974,7 +967,12 @@ async function removeRetainedCheckout(
             if (!scopes) return false;
             scopeDiscovery = 'complete';
             fresh = freshUniqueSiblingSidecars(coordinated, scope, scopes);
-            siblingSidecarDirs = fresh?.dirs ?? siblingSidecarDirs;
+            siblingSidecarDirs = mergeRepoSiblingDirs(
+              scopes,
+              fresh?.dirs ?? siblingSidecarDirs,
+              expectedRepoTop,
+              runtime,
+            );
             const current = scopes.find(
               (candidate) => candidate.runtime === runtime,
             );
@@ -1037,6 +1035,7 @@ async function removeRetainedCheckout(
                 isSessionLive,
                 undefined,
                 siblingSidecarDirs,
+                isClaimWorkspaceLive.bind(undefined, registry),
               );
               if (!freshOwnership.ok) {
                 return false;
@@ -1065,6 +1064,7 @@ async function removeRetainedCheckout(
                   isSessionLive,
                   undefined,
                   siblingSidecarDirs,
+                  isClaimWorkspaceLive.bind(undefined, registry),
                 );
                 if (!freshOwnership.ok) {
                   return false;
@@ -1114,6 +1114,7 @@ async function removeRetainedCheckout(
             false,
             isSessionLive,
             siblingSidecarDirs,
+            isClaimWorkspaceLive.bind(undefined, registry),
           ).catch(() => undefined);
         }
         throw error;
@@ -1132,6 +1133,7 @@ async function removeRetainedCheckout(
           outcome.removal !== undefined,
           isSessionLive,
           siblingSidecarDirs,
+          isClaimWorkspaceLive.bind(undefined, registry),
         )) &&
         outcome.failed !== true
       ) {

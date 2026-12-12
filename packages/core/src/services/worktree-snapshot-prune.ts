@@ -9,6 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit } from '../utils/git-branches.js';
+import { readWorktreeSessionStrict } from './worktreeSessionService.js';
 
 export const WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX = '.worktree-snapshot.tar.gz';
 export const WORKTREE_SNAPSHOT_META_SUFFIX = '.worktree-snapshot.json';
@@ -222,6 +223,34 @@ interface SnapshotGroup {
  *   `maxTotalBytes` (default 1 GiB), evicting unreferenced orphans first, then
  *   archived sessions, then oldest active sessions by `mtimeMs`.
  */
+async function readCurrentReferencedArchiveKeys(
+  directories: PruneWorktreeSnapshotsOptions['directories'],
+): Promise<Set<string>> {
+  const keys = new Set<string>();
+  for (const { dir } of directories) {
+    let entries: string[];
+    try {
+      entries = await fs.readdir(dir);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.worktree.json')) continue;
+      const record = await readWorktreeSessionStrict(path.join(dir, entry));
+      if (record.state === 'missing') continue;
+      if (record.state !== 'valid') {
+        throw new Error(
+          `unreadable worktree record during prune: ${record.reason}`,
+        );
+      }
+      const archiveKey = record.session.worktreeRemoved?.archiveKey;
+      if (archiveKey !== undefined) keys.add(archiveKey);
+    }
+  }
+  return keys;
+}
+
 export async function pruneWorktreeSnapshots(
   options: PruneWorktreeSnapshotsOptions,
 ): Promise<PruneWorktreeSnapshotsReport> {
@@ -231,7 +260,12 @@ export async function pruneWorktreeSnapshots(
     options.maxTotalBytes ?? DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES;
   const graceWindowMs =
     options.graceWindowMs ?? DEFAULT_SNAPSHOT_PRUNE_GRACE_MS;
-  const referencedKeys = options.referencedArchiveKeys ?? new Set<string>();
+  const referencedKeys = new Set(options.referencedArchiveKeys);
+  for (const key of await readCurrentReferencedArchiveKeys(
+    options.directories,
+  )) {
+    referencedKeys.add(key);
+  }
 
   const groups: SnapshotGroup[] = [];
   for (const { dir, archiveState } of options.directories) {

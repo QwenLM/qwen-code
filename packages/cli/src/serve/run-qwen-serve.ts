@@ -262,7 +262,11 @@ import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
 import { recoverBranchWorktreePreparations } from './branch-worktree-preparation.js';
 import type { ChannelManagementService } from './channel-management-service.js';
-import type { WorkspaceRuntimeRemovalController } from './routes/workspace-management.js';
+import type {
+  WorkspaceManagementHandle,
+  WorkspaceRuntimeRemovalController,
+} from './routes/workspace-management.js';
+import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 import {
   allowOriginMode,
   listenerMaxConnections,
@@ -10701,6 +10705,13 @@ async function runQwenServeImpl(
           process.exit(runtimeStartupError === undefined ? 0 : 1);
         } catch (err) {
           daemonLog.error('shutdown error', err instanceof Error ? err : null);
+          if (isWorktreeRetentionFlushError(err)) {
+            await flushDaemonLogBounded(
+              daemonLog,
+              DAEMON_LOG_FORCED_FLUSH_BUDGET_MS,
+            );
+            return;
+          }
           if (hasRetryableChannelWorkerShutdownError(err)) {
             daemonLog.error(
               'refusing to exit while a channel worker or service lease remains; signal again to retry after the child exits (another signal during that retry forces exit)',
@@ -10953,7 +10964,7 @@ async function runQwenServeImpl(
                 )?.();
                 const workspaceManagementHandle = appForCleanup?.locals?.[
                   'workspaceManagementHandle'
-                ] as { sealAndWait?: () => Promise<void> } | undefined;
+                ] as WorkspaceManagementHandle | undefined;
                 const sessionMaintenance = appForCleanup?.locals?.[
                   'sessionArchiveCoordinator'
                 ] as
@@ -11032,6 +11043,7 @@ async function runQwenServeImpl(
                   'workspaceRegistry'
                 ] as WorkspaceRegistry | undefined;
                 const managedRuntimeBridges = new Set<AcpSessionBridge>();
+                const bridgeShutdownErrors: unknown[] = [];
                 if (runtimeRemoval && workspaceRegistry) {
                   const managedRuntimes = workspaceRegistry.listManaged();
                   for (const workspaceRuntime of managedRuntimes) {
@@ -11042,6 +11054,7 @@ async function runQwenServeImpl(
                       runtimeRemoval
                         .disposeRuntime(workspaceRuntime, 'daemon_shutdown')
                         .catch((err) => {
+                          bridgeShutdownErrors.push(err);
                           daemonLog.error(
                             'workspace runtime shutdown error',
                             err instanceof Error ? err : null,
@@ -11063,6 +11076,7 @@ async function runQwenServeImpl(
                   shutdownBridges.add(bridgeForShutdown);
                   await bridgeForShutdown.shutdown().catch((err) => {
                     shutdownBridges.delete(bridgeForShutdown);
+                    bridgeShutdownErrors.push(err);
                     daemonLog.error(
                       'bridge shutdown error',
                       err instanceof Error ? err : null,
@@ -11071,6 +11085,9 @@ async function runQwenServeImpl(
                       err instanceof Error ? err : new Error(String(err));
                   });
                 }
+                if (channelWorkerShutdownError) {
+                  bridgeShutdownErrors.push(channelWorkerShutdownError);
+                }
                 const processRegistryError = await processRegistryShutdown;
                 if (processRegistryError) {
                   daemonLog.error(
@@ -11078,14 +11095,39 @@ async function runQwenServeImpl(
                     processRegistryError,
                   );
                   bridgeShutdownError ??= processRegistryError;
+                  bridgeShutdownErrors.push(processRegistryError);
+                }
+                const retentionDrainErrors =
+                  await workspaceManagementHandle?.finishDrain?.({
+                    bridgeShutdownErrors,
+                  });
+                const retentionFailure = retentionDrainErrors?.find(
+                  isWorktreeRetentionFlushError,
+                );
+                if (retentionFailure) throw retentionFailure;
+                if (retentionDrainErrors && retentionDrainErrors.length > 0) {
+                  const failure = retentionDrainErrors[0];
+                  bridgeShutdownError ??=
+                    failure instanceof Error
+                      ? failure
+                      : new Error(String(failure));
                 }
               })
               .then(
                 () => finish(),
-                (error: unknown) =>
-                  finish(
+                (error: unknown) => {
+                  if (isWorktreeRetentionFlushError(error)) {
+                    closePromise = undefined;
+                    shuttingDown = false;
+                    rej(
+                      error instanceof Error ? error : new Error(String(error)),
+                    );
+                    return;
+                  }
+                  return finish(
                     error instanceof Error ? error : new Error(String(error)),
-                  ),
+                  );
+                },
               );
           });
           return closePromise;
@@ -11093,7 +11135,14 @@ async function runQwenServeImpl(
       };
       closeHost = handle.close;
       handle.close = async () => {
-        await serveAppLifecycle.close();
+        await serveAppLifecycle.close({
+          deferCloseUntilDrain: () => {
+            const management = (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+              'workspaceManagementHandle'
+            ] as WorkspaceManagementHandle | undefined;
+            return management?.hasPendingForgetClaims?.() === true;
+          },
+        });
         removeDiscoveryRecord();
       };
 

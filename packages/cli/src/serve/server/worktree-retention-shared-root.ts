@@ -26,6 +26,7 @@ export interface RetentionScopeDescriptor {
   readonly limit: number;
   readonly settingsError?: string;
   readonly sharedWithNonActive?: boolean;
+  readonly nonActiveRepoSiblings?: readonly WorkspaceRuntime[];
 }
 
 export interface SharedRootCoordinationOptions {
@@ -101,15 +102,94 @@ export function hasDistinctWorkspaceChatsDirs(
   return true;
 }
 
+export function isClaimWorkspaceLive(
+  registry: WorkspaceRegistry,
+  workspaceCwd: string,
+): boolean {
+  return registry.getByWorkspaceCwd(workspaceCwd) !== undefined;
+}
+
+/** A registered workspace inside the checkout blocks destructive cleanup. */
+export function hasRegisteredWorkspaceInsideCheckout(
+  registry: WorkspaceRegistry,
+  checkoutPath: string,
+): boolean {
+  const foldsCase =
+    process.platform === 'win32' || process.platform === 'darwin';
+  const normalizePath = (value: string) =>
+    foldsCase ? value.toLowerCase() : value;
+  const realCheckout = normalizePath(resolveManagedWorktreePath(checkoutPath));
+  for (const entry of registry.listEntries()) {
+    const realWorkspace = normalizePath(
+      resolveManagedWorktreePath(entry.workspaceCwd),
+    );
+    if (
+      realWorkspace === realCheckout ||
+      realWorkspace.startsWith(realCheckout + path.sep)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function collectSiblingSidecarDirs(
-  siblingHolders: readonly RetentionScopeDescriptor[],
+  siblingHolders: ReadonlyArray<RetentionScopeDescriptor | WorkspaceRuntime>,
 ): string[] {
   const dirs: string[] = [];
   for (const holder of siblingHolders) {
-    const [activeDir, archivedDir] = workspaceChatsDirs(holder.runtime);
+    const runtime = 'runtime' in holder ? holder.runtime : holder;
+    const [activeDir, archivedDir] = workspaceChatsDirs(runtime);
     dirs.push(activeDir, archivedDir);
   }
   return dirs;
+}
+
+/** Includes non-active registry entries whose records remain on disk. */
+export function collectRepoHistorySidecarDirs(
+  scope: RetentionScopeDescriptor & {
+    repoSiblings?: readonly RetentionScopeDescriptor[];
+  },
+  runtime: WorkspaceRuntime,
+): string[] {
+  return [
+    ...new Set(
+      collectSiblingSidecarDirs([
+        ...(scope.repoSiblings ?? [scope]).filter(
+          (sibling) => sibling.runtime !== runtime,
+        ),
+        ...(scope.nonActiveRepoSiblings ?? []),
+      ]),
+    ),
+  ];
+}
+
+export function mergeRepoSiblingDirs(
+  freshScopes: readonly RetentionScopeDescriptor[],
+  existingDirs: readonly string[],
+  repoTop: string,
+  runtime: WorkspaceRuntime,
+): string[] {
+  const repoSiblings = freshScopes.filter(
+    (candidate) => candidate.repoTop === repoTop,
+  );
+  const holders = [
+    ...repoSiblings,
+    ...repoSiblings.flatMap(
+      (candidate) => candidate.nonActiveRepoSiblings ?? [],
+    ),
+  ];
+  return [
+    ...new Set([
+      ...existingDirs,
+      ...collectSiblingSidecarDirs(
+        holders.filter(
+          (holder) =>
+            ('runtime' in holder ? holder.runtime : holder) !== runtime,
+        ),
+      ),
+    ]),
+  ];
 }
 
 export function formatRetentionScopeLogSignature(
@@ -174,11 +254,20 @@ export function freshUniqueSiblingSidecars(
   if (coordinated !== undefined || scope.repoTop === undefined) {
     return undefined;
   }
-  return resolveUniqueSiblingSidecars(
+  const result = resolveUniqueSiblingSidecars(
     scope.repoSiblings ?? [scope],
     freshScopes.filter((candidate) => candidate.repoTop === scope.repoTop),
     scope.runtime,
   );
+  return {
+    ...result,
+    dirs: mergeRepoSiblingDirs(
+      freshScopes,
+      result.dirs,
+      scope.repoTop,
+      scope.runtime,
+    ),
+  };
 }
 
 /**
