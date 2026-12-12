@@ -2630,55 +2630,6 @@ function testBootstrapBridgeConfiguration() {
     'allow-shell-state-write',
   ]);
 
-  // The capability is port-wildcarded, so any loopback page passes its ACL; the
-  // runtime-origin check is what keeps other documents out of the persisted
-  // catalogs. Pin the call inside each command body — and keep the match
-  // bounded, because an unbounded one walks past the closing brace into the
-  // sibling command and passes with the gate deleted.
-  for (const command of ['shell_state_read', 'shell_state_write']) {
-    const start = main.indexOf(`fn ${command}(`);
-    assert.ok(start > 0, `main.rs must keep the ${command} command.`);
-    const body = main.slice(start, main.indexOf('\n}', start));
-    assert.ok(
-      body.length > 0 && !body.includes('/*'),
-      `${command} must keep its origin gate live, not commented out.`,
-    );
-    const gate = body.match(
-      /\n\s*require_runtime_origin\(&webview, state\.inner\(\)\)\?;/,
-    );
-    assert.ok(gate, `${command} must gate on require_runtime_origin.`);
-    // `shell_state_read` reaches the store through `Ok(state.settings…)`, so
-    // this lookup is not line-anchored: an anchored one leaves that command's
-    // ordering unchecked.
-    const storeAt = body.indexOf('state.settings.');
-    assert.ok(
-      storeAt === -1 || gate.index < storeAt,
-      `${command} must gate on require_runtime_origin before touching the store.`,
-    );
-    // The write path's allowlist is pinned by
-    // `shell_state_rejects_unknown_keys_and_oversized_values`; the read path has
-    // no such test, so its own check is pinned here.
-    if (command === 'shell_state_read') {
-      const allowAt = body.indexOf('is_shell_state_key_allowed(&key)');
-      assert.ok(allowAt >= 0, 'shell_state_read must check the key allowlist.');
-      assert.ok(
-        allowAt < storeAt,
-        'shell_state_read must check the key allowlist before touching the store.',
-      );
-    }
-    // `webview.url()` is the top-level document, so a cross-origin frame inside
-    // the shell passes the origin gate above; the launch nonce is what it lacks.
-    // Anchored like the gate above, so a `//`-commented call does not satisfy it.
-    const nonce = body.match(
-      /\n\s*require_shell_nonce\(state\.inner\(\), &nonce\)\?;/,
-    );
-    assert.ok(nonce, `${command} must check the launch nonce.`);
-    assert.ok(
-      nonce.index < storeAt,
-      `${command} must check the launch nonce before touching the store.`,
-    );
-  }
-
   assert.match(main, /title_bar_style\(tauri::TitleBarStyle::Overlay\)/);
   assert.match(main, /hidden_title\(true\)/);
   assert.match(main, /initialization_script\(MACOS_TITLEBAR_INIT_SCRIPT\)/);

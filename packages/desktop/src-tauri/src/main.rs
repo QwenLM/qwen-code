@@ -6,7 +6,7 @@ mod runtime;
 use command_group::GroupChild;
 use desktop_state::{
     default_window_size, is_shell_state_key_allowed, restore_window, zoom_after, SettingsStore,
-    DEFAULT_ZOOM,
+    DEFAULT_ZOOM, REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY,
 };
 use runtime::{fanout_origin, resolve_workspace, stop_runtime_handle, DesktopRuntime};
 use serde::{Deserialize, Serialize};
@@ -190,7 +190,7 @@ struct ApplicationState {
     origin: Arc<Mutex<Option<Url>>>,
     /// This launch's value from the boot fragment. `webview.url()` is the
     /// top-level document, so a cross-origin frame inside the Web Shell passes
-    /// `require_runtime_origin`; the nonce is what it cannot obtain — the shell
+    /// the origin check. It cannot obtain the nonce because the shell
     /// deletes it from the fragment as soon as it reads it, because a sandboxed
     /// `srcdoc` frame inherits the parent document's base URL, fragment
     /// included.
@@ -492,7 +492,7 @@ fn change_zoom(
 // and workspace-host catalogs. That page's origin changes every launch because
 // the runtime binds an ephemeral loopback port, so browser storage cannot carry
 // the catalogs across restarts. The capability already restricts this command
-// to `http://127.0.0.1:*`; `require_runtime_origin` then pins it to the origin
+// to `http://127.0.0.1:*`; `require_shell_access` then pins it to the origin
 // this launch actually recorded.
 #[tauri::command]
 fn shell_state_read(
@@ -501,8 +501,7 @@ fn shell_state_read(
     key: String,
     nonce: String,
 ) -> Result<Option<String>, String> {
-    require_runtime_origin(&webview, state.inner())?;
-    require_shell_nonce(state.inner(), &nonce)?;
+    require_shell_access(&webview, state.inner(), &nonce)?;
     if !is_shell_state_key_allowed(&key) {
         return Err(format!("Unsupported desktop shell state key: {key}"));
     }
@@ -517,8 +516,7 @@ fn shell_state_write(
     value: String,
     nonce: String,
 ) -> Result<(), String> {
-    require_runtime_origin(&webview, state.inner())?;
-    require_shell_nonce(state.inner(), &nonce)?;
+    require_shell_access(&webview, state.inner(), &nonce)?;
     state.settings.set_shell_state(&key, &value)
 }
 
@@ -707,16 +705,8 @@ async fn install_update(webview: WebviewWindow, app: AppHandle) -> Result<(), St
     Ok(())
 }
 
-// The two catalogs whose entries name remote origins. Both must stay in
-// `SHELL_STATE_KEYS` (desktop_state.rs); `fanout_keys_stay_allowlisted` pins it.
-const REMOTE_CONNECTIONS_KEY: &str = "qwen-remote-connections";
-const WORKSPACE_HOSTS_KEY: &str = "qwen-workspace-hosts";
-
-// The daemon answers 431 once the request line passes Node's ~16 KiB header
-// limit, and the shell then cannot load at all — nothing in the app can reset
-// that, only hand-editing the settings file. Thirty-two origins keep the boot URL
-// near a kilobyte; hosts past the cap stay in the catalog and are reachable the
-// way they always were, after a reload.
+// Bound the number of hosts announced at startup. The URL builder also
+// enforces a byte budget after percent encoding.
 const MAX_LAUNCH_FANOUT_ORIGINS: usize = 32;
 
 /// Origins the very first document of a launch must be served with. The daemon
@@ -1082,38 +1072,33 @@ fn require_bootstrap_origin(webview: &WebviewWindow) -> Result<(), String> {
     }
 }
 
-fn require_runtime_origin(webview: &WebviewWindow, state: &ApplicationState) -> Result<(), String> {
+// webview.url() identifies the top document. A cross-origin frame inside
+// that document cannot read the launch nonce from its boot fragment.
+fn require_shell_access(
+    webview: &WebviewWindow,
+    state: &ApplicationState,
+    nonce: &str,
+) -> Result<(), String> {
     let url = webview
         .url()
         .map_err(|error| format!("Failed to read calling webview URL: {error}"))?;
-    let runtime_origin = lock(&state.origin).clone();
-    if is_runtime_origin(&url, runtime_origin.as_ref()) {
-        Ok(())
-    } else {
-        Err("This command is only available from the Qwen Code Web Shell.".to_string())
-    }
-}
-
-fn is_runtime_origin(url: &Url, runtime_origin: Option<&Url>) -> bool {
-    runtime_origin.is_some_and(|origin| is_same_origin(url, origin))
-}
-
-/// `require_runtime_origin` reads `webview.url()`, which is the top-level
-/// document, so a cross-origin frame inside the Web Shell satisfies it too.
-/// Tauri reports no frame origin, so the check that separates them is this
-/// launch's nonce: it rides in the boot fragment, and a cross-origin frame
-/// cannot read the top document's fragment.
-fn require_shell_nonce(state: &ApplicationState, nonce: &str) -> Result<(), String> {
+    let origin = lock(&state.origin).clone();
     let expected = lock(&state.shell_nonce).clone();
-    if is_shell_nonce(expected.as_deref(), nonce) {
+    if shell_access_allowed(&url, origin.as_ref(), expected.as_deref(), nonce) {
         Ok(())
     } else {
         Err("This command is only available from the Qwen Code Web Shell.".to_string())
     }
 }
 
-fn is_shell_nonce(expected: Option<&str>, provided: &str) -> bool {
-    expected.is_some_and(|expected| !expected.is_empty() && expected == provided)
+fn shell_access_allowed(
+    url: &Url,
+    origin: Option<&Url>,
+    expected: Option<&str>,
+    nonce: &str,
+) -> bool {
+    origin.is_some_and(|origin| is_same_origin(url, origin))
+        && expected.is_some_and(|value| !value.is_empty() && value == nonce)
 }
 
 // Desktop-owned settings commands accept the bootstrap page and the
@@ -1375,12 +1360,11 @@ mod tests {
         bootstrap_workspace, check_update_feeds, classify_failure,
         configured_updater_target_from_plugins, default_workspace_override_dir,
         default_workspace_path, ensure_workspace_dir, fanout_origins_from_catalogs,
-        is_allowed_navigation, is_bootstrap_url, is_rosetta_sysctl_output, is_runtime_origin,
-        is_safe_external_url, is_same_origin, is_shell_nonce, is_shell_state_key_allowed,
-        launch_fanout_origins, origin_of, resolve_update_endpoints, updates_disabled_value,
-        BootstrapState, ErrorKind, RuntimeFailure, SettingsStore, BOOTSTRAP_URL,
-        DESKTOP_DOWNLOAD_URL, MAX_LAUNCH_FANOUT_ORIGINS, REMOTE_CONNECTIONS_KEY, UPDATE_FEED_URLS,
-        WORKSPACE_HOSTS_KEY,
+        is_allowed_navigation, is_bootstrap_url, is_rosetta_sysctl_output, is_safe_external_url,
+        is_same_origin, launch_fanout_origins, origin_of, resolve_update_endpoints,
+        shell_access_allowed, updates_disabled_value, BootstrapState, ErrorKind, RuntimeFailure,
+        SettingsStore, BOOTSTRAP_URL, DESKTOP_DOWNLOAD_URL, MAX_LAUNCH_FANOUT_ORIGINS,
+        UPDATE_FEED_URLS,
     };
     #[cfg(target_os = "macos")]
     use super::{
@@ -1669,41 +1653,20 @@ mod tests {
     }
 
     #[test]
-    fn fanout_keys_stay_allowlisted() {
-        for key in [REMOTE_CONNECTIONS_KEY, WORKSPACE_HOSTS_KEY] {
-            assert!(is_shell_state_key_allowed(key), "{key}");
-        }
-    }
-
-    #[test]
-    fn shell_state_commands_accept_only_the_runtime_origin() {
-        let origin = Url::parse("http://127.0.0.1:49152/").expect("origin");
-        assert!(is_runtime_origin(
-            &Url::parse("http://127.0.0.1:49152/session/123").expect("same origin"),
-            Some(&origin),
-        ));
-        assert!(!is_runtime_origin(
-            &Url::parse("http://127.0.0.1:49153/").expect("different port"),
-            Some(&origin),
-        ));
-        assert!(!is_runtime_origin(
-            &Url::parse(BOOTSTRAP_URL).expect("bootstrap"),
-            Some(&origin),
-        ));
-        assert!(!is_runtime_origin(
-            &Url::parse("http://127.0.0.1:49152/").expect("runtime"),
-            None,
-        ));
-    }
-
-    #[test]
-    fn shell_state_commands_require_the_launch_nonce() {
-        assert!(is_shell_nonce(Some("launch-nonce"), "launch-nonce"));
-        assert!(!is_shell_nonce(Some("launch-nonce"), "other-nonce"));
-        assert!(!is_shell_nonce(Some("launch-nonce"), ""));
-        assert!(!is_shell_nonce(None, "launch-nonce"));
-        // A launch that never recorded one must not authorise anyone.
-        assert!(!is_shell_nonce(Some(""), ""));
+    fn shell_access_requires_both_runtime_origin_and_launch_nonce() {
+        let origin = Url::parse("http://127.0.0.1:49152/").unwrap();
+        let page = origin.join("session/123").unwrap();
+        let foreign = Url::parse("http://127.0.0.1:49153/").unwrap();
+        let bootstrap = Url::parse(BOOTSTRAP_URL).unwrap();
+        let allowed = |url, nonce| shell_access_allowed(url, Some(&origin), Some("launch"), nonce);
+        assert!(allowed(&page, "launch"));
+        assert!(!allowed(&foreign, "launch"));
+        assert!(!allowed(&bootstrap, "launch"));
+        assert!(!allowed(&page, "other"));
+        assert!(!allowed(&page, ""));
+        assert!(!shell_access_allowed(&page, None, Some("launch"), "launch"));
+        assert!(!shell_access_allowed(&page, Some(&origin), None, "launch"));
+        assert!(!shell_access_allowed(&page, Some(&origin), Some(""), ""));
     }
 
     #[test]

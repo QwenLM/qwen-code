@@ -156,13 +156,18 @@ impl DesktopRuntime {
         if origins.is_empty() {
             return url;
         }
-        {
-            let mut query = url.query_pairs_mut();
-            let mut seen = HashSet::new();
-            for origin in origins {
-                if seen.insert(origin.as_str()) {
-                    query.append_pair("fanout", origin);
+        // Leave headroom for request headers. Measure the encoded URL,
+        // since a count limit alone cannot bound long host names.
+        const MAX_BOOT_URL_BYTES: usize = 8 * 1024;
+        let mut seen = HashSet::new();
+        for origin in origins {
+            if seen.insert(origin.as_str()) {
+                let mut next = url.clone();
+                next.query_pairs_mut().append_pair("fanout", origin);
+                if next.as_str().len() > MAX_BOOT_URL_BYTES {
+                    break;
                 }
+                url = next;
             }
         }
         url
@@ -832,6 +837,7 @@ mod tests {
             "https://remote.example".to_string(),
             "http://10.0.0.2:4170".to_string(),
             "https://remote.example".to_string(),
+            format!("https://{}.example", "a".repeat(8192)),
         ]);
         let parsed = Url::parse(url.as_str()).expect("boot URL");
         assert_eq!(

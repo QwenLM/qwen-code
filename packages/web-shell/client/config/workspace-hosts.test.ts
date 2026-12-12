@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { hydrateShellState } from './shell-state';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { readWorkspaceHosts, rememberWorkspaceHost } from './workspace-hosts';
 
@@ -36,10 +37,12 @@ describe('workspace host catalog', () => {
     }
   });
 
-  it('persists a remote host through the desktop store', () => {
-    const invoke = vi.fn(async (): Promise<unknown> => undefined);
+  it('persists a remote host through the desktop store', async () => {
+    const invoke = vi.fn(async (): Promise<unknown> => null);
     (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
     try {
+      await hydrateShellState();
+      invoke.mockClear();
       rememberWorkspaceHost('https://remote.example', [
         { id: 'remote', cwd: '/repo' },
       ]);
@@ -120,11 +123,9 @@ describe('workspace host catalog', () => {
   });
 
   it('does not persist the page origin when forgetting a host in the desktop shell', async () => {
-    const invoke = vi.fn(async (): Promise<unknown> => undefined);
+    const invoke = vi.fn(async (): Promise<unknown> => null);
     (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
     try {
-      // A pre-change launch left the page origin in localStorage, and this
-      // launch's read fell back to it, so the local group is in the catalog.
       localStorage.setItem(
         'qwen-workspace-hosts',
         JSON.stringify([
@@ -134,10 +135,18 @@ describe('workspace host catalog', () => {
       );
 
       vi.resetModules();
+      await (await import('./shell-state')).hydrateShellState();
       const fresh = await import('./workspace-hosts');
+      expect(fresh.readWorkspaceHosts()).toEqual([
+        { origin: 'https://remote.example', workspaces: [] },
+      ]);
       fresh.forgetWorkspaceHost('https://remote.example');
 
-      expect(localStorage.getItem('qwen-workspace-hosts')).toBe('[]');
+      expect(localStorage.getItem('qwen-workspace-hosts')).toBeNull();
+      expect(invoke).toHaveBeenLastCalledWith(
+        'shell_state_write',
+        expect.objectContaining({ key: 'qwen-workspace-hosts', value: '[]' }),
+      );
     } finally {
       delete (window as { __TAURI__?: unknown }).__TAURI__;
     }

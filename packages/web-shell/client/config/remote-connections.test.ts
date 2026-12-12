@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { hydrateShellState } from './shell-state';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   forgetRemoteConnection,
@@ -71,10 +72,12 @@ describe('remote connections', () => {
     ).toEqual([window.location.origin, 'https://three.example']);
   });
 
-  it('persists a saved connection through the desktop store without the page origin', () => {
-    const invoke = vi.fn(async (): Promise<unknown> => undefined);
+  it('persists a saved connection through the desktop store without the page origin', async () => {
+    const invoke = vi.fn(async (): Promise<unknown> => null);
     (window as { __TAURI__?: unknown }).__TAURI__ = { core: { invoke } };
     try {
+      await hydrateShellState();
+      invoke.mockClear();
       rememberRemoteConnection(window.location.origin);
       expect(invoke).not.toHaveBeenCalled();
 
