@@ -2063,7 +2063,7 @@ export function createSubSessionLauncher(
         });
         spawnedSession = sub;
         if (attachWorktree) {
-          assertWorktreeReady = await attachWorktree(sub.sessionId);
+          assertTargetReady = await attachWorktree(sub.sessionId);
         }
       }
       // A reused session is never rolled back: it is not this launch's to close.
