@@ -1013,7 +1013,7 @@ Response shape:
   "limits": {
     "maxRegisteredWorkspaces": 256,
     "maxChannelControlWorkspaces": 25,
-    "maxSessions": 32,
+    "maxSessions": 128,
     "maxTotalSessions": 800,
     "maxPendingPromptsPerSession": 5,
     "listenerMaxConnections": 256,
@@ -1787,7 +1787,7 @@ When a batch fails authorization, the daemon warning omits the structured
     "maxRegisteredWorkspaces": 256,
     "maxChannelControlWorkspaces": 25,
     "maxPendingPromptsPerSession": 5,
-    "maxSessionsPerWorkspace": 32,
+    "maxSessionsPerWorkspace": 128,
     "maxTotalSessions": 800,
     "sessionRestoreTimeoutMs": 60000
   },

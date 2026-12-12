@@ -99,10 +99,9 @@ export interface ServeOptions {
    * this, new `POST /session` requests that would spawn fresh sessions
    * return 503. Attaching to an existing session (same workspace under
    * `sessionScope: 'single'`) still works — so an idle daemon doesn't
-   * block reconnects from existing users. Defaults to 32: comfortably
-   * above single-user usage, well below the design's N≈50 cliff where
-   * per-session RSS (~30–50 MB) and FD pressure start to bite. Set to
-   * `0` or `Infinity` to disable.
+   * block reconnects from existing users. Defaults to 128; per-session RSS
+   * (~30–50 MB) and FD pressure scale with the live count, so size it to the
+   * host's headroom. Set to `0` or `Infinity` to disable.
    *
    * This is a fairness and FD lever rather than a memory lever. Sessions
    * multiplex onto their workspace's single ACP child, so per-session RSS is
