@@ -331,7 +331,7 @@ describe('WorkspaceRegistrationStore', () => {
       schemaVersion: 1,
       primaryWorkspace: '/work/primary',
       workspaces: [],
-      snapshotConsumerHistory: { complete: true, directories: [] },
+      snapshotConsumerHistory: { complete: false, directories: [] },
     });
   });
 
@@ -506,6 +506,171 @@ describe('WorkspaceRegistrationStore', () => {
       complete: false,
       directories: [directory],
     });
+  });
+
+  it('does not treat an absent history store as proof of no consumers', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    const directory = {
+      repoCommonDir: '/work/repo/.git',
+      activeDir: '/work/runtime/chats',
+      archivedDir: '/work/runtime/chats/archive',
+    };
+    await expect(store.readSnapshotConsumerHistory()).resolves.toEqual({
+      complete: false,
+      directories: [],
+    });
+    await store.recordSnapshotConsumerDirectories(directory.repoCommonDir, [
+      directory.activeDir,
+      directory.archivedDir,
+    ]);
+    await expect(
+      new WorkspaceRegistrationStore(
+        '/work/primary',
+        home,
+      ).readSnapshotConsumerHistory(),
+    ).resolves.toEqual({
+      complete: true,
+      directories: [directory],
+    });
+    await fs.rm(store.filePath);
+    await expect(
+      new WorkspaceRegistrationStore(
+        '/work/primary',
+        home,
+      ).readSnapshotConsumerHistory(),
+    ).resolves.toEqual({
+      complete: false,
+      directories: [],
+    });
+  });
+
+  it('does not complete lost history through an unrelated update', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    await store.recordSnapshotConsumerDirectories('/work/repo/.git', [
+      '/work/runtime/chats',
+      '/work/runtime/chats/archive',
+    ]);
+    await fs.rm(store.filePath);
+    await store.setWorkspaceOrder([]);
+    await expect(store.readSnapshotConsumerHistory()).resolves.toEqual({
+      complete: false,
+      directories: [],
+    });
+    await store.recordSnapshotConsumerDirectories('/work/unrelated/.git', [
+      '/work/new-runtime/chats',
+      '/work/new-runtime/chats/archive',
+    ]);
+    await expect(store.readSnapshotConsumerHistory()).resolves.toEqual({
+      complete: false,
+      directories: [
+        {
+          repoCommonDir: '/work/unrelated/.git',
+          activeDir: '/work/new-runtime/chats',
+          archivedDir: '/work/new-runtime/chats/archive',
+        },
+      ],
+    });
+  });
+
+  it('keeps a legacy store incomplete after its later store file is lost', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    await fs.mkdir(path.dirname(store.filePath), { recursive: true });
+    await fs.writeFile(
+      store.filePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        primaryWorkspace: '/work/primary',
+        workspaces: [],
+      }),
+    );
+    await store.recordSnapshotConsumerDirectories('/work/repo-a/.git', [
+      '/work/runtime-a/chats',
+      '/work/runtime-a/chats/archive',
+    ]);
+    await fs.rm(store.filePath);
+    await store.recordSnapshotConsumerDirectories('/work/repo-b/.git', [
+      '/work/runtime-b/chats',
+      '/work/runtime-b/chats/archive',
+    ]);
+    expect((await store.readSnapshotConsumerHistory()).complete).toBe(false);
+    expect((await store.readSnapshotConsumerHistory()).directories).toEqual([
+      {
+        repoCommonDir: '/work/repo-b/.git',
+        activeDir: '/work/runtime-b/chats',
+        archivedDir: '/work/runtime-b/chats/archive',
+      },
+    ]);
+  });
+
+  it('can initialize consumer history after an ordinary first registration', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    await store.add('/work/secondary');
+    await store.recordSnapshotConsumerDirectories('/work/repo/.git', [
+      '/work/runtime/chats',
+      '/work/runtime/chats/archive',
+    ]);
+    await expect(store.readSnapshotConsumerHistory()).resolves.toEqual({
+      complete: true,
+      directories: [
+        {
+          repoCommonDir: '/work/repo/.git',
+          activeDir: '/work/runtime/chats',
+          archivedDir: '/work/runtime/chats/archive',
+        },
+      ],
+    });
+  });
+
+  it.each(['after add', 'before add'])(
+    'makes an unavailable-history declaration terminal %s',
+    async (order) => {
+      const home = await tempHome();
+      const store = new WorkspaceRegistrationStore('/work/primary', home);
+      if (order === 'after add') await store.add('/work/secondary');
+      if (order === 'before add') {
+        await store.recordSnapshotConsumerHistoryUnavailable();
+      }
+      await store.add('/work/secondary');
+      await store.recordSnapshotConsumerHistoryUnavailable();
+      await store.recordSnapshotConsumerDirectories('/work/repo/.git', [
+        '/work/runtime/chats',
+        '/work/runtime/chats/archive',
+      ]);
+      expect((await store.readSnapshotConsumerHistory()).complete).toBe(false);
+    },
+  );
+
+  it('does not replay pending consumer initialization after store loss', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    await store.add('/work/secondary');
+    await fs.rm(store.filePath);
+    for (const name of ['a', 'b']) {
+      await store.recordSnapshotConsumerDirectories(`/work/repo-${name}/.git`, [
+        `/work/runtime-${name}/chats`,
+        `/work/runtime-${name}/chats/archive`,
+      ]);
+    }
+    expect((await store.readSnapshotConsumerHistory()).complete).toBe(false);
+  });
+
+  it('does not consume a fresh first record in an empty no-op mutation', async () => {
+    const home = await tempHome();
+    const store = new WorkspaceRegistrationStore('/work/primary', home);
+    await store.removeById('missing');
+    for (let attempt = 0; attempt < 2; attempt++) {
+      await store.recordSnapshotConsumerDirectories('/work/repo/.git', [
+        '/work/runtime/chats',
+        '/work/runtime/chats/archive',
+      ]);
+    }
+    expect((await store.readSnapshotConsumerHistory()).complete).toBe(true);
+    await fs.rm(store.filePath);
+    expect((await store.readSnapshotConsumerHistory()).complete).toBe(false);
   });
 
   it('persists incomplete consumer history across store instances', async () => {

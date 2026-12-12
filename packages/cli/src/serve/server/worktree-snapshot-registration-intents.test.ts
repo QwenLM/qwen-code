@@ -198,6 +198,12 @@ describe('workspace snapshot registration intents', () => {
     const registry = createWorkspaceRegistry([
       { ...target.runtime, primary: true },
     ]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
     const probeReached = deferred();
     let resumeProbe!: () => void;
     const probeGate = new Promise<void>((resolve) => {
@@ -212,31 +218,32 @@ describe('workspace snapshot registration intents', () => {
     );
     await probeReached.promise;
 
-    const cleanup = withWorkspaceSnapshotConsumers(
-      registry,
-      target.repo,
-      async (_directories, canUnanchor, _state, resolveUnassigned) => {
-        if (!canUnanchor() && (await resolveUnassigned?.())) {
-          await withWorkspaceSnapshotConsumers(
-            registry,
-            target.repo,
-            async (_dirs, nextCanUnanchor) => {
-              await unanchorDetachedSnapshotCommitWithRestore(
-                target.repo,
-                sessionId,
-                nextCanUnanchor,
-              );
-            },
-          );
-          return;
-        }
-        await unanchorDetachedSnapshotCommitWithRestore(
+    const unresolvedCallback = deferred();
+    let completed = false;
+    const cleanup = (async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        completed = await withWorkspaceSnapshotConsumers(
+          registry,
           target.repo,
-          sessionId,
-          canUnanchor,
+          async (_directories, canUnanchor, _state, resolveUnassigned) => {
+            if (!canUnanchor()) {
+              unresolvedCallback.resolve();
+              expect(await resolveUnassigned?.()).toBe(true);
+              return false;
+            }
+            await unanchorDetachedSnapshotCommitWithRestore(
+              target.repo,
+              sessionId,
+              canUnanchor,
+            );
+            return true;
+          },
         );
-      },
-    );
+        if (completed) break;
+      }
+      expect(completed).toBe(true);
+    })();
+    await unresolvedCallback.promise;
     resumeProbe();
     const release = await pendingRelease;
     try {
@@ -346,6 +353,140 @@ describe('workspace snapshot registration intents', () => {
     } finally {
       resumeValidation.resolve();
       await Promise.allSettled([registration]);
+    }
+  });
+
+  test('releases intents and operation bookkeeping when registration probing fails', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-intent-failure-'));
+    const target = makeRetentionRepo(root, 'failure-primary');
+    const candidate = makeRetentionRepo(root, 'failed-workspace');
+    const candidateCwd = candidate.repo;
+    const registry = createWorkspaceRegistry([
+      { ...target.runtime, primary: true },
+    ]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const candidateRuntime: WorkspaceRuntime = {
+      ...target.runtime,
+      primary: false,
+      workspaceId: 'retry-after-probe-failure',
+      workspaceCwd: candidateCwd,
+      sessionRuntimeBaseDir: path.join(root, 'retry-runtime'),
+    };
+    const createWorkspaceRuntime = vi.fn(async () => candidateRuntime);
+    const { app } = createApp({
+      workspaceRegistry: registry,
+      createWorkspaceRuntime,
+    });
+    const configPath = path.join(candidateCwd, '.git', 'config');
+    const validConfig = fs.readFileSync(configPath, 'utf8');
+    fs.appendFileSync(configPath, '[broken\n');
+    await expect(
+      acquireWorkspaceSnapshotConsumerIntent(registry, candidateCwd),
+    ).rejects.toThrow(/bad config/);
+    await withWorkspaceSnapshotConsumers(
+      registry,
+      target.repo,
+      async (_directories, canUnanchor) => {
+        expect(canUnanchor()).toBe(true);
+      },
+    );
+
+    const first = await request(app)
+      .post('/workspaces')
+      .send({ cwd: candidateCwd })
+      .timeout({ deadline: 5000 });
+    expect(first.status).toBe(500);
+    expect(createWorkspaceRuntime).not.toHaveBeenCalled();
+    fs.writeFileSync(configPath, validConfig);
+
+    const retry = await request(app)
+      .post('/workspaces')
+      .send({ cwd: candidateCwd })
+      .timeout({ deadline: 5000 });
+    expect(retry.status).toBe(201);
+    expect(createWorkspaceRuntime).toHaveBeenCalledOnce();
+    expect(registry.getEntryByWorkspaceCwd(candidateCwd)?.state).toBe('active');
+  });
+
+  test('holds an unresolved intent through a transient missing-Git probe', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-intent-missing-git-'));
+    const target = makeRetentionRepo(root, 'transient-primary');
+    const candidate = makeRetentionRepo(root, 'transient-workspace');
+    const registry = createWorkspaceRegistry([
+      { ...target.runtime, primary: true },
+    ]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
+    const candidateRuntime: WorkspaceRuntime = {
+      ...target.runtime,
+      primary: false,
+      workspaceId: 'transient-missing-git',
+      workspaceCwd: candidate.repo,
+      sessionRuntimeBaseDir: path.join(root, 'transient-runtime'),
+    };
+    const validationReached = deferred();
+    const resumeValidation = deferred();
+    const { app } = createApp({
+      workspaceRegistry: registry,
+      createWorkspaceRuntime: vi.fn(async () => candidateRuntime),
+      validateWorkspaceRuntimeForPublication: vi.fn(async () => {
+        validationReached.resolve();
+        await resumeValidation.promise;
+        return candidateRuntime;
+      }),
+    });
+    const originalPath = process.env['PATH'];
+    const missingGitPath = path.join(root, 'without-git');
+    fs.mkdirSync(missingGitPath);
+    let registration: Promise<unknown> | undefined;
+    try {
+      process.env['PATH'] = missingGitPath;
+      registration = request(app)
+        .post('/workspaces')
+        .send({ cwd: candidate.repo })
+        .timeout({ deadline: 5000 });
+      await Promise.race([
+        validationReached.promise,
+        registration.then((response) => {
+          throw new Error(
+            `Registration settled before validation: ${JSON.stringify(response)}`,
+          );
+        }),
+      ]);
+      process.env['PATH'] = originalPath;
+      await withWorkspaceSnapshotConsumers(
+        registry,
+        target.repo,
+        async (_directories, canUnanchor) => {
+          expect(canUnanchor()).toBe(false);
+        },
+      );
+      resumeValidation.resolve();
+      await expect(registration).resolves.toMatchObject({ status: 201 });
+      await withWorkspaceSnapshotConsumers(
+        registry,
+        target.repo,
+        async (_directories, canUnanchor) => {
+          expect(canUnanchor()).toBe(true);
+        },
+      );
+    } finally {
+      if (originalPath === undefined) {
+        delete process.env['PATH'];
+      } else {
+        process.env['PATH'] = originalPath;
+      }
+      resumeValidation.resolve();
+      if (registration) await Promise.allSettled([registration]);
     }
   });
 });

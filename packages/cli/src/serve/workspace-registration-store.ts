@@ -450,6 +450,64 @@ export class WorkspaceRegistrationStore {
     );
   }
 
+  private async writeSnapshotConsumerHistoryMarker(
+    atomicWriteFile: typeof import('@qwen-code/qwen-code-core/atomicFileWrite').atomicWriteFile,
+    state: 'pending' | 'legacy' | 'recorded',
+  ): Promise<void> {
+    await atomicWriteFile(
+      `${this.filePath}.consumer-history-initialized`,
+      `${JSON.stringify({ schemaVersion: 1, state })}\n`,
+      { mode: 0o600, forceMode: true, noFollow: true },
+    );
+  }
+
+  private async reserveFirstSnapshotConsumerHistory(
+    atomicWriteFile: typeof import('@qwen-code/qwen-code-core/atomicFileWrite').atomicWriteFile,
+    freshStore: boolean,
+    legacyHistory: boolean,
+  ): Promise<boolean> {
+    const markerPath = `${this.filePath}.consumer-history-initialized`;
+    try {
+      const entry = await fs.lstat(markerPath);
+      if (entry.isSymbolicLink() || !entry.isFile()) {
+        throw new WorkspaceRegistrationStoreError(
+          'Consumer history initialization marker must be a regular file',
+        );
+      }
+      let markerState: unknown;
+      try {
+        const value: unknown = JSON.parse(
+          await fs.readFile(markerPath, 'utf8'),
+        );
+        if (
+          typeof value === 'object' &&
+          value !== null &&
+          !Array.isArray(value) &&
+          (value as Record<string, unknown>)['schemaVersion'] === 1
+        ) {
+          markerState = (value as Record<string, unknown>)['state'];
+        }
+      } catch {
+        // Unknown marker state never authorizes first-history initialization.
+      }
+      if ((freshStore || legacyHistory) && markerState === 'pending') {
+        await this.writeSnapshotConsumerHistoryMarker(
+          atomicWriteFile,
+          'legacy',
+        );
+      }
+      return !freshStore && !legacyHistory && markerState === 'pending';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    if (freshStore && !legacyHistory) {
+      // Fresh provenance is provisional until a mutation writes the store.
+      return true;
+    }
+    await this.writeSnapshotConsumerHistoryMarker(atomicWriteFile, 'legacy');
+    return false;
+  }
+
   /** Returns an unlocked point-in-time snapshot; mutations re-read under lock. */
   async read(): Promise<WorkspaceRegistrationSnapshot> {
     try {
@@ -595,7 +653,7 @@ export class WorkspaceRegistrationStore {
       await fs.lstat(this.filePath);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        return { complete: true, directories: [] };
+        return { complete: false, directories: [] };
       }
       throw error;
     }
@@ -611,7 +669,7 @@ export class WorkspaceRegistrationStore {
     repoCommonDir: string,
     directories: readonly [activeDir: string, archivedDir: string],
   ): Promise<void> {
-    await this.update((snapshot, { freshStore }) => {
+    await this.update((snapshot, { initializeConsumerHistory }) => {
       const previous = snapshot.snapshotConsumerHistory;
       const known = new Set(
         (previous?.directories ?? []).map((entry) =>
@@ -630,7 +688,7 @@ export class WorkspaceRegistrationStore {
         return false;
       }
       snapshot.snapshotConsumerHistory = {
-        complete: previous?.complete ?? freshStore,
+        complete: previous?.complete || initializeConsumerHistory,
         directories: [
           ...(previous?.directories ?? []),
           {
@@ -652,7 +710,7 @@ export class WorkspaceRegistrationStore {
         directories: snapshot.snapshotConsumerHistory?.directories ?? [],
       };
       return true;
-    });
+    }, true);
   }
 
   async setDisplayNameByIds(
@@ -720,8 +778,9 @@ export class WorkspaceRegistrationStore {
   private async update(
     mutate: (
       snapshot: WorkspaceRegistrationSnapshot,
-      context: { freshStore: boolean },
+      context: { freshStore: boolean; initializeConsumerHistory: boolean },
     ) => boolean,
+    retireConsumerHistoryPending = false,
   ): Promise<boolean> {
     const { atomicWriteFile } = await import(
       '@qwen-code/qwen-code-core/atomicFileWrite'
@@ -742,13 +801,34 @@ export class WorkspaceRegistrationStore {
         const snapshot = await this.read();
         if (freshStore && snapshot.snapshotConsumerHistory === undefined) {
           snapshot.snapshotConsumerHistory = {
-            complete: true,
+            complete: false,
             directories: [],
           };
         }
+        const initializeConsumerHistory =
+          await this.reserveFirstSnapshotConsumerHistory(
+            atomicWriteFile,
+            freshStore,
+            retireConsumerHistoryPending ||
+              (!freshStore && snapshot.snapshotConsumerHistory === undefined),
+          );
         lock.assertOwned();
-        changed = mutate(snapshot, { freshStore });
+        changed = mutate(snapshot, { freshStore, initializeConsumerHistory });
         if (changed) {
+          if (initializeConsumerHistory) {
+            if (snapshot.snapshotConsumerHistory?.complete) {
+              // A pending first record must never be replayed after store loss.
+              await this.writeSnapshotConsumerHistoryMarker(
+                atomicWriteFile,
+                'recorded',
+              );
+            } else if (freshStore) {
+              await this.writeSnapshotConsumerHistoryMarker(
+                atomicWriteFile,
+                'pending',
+              );
+            }
+          }
           const serialized = `${JSON.stringify(snapshot, null, 2)}\n`;
           if (Buffer.byteLength(serialized, 'utf8') > MAX_STORE_BYTES) {
             throw new WorkspaceRegistrationStoreTooLargeError(

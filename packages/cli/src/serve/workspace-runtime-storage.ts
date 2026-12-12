@@ -152,7 +152,13 @@ export async function acquireWorkspaceSnapshotConsumerIntent(
   try {
     intent.bindCommonDir(await worktreeSnapshotAnchorKey(workspaceCwd));
   } catch (error) {
-    if (isNonGitSnapshotAnchorError(error)) intent.release();
+    if (
+      !isNonGitSnapshotAnchorError(error) &&
+      !isMissingSnapshotGitBackend(error)
+    ) {
+      intent.release();
+      throw error;
+    }
   }
   return intent.release;
 }

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import type { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
@@ -30,9 +33,14 @@ vi.mock('../workspace-runtime-storage.js', async (importOriginal) => {
   return { ...actual, withWorkspaceSnapshotConsumerMutation };
 });
 
+const tempDirs: string[] = [];
+
 afterEach(() => {
   historyFault.fail = false;
   vi.restoreAllMocks();
+  for (const directory of tempDirs.splice(0)) {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 describe('workspace removal after consumer history write failure', () => {
@@ -112,6 +120,50 @@ describe('workspace removal after consumer history write failure', () => {
     expect(runtimeRemoval.completeDrain).toHaveBeenCalledOnce();
     expect(registry.completeDrain).toHaveBeenCalledOnce();
     expect(onWorkspaceRemoved).toHaveBeenCalledWith(runtime.workspaceCwd);
+    expect(
+      registry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBeUndefined();
+  });
+
+  it('does not promote a runtime whose committed removal still needs finalization', async () => {
+    const directory = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-committed-removal-'),
+    );
+    tempDirs.push(directory);
+    const runtime = makeRuntime(directory);
+    const registry = createMockRegistry([runtime]);
+    const runtimeRemoval = createRemovalController();
+    const removeByIds = vi.fn().mockResolvedValue(1);
+    const add = vi.fn().mockResolvedValue(true);
+    const { app } = createApp({
+      workspaceRegistry: registry,
+      runtimeRemoval,
+      workspaceRegistrationStore: {
+        removeByIds,
+        add,
+        read: vi.fn().mockResolvedValue({ workspaces: [] }),
+      } as unknown as WorkspaceRegistrationStore,
+    });
+    historyFault.fail = true;
+    const removalPath = `/workspaces/${encodeURIComponent(runtime.workspaceId)}`;
+    const remove = () => request(app).delete(removalPath).send({ force: true });
+    const promote = () =>
+      request(app).post('/workspaces').send({ cwd: directory, persist: true });
+
+    expect((await remove()).status).toBe(500);
+    expect(removeByIds).toHaveBeenCalledOnce();
+    expect(registry.getManagedByWorkspaceId(runtime.workspaceId)).toBe(runtime);
+
+    const promotion = await promote();
+    expect(promotion.status).toBe(409);
+    expect(promotion.body.code).toBe('workspace_removal_in_progress');
+    expect(add).not.toHaveBeenCalled();
+
+    const retry = await remove();
+    expect(retry.status).toBe(200);
+    expect(retry.body.persistedRegistrationRemoved).toBe(true);
+    expect(removeByIds).toHaveBeenCalledOnce();
+    expect(add).not.toHaveBeenCalled();
     expect(
       registry.getManagedByWorkspaceId(runtime.workspaceId),
     ).toBeUndefined();

@@ -1562,6 +1562,13 @@ export function registerWorkspaceManagementRoutes(
         return;
       }
       if (existingRuntime && persist && !existingRuntime.primary) {
+        if (committedRemovals.has(existingRuntime)) {
+          res.status(409).json({
+            error: 'Workspace removal is in progress',
+            code: 'workspace_removal_in_progress',
+          });
+          return;
+        }
         if (activeOperation) {
           res.status(409).json({
             error: 'Workspace registration is in progress',
@@ -1735,13 +1742,13 @@ export function registerWorkspaceManagementRoutes(
 
       inFlight.set(canonical, 'addition');
       operationStarted();
-      const releaseConsumerIntent =
-        await acquireWorkspaceSnapshotConsumerIntent(
+      let releaseConsumerIntent: (() => void) | undefined;
+      let persistenceFailed = false;
+      try {
+        releaseConsumerIntent = await acquireWorkspaceSnapshotConsumerIntent(
           workspaceRegistry,
           canonical,
         );
-      let persistenceFailed = false;
-      try {
         let runtime = await createWorkspaceRuntime(canonical, {
           provenance: 'existing',
         });
@@ -1894,7 +1901,7 @@ export function registerWorkspaceManagementRoutes(
       } finally {
         inFlight.delete(canonical);
         operationFinished();
-        releaseConsumerIntent();
+        releaseConsumerIntent?.();
       }
     },
   );

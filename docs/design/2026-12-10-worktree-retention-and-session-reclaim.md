@@ -518,3 +518,48 @@ snapshot formats:
     and restore checks on the eventual submitted commit. Multi-process anchor
     exclusion, native non-Linux behavior, and recovery from unknown archive or
     incomplete history remain outside the claimed guarantees.
+
+14. **Registration failures and history durability:** A consumer-intent
+    probe that rejects registration releases its unresolved or repository-bound
+    intent. The HTTP registration cleanup covers intent acquisition as well as
+    runtime creation and publication, so a failed probe cannot permanently hold
+    the workspace's in-flight operation or the daemon's active-operation count.
+    Other Git errors reject the request without leaking state. A confirmed
+    non-Git backend may release its intent immediately. A genuinely missing Git
+    executable instead retains an unresolved intent through runtime creation
+    and publication; the HTTP cleanup releases it after the attempt finishes,
+    and the safe fallback records incomplete history.
+
+    An absent history store is not proof of an empty consumer set. Its public
+    read result is incomplete, including after a previously written store is
+    lost. Under the store's write lock, a new store records `pending`
+    initialization provenance only when a mutation actually writes the store,
+    so an empty no-op preserves first-record eligibility. A pre-existing store
+    without history records `legacy`. Store loss with a pending marker, or an
+    explicit unavailable-history declaration even with no content change,
+    retires it to `legacy`. An ordinary registration may leave the marker
+    pending; the next explicit first consumer record may establish complete
+    initial history and consumes it as `recorded`. It cannot be replayed after
+    the store is lost. Legacy, recorded, missing-history, or unusable marker state
+    does not authorize reinitialization. Ordinary updates cannot consume
+    pending provenance or declare lost history complete. A recreated store
+    remains incomplete even after unrelated registration or ordering adds
+    directory entries; the marker is evidence against assuming lost history
+    was empty, not a claim that it is reconstructible. A removed consumer's
+    anchor must survive deletion and aggressive GC while that history is
+    unknown, and become recoverable again through explicit re-registration.
+
+    Once workspace persistence deletion has committed, runtime promotion may
+    not recreate that registration until committed-removal finalization has
+    completed. The conflict is reported as removal in progress. Retrying the
+    deletion preserves its committed context, completes exactly the pending
+    cleanup, and does not perform another registration addition.
+
+    Coverage uses a real malformed Git configuration followed by a successful
+    retry, the HTTP deletion-failure / promotion / deletion-retry sequence,
+    and actual removed-store refs with aggressive GC and restoration after
+    re-registration. It does not infer cross-process atomicity or recovery of
+    an unknown archive from those witnesses. These cases start with a complete
+    snapshot pair and a detached anchor. They do not make capture-file creation
+    atomic with Git ref creation, prove crash recovery before that anchor
+    exists, or coordinate an independently invoked `git gc`.

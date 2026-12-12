@@ -340,6 +340,44 @@ describe('snapshot anchors over workspace registration history', () => {
     await expectRestorableSnapshot(fixture);
   });
 
+  it('does not release a removed consumer when its history store disappears', async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-missing-store-'));
+    const fixture = await setupConsumer(root, 'missing-history-store');
+    const { target, otherRuntime, session } = fixture;
+    const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      otherRuntime,
+      undefined,
+      () => registry.add(otherRuntime),
+    );
+    expect(registry.beginDrain(otherRuntime)).toBe(true);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      otherRuntime,
+      undefined,
+      () => registry.completeDrain(otherRuntime),
+    );
+
+    const store = new WorkspaceRegistrationStore(
+      target.repo,
+      path.join(target.home, '.qwen'),
+    );
+    await fs.promises.rm(store.filePath);
+    await store.setWorkspaceOrder([]);
+    const restartedRegistry = createWorkspaceRegistry([target.runtime]);
+    expect(
+      (await deletePrimarySession(fixture, restartedRegistry)).removed,
+    ).toEqual([session.id]);
+    await withWorkspaceSnapshotConsumerMutation(
+      restartedRegistry,
+      otherRuntime,
+      undefined,
+      () => restartedRegistry.add(otherRuntime),
+    );
+    await expectRestorableSnapshot(fixture);
+  });
+
   it('uses the parent-process environment when effectiveEnv is omitted', async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-anchor-parent-env-'));
     const fixture = await setupConsumer(root, 'parent-process-env');
@@ -430,6 +468,12 @@ describe('snapshot anchors over workspace registration history', () => {
     const fixture = await setupConsumer(root, 'late-registration');
     const { target, otherRuntime, session } = fixture;
     const registry = createWorkspaceRegistry([target.runtime]);
+    await withWorkspaceSnapshotConsumerMutation(
+      registry,
+      target.runtime,
+      undefined,
+      () => undefined,
+    );
     inFlightRegistration.registry = registry;
     inFlightRegistration.runtime = otherRuntime;
     inFlightRegistration.repo = target.repo;
@@ -553,6 +597,12 @@ exit "$result"
           workspaceId: 'other-restore-retry',
           workspaceCwd: otherWorkspace,
         };
+        await withWorkspaceSnapshotConsumerMutation(
+          registry,
+          target.runtime,
+          undefined,
+          () => undefined,
+        );
         deletion = withWorktreeSnapshotAnchorOp(target.repo, async () => {
           await withWorkspaceSnapshotConsumers(
             registry,
