@@ -61,10 +61,18 @@ export function setToolSpanFailure(
   try {
     span.setAttribute(TOOL_FAILURE_KIND_ATTRIBUTE, failureKind);
     span.setAttribute('error.type', failureKind);
+    // Always write `success: false` so trace backends can filter tool
+    // failures with the same query they use for llm_request spans —
+    // mirrors the unconditional `success` attribute on llm_request.
     span.setAttribute('success', false);
   } catch {
     // OTel errors must not block the failure status update.
   }
+  // Bound the status message size at this single ingress point so every
+  // setToolSpanFailure caller is protected — multiple call sites pass
+  // raw error.message which can be unbounded (#4321 review-5 wenshao
+  // Suggestion). Static-constant callers see no change since their
+  // messages are well under 1024 chars.
   safeSetStatus(span, {
     code: SpanStatusCode.ERROR,
     message: truncateSpanError(message),
@@ -158,6 +166,12 @@ export function buildSchedulerToolSpanAttrs(
   };
 }
 
+/**
+ * Finalizes status for calls that reached a terminal state before entering
+ * permission evaluation (unknown tool, L1 deny, validation error, early cancel)
+ * so every terminal call still exports a tool span with its owning prompt ID
+ * and call ID.
+ */
 export function applyEarlyTerminalToolSpanStatus(
   span: Span,
   toolCall:
