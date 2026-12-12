@@ -90,34 +90,41 @@ describe('releasePersistedToolResult', () => {
     expect(bytesWritten).toBe(100);
   });
 
-  it('never gives back more than the session has been charged', async () => {
-    await fs.mkdir(resultsDir);
-    const file = path.join(resultsDir, 'call-1.txt');
-    await fs.writeFile(file, 'x'.repeat(500));
-    bytesWritten = 120;
+  it('never gives back more than the file was charged', async () => {
+    const [first, second] = await Promise.all(
+      ['call-1', 'call-2'].map((callId, index) =>
+        persistAndTruncateToolResult(
+          callId,
+          'read_file',
+          (index ? 'b' : 'a').repeat(index ? 3_000 : 5_000),
+          config,
+        ),
+      ),
+    );
+    await fs.writeFile(first.outputFile!, 'x'.repeat(9_000));
 
-    await releasePersistedToolResult(file, config);
+    await releasePersistedToolResult(first.outputFile!, config);
 
-    expect(bytesWritten).toBe(0);
+    expect(bytesWritten).toBe(3_000);
+    expect(await fs.readFile(second.outputFile!, 'utf8')).toBe(
+      'b'.repeat(3_000),
+    );
   });
 
-  it('keeps the file, and its charge, when the rewrite is restored', async () => {
+  it('gives a file back only once', async () => {
     const first = await persistAndTruncateToolResult(
       'call-1',
       'read_file',
       'a'.repeat(5_000),
       config,
     );
+    bytesWritten += 2_000;
 
-    const release = await releasePersistedToolResult(first.outputFile!, config);
-    expect(bytesWritten).toBe(0);
-    await release!.restore();
+    await releasePersistedToolResult(first.outputFile!, config);
+    await fs.writeFile(first.outputFile!, 'x'.repeat(4_000));
+    await releasePersistedToolResult(first.outputFile!, config);
 
-    expect(await fs.readFile(first.outputFile!, 'utf8')).toBe(
-      'a'.repeat(5_000),
-    );
-    expect(await fs.readdir(resultsDir)).toEqual(['call-1.txt']);
-    expect(bytesWritten).toBe(5_000);
+    expect(bytesWritten).toBe(2_000);
   });
 
   it('gives the budget back even when the file cannot be deleted', async () => {

@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { LlmClient, ToolCallRequestInfo } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
@@ -223,6 +226,56 @@ describe('runAcpToolBatch', () => {
       expect(recorded).toHaveBeenCalledTimes(!deadline && !preserve ? 1 : 0);
     },
   );
+
+  it('releases the file the loop persisted once a cancelled batch is finalized again without hook context', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'acp-batch-'));
+    try {
+      // The loop's own pass wrote this file, after the scheduler left the
+      // response under budget, so the response does not name it.
+      const file = path.join(dir, `${write.callId}.txt`);
+      await fs.writeFile(file, 'output\nPreToolUse context');
+      Object.assign(host.ctx.config, {
+        storage: { getToolResultsDir: () => dir },
+        getToolResultBytesWritten: () => 0,
+        trackToolResultBytes: vi.fn(),
+      });
+      const recorded = vi.fn();
+      batch.run = async (shared) => {
+        const { responseParts } = response(write);
+        shared.onToolResult({
+          ...executed(write),
+          response: {
+            ...response(write),
+            responsePartsWithoutHookContext: responseParts,
+          },
+        } as AgentLoopToolResult);
+        return {
+          parts: [],
+          stop: 'cancelled',
+          responses: [
+            {
+              callId: write.callId,
+              parts: [],
+              persistedOutputFiles: [file],
+              record: recorded,
+            },
+          ],
+        };
+      };
+
+      await runAcpToolBatch(host, {
+        requests: [write],
+        loop,
+        signal: AbortSignal.abort('qwen:prompt-interrupted'),
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
+
+      expect(recorded).toHaveBeenCalledTimes(1);
+      expect(await fs.readdir(dir)).toEqual([]);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it.each([
     ['direct decline control', undefined, false, true],

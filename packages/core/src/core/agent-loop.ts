@@ -593,6 +593,8 @@ export interface ToolBatchResult {
   responses?: Array<{
     callId: string;
     parts: Part[];
+    /** The files the batch's own finalization left persisted for the call. */
+    persistedOutputFiles?: string[];
     /**
      * Records the result, when the batch deferred recording. A surface that
      * finalized the call again passes the entry to record in place of the
@@ -864,7 +866,12 @@ export async function runToolBatch(
       );
     };
     if (options.deferRecording) {
-      responses.push({ callId: request.callId, parts: responseParts, record });
+      responses.push({
+        callId: request.callId,
+        parts: responseParts,
+        persistedOutputFiles: finalized[index].persistedOutputFiles,
+        record,
+      });
     } else {
       responses.push({ callId: request.callId, parts: responseParts });
       record();

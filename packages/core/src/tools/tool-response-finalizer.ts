@@ -496,6 +496,7 @@ export async function finalizeToolResponses(
   budgetSource: ToolOutputBudgetSource = 'batch',
   logResultSize = true,
   isFinished?: () => boolean,
+  logPersisted = true,
 ): Promise<ToolResponseBudgetEntry[]> {
   if (isFinished?.()) return entries;
   const shouldAssociateBoundary = observeBoundary && associateBoundary;
@@ -657,6 +658,7 @@ export async function finalizeToolResponses(
         content,
         config,
         promptIds?.get(entry.callId),
+        logPersisted,
       );
       withPersistence[entryIndex] = {
         ...entry,
@@ -746,11 +748,12 @@ export async function finalizeToolResponses(
  * left persisted. The earlier pass may have written the context into one, so
  * every file the call does not own is released first, and the new pass writes a
  * context-free one only if the text still needs it. A released file is deleted
- * once the new pass is done, unless that pass needed a file and could not write
- * one: then the released file comes back rather than the output being lost. A
- * file the call owns rides on its entry or on a part's recovery handle and is
- * reused. The earlier pass already reported the call's truncation, so this one
- * reports nothing.
+ * once the new pass is done, and never put back: it may hold the context. A
+ * write that produced no file is tried once more, so the output is not left
+ * without a file only because the released one held its name. A file the call
+ * owns rides on its entry or on a part's recovery handle and is reused. The
+ * earlier pass already reported the call's truncation and persistence, so this
+ * one reports nothing.
  */
 export async function refinalizeWithoutHookContext(
   config: Config,
@@ -782,27 +785,43 @@ export async function refinalizeWithoutHookContext(
       );
     }),
   );
-  const finalized = await finalizeToolResponses(
-    config,
-    inputs,
-    promptIds,
-    false,
-    false,
-    undefined,
-    true,
-    'batch',
-    false,
+  const finalize = (batch: ToolResponseBudgetEntry[]) =>
+    finalizeToolResponses(
+      config,
+      batch,
+      promptIds,
+      false,
+      false,
+      undefined,
+      true,
+      'batch',
+      false,
+      undefined,
+      false,
+    );
+  let finalized = await finalize(inputs);
+  // A write that produced no file leaves an empty list where there was none.
+  const failed = finalized.map(
+    (entry, index) =>
+      inputs[index].persistedOutputFiles === undefined &&
+      entry.persistedOutputFiles?.length === 0,
   );
+  if (failed.includes(true)) {
+    finalized = await finalize(
+      inputs.map((input, index) =>
+        failed[index]
+          ? input
+          : {
+              ...input,
+              persistedOutputFiles: finalized[index].persistedOutputFiles,
+            },
+      ),
+    );
+  }
   await Promise.all(
-    finalized.flatMap((entry, index) => {
-      // A write that produced no file leaves an empty list where there was none.
-      const failed =
-        inputs[index].persistedOutputFiles === undefined &&
-        entry.persistedOutputFiles?.length === 0;
-      return released[index].map((release) =>
-        failed ? release?.restore() : release?.discard(),
-      );
-    }),
+    released.flatMap((releases) =>
+      releases.map((release) => release?.discard()),
+    ),
   );
   return finalized;
 }

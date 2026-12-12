@@ -702,6 +702,15 @@ function structuredPreview(
 // The fallback writes into a directory shared with the logger and checkpoints,
 // so its files are known by path rather than by where they sit.
 const fallbackFiles = new WeakMap<Config, Set<string>>();
+// What each persisted file was charged, so a release never refunds more.
+const chargedBytes = new WeakMap<Config, Map<string, number>>();
+
+function recordCharge(config: Config, file: string, bytes: number): void {
+  chargedBytes.set(
+    config,
+    (chargedBytes.get(config) ?? new Map()).set(path.resolve(file), bytes),
+  );
+}
 
 export interface PersistResult {
   content: string;
@@ -723,10 +732,11 @@ export async function persistAndTruncateToolResult(
   content: string,
   config: Config,
   promptId?: string,
+  logPersisted = true,
 ): Promise<PersistResult> {
   const result = await persistToolResult(callId, toolName, content, config);
   try {
-    if (result.outputFile)
+    if (logPersisted && result.outputFile)
       logToolResultPersisted(
         config,
         new ToolResultPersistedEvent(promptId ?? '', {
@@ -804,6 +814,7 @@ async function persistToolResult(
       });
     }
 
+    recordCharge(config, outputFile, byteSize);
     return {
       content: buildStub(content, byteSize, outputFile),
       outputFile,
@@ -829,6 +840,7 @@ async function persistToolResult(
             path.resolve(fallback.outputFile),
           ),
         );
+        recordCharge(config, fallback.outputFile, byteSize);
         return {
           content: fallback.content,
           outputFile: fallback.outputFile,
@@ -853,16 +865,14 @@ async function persistToolResult(
  * under another name until the rewrite that replaces it is known to be durable.
  */
 export interface PersistedToolResultRelease {
-  /** The rewrite produced no file: the file comes back and is charged again. */
-  restore(): Promise<void>;
-  /** The rewrite replaced the file: it is deleted for good. */
+  /** The rewrite is durable: the parked file is deleted for good. */
   discard(): Promise<void>;
 }
 
 /**
  * Gives back the session budget a result file `persistToolResult` wrote and
  * moves the file aside, so a rewrite of the same call is charged once and can
- * take its name. Only a file in the directory it writes to, or one its failure
+ * take its name. The refund is at most what that file was charged. Only a file in the directory it writes to, or one its failure
  * fallback wrote into the shared temp directory, is touched. A file that cannot
  * be moved stays in place: the rewrite then replaces it or falls back to a new
  * name.
@@ -881,11 +891,14 @@ export async function releasePersistedToolResult(
     return undefined;
   let bytes = 0;
   let parked: string | undefined;
+  const charged = chargedBytes.get(config);
+  const key = path.resolve(file);
+  const recorded = charged?.get(key);
+  charged?.delete(key);
   try {
     const stat = await fs.lstat(file);
     // A shared directory's file may have been swapped for a larger one.
-    if (stat.isFile())
-      bytes = Math.min(stat.size, config.getToolResultBytesWritten());
+    if (stat.isFile()) bytes = Math.min(stat.size, recorded ?? 0);
     parked = `${file}.${crypto.randomBytes(4).toString('hex')}.released`;
     await fs.rename(file, parked);
   } catch (error) {
@@ -894,16 +907,6 @@ export async function releasePersistedToolResult(
   }
   config.trackToolResultBytes(-bytes);
   return {
-    restore: async () => {
-      if (parked) {
-        await fs
-          .rename(parked, file)
-          .catch((error) =>
-            debugLogger.warn(`Could not restore tool result ${file}:`, error),
-          );
-      }
-      config.trackToolResultBytes(bytes);
-    },
     discard: async () => {
       if (!parked) return;
       await fs

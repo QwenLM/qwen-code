@@ -43,6 +43,7 @@ import {
   type AgentLoopRound,
   type AgentLoopStopReason,
   type AgentLoopToolResult,
+  type ToolBatchResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import {
   createCancelledResponse,
@@ -838,7 +839,7 @@ export async function runAcpToolBatch(
       signal.aborted &&
       ordered.length === responses.length &&
       ordered.some(({ response }) => response.responsePartsWithoutHookContext)
-        ? await finalizeWithoutHookContext(config, ordered)
+        ? await finalizeWithoutHookContext(config, ordered, responses)
         : undefined;
     responses.forEach(({ callId, record }, index) => {
       if (preserved?.has(callId)) return;
@@ -869,11 +870,14 @@ export async function runAcpToolBatch(
 /**
  * Finalizes a batch again without its hook context. A call that went through
  * the scheduler's final budget restarts from the parts it had before it, so a
- * cut made because of a sibling's context is undone.
+ * cut made because of a sibling's context is undone. The files released are
+ * those the loop's own finalization left persisted, which include any the
+ * scheduler's pass wrote and any it added after the loop appended its notices.
  */
 function finalizeWithoutHookContext(
   config: Config,
   results: AgentLoopToolResult[],
+  responses: NonNullable<ToolBatchResult['responses']>,
 ): Promise<ToolResponseBudgetEntry[]> {
   return refinalizeWithoutHookContext(
     config,
@@ -889,11 +893,7 @@ function finalizeWithoutHookContext(
         artifacts: response.artifacts,
       };
     }),
-    results.map(({ response }) =>
-      response.responsePartsWithoutHookContext
-        ? response.persistedOutputFiles
-        : undefined,
-    ),
+    responses.map(({ persistedOutputFiles }) => persistedOutputFiles),
     new Map(results.map(({ request }) => [request.callId, request.prompt_id])),
   );
 }

@@ -273,6 +273,7 @@ describe('tool response finalization', () => {
       output,
       expect.anything(),
       undefined,
+      true,
     );
     const preview = result[0].responseParts[0].functionResponse?.response?.[
       'output'
@@ -485,6 +486,7 @@ describe('tool response finalization', () => {
       hookContext.slice(2),
       expect.anything(),
       'prompt-plan',
+      true,
     );
   });
 
@@ -767,6 +769,7 @@ describe('tool response finalization', () => {
       'a'.repeat(1000),
       expect.anything(),
       undefined,
+      true,
     );
     expect(persist).toHaveBeenNthCalledWith(
       2,
@@ -775,6 +778,7 @@ describe('tool response finalization', () => {
       'b'.repeat(1000),
       expect.anything(),
       undefined,
+      true,
     );
     expect(result[0].persistedOutputFiles).toEqual(['/tmp/duplicate-1.txt']);
     expect(result[1].persistedOutputFiles).toEqual(['/tmp/duplicate-2.txt']);
