@@ -1037,7 +1037,7 @@ describe('SessionOverviewPanel', () => {
   });
 
   it.each([4, 11])(
-    'ends rename and focuses the sort header with %i sessions',
+    'keeps the sort header focused after rename and a catalog update with %i sessions',
     async (count) => {
       connectionState.sessionId = 's0';
       window.localStorage.setItem(
@@ -1073,6 +1073,14 @@ describe('SessionOverviewPanel', () => {
       expect(document.activeElement).toBe(sortButton());
       expect(rowTitles().includes('Session 0')).toBe(count === 4);
       expect(workspaceActions.renameSession).not.toHaveBeenCalled();
+
+      sessionsState.sessions = [
+        ...sessionsState.sessions,
+        session('new-session', { displayName: 'New session' }),
+      ];
+      rerender();
+      expect(rowTitles()).toContain('New session');
+      expect(document.activeElement).toBe(sortButton());
     },
   );
 
