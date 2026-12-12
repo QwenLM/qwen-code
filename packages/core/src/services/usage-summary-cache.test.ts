@@ -248,6 +248,22 @@ describe.skipIf(!native)('native usage checkpoints', () => {
     expect(wire()).toContain('"st":"unchanged"');
     expect(open.mock.calls.some(([p]) => p === file)).toBe(false);
   });
+  it.each(['0', '9999'])(
+    'respects execution-ID mode changes at discovery threshold %s',
+    async (threshold) => {
+      vi.stubEnv('QWEN_USAGE_DISCOVERY_MIN_DIRS', threshold);
+      fs.writeFileSync(file, header + row('a', 10));
+      const full = await load(false);
+      expect(full[0]?.requestExecutionIds).toEqual(['a']);
+      _resetReplayCacheForTest();
+      const omitted = await load(true);
+      expect(omitted[0]?.models['m']?.totalTokens).toBe(11);
+      expect(omitted[0]?.requestExecutionIds).toBeUndefined();
+      expect(omitted[0]?.successfulRequestExecutionIds).toBeUndefined();
+      _resetReplayCacheForTest();
+      expect(await load(false)).toEqual(full);
+    },
+  );
   it('isolates returned replay rows on both cold and warm reads', async () => {
     fs.writeFileSync(file, header + row('a', 10));
     for (const n of [42, 84]) {

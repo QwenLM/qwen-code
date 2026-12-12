@@ -1940,6 +1940,8 @@ async function rebuildFromSessionJsonl(
           (cached.summarized?.sessionId !== undefined &&
             keepExecutionIdSessions.has(cached.summarized.sessionId));
         if (requireIds && cached.executionIdsOmitted === true) continue;
+        if (!requireIds && cached.rawRustData && !cached.executionIdsOmitted)
+          continue;
         const usedSupplemental =
           sinceMs !== undefined &&
           entry.mtimeMs < sinceMs &&
@@ -2362,7 +2364,9 @@ async function rebuildFromSessionJsonl(
         cached.excludedRequestIdsKey === excludedRequestIdsKey &&
         cached.futureOwnedRequestIdsKey ===
           cached.summarized?.futureOwnedRequestIdsKey &&
-        (!requireExecutionIds || cached.executionIdsOmitted !== true) &&
+        (requireExecutionIds
+          ? cached.executionIdsOmitted !== true
+          : !cached.rawRustData || cached.executionIdsOmitted === true) &&
         (!usedSupplementalExemption ||
           supplementalTranscriptPaths?.get(filePath) === cached.projectKey) &&
         (cached.beforeMs === beforeMs ||
