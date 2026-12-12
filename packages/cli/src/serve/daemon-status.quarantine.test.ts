@@ -68,6 +68,7 @@ function makeOptions(
         generation: 0,
         artifactLibrary: 0,
         hostedEvents: 0,
+        sessionSearch: 0,
         acpSse: 0,
         acpWs: 0,
         daemonLink: 0,

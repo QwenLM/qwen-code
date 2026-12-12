@@ -34,6 +34,8 @@ import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
+import { RU_PART3 } from './i18n-ru-part3';
+import { AR_INTERACTIVE_MESSAGES } from './i18n/ar-interactive';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -177,6 +179,34 @@ const OUTBOUND_CHANNEL_KEYS = [
 ].map((suffix) => `channels.${suffix}`);
 
 describe('web-shell i18n catalog', () => {
+  it('pluralises search progress totals in Russian and Arabic', () => {
+    const cases = [
+      [RU_PART3['sidebar.searchWorkspaceProgress'], 1, '1/1 рабочая область'],
+      [RU_PART3['sidebar.searchWorkspaceProgress'], 2, '1/2 рабочие области'],
+      [RU_PART3['sidebar.searchFileProgress'], 1, '1/1 файл'],
+      [RU_PART3['sidebar.searchFileProgress'], 2, '1/2 файла'],
+      [
+        AR_INTERACTIVE_MESSAGES['sidebar.searchWorkspaceProgress'],
+        1,
+        '1/1 مساحة عمل',
+      ],
+      [
+        AR_INTERACTIVE_MESSAGES['sidebar.searchWorkspaceProgress'],
+        2,
+        '1/2 مساحتا عمل',
+      ],
+      [AR_INTERACTIVE_MESSAGES['sidebar.searchFileProgress'], 1, '1/1 ملف'],
+      [AR_INTERACTIVE_MESSAGES['sidebar.searchFileProgress'], 2, '1/2 ملفين'],
+    ] as const;
+    for (const [message, total, expected] of cases) {
+      expect(typeof message).toBe('function');
+      expect(message({ completed: 1, scanned: 1, total })).toBe(expected);
+      expect(message({ completed: 1, scanned: 1, total: String(total) })).toBe(
+        expected,
+      );
+    }
+  });
+
   it.each([
     ['sessionsOverview.restoreWorktree', 'Восстановить снимок'],
     [
@@ -1657,8 +1687,11 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 16 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(16);
+    // Non-vacuity floor: all 17 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(17);
+    expect(getTranslator('en')('sessionWatch.needsHuman', { count: 2 })).toBe(
+      'Human 2',
+    );
     expect(
       getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
     ).toBe('1 unresolved review thread');

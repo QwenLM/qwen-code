@@ -483,16 +483,16 @@ export function registerWorkspaceDiagnosticStatusRoutes(
   });
 
   // GET /workspace/hooks — read-only hook configuration status.
-  app.get('/workspace/hooks', async (_req, res) => {
+  app.get('/workspace/hooks', async (req, res) => {
     try {
       const ctx = buildWorkspaceCtx('GET /workspace/hooks');
-      res
-        .status(200)
-        .json(
-          await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
-            workspace.getWorkspaceHooksStatus(ctx),
-          ),
-        );
+      res.status(200).json(
+        await runInCapturedGeneration(deps.captureGenerationAssertion, () =>
+          workspace.getWorkspaceHooksStatus(ctx, {
+            includeHealth: req.query['includeHealth'] === 'true',
+          }),
+        ),
+      );
     } catch (err) {
       sendBridgeError(res, err, { route: 'GET /workspace/hooks' });
     }
@@ -591,7 +591,9 @@ export function registerWorkspaceQualifiedDiagnosticStatusRoutes(
             break;
           case 'getWorkspaceHooksStatus':
             result = await runInRuntimeGeneration(runtime, () =>
-              runtime.workspaceService.getWorkspaceHooksStatus(ctx),
+              runtime.workspaceService.getWorkspaceHooksStatus(ctx, {
+                includeHealth: req.query['includeHealth'] === 'true',
+              }),
             );
             break;
           default:
