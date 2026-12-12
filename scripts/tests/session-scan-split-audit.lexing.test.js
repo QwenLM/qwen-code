@@ -486,6 +486,61 @@ describe('session-scan split audit lexing', () => {
     ).toThrow(/attribute .* never closes its bracket/);
   });
 
+  it('reports a body swap when a multiline function close has a comment', () => {
+    // Masking preserves columns, so the comment leaves trailing spaces.
+    const baseline = [
+      'fn f() -> usize {',
+      '    #[cfg(unix)]',
+      '    let v = 1;',
+      '    #[cfg(windows)]',
+      '    let v = 2;',
+      '    v',
+      '} // note',
+    ];
+    const swapped = baseline
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, swapped)).toEqual([
+      'fn-body: f @ s.rs:1 differs',
+    ]);
+  });
+
+  it('keeps balanced signature blocks nested across signature lines', () => {
+    const baseline = [
+      'fn f() -> [u8;',
+      '    { 1 }',
+      '] {',
+      '    #[cfg(unix)]',
+      '    let v = [1];',
+      '    #[cfg(windows)]',
+      '    let v = [2];',
+      '    v',
+      '}',
+    ];
+    const swapped = baseline
+      .join('\n')
+      .replace('#[cfg(unix)]', '#[cfg(__T__)]')
+      .replace('#[cfg(windows)]', '#[cfg(unix)]')
+      .replace('#[cfg(__T__)]', '#[cfg(windows)]')
+      .split('\n');
+    expect(findings(baseline, baseline)).toEqual([]);
+    expect(findings(baseline, swapped)).toEqual([
+      'fn-body: f @ s.rs:1 differs',
+    ]);
+  });
+
+  it('fails closed on an unterminated function signature or body', () => {
+    for (const lines of [['fn f('], ['fn f() {', '    1']]) {
+      expect(() => findings(lines, lines)).toThrow(
+        /function f is still open at end of file/,
+      );
+    }
+  });
+
   it('fails closed on a container left open at end of file', () => {
     expect(() => keys(['struct S {', '    a: u32,'], [])).toThrow(
       /declaration struct S is still open at end of file/,

@@ -624,25 +624,35 @@ function fnBodies(lines) {
     if (!opensHere) {
       let k = i;
       let sawSemi = sig.top.semi !== null;
-      while (!sawSemi && k + 1 < lines.length) {
+      let base = sig;
+      while (!sawSemi && k < lines.length) {
         k++;
-        const s = scanCodeLine(code[k]);
+        if (k >= lines.length) break;
+        const s = scanCodeLine(code[k], base);
         if (s.top.brace !== null) break;
         if (s.top.semi !== null) sawSemi = true;
+        base = {
+          braces: base.braces + s.braces,
+          parens: base.parens + s.parens,
+          angleBrackets: base.angleBrackets + s.angleBrackets,
+          squareBrackets: base.squareBrackets + s.squareBrackets,
+        };
       }
       if (sawSemi && (k === i || scanCodeLine(code[k]).braces <= 0)) {
         i = k;
         continue;
       }
-      if (k >= lines.length) continue;
+      if (k >= lines.length)
+        throw new Error(`function ${m[2]} is still open at end of file`);
       j = k;
       bal = scanCodeLine(code[j]).braces;
     }
     if (bal > 0) {
       const close = m[1] + '}';
       j = (opensHere ? i : j) + 1;
-      while (j < lines.length && code[j] !== close) j++;
-      if (j >= lines.length) continue;
+      while (j < lines.length && code[j].trimEnd() !== close) j++;
+      if (j >= lines.length)
+        throw new Error(`function ${m[2]} is still open at end of file`);
     }
     const body = lines.slice(i, j + 1).map(norm);
     const arr = out.get(m[2]) ?? [];
