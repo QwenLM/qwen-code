@@ -399,4 +399,101 @@ describe('WorkspaceSelector mobile sheet edge cases', () => {
     expect(search.className).not.toContain('h-11');
     expect(search.getAttribute('enterkeyhint')).toBeNull();
   });
+
+  it('keeps the sheet open on Shadow DOM trigger focusin / secondary pointerdown and toggles closed on click', async () => {
+    mockCoarseSheetMedia();
+    const shadowHost = document.createElement('div');
+    document.body.appendChild(shadowHost);
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const appMount = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    shadowRoot.appendChild(appMount);
+    shadowRoot.appendChild(portalRoot);
+    const shadowReactRoot = createRoot(appMount);
+    try {
+      await act(async () => {
+        shadowReactRoot.render(
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <I18nProvider language="en">
+              <WorkspaceSelector
+                workspaces={[
+                  {
+                    id: 'a',
+                    cwd: '/a',
+                    label: 'a',
+                    primary: true,
+                    trusted: true,
+                  },
+                  {
+                    id: 'b',
+                    cwd: '/b',
+                    label: 'b',
+                    primary: false,
+                    trusted: true,
+                  },
+                ]}
+                onSelectWorkspace={vi.fn()}
+                onCreateScratch={vi.fn()}
+                onOpenExistingFolder={vi.fn()}
+              />
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+      const trigger = appMount.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => {
+        trigger.click();
+      });
+      // Radix DismissableLayer attaches its document pointerdown listener in
+      // a setTimeout(0) macrotask scheduled inside useEffect after commit;
+      // yield in a separate act() so the outside-dismiss listener is armed.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // 1) Keyboard focus returning to the trigger inside a Shadow DOM host
+      // (without a preceding pointerdown) retargets event.target to shadowHost;
+      // onFocusOutside must match via composedPath() and prevent dismissal.
+      await act(async () => {
+        trigger.focus();
+        trigger.dispatchEvent(
+          new FocusEvent('focusin', { bubbles: true, composed: true }),
+        );
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // 2) Secondary-button pointerdown bypasses Radix's button===0 deferral
+      // and fires onPointerDownOutside synchronously; composedPath() must keep
+      // the sheet open instead of dismissing on the trigger itself.
+      await act(async () => {
+        trigger.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            button: 2,
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-workspace-sheet]'),
+      ).not.toBeNull();
+
+      // 3) Primary click on the trigger still toggles the sheet closed cleanly.
+      await act(async () => {
+        trigger.click();
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    } finally {
+      await act(async () => shadowReactRoot.unmount());
+      shadowHost.remove();
+    }
+  });
 });

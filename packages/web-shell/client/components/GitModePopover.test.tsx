@@ -13,6 +13,7 @@ import type { DaemonWorkspaceGitStatus } from '@qwen-code/sdk/daemon';
 import postcss from 'postcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
+import { WebShellPortalRootContext } from '../portalRoot';
 import {
   MODEL_SHEET_QUERY,
   TOUCH_COMPOSER_QUERY,
@@ -719,5 +720,81 @@ describe('GitModePopover mobile bottom sheet and branch input attributes', () =>
     expect(sheetSizingAts).toEqual(
       sheetSizingAts.map(() => '@media (hover: none) and (pointer: coarse)'),
     );
+  });
+
+  it('keeps the sheet open on Shadow DOM trigger focusin / secondary pointerdown and toggles closed on click', async () => {
+    mockMobileSheetMedia();
+    const shadowHost = document.createElement('div');
+    document.body.appendChild(shadowHost);
+    const shadowRoot = shadowHost.attachShadow({ mode: 'open' });
+    const appMount = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    shadowRoot.appendChild(appMount);
+    shadowRoot.appendChild(portalRoot);
+    const shadowReactRoot = createRoot(appMount);
+    try {
+      await act(async () => {
+        shadowReactRoot.render(
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <I18nProvider language="en">
+              <GitModePopover
+                branch="main"
+                intent={{ mode: 'current' }}
+                onIntentChange={vi.fn()}
+              />
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+      const trigger = appMount.querySelector<HTMLButtonElement>(
+        '[data-testid="git-mode-chip"]',
+      )!;
+      await act(async () => {
+        trigger.click();
+      });
+      // Radix DismissableLayer attaches its document pointerdown listener in
+      // a setTimeout(0) macrotask scheduled inside useEffect after commit;
+      // yield in a separate act() so the outside-dismiss listener is armed.
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-git-mode-sheet]'),
+      ).not.toBeNull();
+
+      await act(async () => {
+        trigger.focus();
+        trigger.dispatchEvent(
+          new FocusEvent('focusin', { bubbles: true, composed: true }),
+        );
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-git-mode-sheet]'),
+      ).not.toBeNull();
+
+      await act(async () => {
+        trigger.dispatchEvent(
+          new MouseEvent('pointerdown', {
+            button: 2,
+            bubbles: true,
+            composed: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-git-mode-sheet]'),
+      ).not.toBeNull();
+
+      await act(async () => {
+        trigger.click();
+      });
+      expect(
+        portalRoot.querySelector('[data-web-shell-git-mode-sheet]'),
+      ).toBeNull();
+    } finally {
+      await act(async () => shadowReactRoot.unmount());
+      shadowHost.remove();
+    }
   });
 });

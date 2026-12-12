@@ -838,12 +838,13 @@ describe('ChatEditor mobile sheet and context placement', () => {
       composerCoreState.focus.mockClear();
       await act(async () => {
         secondOption.click();
-        await new Promise((resolve) => setTimeout(resolve, 0));
       });
       expect(onSelectMode).toHaveBeenCalledWith('auto-edit');
       expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
-      expect(composerCoreState.focus).toHaveBeenCalled();
-      expect(document.activeElement).toBe(composerTarget);
+      await vi.waitFor(() => {
+        expect(composerCoreState.focus).toHaveBeenCalled();
+        expect(document.activeElement).toBe(composerTarget);
+      });
     } finally {
       composerTarget.remove();
       restoreMedia();

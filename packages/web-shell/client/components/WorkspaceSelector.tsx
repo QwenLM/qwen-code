@@ -249,7 +249,10 @@ export function WorkspaceSelector({
   const showSearch = selectableTotal >= WORKSPACE_SHEET_SEARCH_THRESHOLD;
 
   useEffect(() => {
-    if (!menuOpen) setSearchQuery('');
+    if (!menuOpen) {
+      setSearchQuery('');
+      switchingToSiblingRef.current = false;
+    }
   }, [menuOpen]);
 
   useEffect(() => {
@@ -446,7 +449,10 @@ export function WorkspaceSelector({
                 target instanceof Node &&
                 triggerRef.current?.contains(target)
               ) {
+                // Prevent Shadow DOM retargeting from dismissing on pointerdown
+                // and immediately reopening on click when toggling via trigger.
                 switchingToSiblingRef.current = false;
+                event.preventDefault();
                 return;
               }
               pointerDismissedRef.current = true;
@@ -466,11 +472,19 @@ export function WorkspaceSelector({
               }
             }}
             onFocusOutside={(event) => {
-              if (!switchingToSiblingRef.current) return;
-              switchingToSiblingRef.current = false;
               const target =
                 (event.detail?.originalEvent?.composedPath?.()[0] ??
                   event.target) as EventTarget | null;
+              if (
+                target instanceof Node &&
+                triggerRef.current?.contains(target)
+              ) {
+                switchingToSiblingRef.current = false;
+                event.preventDefault();
+                return;
+              }
+              if (!switchingToSiblingRef.current) return;
+              switchingToSiblingRef.current = false;
               const targetElement =
                 target instanceof Element
                   ? target

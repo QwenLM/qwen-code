@@ -3610,6 +3610,7 @@ export const ChatEditor = memo(
             <button
               type="button"
               className={styles.gitBranchChipButton}
+              data-web-shell-context-picker-trigger
               aria-label={gitBranchAriaLabel(gitBranch, gitStatus, t)}
               {...touchDownGuard}
             >

@@ -26491,6 +26491,7 @@ export function App({
       headerWorkspaceMenuRenderable);
   useEffect(() => {
     setActiveContextMenu(null);
+    setGitModeDraft({ selectedMode: 'current', branchName: '' });
   }, [connection.sessionId, activeWorkspaceCwd, effectiveSessionContext?.kind]);
   useEffect(() => {
     if (

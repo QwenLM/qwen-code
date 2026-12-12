@@ -182,6 +182,10 @@ export function GitModePopover({
   const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
 
   useEffect(() => {
+    if (!open) switchingToSiblingRef.current = false;
+  }, [open]);
+
+  useEffect(() => {
     if (!mobileSheet || !open) return;
     queueMicrotask(() => {
       const body = sheetBodyRef.current;
@@ -519,7 +523,13 @@ export function GitModePopover({
                 target instanceof Node &&
                 triggerRef.current?.contains(target)
               ) {
+                // Radix's own trigger check compares event.target, which is
+                // retargeted to the shadow host inside a Shadow DOM portal.
+                // Prevent outside dismissal here so clicking the trigger itself
+                // cleanly toggles closed instead of closing on pointerdown and
+                // immediately reopening on click.
                 switchingToSiblingRef.current = false;
+                event.preventDefault();
                 return;
               }
               pointerDismissedRef.current = true;
@@ -539,11 +549,19 @@ export function GitModePopover({
               }
             }}
             onFocusOutside={(event) => {
-              if (!switchingToSiblingRef.current) return;
-              switchingToSiblingRef.current = false;
               const target =
                 (event.detail?.originalEvent?.composedPath?.()[0] ??
                   event.target) as EventTarget | null;
+              if (
+                target instanceof Node &&
+                triggerRef.current?.contains(target)
+              ) {
+                switchingToSiblingRef.current = false;
+                event.preventDefault();
+                return;
+              }
+              if (!switchingToSiblingRef.current) return;
+              switchingToSiblingRef.current = false;
               const targetElement =
                 target instanceof Element
                   ? target
