@@ -703,6 +703,35 @@ describe('cleanupStaleAgentWorktrees', () => {
       fs.access(path.join(externalDir, 'outside.bin')),
     ).resolves.toBeUndefined();
   });
+  it('preserves live workspaces without exempting their stale siblings', async () => {
+    const liveRoot = await createAgentWorktree('agent-aabbccd');
+    const staleRoot = await createAgentWorktree('agent-aabbccf');
+    await agePastCutoff(liveRoot);
+    await agePastCutoff(staleRoot);
+    await expect(worktreeHasWork(liveRoot)).resolves.toBe(false);
+    await expect(worktreeHasWork(staleRoot)).resolves.toBe(false);
+    const protectedWorkspaceCwds = [
+      repoRoot,
+      path.join(liveRoot, 'packages', 'cli'),
+    ];
+
+    const protectedResult = await cleanupStaleAgentWorktreesWithStats(
+      repoRoot,
+      {
+        protectedWorkspaceCwds,
+      },
+    );
+    expect(protectedResult.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).resolves.toMatchObject({
+      isDirectory: expect.any(Function),
+    });
+    await expect(fs.stat(staleRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    const unprotectedResult =
+      await cleanupStaleAgentWorktreesWithStats(repoRoot);
+    expect(unprotectedResult.removed).toBe(1);
+    await expect(fs.stat(liveRoot)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
 });
 
 describe('worktreeHasWork', () => {

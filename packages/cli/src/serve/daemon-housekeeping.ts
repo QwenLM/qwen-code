@@ -313,14 +313,14 @@ async function collectRuntimeContext(
   const runtimeBaseDirs = new Set<string>([Storage.getRuntimeBaseDir()]);
   let sessionEnumerationComplete = true;
 
-  // listAll() only yields 'active' runtimes, but a draining or transitioning
-  // entry still owns live, resumable sessions. Enumerating no sessions from it
-  // would leave the exclusion set silently incomplete, so fail closed instead:
-  // the three session-scoped categories are skipped and no marker is stamped.
+  // listAll() only yields active runtimes. Any other registered entry may
+  // still own live sessions (including a blocked entry's retained runtime),
+  // so treat its session enumeration as incomplete rather than sweeping with
+  // partial protection.
   for (const entry of workspaceRegistry.listAllEntries?.() ?? []) {
-    if (entry.state === 'draining' || entry.state === 'transitioning') {
+    workspaceCwds.add(entry.workspaceCwd);
+    if (entry.state !== 'active') {
       sessionEnumerationComplete = false;
-      break;
     }
   }
 
@@ -405,6 +405,7 @@ export function createDaemonHousekeepingController(
   let cachedSettings:
     | { value: ResolvedDaemonCleanupSettings; readAtMs: number }
     | undefined;
+  let warnedIncompleteSessionEnumeration = false;
 
   const getCachedSettings = (
     forceFresh = false,
@@ -433,6 +434,17 @@ export function createDaemonHousekeepingController(
       options.workspaceRegistry,
       options.isPrimaryWorkspaceTrusted,
     );
+    if (
+      !ctx.sessionEnumerationComplete &&
+      !warnedIncompleteSessionEnumeration
+    ) {
+      debugLogger.warn(
+        'session_enumeration_unavailable: deferring file-history, debug-logs and subagents until every workspace and writer lock can be inspected',
+      );
+      warnedIncompleteSessionEnumeration = true;
+    } else if (ctx.sessionEnumerationComplete) {
+      warnedIncompleteSessionEnumeration = false;
+    }
     const cutoffDate = getCutoffDate(settings.cleanupPeriodDays, nowFn());
     const reports: DaemonCleanupCategoryReport[] = [];
 
@@ -633,6 +645,7 @@ export function createDaemonHousekeepingController(
                     worktreeRoot,
                     dryRun,
                     measureBytes: true,
+                    protectedWorkspaceCwds: [...ctx.workspaceCwds],
                   },
                 );
                 removed += stats.removed;

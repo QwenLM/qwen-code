@@ -666,6 +666,15 @@ const ORPHAN_STAGING_RE = /^\.(.+)-([1-9]\d*)-[A-Za-z0-9]{6}$/;
 const LEASE_FILE_RE = /^([1-9]\d*)(?:-[0-9a-f]{8})?\.json$/;
 const LEASES_DIR_NAME = 'leases';
 
+// Shared only by the same version's short lease-publication and prune phases.
+// proper-lockfile appends its own .lock suffix to this key.
+function managedNpmVersionPruneLockPath(
+  launcherRoot: string,
+  version: string,
+): string {
+  return path.join(launcherRoot, LEASES_DIR_NAME, `.prune-${version}`);
+}
+
 export interface ManagedNpmVersionLease {
   leasePath: string;
   version: string;
@@ -924,6 +933,7 @@ export async function acquireManagedNpmVersionLease(
   const leasesDir = path.join(launcherRoot, LEASES_DIR_NAME);
   let leasePath = '';
   let tmpPath = '';
+  let releaseLeaseCreationLock: (() => Promise<void>) | undefined;
   const pidNs = readPidNamespaceId();
   const procStart = readProcStartToken(pid);
   if (process.platform === 'linux' && (pidNs === null || procStart === null)) {
@@ -933,6 +943,25 @@ export async function acquireManagedNpmVersionLease(
   try {
     await fsPromises.mkdir(launcherRoot, { recursive: true, mode: 0o700 });
     const realLauncherRoot = await fsPromises.realpath(launcherRoot);
+    const versionDir = path.join(realLauncherRoot, 'versions', pin.version);
+    let observedVersionDir:
+      | { realPath: string; dev: bigint; ino: bigint }
+      | undefined;
+    try {
+      const stat = await fsPromises.lstat(versionDir, { bigint: true });
+      if (stat.isDirectory() && !stat.isSymbolicLink()) {
+        const realVersionDir = await fsPromises.realpath(versionDir);
+        if (isStrictlyWithin(realLauncherRoot, realVersionDir)) {
+          observedVersionDir = {
+            realPath: realVersionDir,
+            dev: stat.dev,
+            ino: stat.ino,
+          };
+        }
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return null;
+    }
     try {
       const existing = await fsPromises.lstat(leasesDir);
       if (!existing.isDirectory() || existing.isSymbolicLink()) {
@@ -972,6 +1001,39 @@ export async function acquireManagedNpmVersionLease(
       startedAt: new Date().toISOString(),
     });
     await fsPromises.writeFile(tmpPath, payload, { mode: 0o600 });
+    // This is a same-version lock, so unrelated versions can still start or
+    // be pruned concurrently. Do not substitute the launcher-wide active lock.
+    releaseLeaseCreationLock = await lockfile.lock(
+      managedNpmVersionPruneLockPath(realLauncherRoot, pin.version),
+      {
+        realpath: false,
+        stale: 30_000,
+        retries: { retries: 3, minTimeout: 20, maxTimeout: 100 },
+        onCompromised: (error) => {
+          debugLogger.warn(
+            'Managed npm lease creation lock compromised:',
+            error,
+          );
+        },
+      },
+    );
+    // A directory observed before preparation must still be the same object
+    // when shared exclusion is acquired and the lease is about to publish.
+    if (observedVersionDir) {
+      const stat = await fsPromises.lstat(versionDir, { bigint: true });
+      const realVersionDir = await fsPromises.realpath(versionDir);
+      if (
+        !stat.isDirectory() ||
+        stat.isSymbolicLink() ||
+        realVersionDir !== observedVersionDir.realPath ||
+        stat.dev !== observedVersionDir.dev ||
+        stat.ino !== observedVersionDir.ino
+      ) {
+        throw new Error(
+          'Managed version directory changed before lease publication',
+        );
+      }
+    }
     if (target.replaceOwned) {
       await fsPromises.rename(tmpPath, leasePath);
     } else {
@@ -994,6 +1056,15 @@ export async function acquireManagedNpmVersionLease(
     }
     debugLogger.debug(`Failed to write managed npm version lease:`, error);
     return null;
+  } finally {
+    if (releaseLeaseCreationLock) {
+      await releaseLeaseCreationLock().catch((error) => {
+        debugLogger.warn(
+          'Failed to release managed npm lease creation lock:',
+          error,
+        );
+      });
+    }
   }
 
   let released = false;
@@ -1503,33 +1574,83 @@ export async function pruneManagedNpmUpdateVersions(
         try {
           const bytes = await measurePathBytes(realVersionDir);
           if (!dryRun) {
-            const [freshActive, freshLeases] = await Promise.all([
-              readActiveVersionForPrune(activeFile),
-              readActiveLeasesForPrune(realLauncherRoot, false),
-            ]);
-            if (
-              freshActive.status === 'unreadable' ||
-              freshLeases.status === 'unreadable' ||
-              lockCompromised
-            ) {
-              debugLogger.warn(
-                `Stopping managed npm update prune for ${launcherEntry.name}: protection state unavailable before removing ${version}`,
-              );
-              break;
-            }
-            if (
-              (freshActive.status === 'active' &&
-                freshActive.version === version) ||
-              freshLeases.versions.includes(version)
-            ) {
-              protectedVersions.add(version);
+            const leasesDir = path.join(realLauncherRoot, LEASES_DIR_NAME);
+            await fsPromises.mkdir(leasesDir, { recursive: true, mode: 0o700 });
+            const realLeasesDir = await fsPromises.realpath(leasesDir);
+            if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {
               result.kept++;
               continue;
             }
-            await fs.promises.rm(realVersionDir, {
-              recursive: true,
-              force: true,
-            });
+            let releaseVersionPruneLock: (() => Promise<void>) | undefined;
+            try {
+              releaseVersionPruneLock = await lockfile.lock(
+                managedNpmVersionPruneLockPath(realLauncherRoot, version),
+                {
+                  realpath: false,
+                  stale: 30_000,
+                  retries: { retries: 3, minTimeout: 20, maxTimeout: 100 },
+                  onCompromised: (error) => {
+                    lockCompromised = true;
+                    debugLogger.warn(
+                      `Managed npm prune lock for ${version} compromised:`,
+                      error,
+                    );
+                  },
+                },
+              );
+            } catch (error) {
+              if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+                debugLogger.debug(
+                  `Deferring managed npm update prune for ${version}: version lock is held`,
+                );
+                result.kept++;
+                continue;
+              }
+              debugLogger.warn(
+                `Failed to acquire prune lock for ${version}:`,
+                error,
+              );
+              result.errors++;
+              continue;
+            }
+            try {
+              const [freshActive, freshLeases] = await Promise.all([
+                readActiveVersionForPrune(activeFile),
+                readActiveLeasesForPrune(realLauncherRoot, false),
+              ]);
+              if (
+                freshActive.status === 'unreadable' ||
+                freshLeases.status === 'unreadable' ||
+                lockCompromised
+              ) {
+                debugLogger.warn(
+                  `Stopping managed npm update prune for ${launcherEntry.name}: protection state unavailable before removing ${version}`,
+                );
+                break;
+              }
+              if (
+                (freshActive.status === 'active' &&
+                  freshActive.version === version) ||
+                freshLeases.versions.includes(version)
+              ) {
+                protectedVersions.add(version);
+                result.kept++;
+                continue;
+              }
+              await fs.promises.rm(realVersionDir, {
+                recursive: true,
+                force: true,
+              });
+            } finally {
+              if (releaseVersionPruneLock) {
+                await releaseVersionPruneLock().catch((error) => {
+                  debugLogger.warn(
+                    `Failed to release prune lock for ${version}:`,
+                    error,
+                  );
+                });
+              }
+            }
           }
           result.removed++;
           result.reclaimedBytes += bytes;

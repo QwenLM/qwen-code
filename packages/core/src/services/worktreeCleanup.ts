@@ -61,6 +61,8 @@ export interface StaleAgentWorktreeCleanupOptions {
   dryRun?: boolean;
   /** Measure reclaimed (or reclaimable in dry-run) bytes without following symlinks. */
   measureBytes?: boolean;
+  /** Registered live workspace cwd; exact root or a descendant cwd is excluded. */
+  protectedWorkspaceCwds?: readonly string[];
 }
 
 export interface StaleAgentWorktreeCleanupResult {
@@ -188,6 +190,18 @@ export async function cleanupStaleAgentWorktreesWithStats(
     return { removed: 0, reclaimedBytes: 0 };
   }
 
+  const protectedWorkspaceCwds = new Set(
+    await Promise.all(
+      (options.protectedWorkspaceCwds ?? []).map(async (cwd) => {
+        try {
+          return await fs.realpath(cwd);
+        } catch {
+          return path.resolve(cwd);
+        }
+      }),
+    ),
+  );
+
   let removed = 0;
   let reclaimedBytes = 0;
   for (const entry of entries) {
@@ -197,9 +211,11 @@ export async function cleanupStaleAgentWorktreesWithStats(
     const worktreePath = path.join(worktreesDir, entry.name);
 
     let mtimeMs: number;
+    let resolvedWorktreePath: string;
     try {
       const stats = await fs.stat(worktreePath);
       mtimeMs = stats.mtimeMs;
+      resolvedWorktreePath = await fs.realpath(worktreePath);
     } catch (error) {
       // Permission error / unmounted FS / EIO → skip this entry but
       // log so an operator can correlate accumulating disk usage with
@@ -213,6 +229,17 @@ export async function cleanupStaleAgentWorktreesWithStats(
       }
       continue;
     }
+    // Protect a live workspace itself or a cwd inside it, not every worktree
+    // under its parent repository. Each registered workspace is independent.
+    const isProtected = [...protectedWorkspaceCwds].some((cwd) => {
+      const relative = path.relative(resolvedWorktreePath, cwd);
+      return (
+        relative !== '..' &&
+        !relative.startsWith(`..${path.sep}`) &&
+        !path.isAbsolute(relative)
+      );
+    });
+    if (isProtected) continue;
     if (mtimeMs >= cutoffDate) continue;
 
     // Fail-closed: any sign of in-progress work or unmerged commits → keep.

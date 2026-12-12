@@ -25,6 +25,24 @@ import type {
   WorkspaceRuntime,
 } from './workspace-registry.js';
 
+const warningSpy = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/debugLogger.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/debugLogger.js')
+      >();
+    return {
+      ...actual,
+      createDebugLogger: (tag?: string) => ({
+        ...actual.createDebugLogger(tag),
+        warn: warningSpy.warn,
+      }),
+    };
+  },
+);
+
 const DAY_MS = 24 * 60 * 60 * 1000;
 const UUID_OLD = '11111111-1111-4111-8111-111111111111';
 const UUID_ACTIVE = '22222222-2222-4222-8222-222222222222';
@@ -73,6 +91,7 @@ describe('createDaemonHousekeepingController', () => {
   const oldDate = new Date(nowMs - 40 * DAY_MS);
 
   beforeEach(() => {
+    warningSpy.warn.mockClear();
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-hk-'));
     qwenHome = path.join(rootDir, 'qwen-home');
     wsPrimary = path.join(rootDir, 'ws-primary');
@@ -874,7 +893,7 @@ describe('createDaemonHousekeepingController', () => {
     await b.stop();
   });
 
-  it.each(['draining', 'transitioning'] as const)(
+  it.each(['draining', 'transitioning', 'blocked'] as const)(
     'skips session-scoped sweeps when any workspace entry is %s (R3-1)',
     async (state) => {
       populateFixtures();
@@ -915,6 +934,52 @@ describe('createDaemonHousekeepingController', () => {
       await controller.stop();
     },
   );
+
+  it('warns once when session enumeration is blocked and after each recovery', async () => {
+    const registry = makeFakeRegistry([
+      {
+        cwd: wsSecondary,
+        primary: false,
+        trusted: false,
+        activeSessionIds: [],
+        runtimeBaseDir: qwenHome,
+      },
+    ]);
+    const runtime = registry.list()[0]!;
+    let state: 'active' | 'blocked' = 'blocked';
+    const changingRegistry = {
+      ...registry,
+      listAll: () => (state === 'active' ? [runtime] : []),
+      listAllEntries: () => [
+        {
+          workspaceId: 'changing',
+          workspaceCwd: wsSecondary,
+          state,
+        },
+      ],
+    } as unknown as WorkspaceRegistry;
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: changingRegistry,
+      isPrimaryWorkspaceTrusted: () => true,
+    });
+
+    const warnings = () =>
+      warningSpy.warn.mock.calls.filter(([message]) =>
+        String(message).includes('session_enumeration_unavailable'),
+      );
+    for (let pass = 0; pass < 2; pass++) {
+      await controller.runCleanup({ dryRun: true });
+    }
+    expect(warnings()).toHaveLength(1);
+
+    state = 'active';
+    await controller.runCleanup({ dryRun: true });
+    state = 'blocked';
+    await controller.runCleanup({ dryRun: true });
+    expect(warnings()).toHaveLength(2);
+    await controller.stop();
+  });
 
   it('does not stamp the marker when the projects root cannot be enumerated (R3-7)', async () => {
     const projectsDir = Storage.getProjectsDir();
