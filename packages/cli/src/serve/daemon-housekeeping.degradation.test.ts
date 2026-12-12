@@ -608,7 +608,9 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
             // A fixed sessionId reachable through a spread is a leak the
             // collector cannot see. Only a NON-stem literal counts: a valid
             // UUID is swept normally, so flagging it would be a false alarm.
-            const flagsFixedSessionId = (obj: ts.ObjectLiteralExpression) => {
+            const flagsFixedSessionId = (
+              obj: ts.ObjectLiteralExpression,
+            ): string | undefined => {
               for (const p of obj.properties) {
                 if (!ts.isPropertyAssignment(p)) continue;
                 const pn = ts.isIdentifier(p.name)
@@ -619,10 +621,10 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
                 if (pn !== 'sessionId') continue;
                 const v = literal(p.initializer);
                 if (v !== undefined && !isHousekeepingDebugLogSessionStem(v)) {
-                  return true;
+                  return v;
                 }
               }
-              return false;
+              return undefined;
             };
             const declarationsOf = (name: string): ts.VariableDeclaration[] => {
               const found: ts.VariableDeclaration[] = [];
@@ -670,19 +672,26 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
                     : [{ expr: spreadExpr, label: 'inline-spread' }];
                 for (const { expr: source, label } of sources) {
                   if (ts.isObjectLiteralExpression(source)) {
-                    if (flagsFixedSessionId(source)) {
-                      violations.add(`${file}:${label}`);
+                    const stem = flagsFixedSessionId(source);
+                    if (stem !== undefined) {
+                      // Carry the stem so a fixture can bind a label to the
+                      // exact payload that produced it; a label alone could be
+                      // satisfied by inspecting the same branch twice.
+                      violations.add(`${file}:${label}:${stem}`);
                     }
                     continue;
                   }
                   if (!ts.isIdentifier(source)) continue;
                   for (const decl of declarationsOf(source.text)) {
                     if (
-                      decl.initializer &&
-                      ts.isObjectLiteralExpression(decl.initializer) &&
-                      flagsFixedSessionId(decl.initializer)
+                      !decl.initializer ||
+                      !ts.isObjectLiteralExpression(decl.initializer)
                     ) {
-                      violations.add(`${file}:${source.text}`);
+                      continue;
+                    }
+                    const stem = flagsFixedSessionId(decl.initializer);
+                    if (stem !== undefined) {
+                      violations.add(`${file}:${source.text}:${stem}`);
                     }
                   }
                 }
@@ -814,6 +823,15 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
         // quoted-key case above goes through a different branch).
         "const QUOTED_SRC = { 'sessionId': 'quoted-spread-stem' };",
         'new Config({ ...QUOTED_SRC })',
+        // Non-conditional inline object spread: a distinct arm from the
+        // conditional one, and the only user of the plain inline label.
+        "new Config({ ...{ sessionId: 'plain-inline-stem' } })",
+        // Parenthesised BRANCH payload, so unwrap is exercised on a branch
+        // and not only on the spread expression itself.
+        "new Config({ ...(1 ? ({ sessionId: 'paren-branch-stem' }) : {}) })",
+        // Declaration AFTER the spread: resolution is not forward-only.
+        'new Config({ ...LATE_SRC })',
+        "const LATE_SRC = { sessionId: 'late-decl-stem' };",
         // A valid UUID spread is NOT a violation: it is swept normally.
         "const UUID_SRC = { sessionId: '11111111-1111-4111-8111-111111111111' };",
         'new Config({ ...UUID_SRC })',
@@ -830,27 +848,53 @@ describe('daemon-housekeeping canonical-path degradation and debug stems', () =>
     const fixtureStems = new Set<string>();
     const fixtureViolations = new Set<string>();
     walk(fixtureDir, fixtureStems, fixtureViolations);
-    // Positive control for the premise mechanism itself: the fixture spreads a
-    // fixed stem into a Config literal, so the collector MUST record it. Without
-    // this the premise assertion could be deleted and every arm would stay green.
+    // Positive control for the RECORDING MECHANISM: the fixture spreads a fixed
+    // stem into a Config literal, so the scanner MUST record it. Without this the
+    // recording statements could be deleted and every arm would stay green. (The
+    // presence of the corpus assertion itself is not self-testable.)
     expect(fixtureViolations.size).toBeGreaterThan(0);
-    expect([...fixtureViolations].some((v) => v.endsWith(':SPREAD_SRC'))).toBe(
-      true,
-    );
     expect(
-      [...fixtureViolations].some((v) => v.endsWith(':nestedSpread')),
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':SPREAD_SRC:spread-carried-stem'),
+      ),
     ).toBe(true);
     expect(
-      [...fixtureViolations].some((v) => v.endsWith(':inline-spread-true')),
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':nestedSpread:nested-spread-stem'),
+      ),
     ).toBe(true);
     expect(
-      [...fixtureViolations].some((v) => v.endsWith(':inline-spread-false')),
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':inline-spread-true:inline-spread-stem'),
+      ),
     ).toBe(true);
-    expect([...fixtureViolations].some((v) => v.endsWith(':QUOTED_SRC'))).toBe(
-      true,
-    );
+    expect(
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':inline-spread-false:else-spread-stem'),
+      ),
+    ).toBe(true);
+    expect(
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':QUOTED_SRC:quoted-spread-stem'),
+      ),
+    ).toBe(true);
+    expect(
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':inline-spread:plain-inline-stem'),
+      ),
+    ).toBe(true);
+    expect(
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':inline-spread-true:paren-branch-stem'),
+      ),
+    ).toBe(true);
+    expect(
+      [...fixtureViolations].some((v) =>
+        v.endsWith(':LATE_SRC:late-decl-stem'),
+      ),
+    ).toBe(true);
     // A valid UUID is swept normally, so it must not be flagged.
-    expect([...fixtureViolations].some((v) => v.endsWith(':UUID_SRC'))).toBe(
+    expect([...fixtureViolations].some((v) => v.includes(':UUID_SRC:'))).toBe(
       false,
     );
     expect(fixtureStems.has('type-arg-stem')).toBe(true);
