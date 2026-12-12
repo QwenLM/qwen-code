@@ -59,6 +59,7 @@ import {
 import {
   createWorktreeSessionMarkerExclusive,
   GitWorktreeService,
+  WorktreeMarkerCommittedError,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { getHeadCommit } from './server/git-branch-ops.js';
 import {
@@ -1957,6 +1958,8 @@ export function createSubSessionLauncher(
             slug,
             path: worktreePath,
             branch: created.worktree.branch,
+            baseCommit: base.headCommit,
+            baseBranch: base.branch,
           };
           worktree = meta;
           attachWorktree = async (sessionId) => {
@@ -1967,8 +1970,18 @@ export function createSubSessionLauncher(
             if (changed.newCwd !== canonicalPath)
               throw new Error('Sub-session worktree relocation failed.');
             bridge.setSessionWorktree(sessionId, meta);
-            await createWorktreeSessionMarkerExclusive(worktreePath, sessionId);
-            owner = sessionId;
+            try {
+              await createWorktreeSessionMarkerExclusive(
+                worktreePath,
+                sessionId,
+              );
+              owner = sessionId;
+            } catch (error) {
+              if (error instanceof WorktreeMarkerCommittedError) {
+                owner = error.committedOwner;
+              }
+              throw error;
+            }
             await createWorktreeSession(
               service.getWorktreeSessionPath(sessionId),
               {
