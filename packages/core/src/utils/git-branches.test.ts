@@ -2459,6 +2459,9 @@ describe('gitCheckout with a dirty working tree', () => {
         'checkout_failed',
         env,
       );
+      // Attach the handler now: a rejection before the PID wait ends would
+      // otherwise be reported as an unhandled error.
+      const settled = pending.catch(() => {});
       try {
         await vi.waitFor(
           () => expect(fs.readFileSync(pidfile, 'utf8')).toMatch(/^\d+/),
@@ -2467,6 +2470,8 @@ describe('gitCheckout with a dirty working tree', () => {
       } finally {
         vi.advanceTimersByTime(30_000);
         vi.useRealTimers();
+        // A failed PID wait must not let the real checkout outlive teardown.
+        await settled;
       }
       const failure = await pending;
       expect(failure.message).toContain('cannot discard and switch');
