@@ -739,4 +739,25 @@ describe('hook management with real settings files', () => {
       (fixture.readUser()['hooks'] as Record<string, unknown>)['disabled'],
     ).toEqual(['${R8_EMPTY_VAR}', keepKey]);
   });
+
+  it('does not edit workspace hooks.disabled when removing a user hook', () => {
+    const userHook = commandHook('echo my-user-hook', { name: 'shared-guard' });
+    fixture.writeUser({
+      hooks: {
+        ...hookBlock('Stop', [userHook]),
+        disabled: ['shared-guard'],
+      },
+    });
+    fixture.writeWorkspace({
+      hooks: {
+        disabled: ['shared-guard'],
+      },
+    });
+    const settings = settingsOf(fixture);
+    const target = collectManagedHooks(settings).hooks[0]!;
+    const wsBefore = fixture.readWorkspace();
+    removeHookFromSettings(settings, target);
+    expect(fixture.readUser()['hooks']).toBeUndefined();
+    expect(fixture.readWorkspace()).toEqual(wsBefore);
+  });
 });

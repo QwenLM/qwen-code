@@ -850,9 +850,10 @@ export function removeHookFromSettings(
       ? !remaining.some((candidate) => candidate.key === identity)
       : !remaining.some((candidate) => candidate.name === identity),
   );
-  const cleanupScopes = isWorkspaceEffective(settings)
-    ? [SettingScope.User, SettingScope.Workspace]
-    : [SettingScope.User];
+  const cleanupScopes =
+    scope === SettingScope.Workspace && isWorkspaceEffective(settings)
+      ? [SettingScope.User, SettingScope.Workspace]
+      : [SettingScope.User];
   for (const targetScope of cleanupScopes) {
     removeDisabledEntriesFromSettings(settings, targetScope, orphaned);
   }
