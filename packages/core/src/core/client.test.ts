@@ -1020,6 +1020,9 @@ describe('Gemini Client (client.ts)', () => {
       assertCanStartTurn: vi.fn().mockResolvedValue(undefined),
       getChatRecordingService: vi.fn().mockReturnValue(undefined),
       getFileHistoryService: vi.fn().mockReturnValue(mockFileHistoryService),
+      getCommitAttributionService: vi
+        .fn()
+        .mockReturnValue(new CommitAttributionService()),
       getResumedSessionData: vi.fn().mockReturnValue(undefined),
       getSessionRestoreRuntime: vi.fn().mockReturnValue(undefined),
       getArenaAgentClient: vi.fn().mockReturnValue(null),
@@ -14556,7 +14559,7 @@ Other open files:
           recordAttributionSnapshot: vi.fn(),
         } as unknown as ReturnType<Config['getChatRecordingService']>);
         mockTurnRunFn.mockReturnValue(textTurn('ok'));
-        const attribution = CommitAttributionService.getInstance();
+        const attribution = mockConfig.getCommitAttributionService();
         const before = attribution.getPromptCount();
 
         await run([{ text: 'framed prompt' }], 'prompt-from-mod', {
