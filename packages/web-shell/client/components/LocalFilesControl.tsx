@@ -27,6 +27,7 @@ import {
   useWorkspaceActions,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
+import { getNavigatorPlatform, isMobilePlatform } from '../utils/platform';
 import type { AcpWorkspaceSelector } from '../local-files/bridge-client';
 import {
   useLocalFilesBridge,
@@ -361,20 +362,17 @@ export function LocalFilesControl({
   );
   // PowerShell cannot parse the POSIX env-prefix form; copy the syntax the
   // user's shell actually accepts.
-  const daemonCommand = useMemo(() => {
-    const nav = navigator as Navigator & {
-      userAgentData?: { platform?: string };
-    };
-    return deriveLocalFilesDaemonCommand(
-      nav.userAgentData?.platform ?? nav.platform,
-    );
-  }, []);
+  const daemonCommand = useMemo(
+    () => deriveLocalFilesDaemonCommand(getNavigatorPlatform()),
+    [],
+  );
 
   const dotClass = getLocalFilesDotClass(status);
+  const mobile = useMemo(() => isMobilePlatform(), []);
   // The state is colour + a native tooltip, both invisible to assistive tech.
   // Expose it as a description (the accessible name stays the stable trigger
   // label so name-based queries and screen-reader naming are unchanged).
-  const stateDescription = getLocalFilesTooltip(status, t);
+  const stateDescription = getLocalFilesTooltip(status, t, mobile);
   const stateDescriptionId = useId();
 
   const control = (
@@ -409,6 +407,7 @@ export function LocalFilesControl({
       >
         <LocalFilesPanel
           status={status}
+          mobile={mobile}
           onConnect={() => void connect()}
           onDisconnect={disconnect}
           onOpenInNewTab={() => {

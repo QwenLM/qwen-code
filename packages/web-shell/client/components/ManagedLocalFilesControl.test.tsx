@@ -9,12 +9,13 @@ afterEach(() => {
   bridge.status = { phase: 'idle', blocker: null };
   bridge.connect.mockClear();
   toastSpy.mockClear();
+  vi.unstubAllGlobals();
 });
 
 const bridge = vi.hoisted(() => ({
   status: { phase: 'idle', blocker: null } as {
     phase: string;
-    blocker: null;
+    blocker: 'unsupported-browser' | null;
     rootName?: string;
     toolCount?: number;
   },
@@ -75,6 +76,36 @@ describe('ManagedLocalFilesControl', () => {
       />,
     );
     expect(screen.getByLabelText('localFiles.trigger')).toBeTruthy();
+  });
+
+  it('keeps the managed capability blocker reachable on a phone', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    bridge.status = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    render(
+      <ManagedLocalFilesControl
+        provider={provider(true)}
+        sessionId="session-1"
+        triggerClassName="trigger"
+      />,
+    );
+
+    const trigger = screen.getByLabelText('localFiles.trigger');
+    expect(trigger.getAttribute('title')).toBe(
+      'localFiles.trigger — localFiles.status.idle',
+    );
+    fireEvent.click(trigger);
+    expect(
+      screen.getByText('localFiles.blocker.mobileUnsupported'),
+    ).toBeTruthy();
+    expect(bridge.connect).not.toHaveBeenCalled();
   });
 
   it('names the bound session and offers change directory when connected', () => {

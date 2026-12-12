@@ -608,6 +608,18 @@ describe('getLocalFilesTooltip', () => {
       ),
     ).toBe('localFiles.trigger — localFiles.status.unavailable');
   });
+  it('matches the panel state for a mobile capability blocker only on mobile', () => {
+    const status = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    } as const;
+    expect(getLocalFilesTooltip(status, t, true)).toBe(
+      'localFiles.trigger — localFiles.status.idle',
+    );
+    expect(getLocalFilesTooltip(status, t, false)).toBe(
+      'localFiles.trigger — localFiles.status.unavailable',
+    );
+  });
 });
 
 describe('deriveLocalFilesTunnelCommand (R1-3)', () => {
@@ -706,6 +718,7 @@ describe('LocalFilesControl trigger and notices', () => {
   let cleanup: (() => void) | undefined;
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     cleanup?.();
     cleanup = undefined;
     bridgeStatusOverride.current = undefined;
@@ -756,6 +769,23 @@ describe('LocalFilesControl trigger and notices', () => {
     if (!trigger) throw new Error('trigger never rendered');
     return trigger;
   }
+
+  it('renders the not-connected tooltip for an unsupported phone', async () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    bridgeStatusOverride.current = {
+      phase: 'unavailable',
+      blocker: 'unsupported-browser',
+    };
+    const { container } = await renderControl();
+    expect(triggerOf(container).getAttribute('title')).toBe(
+      'Local files — Not connected',
+    );
+  });
 
   it('renders a red dot and a state tooltip for a failed bridge', async () => {
     bridgeStatusOverride.current = {
@@ -1040,6 +1070,36 @@ describe('LocalFilesControl trigger and notices', () => {
       );
     } finally {
       delete (navigator as { platform?: string }).platform;
+    }
+  });
+
+  it('keeps the PowerShell command when UA-CH platform is empty', async () => {
+    const writeText = stubClipboard();
+    Object.defineProperty(navigator, 'platform', {
+      value: 'Win32',
+      configurable: true,
+    });
+    Object.defineProperty(navigator, 'userAgentData', {
+      value: { platform: '', mobile: false },
+      configurable: true,
+    });
+    try {
+      bridgeStatusOverride.current = {
+        phase: 'unavailable',
+        blocker: 'unsupported-daemon',
+      };
+      const { container } = await renderControl();
+      openPopover(container);
+      await act(async () => {
+        panelButton('Copy startup command').click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(writeText).toHaveBeenCalledWith(
+        '$env:QWEN_SERVE_CLIENT_MCP_OVER_WS=1; qwen serve',
+      );
+    } finally {
+      delete (navigator as { platform?: string }).platform;
+      delete (navigator as { userAgentData?: object }).userAgentData;
     }
   });
 

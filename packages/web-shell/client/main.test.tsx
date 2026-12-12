@@ -96,6 +96,8 @@ describe('StandaloneApp', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    delete (window as unknown as { showDirectoryPicker?: unknown })
+      .showDirectoryPicker;
     vi.unstubAllGlobals();
     // A failing assertion mid-test must not leak the console.error spy into
     // later tests in this file.
@@ -113,6 +115,91 @@ describe('StandaloneApp', () => {
     const items =
       sidebar && typeof sidebar === 'object' ? sidebar.primaryNav?.items : [];
     expect(items).toContain('agents');
+  });
+
+  it('omits browser-local bridges from a phone with a desktop-site UA', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const phoneSidebar = testState.props?.webShellProps.sidebar;
+    const phoneItems =
+      phoneSidebar &&
+      typeof phoneSidebar === 'object' &&
+      phoneSidebar.footer &&
+      typeof phoneSidebar.footer === 'object'
+        ? phoneSidebar.footer.items
+        : undefined;
+    expect(phoneItems).not.toContain('localFiles');
+    expect(phoneItems).not.toContain('desktopRelay');
+
+    // The mount-time snapshot must not change when navigator later looks Mac.
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const laterMacSidebar = testState.props?.webShellProps.sidebar;
+    const laterMacItems =
+      laterMacSidebar &&
+      typeof laterMacSidebar === 'object' &&
+      laterMacSidebar.footer &&
+      typeof laterMacSidebar.footer === 'object'
+        ? laterMacSidebar.footer.items
+        : undefined;
+    expect(laterMacItems).not.toContain('localFiles');
+    expect(laterMacItems).not.toContain('desktopRelay');
+  });
+
+  it('keeps browser-local bridges available on a macOS desktop', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const macSidebar = testState.props?.webShellProps.sidebar;
+    const macItems =
+      macSidebar &&
+      typeof macSidebar === 'object' &&
+      macSidebar.footer &&
+      typeof macSidebar.footer === 'object'
+        ? macSidebar.footer.items
+        : undefined;
+    expect(macItems).toContain('localFiles');
+    expect(macItems).toContain('desktopRelay');
+  });
+
+  it('keeps localFiles but omits desktopRelay on Android Chrome with showDirectoryPicker', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Mobile Safari/537.36',
+      platform: 'Linux armv8l',
+      maxTouchPoints: 5,
+      userAgentData: { platform: 'Android', mobile: true },
+    });
+    (
+      window as unknown as { showDirectoryPicker?: unknown }
+    ).showDirectoryPicker = vi.fn();
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const androidSidebar = testState.props?.webShellProps.sidebar;
+    const androidItems =
+      androidSidebar &&
+      typeof androidSidebar === 'object' &&
+      androidSidebar.footer &&
+      typeof androidSidebar.footer === 'object'
+        ? androidSidebar.footer.items
+        : undefined;
+    expect(androidItems).toContain('localFiles');
+    expect(androidItems).not.toContain('desktopRelay');
   });
 
   it('offers every right-panel item, including Change overview, in the standalone shell', () => {

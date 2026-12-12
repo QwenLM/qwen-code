@@ -71,6 +71,18 @@ const button = (label: string) =>
     (candidate) => candidate.textContent?.trim() === label,
   );
 
+// The control gates probing on a macOS desktop; jsdom's empty platform would
+// otherwise trip the unsupported-platform blocker and never probe.
+function stubMacDesktop(): void {
+  vi.stubGlobal('navigator', {
+    userAgent:
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    platform: 'MacIntel',
+    maxTouchPoints: 0,
+    userAgentData: { platform: 'macOS', mobile: false },
+  });
+}
+
 describe('DesktopRelayPanel', () => {
   it('shows the one-time setup command when the relay is not installed', () => {
     const handlers = mount({ phase: 'missing' });
@@ -146,6 +158,7 @@ describe('deriveDesktopRelayStatus', () => {
     { blocker: 'workspace-ineligible' as const },
     { blocker: 'workspace-resolving' as const },
     { blocker: 'unsupported-daemon' as const },
+    { blocker: 'unsupported-platform' as const },
     { sessionId: undefined },
     { daemonUrl: undefined },
   ])(
@@ -329,6 +342,7 @@ describe('retainLiveDesktopRelayProbe', () => {
 
 it('retains relay observation when its More trigger is removed and restored', async () => {
   vi.stubGlobal('isSecureContext', true);
+  stubMacDesktop();
   const probe = vi.spyOn(relayClient, 'probeDesktopRelay').mockResolvedValue({
     kind: 'ready',
     version: '0.1.6',
@@ -384,6 +398,7 @@ it('falls back to English when the UI language has no relay dictionary', async (
   // missing-dictionary fallback arm has to run.
   const fr = 'fr' as unknown as WebShellLanguage;
   vi.stubGlobal('isSecureContext', true);
+  stubMacDesktop();
   const probe = vi.spyOn(relayClient, 'probeDesktopRelay').mockResolvedValue({
     kind: 'missing',
   });
@@ -417,5 +432,152 @@ it('falls back to English when the UI language has no relay dictionary', async (
     container = null;
     probe.mockRestore();
     vi.unstubAllGlobals();
+  }
+});
+
+it('explains the macOS-only platform blocker without install or disconnect commands', () => {
+  mount({ phase: 'unavailable', blocker: 'unsupported-platform' });
+  expect(text()).toContain('macOS');
+  expect(text()).not.toContain('desktop-relay install');
+  expect(text()).not.toContain('desktop-relay disconnect');
+  expect(button('Connect this computer')).toBeUndefined();
+});
+
+it('never probes the loopback relay on a non-mac platform', async () => {
+  vi.stubGlobal('isSecureContext', true);
+  vi.stubGlobal('navigator', {
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    platform: 'Linux x86_64',
+    maxTouchPoints: 0,
+  });
+  const probe = vi
+    .spyOn(relayClient, 'probeDesktopRelay')
+    .mockResolvedValue({ kind: 'missing' });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  const slot = document.createElement('div');
+  document.body.appendChild(slot);
+  try {
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <DesktopRelayControl
+            triggerClassName=""
+            portalContainer={slot}
+            showWhenIdle
+          />
+        </I18nProvider>,
+      );
+    });
+    await act(async () =>
+      slot.querySelector<HTMLButtonElement>('button')!.click(),
+    );
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <DesktopRelayControl
+            triggerClassName=""
+            portalContainer={slot}
+            showWhenIdle
+          />
+        </I18nProvider>,
+      );
+    });
+    // The platform is a mount-time snapshot, not a fresh browser-global read
+    // on every render: changing it now must not restart loopback probing.
+    expect(probe).not.toHaveBeenCalled();
+    expect(
+      document.querySelector('[data-web-shell-desktop-relay-panel]')
+        ?.textContent,
+    ).toContain('macOS');
+  } finally {
+    act(() => root?.unmount());
+    root = null;
+    slot.remove();
+    container?.remove();
+    container = null;
+    probe.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps insecure-context guidance actionable on a mac without probing on non-mac platforms', async () => {
+  const scenarios: readonly {
+    readonly mac: boolean;
+    readonly probeExpected: boolean;
+    readonly emptyUaData?: boolean;
+  }[] = [
+    { mac: true, probeExpected: true },
+    { mac: false, probeExpected: false },
+    { mac: false, probeExpected: false, emptyUaData: true },
+  ];
+  for (const scenario of scenarios) {
+    vi.stubGlobal('isSecureContext', false);
+    if (scenario.mac) stubMacDesktop();
+    else {
+      vi.stubGlobal('navigator', {
+        userAgent: scenario.emptyUaData
+          ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+          : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        platform: 'Linux x86_64',
+        maxTouchPoints: 0,
+        ...(scenario.emptyUaData
+          ? { userAgentData: { platform: '', mobile: false } }
+          : {}),
+      });
+    }
+    const probe = vi
+      .spyOn(relayClient, 'probeDesktopRelay')
+      .mockResolvedValue({ kind: 'missing' });
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    try {
+      await act(async () => {
+        root!.render(
+          <I18nProvider language="en">
+            <DesktopRelayControl
+              triggerClassName=""
+              portalContainer={slot}
+              showWhenIdle
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () =>
+        slot.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      const panelText = document.querySelector(
+        '[data-web-shell-desktop-relay-panel]',
+      )?.textContent;
+      if (scenario.mac) {
+        expect(panelText).toContain('SSH');
+        expect(panelText).not.toContain('only runs on a macOS desktop');
+        expect(probe).toHaveBeenCalled();
+      } else {
+        expect(panelText).toContain('only runs on a macOS desktop');
+        expect(panelText).not.toContain('SSH');
+        expect(probe).not.toHaveBeenCalled();
+      }
+    } finally {
+      act(() => root?.unmount());
+      root = null;
+      slot.remove();
+      container?.remove();
+      container = null;
+      probe.mockRestore();
+      vi.unstubAllGlobals();
+    }
   }
 });

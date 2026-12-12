@@ -1,0 +1,453 @@
+# Web Shell 在不支持平台上的底栏入口
+
+[English](2026-12-10-web-shell-mobile-footer-entries.md) | [简体中文](2026-12-10-web-shell-mobile-footer-entries.zh-CN.md)
+
+> 状态：在本变更中实现。范围仅限 Web Shell 客户端（`packages/web-shell/client`）。
+> 不改动 daemon、协议或桌面中继安装器。
+
+## 1. 问题
+
+侧边栏底栏（以及 rail 布局下的「更多」菜单）在所有非桌面壳平台上默认暴露两个
+浏览器本地桥：
+
+- **本地文件**（`LocalFilesControl`，`localFiles`）通过 File System Access API
+  （`window.showDirectoryPicker`）把查看者本机的一个目录挂载给会话。
+- **使用这台电脑**（`DesktopRelayControl`，`desktopRelay`）通过
+  `node-repl-mcp desktop-relay install` 安装的回环中继
+  `http://127.0.0.1:47821`，把查看者自己的桌面借给会话。
+
+在大多数手机上，这两个入口都无法工作：
+
+- iOS/iPadOS 浏览器（全系 WebKit）以及未提供 `window.showDirectoryPicker` 的移动
+  浏览器无法挂载真实用户目录，因此本地文件总是落在 `unsupported-browser`（纯 http
+  下则是 `insecure-context`）。现有文案让用户「使用 Chrome 或 Edge」，在手机上
+  不可办——iOS Chrome 同样是 WebKit。（而在安全源上实际暴露 `window.showDirectoryPicker`
+  的移动浏览器，如 Chrome for Android 132+，必须保留这一可用入口。）
+- 桌面中继安装器仅支持 macOS（`packages/node-repl/src/desktop-relay/cli.ts`
+  对 `process.platform !== 'darwin'` 直接拒绝），且 iOS 无法运行 Node + launchd
+  回环服务，也无法授予跨 App 屏幕控制。手机上该入口会一直探测
+  `127.0.0.1:47821`，并展示一条永远跑不通的 macOS `npx … install` 命令。
+  Windows 与 Linux 桌面同样装不上中继，存在相同的死入口。
+
+桌面壳已经隐藏了这两个入口，因为它自己的回环 daemon 直接就能访问本地磁盘与桌面。
+同样的「不要渲染死入口」推理从未扩展到移动端或非 macOS 桌面。
+
+## 2. 现状（已在父提交核实）
+
+- `WebShellSidebar.tsx` 导出 `DEFAULT_FOOTER_ITEMS` 与
+  `DESKTOP_DEFAULT_FOOTER_ITEMS`（后者过滤掉 `localFiles` 与 `desktopRelay`）。
+  内部 `footerItems` memo 使用
+  `footer?.items ?? (isDesktopShell() ? DESKTOP_DEFAULT_FOOTER_ITEMS : DEFAULT_FOOTER_ITEMS)`。
+- `main.tsx`（独立壳）**显式物化完整默认列表**并作为 `sidebar.footer.items`
+  传入，因此部署应用走的并不是侧边栏内部兜底分支。
+- 嵌入式 `App` 把缺失的 `footer.items` 归一化为文档约定的 `['collapse']`
+  安全网。它与独立壳的完整列表有意不同：嵌入宿主逐项开启底栏功能，部分
+  sidebar 配置不能替宿主额外开启设置、主题、状态视图或桥接。两处默认列表
+  构造点必须共享平台过滤，同时宿主显式条目保持优先。
+- `DesktopRelayControl` 由 `window.isSecureContext`、daemon 的
+  `client_mcp_over_ws` 特性与工作区路由计算 `blocker`，并在弹层打开或连接存活时
+  按间隔轮询 `probeDesktopRelay()`。`deriveDesktopRelayStatus` 把 blocker 映射为
+  `phase: 'unavailable'`。
+- `LocalFilesPanel` 是 prop 驱动的；`LocalFilesControl` 与
+  `ManagedLocalFilesControl` 都渲染它。insecure-context 阻断提供复制
+  `ssh -L …` 隧道命令。
+- 本地文件文案位于全局 i18n 目录（`i18n.tsx` 的 EN，加上 `i18n-zh-cn.ts`、
+  `i18n-zh-tw.ts`、`i18n-ru-part3.ts`、`i18n/ar-interactive.ts`）；
+  `LOCAL_FILES_MESSAGE_KEYS` 驱动 en↔zh 平价测试。桌面中继文案是
+  `DesktopRelayControl.tsx` 内部按语言内联的 `COPY` 记录。
+
+## 3. 目标与非目标
+
+目标：
+
+- 在功能永远无法工作的平台上，默认不渲染本地文件与使用这台电脑。
+- 当宿主在不支持的平台上显式强制某入口时，用准确的阻断态降级，而不是给出误导命令，
+  并停止无意义的探测。
+- 保持既有的显式 `footer.items` 覆盖契约不变。
+
+非目标：
+
+- 不改 daemon/协议，也不做跨设备「该会话已绑定中继」的可见性（手机查看一个 Mac
+  中继已在别处批准的会话）。那是独立功能。
+- 不改中继安装器、File System Access 桥、工具面、信任门禁或工作区路由。
+- 不用视口宽度或 `(pointer: coarse)` 来隐藏：桌面窄窗口或触摸屏 Windows 笔记本
+  必须保持桌面行为。
+
+## 4. 提议的变更
+
+### 4.1 平台检测（新增 `utils/platform.ts`）
+
+对 `navigator` 的小型读取，测试提供平台夹具：
+
+全部读取通过同一共享 helper（`getNavigatorPlatform()`，`LocalFilesControl`
+也复用它来派生按 shell 区分的 daemon 启动命令）解析平台字符串：优先取非空的 UA-CH
+`userAgentData.platform`，否则取 `navigator.platform`（空的 UA-CH 平台
+按「缺失」处理，而不是当作空白答案）。
+
+- `isMobilePlatform()`：iPhone/iPad/iPod 或 Android UA、
+  `userAgentData.mobile === true`、明确的 iPhone/iPad/iPod/Android 平台
+  字符串，或 `Macintosh`/`Mac OS X` UA 且 `maxTouchPoints > 1`、同时平台
+  字符串为空或为 Mac 类（iPadOS 桌面模式 Safari 报告 `MacIntel`）时为真。
+  明确的非 Mac 平台会挡住该 Mac-UA 触控启发式，因此带 Mac 类 UA 的触控
+  Linux/Windows 桌面不会被判为手机。不会仅凭匿名的 ARM Linux 与触控信息
+  就推断为手机，因为这些信号也可能描述 ARM Linux 桌面。证据不足的输入会
+  保留本地文件，而不硬判为手机。
+- `isDesktopMacPlatform()`：仅当非移动端且平台为 macOS（`Mac` 平台字符串）
+  时为真。`Macintosh`/`Mac OS X` UA 只作为缺少平台字符串时的回退；非空的
+  非 Mac 平台信息优先于该 UA。
+
+检测键于 OS/浏览器，绝不键于布局，因此桌面触摸笔记本与窄窗口不受影响。
+渲染期间需要结果的组件用 memo 捕获一次；平台变化不会在无关重渲染时静默
+改变已挂载面板，或重启中继探测。
+
+### 4.2 单一默认底栏解析器（`footerDefaults.ts`）
+
+把 `DEFAULT_FOOTER_ITEMS` 移入新增的 `components/sidebar/footerDefaults.ts`，
+并在那里新增 `resolveDefaultFooterItems()`。此抽取让 `WebShellSidebar.tsx` 保持在
+其 TS 行数棘轮上限之下（棘轮只允许上限下调，并要求超限文件抽取 helper）。侧边栏
+重新导出这两个名字。原先导出的 `DESKTOP_DEFAULT_FOOTER_ITEMS` 已无消费者，也不在
+包的公开 `exports` 之列，因此已被移除（§11）；重新导出面即剩下的两个名字。桌面壳
+规则位于 `resolveDefaultFooterItems()` 内部，而不是一个单独的常量。
+
+`resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
+提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
+都移除两个桥接入口（即便存在 `window.showDirectoryPicker`），移动端在缺少
+`typeof window.showDirectoryPicker === 'function'` 时移除本地文件（从而在
+Chrome for Android 132+ 等安全源自带目录选择器的移动浏览器上保留可用入口，
+同时完全不改变非 Chromium 桌面浏览器的既有行为），非 macOS 平台移除使用这台电脑。
+过滤绝不会向较小的嵌入默认列表添加条目。
+
+宿主显式传入的 `footer.items` 绕过该解析器并继续优先，与今天完全一致。
+`footerDefaults.ts` 以纯类型导入从侧边栏取底栏条目类型，因此不存在运行时导入环。
+
+### 4.3 Managed 本地文件保持能力门控
+
+Managed 控制面 relay 只改变传输，不改变目录授权：浏览器 hook 仍调用
+`pickDirectoryHandle`，并使用共享的 `showDirectoryPicker` 能力探测。既有
+Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File System Access
+支持列为阻断条件。
+
+因此 Managed 入口不再只因 OS 分类而消失。没有目录选择器的移动浏览器中，
+共享面板按实际的 `unsupported-browser` 能力阻断展示移动端恢复文案，且不提供
+连接动作。桌面 Chromium 行为与 transport 可用性守卫保持不变。
+
+### 4.4 桌面中继 unsupported-platform 阻断（`DesktopRelayControl.tsx`）
+
+- 给 `DesktopRelayBlocker` 增加 `'unsupported-platform'`，在
+  `!isDesktopMacPlatform()` 时最先选择（平台根本无法承载中继，比安全上下文或
+  daemon 特性检查更根本）。
+- 该阻断下把探测间隔强制为 `0`，不发出任何 `127.0.0.1:47821` 请求。
+- 给每个内联语言增加 `desktopRelay.blocker.unsupportedPlatform` 文案：中继只在
+  macOS 桌面运行，请使用 Mac。由于 phase 为 `unavailable`，面板本就只渲染阻断
+  段落——不会进入 `missing`/`unknown` 的安装与断开命令块。
+
+### 4.5 本地文件移动端文案（`LocalFilesPanel.tsx` + 目录）
+
+在移动端（`isMobilePlatform()`），两个能力/上下文阻断分别采用准确文案，取代不可办的
+桌面指引：
+
+- `unsupported-browser`：渲染 `localFiles.blocker.mobileUnsupported`（「当前移动
+  浏览器无法挂载本地目录。请在桌面电脑上使用 Chrome 或 Edge 打开 Web Shell。」），
+  并复用现有的「未连接」状态标签，不再在建议改用桌面的正文上方显示永久的
+  「当前环境不可用」。
+- `insecure-context`：渲染 `localFiles.blocker.mobileInsecureContext`（「当前页面
+  不是安全上下文，浏览器不会授予本地文件访问权。请在 Android 上使用 Chrome 132+
+  通过 https 打开 Web Shell，或在桌面电脑上使用 Chrome 或 Edge。」），保持
+  「当前环境不可用」状态与 tooltip，并隐藏 SSH 隧道复制按钮（手机上不可办）。直接点名
+  Android 上的 Chrome 132+ 避免引导 iOS 或低版本 Android 用户走无效的 HTTPS 重试，
+  同时为 Android Chrome 132+ 指明有效恢复路径，且不提及已隐藏的 SSH 按钮。
+
+其他阻断（`unsupported-daemon`、`workspace-ineligible`、`workspace-resolving` 与
+`cross-origin-frame`）保持既有文案与恢复动作——`cross-origin-frame` 只在安全上下文且
+存在 `window.showDirectoryPicker` 时才由 `detectLocalFilesCapability()` 产生，因此
+「在新标签页中打开」正是有效的恢复路径。两个新键均加入 EN 与全部四个非 EN 语言
+（在 `i18n.tsx` 与 `i18n-zh-cn.ts` 中通过 `import.meta.env.MODE === 'transcript'`
+从只读导出产物裁剪，使交互专用文案对导出渲染器零字节增量），不新增会话阶段或平行
+状态标签。平台结果与其他新增渲染期读取一样使用 memo。
+
+## 5. 受影响文件
+
+- `packages/web-shell/client/utils/platform.ts`（新增）+ `platform.test.ts`（新增）
+- `packages/web-shell/client/components/sidebar/footerDefaults.ts`（新增）
+- `packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`
+- `packages/web-shell/client/main.tsx`
+- `packages/web-shell/client/App.tsx`（嵌入归一化）
+- `packages/web-shell/client/components/ManagedLocalFilesControl.tsx`
+- `packages/web-shell/client/components/DesktopRelayControl.tsx`
+- `packages/web-shell/client/components/LocalFilesControl.tsx`
+- `packages/web-shell/client/components/LocalFilesPanel.tsx`
+- `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
+  `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
+- 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx` 与
+  `scripts/ts-file-size-ratchet.json`（向下收紧的实测行数上限）
+- `WebShellSidebar.local-files-footer.test.tsx`、
+  `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
+  `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
+
+另有两套未改动但受影响的套件计入 §11/§12/§14/§15：`i18n.test.ts` 语言平价套件
+（新增的 `localFiles.blocker.mobileUnsupported` 与
+`localFiles.blocker.mobileInsecureContext` 键必须在全部五种已发布语言中存在）与
+独立的 `local-files/capabilities.test.ts` 目录选择器能力套件。它们与上面列出的
+八个改动测试文件共同构成十个受影响套件。
+
+## 6. 验证
+
+带桩 `navigator` 的确定性 vitest 门禁覆盖：检测、默认解析器在 mac 桌面 / 非 mac
+桌面 / 移动端 / 桌面壳 / 显式覆盖各形态、中继阻断与不探测行为，以及五种已发布
+语言的移动端文案。通过嵌入式 `App` 的集成测试覆盖仅收起的默认值与显式条目
+优先级，而不是只调用解析器。重复渲染夹具钉住 memo 化平台快照，Managed 控件
+覆盖其移动端能力阻断路径。既有桌面中继控制测试桩一个 macOS 桌面，使其探测
+断言仍然承重。真实浏览器验证仍需独立与嵌入 harness；真机 iPhone、macOS 与
+Windows 检查保持手工。
+
+## 7. 待定问题
+
+无。维护者已批准在所有非桌面 macOS 平台隐藏 `desktopRelay`，并在从 `origin/main`
+切出的干净分支上实施。
+
+## 8. 行内评审的跟进修正
+
+平台分类现在把底层设备/平台名称与 User-Agent 分开读取。`Macintosh` UA 与
+触屏共同存在时视为移动端证据，而不是 macOS 桌面证据；桌面 Mac 的判定同样
+优先排除移动端分类。因此 Windows 触屏笔记本不会仅因有多个触控点就被当作
+手机。如果设备同时伪造了全部识别信号，宿主仍可显式配置自己的底栏项；
+平台识别是易用性护栏，而不是安全边界。
+
+独立壳测试现在直接核对其真实 `StandaloneApp` props：请求桌面网站的 iPhone
+不获得两个本地桥接入口，而 macOS 桌面会保留两者。嵌入宿主的最小底栏兜底
+仍不替换为完整独立菜单，显式 `footer.items`（包括空数组）保持优先。棘轮
+上限下调到实测的 12104 行，不为文件抽取消耗留下隐蔽的行数余量。
+
+macOS 上出现 insecure HTTP 访问时，仍保留可操作的 secure-context/SSH 指引，并允许正常
+探测；非 mac 平台只给出 macOS 限制说明，且不发起探测。新优先级测试明确
+检查两个方向，而不是只凭条件表达式目测为正确。
+
+本轮的平台分类、独立壳接线与中继优先级三个测试文件共执行并通过了 78
+条测试。对抗式变红/恢复验证分别证明：回退平台修复、用旧常量替换 resolver、
+删除 Android 平台提示识别、移除独立壳的 memo 化、以及把 insecure-context
+放到最高优先级，都会使对应的目标测试失败。之后逐文件恢复并核对字节。
+浏览器 harness 还覆盖桌面版 iPhone（Macintosh UA、iPhone
+平台、5 个触点），并禁用 `showDirectoryPicker`，避免桌面 Chromium 意外提供
+与移动端不符的能力。记录中会同时保留分类器结果与中继面板文案。这些是
+Chromium/WebKit 模拟环境，不等同于实机 iOS、macOS 或 Windows 验证。
+
+## 9. 独立对抗验证后的跟进
+
+独立验证发现，非空的 Linux `navigator.platform` 与 Macintosh UA 并存时，
+UA 回退仍把平台判作 macOS 桌面。该问题不是仅阅读测试名推断出来的：验证器
+以真实 Linux WebKit 中的浏览器信号调用生产分类函数并计算底栏解析结果，观察到
+中继入口被保留。新增夹具同时约束两个分类函数，并在旧实现上让
+`isDesktopMacPlatform()` 获得目标失败（`AssertionError: expected true to be false`）。
+现在以明确的非 Mac 平台信息优先，仅在没有平台信息时才用 UA 回退；明确的
+Macintosh 平台仍可识别。
+
+浏览器矩阵新增了真实 WebKit 上的 Linux 平台 / Macintosh UA 冲突场景，以及
+真实 Chromium 上的 Android 桌面版网站场景。两者都记录浏览器中实际观察到的
+navigator 信号，以其调用生产分类函数，并检查独立壳默认入口：Linux 冲突场景保留
+本地文件而隐藏中继；Android 桌面版网站隐藏两个入口。移动标志独立于桌面 UA
+断言，避免 UA-CH 缺失或 `mobile:false` 定义错误而静默绕过目标场景。
+
+## 10. 匿名平台信号的边界与共享面板输入
+
+后续评审要求在缺少 UA-CH 时把 ARM Linux 和多点触控当作 Android 回退信号，
+但这些信号同样可能来自触屏 ARM Linux 桌面上的 Firefox，无法可靠区分。
+用户明确选择保守处理：**不作无依据的推断**。因此 `isMobilePlatform()` 对这类
+模糊输入不判为手机，默认菜单仍保留本地文件；桌面中继则仍要求明确的
+Mac 证据。已有明确 iPhone、Android 信号的行为保持原样。
+
+这些模糊输入仍保留桌面浏览器指引与可恢复的 insecure-context SSH 指引。
+因此，提议的 ARM 回退只能作为**已记录的覆盖边界**，不能宣称所有缺少
+UA-CH 的 Android/Firefox 环境都已被识别。此处返回桌面状态是刻意不区分
+设备，并不证明这类手机一定能够挂载目录。平台检测依然是易用性启发式
+判断，而不是操作系统身份证明或权限边界。
+
+`LocalFilesPanelProps.mobile` 现在是可选的平台状态输入。两个容器传入已经为
+tooltip 计算好的值，因此触发器与面板主体不再各自作出不同的操作系统判断。
+面板接受显式 `false`，而不是回退成手机分类。省略该字段时，面板仍保留首次
+挂载时的 navigator 回退快照，不向公共接口新增必填参数。面板测试使用 iPhone
+平台并传入 `mobile={false}` 断言桌面指引；独立控件测试断言手机上真实的
+「未连接」tooltip。
+
+分别为没有其他识别信号的 mobile UA-CH 标志、平台字符串为空的 macOS UA，
+以及保留桌面默认项的歧义 ARM 触控输入补充了独立夹具。目录选择器能力由
+local-files 能力套件覆盖，而不是这些 resolver 夹具。删除相应守卫或去掉
+tooltip 实参后，都观察到了目标断言失败。此边界下三个直接受影响的测试文件共通过 **159 条**测试。
+浏览器验证还覆盖普通与显式 insecure-context 的匿名 ARM 输入，确认保留桌面恢复
+文案与 SSH 复制操作，而不是声称识别出无法证明的 Android。浏览器中的
+`secureContext: false` 是刻意注入的值，因此该场景验证的是实际 UI 分支，而不是
+真实的 LAN/HTTP 配对。模拟 Firefox UA 及其他输入也不等于验证了真实
+Firefox、手机硬件或目录授权对话框。
+
+## 11. 跟进：显式平台优先与空 UA-CH 平台值
+
+对抗审计复现了两类独立于已披露匿名 ARM 边界的分类缺陷。Macintosh UA 加多点触控
+曾覆盖明确的非 Mac `platform`，导致桌面 Local files 被隐藏；现在 Mac 触控回退仅在
+所选平台为空或为 macOS 时生效。此外，UA-CH 允许以 `platform: ''` 表示不提供该值。
+空字符串不再遮蔽有效的旧式 `navigator.platform`，分类器会回退读取它。因此，明确的
+Android 平台会隐藏 Local files，明确的非 Mac 平台不会保留 Desktop Relay 或发起回环探测，
+而桌面模式的 iPad 行为保持不变。§8 的 12104 行上限属于那一轮的历史测量快照；合并
+main 曾把 WebShellSidebar 短暂抬到 12105 行，删除无消费者的
+`DESKTOP_DEFAULT_FOOTER_ITEMS` 重新导出后又回到 12104 行，下一次合并 main（设置/会话树
+功能）使其落在 12100 行，pin 随之下调到实测值——仍低于 main 的 12124 上限，并非新增余量。
+
+新增四个分类用例，其中三个回归用例在修复前失败；桌面模式 iPad 则是验证既有行为不变的
+正对照。真实继电器控件用例与 Windows 启动命令用例也都在修复前失败。分别删除两个分类
+守卫中的任意一个，都会独立重现其目标失败，包括真实的「不发起回环探测」控制。启动命令
+路径现在采用同样的空 UA-CH 回退，因此 Windows 仍复制 PowerShell，而非无法解析的 POSIX 前缀。
+九个 PR 套件即八个改动的测试文件（§5）加上未改动的 `i18n.test.ts` 语言平价套件，
+在该轮 head 共通过 **396 条**测试；独立的 `local-files/capabilities.test.ts` 套件
+再通过 6 条，十个受影响套件合计 **402 条**。R1-1 已披露的匿名 ARM 边界保持不变。
+
+## 12. 跟进：钉住空平台 Mac 触控分支；与 main 调和
+
+更细粒度的变异评审发现：Mac 触控启发式中的 `!platform` 析取项（空 `platform` +
+Macintosh UA + 多点触控）是承重的，但没有任何单测钉住它——只删除 `!platform`（保留
+`/mac/i`）时套件仍全绿。现新增一个专门用例——空平台、Macintosh UA、`maxTouchPoints: 5`、
+期望判为移动端——将其钉住（在该细粒度变异下变红，在 head 为绿）。
+
+分支也与 main 调和（评审者「Update branch」合并 + 本地合并）：侧边栏棘轮 pin 落在实测的
+12100；Session.ts 的行数违规已由 main #20036 在上游解决（该提交收缩了文件），因此本分支不
+携带 Session.ts pin 改动。加入新用例后，九个 PR 套件（八个改动的测试文件加
+`i18n.test.ts`）通过 **399 条**测试，十个受影响套件（再加
+`local-files/capabilities.test.ts`）合计 **405 条**，在 head d36f77c3240 实测。
+该 head 的逐套件计数：platform 37、i18n 133、main 29、App.custom-sidebar 18、
+DesktopRelayPanel 27、LocalFilesControl 61、LocalFilesPanel 67、
+ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer 18、capabilities 6。
+在 `packages/web-shell` 下可重跑复现：
+
+```bash
+npx vitest run client/utils/platform.test.ts client/i18n.test.ts \
+  client/main.test.tsx client/App.custom-sidebar.test.tsx \
+  client/components/DesktopRelayPanel.test.tsx \
+  client/components/LocalFilesControl.test.tsx \
+  client/components/LocalFilesPanel.test.tsx \
+  client/components/ManagedLocalFilesControl.test.tsx \
+  client/components/sidebar/WebShellSidebar.local-files-footer.test.tsx \
+  client/local-files/capabilities.test.ts
+```
+
+分类器与解析器仍与已实测的 069f6633d656 逐字节一致；调和后 head 的真实浏览器
+A/B 保持 Chromium 42 obs / 342 checks、WebKit 28 / 239，零失败。R1-1 已披露的匿名 ARM 边界
+保持不变，仍待维护者签字。
+
+## 13. 跟进：双语同步、可复现计数与 main 调和
+
+沙箱验证在 head 9108f996dc4（run 48914021749）报告了两处文档缺陷，本轮修复：
+中文 §4.2 在英文更正后仍声称重新导出面不变；§11/§12 给出套件总数却没有点名
+第九个（`i18n.test.ts`）与第十个（`local-files/capabilities.test.ts`）套件，
+计数无法从文档自列的清单复现。现在两种语言的 §4.2 都镜像移除说明，§5 点名
+两套未改动但受影响的套件，§12 给出逐套件计数与可重跑命令。§11/§12 的总数
+仍保留为各自轮次的历史实测值。
+
+评审者「Update branch」合并再次与 main 调和，带入 #20065（acp-bridge shutdown
+用例对齐，清除 main 继承的 Linux unit shard 2/2 红）与 #20052（managed-agent
+EventTransport 软降级）。两者都不触碰本 PR 的面：整个 web-shell client 与已
+浏览器实测的 d36f77c3240 逐字节一致，真实浏览器 A/B 证据原样承接。十个受影响
+套件在调和后 head 复测 **405/405**。R1-1 已披露的边界保持不变，仍待维护者签字。
+
+## 14. 跟进：保留移动端可用目录选择器（R7-1）、覆盖加固与真实浏览器 A/B
+
+第 7 轮评审指出一处回归（R7-1）：`resolveDefaultFooterItems()` 无条件按
+`isMobilePlatform()` 隐藏 `localFiles`，会在安全源上实际暴露
+`window.showDirectoryPicker` 的移动浏览器（如 Chrome for Android 132+）上隐藏
+本来可用的目录选择器。现在 `resolveDefaultFooterItems()` 检查
+`hasDirectoryPicker()`（`typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function'`），
+仅在移动端缺少该选择器时才移除 `localFiles`。桌面壳无论是否存在选择器仍隐藏两个
+桥接入口；桌面浏览器（含非 Chromium 的 Firefox/Safari）既有行为完全不变。
+
+本轮同时修复了四项补充评审发现：
+
+- `utils/platform.ts` 导出 `getNavigatorPlatform()`，`LocalFilesControl` 直接复用
+  它派生按 shell 区分的 daemon 启动命令，不再内联重复空 UA-CH 回退逻辑。
+- 收紧 `DesktopRelayPanel.test.tsx` 与 `main.test.tsx` 的类型标注与收窄，使两份
+  测试文件在严格 `tsc` 下零错误（此前因 `tsconfig.json` 排除 `*.test.tsx`，
+  `scenario.emptyUaData` 与 `footer?.items` 上的 `TS2339` 被掩盖）。
+- `platform.test.ts` 新增单触点（`maxTouchPoints: 1 → false`）与双触点
+  （`maxTouchPoints: 2 → true`）Mac-UA 用例精确钉住 `maxTouchPoints > 1` 阈值，
+  并补充 `getNavigatorPlatform()` 与移动端选择器门控矩阵（有效函数、非函数、
+  缺失以及桌面壳优先）。
+- `LocalFilesPanel.test.tsx` 补充验证其余四个非能力阻断（`unsupported-daemon`、
+  `workspace-ineligible`、`workspace-resolving`、`cross-origin-frame`）在移动端
+  均保留原有状态标签、文案与恢复按钮，不替换为 `mobileUnsupported`。
+
+分支已与最新 `origin/main`（`70e88c1acd5`）调和；`WebShellSidebar.tsx` 实测
+12099 行，棘轮 pin 由 12100 下调至 12099（低于 main 的 12124 上限）。覆盖分类器、
+解析器、面板谓词、中继优先级、不探测守卫与 R1-1 阳性对照的 14 项定向变异全部
+击杀（**14/14 KILLED，0 SURVIVED**）。当前 head 下九个 PR 套件通过 **416 条**
+测试，十个受影响套件合计 **422 条**（platform 45、i18n 135、main 31、
+App.custom-sidebar 18、DesktopRelayPanel 27、LocalFilesControl 61、
+LocalFilesPanel 71、ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer 19、
+capabilities 6）；棘轮 9/9 通过，全仓 build、typecheck、ESLint、Oxlint 与 Prettier
+全部干净。
+
+基于新 merge-base（`70e88c1acd5`）的真实浏览器 A/B 零失败通过：真实 Chromium
+**42 observations / 351 checks**（覆盖保留原生 `window.showDirectoryPicker` 的
+Android Chrome 132+ 格保留本地文件并打开 `Connect a directory…`、无 picker 移动
+对照格隐藏、以及带原生 picker 的桌面壳格仍隐藏双桥）与容器 `hooks19964-wk:r6`
+（Debian 12 / `webkit-2311`）内的真实 Playwright WebKit **28 observations / 239 checks**
+（注明 Linux Playwright WebKit 与真机 iOS Safari 在原生 `maxTouchPoints` 与
+`-webkit-touch-callout` 上的差异；真机 iOS/macOS/Windows 核验保持手工）。
+R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
+
+## 15. 跟进：移动端 insecure-context 的 HTTPS 指引（verify Finding 2）
+
+在 `96b32dba9b0`（run 48952012922）与 `ee9c5b0d83e` 上的沙箱验证提出 Finding 2
+（Suggestion）：R7-1 放行 HTTPS 下支持 `window.showDirectoryPicker` 的移动浏览器
+（如 Chrome for Android 132+）之后，当宿主显式配置 `footer.items: ['localFiles']`
+且页面处于明文 HTTP（`insecure-context`）时，继续复用
+`localFiles.blocker.mobileUnsupported` 会误称「移动浏览器无法挂载本地目录」，而没有
+指明安全上下文 / HTTPS 要求。
+
+现在 `LocalFilesPanel.tsx` 通过 `localFilesBlockerKey()` 与
+`isMobileUnsupportedBlocker()` 区分两个移动端阻断：
+
+- 移动端 `unsupported-browser` 渲染修订后的 `localFiles.blocker.mobileUnsupported`
+  （「当前移动浏览器无法挂载本地目录…」），保持「未连接」状态与 tooltip。
+- 移动端 `insecure-context` 在全部五种已发布语言（EN、zh-CN、zh-TW、ru、ar）中
+  渲染新增键 `localFiles.blocker.mobileInsecureContext`，说明当前页面不是安全上下文、
+  提示在支持的浏览器中通过 https 打开或在桌面使用 Chrome/Edge，保持「当前环境不可用」
+  状态与 tooltip，同时继续隐藏手机不可办的 SSH 隧道按钮（避免直接复用提及已隐藏
+  SSH 按钮的桌面文案导致自相矛盾）。
+
+本 head 验证结果：8 项新增面板守卫变异全杀（**8/8 KILLED，0 SURVIVED**）；九个
+PR 套件通过 **422 条**测试，十个受影响套件合计 **428 条**（platform 45、i18n 135、
+main 31、App.custom-sidebar 18、DesktopRelayPanel 27、LocalFilesControl 61、
+LocalFilesPanel 77、ManagedLocalFilesControl 9、WebShellSidebar.local-files-footer 19、
+capabilities 6）；`web-shell` + `web-templates` 构建通过，导出渲染器实测 2,196,294
+字节（低于 2,196,589 硬上限）；棘轮 9/9、typecheck、ESLint、Oxlint 与 Prettier 全净。
+基于 `70e88c1acd5`（在 `packages/web-shell` 下与当前 merge-base `606a27023cc`
+逐字节一致）的真实浏览器 A/B 零失败通过：真实 Chromium **44 observations / 378 checks**
+（含新增 `pixel-insecure` A/B 格：base 展示 SSH 文案+按钮并探测 relay，head 展示无 SSH
+按钮的 HTTPS 指引且 0 次探测）与容器 `hooks19964-wk:r6` 真实 Playwright WebKit
+**30 observations / 266 checks**（含新增 `iphone-insecure` A/B 格）。R1-1 / R6-1
+已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
+
+## 16. 跟进：明确点名 Android Chrome 132+（verify 第 13 轮 Finding 2）、导出产物裁剪与 main 调和
+
+在 `19fcaee2110` 上的第 13 轮沙箱验证（run 48963260406）确认前 11 项非 R1-1
+历史发现全部修复（13/13 变异全杀、428/428 测试、抖动门 8×5 全绿），并提出一条新
+Suggestion（Finding 2）：`Open Web Shell over https in a supported browser` 会让
+iPhone 与低版本 Android 用户再撞一次 HTTPS 死路（全系 iOS 与 Chrome <132 Android
+均无 `showDirectoryPicker`）。现在五种语言均明确点名 `Chrome 132+ on Android` 并
+保留桌面 Chrome/Edge 指引，`LocalFilesPanel.test.tsx` 在全部五种 `WEB_SHELL_LANGUAGES`
+中钉住该文案。
+
+已与最新 `origin/main`（`50676a58b59`）无冲突合并：
+
+- 上游令 `WebShellSidebar.tsx` 净增 4 行（`12099 → 12103`），棘轮 pin 同步更新为
+  实测的 `12103`（仍低于 main 上限 `12124` 21 行）。
+- 参照上游 `#20085`，在 `i18n.tsx` 与 `i18n-zh-cn.ts` 中将两个交互专用的
+  `localFiles.blocker.mobile*` 键包进 `import.meta.env.MODE === 'transcript'`：实测
+  `dist/transcript.js` 零命中，standalone app 与 lib 产物完整保留五语言，`Document
+export renderer JS` 由 2,196,294 降至 **2,195,834 字节**（合入上游新增 eager 键后
+  仍低于 2,196,589 硬上限 755 字节）。
+
+本 head 验证结果：全仓 `npm run build`（`0`）与 `npm run typecheck`（`0`）；ESLint /
+Oxlint（22 文件 0/0）、Prettier（25 文件）、`ts-file-size-ratchet` **9/9**、
+`check-test-file-size` **0 RED**；10 个受影响套件 **428/428**（9 个 PR 套件 **422**
+＋ `capabilities.test.ts` **6**）；**10/10** 对抗变异全杀（`0 SURVIVED`，含 EN/ZH
+`Chrome 132+ on Android` 回退变异）。基于最新 merge-base `50676a58b59` 的真实浏览器
+A/B 零失败通过：真实 Chromium **44 observations / 378 checks**、容器 `hooks19964-wk:r6`
+真实 Playwright WebKit **30 observations / 266 checks**（均在 `pixel-insecure` 与
+`iphone-insecure` 格实证 `Chrome 132+ on Android` 且不含 `in a supported browser` /
+`SSH`）。R1-1 / R6-1 已披露的匿名 ARM 保守边界保持不变，继续开放待维护者签字。
