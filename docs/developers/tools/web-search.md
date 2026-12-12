@@ -628,3 +628,51 @@ qwen mcp add searchapi \
 Replace `${SEARCHAPI_MCP_TOKEN}` with your integration's MCP token, or set it as an environment variable. The token goes in the `X-MCP-Token` header, not in `Authorization`, which SearchApi reserves for OAuth.
 
 ---
+
+### Sofya
+
+A hosted MCP server from Sofya with web search, page reading, question answering over a page and multi-step research. Search results come from Sofya's own index. Search queries, the URLs you ask it to read and research questions are sent to Sofya.
+
+- **Documentation:** https://sofya.co/docs
+- **Cost:** Paid (prepaid credits, charged per call)
+- **Get API Key:** https://sofya.co/dashboard
+- **Best for:** Web search with domain and date filters, and reading pages or documents (PDF, Word, spreadsheets) as Markdown
+
+#### Available Tools
+
+- `search`: Web or news search, optionally returning each result's page text
+- `fetch`: Read pages or documents as Markdown
+- `extract`: Get one specific answer from a page
+- `research`: Multi-step research returning a report with citations
+
+The server also exposes `get_balance` and `buy_credits` for the account's credits.
+
+#### Setup
+
+**Method 1: CLI command (Remote MCP)**
+
+```bash
+qwen mcp add sofya \
+  -t http \
+  "https://sofya.co/mcp" \
+  -H "Authorization: Bearer ${SOFYA_API_KEY}"
+```
+
+**Method 2: `settings.json` (Remote MCP)**
+
+```json
+{
+  "mcpServers": {
+    "sofya": {
+      "httpUrl": "https://sofya.co/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SOFYA_API_KEY}"
+      }
+    }
+  }
+}
+```
+
+Replace `${SOFYA_API_KEY}` with your actual API key, or set it as an environment variable.
+
+---
