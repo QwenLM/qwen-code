@@ -617,7 +617,7 @@ async function reloadLiveGeneratedUi(
 
 export interface WorkspaceSettingsRouteDeps {
   boundWorkspace: string;
-  env?: Readonly<NodeJS.ProcessEnv>;
+  env: Readonly<NodeJS.ProcessEnv>;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
   mutate: (opts?: { strict?: boolean }) => import('express').RequestHandler;
@@ -743,7 +743,7 @@ export function registerWorkspaceSettingsRoutes(
       const response = buildSettingsResponse(
         boundWorkspace,
         readableKeys,
-        deps.env ?? process.env,
+        deps.env,
         deps.isWorkspaceTrusted?.() ?? true,
       );
       res.status(200).json(response);

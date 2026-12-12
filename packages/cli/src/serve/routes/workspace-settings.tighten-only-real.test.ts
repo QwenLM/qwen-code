@@ -76,6 +76,7 @@ describe('tighten-only clear against the real settings loader', () => {
     );
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: workspace,
+      env: { QWEN_HOME: join(home, '.qwen') },
       isWorkspaceTrusted: () => true,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
@@ -115,7 +116,10 @@ describe('tighten-only clear against the real settings loader', () => {
       const { app } =
         url === '/workspace/settings'
           ? makeRealApp()
-          : makeQualifiedApp({ workspaceCwd: workspace });
+          : makeQualifiedApp({
+              workspaceCwd: workspace,
+              effectiveEnv: { QWEN_HOME: join(home, '.qwen') },
+            });
       await request(app).get(url).expect(200);
       const broken = '{ "tools": {';
       writeFileSync(workspaceFile, broken);
