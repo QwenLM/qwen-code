@@ -18,16 +18,16 @@ import {
   resolveVoiceStreamConfig,
   transcribeVoiceAudio,
 } from '../../services/voice-transcriber.js';
-import { openVoiceStream } from '../../ui/voice/voice-stream-session.js';
-import { openQwenAsrRealtimeStream } from '../../ui/voice/qwen-asr-realtime-session.js';
-import { openVoiceStreamWithRetry } from '../../ui/voice/voice-stream-retry.js';
+import { openVoiceStream } from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
+import { openQwenAsrRealtimeStream } from '@qwen-code/serve/support/ui/voice/qwen-asr-realtime-session.js';
+import { openVoiceStreamWithRetry } from '@qwen-code/serve/support/ui/voice/voice-stream-retry.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { SessionModelUsage } from '@qwen-code/acp-bridge/status';
 import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 import type {
   VoiceStreamCallbacks,
   VoiceStreamSession,
-} from '../../ui/voice/voice-stream-session.js';
+} from '@qwen-code/serve/support/ui/voice/voice-stream-session.js';
 import {
   MAX_CONCURRENT_VOICE_SESSIONS,
   type VoiceAdmissionLease,
