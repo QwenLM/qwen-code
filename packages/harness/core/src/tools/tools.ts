@@ -12,6 +12,7 @@ import type {
 } from '@qwen-code/resource';
 import { ToolErrorType } from './tool-error.js';
 import type { GrepMatch } from './grep-utils.js';
+import type { PDFTextMetadata } from '../utils/pdfTypes.js';
 import type { ShellExecutionConfig } from '../services/shellExecutionService.js';
 import {
   SchemaValidator,
@@ -160,6 +161,12 @@ export interface ToolInvocation<
    * permission is granted.
    */
   validateBeforePermission?(ctx: ToolUseContext): Promise<TResult | undefined>;
+
+  /**
+   * Optional bounded fields produced after parameter validation/build.
+   * The lifecycle reporter namespaces and sanitizes the returned primitives.
+   */
+  getValidationTelemetry?(): import('./tool-types.js').ToolLifecycleCustomFields;
 }
 
 /**
@@ -742,7 +749,7 @@ export interface ToolResult {
    * reaches the model, only with `is_error: true` set on the resulting
    * tool_result block so the model can see the failure semantics. It does
    * however participate in the failure lifecycle: `PostToolUseFailure` fires
-   * and execution records `failed` (see `coreToolHookTriggers.ts`).
+   * and execution telemetry records `failed` (see `coreToolHookTriggers.ts`).
    */
   isError?: boolean;
 
@@ -806,6 +813,7 @@ export interface ToolResult {
    *
    */
   newMessages?: NewToolMessage[];
+  commitSkillActivation?: () => void;
 }
 
 /**
@@ -1199,6 +1207,7 @@ export type FileReadResult =
         numLines: number;
         startLine: number;
         totalLines: number;
+        pdf?: PDFTextMetadata;
       };
     }
   | {

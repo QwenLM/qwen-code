@@ -2146,6 +2146,13 @@ describe('WebShellSidebar PR badge rows', () => {
 
       const slot = metaSlotFor('Coarse actions');
       const row = slot.closest('[role="button"]');
+      // Touch mode moves the slot into the two-line row structure, so re-read it
+      // from the live row after each media flip instead of holding a node that
+      // React replaced.
+      const liveSlotWidth = () =>
+        row
+          ?.querySelector<HTMLElement>('[class*="sessionMetaSlot"]')
+          ?.style.getPropertyValue('--session-actions-width');
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
       expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
         '52px',
@@ -2153,13 +2160,14 @@ describe('WebShellSidebar PR badge rows', () => {
 
       await setCoarse(true);
       expect(row?.querySelector('button[aria-label="Pin"]')).toBeNull();
-      expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
-        '26px',
-      );
+      expect(liveSlotWidth()).toBe('36px');
 
-      // Fine pointers preserve an explicitly configured inline action again.
+      // Fine pointers preserve an explicitly configured inline action again,
+      // and the reserved gutter must flip back to the desktop width — otherwise
+      // the row keeps a touch-sized slot under a fine pointer.
       await setCoarse(false);
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
+      expect(liveSlotWidth()).toBe('52px');
       await setNarrowViewport(true);
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
 
@@ -2171,8 +2179,12 @@ describe('WebShellSidebar PR badge rows', () => {
         'button[aria-label="More actions"]',
       );
       await act(async () => click(more!, true));
+      const sheet = document.querySelector<HTMLElement>(
+        '[data-web-shell-session-action-sheet]',
+      );
+      expect(sheet).not.toBeNull();
       const pin = Array.from(
-        document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        sheet!.querySelectorAll<HTMLElement>('button'),
       ).find((item) => item.textContent?.trim() === 'Pin');
       expect(pin).toBeDefined();
     } finally {

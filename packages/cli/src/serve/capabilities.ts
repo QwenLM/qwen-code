@@ -50,6 +50,7 @@ export interface AdvertiseFeatureToggles {
   promptDeadlineMs?: number;
   writerIdleTimeoutMs?: number;
   persistSettingAvailable?: boolean;
+  modelPreferencesAvailable?: boolean;
   userSkillActivationAvailable?: boolean;
   voiceTranscriptionAvailable?: boolean;
   sessionShellCommandEnabled?: boolean;
@@ -58,6 +59,7 @@ export interface AdvertiseFeatureToggles {
   sessionBtwStreamAvailable?: boolean;
   currentSessionSchedulingAvailable?: boolean;
   workspaceGenerationAvailable?: boolean;
+  workspaceGenerationOptionsAvailable?: boolean;
   rateLimit?: boolean;
   reloadAvailable?: boolean;
   /**
@@ -104,6 +106,14 @@ export interface AdvertiseFeatureToggles {
   realtimeVoiceWebEnabled?: boolean;
   workspaceTrustHotReloadAvailable?: boolean;
   standaloneSessionsAvailable?: boolean;
+  sessionPrRefreshAvailable?: boolean;
+}
+
+export function isSessionPrRefreshEnabledByEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const raw = env['QWEN_SESSION_PR_REFRESH_MINUTES'];
+  return !(raw !== undefined && raw.trim() !== '' && Number(raw) === 0);
 }
 
 /**
@@ -178,6 +188,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'standalone_session_options_v1',
     (toggles) => toggles.standaloneSessionsAvailable === true,
   ],
+  [
+    'session_pr_refresh',
+    (toggles) => toggles.sessionPrRefreshAvailable === true,
+  ],
   ['mcp_workspace_pool', (toggles) => toggles.mcpPoolActive === true],
   ['mcp_pool_restart', (toggles) => toggles.mcpPoolActive === true],
   [
@@ -198,6 +212,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
       toggles.writerIdleTimeoutMs > 0,
   ],
   ['workspace_settings', (toggles) => toggles.persistSettingAvailable === true],
+  [
+    'workspace_model_preferences',
+    (toggles) => toggles.modelPreferencesAvailable === true,
+  ],
   [
     'user_skill_activation',
     (toggles) => toggles.userSkillActivationAvailable === true,
@@ -251,6 +269,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
   [
     'workspace_generation',
     (toggles) => toggles.workspaceGenerationAvailable === true,
+  ],
+  [
+    'workspace_generation_options',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
   ['workspace_reload', (toggles) => toggles.reloadAvailable === true],

@@ -55,7 +55,7 @@ export interface SessionCommandManagerDeps {
     backgroundWakeBusinessId?: string,
     continuationId?: string,
   ) => Promise<'completed' | 'cancelled'>;
-  /** `runner.abort()`。 */
+  /** `runner.abort({source:'headless_interrupt', origin:'user'})`。 */
   readonly abortRunner: () => void;
   /** 本会话有新可派发命令：取消在途 prompt suggestion，别让插话等建议生成。 */
   readonly cancelPromptSuggestion?: () => void;
@@ -345,6 +345,11 @@ export class SessionCommandManager {
   async cancelAndDrain(): Promise<void> {
     this.interruptTurn();
     await this.activeCommand;
+  }
+
+  /** The live pump owns dispatch until print input and all continuations settle. */
+  hasPendingCommands(): boolean {
+    return this.activeCommand !== undefined || this.turnRunning || this.queue.hasDispatchableCommand();
   }
 
   /** 本轮 turn 的信号。权限询问通道用它挂反向请求（见 createThreadPermissionChannel）。 */

@@ -375,7 +375,7 @@ describe('ManagedSessionsPage', () => {
 
   async function render(
     sessionId?: string,
-    language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' = 'en',
+    language: 'en' | 'zh-CN' | 'zh-TW' | 'ru' | 'ar' = 'en',
     managedAgentProvider: ManagedAgentProvider | null = provider,
     navigationTarget?: HTMLElement | null,
     interactive = true,
@@ -638,6 +638,71 @@ describe('ManagedSessionsPage', () => {
       expect(button !== undefined).toBe(shown);
     },
   );
+
+  it('runs composer shell input directly and displays its completed result', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    mocks.client.subscribeEvents.mockImplementation(async function* () {
+      yield {
+        id: 3,
+        at: 30,
+        type: 'user_shell',
+        sessionId: 's1',
+        turnId: '',
+        data: { command: 'printf marker', output: 'marker', exitCode: 0 },
+      };
+    });
+    await render('s1');
+    expect(mocks.editorProps?.shellModeEnabled).toBe(true);
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        '!printf marker',
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+      );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledExactlyOnceWith(
+      's1',
+      'printf marker',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain('marker');
+  });
+
+  it('keeps the draft on shell refusal without starting a model turn', async () => {
+    const runUserShell = vi.fn().mockRejectedValue(new Error('Shell refused'));
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      mocks.editorProps!.onSubmit(
+        '!printf marker',
+        undefined,
+        undefined,
+        mocks.commitAccepted,
+      );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledOnce();
+    expect(mocks.client.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.commitAccepted).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Shell refused');
+  });
 
   it('keeps the terminal mounted across transient interactive and summary dips', async () => {
     vi.useFakeTimers();
@@ -1620,6 +1685,7 @@ describe('ManagedSessionsPage', () => {
     ['zh-TW', 'model_service_unavailable', '模型介面', '服務暫不可用'],
     ['zh-TW', 'model_request_failed', '模型介面', '檢查服務日誌'],
     ['zh-TW', 'hosted_turn_failed', '本輪執行失敗', '定位具體原因'],
+    ['ar', 'model_payment_required', 'HTTP 402', 'رصيد'],
   ] as const)(
     '%s: explains a %s failure without submitting another prompt',
     async (language, code, status, guidance) => {

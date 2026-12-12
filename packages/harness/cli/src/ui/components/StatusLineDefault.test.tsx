@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   getSummaryReserveTokens,
   coreEvents,
-  sessionStatsService,
+  uiTelemetryService,
   type Config,
   type Model,
   type ReasoningEffortLevel,
@@ -181,7 +181,7 @@ describe('UI 异步模型展示状态', () => {
 
 describe('<StatusLineDefault />', () => {
   afterEach(() => {
-    sessionStatsService.setLastPromptTokenCount(0);
+    uiTelemetryService.setLastPromptTokenCount(0);
     coreMocks.calculateTokenWarningStateForContextWindow.mockClear();
     cleanup();
     coreMocks.listModels.mockClear();
@@ -190,7 +190,7 @@ describe('<StatusLineDefault />', () => {
   });
 
   it('renders context usage above 100% without throwing', async () => {
-    sessionStatsService.setLastPromptTokenCount(261_999);
+    uiTelemetryService.setLastPromptTokenCount(261_999);
 
     const { lastFrame, unmount } = await renderWithProviders(
       <StatusLineDefault />,
@@ -236,7 +236,7 @@ describe('<StatusLineDefault />', () => {
   });
 
   it('uses the displayed context window for warning colors', async () => {
-    sessionStatsService.setLastPromptTokenCount(181_400);
+    uiTelemetryService.setLastPromptTokenCount(181_400);
 
     const { lastFrame, unmount } = await renderWithProviders(
       <StatusLineDefault />,

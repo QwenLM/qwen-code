@@ -64,6 +64,12 @@ final class ManagedExtensionQueries {
                 .stream().findFirst();
     }
 
+    static Optional<JsonNode> skillActivationRef(JdbcTemplate jdbc, String tenant, String session) {
+        return refs(jdbc, tenant, session, " AND r.domain = ? AND r.record_id = ?",
+                List.of(ManagedSkillActivationProjection.DOMAIN, ManagedSkillActivationProjection.RECORD_ID))
+                .stream().findFirst();
+    }
+
     static List<JsonNode> mcpRefs(JdbcTemplate jdbc, String tenant, String session, int limit) {
         if (limit < 1 || limit > 257) {
             throw new IllegalArgumentException("MCP diagnostic limit is invalid");

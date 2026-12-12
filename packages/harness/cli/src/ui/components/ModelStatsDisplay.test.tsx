@@ -11,7 +11,7 @@ import { ModelStatsDisplay } from './ModelStatsDisplay.js';
 import * as SessionContext from '../contexts/SessionContext.js';
 import * as SettingsContext from '../contexts/SettingsContext.js';
 import { type LoadedSettings } from '../../config/settings.js';
-import { type SessionStats } from '../contexts/SessionContext.js';
+import { type SessionMetrics } from '../contexts/SessionContext.js';
 import { ToolCallDecision, LlmRole } from '@qwen-code/core';
 
 // Mock the context to provide controlled data for testing
@@ -34,8 +34,19 @@ vi.mock('../contexts/SettingsContext.js', async (importOriginal) => {
 const useSessionStatsMock = vi.mocked(SessionContext.useSessionStats);
 const useSettingsMock = vi.mocked(SettingsContext.useSettings);
 
+// The i18n test provider binds to the settings store, so the mock carries
+// `getSnapshot`/`subscribe` alongside `merged`.
+const mockLoadedSettings = (): LoadedSettings => {
+  const merged = { ui: { showUserIdentity: true } };
+  return {
+    merged,
+    getSnapshot: () => ({ merged }),
+    subscribe: () => () => {},
+  } as unknown as LoadedSettings;
+};
+
 const renderWithMockedStats = async (
-  stats: SessionStats,
+  metrics: SessionMetrics,
   width?: number,
   currentModel: string = 'gemini-2.5-pro',
 ) => {
@@ -43,7 +54,7 @@ const renderWithMockedStats = async (
     stats: {
       sessionId: 'test-session',
       sessionStartTime: new Date(),
-      stats,
+      metrics,
       lastPromptTokenCount: 0,
       promptCount: 5,
     },
@@ -52,15 +63,7 @@ const renderWithMockedStats = async (
     startNewPrompt: vi.fn(),
   });
 
-  useSettingsMock.mockReturnValue({
-    merged: {
-      ui: {
-        showUserIdentity: true,
-      },
-    },
-    getSnapshot: () => ({ merged: { ui: { showUserIdentity: true } } }),
-    subscribe: () => () => {},
-  } as unknown as LoadedSettings);
+  useSettingsMock.mockReturnValue(mockLoadedSettings());
 
   const result = await renderWithProviders(
     <ModelStatsDisplay currentModel={currentModel} />,
@@ -485,21 +488,13 @@ describe('<ModelStatsDisplay />', () => {
   });
 
   it('should render user identity information when provided', async () => {
-    useSettingsMock.mockReturnValue({
-      merged: {
-        ui: {
-          showUserIdentity: true,
-        },
-      },
-      getSnapshot: () => ({ merged: { ui: { showUserIdentity: true } } }),
-      subscribe: () => () => {},
-    } as unknown as LoadedSettings);
+    useSettingsMock.mockReturnValue(mockLoadedSettings());
 
     useSessionStatsMock.mockReturnValue({
       stats: {
         sessionId: 'test-session',
         sessionStartTime: new Date(),
-        stats: {
+        metrics: {
           models: {
             'gemini-2.5-pro': {
               api: { totalRequests: 1, totalErrors: 0, totalLatencyMs: 100 },

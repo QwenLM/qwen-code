@@ -9,6 +9,14 @@ import express, {
   type Request,
   type Response,
 } from 'express';
+import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
+import {
+  SUBSCRIPTION_MODELS_CACHED,
+  SUBSCRIPTION_MODELS_UNAVAILABLE,
+  type SubscriptionSceneCatalog,
+} from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import {
   loadSettings,
   SettingScope,
@@ -18,6 +26,7 @@ import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
+  createVoiceModelSource,
   EMPTY_WORKSPACE_VOICE_UPDATE_ERROR,
   transcribeWorkspaceVoiceAudio,
   validateWorkspaceVoiceState,
@@ -58,6 +67,12 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
+interface VoiceModelCatalog {
+  revision: number;
+  identity?: string;
+  scenes?: SubscriptionSceneCatalog;
+}
+
 type WorkspaceVoiceTranscriber = (
   input: WorkspaceVoiceTranscriptionInput,
 ) => Promise<WorkspaceVoiceTranscriptionResult>;
@@ -98,6 +113,7 @@ export interface WorkspaceVoiceRouteDeps {
   transcribe?: WorkspaceVoiceTranscriber;
   isWorkspaceTrusted?: () => boolean;
   captureGenerationAssertion?: () => (() => void) | undefined;
+  modelCatalog?: VoiceModelCatalog;
 }
 
 export interface WorkspaceQualifiedVoiceRouteDeps {
@@ -117,6 +133,16 @@ export interface WorkspaceQualifiedVoiceRouteDeps {
 }
 
 function sendVoiceError(res: Response, err: unknown): boolean {
+  if (err instanceof SubscriptionOAuthError) {
+    if (err.retryAfterMs !== undefined) {
+      res.set('Retry-After', String(Math.ceil(err.retryAfterMs / 1000)));
+    }
+    res.status(err.status ?? 502).json({
+      error: subscriptionErrorMessage(err),
+      code: err.code,
+    });
+    return true;
+  }
   if (err instanceof WorkspaceVoiceError) {
     res.status(err.status).json({ error: err.message, code: err.code });
     return true;
@@ -225,6 +251,7 @@ async function persistVoiceUpdate(
   const writes = buildWorkspaceVoiceSettingsWrites(settings, update, {
     workspaceTrusted,
     ...(deps.scopeOverride ? { scopeOverride: deps.scopeOverride } : {}),
+    modelSource: getVoiceModelSource(deps, settings),
   });
 
   if (deps.persistSettings) {
@@ -434,27 +461,110 @@ function sendUnsupportedVoiceContentType(res: Response): void {
   });
 }
 
-function handleVoiceStatus(
+function getVoiceModelSource(
+  deps: WorkspaceVoiceRouteDeps,
+  settings: LoadedSettings,
+  onlyDiscovered = false,
+) {
+  const catalog = deps.modelCatalog;
+  if (
+    catalog &&
+    catalog.identity !== new QwenSubscriptionSession().getIdentity()
+  ) {
+    catalog.revision++;
+    catalog.identity = undefined;
+    catalog.scenes = undefined;
+  }
+  return createVoiceModelSource(settings, catalog?.scenes, onlyDiscovered);
+}
+
+async function handleVoiceStatus(
+  req: Request,
   res: Response,
   deps: WorkspaceVoiceRouteDeps,
   route: string,
-): void {
+): Promise<void> {
   try {
-    deps.captureGenerationAssertion?.()?.();
-    res
-      .status(200)
-      .json(
-        buildWorkspaceVoiceStatus(deps.boundWorkspace, loadVoiceSettings(deps)),
-      );
+    const assertGenerationOpen = deps.captureGenerationAssertion?.();
+    assertGenerationOpen?.();
+    const refreshModels = req.query['refreshModels'];
+    if (
+      refreshModels !== undefined &&
+      refreshModels !== 'true' &&
+      refreshModels !== 'false'
+    ) {
+      res.status(400).json({
+        error: '`refreshModels` must be true or false',
+        code: 'invalid_refresh_models',
+      });
+      return;
+    }
+    let modelCatalogWarning: string | undefined;
+    const catalog = deps.modelCatalog;
+    if (refreshModels === 'true') {
+      const session = new QwenSubscriptionSession();
+      const identity = session.getIdentity();
+      const revision = catalog ? ++catalog.revision : undefined;
+      if (catalog) {
+        if (catalog.identity !== identity) catalog.scenes = undefined;
+        catalog.identity = identity;
+      }
+      if (identity) {
+        const signal = requestAbortSignal(req, res);
+        const assertRefreshOwner = () => {
+          assertGenerationOpen?.();
+          if (session.getIdentity() !== identity)
+            throw new SubscriptionOAuthError('session_changed', 401);
+        };
+        try {
+          const result = await session.getScenes(signal);
+          assertRefreshOwner();
+          if (catalog && catalog.revision === revision) {
+            catalog.scenes = result.scenes;
+            if (result.cached) modelCatalogWarning = SUBSCRIPTION_MODELS_CACHED;
+          }
+        } catch (error) {
+          signal.throwIfAborted();
+          assertRefreshOwner();
+          if (!catalog || catalog.revision === revision) {
+            if (catalog) catalog.scenes = {};
+            if (
+              error instanceof SubscriptionOAuthError &&
+              (error.stage || !error.status || error.status < 500)
+            )
+              throw error;
+            modelCatalogWarning = SUBSCRIPTION_MODELS_UNAVAILABLE;
+          }
+        }
+        assertRefreshOwner();
+      } else if (catalog) {
+        catalog.identity = undefined;
+        catalog.scenes = {};
+      }
+    }
+    assertGenerationOpen?.();
+    const settings = loadVoiceSettings(deps);
+    res.status(200).json({
+      ...buildWorkspaceVoiceStatus(
+        deps.boundWorkspace,
+        settings,
+        getVoiceModelSource(deps, settings, true),
+      ),
+      ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
+    });
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
+    if (sendVoiceError(res, err)) return;
     writeStderrLine(
       `qwen serve: ${route} error: ${
         err instanceof Error ? err.message : String(err)
       }`,
     );
     res.status(500).json({
-      error: 'Failed to load voice settings',
+      error:
+        req.query['refreshModels'] === 'true'
+          ? SUBSCRIPTION_MODELS_UNAVAILABLE
+          : 'Failed to load voice settings',
       code: 'internal_error',
     });
   }
@@ -482,7 +592,14 @@ async function handleVoiceUpdate(
   }
   const settings = loadVoiceSettings(deps);
   try {
-    validateWorkspaceVoiceState(settings, parsed, { env: deps.env });
+    validateWorkspaceVoiceState(settings, parsed, {
+      env: deps.env,
+      modelSource: getVoiceModelSource(
+        deps,
+        settings,
+        parsed.voiceModel !== undefined,
+      ),
+    });
   } catch (err) {
     if (sendVoiceError(res, err)) return;
     throw err;
@@ -517,10 +634,15 @@ async function handleVoiceUpdate(
   }
   try {
     assertGenerationOpen?.();
+    const refreshedSettings = loadVoiceSettings(deps);
     res
       .status(200)
       .json(
-        buildWorkspaceVoiceStatus(deps.boundWorkspace, loadVoiceSettings(deps)),
+        buildWorkspaceVoiceStatus(
+          deps.boundWorkspace,
+          refreshedSettings,
+          getVoiceModelSource(deps, refreshedSettings, true),
+        ),
       );
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return;
@@ -609,6 +731,7 @@ async function handleVoiceTranscription(
         workspaceCwd: deps.boundWorkspace,
         env: deps.env,
         abortSignal: combinedAbortSignal(req, res),
+        modelSource: getVoiceModelSource(deps, settings),
       });
     } finally {
       releaseOperation?.();
@@ -692,8 +815,9 @@ export function registerWorkspaceVoiceRoutes(
   app: Application,
   deps: WorkspaceVoiceRouteDeps,
 ): void {
-  app.get('/workspace/voice', (_req: Request, res: Response) =>
-    handleVoiceStatus(res, deps, 'GET /workspace/voice'),
+  deps = { ...deps, modelCatalog: { revision: 0 } };
+  app.get('/workspace/voice', (req: Request, res: Response) =>
+    handleVoiceStatus(req, res, deps, 'GET /workspace/voice'),
   );
 
   app.post(
@@ -725,6 +849,7 @@ export function registerWorkspaceVoiceRoutes(
 function createRuntimeVoiceDeps(
   runtime: WorkspaceRuntime,
   deps: WorkspaceQualifiedVoiceRouteDeps,
+  modelCatalog: VoiceModelCatalog,
 ): WorkspaceVoiceRouteDeps {
   const env =
     runtime.env.mode === 'runtime-overlay'
@@ -732,6 +857,7 @@ function createRuntimeVoiceDeps(
       : runtime.env.effectiveEnv;
   return {
     boundWorkspace: runtime.workspaceCwd,
+    modelCatalog,
     mutate: deps.mutate,
     safeBody: deps.safeBody,
     persistSetting: deps.persistSetting,
@@ -766,30 +892,45 @@ function resolveQualifiedVoiceTarget(
   req: Request,
   res: Response,
   deps: WorkspaceQualifiedVoiceRouteDeps,
+  catalogs: WeakMap<WorkspaceRuntime, VoiceModelCatalog>,
   includeDraining = false,
 ): WorkspaceVoiceRouteDeps | undefined {
   const runtime = includeDraining
     ? resolveManagedWorkspaceRuntimeFromParam(deps.workspaceRegistry, req, res)
     : resolveWorkspaceRuntimeFromParam(deps.workspaceRegistry, req, res);
   if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
-  return createRuntimeVoiceDeps(runtime, deps);
+  let catalog = catalogs.get(runtime);
+  if (!catalog) {
+    catalog = { revision: 0 };
+    catalogs.set(runtime, catalog);
+  }
+  return createRuntimeVoiceDeps(runtime, deps, catalog);
 }
 
 export function registerWorkspaceQualifiedVoiceRoutes(
   app: Application,
   deps: WorkspaceQualifiedVoiceRouteDeps,
 ): void {
-  app.get('/workspaces/:workspace/voice', (req: Request, res: Response) => {
-    const target = resolveQualifiedVoiceTarget(req, res, deps);
-    if (!target) return;
-    handleVoiceStatus(res, target, 'GET /workspaces/:workspace/voice');
-  });
+  const catalogs = new WeakMap<WorkspaceRuntime, VoiceModelCatalog>();
+  app.get(
+    '/workspaces/:workspace/voice',
+    async (req: Request, res: Response) => {
+      const target = resolveQualifiedVoiceTarget(req, res, deps, catalogs);
+      if (!target) return;
+      await handleVoiceStatus(
+        req,
+        res,
+        target,
+        'GET /workspaces/:workspace/voice',
+      );
+    },
+  );
 
   app.post(
     '/workspaces/:workspace/voice',
     deps.mutate({ strict: true }),
     async (req: Request, res: Response) => {
-      const target = resolveQualifiedVoiceTarget(req, res, deps);
+      const target = resolveQualifiedVoiceTarget(req, res, deps, catalogs);
       if (!target) return;
       await handleVoiceUpdate(
         req,
@@ -808,7 +949,13 @@ export function registerWorkspaceQualifiedVoiceRoutes(
       res: Response,
       next: import('express').NextFunction,
     ) => {
-      const target = resolveQualifiedVoiceTarget(req, res, deps, true);
+      const target = resolveQualifiedVoiceTarget(
+        req,
+        res,
+        deps,
+        catalogs,
+        true,
+      );
       if (!target) return;
       req.voiceRouteDeps = target;
       if (admitVoiceTranscription(req, res, target)) next();

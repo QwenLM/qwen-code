@@ -29,12 +29,14 @@ import { ToolErrorType } from './tool-error.js';
 import { getErrorMessage } from '../utils/errors.js';
 import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import {
   searchGlobDirectory,
   type GlobDirectorySearch,
   type GlobDirectoryReply,
   type GlobPath,
 } from './glob-search.js';
+import { searchGlobDirectoryNative } from './glob-native.js';
 export type { GlobPath } from './glob-search.js';
 
 const debugLogger = createDebugLogger('GLOB');
@@ -170,6 +172,17 @@ class GlobToolInvocation extends BaseToolInvocation<
     };
     const timeoutMs = this.executionTimeoutMs;
     if (timeoutMs === undefined) {
+      if (this.config.getUseRipgrep?.() ?? true) {
+        const nativeResult = await searchGlobDirectoryNative(
+          options,
+          this.fileService,
+          signal,
+          this.config.getUseBuiltinRipgrep?.() ?? true,
+        );
+        if (nativeResult !== null) {
+          return nativeResult;
+        }
+      }
       return searchGlobDirectory(options, this.fileService, signal);
     }
 
@@ -288,11 +301,15 @@ class GlobToolInvocation extends BaseToolInvocation<
       }
 
       const filteredEntries = allFilteredEntries;
+      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
 
       if (!filteredEntries || filteredEntries.length === 0) {
         return {
           llmContent: `No files found matching pattern "${this.params.pattern}" ${searchLocationDescription}`,
           returnDisplay: `No files found`,
+          ...(codeMode && {
+            codeModeData: { paths: [], truncated: hitCollectionLimit },
+          }),
         };
       }
 
@@ -342,6 +359,9 @@ class GlobToolInvocation extends BaseToolInvocation<
         llmContent: resultMessage,
         returnDisplay: `${hitCollectionLimit ? 'Found at least' : 'Found'} ${totalFileCount} matching file(s)${truncated ? ' (truncated)' : ''}`,
         resultFilePaths: sortedAbsolutePaths,
+        ...(codeMode && {
+          codeModeData: { paths: sortedAbsolutePaths, truncated },
+        }),
         // The certified count covers the collected set, not the display
         // slice — containment consumers must check this, never the slice.
         collectedFilePaths: sortedEntries.map((entry) => entry.fullpath()),
@@ -383,6 +403,7 @@ class GlobToolInvocation extends BaseToolInvocation<
  */
 export class GlobTool extends BaseDeclarativeTool<GlobToolParams, ToolResult> {
   static readonly Name = ToolNames.GLOB;
+  override readonly codeModeResultKind = 'paths';
 
   constructor(
     private config: Config,

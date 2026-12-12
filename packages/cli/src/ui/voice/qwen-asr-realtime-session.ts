@@ -5,7 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { createDebugLogger } from '@qwen-code/qwen-code-core';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import WebSocket from 'ws';
 import type {
   SocketLike,
@@ -15,6 +15,7 @@ import type {
 } from './voice-stream-session.js';
 import { deriveWebSocketBase } from './voice-stream-session.js';
 import { escapeAnsiCtrlCodes } from '../utils/textUtils.js';
+import { parseProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 
 export interface QwenRealtimeDeps {
   createWebSocket?: (
@@ -182,6 +183,7 @@ export function openQwenAsrRealtimeStream(
         text?: unknown;
         stash?: unknown;
         transcript?: unknown;
+        usage?: unknown;
         error?: { code?: string; message?: string; param?: string };
       };
       try {
@@ -255,12 +257,15 @@ export function openQwenAsrRealtimeStream(
           callbacks.onInterim?.([committed, preview].filter(Boolean).join(' '));
           break;
         }
-        case 'conversation.item.input_audio_transcription.completed':
+        case 'conversation.item.input_audio_transcription.completed': {
           if (typeof msg.transcript === 'string') {
             committed = appendTranscript(committed, msg.transcript);
             callbacks.onInterim?.(committed);
           }
+          const usage = parseProviderUsage(msg.usage);
+          if (usage) callbacks.onUsage?.(usage, config.model);
           break;
+        }
         case 'conversation.item.input_audio_transcription.failed':
           fail(
             new Error(

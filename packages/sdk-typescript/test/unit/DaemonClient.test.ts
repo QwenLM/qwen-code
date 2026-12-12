@@ -1031,7 +1031,7 @@ describe('DaemonClient', () => {
 
       expect(res).toEqual(body);
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant&maxResults=10`,
       );
       expect(calls[0]?.method).toBe('GET');
     });
@@ -1048,7 +1048,7 @@ describe('DaemonClient', () => {
       });
 
       expect(calls[0]?.url).toBe(
-        `http://daemon/workspace/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
+        `http://daemon/workspaces/${encodeURIComponent('/work/a')}/sessions/search?q=qdrant`,
       );
       // The client composes the caller signal with its timeout signal.
       const seen = calls[0]?.signal;
@@ -1141,6 +1141,9 @@ describe('DaemonClient', () => {
         v: 1,
         mode: 'http-bridge',
         features: ['health', 'capabilities', 'multi_workspace_sessions'],
+        policy: {
+          permission: 'consensus',
+        },
         limits: {
           maxPendingPromptsPerSession: 5,
           maxSessionsPerWorkspace: 20,
@@ -1168,80 +1171,322 @@ describe('DaemonClient', () => {
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
       await expect(client.capabilities()).resolves.toEqual(envelope);
     });
-  });
 
-  describe('question-time sorting', () => {
-    it('forwards sorting to legacy, qualified and batch routes after capability discovery', async () => {
-      const { fetch, calls } = recordingFetch(({ url }) =>
-        jsonResponse(
-          200,
-          url.endsWith('/capabilities')
-            ? {
-                features: [
-                  'session_last_user_prompt_sort',
-                  'standalone_sessions_v1',
-                ],
-              }
-            : { sessions: [], workspaces: [] },
-        ),
+    it('seeds feature preflight and restore timeout caches from initialCapabilities without fetching', async () => {
+      vi.useFakeTimers();
+      try {
+        let signal: AbortSignal | undefined;
+        let liveFeatures = [
+          'health',
+          'capabilities',
+          'session_source_metadata',
+        ];
+        let liveRestoreTimeoutMs = 60_000;
+        const { fetch, calls } = recordingFetch(
+          ({ url, signal: reqSignal }) => {
+            if (url.endsWith('/capabilities')) {
+              return jsonResponse(200, {
+                v: 1,
+                mode: 'http-bridge',
+                features: liveFeatures,
+                modelServices: [],
+                limits: { sessionRestoreTimeoutMs: liveRestoreTimeoutMs },
+              });
+            }
+            signal = reqSignal ?? undefined;
+            return new Promise<Response>((_resolve, reject) => {
+              const timer = setTimeout(
+                () => reject(new Error('unexpected resolution')),
+                200_000,
+              );
+              signal?.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(signal?.reason);
+              });
+            });
+          },
+        );
+        const client = new DaemonClient({
+          baseUrl: 'http://daemon',
+          fetch,
+          initialCapabilities: {
+            v: 1,
+            mode: 'http-bridge',
+            features: [
+              'health',
+              'capabilities',
+              'session_source_metadata',
+              'session_last_user_prompt_sort',
+            ],
+            modelServices: [],
+            limits: { sessionRestoreTimeoutMs: 20_000 },
+            workspaces: [
+              {
+                id: 'primary',
+                cwd: '/work/primary',
+                primary: true,
+                trusted: true,
+              },
+            ],
+          },
+        });
+
+        await client.requireCapability('session_source_metadata');
+        await client.requireCapability('session_last_user_prompt_sort');
+        expect(calls).toHaveLength(0);
+
+        const recovery = client
+          .continueRestartRecoveries({
+            sessions: [
+              { workspace: 'workspace-a', sessionId: 'session-1' },
+              { workspace: 'workspace-a', sessionId: 'session-2' },
+            ],
+          })
+          .catch((error: unknown) => error);
+        await vi.advanceTimersByTimeAsync(59_999);
+        expect(signal?.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(signal?.aborted).toBe(true);
+        expect(await recovery).toMatchObject({ name: 'TimeoutError' });
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(0);
+
+        liveFeatures = ['health', 'capabilities'];
+        liveRestoreTimeoutMs = 10_000;
+        const refreshed = await client.capabilities();
+        expect(refreshed.features).toEqual(['health', 'capabilities']);
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(1);
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(1);
+
+        client.dispose();
+        liveFeatures = ['health', 'capabilities', 'session_source_metadata'];
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).rejects.toMatchObject({ name: 'DaemonTransportClosedError' });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('ignores malformed initialCapabilities and falls back to live /capabilities fetch', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_source_metadata'],
+          modelServices: [],
+        }),
       );
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      const options = { sortBy: 'lastUserPromptAt' as const };
-      await client.listWorkspaceSessionsPage('/a', options);
-      await client.workspaceByCwd('/a').listWorkspaceSessionsPage(options);
-      await client.listStandaloneSessionsPage(options);
-      await client.listSessionsCatalog({ workspaces: 'all', options });
-      expect(
-        calls.filter(({ url }) => url.includes('/sessions?')),
-      ).toHaveLength(3);
-      expect(
-        calls
-          .filter(({ url }) => url.includes('/sessions?'))
-          .every(
-            ({ url }) =>
-              new URL(url).searchParams.get('sortBy') === 'lastUserPromptAt',
-          ),
-      ).toBe(true);
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+        initialCapabilities: {
+          v: 2,
+          features: null,
+        } as unknown as DaemonCapabilities,
+      });
+
+      await client.requireCapability('session_source_metadata');
       expect(
         calls.filter(({ url }) => url.endsWith('/capabilities')),
-      ).toHaveLength(2);
-      expect(JSON.parse(String(calls.at(-1)?.body)).options.sortBy).toBe(
-        'lastUserPromptAt',
-      );
+      ).toHaveLength(1);
     });
-    it('rejects unsupported sorting before sending a request to an older daemon', async () => {
+
+    it('checks live capabilities for missing seeded features and ignores malformed updates', async () => {
       const { fetch, calls } = recordingFetch(() =>
-        jsonResponse(200, { features: [] }),
+        jsonResponse(200, {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['health', 'capabilities', 'session_source_metadata'],
+          modelServices: [],
+        }),
       );
-      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+        initialCapabilities: {
+          v: 1,
+          mode: 'http-bridge',
+          features: ['health', 'capabilities'],
+          modelServices: [],
+        },
+      });
+
       await expect(
-        client.listWorkspaceSessionsPage('/a', { sortBy: 'lastUserPromptAt' }),
+        client.requireCapability('session_source_metadata'),
+      ).resolves.toBeUndefined();
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
       ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
       expect(calls).toHaveLength(1);
+
+      client.seedCapabilities({
+        v: 1,
+        mode: 'http-bridge',
+        features: ['health', 'capabilities', 'session_last_user_prompt_sort'],
+        modelServices: [],
+      });
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).resolves.toBeUndefined();
+
+      client.seedCapabilities({
+        v: 2,
+        features: null,
+      } as unknown as DaemonCapabilities);
+
+      await expect(
+        client.requireCapability('session_last_user_prompt_sort'),
+      ).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
     });
-    it('rejects the default sort value too, because older daemons reject the parameter', async () => {
-      const { fetch, calls } = recordingFetch(() =>
-        jsonResponse(200, { features: [] }),
-      );
+
+    it.each(['during', 'after'] as const)(
+      'keeps seeded capabilities and the restore budget when seeded %s request dispatch',
+      async (timing) => {
+        const snapshot: DaemonCapabilities = {
+          v: 1,
+          mode: 'http-bridge',
+          features: [
+            'session_source_metadata',
+            'session_attachment_chunk_upload',
+          ],
+          modelServices: [],
+          limits: { sessionRestoreTimeoutMs: 20_000 },
+        };
+        const olderResponse = Promise.withResolvers<Response>();
+        const { fetch, calls } = recordingFetch(() => {
+          if (timing === 'during') client.seedCapabilities(snapshot);
+          return olderResponse.promise;
+        });
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const olderRequest = client.capabilities();
+        if (timing === 'after') client.seedCapabilities(snapshot);
+        olderResponse.resolve(
+          jsonResponse(200, {
+            ...snapshot,
+            features: [],
+            limits: { sessionRestoreTimeoutMs: 80_000 },
+          }),
+        );
+        await olderRequest;
+
+        const cache = client['capabilitiesCache'];
+        // A stranded request makes feature preflight loop indefinitely.
+        expect(cache.capabilitiesRequest).toBeUndefined();
+        expect(cache.cachedSessionRestoreTimeoutMs).toBe(20_000);
+        expect(cache.attachmentCapabilities?.chunked).toBe(true);
+        await expect(
+          client.requireCapability('session_source_metadata'),
+        ).resolves.toBeUndefined();
+        expect(calls).toHaveLength(1);
+      },
+    );
+
+    it('continues preflight when a seed supersedes a failing fetch during dispatch', async () => {
+      const { fetch, calls } = recordingFetch(() => {
+        client.seedCapabilities({
+          v: 1,
+          mode: 'http-bridge',
+          features: ['session_source_metadata'],
+          modelServices: [],
+        });
+        return jsonResponse(503, { error: 'superseded' });
+      });
       const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
-      const options = { sortBy: 'updatedAt' as const };
+
       await expect(
-        client.listWorkspaceSessionsPage('/a', options),
-      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-      await expect(
-        client.workspaceByCwd('/a').listWorkspaceSessionsPage(options),
-      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-      await expect(
-        client.listStandaloneSessionsPage(options),
-      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-      await expect(
-        client.listSessionsCatalog({ workspaces: 'all', options }),
-      ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
-      expect(calls.map(({ url }) => url)).toEqual([
-        'http://daemon/capabilities',
-      ]);
+        client.requireCapability('session_source_metadata'),
+      ).resolves.toBeUndefined();
+      expect(calls).toHaveLength(1);
     });
   });
+
+  describe.each(['lastUserPromptAt', 'recencyAt'] as const)(
+    '%s sorting',
+    (sortBy) => {
+      it('forwards sorting to legacy, qualified and batch routes after capability discovery', async () => {
+        const { fetch, calls } = recordingFetch(({ url }) =>
+          jsonResponse(
+            200,
+            url.endsWith('/capabilities')
+              ? {
+                  features: [
+                    sortBy === 'recencyAt'
+                      ? 'session_recency_sort'
+                      : 'session_last_user_prompt_sort',
+                    'standalone_sessions_v1',
+                  ],
+                }
+              : { sessions: [], workspaces: [] },
+          ),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const options = { sortBy };
+        await client.listWorkspaceSessionsPage('/a', options);
+        await client.workspaceByCwd('/a').listWorkspaceSessionsPage(options);
+        await client.listStandaloneSessionsPage(options);
+        await client.listSessionsCatalog({ workspaces: 'all', options });
+        expect(
+          calls.filter(({ url }) => url.includes('/sessions?')),
+        ).toHaveLength(3);
+        expect(
+          calls
+            .filter(({ url }) => url.includes('/sessions?'))
+            .every(
+              ({ url }) => new URL(url).searchParams.get('sortBy') === sortBy,
+            ),
+        ).toBe(true);
+        expect(
+          calls.filter(({ url }) => url.endsWith('/capabilities')),
+        ).toHaveLength(2);
+        expect(JSON.parse(String(calls.at(-1)?.body)).options.sortBy).toBe(
+          sortBy,
+        );
+      });
+      it('rejects unsupported sorting before sending a request to an older daemon', async () => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { features: [] }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.listWorkspaceSessionsPage('/a', { sortBy }),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        expect(calls).toHaveLength(1);
+      });
+      it('rejects the default sort value too, because older daemons reject the parameter', async () => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { features: [] }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const options = { sortBy: 'updatedAt' as const };
+        await expect(
+          client.listWorkspaceSessionsPage('/a', options),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        await expect(
+          client.workspaceByCwd('/a').listWorkspaceSessionsPage(options),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        await expect(
+          client.listStandaloneSessionsPage(options),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        await expect(
+          client.listSessionsCatalog({ workspaces: 'all', options }),
+        ).rejects.toBeInstanceOf(DaemonCapabilityMissingError);
+        expect(calls.map(({ url }) => url)).toEqual([
+          'http://daemon/capabilities',
+        ]);
+      });
+    },
+  );
 
   describe('source capability preflight reuse', () => {
     const feature = 'session_source_metadata';
@@ -1483,6 +1728,21 @@ describe('DaemonClient', () => {
         },
         body: null,
       });
+
+      await expect(
+        client.listSessionArtifacts('session/1', 'client-1', {
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        }),
+      ).resolves.toEqual(envelope);
+      expect(calls[1]).toMatchObject({
+        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3',
+        method: 'GET',
+        headers: {
+          'x-qwen-client-id': 'client-1',
+        },
+        body: null,
+      });
     });
 
     it('adds session artifacts with client identity and JSON body', async () => {
@@ -1501,6 +1761,7 @@ describe('DaemonClient', () => {
       const artifact = {
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-client-1',
       };
 
       await expect(
@@ -1930,6 +2191,18 @@ describe('DaemonClient', () => {
   });
 
   describe('model configuration', () => {
+    it('requests image catalogs for the selected workspace without primary fallback', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { models: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.imageModelConfigurations();
+      await client.workspaceById('secondary').imageModelConfigurations();
+      expect(calls.map((call) => call.url)).toEqual([
+        'http://daemon/workspace/image-models',
+        'http://daemon/workspaces/secondary/image-models',
+      ]);
+    });
     it('loads configured models and patches a window reset as null', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { updated: true, requiresRestart: true }),
@@ -2892,6 +3165,47 @@ describe('DaemonClient', () => {
         [
           'GET',
           'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/42/files?cwd=%2Fwork%2Fsecondary&sessionId=sess-1',
+        ],
+      ]);
+    });
+
+    it('resolves a single PR reference over REST with optional worktree cwd and sessionId', async () => {
+      const resolved = {
+        v: 1 as const,
+        workspaceCwd: '/work/secondary',
+        status: 'pr' as const,
+        number: 42,
+        url: 'https://github.com/o/r/pull/42',
+        state: 'merged' as const,
+      };
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, resolved),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest(
+            '42',
+            '/work/secondary/.qwen/worktrees/wt-1',
+            'sess-1',
+          ),
+      ).resolves.toEqual(resolved);
+      await expect(
+        client
+          .workspaceByCwd('/work/secondary')
+          .workspaceGitHubResolvePullRequest('https://github.com/o/r/pull/42'),
+      ).resolves.toEqual(resolved);
+
+      expect(calls.map((call) => [call.method, call.url])).toEqual([
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=42&cwd=%2Fwork%2Fsecondary%2F.qwen%2Fworktrees%2Fwt-1&sessionId=sess-1',
+        ],
+        [
+          'GET',
+          'http://daemon/workspaces/%2Fwork%2Fsecondary/github/prs/resolve?ref=https%3A%2F%2Fgithub.com%2Fo%2Fr%2Fpull%2F42',
         ],
       ]);
     });
@@ -6227,6 +6541,30 @@ describe('DaemonClient', () => {
     });
 
     it.each(['load', 'resume'] as const)(
+      'sends the expected workspace generation over %s',
+      async (action) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, {
+            sessionId: 's-1',
+            workspaceCwd: '/w',
+            attached: false,
+            state: {},
+          }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const req = { workspaceCwd: '/w', workspaceGeneration: 'gen-b' };
+        await (action === 'load'
+          ? client.loadSession('s-1', req)
+          : client.resumeSession('s-1', req));
+
+        expect(JSON.parse(calls[0]!.body!)).toEqual({
+          cwd: '/w',
+          workspaceGeneration: 'gen-b',
+        });
+      },
+    );
+
+    it.each(['load', 'resume'] as const)(
       'omits restore source metadata over %s when the daemon lacks the capability',
       async (action) => {
         const { fetch, calls } = recordingFetch((request) =>
@@ -6664,6 +7002,44 @@ describe('DaemonClient', () => {
     });
   });
 
+  it('moves a session over REST when an ACP transport is configured', async () => {
+    const result = { sessionId: 'id/with/slash', workspaceCwd: '/work/target' };
+    const { fetch: restFetch, calls } = recordingFetch(() =>
+      jsonResponse(200, result),
+    );
+    const transport = new AcpHttpTransport(
+      'http://daemon',
+      'secret',
+      restFetch,
+    );
+    const transportFetch = vi
+      .spyOn(transport, 'fetch')
+      .mockResolvedValue(jsonResponse(404, { error: 'No ACP mapping' }));
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      token: 'secret',
+      transport,
+    });
+
+    await expect(
+      client.moveSession('id/with/slash', {
+        workspaceCwd: '/work/source',
+        targetCwd: '/work/target',
+      }),
+    ).resolves.toEqual(result);
+    expect(transportFetch).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
+      method: 'POST',
+      url: 'http://daemon/session/id%2Fwith%2Fslash/move',
+      headers: {
+        authorization: 'Bearer secret',
+        'content-type': 'application/json',
+      },
+      body: JSON.stringify({ targetCwd: '/work/target', cwd: '/work/source' }),
+    });
+  });
+
   describe('branchSession', () => {
     it('keeps the v1 latest-state branch immediately usable', async () => {
       const reply = {
@@ -6907,6 +7283,13 @@ describe('DaemonClient', () => {
 
       expect(calls[0]?.url).toBe(
         'http://daemon/session/main-1/tasks?includeSubSessions=true',
+      );
+      await client.sessionTasks('main-1', undefined, {
+        includeSubSessions: true,
+        includeRemoteSubSessions: true,
+      });
+      expect(calls[1]?.url).toBe(
+        'http://daemon/session/main-1/tasks?includeSubSessions=true&includeRemoteSubSessions=true',
       );
     });
   });
@@ -7158,6 +7541,23 @@ describe('DaemonClient', () => {
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     });
 
+    it('sends requireIdle option with optional client identity', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { removed: ['s-1'], notFound: [], errors: [] }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.deleteSessionsData(
+        ['s-1'],
+        { requireIdle: true },
+        'client-2',
+      );
+      expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-2');
+      expect(JSON.parse(calls[0]!.body!)).toEqual({
+        sessionIds: ['s-1'],
+        requireIdle: true,
+      });
+    });
+
     it('sends Content-Type application/json', async () => {
       const { fetch, calls } = recordingFetch(() =>
         jsonResponse(200, { removed: [], notFound: [], errors: [] }),
@@ -7328,6 +7728,50 @@ describe('DaemonClient', () => {
       expect(result.prs).toEqual([
         { number: 9517, url: 'https://github.com/o/r/pull/9517' },
       ]);
+    });
+  });
+
+  describe('refreshSessionPr', () => {
+    it('POSTs the selected workspace binding and guards the returned PR', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, {
+          pr: {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-10T10:00:00Z',
+              checks: 'failing',
+              failingChecks: ['CI / unit'],
+              pendingChecks: ['CI / e2e'],
+              pendingChecksTotal: 2,
+            },
+          },
+        }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const result = await client
+        .workspaceByCwd('/work/secondary')
+        .refreshSessionPr('s-1', 42);
+      expect(calls[0]?.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fsecondary/session/s-1/prs/42/refresh',
+      );
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.body ?? null).toBeNull();
+      expect(result.activity?.pendingChecks).toEqual(['CI / e2e']);
+    });
+
+    it('rejects a malformed or wrong-number response', async () => {
+      for (const pr of [
+        { number: 41, url: 'https://github.com/o/r/pull/41' },
+        { number: 42, url: 'javascript:alert(1)' },
+      ]) {
+        const { fetch } = recordingFetch(() => jsonResponse(200, { pr }));
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.workspaceById('ws-1').refreshSessionPr('s-1', 42),
+        ).rejects.toThrow('invalid refreshed pull request');
+      }
     });
   });
 
@@ -7884,53 +8328,64 @@ describe('DaemonClient', () => {
       ]);
     });
 
-    it('routes sortBy through native REST when an ACP transport is configured', async () => {
-      const { fetch, calls } = recordingFetch((request) =>
-        request.url.endsWith('/capabilities')
-          ? jsonResponse(200, {
-              v: 1,
-              mode: 'http-bridge',
-              features: ['session_last_user_prompt_sort'],
-              modelServices: [],
-            })
-          : jsonResponse(200, { sessions: [] }),
-      );
-      const transport = new AcpHttpTransport('http://daemon', undefined, fetch);
-      const transportFetch = vi
-        .spyOn(transport, 'fetch')
-        .mockImplementation(async (url, init) => {
-          if (new URL(url).pathname.endsWith('/sessions')) {
-            throw new Error('ACP transport must not serve sortBy');
-          }
-          return await fetch(url, init);
+    it.each(['lastUserPromptAt', 'recencyAt'] as const)(
+      'routes %s through native REST when an ACP transport is configured',
+      async (sortBy) => {
+        const { fetch, calls } = recordingFetch((request) =>
+          request.url.endsWith('/capabilities')
+            ? jsonResponse(200, {
+                v: 1,
+                mode: 'http-bridge',
+                features: [
+                  sortBy === 'recencyAt'
+                    ? 'session_recency_sort'
+                    : 'session_last_user_prompt_sort',
+                ],
+                modelServices: [],
+              })
+            : jsonResponse(200, { sessions: [] }),
+        );
+        const transport = new AcpHttpTransport(
+          'http://daemon',
+          undefined,
+          fetch,
+        );
+        const transportFetch = vi
+          .spyOn(transport, 'fetch')
+          .mockImplementation(async (url, init) => {
+            if (new URL(url).pathname.endsWith('/sessions')) {
+              throw new Error('ACP transport must not serve sortBy');
+            }
+            return await fetch(url, init);
+          });
+        const client = new DaemonClient({
+          baseUrl: 'http://daemon',
+          fetch,
+          transport,
         });
-      const client = new DaemonClient({
-        baseUrl: 'http://daemon',
-        fetch,
-        transport,
-      });
 
-      await client.listWorkspaceSessionsPage('/work/a', {
-        pageSize: 100,
-        sortBy: 'lastUserPromptAt',
-      });
-      await client.workspaceByCwd('/work/a').listWorkspaceSessionsPage({
-        pageSize: 100,
-        sortBy: 'lastUserPromptAt',
-      });
+        await client.listWorkspaceSessionsPage('/work/a', {
+          pageSize: 100,
+          sortBy,
+        });
+        await client.workspaceByCwd('/work/a').listWorkspaceSessionsPage({
+          pageSize: 100,
+          sortBy,
+        });
 
-      expect(
-        transportFetch.mock.calls.map(([url]) => new URL(url).pathname),
-      ).toEqual(['/capabilities']);
-      expect(
-        calls
-          .filter((call) => call.url.includes('/sessions?'))
-          .map((call) => call.url),
-      ).toEqual([
-        'http://daemon/workspace/%2Fwork%2Fa/sessions?size=100&sortBy=lastUserPromptAt',
-        'http://daemon/workspaces/%2Fwork%2Fa/sessions?size=100&sortBy=lastUserPromptAt',
-      ]);
-    });
+        expect(
+          transportFetch.mock.calls.map(([url]) => new URL(url).pathname),
+        ).toEqual(['/capabilities']);
+        expect(
+          calls
+            .filter((call) => call.url.includes('/sessions?'))
+            .map((call) => call.url),
+        ).toEqual([
+          `http://daemon/workspace/%2Fwork%2Fa/sessions?size=100&sortBy=${sortBy}`,
+          `http://daemon/workspaces/%2Fwork%2Fa/sessions?size=100&sortBy=${sortBy}`,
+        ]);
+      },
+    );
 
     it('serializes source filters into both workspace session-list clients', async () => {
       const { fetch, calls } = recordingFetch((request) =>
@@ -12555,7 +13010,7 @@ describe('DaemonClient', () => {
     });
 
     it('streams stateless workspace generation with the session envelope', async () => {
-      const { fetch } = recordingFetch(() =>
+      const { fetch, calls } = recordingFetch(() =>
         sseResponse(
           `data: ${JSON.stringify({ v: 1, type: 'started', requestId: 'request-1', model: 'qwen-plus', modelSource: 'fast' })}\n\n` +
             `data: ${JSON.stringify({ v: 1, type: 'delta', requestId: 'request-1', seq: 0, text: 'hello' })}\n\n` +
@@ -12592,7 +13047,68 @@ describe('DaemonClient', () => {
           modelSource: 'fast',
         },
       ]);
+      expect(calls.map(({ url, body }) => ({ url, body }))).toEqual([
+        {
+          url: 'http://daemon/workspace/generate',
+          body: JSON.stringify({ prompt: 'say hello' }),
+        },
+      ]);
     });
+
+    it('negotiates workspace generation options before sending them', async () => {
+      const { fetch, calls } = recordingFetch(({ url }) =>
+        url.endsWith('/capabilities')
+          ? jsonResponse(200, { features: ['workspace_generation_options'] })
+          : sseResponse(
+              'data: {"v":1,"type":"done","requestId":"r","model":"fast","modelSource":"fast"}\n\n',
+            ),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const events = client.generateWorkspaceContent('say hello', {
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+        clientId: 'host',
+      });
+      await expect(events.next()).resolves.toMatchObject({
+        value: { type: 'done', modelSource: 'fast' },
+      });
+      await events.next();
+      expect(calls.map(({ url }) => url)).toEqual([
+        'http://daemon/capabilities',
+        'http://daemon/workspace/generate',
+      ]);
+      expect(calls[1]?.headers['x-qwen-client-id']).toBe('host');
+      expect(JSON.parse(calls[1]!.body!)).toEqual({
+        prompt: 'say hello',
+        workspaceId: 'secondary',
+        modelPolicy: 'fast-only',
+        reasoningEffort: 'none',
+      });
+    });
+
+    it.each([
+      { workspaceId: 'secondary' },
+      { modelPolicy: 'fast-only' as const },
+      { reasoningEffort: 'low' as const },
+    ])(
+      'refuses workspace generation options on older daemons',
+      async (options) => {
+        const { fetch, calls } = recordingFetch(() =>
+          jsonResponse(200, { features: ['workspace_generation'] }),
+        );
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.generateWorkspaceContent('say hello', options).next(),
+        ).rejects.toMatchObject({
+          name: 'DaemonCapabilityMissingError',
+          capability: 'workspace_generation_options',
+        });
+        expect(calls.map(({ url }) => url)).toEqual([
+          'http://daemon/capabilities',
+        ]);
+      },
+    );
 
     it('keeps structured workspace agent generation compatible', async () => {
       const generated = {
@@ -12767,6 +13283,22 @@ describe('DaemonClient', () => {
       expect(calls[0]?.headers['x-qwen-client-id']).toBe('client-1');
     });
 
+    it('requests fresh model discovery only when explicitly requested', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { status: 'applied' }),
+      );
+      const workspace = new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch,
+      }).workspaceByCwd('/work');
+      await workspace.reloadModelProviders();
+      await workspace.reloadModelProviders({ refreshModels: true });
+      expect(JSON.parse(calls[0]!.body as string)).toEqual({});
+      expect(JSON.parse(calls[1]!.body as string)).toEqual({
+        refreshModels: true,
+      });
+    });
+
     it('workspaceById and workspaceByCwd call workspace-qualified agents routes', async () => {
       const list = {
         v: 1,
@@ -12904,6 +13436,13 @@ describe('DaemonClient', () => {
         workspace.deleteSessionsData(['s-1'], 'client-1'),
       ).resolves.toEqual(replies['/sessions/delete']);
       await expect(
+        workspace.deleteSessionsData(
+          ['s-1'],
+          { requireIdle: true },
+          'client-4',
+        ),
+      ).resolves.toEqual(replies['/sessions/delete']);
+      await expect(
         workspace.archiveSessionsData(
           ['s-1'],
           { resolveConflicts: true, requireIdle: true },
@@ -12916,16 +13455,19 @@ describe('DaemonClient', () => {
 
       expect(calls.map((c) => [c.method, c.url])).toEqual([
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
+        ['POST', 'http://daemon/workspaces/workspace-id/sessions/delete'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/archive'],
         ['POST', 'http://daemon/workspaces/workspace-id/sessions/unarchive'],
       ]);
       expect(calls.map((c) => c.headers['x-qwen-client-id'])).toEqual([
         'client-1',
+        'client-4',
         'client-2',
         'client-3',
       ]);
       expect(calls.map((call) => JSON.parse(call.body!))).toEqual([
         { sessionIds: ['s-1'] },
+        { sessionIds: ['s-1'], requireIdle: true },
         {
           sessionIds: ['s-1'],
           resolveConflicts: true,
@@ -14176,6 +14718,331 @@ describe('message group deletion', () => {
     expect(JSON.parse(calls[1]!.body!)).toEqual({
       snapshot: 'v1',
       groupIds: ['group'],
+    });
+  });
+
+  describe('conditional GET ETag / 304 caching', () => {
+    it('sends If-None-Match and reuses cloned payloads on 304 for /capabilities, /workspace/:ws/sessions, and /workspaces/:ws/sessions', async () => {
+      const capsPayload = {
+        v: 1,
+        features: ['session_catalog_batch', 'workspace_qualified_rest_core'],
+      };
+      const wsPage = {
+        sessions: [{ sessionId: 's1', workspaceCwd: '/work/a' }],
+      };
+      const qualifiedPage = {
+        sessions: [{ sessionId: 's2', workspaceCwd: '/work/a' }],
+      };
+      const { fetch, calls } = recordingFetch((req) => {
+        const inm = req.headers['if-none-match'];
+        if (req.url === 'http://daemon/capabilities') {
+          if (inm === 'W/"caps-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: 'W/"caps-1"' },
+            });
+          }
+          return new Response(JSON.stringify(capsPayload), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: 'W/"caps-1"',
+            },
+          });
+        }
+        if (req.url.startsWith('http://daemon/workspace/')) {
+          if (inm === 'W/"ws-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: 'W/"ws-1"' },
+            });
+          }
+          return new Response(JSON.stringify(wsPage), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: 'W/"ws-1"',
+            },
+          });
+        }
+        if (req.url.startsWith('http://daemon/workspaces/')) {
+          if (inm === 'W/"q-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: 'W/"q-1"' },
+            });
+          }
+          return new Response(JSON.stringify(qualifiedPage), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: 'W/"q-1"',
+            },
+          });
+        }
+        return jsonResponse(404, { error: 'not found' });
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      const firstCaps = await client.capabilities();
+      firstCaps.features.push('mutated-by-caller');
+      const secondCaps = await client.capabilities();
+      expect(secondCaps).toEqual(capsPayload);
+      expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[1]!.headers['if-none-match']).toBe('W/"caps-1"');
+
+      const firstWs = await client.listWorkspaceSessionsPage('/work/a');
+      firstWs.sessions.push({
+        sessionId: 'mutated',
+        workspaceCwd: '/work/a',
+      });
+      const secondWs = await client.listWorkspaceSessionsPage('/work/a');
+      expect(secondWs).toEqual(wsPage);
+      expect(calls[2]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[3]!.headers['if-none-match']).toBe('W/"ws-1"');
+
+      const firstQualified = await client
+        .workspaceByCwd('/work/a')
+        .listWorkspaceSessionsPage();
+      const secondQualified = await client
+        .workspaceByCwd('/work/a')
+        .listWorkspaceSessionsPage();
+      expect(firstQualified).toEqual(qualifiedPage);
+      expect(secondQualified).toEqual(qualifiedPage);
+      expect(calls[4]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[5]!.headers['if-none-match']).toBe('W/"q-1"');
+
+      // A payload delivered by a 304 must itself be a fresh clone: mutating it
+      // must not poison the retained entry that later 304 reads replay.
+      secondCaps.features.push('mutated-after-304');
+      const thirdCaps = await client.capabilities();
+      expect(thirdCaps).toEqual(capsPayload);
+      expect(calls[6]!.headers['if-none-match']).toBe('W/"caps-1"');
+
+      secondWs.sessions.push({
+        sessionId: 'mutated-after-304',
+        workspaceCwd: '/work/a',
+      });
+      const thirdWs = await client.listWorkspaceSessionsPage('/work/a');
+      expect(thirdWs).toEqual(wsPage);
+      expect(calls[7]!.headers['if-none-match']).toBe('W/"ws-1"');
+    });
+
+    it('updates cache on 200 with new ETag, drops cache when ETag disappears or on error, and rejects unsolicited 304', async () => {
+      let step = 0;
+      const { fetch, calls } = recordingFetch(() => {
+        step += 1;
+        if (step === 1) {
+          return new Response(JSON.stringify({ v: 1, features: ['a'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+          });
+        }
+        if (step === 2) {
+          return new Response(JSON.stringify({ v: 1, features: ['a', 'b'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"e2"' },
+          });
+        }
+        if (step === 3) {
+          return new Response(null, { status: 304 });
+        }
+        if (step === 4) {
+          return new Response(JSON.stringify({ v: 1, features: ['c'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (step === 5) {
+          return new Response(null, { status: 304 });
+        }
+        if (step === 6) {
+          return new Response(JSON.stringify({ v: 1, features: ['d'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"e3"' },
+          });
+        }
+        if (step === 7) {
+          return jsonResponse(503, { error: 'busy' });
+        }
+        return new Response(JSON.stringify({ v: 1, features: ['e'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"e4"' },
+        });
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      expect((await client.capabilities()).features).toEqual(['a']);
+      expect((await client.capabilities()).features).toEqual(['a', 'b']);
+      expect(calls[1]!.headers['if-none-match']).toBe('"e1"');
+
+      expect((await client.capabilities()).features).toEqual(['a', 'b']);
+      expect(calls[2]!.headers['if-none-match']).toBe('"e2"');
+
+      // 200 without ETag clears the retained validator.
+      expect((await client.capabilities()).features).toEqual(['c']);
+      // An unsolicited 304 without a cached validator must fail with DaemonHttpError.
+      await expect(client.capabilities()).rejects.toMatchObject({
+        status: 304,
+      });
+      expect(calls[4]!.headers['if-none-match']).toBeUndefined();
+
+      // A 503 clears the retained validator and preserves error semantics.
+      expect((await client.capabilities()).features).toEqual(['d']);
+      await expect(client.capabilities()).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(calls[6]!.headers['if-none-match']).toBe('"e3"');
+      expect((await client.capabilities()).features).toEqual(['e']);
+      expect(calls[7]!.headers['if-none-match']).toBeUndefined();
+    });
+
+    it('evicts the least-recently-used ETag entry beyond the 64-entry bound and keeps recently touched 304 entries', async () => {
+      const { fetch, calls } = recordingFetch((req) => {
+        const key = decodeURIComponent(req.url);
+        const tag = `W/"${key}"`;
+        if (req.headers['if-none-match'] === tag) {
+          return new Response(null, { status: 304 });
+        }
+        return new Response(
+          JSON.stringify({ sessions: [{ sessionId: key, workspaceCwd: key }] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: tag },
+          },
+        );
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      for (let i = 0; i < 64; i++) {
+        await client.listWorkspaceSessionsPage(`/ws-${i}`);
+      }
+      // Touch /ws-0 via a 304 hit so /ws-1 becomes the least-recently-used entry.
+      await client.listWorkspaceSessionsPage('/ws-0');
+      expect(calls.at(-1)!.headers['if-none-match']).toBeDefined();
+
+      // Inserting the 65th unique key must evict /ws-1, not /ws-0.
+      await client.listWorkspaceSessionsPage('/ws-64');
+
+      await client.listWorkspaceSessionsPage('/ws-1');
+      expect(calls.at(-1)!.headers['if-none-match']).toBeUndefined();
+
+      await client.listWorkspaceSessionsPage('/ws-0');
+      expect(calls.at(-1)!.headers['if-none-match']).toBeDefined();
+    });
+
+    it('reuses cached /capabilities ETag on 304 in attachment capability preflight', async () => {
+      const { fetch, calls } = recordingFetch((req) => {
+        if (req.url === 'http://daemon/capabilities') {
+          if (req.headers['if-none-match'] === 'W/"cap-att"') {
+            return new Response(null, { status: 304 });
+          }
+          return new Response(
+            JSON.stringify({
+              v: 1,
+              features: [],
+            }),
+            {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                ETag: 'W/"cap-att"',
+              },
+            },
+          );
+        }
+        return jsonResponse(200, {
+          id: 'att-1',
+          name: 'large.bin',
+          mimeType: 'application/octet-stream',
+          size: 512 * 1024 + 1,
+          sha256: 'abc',
+        });
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      // Prime /capabilities ETag through capabilities(). Upstream's
+      // capabilities() also seeds the attachment-chunk capability cache for
+      // 60s, so advance past that TTL to force a real preflight revalidation.
+      vi.useFakeTimers();
+      try {
+        await client.capabilities();
+        expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+
+        vi.advanceTimersByTime(61_000);
+
+        // Attachment uploads >512 KiB preflight /capabilities via REST mode and reuse the shared ETag.
+        const largeBlob = new Blob([new Uint8Array(512 * 1024 + 1)]);
+        await client.uploadSessionAttachment(
+          's1',
+          largeBlob,
+          'large.bin',
+          'application/octet-stream',
+        );
+      } finally {
+        vi.useRealTimers();
+      }
+      const capabilityCalls = calls.filter(
+        (call) => call.url === 'http://daemon/capabilities',
+      );
+      expect(capabilityCalls).toHaveLength(2);
+      expect(capabilityCalls[1]!.headers['if-none-match']).toBe('W/"cap-att"');
+    });
+
+    it('keeps the raw capabilities payload when attachment preflight populates the ETag cache first', async () => {
+      vi.useFakeTimers();
+      try {
+        const { fetch, calls } = recordingFetch((req) => {
+          if (req.url === 'http://daemon/capabilities') {
+            if (req.headers['if-none-match'] === 'W/"cap-first-att"') {
+              return new Response(null, { status: 304 });
+            }
+            return new Response(
+              JSON.stringify({
+                v: 1,
+                features: ['session_attachment_chunk_upload'],
+              }),
+              {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json',
+                  ETag: 'W/"cap-first-att"',
+                },
+              },
+            );
+          }
+          return jsonResponse(404, { error: 'not found' });
+        });
+
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const preflight = () =>
+          (
+            client as unknown as {
+              supportsAttachmentChunks: () => Promise<boolean>;
+            }
+          ).supportsAttachmentChunks();
+
+        // First-ever request is the attachment preflight, not capabilities().
+        expect(await preflight()).toBe(true);
+
+        // A subsequent capabilities() 304 hit must still expose the raw envelope.
+        const capabilities = await client.capabilities();
+        expect(capabilities.features).toEqual([
+          'session_attachment_chunk_upload',
+        ]);
+
+        // Once the attachment TTL expires, another 304 preflight must parse too.
+        vi.advanceTimersByTime(61_000);
+        expect(await preflight()).toBe(true);
+
+        expect(calls).toHaveLength(3);
+        expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+        expect(calls[1]!.headers['if-none-match']).toBe('W/"cap-first-att"');
+        expect(calls[2]!.headers['if-none-match']).toBe('W/"cap-first-att"');
+      } finally {
+        vi.useRealTimers();
+      }
     });
   });
 });

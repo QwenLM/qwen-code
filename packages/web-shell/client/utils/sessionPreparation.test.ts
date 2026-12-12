@@ -181,7 +181,7 @@ describe('createAndAttachSessionForPrompt', () => {
     });
     expect(actions.setModel).not.toHaveBeenCalled();
     expect(actions.setReasoningEffort).toHaveBeenCalledWith('high', {
-      persist: false,
+      persistIfUnset: false,
     });
   });
 
@@ -259,7 +259,7 @@ describe('createAndAttachSessionForPrompt', () => {
 
     expect(order).toEqual(['create', 'attach', 'model', 'reasoning']);
     expect(actions.setReasoningEffort).toHaveBeenCalledWith('medium', {
-      persist: true,
+      persistIfUnset: true,
     });
   });
 
@@ -864,7 +864,7 @@ describe('createAndAttachSessionForPrompt', () => {
       expect(client.setConfigOption).toHaveBeenCalledWith(
         'reasoning_effort',
         'medium',
-        { persist: true },
+        { persistIfUnset: true },
       );
       expect(setApprovalMode).not.toHaveBeenCalled();
       expect(actions.setReasoningEffort).not.toHaveBeenCalled();

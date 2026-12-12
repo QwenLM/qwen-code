@@ -143,7 +143,7 @@ describe('getWorkflowModeControlState', () => {
       },
       'zh-CN',
     )!;
-    expect(control.messages.label).toBe('Workflow 模式');
+    expect(control.messages.label).toBe('工作流模式');
     expect(control.description).toContain('Workflow 模式已关闭。');
   });
 });

@@ -7,6 +7,8 @@
 
 import { renderHook, act, waitFor } from '@testing-library/react';
 import { describe, it, expect, vi } from 'vitest';
+import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
+import { setLanguageAsync } from '../../i18n/index.js';
 import { useVoiceInput } from './use-voice-input.js';
 import type { Key } from './useKeypress.js';
 
@@ -397,6 +399,56 @@ describe('use-voice-input', () => {
       expect(buffer.insert).not.toHaveBeenCalled();
       expect(result.current.status).toBe('idle');
     });
+  });
+
+  it.each([
+    ['en', 'No voice detected. Please start speaking'],
+    ['zh', '暂未检测到声音，请开始说话。'],
+  ] as const)('shows the no-voice prompt in %s', async (language, message) => {
+    await setLanguageAsync(language);
+    try {
+      buffer = createBuffer();
+      const addItem = vi.fn();
+      const onSubmit = vi.fn();
+      const recorder = {
+        start: vi.fn().mockResolvedValue(undefined),
+        stop: vi.fn().mockResolvedValue({
+          data: new Uint8Array([1]),
+          mimeType: 'audio/wav',
+        }),
+      };
+      const { result } = renderHook(() =>
+        useVoiceInput({
+          enabled: true,
+          mode: 'tap',
+          voiceModel: 'qwen-subscription:asr',
+          buffer,
+          addItem,
+          onSubmit,
+          createRecorder: () => recorder,
+          transcribe: vi
+            .fn()
+            .mockRejectedValue(
+              new SubscriptionOAuthError('no_voice_detected', 400),
+            ),
+        }),
+      );
+      await act(async () => {
+        result.current.handleKeypress(voiceKey);
+        result.current.handleKeypress(voiceKey);
+      });
+      await waitFor(() =>
+        expect(addItem).toHaveBeenCalledWith(
+          { type: 'error', text: message },
+          expect.any(Number),
+        ),
+      );
+      expect(buffer.insert).not.toHaveBeenCalled();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(result.current.status).toBe('idle');
+    } finally {
+      await setLanguageAsync('en');
+    }
   });
 
   it('does not restart recording during the start error cooldown', async () => {

@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
 import com.alibaba.qwen.code.managedagent.config.runtime.RuntimeProviderRegistry;
+import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.protocol.ExternalRuntimeKinds;
@@ -31,7 +32,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -55,7 +55,8 @@ public class ManagedAgentProperties
     @Getter(AccessLevel.NONE)
     private static final Set<String> STRICT_HARNESS_KEYS = Set.of("QWEN_SERVER_TOKEN",
             "QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST", "QWEN_MANAGED_RUNTIME_BROKER_URL",
-            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN");
+            "QWEN_MANAGED_RUNTIME_BROKER_TOKEN", "QWEN_HOSTED_HARNESS_INSTANCE_ID",
+            "QWEN_MANAGED_HARNESS_WORK_URL");
     // `-` stays last, where it is literal inside the character class.
     private static final String CREDENTIAL_PUNCTUATION = "._:/+=-";
     private static final Pattern PLAIN_CREDENTIAL =
@@ -63,6 +64,8 @@ public class ManagedAgentProperties
     // A URL may also bracket an IPv6 literal; both readers take `[` and `]`
     // literally in a value.
     private static final String BROKER_URL_KEY = "QWEN_MANAGED_RUNTIME_BROKER_URL";
+    @Getter(AccessLevel.NONE)
+    private static final Set<String> URL_HARNESS_KEYS = Set.of(BROKER_URL_KEY, "QWEN_MANAGED_HARNESS_WORK_URL");
     private static final Pattern PLAIN_URL =
             Pattern.compile("[A-Za-z0-9\\[\\]" + CREDENTIAL_PUNCTUATION + "]*");
 
@@ -72,6 +75,7 @@ public class ManagedAgentProperties
     private final Memory memory = new Memory();
     private final ToolPublication toolPublication = new ToolPublication();
     private final SessionResources sessionResources = new SessionResources();
+    private final SessionResourceGc sessionResourceGc = new SessionResourceGc();
     private final ObjectStorage objectStorage = new ObjectStorage();
     private final Artifacts artifacts = new Artifacts();
     private final Extensions extensions = new Extensions();
@@ -84,6 +88,7 @@ public class ManagedAgentProperties
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
     private final EventTransport eventTransport = new EventTransport();
+    private final Telemetry telemetry = new Telemetry();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
     // The tool profiles a stored AgentDefinition may select (D8c-1).
@@ -278,7 +283,7 @@ public class ManagedAgentProperties
             }
             // Both readers take these characters literally anywhere in a
             // value; a shell gives others, such as `;`, `&` or `~`, meaning.
-            boolean url = BROKER_URL_KEY.equals(key);
+            boolean url = URL_HARNESS_KEYS.contains(key);
             if (strict && !(url ? PLAIN_URL : PLAIN_CREDENTIAL).matcher(value).matches()) {
                 throw unsupportedCredentialLine(file, index, "a character other than letters, digits"
                         + (url ? ", `[`, `]`" : "") + " and `" + CREDENTIAL_PUNCTUATION + "` in " + key);
@@ -365,10 +370,12 @@ public class ManagedAgentProperties
                 : environment.getProperty("server.port", Integer.class, 8080);
         String address = internal ? internalServer.getAddress()
                 : environment.getProperty("server.address", "");
-        // The internal listener is always plaintext; a TLS public listener
-        // needs a URL whose certificate the Harness accepts.
-        if (port <= 0 || !internal
-                && Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null))) {
+        // A TLS listener refuses plaintext; its URL must name a host the
+        // certificate covers.
+        boolean tls = internal
+                ? internalServer.isTlsEnabled()
+                : Ssl.isEnabled(Binder.get(environment).bind("server.ssl", Ssl.class).orElse(null));
+        if (port <= 0 || tls) {
             return "";
         }
         return switch (address) {
@@ -393,12 +400,20 @@ public class ManagedAgentProperties
         // warns with the unit hint before the range check below fails the
         // boot, and the refusal message itself names the convention.
         warnOnSecondScaleOverrides();
+        warnOnRetiredRetentionToggle();
         if (runtimeBroker.getSsh().isEnabled() && (!harness.isWorkspaceFilesEnabled()
                 || runtimeBroker.getSsh().getNodes().isEmpty())) {
             throw new IllegalStateException("SSH Runtime requires Workspace files and configured nodes");
         }
         runtimeBroker.getRetention().validate();
         runtimeBroker.getMcpParking().validate();
+        extensions.validate();
+        telemetry.validate();
+        Duration deltaDelay = events.getDeltaMaterializeDelay();
+        if (deltaDelay == null || deltaDelay.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -416,6 +431,18 @@ public class ManagedAgentProperties
                         || !Set.of("default", "auto-edit").contains(mode.toLowerCase(Locale.ROOT)))) {
             throw new IllegalStateException("Hosted Workspace Shell requires Workspace files"
                     + " and default or auto-edit approval mode");
+        }
+        // External foreground Shell (#15512 slice C) is its own switch on top
+        // of external files: it never enables the local Shell surface, and it
+        // cannot run under yolo because every command must reach approval.
+        if (harness.isExternalWorkspaceShellEnabled()
+                && (!isExternalWorkspaceFilesConfigured()
+                        || !toolPublication.isEnabled()
+                        || mode == null
+                        || !Set.of("default", "auto-edit").contains(mode.toLowerCase(Locale.ROOT)))) {
+            throw new IllegalStateException("External Workspace Shell requires configured"
+                    + " external-workspace files, tool publication, and default or auto-edit"
+                    + " approval mode");
         }
         if (harness.isWorkspaceFilesEnabled()
                 && (!harness.isEnabled()
@@ -442,19 +469,13 @@ public class ManagedAgentProperties
             throw new IllegalStateException("Bound-Session isolation must be session or workspace");
         }
         if ("workspace".equals(boundSessionIsolation)
+                && !ExternalRuntimeKinds.isWorkspace(runtimeBroker.getProvisioner())
                 && (!RuntimeProviderKinds.LOCAL_PROCESS.equals(runtimeBroker.getProvisioner())
                         || !runtimeBroker.isDurableLocalProcess()
                         || runtimeBroker.isChildWorkspacesEnabled())) {
-            throw new IllegalStateException("Workspace-isolated bound Sessions require a durable"
-                    + " local-process Broker and cannot combine with child Workspaces");
-        }
-        // Under Session isolation, which SSH-bound Sessions always use, a
-        // create warm would start one worker per unused Session and
-        // disqualify its never-initialized close receipt.
-        if (runtimeBroker.isSessionCreateWarm() && (!"workspace".equals(boundSessionIsolation)
-                || !runtimeBroker.getSsh().getNodes().isEmpty())) {
-            throw new IllegalStateException("Session-create warm requires Workspace-isolated"
-                    + " bound Sessions and no SSH nodes");
+            throw new IllegalStateException("Workspace-isolated bound Sessions require a"
+                    + " durable local-process or external-workspace Broker and cannot"
+                    + " combine with child Workspaces");
         }
         if ((!runtimeBroker.getWorkspaceCreationRoot().isBlank() || runtimeBroker.isLocalDirectoryImportEnabled())
                 && (!harness.isWorkspaceFilesEnabled()
@@ -553,6 +574,23 @@ public class ManagedAgentProperties
         }
     }
 
+    /**
+     * Static configuration eligibility for the external foreground-Shell
+     * profile (#15512 slice C): its own switch, external files already
+     * eligible, durable tool publication, and an approval mode that can
+     * actually ask. Never a readiness or worker-proof verdict.
+     */
+    public boolean isExternalWorkspaceShellConfigured() {
+        if (!harness.isExternalWorkspaceShellEnabled()
+                || !toolPublication.isEnabled()
+                || !isExternalWorkspaceFilesConfigured()) {
+            return false;
+        }
+        return harness.getApprovalMode() != null
+                && Set.of("default", "auto-edit")
+                        .contains(harness.getApprovalMode().toLowerCase(Locale.ROOT));
+    }
+
     public void validateRuntimeProvider() {
         if (runtimeBroker.isEnabled()) {
             new RuntimeProviderRegistry()
@@ -584,6 +622,23 @@ public class ManagedAgentProperties
     private void warnOnSecondScaleOverrides() {
         warnOnSecondScaleOverrides("qwen.managed-agent.", this,
                 new ManagedAgentProperties(), environment);
+    }
+
+    private void warnOnRetiredRetentionToggle() {
+        if (environment == null) {
+            return;
+        }
+        for (String key : List.of(
+                "qwen.managed-agent.runtime-broker.retention.enabled",
+                "QWEN_MANAGED_AGENT_RUNTIME_RETENTION_ENABLED")) {
+            String value = environment.getProperty(key);
+            if (value != null && !value.isBlank()) {
+                LOG.warn("{}={} is no longer supported and has no effect; Runtime retention now"
+                        + " follows qwen.managed-agent.runtime-broker.enabled. Adjust"
+                        + " qwen.managed-agent.runtime-broker.retention.max-age to control how long"
+                        + " terminal Runtime records are kept.", key, value.trim());
+            }
+        }
     }
 
     private static void warnOnSecondScaleOverrides(String prefix,
@@ -687,13 +742,11 @@ public class ManagedAgentProperties
     @Setter
     public static class Harness
             implements ManagedAgentSettings.Harness {
-        private final HarnessPool pool = new HarnessPool();
-
         private boolean enabled;
         private boolean workspaceFilesEnabled;
         private boolean workspaceShellEnabled;
+        private boolean externalWorkspaceShellEnabled;
         private boolean workspaceChildAgentsEnabled = true;
-        private String baseUrl = "http://127.0.0.1:4170";
         private String token = "";
         private String capabilityDigest = "";
         private String credentialsFile = "";
@@ -719,29 +772,12 @@ public class ManagedAgentProperties
          */
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration turnDeadline = Duration.ofMinutes(30);
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessPool
-            implements ManagedAgentSettings
-                    .HarnessPool {
-        private boolean enabled;
-        private String discovery = "static";
-        private List<HarnessInstance> instances = new ArrayList<>();
-        private String keyStoreFile = "";
-        private String keyStorePasswordFile = "";
-        private String trustStoreFile = "";
-        private String trustStorePasswordFile = "";
-    }
-
-    @Getter
-    @Setter
-    public static class HarnessInstance
-            implements ManagedAgentSettings
-                    .HarnessInstance {
-        private String instanceId = "";
-        private String baseUrl = "";
+        /**
+         * Maximum time an accepted Turn waits for a Hosted Harness poller to
+         * claim its Session before failing closed.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration claimDeadline = Duration.ofSeconds(120);
     }
 
     @Getter
@@ -796,12 +832,24 @@ public class ManagedAgentProperties
     public static class InternalServer {
         private int port;
         private String address = "127.0.0.1";
+        private final InternalSsl ssl = new InternalSsl();
 
         // A blank value comes from an unset template variable; both the
         // startup guard and the connector must read it as the default.
         public String getAddress() {
             return StringUtils.isBlank(address) ? "127.0.0.1"
                     : address;
+        }
+
+        public boolean isTlsEnabled() {
+            return StringUtils.isNotBlank(ssl.getBundle());
+        }
+
+        @Getter
+        @Setter
+        public static class InternalSsl {
+            private String bundle = "";
+            private String clientAuth = "none";
         }
     }
 
@@ -850,6 +898,16 @@ public class ManagedAgentProperties
 
     @Getter
     @Setter
+    public static class SessionResourceGc {
+        private boolean enabled;
+        private boolean workerEnabled = true;
+        private String endpoints = "";
+        private String topic = "";
+        private String consumerGroup = "";
+    }
+
+    @Getter
+    @Setter
     public static class ObjectStorage {
         private boolean enabled;
     }
@@ -872,10 +930,67 @@ public class ManagedAgentProperties
         private boolean enabled;
         private boolean selfServiceEnabled;
         private boolean runtimeSkillImportEnabled;
+        private boolean skillAllowedToolsEnabled;
         private String artifactDirectory = "";
         private List<String> allowedActors = List.of();
+        private List<String> skillGrantAllowedActors = List.of();
+        private List<String> skillGrantAllowedSources = List.of();
+        private List<String> skillGrantAllowedRules = List.of();
+        private List<String> skillGrantDeniedRules = List.of();
+        private boolean mcpTrustEnabled;
+        private List<String> mcpTrustAllowedActors = List.of();
+        private List<String> mcpTrustAllowedSources = List.of();
+        private List<String> mcpTrustAllowedServers = List.of();
+        private boolean subagentApprovalModeEnabled;
+        private List<String> subagentApprovalModeAllowedActors = List.of();
+        private List<String> subagentApprovalModeAllowedSources = List.of();
+        private String subagentApprovalModeMax = "default";
 
         public void setAllowedActors(List<String> value) { allowedActors = List.copyOf(value); }
+
+        public void setSkillGrantAllowedActors(List<String> value) { skillGrantAllowedActors = List.copyOf(value); }
+
+        public void setSkillGrantAllowedSources(List<String> value) { skillGrantAllowedSources = List.copyOf(value); }
+
+        public void setSkillGrantAllowedRules(List<String> value) { skillGrantAllowedRules = List.copyOf(value); }
+
+        public void setSkillGrantDeniedRules(List<String> value) { skillGrantDeniedRules = List.copyOf(value); }
+
+        public void setMcpTrustAllowedActors(List<String> value) { mcpTrustAllowedActors = List.copyOf(value); }
+
+        public void setMcpTrustAllowedSources(List<String> value) { mcpTrustAllowedSources = List.copyOf(value); }
+
+        public void setMcpTrustAllowedServers(List<String> value) { mcpTrustAllowedServers = List.copyOf(value); }
+
+        public void setSubagentApprovalModeAllowedActors(List<String> value) {
+            subagentApprovalModeAllowedActors = List.copyOf(value);
+        }
+
+        public void setSubagentApprovalModeAllowedSources(List<String> value) {
+            subagentApprovalModeAllowedSources = List.copyOf(value);
+        }
+
+        public void validate() {
+            var rules = new SdkHarnessRules();
+            for (String rule : skillGrantAllowedRules) {
+                if (!"*".equals(rule) && !rules.validPermissionRule(rule)) {
+                    throw new IllegalStateException(
+                            "Invalid qwen.managed-agent.extensions.skill-grant-allowed-rules entry: " + rule);
+                }
+            }
+            for (String rule : skillGrantDeniedRules) {
+                if (!rules.validPermissionRule(rule)) {
+                    throw new IllegalStateException(
+                            "Invalid qwen.managed-agent.extensions.skill-grant-denied-rules entry: " + rule);
+                }
+            }
+            if (subagentApprovalModeMax == null
+                    || !Set.of("default", "auto-edit", "yolo").contains(subagentApprovalModeMax)) {
+                throw new IllegalStateException(
+                        "Invalid qwen.managed-agent.extensions.subagent-approval-mode-max: "
+                                + subagentApprovalModeMax);
+            }
+        }
     }
 
     @Getter
@@ -938,6 +1053,13 @@ public class ManagedAgentProperties
         private Duration batchInterval = Duration.ofMillis(75);
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
+        /**
+         * How long the background materializer waits before folding continuing
+         * text or reasoning deltas of an already-open assistant content part;
+         * 0s disables pacing.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration deltaMaterializeDelay = Duration.ofSeconds(2);
         private int batchMaxEvents = 64;
         private int batchMaxBytes = 65536;
         /**
@@ -976,7 +1098,7 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
-        private boolean sessionCreateWarm;
+        private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private boolean trustedLocalRebootRecovery = true;
@@ -1019,7 +1141,6 @@ public class ManagedAgentProperties
         public static class Retention
                 implements ManagedAgentSettings
                         .RuntimeBroker.Retention {
-            private boolean enabled;
             @DurationUnit(ChronoUnit.DAYS)
             private Duration maxAge = Duration.ofDays(30);
             private int batchSize = 100;
@@ -1133,5 +1254,63 @@ public class ManagedAgentProperties
         // Unit-less operator overrides must bind in the annotated unit.
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
+    }
+
+    /** Built-in optional OpenTelemetry tracing configuration (Phase 1: traces only). */
+    @Getter
+    @Setter
+    public static class Telemetry {
+        private boolean enabled;
+        private String serviceName = "qwen-managed-agent-server";
+        private String otlpEndpoint = "http://127.0.0.1:4318";
+        private String otlpProtocol = "http/protobuf";
+        private String otlpTracesEndpoint = "";
+        private Map<String, String> otlpHeaders = new LinkedHashMap<>();
+        private double samplingRatio = 1.0;
+        private boolean inboundForceSampled = true;
+        private Map<String, String> resourceAttributes = new LinkedHashMap<>();
+
+        public String normalizedProtocol() {
+            String raw = otlpProtocol == null ? "" : otlpProtocol.trim().toLowerCase(Locale.ROOT);
+            if ("http".equals(raw) || "http/protobuf".equals(raw) || raw.isEmpty()) {
+                return "http/protobuf";
+            }
+            if ("grpc".equals(raw)) {
+                return "grpc";
+            }
+            throw new IllegalStateException(
+                    "Invalid qwen.managed-agent.telemetry.otlp-protocol: " + otlpProtocol
+                            + " (expected http/protobuf, http, or grpc)");
+        }
+
+        public void validate() {
+            if (!enabled) {
+                return;
+            }
+            normalizedProtocol();
+            if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+            }
+            validateEndpoint("qwen.managed-agent.telemetry.otlp-endpoint", otlpEndpoint);
+            validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
+        }
+
+        private static void validateEndpoint(String name, String value) {
+            if (StringUtils.isBlank(value)) {
+                return;
+            }
+            java.net.URI parsed;
+            try {
+                parsed = java.net.URI.create(value.trim());
+            } catch (IllegalArgumentException error) {
+                throw new IllegalStateException(name + " must be a valid HTTP(S) URI", error);
+            }
+            String scheme = parsed.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)
+                    || StringUtils.isBlank(parsed.getHost())) {
+                throw new IllegalStateException(name + " must use http or https with a host");
+            }
+        }
     }
 }

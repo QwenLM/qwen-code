@@ -14,14 +14,17 @@ import type {
   HookRequestAttribution,
   SkillHookContext,
   SubagentHookContext,
+  ModelSwitchFields,
 } from './types.js';
 import {
   HookAggregator,
   EMPTY_FAILED_HOOK_RESULT,
+  EMPTY_SUCCESS_HOOK_RESULT,
   buildPreToolUseDenyResult,
   type AggregatedHookResult,
 } from './hookAggregator.js';
 import { HookPlanner } from './hookPlanner.js';
+import type { AsyncHookResponseAttachment } from '../attachments/types.js';
 import { HookEventHandler } from './hookEventHandler.js';
 import { runLogger } from '../utils/runLogger.js';
 import { backgroundContinuationRegistry } from '../tasks/background-continuation-registry.js';
@@ -82,10 +85,35 @@ export class HookSystem {
     return this.hookEventHandler.fireImagePrepareEvent(input, signal);
   }
 
+  firePreModelSwitchEvent(fields: ModelSwitchFields, signal?: AbortSignal) {
+    if (this.disposed) return Promise.resolve(EMPTY_SUCCESS_HOOK_RESULT);
+    return this.hookEventHandler.firePreModelSwitchEvent(
+      fields,
+      this.withLifecycleSignal(signal),
+    );
+  }
+
+  firePostModelSwitchEvent(fields: ModelSwitchFields, signal?: AbortSignal) {
+    if (this.disposed) return Promise.resolve(EMPTY_SUCCESS_HOOK_RESULT);
+    return this.hookEventHandler.firePostModelSwitchEvent(
+      fields,
+      this.withLifecycleSignal(signal),
+    );
+  }
+
+  private withLifecycleSignal(signal?: AbortSignal): AbortSignal {
+    return signal
+      ? AbortSignal.any([signal, this.lifecycleAbort.signal])
+      : this.lifecycleAbort.signal;
+  }
+
+  // Per-session telemetry only. Consume on first inference; bound abandoned turns.
+  private readonly promptTimings = new Map<string, NonNullable<AggregatedHookResult['userPromptSubmitTiming']>>();
   private readonly fileWatcher = createFileChangedWatcher();
   private cwdRevision = 0;
   private watcherCwd?: string;
   private disposed = false;
+  private readonly lifecycleAbort = new AbortController();
   private readonly config: Config;
   private readonly hookRegistry: HookRegistry;
   private readonly hookRunner: HookRunner;
@@ -137,8 +165,11 @@ export class HookSystem {
    * Dispose hook system resources (file watcher, etc.)
    */
   dispose(): void {
+    this.promptTimings.clear();
     if (this.disposed) return;
     this.disposed = true;
+    this.lifecycleAbort.abort();
+    this.hookEventHandler.dispose();
     this.cwdRevision++;
     this.fileWatcher.disposeFileChangedWatcher();
   }
@@ -188,14 +219,10 @@ export class HookSystem {
   }
 
   /**
-   * Drain all accumulated async hook context strings.
-   *
-   * Call this before the next model turn to retrieve any context that
-   * background (async) hooks produced since the last drain.
-   * Returns `undefined` if no async hooks completed.
+   * Drain all accumulated async hook responses as typed attachments.
    */
-  drainPendingAsyncContext(): string | undefined {
-    return this.hookEventHandler.drainPendingAsyncContext();
+  drainPendingAsyncHookAttachments(): AsyncHookResponseAttachment[] {
+    return this.hookEventHandler.drainPendingAsyncHookAttachments();
   }
 
   /**
@@ -601,6 +628,7 @@ export class HookSystem {
     reason: QueryEndReason,
     requestAttribution?: HookRequestAttribution,
   ): Promise<void> {
+    this.promptTimings.delete(requestSetId);
     try {
       await this.hookEventHandler.fireQueryEndEvent(
         requestSetId,
@@ -633,7 +661,23 @@ export class HookSystem {
       requestSetId,
       ...(requestAttribution ? [requestAttribution] : []),
     );
+    if (requestSetId && !this.disposed) {
+      this.promptTimings.delete(requestSetId);
+      if (result.userPromptSubmitTiming) {
+        this.promptTimings.set(requestSetId, result.userPromptSubmitTiming);
+        if (this.promptTimings.size > 128) {
+          this.promptTimings.delete(this.promptTimings.keys().next().value!);
+        }
+      }
+    }
     return result;
+  }
+
+  /** Read once by request telemetry; never affects hook or inference execution. */
+  takeUserPromptSubmitTiming(requestSetId: string): AggregatedHookResult['userPromptSubmitTiming'] {
+    const timing = this.promptTimings.get(requestSetId);
+    this.promptTimings.delete(requestSetId);
+    return timing;
   }
 
   async fireConfigChangeEvent(

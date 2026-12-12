@@ -29,9 +29,9 @@
  * - **The exit handler.** One `process.on('exit')` is installed for the whole
  *   process and stops every live manager; see {@link trackManager}. Installing
  *   one per manager would leak a listener per session.
- * - **The presence clocks** in `user-activity-clock.ts` and **the per-task
- *   fire counter** in `cron-fire-registry.ts`. Presence belongs to the person at
- *   the keyboard rather than to a session, and the counter is keyed by task id,
+ * - **The presence clocks and the per-task fire counter** in
+ *   `telemetry/cron-run-tracker.ts`. Presence belongs to the person at the
+ *   keyboard rather than to a session, and the counter is keyed by task id,
  *   which is unique.
  *
  * The fire registry and the prompt-cache clock are per session and live on this
@@ -42,6 +42,8 @@
 import { randomUUID } from 'node:crypto';
 
 import { enqueuePendingNotification } from '../services/messageQueueManager.js';
+import type { WakeupClampDirection } from './cron-event.js';
+import { readUserActivityClock } from './user-activity-clock.js';
 import { coreEvents } from '../utils/events.js';
 import { CONFIG_DIR } from '../utils/paths.js';
 import { runLogger } from '../utils/runLogger.js';
@@ -68,7 +70,10 @@ import {
   updateCronTask,
   updateCronTaskExpiry,
 } from './cron-tasks.js';
-import { readUserActivityClock } from './user-activity-clock.js';
+import {
+  buildWakeupMetadata,
+  emitCronTaskLifecycle,
+} from './cron-telemetry.js';
 
 // ---------------------------------------------------------------------------
 // Process-level helpers
@@ -97,9 +102,7 @@ export interface CronOwnerFingerprint {
  * order, which is not guaranteed: CronCreate can run before any AppContainer
  * effect, and headless has no AppContainer at all.
  */
-export function buildOwnerFingerprint(
-  sessionId: string,
-): CronOwnerFingerprint {
+export function buildOwnerFingerprint(sessionId: string): CronOwnerFingerprint {
   return { sessionId, pid: process.pid, procStart: getProcessStartMs() };
 }
 
@@ -123,6 +126,15 @@ function trackManager(manager: CronManager): void {
       live.stop();
     }
   });
+}
+
+/** Which bound a requested delay was pushed to, if any. */
+function clampDirection(
+  requestedMs: number,
+  actualMs: number,
+): WakeupClampDirection {
+  if (actualMs === requestedMs) return 'none';
+  return actualMs > requestedMs ? 'floor' : 'ceiling';
 }
 
 /**
@@ -162,7 +174,10 @@ const AUTONOMOUS_TICK_PROMPT =
 /** Prefix a prompt with a timestamp for LLM context (CC behavior: transcript time markers). */
 function withTimestamp(prompt: string): string {
   const timeStr = new Intl.DateTimeFormat('en-US', {
-    month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
   }).format(new Date());
   return `[Running scheduled task (${timeStr})]\n${prompt}`;
 }
@@ -254,7 +269,7 @@ export class CronManager {
   private wakeupAutonomous = false;
 
   /**
-   * Identity of the current dynamic loop, not of one wakeup.
+   * Telemetry identity of the current dynamic loop, not of one wakeup.
    *
    * A dynamic loop is a chain of one-shot timers: the model re-arms after every
    * tick. Minting a fresh id per arm would make each tick look like a separate
@@ -262,6 +277,8 @@ export class CronManager {
    * when the loop actually ends.
    */
   private wakeupLoopId: string | null = null;
+  /** Delay this arm actually used, after clamping. Reported at fire time. */
+  private wakeupDelayMs: number | null = null;
   /**
    * Ceilings for the current dynamic loop, and what it has spent against them.
    *
@@ -278,16 +295,30 @@ export class CronManager {
   private wakeupMaxCredits: number | null = null;
   private wakeupTurnsUsed = 0;
   private wakeupCreditsUsed = 0;
+  private wakeupClampDirection: WakeupClampDirection = 'none';
 
   /** loop.md content hash, for first-fire vs reminder injection. */
   private lastLoopMdHash: string | null = null;
 
+  // ── Fire telemetry state ─────────────────────────────────────────────────
+
+  /**
+   * One-based fire counter per task, feeding `cron_fire_seq`.
+   *
+   * Per session rather than per process. A task id is only unique within a
+   * workspace, so a process-wide map let two sessions advance each other's
+   * counter — and the counter covers wakeups too, whose ids never leave this
+   * manager, so one map here is the whole story for one conversation.
+   */
+  private readonly fireSeqByTask = new Map<string, number>();
+
   /**
    * When this session's user last submitted a prompt.
    *
-   * Per session because it exists to tell a loop someone is watching from one
-   * they forgot to stop. Shared across sessions, typing in one made every other
-   * session's abandoned loop look attended.
+   * Per session because the field it feeds exists to tell a loop someone is
+   * watching from one they forgot to stop. Shared across sessions, typing in one
+   * made every other session's abandoned loop look attended — which is exactly
+   * the distinction `cron_user_idle_duration_ms` was added to draw.
    */
   private lastUserActivityAt: number | undefined;
 
@@ -323,8 +354,15 @@ export class CronManager {
   }
 
   // ---------------------------------------------------------------------------
-  // Session activity
+  // Fire telemetry state
   // ---------------------------------------------------------------------------
+
+  /** Next one-based fire index for a task within this session. */
+  nextCronFireSeq(taskId: string): number {
+    const next = (this.fireSeqByTask.get(taskId) ?? 0) + 1;
+    this.fireSeqByTask.set(taskId, next);
+    return next;
+  }
 
   /**
    * Records that this session's user just submitted a prompt. Called from the
@@ -358,9 +396,28 @@ export class CronManager {
   // Fire registry
   // ---------------------------------------------------------------------------
 
-  /** Claims the fires this session parked that `promptText` actually carries. */
+  /**
+   * Claims the fires this session parked that `promptText` actually carries.
+   *
+   * Called by the agent loop at the top of a turn, through the Config it already
+   * has — so a turn can only ever claim the fires its own scheduler parked, and
+   * a fire that lands in the wrong turn loses its `executed` row instead of
+   * being reported against somebody else's task.
+   */
   claimPendingFires(promptText: string): PendingCronFire[] {
     return this.fires.claimPendingFires(promptText);
+  }
+
+  /**
+   * Stamps this session's prompt-cache clock when the Cron request clock hook
+   * receives a model step result, including an interrupted snapshot. A later
+   * fire reports the gap since that result; failed or prematurely closed steps
+   * do not stamp.
+   *
+   * `scheduled` is what the caller already knows from having claimed a fire.
+   */
+  markModelRequest(scheduled: boolean): void {
+    this.fires.markModelRequest(scheduled);
   }
 
   // ---------------------------------------------------------------------------
@@ -457,13 +514,19 @@ export class CronManager {
         );
       },
       isLoading: () => this.isLoadingProvider?.() ?? false,
-      // The registry describes this conversation rather than the process: a
-      // shared one let one session's turn claim the fires another session's
+      // All four describe this conversation rather than the process, so all four
+      // come from this manager: a shared fire counter let sessions advance each
+      // other's `cron_fire_seq`, a shared submission clock made an abandoned loop
+      // in one session look attended because somebody was typing in another, and a
+      // shared registry let one session's turn claim the fires another session's
       // scheduler had parked. Composed here rather than handed over as the
       // registry itself, so the scheduler has one seam and cannot reach the
       // claim side that belongs to the agent loop.
       fireContext: {
-        registerFire: (fire) => this.fires.registerFire(fire),
+        nextFireSeq: (taskId) => this.nextCronFireSeq(taskId),
+        getIdleMs: (now) => this.getUserIdleDurationMs(now),
+        getLastRequestGap: (now) => this.fires.getLastRequestGap(now),
+        registerFire: (meta, fire) => this.fires.registerFire(meta, fire),
       },
       dir: options?.dir,
       // A caller that points the scheduler at somebody else's workspace has no
@@ -585,6 +648,7 @@ export class CronManager {
       agentId?: string;
       permanent?: boolean;
       expiresAt?: number;
+      createdBy?: CronTask['createdBy'];
       maxTurns?: number;
       maxCredits?: number;
       customContext?: Readonly<Record<string, string>>;
@@ -593,8 +657,11 @@ export class CronManager {
     const task = buildCronTask(cron, prompt, recurring, {
       ...(opts?.permanent !== undefined ? { permanent: opts.permanent } : {}),
       ...(opts?.expiresAt !== undefined ? { expiresAt: opts.expiresAt } : {}),
+      ...(opts?.createdBy ? { createdBy: opts.createdBy } : {}),
       ...(opts?.maxTurns !== undefined ? { maxTurns: opts.maxTurns } : {}),
-      ...(opts?.maxCredits !== undefined ? { maxCredits: opts.maxCredits } : {}),
+      ...(opts?.maxCredits !== undefined
+        ? { maxCredits: opts.maxCredits }
+        : {}),
       ...(opts?.customContext !== undefined
         ? { customContext: opts.customContext }
         : {}),
@@ -736,6 +803,8 @@ export class CronManager {
     // continues, so the loop identity must survive it.
     this.clearWakeupTimer();
     if (!this.wakeupLoopId) this.wakeupLoopId = randomUUID().slice(0, 8);
+    this.wakeupDelayMs = actualDelay;
+    this.wakeupClampDirection = clampDirection(delayMs, actualDelay);
 
     // Ceilings are sticky. The model re-arms on every tick, and only the first
     // arm carries the flags the user typed; taking the latest value each time
@@ -810,12 +879,14 @@ export class CronManager {
    * Cancel a pending wakeup. Returns true if one was cancelled.
    *
    * This is the loop actually ending (the model called `stop: true`, or the tool
-   * tore it down), so the loop identity is released here — unlike the
+   * tore it down), so the telemetry loop identity is released here — unlike the
    * internal re-arm path, which keeps it.
    */
   cancelWakeup(): boolean {
     const cancelled = this.clearWakeupTimer();
     this.wakeupLoopId = null;
+    this.wakeupDelayMs = null;
+    this.wakeupClampDirection = 'none';
     // The allowance belongs to the loop, not to the session. Leaving the spend
     // behind would have the next loop start already partly spent, and leaving
     // the ceiling behind would apply it to a loop nobody capped.
@@ -861,6 +932,8 @@ export class CronManager {
       );
       clearTimeout(this.wakeupTimer);
       this.wakeupScheduledAt = Date.now() + newDelay;
+      this.wakeupDelayMs = newDelay;
+      this.wakeupClampDirection = clampDirection(requestedDelay, newDelay);
 
       this.wakeupTimer = setTimeout(() => {
         this.wakeupTimer = null;
@@ -904,7 +977,10 @@ export class CronManager {
    * loop that hit both reports the limit the user more likely set deliberately.
    */
   private checkWakeupBudget(): string | null {
-    if (this.wakeupMaxTurns !== null && this.wakeupTurnsUsed >= this.wakeupMaxTurns) {
+    if (
+      this.wakeupMaxTurns !== null &&
+      this.wakeupTurnsUsed >= this.wakeupMaxTurns
+    ) {
       return `Loop stopped: it used ${this.wakeupTurnsUsed} of ${this.wakeupMaxTurns} turns.`;
     }
     if (
@@ -950,8 +1026,7 @@ export class CronManager {
         finalPrompt = AUTONOMOUS_TICK_PROMPT;
       } else if (injectLoopMd) {
         // loop.md mode but the file is gone — tell the model so it can stop cleanly.
-        finalPrompt =
-          `Loop tick: the ${CONFIG_DIR}/loop.md task file was scheduled for this loop but no longer exists. End the loop by calling ScheduleWakeup with stop: true, or ask the user how to proceed.`;
+        finalPrompt = `Loop tick: the ${CONFIG_DIR}/loop.md task file was scheduled for this loop but no longer exists. End the loop by calling ScheduleWakeup with stop: true, or ask the user how to proceed.`;
       } else {
         runLogger.debug(
           '[ScheduleWakeup] Wakeup skipped: empty prompt and no sentinel flags',
@@ -984,7 +1059,7 @@ export class CronManager {
     }
 
     this.wakeupTurnsUsed += 1;
-    this.parkWakeupFire();
+    this.reportWakeupFire(finalPrompt);
     enqueuePendingNotification({
       prompt: withTimestamp(finalPrompt),
       commandMode: 'task-notification',
@@ -996,12 +1071,51 @@ export class CronManager {
   }
 
   /**
-   * Parks one dynamic wakeup fire so the agent loop can claim and charge it.
+   * Reports one dynamic wakeup fire and parks it for the agent loop to claim.
+   *
+   * Reported with the resolved prompt so the sentinel and length bucket describe
+   * what the model will actually receive. Best-effort: a throw here must not stop
+   * the loop from continuing.
    */
-  private parkWakeupFire(): void {
-    const loopId = this.wakeupLoopId;
-    if (!loopId) return;
-    this.fires.registerFire({ taskId: loopId, isWakeup: true });
+  private reportWakeupFire(finalPrompt: string): void {
+    try {
+      const loopId = this.wakeupLoopId;
+      if (!loopId) return;
+      const now = Date.now();
+      const meta = buildWakeupMetadata({
+        wakeupId: loopId,
+        prompt: finalPrompt,
+        delayMs: this.wakeupDelayMs ?? 0,
+        createSource: 'loop_command',
+        workdir: process.cwd(),
+      });
+      const seq = this.nextCronFireSeq(loopId);
+      const fire = {
+        cron_fire_id: randomUUID(),
+        cron_fire_seq: seq,
+        // A dynamic wakeup lives entirely in this session, so the per-session
+        // index is already the lifetime total — there is no disk state to
+        // restart from.
+        cron_fire_total: seq,
+        // A wakeup has no persisted creation time, so its lifetime is measured
+        // from the arm that produced this fire.
+        cron_lifetime_hours: (this.wakeupDelayMs ?? 0) / (60 * 60 * 1000),
+        cron_user_idle_duration_ms: this.getUserIdleDurationMs(now),
+        ...this.fires.getLastRequestGap(now),
+        wakeup_delay_duration_ms: this.wakeupDelayMs ?? undefined,
+        wakeup_clamp_direction: this.wakeupClampDirection,
+      };
+      // The wakeup fields live on the registered fire so the executed row carries
+      // them too, keeping it a superset of the triggered row.
+      this.fires.registerFire(meta, fire);
+      emitCronTaskLifecycle({
+        ...meta,
+        ...fire,
+        cron_stage: 'triggered',
+      });
+    } catch {
+      // Suppress — observability must not break the loop.
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1026,8 +1140,7 @@ export class CronManager {
       prompt.includes(SENTINEL_LOOP_MD) ||
       prompt.includes(SENTINEL_LOOP_MD_DYNAMIC);
     const hasAutoSentinel =
-      prompt.includes(SENTINEL_AUTO) ||
-      prompt.includes(SENTINEL_AUTO_DYNAMIC);
+      prompt.includes(SENTINEL_AUTO) || prompt.includes(SENTINEL_AUTO_DYNAMIC);
 
     if (!hasLoopMdSentinel && !hasAutoSentinel) return prompt;
 

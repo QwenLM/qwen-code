@@ -66,6 +66,10 @@ export class Storage {
     return path.join(Storage.getGlobalConfigDir(), 'settings.json');
   }
 
+  static getInstallationIdPath(): string {
+    return path.join(Storage.getGlobalConfigDir(), 'installation_id');
+  }
+
   static getUserCommandsDir(): string {
     return path.join(Storage.getGlobalConfigDir(), 'commands');
   }

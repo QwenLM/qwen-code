@@ -28,9 +28,12 @@ import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_GUARD_MAX_AGE_SEC,
+  GUARD_VERDICT_SCHEMA,
   checkArtifacts,
   checkBoundary,
   checkExecutionRecord,
+  checkGuardVerdict,
   checkMutationCoverage,
   checkTrustClassification,
   containerNonceErrors,
@@ -40,6 +43,9 @@ import {
 
 const SCRIPT = fileURLToPath(
   new URL('../../scripts/verify-pr-check.mjs', import.meta.url),
+);
+const GUARD_SCRIPT = fileURLToPath(
+  new URL('../../scripts/verify-pr-guard.mjs', import.meta.url),
 );
 const HEAD = 'b'.repeat(40);
 
@@ -833,7 +839,9 @@ describe('checkBoundary', () => {
   it('refuses an unknown mode', () => {
     expect(
       checkBoundary(JSON.stringify({ mode: 'host' })).errors.join('\n'),
-    ).toMatch(/mode must be one of container \| microvm \| vm \| waived/);
+    ).toMatch(
+      /mode must be one of container \| bwrap \| microvm \| vm \| waived/,
+    );
   });
 
   it('refuses a container declaration without a detail', () => {
@@ -1033,6 +1041,26 @@ describe('verdict line shape', () => {
     expect(result.warnings).toEqual([]);
   });
 
+  // The skill renders merge-ready with an at-a-glance ✅ inside the bold.
+  // The checker reads the verdict word by substring, so the marker must
+  // pass every shape check unchanged — on report.md and on comment.md.
+  it('accepts the ✅ marker on a merge-ready verdict line', () => {
+    const lead = shippedLead
+      .slice(2)
+      .replace('**Verdict: merge-ready**', '**Verdict: ✅ merge-ready**');
+    const methodology = '\n\n## Methodology\n\n**Boundary.** test boundary.\n';
+    const report = check({ report: `${lead}${methodology}` });
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    const footer =
+      '_— test-model via Qwen Code /verify-pr (v0.1.2; skill 0123456789ab)_';
+    const comment = check({
+      comment: `${lead}${methodology}\n${footer}\n`,
+    });
+    expect(comment.errors).toEqual([]);
+    expect(comment.warnings).toEqual([]);
+  });
+
   it('accepts a short title heading that carries no verdict', () => {
     const result = check({ report: `# Report\n\nmerge-ready · ${HEAD}\n` });
     expect(result.warnings.join('\n')).not.toMatch(/opens with a heading/);
@@ -1140,10 +1168,6 @@ describe('comment.md footer', () => {
     expect(result.warnings.join('\n')).toMatch(
       /comment\.md opens with a heading carrying the verdict/,
     );
-  });
-
-  it('stays silent when the round has no comment.md, which the workflow never writes', () => {
-    expect(check({}).warnings).toEqual([]);
   });
 });
 
@@ -2058,7 +2082,7 @@ describe('executionApproval host binding', () => {
     executionApproval,
   });
 
-  it('accepts matching comment and local-trust records including same-repository trust', () => {
+  it('accepts matching comment and local-trust records including same-repository and external-fork trust', () => {
     const comment = commentApproval();
     expect(
       executionApprovalErrors(
@@ -2068,17 +2092,16 @@ describe('executionApproval host binding', () => {
       ),
     ).toEqual([]);
     expect(checkBoundary(JSON.stringify(comment)).errors).toEqual([]);
-    for (const [cross, basis] of [
-      [true, 'own-pr'],
-      [false, 'same-repository'],
+    for (const [cross, basis, author] of [
+      [true, 'own-pr', 'maintainer'],
+      [false, 'same-repository', 'colleague'],
+      [true, 'external-fork', 'someone-else'],
     ]) {
       const local = localTrustApproval({ basis });
       const context = {
         ...snapshot(local),
         isCrossRepository: cross,
-        ...(basis === 'same-repository'
-          ? { author: { login: 'colleague' } }
-          : {}),
+        author: { login: author },
       };
       expect(
         executionApprovalErrors(JSON.stringify(local), context, verified),
@@ -2193,14 +2216,99 @@ describe('executionApproval host binding', () => {
     }
   });
 
-  it('rejects local trust by another fork even when artifact and record agree', () => {
-    const local = localTrustApproval();
-    const forged = { ...snapshot(local), author: { login: 'someone-else' } };
+  it('rejects mismatched local-trust basis even when artifact and record agree', () => {
+    const ownClaim = localTrustApproval({ basis: 'own-pr' });
+    const otherFork = {
+      ...snapshot(ownClaim),
+      author: { login: 'someone-else' },
+      isCrossRepository: true,
+    };
     expect(
-      executionApprovalErrors(JSON.stringify(local), forged, verified),
+      executionApprovalErrors(JSON.stringify(ownClaim), otherFork, verified),
     ).toEqual([
       expect.stringMatching(/local-trust executionApproval does not match/),
     ]);
+
+    const sameRepoClaim = localTrustApproval({ basis: 'same-repository' });
+    expect(
+      executionApprovalErrors(
+        JSON.stringify(sameRepoClaim),
+        { ...snapshot(sameRepoClaim), isCrossRepository: true },
+        verified,
+      ),
+    ).toEqual([
+      expect.stringMatching(/local-trust executionApproval does not match/),
+    ]);
+
+    const extForkClaim = localTrustApproval({ basis: 'external-fork' });
+    // Own fork cannot claim external-fork
+    expect(
+      executionApprovalErrors(
+        JSON.stringify(extForkClaim),
+        {
+          ...snapshot(extForkClaim),
+          author: { login: 'maintainer' },
+          isCrossRepository: true,
+        },
+        verified,
+      ),
+    ).toEqual([
+      expect.stringMatching(/local-trust executionApproval does not match/),
+    ]);
+    // Same-repository PR cannot claim external-fork
+    expect(
+      executionApprovalErrors(
+        JSON.stringify(extForkClaim),
+        {
+          ...snapshot(extForkClaim),
+          author: { login: 'someone-else' },
+          isCrossRepository: false,
+        },
+        verified,
+      ),
+    ).toEqual([
+      expect.stringMatching(/local-trust executionApproval does not match/),
+    ]);
+    // Missing, null, or non-boolean isCrossRepository cannot satisfy external-fork
+    for (const badCross of [undefined, null, 'true']) {
+      const badCtx = {
+        ...snapshot(extForkClaim),
+        author: { login: 'someone-else' },
+      };
+      if (badCross === undefined) {
+        delete badCtx.isCrossRepository;
+      } else {
+        badCtx.isCrossRepository = badCross;
+      }
+      expect(
+        executionApprovalErrors(JSON.stringify(extForkClaim), badCtx, verified),
+      ).toEqual([
+        expect.stringMatching(/local-trust executionApproval does not match/),
+      ]);
+    }
+    // Missing, null, empty, or blank author login cannot satisfy external-fork
+    for (const badAuthor of [
+      undefined,
+      null,
+      {},
+      { login: '' },
+      { login: '   ' },
+    ]) {
+      const badCtx = {
+        ...snapshot(extForkClaim),
+        isCrossRepository: true,
+      };
+      if (badAuthor === undefined) {
+        delete badCtx.author;
+      } else {
+        badCtx.author = badAuthor;
+      }
+      expect(
+        executionApprovalErrors(JSON.stringify(extForkClaim), badCtx, verified),
+      ).toEqual([
+        expect.stringMatching(/local-trust executionApproval does not match/),
+      ]);
+    }
   });
 
   it('validates the comment record instead of only comparing JSON', () => {
@@ -5642,15 +5750,12 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
     }
   });
 
-  it('R7-1: resolves POSIX artifact paths whose ancestor components contain backslashes', () => {
-    if (process.platform === 'win32') return;
-    const baseDir = mkdtempSync(join(tmpdir(), 'verify-pr-check-r71-'));
+  describe('POSIX backslash artifact path resolution (R7-1)', () => {
     const runCheck = (args) =>
       spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
-    try {
-      const cloneWithBs = join(baseDir, 'a\\b');
-      const roundDir = join(cloneWithBs, 'tmp', 'pr123-verify-20261127-010000');
-      mkdirSync(join(roundDir, 'evidence'), { recursive: true });
+
+    function makeBackslashFixture() {
+      const baseDir = mkdtempSync(join(tmpdir(), 'verify-pr-check-r71-'));
       const files = validFiles();
       const reportMd = [
         `findings — verified head \`${HEAD}\` on local-trust host round.`,
@@ -5665,9 +5770,6 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
         '**Boundary.** Waived host execution disclosed per policy.',
         '',
       ].join('\n');
-      writeFileSync(join(roundDir, 'report.md'), reportMd);
-      writeFileSync(join(roundDir, 'verdict.txt'), 'findings\n');
-      writeFileSync(join(roundDir, 'assertions.json'), files.assertions);
       const approval = localTrustApproval({
         by: 'octocat',
         reason: 'R7-1 POSIX backslash path test',
@@ -5678,9 +5780,6 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
         pr: 123,
         headRefOid: HEAD,
       });
-      writeFileSync(join(roundDir, 'boundary.json'), boundaryRaw);
-      writeFileSync(join(roundDir, 'context.json'), artifactCtxRaw);
-      writeFileSync(join(roundDir, 'evidence', '01-ab-cells.png'), 'png');
       const hostCtxPath = join(baseDir, 'host-context.json');
       const hostCtxRaw = JSON.stringify({
         repo: 'QwenLM/qwen-code',
@@ -5693,103 +5792,1477 @@ describe('checkExecutionRecord and microvm/provider-vm gate', () => {
       });
       writeFileSync(hostCtxPath, hostCtxRaw);
       const ctxSha = createHash('sha256').update(hostCtxRaw).digest('hex');
+      const populateRound = (roundDir) => {
+        mkdirSync(join(roundDir, 'evidence'), { recursive: true });
+        writeFileSync(join(roundDir, 'report.md'), reportMd);
+        writeFileSync(join(roundDir, 'verdict.txt'), 'findings\n');
+        writeFileSync(join(roundDir, 'assertions.json'), files.assertions);
+        writeFileSync(join(roundDir, 'boundary.json'), boundaryRaw);
+        writeFileSync(join(roundDir, 'context.json'), artifactCtxRaw);
+        writeFileSync(join(roundDir, 'evidence', '01-ab-cells.png'), 'png');
+      };
+      return { baseDir, hostCtxPath, hostCtxRaw, ctxSha, populateRound };
+    }
 
-      const res = runCheck([
-        '--context',
-        hostCtxPath,
-        '--context-sha256',
-        ctxSha,
-        roundDir,
-      ]);
-      expect(res.stderr).not.toMatch(/could not resolve artifact directory/);
-      expect(res.status).toBe(0);
+    it.skipIf(process.platform === 'win32')(
+      'accepts artifact paths under a POSIX ancestor containing a backslash',
+      () => {
+        const { baseDir, hostCtxPath, ctxSha, populateRound } =
+          makeBackslashFixture();
+        try {
+          const roundDir = join(
+            baseDir,
+            'a\\b',
+            'tmp',
+            'pr123-verify-20261127-010000',
+          );
+          populateRound(roundDir);
+          const res = runCheck([
+            '--context',
+            hostCtxPath,
+            '--context-sha256',
+            ctxSha,
+            roundDir,
+          ]);
+          expect(res.stderr).not.toMatch(
+            /could not resolve artifact directory/,
+          );
+          expect(res.status).toBe(0);
+        } finally {
+          rmSync(baseDir, { recursive: true, force: true });
+        }
+      },
+    );
 
-      // Trust-root derivation still refuses a --context planted inside the `a\b` clone.
-      const inCloneCtx = join(cloneWithBs, 'planted-context.json');
-      writeFileSync(inCloneCtx, hostCtxRaw);
-      const plantedRes = runCheck([
-        '--context',
-        inCloneCtx,
-        '--context-sha256',
-        ctxSha,
-        roundDir,
-      ]);
-      expect(plantedRes.status).toBe(1);
-      expect(plantedRes.stderr).toMatch(/must not point inside/);
+    it.skipIf(process.platform === 'win32')(
+      'still refuses a --context planted inside a POSIX backslash clone root',
+      () => {
+        const { baseDir, hostCtxRaw, ctxSha, populateRound } =
+          makeBackslashFixture();
+        try {
+          const cloneWithBs = join(baseDir, 'a\\b');
+          const roundDir = join(
+            cloneWithBs,
+            'tmp',
+            'pr123-verify-20261127-010000',
+          );
+          populateRound(roundDir);
+          const inCloneCtx = join(cloneWithBs, 'planted-context.json');
+          writeFileSync(inCloneCtx, hostCtxRaw);
+          const plantedRes = runCheck([
+            '--context',
+            inCloneCtx,
+            '--context-sha256',
+            ctxSha,
+            roundDir,
+          ]);
+          expect(plantedRes.status).toBe(1);
+          expect(plantedRes.stderr).toMatch(/must not point inside/);
+        } finally {
+          rmSync(baseDir, { recursive: true, force: true });
+        }
+      },
+    );
 
-      // Trailing backslash in a POSIX directory name must not be stripped by dirTrimmed.
-      const trailingBsRound = join(
-        baseDir,
-        'trail-clone',
+    it.skipIf(process.platform === 'win32')(
+      'preserves a trailing backslash on a POSIX artifact leaf directory',
+      () => {
+        const { baseDir, hostCtxPath, ctxSha, populateRound } =
+          makeBackslashFixture();
+        try {
+          const trailingBsRound = join(
+            baseDir,
+            'trail-clone',
+            'tmp',
+            'pr123-verify-20261127-010001\\',
+          );
+          populateRound(trailingBsRound);
+          const trailingRes = runCheck([
+            '--context',
+            hostCtxPath,
+            '--context-sha256',
+            ctxSha,
+            trailingBsRound,
+          ]);
+          expect(trailingRes.stderr).not.toMatch(
+            /could not resolve artifact directory/,
+          );
+          expect(trailingRes.status).toBe(0);
+        } finally {
+          rmSync(baseDir, { recursive: true, force: true });
+        }
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'resolves a POSIX ancestor ending with backslash and relative symlink target containing backslash',
+      () => {
+        const { baseDir, hostCtxPath, ctxSha, populateRound } =
+          makeBackslashFixture();
+        try {
+          const ancEndRound = join(
+            baseDir,
+            'anc\\',
+            'tmp',
+            'pr123-verify-20261127-010002',
+          );
+          populateRound(ancEndRound);
+          const ancEndRes = runCheck([
+            '--context',
+            hostCtxPath,
+            '--context-sha256',
+            ctxSha,
+            ancEndRound,
+          ]);
+          expect(ancEndRes.stderr).not.toMatch(
+            /could not resolve artifact directory/,
+          );
+          expect(ancEndRes.status).toBe(0);
+
+          const symClone = join(baseDir, 'sym-holder');
+          mkdirSync(symClone, { recursive: true });
+          symlinkSync('../anc\\/tmp', join(symClone, 'tmp'));
+          const symRes = runCheck([
+            '--context',
+            hostCtxPath,
+            '--context-sha256',
+            ctxSha,
+            join(symClone, 'tmp', 'pr123-verify-20261127-010002'),
+          ]);
+          expect(symRes.stderr).not.toMatch(
+            /could not resolve artifact directory/,
+          );
+          expect(symRes.status).toBe(0);
+        } finally {
+          rmSync(baseDir, { recursive: true, force: true });
+        }
+      },
+    );
+  });
+});
+
+describe('checkGuardVerdict and --guard / --require-guard gate', () => {
+  const NOW_MS = Date.parse('2026-11-27T12:41:00.000Z');
+  const COORDS = { owner: 'QwenLM', repo: 'qwen-code', number: 18494 };
+
+  function validVerdict(overrides = {}) {
+    return {
+      schema: GUARD_VERDICT_SCHEMA,
+      clean: true,
+      repo: 'QwenLM/qwen-code',
+      pr: 18494,
+      startHeadRefOid: HEAD,
+      nowHeadRefOid: HEAD,
+      startState: 'OPEN',
+      nowState: 'OPEN',
+      startCapturedAt: '2026-11-27T12:16:38.000Z',
+      nowCapturedAt: '2026-11-27T12:40:00.000Z',
+      comparedAt: '2026-11-27T12:40:02.000Z',
+      reasons: [],
+      ...overrides,
+    };
+  }
+
+  it('accepts a clean, fresh, matching OPEN guard verdict', () => {
+    const errors = checkGuardVerdict(JSON.stringify(validVerdict()), {
+      expectedHead: HEAD,
+      coordinates: COORDS,
+      maxAgeSec: DEFAULT_GUARD_MAX_AGE_SEC,
+      nowMs: NOW_MS,
+    });
+    expect(errors).toEqual([]);
+  });
+
+  it('rejects dirty, malformed, wrong-schema, wrong-PR, wrong-head, and non-OPEN verdicts', () => {
+    expect(checkGuardVerdict('{not-json', { nowMs: NOW_MS })[0]).toMatch(
+      /not valid JSON/,
+    );
+    expect(
+      checkGuardVerdict(JSON.stringify(validVerdict({ schema: 'v0' })), {
+        nowMs: NOW_MS,
+      }).join('\n'),
+    ).toMatch(/schema must be/);
+
+    const dirtyErrors = checkGuardVerdict(
+      JSON.stringify(
+        validVerdict({
+          clean: false,
+          reasons: ['issueComments: 7218091603 is new'],
+        }),
+      ),
+      { expectedHead: HEAD, coordinates: COORDS, nowMs: NOW_MS },
+    );
+    expect(dirtyErrors.join('\n')).toMatch(
+      /--guard verdict is dirty: issueComments: 7218091603 is new/,
+    );
+
+    // Hand-editing clean=true while leaving dirty reasons fails closed.
+    expect(
+      checkGuardVerdict(
+        JSON.stringify(validVerdict({ clean: true, reasons: ['leftover'] })),
+        { nowMs: NOW_MS },
+      ).join('\n'),
+    ).toMatch(/claims clean=true but still lists 1 dirty reason/);
+
+    // Different PR or repo cannot be replayed.
+    expect(
+      checkGuardVerdict(JSON.stringify(validVerdict({ pr: 99999 })), {
+        coordinates: COORDS,
+        nowMs: NOW_MS,
+      }).join('\n'),
+    ).toMatch(/targets QwenLM\/qwen-code#99999, not QwenLM\/qwen-code#18494/);
+
+    // Head moved or mismatched verified head.
+    const movedHead = 'c'.repeat(40);
+    expect(
+      checkGuardVerdict(
+        JSON.stringify(validVerdict({ nowHeadRefOid: movedHead })),
+        { expectedHead: HEAD, nowMs: NOW_MS },
+      ).join('\n'),
+    ).toMatch(/head moved/);
+    expect(
+      checkGuardVerdict(
+        JSON.stringify(
+          validVerdict({
+            startHeadRefOid: movedHead,
+            nowHeadRefOid: movedHead,
+          }),
+        ),
+        { expectedHead: HEAD, nowMs: NOW_MS },
+      ).join('\n'),
+    ).toMatch(/does not match verified head/);
+
+    // Non-OPEN state (merged or closed mid-round) refuses publication even if
+    // both snapshots saw the same non-OPEN state.
+    expect(
+      checkGuardVerdict(
+        JSON.stringify(
+          validVerdict({ startState: 'MERGED', nowState: 'MERGED' }),
+        ),
+        { nowMs: NOW_MS },
+      ).join('\n'),
+    ).toMatch(/requires an OPEN PR/);
+  });
+
+  it('enforces capture freshness on nowCapturedAt, monotonic order, and future clock skew', () => {
+    // Re-running --compare just now against a 30-minute-old --now snapshot
+    // must still fail: freshness is anchored on nowCapturedAt, not only comparedAt.
+    const staleNow = checkGuardVerdict(
+      JSON.stringify(
+        validVerdict({
+          nowCapturedAt: '2026-11-27T12:10:00.000Z',
+          comparedAt: '2026-11-27T12:40:50.000Z',
+        }),
+      ),
+      { maxAgeSec: 600, nowMs: NOW_MS },
+    );
+    expect(staleNow.join('\n')).toMatch(/nowCapturedAt is stale/);
+
+    // Inverted timestamps fail closed.
+    const inverted = checkGuardVerdict(
+      JSON.stringify(
+        validVerdict({
+          startCapturedAt: '2026-11-27T12:40:30.000Z',
+          nowCapturedAt: '2026-11-27T12:40:00.000Z',
+        }),
+      ),
+      { nowMs: NOW_MS },
+    );
+    expect(inverted.join('\n')).toMatch(/precedes startCapturedAt/);
+
+    // Legacy snapshot without capturedAt fails closed.
+    const missingTs = checkGuardVerdict(
+      JSON.stringify(validVerdict({ nowCapturedAt: null })),
+      { nowMs: NOW_MS },
+    );
+    expect(missingTs.join('\n')).toMatch(/requires valid UTC ISO-8601/);
+
+    // Future-dated verdict beyond 60s skew is refused.
+    const futureTs = checkGuardVerdict(
+      JSON.stringify(
+        validVerdict({
+          nowCapturedAt: '2026-11-27T12:45:00.000Z',
+          comparedAt: '2026-11-27T12:45:01.000Z',
+        }),
+      ),
+      { nowMs: NOW_MS },
+    );
+    expect(futureTs.join('\n')).toMatch(/future timestamp/);
+
+    // Calendar rollover dates (e.g. Feb 31 -> Mar 3 in V8) fail closed.
+    const rolloverTs = checkGuardVerdict(
+      JSON.stringify(
+        validVerdict({
+          nowCapturedAt: '2026-02-31T12:40:00.000Z',
+          comparedAt: '2026-02-31T12:40:02.000Z',
+        }),
+      ),
+      { nowMs: Date.parse('2026-03-03T12:41:00.000Z') },
+    );
+    expect(rolloverTs.join('\n')).toMatch(/requires valid UTC ISO-8601/);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'chains verify-pr-guard --compare --out into verify-pr-check --require-guard end to end and blocks tampering, staleness, and planted files',
+    () => {
+      const baseDir = mkdtempSync(join(tmpdir(), 'verify-pr-check-guard-'));
+      try {
+        const cloneDir = join(baseDir, 'pr-clone');
+        const roundDir = join(
+          cloneDir,
+          'tmp',
+          'pr18494-verify-20261127-124000',
+        );
+        const hostDir = join(baseDir, 'host-cache');
+        mkdirSync(join(roundDir, 'evidence'), { recursive: true });
+        mkdirSync(join(roundDir, 'logs'), { recursive: true });
+        mkdirSync(hostDir, { recursive: true });
+
+        const reportMd = [
+          `**Verdict: merge-ready** — head \`${HEAD}\`.`,
+          '',
+          '## Methodology',
+          '',
+          '**Boundary.** Ran inside a credential-free `node:22` container with `--network none`.',
+        ].join('\n');
+        writeFileSync(join(roundDir, 'report.md'), reportMd);
+        writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
+        writeFileSync(
+          join(roundDir, 'assertions.json'),
+          JSON.stringify({ total: 2, pass: 2, fail: 0 }),
+        );
+        writeFileSync(
+          join(roundDir, 'boundary.json'),
+          JSON.stringify({
+            mode: 'container',
+            detail: 'node:22 --network none',
+          }),
+        );
+        writeFileSync(join(roundDir, 'boundary-gate.json'), GATE_RECORD);
+        writeFileSync(
+          join(roundDir, 'logs', 'run.log'),
+          `container-nonce: ${NONCE}\n`,
+        );
+        writeFileSync(join(roundDir, 'evidence', '01-ab.png'), 'png');
+
+        const hostCtxPath = join(hostDir, 'pr.json');
+        const hostCtxRaw = JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          pr: 18494,
+          headRefOid: HEAD,
+        });
+        writeFileSync(hostCtxPath, hostCtxRaw);
+        const ctxSha = createHash('sha256')
+          .update(hostCtxRaw, 'utf8')
+          .digest('hex');
+
+        const nowIso = new Date().toISOString();
+        const startIso = new Date(Date.now() - 30_000).toISOString();
+        const makeSnap = (capturedAt, extra = {}) => ({
+          pr: 18494,
+          repo: 'QwenLM/qwen-code',
+          headRefOid: HEAD,
+          state: 'OPEN',
+          capturedAt,
+          reviews: [],
+          reviewComments: [],
+          issueComments: [],
+          ...extra,
+        });
+        const startPath = join(hostDir, 'guard-start.json');
+        const nowPath = join(hostDir, 'guard-now.json');
+        const verdictPath = join(hostDir, 'guard-verdict.json');
+        writeFileSync(startPath, JSON.stringify(makeSnap(startIso)));
+        writeFileSync(nowPath, JSON.stringify(makeSnap(nowIso)));
+
+        const guardRun = spawnSync(
+          process.execPath,
+          [
+            GUARD_SCRIPT,
+            '--compare',
+            '--start',
+            startPath,
+            '--now',
+            nowPath,
+            '--out',
+            verdictPath,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(guardRun.status).toBe(0);
+        const shaMatch = /^ {2}guard-sha256 {2}([0-9a-f]{64})$/m.exec(
+          guardRun.stdout,
+        );
+        expect(shaMatch).toBeTruthy();
+        const guardSha = shaMatch[1];
+
+        const runCheck = (extraArgs) =>
+          spawnSync(
+            process.execPath,
+            [
+              SCRIPT,
+              '--context',
+              hostCtxPath,
+              '--context-sha256',
+              ctxSha,
+              '--context-root',
+              cloneDir,
+              ...extraArgs,
+              roundDir,
+            ],
+            { encoding: 'utf8' },
+          );
+
+        // Happy path: --require-guard + valid host verdict + matching digest passes.
+        const okRes = runCheck([
+          '--require-guard',
+          '--guard',
+          verdictPath,
+          '--guard-sha256',
+          guardSha,
+        ]);
+        expect(okRes.status).toBe(0);
+
+        // --require-guard without --context fails closed so a fresh verdict
+        // from another PR or head cannot bypass coordinate/head binding.
+        const noContextGuard = spawnSync(
+          process.execPath,
+          [
+            SCRIPT,
+            '--require-guard',
+            '--guard',
+            verdictPath,
+            '--guard-sha256',
+            guardSha,
+            roundDir,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(noContextGuard.status).toBe(1);
+        expect(noContextGuard.stdout).toMatch(
+          /--require-guard requires a digest-bound host --context snapshot/,
+        );
+
+        // --require-guard with --context but missing --context-sha256 also fails closed.
+        const unboundContextGuard = spawnSync(
+          process.execPath,
+          [
+            SCRIPT,
+            '--context',
+            hostCtxPath,
+            '--context-root',
+            cloneDir,
+            '--require-guard',
+            '--guard',
+            verdictPath,
+            '--guard-sha256',
+            guardSha,
+            roundDir,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(unboundContextGuard.status).toBe(1);
+        expect(unboundContextGuard.stdout).toMatch(
+          /--require-guard requires a digest-bound host --context snapshot/,
+        );
+
+        // --require-guard without --guard fails closed.
+        const missingGuard = runCheck(['--require-guard']);
+        expect(missingGuard.status).toBe(1);
+        expect(missingGuard.stdout).toMatch(/--require-guard requires/);
+
+        // --require-guard with --guard but without --guard-sha256 fails closed.
+        const missingSha = runCheck([
+          '--require-guard',
+          '--guard',
+          verdictPath,
+        ]);
+        expect(missingSha.status).toBe(1);
+        expect(missingSha.stdout).toMatch(
+          /--require-guard requires --guard-sha256/,
+        );
+
+        // --guard without --require-guard and without digest warns and passes.
+        const unboundWarn = runCheck(['--guard', verdictPath]);
+        expect(unboundWarn.status).toBe(0);
+        expect(unboundWarn.stdout).toMatch(/has no --guard-sha256 binding/);
+
+        // Wrong digest is refused.
+        const wrongSha = runCheck([
+          '--require-guard',
+          '--guard',
+          verdictPath,
+          '--guard-sha256',
+          '0'.repeat(64),
+        ]);
+        expect(wrongSha.status).toBe(1);
+        expect(wrongSha.stderr).toMatch(/does not match --guard-sha256/);
+
+        // In-tree, hardlink, and symlink --guard paths are refused.
+        const inTreeVerdict = join(cloneDir, 'tmp', 'in-tree-guard.json');
+        writeFileSync(inTreeVerdict, readFileSync(verdictPath));
+        expect(
+          runCheck(['--guard', inTreeVerdict, '--guard-sha256', guardSha])
+            .status,
+        ).toBe(1);
+
+        const hardVerdict = join(hostDir, 'hard-guard.json');
+        linkSync(verdictPath, hardVerdict);
+        expect(
+          runCheck(['--guard', hardVerdict, '--guard-sha256', guardSha]).status,
+        ).toBe(1);
+        unlinkSync(hardVerdict);
+
+        const symVerdict = join(hostDir, 'sym-guard.json');
+        symlinkSync(verdictPath, symVerdict);
+        expect(
+          runCheck(['--guard', symVerdict, '--guard-sha256', guardSha]).status,
+        ).toBe(1);
+        unlinkSync(symVerdict);
+
+        // A new mid-round comment makes verify-pr-guard overwrite verdictPath
+        // with clean=false, and verify-pr-check refuses it even with the new sha.
+        writeFileSync(
+          nowPath,
+          JSON.stringify(
+            makeSnap(new Date().toISOString(), {
+              issueComments: [
+                { id: 7218091603, stamp: nowIso, body: '[P1] nested loss' },
+              ],
+            }),
+          ),
+        );
+        const dirtyGuard = spawnSync(
+          process.execPath,
+          [
+            GUARD_SCRIPT,
+            '--compare',
+            '--start',
+            startPath,
+            '--now',
+            nowPath,
+            '--out',
+            verdictPath,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(dirtyGuard.status).toBe(1);
+        const dirtySha = createHash('sha256')
+          .update(readFileSync(verdictPath, 'utf8'), 'utf8')
+          .digest('hex');
+        const dirtyCheck = runCheck([
+          '--require-guard',
+          '--guard',
+          verdictPath,
+          '--guard-sha256',
+          dirtySha,
+        ]);
+        expect(dirtyCheck.status).toBe(1);
+        expect(dirtyCheck.stdout).toMatch(
+          /--guard verdict is dirty: issueComments: 7218091603 is new/,
+        );
+
+        // Stale capture fails against --guard-max-age-sec.
+        const oldIso = new Date(Date.now() - 120_000).toISOString();
+        const staleStart = join(hostDir, 'stale-start.json');
+        const staleNow = join(hostDir, 'stale-now.json');
+        const staleVerdict = join(hostDir, 'stale-verdict.json');
+        writeFileSync(staleStart, JSON.stringify(makeSnap(oldIso)));
+        writeFileSync(staleNow, JSON.stringify(makeSnap(oldIso)));
+        const staleGuard = spawnSync(
+          process.execPath,
+          [
+            GUARD_SCRIPT,
+            '--compare',
+            '--start',
+            staleStart,
+            '--now',
+            staleNow,
+            '--out',
+            staleVerdict,
+          ],
+          { encoding: 'utf8' },
+        );
+        expect(staleGuard.status).toBe(0);
+        const staleSha = /^ {2}guard-sha256 {2}([0-9a-f]{64})$/m.exec(
+          staleGuard.stdout,
+        )[1];
+        const staleCheck = runCheck([
+          '--require-guard',
+          '--guard',
+          staleVerdict,
+          '--guard-sha256',
+          staleSha,
+          '--guard-max-age-sec',
+          '30',
+        ]);
+        expect(staleCheck.status).toBe(1);
+        expect(staleCheck.stdout).toMatch(/nowCapturedAt is stale/);
+
+        // Usage errors for bad guard CLI option combinations.
+        expect(runCheck(['--guard-sha256', 'a'.repeat(64)]).status).toBe(2);
+        expect(runCheck(['--guard-max-age-sec', '60']).status).toBe(2);
+        expect(
+          runCheck(['--guard', staleVerdict, '--guard-max-age-sec', '0'])
+            .status,
+        ).toBe(2);
+        expect(
+          runCheck(['--guard', staleVerdict, '--guard-max-age-sec', '999999'])
+            .status,
+        ).toBe(2);
+
+        // A guard-verdict.json planted inside the PR-writable artifact dir is
+        // refused even when --guard is not passed.
+        writeFileSync(join(roundDir, 'guard-verdict.json'), '{}');
+        const planted = runCheck([]);
+        expect(planted.status).toBe(1);
+        expect(planted.stdout).toMatch(
+          /guard-verdict\.json must not reside inside the PR-writable artifact directory/,
+        );
+      } finally {
+        rmSync(baseDir, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'supports runner-backed microvm (firecracker) and provider-vm artifacts together with --require-guard',
+    () => {
+      const baseDir = mkdtempSync(join(tmpdir(), 'verify-pr-check-vm-guard-'));
+      try {
+        const BASE_OID = 'a'.repeat(40);
+        const SHA = (ch) => ch.repeat(64);
+        const sha256 = (text) =>
+          createHash('sha256').update(text, 'utf8').digest('hex');
+
+        for (const variant of [
+          {
+            name: 'firecracker',
+            backend: 'firecracker',
+            mode: 'microvm',
+            boundaryNote: 'Firecracker microVM (hardware-isolated).',
+            extraRecord: {
+              workerPid: 20002,
+              workerExe: '/firecracker-v1.18.0-aarch64',
+              workerExitEvidence: 'absent',
+            },
+          },
+          {
+            name: 'provider-vm',
+            backend: 'provider-vm',
+            mode: 'vm',
+            boundaryNote: 'Disposable provider-vm (hardware-isolated).',
+            extraRecord: {
+              backendVersion: 'aliyun-ecs-2014-05-26',
+              platform: 'aliyun-cn-hangzhou',
+              workerPid: 20002,
+              workerExe: '/firecracker-v1.18.0-aarch64',
+              workerExitEvidence: 'absent',
+              providerLifecycle: {
+                allocationId: 'i-bp1guard001',
+                freshDiskId: 'd-bp1guard001',
+                boundRunId: 'provider-vm-run-01',
+                boundHeadRefOid: HEAD,
+                terminationState: 'terminated',
+                diskDeleted: true,
+              },
+            },
+          },
+        ]) {
+          const caseRoot = join(baseDir, variant.name);
+          const vaultDir = join(caseRoot, 'vault');
+          const hostDir = join(caseRoot, 'host');
+          mkdirSync(join(vaultDir, 'evidence'), { recursive: true });
+          mkdirSync(hostDir, { recursive: true });
+
+          const hostCtxPath = join(hostDir, 'pr.json');
+          const hostCtxRaw = JSON.stringify({
+            repo: 'QwenLM/qwen-code',
+            pr: 18549,
+            baseRefOid: BASE_OID,
+            headRefOid: HEAD,
+            trustClassification: {
+              prTrust: 'external',
+              executionClass: 'hardware-isolated',
+              escalationReasons: [],
+              headRefOid: HEAD,
+            },
+          });
+          writeFileSync(hostCtxPath, hostCtxRaw);
+          const ctxSha = sha256(hostCtxRaw);
+
+          const execRecord = {
+            schemaVersion: 'verify-pr-exec-record-v1',
+            runId: `${variant.name}-run-01`,
+            repo: 'QwenLM/qwen-code',
+            pr: 18549,
+            baseRefOid: BASE_OID,
+            headRefOid: HEAD,
+            contextDigest: ctxSha,
+            prTrust: 'external',
+            executionClass: 'hardware-isolated',
+            backend: variant.backend,
+            backendVersion: 'v1.18.0',
+            platform: 'linux-aarch64',
+            kernelDigest: SHA('1'),
+            rootfsDigest: SHA('2'),
+            trustedInputDigest: SHA('3'),
+            launchPolicyDigest: SHA('4'),
+            startedAt: '2026-11-27T12:00:00Z',
+            endedAt: '2026-11-27T12:00:08Z',
+            destroyedAt: '2026-11-27T12:00:09Z',
+            supervisorPid: 20001,
+            teardownStatus: 'destroyed',
+            diskDestroyed: true,
+            tokenRevoked: true,
+            outputStatus: 'complete',
+            ...variant.extraRecord,
+          };
+          const execRecordPath = join(hostDir, 'execution-record.json');
+          const execRecordRaw = JSON.stringify(execRecord);
+          writeFileSync(execRecordPath, execRecordRaw);
+          const execRecordSha = sha256(execRecordRaw);
+
+          writeFileSync(
+            join(vaultDir, 'report.md'),
+            `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n# Report\n\n## Methodology\n\n**Boundary.** ${variant.boundaryNote}\n`,
+          );
+          writeFileSync(join(vaultDir, 'verdict.txt'), 'merge-ready\n');
+          writeFileSync(
+            join(vaultDir, 'assertions.json'),
+            JSON.stringify({ total: 4, pass: 4, fail: 0 }),
+          );
+          writeFileSync(
+            join(vaultDir, 'boundary.json'),
+            JSON.stringify({
+              mode: variant.mode,
+              backend: variant.backend,
+              executionClass: 'hardware-isolated',
+              prTrust: 'external',
+              runId: execRecord.runId,
+              headRefOid: HEAD,
+              executionRecordSha256: execRecordSha,
+              writtenAfterTeardown: true,
+            }),
+          );
+          writeFileSync(join(vaultDir, 'evidence', '01-vm.png'), 'png');
+
+          const nowIso = new Date().toISOString();
+          const startIso = new Date(Date.now() - 30_000).toISOString();
+          const makeSnap = (capturedAt, extra = {}) => ({
+            pr: 18549,
+            repo: 'QwenLM/qwen-code',
+            headRefOid: HEAD,
+            state: 'OPEN',
+            capturedAt,
+            reviews: [],
+            reviewComments: [],
+            issueComments: [],
+            ...extra,
+          });
+          const startPath = join(hostDir, 'guard-start.json');
+          const nowPath = join(hostDir, 'guard-now.json');
+          const verdictPath = join(hostDir, 'guard-verdict.json');
+          writeFileSync(startPath, JSON.stringify(makeSnap(startIso)));
+          writeFileSync(nowPath, JSON.stringify(makeSnap(nowIso)));
+
+          const gClean = spawnSync(
+            process.execPath,
+            [
+              GUARD_SCRIPT,
+              '--compare',
+              '--start',
+              startPath,
+              '--now',
+              nowPath,
+              '--out',
+              verdictPath,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(gClean.status).toBe(0);
+          const guardSha = /^ {2}guard-sha256 {2}([0-9a-f]{64})$/m.exec(
+            gClean.stdout,
+          )[1];
+
+          // Without --execution-record, the container-style command refuses valid VM output.
+          const missingExec = spawnSync(
+            process.execPath,
+            [
+              SCRIPT,
+              '--context',
+              hostCtxPath,
+              '--context-sha256',
+              ctxSha,
+              '--require-guard',
+              '--guard',
+              verdictPath,
+              '--guard-sha256',
+              guardSha,
+              vaultDir,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(missingExec.status).toBe(1);
+          expect(missingExec.stdout).toMatch(/execution-record/i);
+
+          // Preserving the runner's --execution-record + --execution-record-sha256
+          // together with --require-guard passes cleanly for both firecracker and provider-vm.
+          const vmOk = spawnSync(
+            process.execPath,
+            [
+              SCRIPT,
+              '--context',
+              hostCtxPath,
+              '--context-sha256',
+              ctxSha,
+              '--execution-record',
+              execRecordPath,
+              '--execution-record-sha256',
+              execRecordSha,
+              '--require-guard',
+              '--guard',
+              verdictPath,
+              '--guard-sha256',
+              guardSha,
+              vaultDir,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(vmOk.status).toBe(0);
+
+          // A dirty guard verdict still blocks publication on the same valid VM artifacts.
+          writeFileSync(
+            nowPath,
+            JSON.stringify(
+              makeSnap(new Date().toISOString(), {
+                issueComments: [
+                  {
+                    id: 7223764648,
+                    stamp: nowIso,
+                    body: '[P1] review arrived',
+                  },
+                ],
+              }),
+            ),
+          );
+          const gDirty = spawnSync(
+            process.execPath,
+            [
+              GUARD_SCRIPT,
+              '--compare',
+              '--start',
+              startPath,
+              '--now',
+              nowPath,
+              '--out',
+              verdictPath,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(gDirty.status).toBe(1);
+          const dirtySha = sha256(readFileSync(verdictPath, 'utf8'));
+          const vmDirty = spawnSync(
+            process.execPath,
+            [
+              SCRIPT,
+              '--context',
+              hostCtxPath,
+              '--context-sha256',
+              ctxSha,
+              '--execution-record',
+              execRecordPath,
+              '--execution-record-sha256',
+              execRecordSha,
+              '--require-guard',
+              '--guard',
+              verdictPath,
+              '--guard-sha256',
+              dirtySha,
+              vaultDir,
+            ],
+            { encoding: 'utf8' },
+          );
+          expect(vmDirty.status).toBe(1);
+          expect(vmDirty.stdout).toMatch(
+            /--guard verdict is dirty: issueComments: 7223764648 is new/,
+          );
+        }
+      } finally {
+        rmSync(baseDir, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+describe('bwrap lightweight backend contract', () => {
+  const BASE = 'a'.repeat(40);
+  const sha256 = (text) =>
+    createHash('sha256').update(text, 'utf8').digest('hex');
+  const ANCHOR = {
+    expectedBase: BASE,
+    expectedHead: HEAD,
+    coordinates: { owner: 'QwenLM', repo: 'qwen-code', number: 17185 },
+    expectedContextSha256: 'c'.repeat(64),
+  };
+
+  function makeBwrapExecRecord(overrides = {}) {
+    return {
+      schemaVersion: 'verify-pr-exec-record-v1',
+      runId: 'bw-run-01',
+      repo: 'QwenLM/qwen-code',
+      pr: 17185,
+      baseRefOid: BASE,
+      headRefOid: HEAD,
+      contextDigest: 'c'.repeat(64),
+      prTrust: 'collaborator',
+      executionClass: 'trusted-shared-kernel',
+      backend: 'bwrap',
+      backendVersion: '0.4.0',
+      platform: 'linux-x64',
+      trustedInputDigest: 'a'.repeat(64),
+      launchPolicyDigest: 'b'.repeat(64),
+      startedAt: '2026-12-01T10:00:00.000Z',
+      endedAt: '2026-12-01T10:01:00.000Z',
+      destroyedAt: '2026-12-01T10:01:01.000Z',
+      teardownStatus: 'destroyed',
+      diskDestroyed: true,
+      tokenRevoked: true,
+      outputStatus: 'complete',
+      workerPid: 43210,
+      workerExe: '/usr/bin/bwrap',
+      workerExitEvidence: 'absent',
+      bwrapIsolation: {
+        namespacesUnshared: ['user', 'mnt', 'pid', 'net', 'ipc', 'uts'],
+        minimalRoot: true,
+        credentialFreeEnv: true,
+        seccompNestedUsernsBlocked: true,
+        resourceBudgetMode: 'prlimit-only',
+      },
+      ...overrides,
+    };
+  }
+
+  function makeBwrapBoundary(rec, recText, overrides = {}) {
+    return {
+      mode: 'bwrap',
+      backend: rec.backend,
+      executionClass: rec.executionClass,
+      prTrust: rec.prTrust,
+      runId: rec.runId,
+      headRefOid: rec.headRefOid,
+      executionRecordSha256: sha256(recText),
+      writtenBy: 'verify-pr-vm-lifecycle',
+      writtenAfterTeardown: true,
+      ...overrides,
+    };
+  }
+
+  it('accepts a valid trusted-shared-kernel bwrap execution-record and mode:bwrap boundary, and refuses missing/invalid isolation fields or hardware-isolated downgrade', () => {
+    const rec = makeBwrapExecRecord();
+    const recText = JSON.stringify(rec);
+    const recSha = sha256(recText);
+
+    expect(
+      checkExecutionRecord(recText, {
+        ...ANCHOR,
+        expectedSha256: recSha,
+        actualSha256: recSha,
+      }).errors,
+    ).toEqual([]);
+
+    const boundaryText = JSON.stringify(makeBwrapBoundary(rec, recText));
+    expect(
+      checkBoundary(boundaryText, null, {
+        coordinates: ANCHOR.coordinates,
+        executionRecord: rec,
+        executionRecordSha256: recSha,
+      }).errors,
+    ).toEqual([]);
+
+    // Guest-written boundary.json without host --execution-record is refused.
+    expect(checkBoundary(boundaryText, null).errors.join('\n')).toMatch(
+      /mode bwrap requires a host-held --execution-record/,
+    );
+
+    // R2-6: anti-forgery cross-checks on every field compared against execution-record.json.
+    for (const [field, badValue] of [
+      ['backend', 'container'],
+      ['executionClass', 'hardware-isolated'],
+      ['prTrust', 'external'],
+      ['runId', 'bw-different-round'],
+      ['headRefOid', 'f'.repeat(40)],
+    ]) {
+      const tamperedBoundary = JSON.stringify(
+        makeBwrapBoundary(rec, recText, { [field]: badValue }),
+      );
+      const res = checkBoundary(tamperedBoundary, null, {
+        coordinates: ANCHOR.coordinates,
+        executionRecord: rec,
+        executionRecordSha256: recSha,
+      });
+      expect(res.errors.join('\n'), `perturbed ${field}`).toMatch(
+        new RegExp(
+          `boundary\\.json ${field} .* must match execution-record\\.json`,
+        ),
+      );
+    }
+
+    // Hardware-isolated requirement refuses bwrap execution-record and boundary.
+    expect(
+      checkExecutionRecord(recText, {
+        ...ANCHOR,
+        requiredExecutionClass: 'hardware-isolated',
+      }).errors.join('\n'),
+    ).toMatch(
+      /violates host context requirement executionClass=hardware-isolated/,
+    );
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ prTrust: 'external' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/prTrust=external requires executionClass=hardware-isolated/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({ executionClass: 'hardware-isolated' }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/executionClass=hardware-isolated requires backend in/);
+
+    // Missing namespaces, non-minimal root (--ro-bind / /), bad budget mode, or absent bwrapIsolation refused.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ bwrapIsolation: null })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/bwrapIsolation is required/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: {
+              ...rec.bwrapIsolation,
+              namespacesUnshared: ['user', 'mnt'],
+            },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/missing required namespaces: pid, net, ipc, uts/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: { ...rec.bwrapIsolation, minimalRoot: false },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/minimalRoot must be true/);
+    // F1: seccompNestedUsernsBlocked=false must be rejected at both record and artifact gates.
+    const noSeccompRec = makeBwrapExecRecord({
+      bwrapIsolation: {
+        ...rec.bwrapIsolation,
+        seccompNestedUsernsBlocked: false,
+      },
+    });
+    const noSeccompText = JSON.stringify(noSeccompRec);
+    const noSeccompSha = sha256(noSeccompText);
+    expect(
+      checkExecutionRecord(noSeccompText, ANCHOR).errors.join('\n'),
+    ).toMatch(/seccompNestedUsernsBlocked must be true/);
+    expect(
+      checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Bubblewrap (bwrap) trusted-shared-kernel sandbox.\n`,
+          boundary: JSON.stringify(
+            makeBwrapBoundary(noSeccompRec, noSeccompText),
+          ),
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: noSeccompText,
+        executionRecordSha256: noSeccompSha,
+      }).errors.join('\n'),
+    ).toMatch(/seccompNestedUsernsBlocked must be true/);
+    // M4 + R1-14: pin all five previously untested bwrap rejection branches.
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerExitEvidence: 'alive' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerExitEvidence must be "absent"/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: { ...rec.bwrapIsolation, credentialFreeEnv: false },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/credentialFreeEnv must be true/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerPid: 1 })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerPid must be an integer > 1/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(makeBwrapExecRecord({ workerExe: '' })),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/workerExe is required/);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(rec, recText, { writtenAfterTeardown: false }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: rec,
+          executionRecordSha256: recSha,
+        },
+      ).errors.join('\n'),
+    ).toMatch(/writtenAfterTeardown: true/);
+
+    // Deferred :6893: record-side executionClass and backend guards inside checkBoundary.
+    const hwRec = makeBwrapExecRecord({ executionClass: 'hardware-isolated' });
+    const hwRecText = JSON.stringify(hwRec);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(hwRec, hwRecText, {
+            executionClass: 'hardware-isolated',
+          }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: hwRec,
+          executionRecordSha256: sha256(hwRecText),
+        },
+      ).errors.join('\n'),
+    ).toMatch(/requires executionClass=trusted-shared-kernel/);
+    const contRec = makeBwrapExecRecord({ backend: 'container' });
+    const contRecText = JSON.stringify(contRec);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(contRec, contRecText, { backend: 'container' }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: contRec,
+          executionRecordSha256: sha256(contRecText),
+        },
+      ).errors.join('\n'),
+    ).toMatch(/requires backend bwrap/);
+    expect(
+      checkBoundary(
+        JSON.stringify(
+          makeBwrapBoundary(rec, recText, {
+            executionRecordSha256: '0'.repeat(64),
+          }),
+        ),
+        null,
+        {
+          coordinates: ANCHOR.coordinates,
+          executionRecord: rec,
+          executionRecordSha256: recSha,
+        },
+      ).errors.join('\n'),
+    ).toMatch(/executionRecordSha256 must match/);
+    expect(
+      checkExecutionRecord(
+        JSON.stringify(
+          makeBwrapExecRecord({
+            bwrapIsolation: {
+              ...rec.bwrapIsolation,
+              resourceBudgetMode: 'unlimited',
+            },
+          }),
+        ),
+        ANCHOR,
+      ).errors.join('\n'),
+    ).toMatch(/resourceBudgetMode must be one of prlimit-only/);
+
+    // Container boundary contradicting a bwrap execution-record is refused.
+    expect(
+      checkBoundary(
+        JSON.stringify({ mode: 'container', detail: 'node:22-bookworm' }),
+        JSON.stringify({
+          gate: 'require-isolation',
+          passed: true,
+          observed: ['/.dockerenv'],
+          signals: ['/.dockerenv'],
+          credentialFree: true,
+        }),
+        { executionRecord: rec },
+      ).errors.join('\n'),
+    ).toMatch(
+      /mode container contradicts execution-record\.json backend="bwrap"/,
+    );
+
+    // Hardware-isolated checkArtifacts rejects mode:bwrap.
+    const hwCheck = checkArtifacts({
+      files: validFiles({
+        report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** Bubblewrap (bwrap) trusted-shared-kernel sandbox.\n`,
+        boundary: boundaryText,
+        boundaryGate: null,
+      }),
+      evidence: ['01-ab-cells.png'],
+      expectedBase: BASE,
+      expectedHead: HEAD,
+      coordinates: ANCHOR.coordinates,
+      expectedContextSha256: 'c'.repeat(64),
+      executionRecordText: recText,
+      executionRecordSha256: recSha,
+      requiredExecutionClass: 'hardware-isolated',
+    });
+    expect(hwCheck.errors.join('\n')).toMatch(
+      /boundary\.json mode bwrap violates host context requirement executionClass=hardware-isolated/,
+    );
+
+    // R8-2: positive backend disclosure + structured mode=/backend= check
+    // instead of a hand-rolled English negation grammar. A line that never
+    // names bwrap/bubblewrap is warned; truthful comparative/toolchain lines
+    // that name bwrap stay silent; structured mode=/backend= mismatches warn.
+    for (const missingBackendProse of [
+      'Ran in node:22-bookworm.',
+      'Ran inside a Docker container.',
+      'Ran with Docker.',
+      'The round ran a Docker container.',
+      'image node:22-bookworm',
+      'The round used no container image and no VM.',
+      'Used a VM.',
+    ]) {
+      const missingWarn = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${missingBackendProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(missingWarn.errors, missingBackendProse).toEqual([]);
+      expect(missingWarn.warnings.join('\n'), missingBackendProse).toMatch(
+        /does not name the recorded bwrap sandbox/,
+      );
+    }
+
+    for (const truthfulProse of [
+      'bwrap sandbox on this host (Docker unavailable: no node:22 image, no --network none policy).',
+      'bwrap sandbox sharing the host kernel, not a virtual machine.',
+      'Bubblewrap (bwrap) sandbox (KVM unavailable; sha256:1234abcd; uid:1000; 12:30 UTC).',
+      'bwrap sandbox running node:test with node:fs helpers.',
+      'bwrap sandbox on the host, node:22.23.5, no --network none.',
+      'Ran in a Docker-free bwrap sandbox.',
+      'Ran in a container-free bwrap sandbox.',
+      'No container was used; the round ran inside bwrap with no network access.',
+      'bwrap sandbox using the host node:22 toolchain.',
+      'bwrap sandbox; tests ran via node:22.',
+      'bwrap sandbox: minimal tmpfs root, --unshare-net, host toolchain only rather than a container image.',
+      'bwrap sandbox, unlike a container image, shares the host kernel.',
+      'bwrap sandbox, as opposed to running in Docker.',
+      'bwrap sandbox (mode=bwrap, backend=bubblewrap, network mode: unshare-net).',
+      'bwrap sandbox; compatible-mode=v1 upstream.',
+      'bwrap sandbox; backend=bwrap.',
+      'bwrap sandbox; backend=bubblewrap.',
+      'bwrap sandbox; execution mode=prlimit-only.',
+      'bwrap sandbox; network mode=unshare-net.',
+      'bwrap sandbox; seccomp mode=2 active.',
+    ]) {
+      const noWarn = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${truthfulProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(noWarn.errors, truthfulProse).toEqual([]);
+      expect(noWarn.warnings, truthfulProse).toEqual([]);
+    }
+
+    for (const badTokenProse of [
+      'bwrap sandbox (mode=container).',
+      'bwrap sandbox; backend=container.',
+      'bwrap sandbox; backend=microvm',
+      'bwrap sandbox; mode: "waived"',
+      'bwrap sandbox; mode: "docker".',
+      'bwrap sandbox; backend: "docker"',
+      'bwrap sandbox; execution mode=prlimit-only, mode=container.',
+    ]) {
+      const tokenWarn = checkArtifacts({
+        files: validFiles({
+          report: `merge-ready · 4 passed · 0 failed · 4 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** ${badTokenProse}\n`,
+          boundary: boundaryText,
+          boundaryGate: null,
+        }),
+        evidence: ['01-ab-cells.png'],
+        expectedBase: BASE,
+        expectedHead: HEAD,
+        coordinates: ANCHOR.coordinates,
+        expectedContextSha256: 'c'.repeat(64),
+        executionRecordText: recText,
+        executionRecordSha256: recSha,
+      });
+      expect(tokenWarn.errors, badTokenProse).toEqual([]);
+      expect(tokenWarn.warnings.join('\n'), badTokenProse).toMatch(
+        /structured boundary token contradicts boundary\.json/,
+      );
+    }
+
+    // Preflight host/VM executionApproval contradicts mode:bwrap.
+    const approvalConflict = executionApprovalErrors(boundaryText, {
+      executionApproval: commentApproval({ mode: 'waived' }),
+    });
+    expect(approvalConflict.join('\n')).toMatch(
+      /contradicts boundary\.json mode bwrap/,
+    );
+  });
+
+  it('7453914632: CLI accepts >16 MiB combined host context snapshots (up to 32 MiB) and refuses >32 MiB', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vpc-bigctx-'));
+    try {
+      const hostDir = join(root, 'host');
+      const roundDir = join(
+        root,
+        'repo',
         'tmp',
-        'pr123-verify-20261127-010001\\',
+        `pr${ANCHOR.coordinates.number}-verify-20261206-120000`,
       );
-      mkdirSync(join(trailingBsRound, 'evidence'), { recursive: true });
-      writeFileSync(join(trailingBsRound, 'report.md'), reportMd);
-      writeFileSync(join(trailingBsRound, 'verdict.txt'), 'findings\n');
-      writeFileSync(join(trailingBsRound, 'assertions.json'), files.assertions);
+      mkdirSync(hostDir, { recursive: true });
+      mkdirSync(join(roundDir, 'evidence'), { recursive: true });
+      writeFileSync(join(roundDir, 'evidence', '01-ab.png'), 'png');
+      writeFileSync(join(roundDir, 'verdict.txt'), 'merge-ready\n');
       writeFileSync(
-        join(trailingBsRound, 'boundary.json'),
-        readFileSync(join(roundDir, 'boundary.json')),
+        join(roundDir, 'assertions.json'),
+        JSON.stringify({ pass: 1, fail: 0, total: 1 }),
       );
-      writeFileSync(join(trailingBsRound, 'context.json'), artifactCtxRaw);
       writeFileSync(
-        join(trailingBsRound, 'evidence', '01-ab-cells.png'),
-        'png',
+        join(roundDir, 'report.md'),
+        `merge-ready · 1 passed · 0 failed · 1 total · ${HEAD}\n\n## Methodology\n\n**Boundary.** bwrap sandbox; backend=bwrap.\n`,
       );
-      const trailingRes = runCheck([
-        '--context',
-        hostCtxPath,
-        '--context-sha256',
-        ctxSha,
-        trailingBsRound,
-      ]);
-      expect(trailingRes.stderr).not.toMatch(
-        /could not resolve artifact directory/,
+      writeFileSync(
+        join(roundDir, 'context.json'),
+        JSON.stringify({
+          repo: 'QwenLM/qwen-code',
+          pr: 18900,
+          baseRefOid: BASE,
+          headRefOid: HEAD,
+        }),
       );
-      expect(trailingRes.status).toBe(0);
 
-      // Ancestor directory ending with backslash (`anc\`) and relative symlink
-      // target containing backslash (`../anc\/tmp`) must resolve cleanly.
-      const ancEndClone = join(baseDir, 'anc\\');
-      const ancEndRound = join(
-        ancEndClone,
-        'tmp',
-        'pr123-verify-20261127-010002',
+      const bigCtxText = JSON.stringify({
+        repo: `${ANCHOR.coordinates.owner}/${ANCHOR.coordinates.repo}`,
+        pr: ANCHOR.coordinates.number,
+        baseRefOid: BASE,
+        headRefOid: HEAD,
+        trustClassification: {
+          prTrust: 'collaborator',
+          executionClass: 'trusted-shared-kernel',
+          escalationReasons: [],
+        },
+        reviewState: {
+          threads: [{ id: 'PRRT_big', body: 'R'.repeat(16_900_000) }],
+        },
+      });
+      expect(Buffer.byteLength(bigCtxText, 'utf8')).toBeGreaterThan(
+        16 * 1024 * 1024,
       );
-      mkdirSync(join(ancEndRound, 'evidence'), { recursive: true });
-      writeFileSync(join(ancEndRound, 'report.md'), reportMd);
-      writeFileSync(join(ancEndRound, 'verdict.txt'), 'findings\n');
-      writeFileSync(join(ancEndRound, 'assertions.json'), files.assertions);
-      writeFileSync(join(ancEndRound, 'boundary.json'), boundaryRaw);
-      writeFileSync(join(ancEndRound, 'context.json'), artifactCtxRaw);
-      writeFileSync(join(ancEndRound, 'evidence', '01-ab-cells.png'), 'png');
-      const ancEndRes = runCheck([
-        '--context',
-        hostCtxPath,
-        '--context-sha256',
-        ctxSha,
-        ancEndRound,
-      ]);
-      expect(ancEndRes.stderr).not.toMatch(
-        /could not resolve artifact directory/,
-      );
-      expect(ancEndRes.status).toBe(0);
+      const bigCtxPath = join(hostDir, 'big-context.json');
+      writeFileSync(bigCtxPath, bigCtxText);
+      const bigCtxSha = sha256(bigCtxText);
 
-      const symClone = join(baseDir, 'sym-holder');
-      mkdirSync(symClone, { recursive: true });
-      symlinkSync('../anc\\/tmp', join(symClone, 'tmp'));
-      const symRes = runCheck([
-        '--context',
-        hostCtxPath,
-        '--context-sha256',
-        ctxSha,
-        join(symClone, 'tmp', 'pr123-verify-20261127-010002'),
-      ]);
-      expect(symRes.stderr).not.toMatch(/could not resolve artifact directory/);
-      expect(symRes.status).toBe(0);
+      const rec = makeBwrapExecRecord({ contextDigest: bigCtxSha });
+      const recText = JSON.stringify(rec);
+      const recPath = join(hostDir, 'execution-record.json');
+      writeFileSync(recPath, recText);
+      const recSha = sha256(recText);
+      writeFileSync(
+        join(roundDir, 'context.json'),
+        JSON.stringify({
+          repo: `${ANCHOR.coordinates.owner}/${ANCHOR.coordinates.repo}`,
+          pr: ANCHOR.coordinates.number,
+          baseRefOid: BASE,
+          headRefOid: HEAD,
+        }),
+      );
+      writeFileSync(
+        join(roundDir, 'boundary.json'),
+        JSON.stringify(makeBwrapBoundary(rec, recText)),
+      );
+
+      const okCli = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          bigCtxPath,
+          '--context-sha256',
+          bigCtxSha,
+          '--context-root',
+          join(root, 'repo'),
+          '--execution-record',
+          recPath,
+          '--execution-record-sha256',
+          recSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(okCli.status, okCli.stdout + okCli.stderr).toBe(0);
+
+      const overPath = join(hostDir, 'over-32m.json');
+      const overText = `{"pad":"${'X'.repeat(32 * 1024 * 1024 + 1024)}"}`;
+      writeFileSync(overPath, overText);
+      const overSha = sha256(overText);
+      const failCli = spawnSync(
+        process.execPath,
+        [
+          SCRIPT,
+          '--context',
+          overPath,
+          '--context-sha256',
+          overSha,
+          '--context-root',
+          join(root, 'repo'),
+          '--execution-record',
+          recPath,
+          '--execution-record-sha256',
+          recSha,
+          roundDir,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(failCli.status).toBe(1);
+      expect(failCli.stderr).toMatch(/missing or unreadable/);
     } finally {
-      rmSync(baseDir, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true });
     }
   });
 });

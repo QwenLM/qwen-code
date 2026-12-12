@@ -1140,10 +1140,6 @@ export default {
   'Press any key to return to authentication type selection.':
     '認証タイプ選択に戻るには任意のキーを押してください',
   'Waiting for Qwen OAuth authentication...': 'Qwen OAuth認証を待っています...',
-  'Authentication timed out. Please try again.':
-    '認証がタイムアウトしました。再度お試しください',
-  'Waiting for auth... (Press ESC or CTRL+C to cancel)':
-    '認証を待っています... (ESC または CTRL+C でキャンセル)',
   'Failed to authenticate. Message: {{message}}':
     '認証に失敗しました。メッセージ: {{message}}',
   'Authenticated successfully with {{authType}} credentials.':
@@ -1385,45 +1381,6 @@ export default {
   // Loading
   'Waiting for user confirmation...': 'ユーザーの確認を待っています...',
   // Witty Loading Phrases
-  WITTY_LOADING_PHRASES: [
-    '運任せで検索中...',
-    '中の人がタイピング中...',
-    'ロジックを最適化中...',
-    '電子の数を確認中...',
-    '宇宙のバグをチェック中...',
-    '大量の0と1をコンパイル中...',
-    'HDDと思い出をデフラグ中...',
-    'ビットをこっそり入れ替え中...',
-    'ニューロンの接続を再構築中...',
-    'どこかに行ったセミコロンを捜索中...',
-    'フラックスキャパシタを調整中...',
-    'フォースと交感中...',
-    'アルゴリズムをチューニング中...',
-    '白いウサギを追跡中...',
-    'カセットフーフー中...',
-    'ローディングメッセージを考え中...',
-    'ほぼ完了...多分...',
-    '最新のミームについて調査中...',
-    'この表示を改善するアイデアを思索中...',
-    'この問題を考え中...',
-    'それはバグでなく誰も知らない新機能だよ',
-    'ダイヤルアップ接続音が終わるのを待機中...',
-    'コードに油を追加中...',
-
-    // かなり意訳が入ってるもの
-    'イヤホンをほどき中...',
-    'カフェインをコードに変換中...',
-    '天動説を地動説に書き換え中...',
-    'プールで時計の完成を待機中...',
-    '笑撃的な回答を用意中...',
-    '適切なミームを記述中...',
-    'Aボタンを押して次へ...',
-    'コードにリックロールを仕込み中...',
-    'プログラマーが貧乏なのはキャッシュを使いすぎるから...',
-    'プログラマーがダークモードなのはバグを見たくないから...',
-    'コードが壊れた?叩けば治るさ',
-    'USBの差し込みに挑戦中...',
-  ],
 
   // ============================================================================
   // Custom API Key Configuration
@@ -1507,9 +1464,16 @@ export default {
   Cancel: 'キャンセル',
   'Your answers:': 'あなたの回答：',
   '(not answered)': '(未回答)',
+  '(Recommended)': '(推奨)',
   'Ready to submit your answers?': '回答を送信しますか？',
   '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select':
     '↑/↓: ナビゲート | ←/→: タブ切り替え | Enter: 選択',
+  '↑/↓: Navigate | ←/→: Switch tabs | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: ナビゲート | ←/→: タブ切り替え | Space: 切替 | Enter: 確定 | Esc: キャンセル',
+  '↑/↓: Navigate | ←/→: Switch tabs | Enter: Select | Esc: Cancel':
+    '↑/↓: ナビゲート | ←/→: タブ切り替え | Enter: 選択 | Esc: キャンセル',
+  '↑/↓: Navigate | Space: Toggle | Enter: Confirm | Esc: Cancel':
+    '↑/↓: ナビゲート | Space: 切替 | Enter: 確定 | Esc: キャンセル',
   '↑/↓: Navigate | Enter: Select | Esc: Cancel':
     '↑/↓: ナビゲート | Enter: 選択 | Esc: キャンセル',
   'Authenticate using Qwen OAuth': 'Qwen OAuth で認証する',
@@ -1894,6 +1858,7 @@ export default {
     '拡張機能 "{{name}}" には設定可能な項目がありません。',
   'Settings for "{{name}}":': '"{{name}}" の設定:',
   '(workspace)': '(ワークスペース)',
+  '(workspace default)': '(ワークスペースのデフォルト)',
   '(user)': '(ユーザー)',
   '[not set]': '[未設定]',
   '[value stored in keychain]': '[値はキーチェーンに保存されています]',

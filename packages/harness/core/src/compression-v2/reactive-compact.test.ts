@@ -14,6 +14,10 @@ import { emptySnapshotSource } from '../test-utils/listed-model.js';
 import { makeUser } from './test-helpers.js';
 import type { Message } from '../protocol/transcript/message.js';
 
+vi.mock('./compaction-observation.js', () => ({
+  buildContextWindowExceededAttributes: vi.fn(),
+}));
+
 function createParams(
   compress: CompressionPipeline['compress'],
   abortSignal?: AbortSignal,

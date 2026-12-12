@@ -10,7 +10,7 @@ import {
   type Browser,
   type Page,
   type TestInfo,
-} from '@playwright/test';
+} from './utils/test';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { promises as fs } from 'node:fs';
@@ -39,6 +39,15 @@ async function modeSwitch(page: Page) {
     await trigger.click();
   }
   return page.getByTestId('composer-add-menu-workflow');
+}
+
+// A sidebar switch focuses the composer once the session has loaded, which
+// closes a menu opened before then, so the menu is reopened until the switch
+// is enabled.
+async function expectModeSwitchEnabled(page: Page) {
+  await expect(async () => {
+    await expect(await modeSwitch(page)).toBeEnabled({ timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
 }
 
 test.skip(
@@ -197,7 +206,6 @@ async function fixture(
       'trustedFolders.json',
     ),
     QWEN_CODE_DISABLE_WORKFLOWS: '0',
-    QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '0',
     QWEN_CODE_DISABLE_CRON: '1',
     OPENAI_API_KEY: 'fake-key',
     OPENAI_BASE_URL: server.baseUrl,
@@ -642,10 +650,10 @@ test('real browsers share owner mode while a turn runs and persist only that ses
       .getByText('Untitled session', { exact: true })
       .first()
       .click();
-    await expect(await modeSwitch(firstClient.page)).toBeEnabled();
+    await expectModeSwitchEnabled(firstClient.page);
     await expect(await modeSwitch(firstClient.page)).not.toBeChecked();
     await sidebar.getByText(marker, { exact: true }).first().click();
-    await expect(await modeSwitch(firstClient.page)).toBeEnabled();
+    await expectModeSwitchEnabled(firstClient.page);
     await expect(await modeSwitch(firstClient.page)).not.toBeChecked();
     expect(
       firstClient.requests.filter((request) =>

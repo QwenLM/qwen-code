@@ -36,6 +36,7 @@ import {
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
 import { listWorkspaceSessionsForResponse } from '../server/session-list.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
   isCompatibleLiveSessionSource,
@@ -46,7 +47,7 @@ import {
   conversationRuntimeUnavailableError,
 } from '../conversations/conversation-runtime-errors.js';
 import { DaemonDrainingError } from '../server/session-archive.js';
-import { normalizeSessionIdForLookup } from '../../config/session-id.js';
+import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
   StandaloneSessionServiceError,
   type StandaloneSessionService,
@@ -598,6 +599,7 @@ export class LiveTaskService {
               },
               {
                 runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                 ...(runtime.trusted === false
                   ? { allowSidecarWrite: false }
                   : {}),
@@ -1274,6 +1276,7 @@ export class LiveTaskService {
           },
           {
             runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+            worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
             ...(runtime.trusted === false ? { allowSidecarWrite: false } : {}),
           },
         );

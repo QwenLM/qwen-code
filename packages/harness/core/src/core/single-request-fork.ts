@@ -140,7 +140,8 @@ export async function runSingleRequestFork(
         system: systemPrompt,
         messages,
         tools: [...tools],
-        toolChoice: 'none',
+        // 不传 toolChoice: 'none'：部分兼容服务端（如 DashScope/Qwen）会因此剔除 tools
+        // 定义并破坏父前缀缓存；下方流式消费会硬拦截任何 tool_use 块，确保不执行工具。
         skipCacheWrite: true,
       }),
       control: { signal },
@@ -156,10 +157,10 @@ export async function runSingleRequestFork(
           querySource,
           options.policyLabels?.subTask ?? querySource,
         ),
-        // Suggestions reuse the completed turn's route, including its default.
+        // 建议复用已完成轮次的路由，仅在本次请求上标记内部辅助来源。
         taskRouting:
           querySource === 'prompt_suggestion'
-            ? turn.taskRouting
+            ? { ...turn.taskRouting, internalAuxiliary: true }
             : {
                 taskId: taskIdForQuerySource(querySource),
                 policyTaskId: options.policyLabels?.taskId,

@@ -10,6 +10,10 @@ import path from 'node:path';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import {
+  assertWorktreeRootContainmentSync,
+  parseWorktreeRoot,
+} from '@qwen-code/qwen-code-core/utils/worktree-root.js';
+import {
   readWorktreeSessionStrict,
   writeWorktreeSession,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
@@ -64,7 +68,24 @@ export async function assertRestoreCoordinates(
       'Snapshot restore requires a registered workspace owner',
     );
   }
-  const source = new GitWorktreeService(plan.sidecar.originalCwd);
+  const parsedRoot = parseWorktreeRoot(plan.worktreeRoot);
+  const source = new GitWorktreeService(plan.sidecar.originalCwd, {
+    worktreeRoot: parsedRoot.normalized,
+  });
+  try {
+    assertWorktreeRootContainmentSync(
+      plan.sidecar.originalCwd,
+      source.getUserWorktreesDir(),
+      parsedRoot,
+      path.join(plan.sidecar.originalCwd, '.git'),
+    );
+  } catch (error) {
+    throw new WorktreeRestoreUnavailableError(
+      error instanceof Error
+        ? error.message
+        : 'Snapshot restore worktree.root failed containment',
+    );
+  }
   const expected = resolveManagedWorktreePath(
     source.getUserWorktreePath(plan.sidecar.slug),
   );
@@ -86,13 +107,24 @@ export async function assertNoConflictingWorktreeOwners(
   sidecarPath: string,
   expected: string,
   isSessionLive: (sessionId: string) => boolean,
+  additionalSidecarDirs?: readonly string[],
 ): Promise<void> {
   const expectedResolved = resolveManagedWorktreePath(expected);
   const olderTombstones: string[] = [];
+  const ownDirs = new Set<string>();
+  const directories = new Set<string>();
   for (const state of ['active', 'archived'] as const) {
     const directory = path.dirname(
       service.getWorktreeSessionPathForArchiveState('', state),
     );
+    ownDirs.add(path.resolve(directory));
+    directories.add(directory);
+  }
+  for (const dir of additionalSidecarDirs ?? []) {
+    directories.add(dir);
+  }
+  for (const directory of directories) {
+    const isOwnDir = ownDirs.has(path.resolve(directory));
     let entries: string[];
     try {
       entries = await fs.readdir(directory);
@@ -117,10 +149,12 @@ export async function assertNoConflictingWorktreeOwners(
       ) {
         continue;
       }
-      if (other.session.supersededBy === sessionId) continue;
-      if (other.session.supersededBy !== undefined) {
-        olderTombstones.push(entry.slice(0, -'.worktree.json'.length));
-        continue;
+      if (isOwnDir) {
+        if (other.session.supersededBy === sessionId) continue;
+        if (other.session.supersededBy !== undefined) {
+          olderTombstones.push(entry.slice(0, -'.worktree.json'.length));
+          continue;
+        }
       }
       throw new WorktreeRestoreUnavailableError(
         'The restore target is claimed by another session',
@@ -144,11 +178,14 @@ export async function reconcileUnrecordedRemovedWorktree(
   expectedManagedRoot: string | undefined,
   // Archive callers may lack a live registry: unknown ownership stays preserved.
   isSessionLive: (sessionId: string) => boolean = () => true,
+  worktreeRoot?: string,
+  additionalSidecarDirs?: readonly string[],
 ): Promise<boolean> {
   const latest = await preclassifyWorktreeCleanup(
     service,
     sessionId,
     service.getProjectRoot(),
+    { worktreeRoot },
   );
   if (
     !latest ||
@@ -159,9 +196,9 @@ export async function reconcileUnrecordedRemovedWorktree(
     (expectedManagedRoot === undefined
       ? true
       : resolveManagedWorktreePath(
-          new GitWorktreeService(
-            latest.sidecar.originalCwd,
-          ).getUserWorktreesDir(),
+          new GitWorktreeService(latest.sidecar.originalCwd, {
+            worktreeRoot: latest.worktreeRoot,
+          }).getUserWorktreesDir(),
         ) !== resolveManagedWorktreePath(expectedManagedRoot))
   ) {
     return false;
@@ -208,6 +245,7 @@ export async function reconcileUnrecordedRemovedWorktree(
     latest.sidecarPath,
     latest.lockKey,
     isSessionLive,
+    additionalSidecarDirs,
   );
   // Re-check after the ownership/pair scans: an appearing directory is not
   // the already-removed checkout this historical repair is allowed to bind.

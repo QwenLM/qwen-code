@@ -328,16 +328,19 @@ describe('AgentSessionRail workflow integration', () => {
       ).toBe(true);
     });
 
-    const output = lastFrame();
-    const workflowLine = output
-      .split('\n')
-      .find((line) => line.includes('deep-research'));
-    expect(workflowLine).toBeDefined();
-    expect(workflowLine).toContain('deep-research');
-    expect(workflowLine).toContain('◎ deep-research');
-    expect(workflowLine).toContain('0/1 agents');
-    expect(workflowLine).toContain('…');
-    expect(output).not.toContain('deep-researc\nh');
+    // The focused row re-renders asynchronously; under load the first frame can lag.
+    await vi.waitFor(() => {
+      const output = lastFrame();
+      const workflowLine = output
+        .split('\n')
+        .find((line) => line.includes('deep-research'));
+      expect(workflowLine).toBeDefined();
+      expect(workflowLine).toContain('deep-research');
+      expect(workflowLine).toContain('◎ deep-research');
+      expect(workflowLine).toContain('0/1 agents');
+      expect(workflowLine).toContain('…');
+      expect(output).not.toContain('deep-researc\nh');
+    });
 
     unmount();
   });

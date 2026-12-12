@@ -9,21 +9,22 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import express from 'express';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import request from 'supertest';
 import {
   getAllowedKeys,
-  registerWorkspaceQualifiedSettingsRoutes,
   registerWorkspaceSettingsRoutes,
 } from './workspace-settings.js';
 import { loadSettings, SettingScope } from '../../config/settings.js';
-import {
-  WORKSPACE_RESTRICTED_ROOT_SETTINGS,
-  WORKSPACE_RESTRICTED_SETTINGS,
-} from '../../config/settingsUtils.js';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { WorkspaceSettingsPartialPersistError } from '../workspace-service/types.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import { buildAcpModelOptions } from '../../utils/acpModelUtils.js';
+import { buildAcpModelOptions } from '@qwen-code/serve/support/utils/acpModelUtils.js';
+import {
+  makeApp,
+  makeQualifiedApp,
+} from './workspace-settings.test-helpers.js';
 
 vi.mock('../../config/settings.js', async (importOriginal) => {
   const actual =
@@ -134,168 +135,6 @@ describe('fast-model ACP settings writes', () => {
   });
 });
 
-function makeApp(
-  overrides: {
-    captureGenerationAssertion?: () => (() => void) | undefined;
-    afterPersist?: () => void;
-    imageSyncStatus?: 'applied' | 'deferred' | 'failed';
-    userSettings?: Record<string, unknown>;
-    workspaceSettings?: Record<string, unknown>;
-  } = {},
-) {
-  const app = express();
-  app.use(express.json());
-
-  // The route derives the live Session Workflow value from the post-write
-  // merged settings, so tests that exercise it seed the scopes `loadSettings`
-  // should report. Only applied when seeded, so tests that install their own
-  // `loadSettings` mock after makeApp() keep control of it.
-  if (overrides.userSettings || overrides.workspaceSettings) {
-    const user = structuredClone(overrides.userSettings ?? {});
-    const workspace = structuredClone(overrides.workspaceSettings ?? {});
-    // Mirror the real merge: a workspace value for a restricted key — either
-    // list — is stripped before merging, though the raw workspace scope is
-    // still reported under `workspace`.
-    const mergeableWorkspace = structuredClone(workspace);
-    for (const key of WORKSPACE_RESTRICTED_ROOT_SETTINGS) {
-      delete (mergeableWorkspace as Record<string, unknown>)[key];
-    }
-    for (const { section, key } of WORKSPACE_RESTRICTED_SETTINGS) {
-      const sectionValue = mergeableWorkspace[section];
-      if (sectionValue && typeof sectionValue === 'object')
-        delete (sectionValue as Record<string, unknown>)[key];
-    }
-    // Mirror the real precedence (workspace over user), merging one level deep
-    // so sibling keys under `experimental` are not lost.
-    const merged: Record<string, unknown> = { ...user };
-    for (const [key, value] of Object.entries(mergeableWorkspace)) {
-      const base = merged[key];
-      merged[key] =
-        base &&
-        typeof base === 'object' &&
-        !Array.isArray(base) &&
-        value &&
-        typeof value === 'object' &&
-        !Array.isArray(value)
-          ? { ...(base as object), ...(value as object) }
-          : value;
-    }
-    vi.mocked(loadSettings).mockReturnValue({
-      merged,
-      user: { settings: user },
-      workspace: { settings: workspace },
-      forScope: vi.fn().mockReturnValue({ settings: {} }),
-    } as never);
-  }
-
-  const persistSetting = vi.fn(async () => {
-    overrides.afterPersist?.();
-  });
-  const syncImageModel = vi
-    .fn()
-    .mockResolvedValue({ status: overrides.imageSyncStatus ?? 'applied' });
-  const updateSessionWorkflow = vi.fn().mockResolvedValue(undefined);
-  const broadcastSettingsChanged = vi.fn();
-  const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
-
-  registerWorkspaceSettingsRoutes(app, {
-    boundWorkspace: '/workspace',
-    mutate: () => (_req, _res, next) => next(),
-    safeBody: (req) =>
-      req.body && typeof req.body === 'object' ? req.body : {},
-    persistSetting,
-    syncImageModel,
-    updateSessionWorkflow,
-    updateSiblingSessionWorkflows,
-    broadcastSettingsChanged,
-    parseAndValidateClientId: () => undefined,
-    captureGenerationAssertion: overrides.captureGenerationAssertion,
-    includeLiveVoice: true,
-  });
-
-  return {
-    app,
-    persistSetting,
-    syncImageModel,
-    updateSessionWorkflow,
-    updateSiblingSessionWorkflows,
-    broadcastSettingsChanged,
-  };
-}
-
-/** Minimal registry for the workspace-qualified routes: one active, trusted entry. */
-function makeQualifiedApp(
-  overrides: {
-    ssh?: boolean;
-    trusted?: boolean;
-    workspaceCwd?: string;
-    invokeWorkspaceCommand?: (
-      method: string,
-      params: Record<string, unknown>,
-    ) => Promise<unknown>;
-  } = {},
-) {
-  const app = express();
-  app.use(express.json());
-  const reloadModelProviders = vi.fn().mockResolvedValue({ status: 'applied' });
-  const persistSetting = vi.fn(async () => {});
-  const persistSettings = vi.fn().mockResolvedValue(undefined);
-  const invokeWorkspaceCommand =
-    overrides.invokeWorkspaceCommand ?? vi.fn().mockResolvedValue(undefined);
-  const publishWorkspaceEvent = vi.fn();
-  const invalidateServeFeaturesCache = vi.fn();
-  const entryFor = (workspaceCwd: string) => ({
-    state: 'active',
-    current: {
-      runtime: {
-        trusted: overrides.trusted ?? true,
-        workspaceCwd,
-        routeFileSystemFactory: overrides.ssh
-          ? {
-              sshWorkspace: { host: 'host', directory: '/srv/project' },
-            }
-          : {},
-        bridge: {
-          invokeWorkspaceCommand,
-          publishWorkspaceEvent,
-        },
-        workspaceService: { reloadModelProviders },
-        generationGuard: undefined,
-      },
-    },
-  });
-  const registry = {
-    getEntryByWorkspaceId: (selector: string) =>
-      selector === 'primary'
-        ? entryFor(overrides.workspaceCwd ?? '/workspace')
-        : selector === 'secondary'
-          ? entryFor('/selected-workspace')
-          : undefined,
-  };
-
-  registerWorkspaceQualifiedSettingsRoutes(app, {
-    mutate: () => (_req, _res, next) => next(),
-    safeBody: (req) =>
-      req.body && typeof req.body === 'object' ? req.body : {},
-    persistSetting,
-    persistSettings,
-    workspaceRegistry: registry as unknown as Parameters<
-      typeof registerWorkspaceQualifiedSettingsRoutes
-    >[1]['workspaceRegistry'],
-    invalidateServeFeaturesCache,
-  });
-
-  return {
-    app,
-    reloadModelProviders,
-    persistSetting,
-    persistSettings,
-    invokeWorkspaceCommand,
-    publishWorkspaceEvent,
-    invalidateServeFeaturesCache,
-  };
-}
-
 describe('Mods settings', () => {
   it.each([
     { route: '/workspace/settings', scope: 'user', qualified: false },
@@ -329,6 +168,123 @@ describe('Mods settings', () => {
 });
 
 describe('POST /workspace/settings', () => {
+  it.each([
+    { state: undefined, sessionCount: 0, activeWork: false, complete: true },
+    { state: 'idle', sessionCount: 0, activeWork: false, complete: true },
+    { state: 'starting', sessionCount: 0, activeWork: true, complete: false },
+    { state: 'active', sessionCount: 1, activeWork: true, complete: false },
+  ] as const)(
+    'reports Generated UI restart coverage with sibling state $state',
+    async ({ state, sessionCount, activeWork, complete }) => {
+      const invokeWorkspaceCommand = vi.fn().mockResolvedValue({
+        restartRequired: false,
+      });
+      const siblingCommand = vi
+        .fn()
+        .mockResolvedValue({ restartRequired: true });
+      const primary = {
+        workspaceCwd: '/workspace',
+        bridge: { sessionCount: 1, invokeWorkspaceCommand },
+      };
+      const sibling = {
+        workspaceCwd: '/sibling',
+        bridge: {
+          sessionCount,
+          getWorkspaceRuntimeLifecycleSnapshot: () => ({
+            state: state ?? 'cold',
+            runtimeLive: state === 'active' || state === 'idle',
+            runtimeEpoch: 1,
+            activeWork,
+          }),
+          invokeWorkspaceCommand: siblingCommand,
+        },
+      };
+      const { app } = makeApp({
+        generatedUiRuntimes: (userScope) =>
+          userScope && state !== undefined ? [primary, sibling] : [primary],
+      });
+
+      const res = await request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'experimental.generatedUi',
+        value: false,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.requiresRestart).toBe(false);
+      if (complete) {
+        expect(res.body.restartCheckCoversAllWorkspaces).toBe(true);
+      } else {
+        expect(res.body).not.toHaveProperty('restartCheckCoversAllWorkspaces');
+      }
+      expect(invokeWorkspaceCommand).toHaveBeenCalledOnce();
+      expect(siblingCommand).not.toHaveBeenCalled();
+    },
+  );
+
+  it('applies Generated UI to live sessions before announcing the change', async () => {
+    const order: string[] = [];
+    const runtime = (workspaceCwd: string, answer: unknown) => ({
+      workspaceCwd,
+      bridge: {
+        sessionCount: 1,
+        invokeWorkspaceCommand: vi.fn(async () => {
+          order.push(`reload ${workspaceCwd}`);
+          if (answer instanceof Error) throw answer;
+          return { restartRequired: answer };
+        }),
+      },
+    });
+    const primary = runtime('/workspace', false);
+    const sibling = runtime(
+      '/sibling',
+      new SessionNotFoundError('workspace-command'),
+    );
+    const generatedUiRuntimes = vi.fn((userScope: boolean) =>
+      userScope ? [primary, sibling] : [primary],
+    );
+    const { app, broadcastSettingsChanged } = makeApp({
+      generatedUiRuntimes: generatedUiRuntimes as never,
+    });
+    broadcastSettingsChanged.mockImplementation(() => order.push('broadcast'));
+    const write = (scope: string, value: boolean) =>
+      request(app)
+        .post('/workspace/settings')
+        .send({ scope, key: 'experimental.generatedUi', value });
+
+    const off = await write('user', false);
+    expect(off.status).toBe(200);
+    // A runtime without live sessions has nothing to restart.
+    expect(off.body.requiresRestart).toBe(false);
+    expect(generatedUiRuntimes).toHaveBeenLastCalledWith(true);
+    expect(order).toEqual([
+      'reload /workspace',
+      'reload /sibling',
+      'broadcast',
+    ]);
+    for (const { bridge, workspaceCwd } of [primary, sibling]) {
+      expect(bridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: workspaceCwd, generatedUiOnly: true },
+      );
+    }
+
+    primary.bridge.invokeWorkspaceCommand.mockResolvedValueOnce({
+      restartRequired: true,
+    } as never);
+    const on = await write('workspace', true);
+    expect(on.status).toBe(200);
+    expect(on.body.requiresRestart).toBe(true);
+    expect(generatedUiRuntimes).toHaveBeenCalledWith(false);
+
+    sibling.bridge.invokeWorkspaceCommand.mockRejectedValueOnce(
+      new Error('channel closed'),
+    );
+    const failed = await write('user', false);
+    expect(failed.status).toBe(200);
+    expect(failed.body.requiresRestart).toBe(true);
+  });
+
   it('updates live sessions when Session Workflow changes', async () => {
     // Seeded as the post-write state: the route reads back the effective value.
     const { app, updateSessionWorkflow } = makeApp({
@@ -1250,6 +1206,81 @@ describe('POST /workspace/settings', () => {
 });
 
 describe('POST /workspaces/:workspace/settings', () => {
+  it.each([
+    { sibling: 'none', complete: true },
+    { sibling: 'ssh', complete: true },
+    { sibling: 'idle-local', complete: true },
+    { sibling: 'local', complete: false },
+  ] as const)(
+    'reports full Generated UI restart coverage across local runtimes with live sessions ($sibling)',
+    async ({ sibling, complete }) => {
+      const { app, invokeWorkspaceCommand } = makeQualifiedApp({
+        sibling,
+        invokeWorkspaceCommand: vi.fn().mockResolvedValue({
+          restartRequired: false,
+        }),
+      });
+
+      const res = await request(app).post('/workspaces/primary/settings').send({
+        scope: 'workspace',
+        key: 'experimental.generatedUi',
+        value: false,
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.body.requiresRestart).toBe(false);
+      if (complete) {
+        expect(res.body.restartCheckCoversAllWorkspaces).toBe(true);
+      } else {
+        expect(res.body).not.toHaveProperty('restartCheckCoversAllWorkspaces');
+      }
+      expect(invokeWorkspaceCommand).toHaveBeenCalledExactlyOnceWith(
+        SERVE_CONTROL_EXT_METHODS.workspaceReload,
+        { cwd: '/workspace', generatedUiOnly: true },
+      );
+    },
+  );
+
+  it('applies Generated UI to the resolved runtime before announcing the change', async () => {
+    const order: string[] = [];
+    const { app, invokeWorkspaceCommand, publishWorkspaceEvent } =
+      makeQualifiedApp({
+        invokeWorkspaceCommand: vi.fn(async () => {
+          order.push('reload');
+          return { restartRequired: true };
+        }),
+      });
+    publishWorkspaceEvent.mockImplementation(() => order.push('publish'));
+
+    const res = await request(app).post('/workspaces/secondary/settings').send({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.requiresRestart).toBe(true);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', generatedUiOnly: true },
+    );
+    expect(order).toEqual(['reload', 'publish']);
+  });
+
+  it('does not push Generated UI to an SSH workspace', async () => {
+    const { app, invokeWorkspaceCommand } = makeQualifiedApp({ ssh: true });
+
+    const res = await request(app).post('/workspaces/primary/settings').send({
+      scope: 'workspace',
+      key: 'experimental.generatedUi',
+      value: false,
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.body.requiresRestart).toBe(false);
+    expect(invokeWorkspaceCommand).not.toHaveBeenCalled();
+  });
+
   // R8-1, second call site: the qualified route accepts workspace scope only,
   // so without the guard it is the easier of the two paths to write a dead
   // entry through. Fixing the sibling route does not fix this one.
@@ -1592,61 +1623,34 @@ describe('web-shell settings alias drift', () => {
   });
 });
 
-describe('Web Shell loading phrase settings', () => {
-  it('serves the effective value and user/workspace overrides', async () => {
+describe('Removed loading phrase settings', () => {
+  it('omits deprecated loading phrase keys from GET /workspace/settings', async () => {
     const { app } = makeApp({
-      userSettings: { ui: { accessibility: { enableLoadingPhrases: true } } },
-      workspaceSettings: {
-        ui: { accessibility: { enableLoadingPhrases: false } },
+      userSettings: {
+        ui: {
+          accessibility: { enableLoadingPhrases: true },
+          customWittyPhrases: ['legacy'],
+        },
       },
     });
     const response = await request(app).get('/workspace/settings');
     expect(response.status).toBe(200);
-    expect(response.body.settings).toContainEqual(
-      expect.objectContaining({
-        key: 'ui.accessibility.enableLoadingPhrases',
-        type: 'boolean',
-        default: true,
-        values: { effective: false, user: true, workspace: false },
-      }),
+    const keys = response.body.settings.map(
+      (setting: { key: string }) => setting.key,
     );
+    expect(keys).not.toContain('ui.accessibility.enableLoadingPhrases');
+    expect(keys).not.toContain('ui.customWittyPhrases');
   });
 
-  it.each(['user', 'workspace'] as const)(
-    'accepts a %s override',
-    async (scope) => {
-      const { app, persistSetting, broadcastSettingsChanged } = makeApp();
-      const response = await request(app).post('/workspace/settings').send({
-        scope,
-        key: 'ui.accessibility.enableLoadingPhrases',
-        value: false,
-      });
-      expect(response.status).toBe(200);
-      expect(persistSetting).toHaveBeenCalledWith(
-        '/workspace',
-        scope === 'user' ? SettingScope.User : SettingScope.Workspace,
-        'ui.accessibility.enableLoadingPhrases',
-        false,
-      );
-      expect(broadcastSettingsChanged).toHaveBeenCalledWith(
-        'ui.accessibility.enableLoadingPhrases',
-        false,
-        scope,
-        undefined,
-      );
-    },
-  );
-
-  it('reads only the selected runtime on the qualified route', async () => {
+  it('omits deprecated loading phrase keys from the qualified workspace route', async () => {
     const { app } = makeQualifiedApp();
     vi.mocked(loadSettings).mockImplementation(
-      (cwd) =>
+      () =>
         ({
           merged: {
             ui: {
-              accessibility: {
-                enableLoadingPhrases: cwd !== '/selected-workspace',
-              },
+              accessibility: { enableLoadingPhrases: true },
+              customWittyPhrases: ['legacy'],
             },
           },
           user: { settings: {} },
@@ -1656,17 +1660,22 @@ describe('Web Shell loading phrase settings', () => {
     );
     const response = await request(app).get('/workspaces/secondary/settings');
     expect(response.status).toBe(200);
-    expect(response.body.settings).toContainEqual(
-      expect.objectContaining({
-        key: 'ui.accessibility.enableLoadingPhrases',
-        values: { effective: false },
-      }),
+    const keys = response.body.settings.map(
+      (setting: { key: string }) => setting.key,
     );
-    expect(loadSettings).toHaveBeenCalledWith('/selected-workspace', {
-      skipLoadEnvironment: true,
-      skipWorkspaceSettings: false,
-      workspaceTrusted: true,
+    expect(keys).not.toContain('ui.accessibility.enableLoadingPhrases');
+    expect(keys).not.toContain('ui.customWittyPhrases');
+  });
+
+  it('rejects writes to deprecated loading phrase keys', async () => {
+    const { app, persistSetting } = makeApp();
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'ui.accessibility.enableLoadingPhrases',
+      value: true,
     });
+    expect(response.status).toBe(400);
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 });
 
@@ -1759,6 +1768,21 @@ describe('Web Shell worktree default setting', () => {
         type: 'boolean',
         default: true,
         values: { effective: true },
+      }),
+    );
+  });
+
+  it('serves the follow-up chip opt-in despite showInDialog: false', async () => {
+    expect(getAllowedKeys().has('ui.followupSuggestionCount')).toBe(true);
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    expect(response.body.settings).toContainEqual(
+      expect.objectContaining({
+        key: 'ui.followupSuggestionCount',
+        type: 'number',
+        default: 1,
+        values: { effective: 1 },
       }),
     );
   });
@@ -1860,6 +1884,70 @@ describe('Web Shell worktree retention setting', () => {
       const response = await request(app).post('/workspace/settings').send({
         scope: 'workspace',
         key: 'worktree.maxRetained',
+        value,
+      });
+      expect(response.status).toBe(400);
+      expect(persistSetting).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('worktree.root setting', () => {
+  it('exposes worktree.root in GET /workspace/settings with default .qwen/worktrees', async () => {
+    const { app } = makeApp();
+    const response = await request(app).get('/workspace/settings');
+    expect(response.status).toBe(200);
+    const descriptor = response.body.settings.find(
+      (setting: { key: string }) => setting.key === 'worktree.root',
+    );
+    expect(descriptor).toMatchObject({
+      key: 'worktree.root',
+      type: 'string',
+      default: '.qwen/worktrees',
+      values: { effective: '.qwen/worktrees' },
+    });
+  });
+
+  it.each(['.worktrees', 'tmp/qwen-wt', '.qwen/wt'])(
+    'persists valid repository-relative worktree.root %s',
+    async (value) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'worktree.root',
+        value,
+      });
+      expect(response.status).toBe(200);
+      expect(persistSetting).toHaveBeenCalledWith(
+        '/workspace',
+        SettingScope.Workspace,
+        'worktree.root',
+        value,
+      );
+    },
+  );
+
+  it.each([
+    '/tmp/outside',
+    '../escape',
+    'a/../../escape',
+    '.git',
+    '.git/wt',
+    '.qwen',
+    '.',
+    '',
+    '~/wt',
+    'C:\\wt',
+    '.worktrees\n*',
+    42,
+    null,
+  ])(
+    'rejects invalid worktree.root %s without persisting it',
+    async (value) => {
+      const { app, persistSetting } = makeApp();
+      const response = await request(app).post('/workspace/settings').send({
+        scope: 'workspace',
+        key: 'worktree.root',
         value,
       });
       expect(response.status).toBe(400);

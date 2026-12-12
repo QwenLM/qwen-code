@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import {
   CalendarClockIcon,
+  CornerUpLeftIcon,
   FolderClosedIcon,
   GaugeIcon,
   LayoutListIcon,
@@ -19,8 +20,62 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 
+export interface ChatContextHeaderParentSession {
+  label: string;
+  /** False when the label is the generic fallback rather than a resolved name. */
+  hasResolvedName?: boolean;
+  onOpen?: () => void;
+}
+
+export interface ChatContextHeaderArtifactsEntry {
+  artifactCount?: number;
+  artifactsTabActive?: boolean;
+  onOpenArtifacts?: () => void;
+}
+
+// The count and the opener are derived from one gate so an embedder never
+// receives a count it cannot act on: the built-in header additionally requires
+// both props, but the custom renderChatHeader contract does not. The entry
+// toggles the right panel's artifacts list tab, independent of the environment
+// panel.
+export function buildArtifactsHeaderEntry(options: {
+  visible: boolean;
+  sessionId: string | undefined;
+  activeArtifactPanelTabId: string | null | undefined;
+  artifactCount: number;
+  artifactCountHint: number | undefined;
+  artifactPanelOpen: boolean;
+  closeArtifactPanel: () => void;
+  openArtifactsListPanel: (sessionId: string) => void;
+}): ChatContextHeaderArtifactsEntry {
+  if (!options.visible || !options.sessionId) return {};
+  const sessionId = options.sessionId;
+  return {
+    // The live list wins once present; before it lands, the click-time hint
+    // from the session-list summary shows the count early. The hook retires
+    // the hint when authoritative data arrives.
+    artifactCount:
+      options.artifactCount > 0
+        ? options.artifactCount
+        : (options.artifactCountHint ?? 0),
+    artifactsTabActive:
+      options.activeArtifactPanelTabId === `artifacts:${sessionId}`,
+    onOpenArtifacts: () => {
+      if (options.artifactPanelOpen) {
+        options.closeArtifactPanel();
+      } else {
+        options.openArtifactsListPanel(sessionId);
+      }
+    },
+  };
+}
+
 interface ChatContextHeaderProps {
   content: ReactNode;
+  /** Optional status content placed beside the title on wide layouts. */
+  secondaryContent?: ReactNode;
+  /** Parent session breadcrumb for derived child sessions; hidden when omitted. */
+  parentSession?: ChatContextHeaderParentSession;
   /** Names where the chat runs, beside the actions; hidden when omitted. */
   location?: ReactNode;
   /**
@@ -75,6 +130,8 @@ interface ChatContextHeaderProps {
 
 export function ChatContextHeader({
   content,
+  secondaryContent,
+  parentSession,
   location,
   workspaceName,
   workspacePath,
@@ -163,9 +220,73 @@ export function ChatContextHeader({
           </Tooltip>
         </TooltipProvider>
       )}
-      <div className={styles.content}>{content}</div>
+      <div
+        className={`${styles.content}${
+          secondaryContent ? ` ${styles.contentWithSecondary}` : ''
+        }`}
+      >
+        <div className={styles.primaryContent}>
+          {parentSession && content ? (
+            <div className={styles.titleLine}>
+              {parentSession.onOpen ? (
+                <button
+                  type="button"
+                  className={styles.parentBreadcrumb}
+                  data-testid="chat-header-parent-session"
+                  aria-label={
+                    parentSession.hasResolvedName === false
+                      ? t('sidebar.parentSession')
+                      : t('chatHeader.backToParentSession', {
+                          name: parentSession.label,
+                        })
+                  }
+                  title={
+                    parentSession.hasResolvedName === false
+                      ? t('sidebar.parentSession')
+                      : t('chatHeader.backToParentSession', {
+                          name: parentSession.label,
+                        })
+                  }
+                  onClick={parentSession.onOpen}
+                >
+                  <CornerUpLeftIcon
+                    className="rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                  <span className={styles.parentBreadcrumbLabel}>
+                    {parentSession.label}
+                  </span>
+                </button>
+              ) : (
+                <span
+                  className={styles.parentBreadcrumbReadOnly}
+                  data-testid="chat-header-parent-session-readonly"
+                  title={parentSession.label}
+                >
+                  <CornerUpLeftIcon
+                    className="rtl:-scale-x-100"
+                    aria-hidden="true"
+                  />
+                  <span className={styles.parentBreadcrumbLabel}>
+                    {parentSession.label}
+                  </span>
+                </span>
+              )}
+              <span className={styles.breadcrumbSeparator} aria-hidden="true">
+                /
+              </span>
+              <span className={styles.titleText}>{content}</span>
+            </div>
+          ) : (
+            content
+          )}
+        </div>
+        {secondaryContent ? (
+          <div className={styles.secondaryContent}>{secondaryContent}</div>
+        ) : null}
+      </div>
       {location && (
-        <div className="mr-2 flex min-w-0 max-w-[40%] shrink items-center">
+        <div className="me-2 flex min-w-0 max-w-[40%] shrink items-center">
           {location}
         </div>
       )}
@@ -222,7 +343,7 @@ export function ChatContextHeader({
             title={t('chatHeader.toggleRightPanel')}
             onClick={onToggleRightPanel}
           >
-            <PanelRightIcon />
+            <PanelRightIcon className="rtl:-scale-x-100" />
           </button>
         )}
         {onOpenScheduledTasks &&

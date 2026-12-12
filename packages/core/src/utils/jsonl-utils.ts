@@ -26,7 +26,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomicFileWrite.js';
 import readline from 'node:readline';
-import { addAbortSignal } from 'node:stream';
+import type { Readable } from 'node:stream';
+import { addAbortSignal, pipeline, Transform } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { Mutex } from 'async-mutex';
 import {
@@ -40,11 +41,19 @@ const debugLogger = createDebugLogger('JSONL');
 type JsonlReadOptions = {
   throwOnNonEnoentError?: boolean;
   onIncompleteRead?: () => void;
+  maxBytes?: number;
 };
+
+export class JsonlTooLargeError extends Error {
+  constructor(readonly maxBytes: number) {
+    super(`JSONL input exceeds the ${maxBytes}-byte limit`);
+    this.name = 'JsonlTooLargeError';
+  }
+}
 
 type JsonlReadLinesOptions = {
   signal?: AbortSignal;
-  stream?: fs.ReadStream;
+  stream?: Readable;
 };
 
 interface ParsedJsonlLine<T> {
@@ -87,7 +96,10 @@ function getFileLock(filePath: string): Mutex {
  *
  * Exported for unit tests; not part of the module's stable surface.
  */
-function recoverObjectsFromLine<T = unknown>(line: string): ParsedJsonlLine<T> {
+function recoverObjectsFromLine<T = unknown>(
+  line: string,
+  onRecordLocation?: (start: number, end: number) => void,
+): ParsedJsonlLine<T> {
   const out: T[] = [];
   let depth = 0;
   let inString = false;
@@ -119,6 +131,7 @@ function recoverObjectsFromLine<T = unknown>(line: string): ParsedJsonlLine<T> {
         const fragment = line.slice(start, i + 1);
         try {
           out.push(JSON.parse(fragment) as T);
+          onRecordLocation?.(start, i + 1);
         } catch {
           complete = false;
           // Skip un-parseable fragment; caller may still recover others.
@@ -157,10 +170,13 @@ export function _recoverObjectsFromLine<T = unknown>(line: string): T[] {
  * filtered out: JSONL records in this codebase are always objects, and
  * forwarding scalars or arrays would trip property accesses in callers
  * (`record.type`, `record.uuid`).
+ * The optional callback receives each recovered object's half-open UTF-16
+ * range in the input line, in the same order as the returned records.
  */
 export function parseLineTolerantWithIntegrity<T>(
   line: string,
   filePath: string,
+  onRecordLocation?: (start: number, end: number) => void,
 ): ParsedJsonlLine<T> {
   try {
     const parsed = JSON.parse(line);
@@ -169,12 +185,13 @@ export function parseLineTolerantWithIntegrity<T>(
       typeof parsed === 'object' &&
       !Array.isArray(parsed)
     ) {
+      onRecordLocation?.(0, line.length);
       return { records: [parsed as T], complete: true };
     }
     debugLogger.warn(`Skipping non-object JSONL value in ${filePath}`);
     return { records: [], complete: false };
   } catch {
-    const recovered = recoverObjectsFromLine<T>(line);
+    const recovered = recoverObjectsFromLine<T>(line, onRecordLocation);
     if (recovered.records.length === 0) {
       debugLogger.warn(`Failed to parse line in ${filePath}`);
     } else {
@@ -192,7 +209,7 @@ export function parseLineTolerant<T>(line: string, filePath: string): T[] {
 
 async function closeLineReader(
   rl: readline.Interface | undefined,
-  fileStream: fs.ReadStream | undefined,
+  fileStream: Readable | undefined,
 ): Promise<void> {
   rl?.close();
   if (!fileStream || fileStream.closed) {
@@ -307,27 +324,65 @@ export async function read<T = unknown>(
   let fileStream: fs.ReadStream | undefined;
   let rl: readline.Interface | undefined;
   try {
-    fileStream = fs.createReadStream(filePath);
+    const stream =
+      options.maxBytes !== undefined
+        ? fs.createReadStream(filePath, { end: options.maxBytes })
+        : fs.createReadStream(filePath);
+    fileStream = stream;
+    let input: Readable = stream;
+    let streamDone: Promise<void> | undefined;
+    if (options.maxBytes !== undefined) {
+      let byteLength = 0;
+      const maxBytes = options.maxBytes;
+      const limiter = new Transform({
+        transform(chunk: Buffer, _encoding, callback) {
+          byteLength += chunk.byteLength;
+          if (byteLength > maxBytes) {
+            callback(new JsonlTooLargeError(maxBytes));
+            return;
+          }
+          callback(null, chunk);
+        },
+      });
+      input = limiter;
+      streamDone = new Promise<void>((resolve, reject) => {
+        pipeline(stream, limiter, (error) => {
+          if (error) reject(error);
+          else resolve();
+        });
+      });
+    }
     rl = readline.createInterface({
-      input: fileStream,
+      input,
       crlfDelay: Infinity,
     });
+    const lineReader = rl;
 
-    const results: T[] = [];
-    for await (const line of rl) {
-      const trimmed = line.trim();
-      if (trimmed.length === 0) continue;
-      const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
-      if (!parsed.complete) options.onIncompleteRead?.();
-      for (const obj of parsed.records) results.push(obj);
+    const parseRecords = async () => {
+      const results: T[] = [];
+      for await (const line of lineReader) {
+        const trimmed = line.trim();
+        if (trimmed.length === 0) continue;
+        const parsed = parseLineTolerantWithIntegrity<T>(trimmed, filePath);
+        if (!parsed.complete) options.onIncompleteRead?.();
+        for (const obj of parsed.records) results.push(obj);
+      }
+      return results;
+    };
+
+    if (streamDone) {
+      const [results] = await Promise.all([parseRecords(), streamDone]);
+      return results;
     }
-
-    return results;
+    return await parseRecords();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
       options.onIncompleteRead?.();
       debugLogger.error(`Error reading ${filePath}:`, error);
-      if (options.throwOnNonEnoentError) {
+      if (
+        error instanceof JsonlTooLargeError ||
+        options.throwOnNonEnoentError
+      ) {
         throw error;
       }
     }

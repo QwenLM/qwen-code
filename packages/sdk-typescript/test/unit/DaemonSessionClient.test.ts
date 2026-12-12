@@ -2248,7 +2248,9 @@ describe('DaemonSessionClient', () => {
     const { fetch, calls } = recordingFetch((req) => {
       if (
         req.method === 'GET' &&
-        req.url === 'http://daemon/session/s-1/artifacts'
+        (req.url === 'http://daemon/session/s-1/artifacts' ||
+          req.url ===
+            'http://daemon/session/s-1/artifacts?turnId=turn-1&turnIds=turn-2')
       ) {
         return jsonResponse(200, listEnvelope);
       }
@@ -2281,9 +2283,13 @@ describe('DaemonSessionClient', () => {
 
     await expect(session.artifacts()).resolves.toEqual(listEnvelope);
     await expect(
+      session.artifacts({ turnId: 'turn-1', turnIds: ['turn-2'] }),
+    ).resolves.toEqual(listEnvelope);
+    await expect(
       session.addArtifact({
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-1',
       }),
     ).resolves.toEqual(mutationResult);
     await expect(session.removeArtifact('artifact-1')).resolves.toEqual(
@@ -2294,11 +2300,16 @@ describe('DaemonSessionClient', () => {
       'client-1',
       'client-1',
       'client-1',
+      'client-1',
     ]);
-    expect(calls[1]?.body).toBe(
+    expect(calls[1]?.url).toBe(
+      'http://daemon/session/s-1/artifacts?turnId=turn-1&turnIds=turn-2',
+    );
+    expect(calls[2]?.body).toBe(
       JSON.stringify({
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-1',
       }),
     );
   });
@@ -5450,5 +5461,107 @@ describe('DaemonSessionClient clientId self-heal', () => {
     expect(b).toEqual({ stopReason: 'end_turn' });
     expect(resumeCalls).toBe(1);
     expect(session.clientId).toBe('client-2');
+  });
+
+  it('accepts workspace-less standalone metadata while keeping workspaceCwd a string', () => {
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    const standalone = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-1',
+        attached: false,
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+      },
+    });
+    expect(standalone.restoreStrategy).toEqual({ kind: 'standalone' });
+    expect(standalone.workspaceCwd).toBe('');
+    expect(standalone.session.workspaceCwd).toBe('');
+  });
+
+  it('waits for accepted event stream readiness and resets when the stream closes', async () => {
+    let releaseStream: (() => void) | undefined;
+    let notifyAccepted: ((streamId?: string) => void) | undefined;
+    const client = new DaemonClient({ baseUrl: 'http://daemon' });
+    vi.spyOn(client, 'subscribeEvents').mockImplementation(
+      async function* (_sessionId, opts) {
+        notifyAccepted = opts.onSseStreamAccepted;
+        await new Promise<void>((resolve) => {
+          releaseStream = resolve;
+        });
+        yield* [];
+      },
+    );
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-stream',
+        attached: false,
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+      },
+    });
+
+    const controller = new AbortController();
+    const waitPromise = session.waitForEventStream(controller.signal);
+    const iter = session.events();
+    const nextPromise = iter.next();
+    await Promise.resolve();
+
+    notifyAccepted?.('stream-1');
+    await expect(waitPromise).resolves.toBeUndefined();
+
+    // Closing the stream clears readiness so a subsequent wait respects abort.
+    releaseStream?.();
+    await nextPromise;
+
+    const aborted = new AbortController();
+    const secondWait = session.waitForEventStream(aborted.signal);
+    aborted.abort(new DOMException('Cancelled', 'AbortError'));
+    await expect(secondWait).rejects.toThrow('Cancelled');
+  });
+
+  it('forwards keepalive on detach({ keepalive: true }) while keeping default detach() unchanged', async () => {
+    const fetchInits: Array<{ url: string; init: RequestInit | undefined }> =
+      [];
+    const fetchMock: typeof globalThis.fetch = async (input, init) => {
+      fetchInits.push({
+        url: typeof input === 'string' ? input : input.toString(),
+        init,
+      });
+      return new Response(null, { status: 204 });
+    };
+    const client = new DaemonClient({
+      baseUrl: 'http://daemon',
+      fetch: fetchMock,
+    });
+    const detachSpy = vi.spyOn(client, 'detachSession');
+    const session = new DaemonSessionClient({
+      client,
+      session: {
+        sessionId: 'sa-detach-1',
+        workspaceCwd: '',
+        attached: true,
+        clientId: 'client-sa-1',
+      },
+    });
+
+    await session.detach();
+    expect(detachSpy).toHaveBeenLastCalledWith(
+      'sa-detach-1',
+      'client-sa-1',
+      undefined,
+    );
+    expect(fetchInits[0]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[0]?.init?.keepalive).toBeUndefined();
+    expect(fetchInits[0]?.init?.signal).toBeDefined();
+
+    await session.detach({ keepalive: true });
+    expect(detachSpy).toHaveBeenLastCalledWith('sa-detach-1', 'client-sa-1', {
+      keepalive: true,
+    });
+    expect(fetchInits[1]?.url).toBe('http://daemon/session/sa-detach-1/detach');
+    expect(fetchInits[1]?.init?.keepalive).toBe(true);
+    expect(fetchInits[1]?.init?.signal).toBeUndefined();
   });
 });

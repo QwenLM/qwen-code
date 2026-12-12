@@ -78,6 +78,7 @@ import {
   getComposerTagValue,
   getFollowupCompletion,
 } from '../hooks/useComposerCore';
+import type { PreparePastedImage } from '../hooks/pasted-image-uploads';
 import { AtMentionPanel } from './AtMentionPanel';
 import {
   useFileUpload,
@@ -86,6 +87,8 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { HistorySearchPanel } from './composer/HistorySearchPanel';
+import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -115,8 +118,7 @@ import type {
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
 import { appendUnavailableComposerModels } from '../utils/composerModels';
-import { VoiceButton, type VoiceButtonHandle } from '../voice/VoiceButton';
-import { LiveVoiceButton } from '../live/LiveVoiceButton';
+import type { VoiceButtonHandle } from '../voice/VoiceButton';
 import type {
   VoiceStatusRevision,
   VoiceWorkspaceTarget,
@@ -127,15 +129,19 @@ import {
   gitBranchAriaLabel,
 } from './GitBranchIndicator';
 import { GitModePopover, type SessionGitIntent } from './GitModePopover';
+import type { BranchPickerPreservedState } from './BranchPickerPopover';
+import type { CollapsedComposerVoiceBridge } from './composer/CollapsedComposerBar';
 import {
-  BranchPickerPopover,
-  type BranchPickerPreservedState,
-} from './BranchPickerPopover';
+  ComposerVoiceControls,
+  useComposerVoiceBridge,
+} from './composer/ComposerVoiceControls';
+import type { ComposerIntegrations } from './composer/composer-integrations';
 import { WorkspaceIndicator } from './WorkspaceIndicator';
 import {
   ArrowDownIcon,
   ArrowRightIcon,
   ArrowUpIcon,
+  AtSignIcon,
   BlocksIcon,
   ChevronDownIcon,
   ChevronRightIcon,
@@ -185,9 +191,14 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 import {
+  useMobileComposerTier,
+  useRestoreMovedSessionControlFocus,
+} from '../hooks/useMobileComposerTier';
+import {
   filterToolbarDropdownItems,
   getToolbarExpansionBudget,
   getToolbarItemVisibilityWithHysteresis,
+  resolveMobileComposerRows,
   resolveToolbarModelLabel,
   type ToolbarDropdownItem,
 } from './toolbarDropdown';
@@ -226,17 +237,6 @@ function collectDroppedFiles(dataTransfer: DataTransfer): File[] {
     if (file) files.push(file);
   }
   return files;
-}
-
-type MobileComposerLayoutTier = 'narrow' | 'medium' | 'wide';
-
-const MOBILE_CONTEXT_INLINE_MIN_WIDTH = 420;
-const MOBILE_CONTEXT_WIDE_MIN_WIDTH = 560;
-
-function resolveMobileLayoutTier(width: number): MobileComposerLayoutTier {
-  if (width >= MOBILE_CONTEXT_WIDE_MIN_WIDTH) return 'wide';
-  if (width >= MOBILE_CONTEXT_INLINE_MIN_WIDTH) return 'medium';
-  return 'narrow';
 }
 
 const ACTIVE_TOOLBAR_ACTIONS = [
@@ -311,6 +311,8 @@ interface ChatEditorProps {
   gitModeIntent?: SessionGitIntent;
   /** Callback when the user changes the git mode intent via the composer chip popover. */
   onGitModeIntentChange?: (intent: SessionGitIntent) => void;
+  /** Effective repository-relative worktree root directory (default `.qwen/worktrees`). */
+  gitWorktreeRoot?: string;
   /** Enriched working-tree summary (dirty / ahead-behind / stash / operation). */
   gitStatus?: DaemonWorkspaceGitStatus;
   /** Opens the working-tree Changes dialog; makes the git chip clickable. */
@@ -338,6 +340,7 @@ interface ChatEditorProps {
   showChatWidthToggle?: boolean;
   visibleToolbarActions?: readonly ComposerToolbarAction[];
   liveVoicePortalContainer?: HTMLElement | null;
+  collapsedVoice?: CollapsedComposerVoiceBridge;
   /**
    * Where the composer's context chips (workspace selector, git branch) land.
    * `toolbar` (default) keeps both in the composer toolbar. `below` moves both
@@ -346,6 +349,7 @@ interface ChatEditorProps {
    * toolbar.
    */
   contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  mobileControlsRow?: boolean;
   /** Current context-window occupancy for the `contextUsage` toolbar ring. */
   tokenCount?: number;
   contextWindow?: number;
@@ -397,8 +401,14 @@ interface ChatEditorProps {
   onOpenExistingWorkspace?: () => void;
   atWorkspaceCwd?: string;
   composerScopeKey?: string;
+  /**
+   * Stable scope for the add menu across a draft's first session allocation.
+   * Omit to key the menu by the current session (the previous behavior).
+   */
+  addMenuScopeKey?: string;
   disableLegacyHistoryFallback?: boolean;
   shellModeEnabled?: boolean;
+  oneShotShellMode?: boolean;
   workspaceFeaturesEnabled?: boolean;
   fileReferenceActions?: AtMentionWorkspaceActions;
   fileUploadTarget?: UseFileUploadOptions & {
@@ -408,6 +418,8 @@ interface ChatEditorProps {
   attachmentsEnabled?: boolean;
   onChatWidthModeChange?: (mode: '1000' | 'wide') => void;
   onFocusFooter?: () => boolean;
+  /** Notifies the host when the composer's content-independent submit gate changes. */
+  onSubmitBlockedChange?: (blocked: boolean) => void;
   dialogOpen?: boolean;
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
@@ -421,11 +433,14 @@ interface ChatEditorProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   voiceTarget?: VoiceWorkspaceTarget;
   voiceStatusRevision?: VoiceStatusRevision;
+  composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
   onAttachmentPreview?: (file: AttachmentPreviewRequest) => void;
   compactOverlays?: boolean;
+  onCollapseComposer?: () => void;
 }
 
 const CHAT_EDITOR_THEME = {
@@ -503,6 +518,7 @@ function TopComposerTag({
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
   const portalRoot = useWebShellPortalRoot();
+  const { t } = useI18n();
   const hasTooltip = tooltip !== undefined && tooltip !== null;
   const tagContent = (
     <span
@@ -548,7 +564,9 @@ function TopComposerTag({
         <button
           type="button"
           className={styles.tagRemove}
-          aria-label={`Remove ${getComposerTagDisplay(tag)}`}
+          aria-label={t('composer.removeTag', {
+            name: getComposerTagDisplay(tag),
+          })}
           onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation();
@@ -1039,7 +1057,7 @@ function ToolbarPopover({
   modelPicker?: WebShellModelPickerOptions;
   pickerContext?: ModelPickerContext;
 }) {
-  const { t } = useI18n();
+  const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [submenuOpen, setSubmenuOpen] = useState(false);
   // Touch and narrow viewports have no room beside the popover for the model
@@ -1187,7 +1205,9 @@ function ToolbarPopover({
       enterKeyHint={touchSearchField ? 'search' : undefined}
       onChange={(event) => setSearchQuery(event.target.value)}
       onKeyDown={(event) => {
-        if (!submenu || event.key !== 'ArrowLeft' || searchQuery) return;
+        if (!submenu || searchQuery) return;
+        const closeKey = isRtl ? 'ArrowRight' : 'ArrowLeft';
+        if (event.key !== closeKey) return;
         event.preventDefault();
         returningFromSubmenuRef.current = true;
         setSubmenuOpen(false);
@@ -1432,7 +1452,8 @@ function ToolbarPopover({
                     aria-expanded={submenuOpen}
                     aria-label={submenu.triggerAriaLabel}
                     onKeyDown={(event) => {
-                      if (event.key !== 'ArrowRight') return;
+                      const openKey = isRtl ? 'ArrowLeft' : 'ArrowRight';
+                      if (event.key !== openKey) return;
                       event.preventDefault();
                       setSubmenuOpen(true);
                     }}
@@ -1440,11 +1461,14 @@ function ToolbarPopover({
                     <span title={submenu.triggerLabel}>
                       {submenu.triggerLabel}
                     </span>
-                    <ChevronRightIcon aria-hidden="true" />
+                    <ChevronRightIcon
+                      className="rtl:-scale-x-100"
+                      aria-hidden="true"
+                    />
                   </button>
                 </PopoverTrigger>
                 <PopoverContent
-                  side="right"
+                  side={isRtl ? 'left' : 'right'}
                   align="end"
                   alignOffset={-10}
                   sideOffset={15}
@@ -1607,9 +1631,8 @@ function resolveSlashItemDisplay(
     };
   }
   const name = item.type === 'skill' ? item.label : item.id;
-  const skill = skillsByName.get(name);
-  const isSkill =
-    Boolean(skill) || item.type === 'skill' || item.category === 'skill';
+  const isSkill = item.type === 'skill' || item.category === 'skill';
+  const skill = isSkill ? skillsByName.get(name) : undefined;
   const rawExtensionName =
     skill?.extensionName ??
     (isSkill &&
@@ -1657,6 +1680,9 @@ function SlashCommandPanel({
   panelRef,
   detailRef,
   compact,
+  mobile,
+  onPanelInteractStart,
+  onPanelInteractEnd,
   onClose,
   onSelect,
   onAccept,
@@ -1670,15 +1696,24 @@ function SlashCommandPanel({
   panelRef: RefObject<HTMLDivElement | null>;
   detailRef: RefObject<HTMLDivElement | null>;
   compact?: boolean;
+  mobile?: boolean;
+  onPanelInteractStart?: () => void;
+  onPanelInteractEnd?: () => void;
   onClose: () => void;
   onSelect: (index: number) => boolean;
   onAccept: (index?: number) => boolean;
 }) {
   const { t } = useI18n();
+  const stacked = Boolean(compact || mobile);
   const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const listRef = useRef<HTMLDivElement>(null);
   const hoverAnchorRef = useRef<HTMLButtonElement>(null);
   const [collisionBoundary, setCollisionBoundary] =
     useState<HTMLElement | null>(null);
+  const [viewportMaxHeight, setViewportMaxHeight] = useState<
+    number | undefined
+  >(undefined);
+  const [mobileOverlap, setMobileOverlap] = useState(0);
   const [hoverDetail, setHoverDetail] = useState<{
     label: string;
     extensionName?: string;
@@ -1701,10 +1736,24 @@ function SlashCommandPanel({
   }, [commands]);
 
   useEffect(() => {
-    itemRefs.current[menu.selectedIndex]?.scrollIntoView({
+    const item = itemRefs.current[menu.selectedIndex];
+    if (!item) return;
+    if (mobile) {
+      const list = listRef.current;
+      if (!list || list.clientHeight === 0) return;
+      const listRect = list.getBoundingClientRect();
+      const itemRect = item.getBoundingClientRect();
+      if (itemRect.top < listRect.top) {
+        list.scrollTop += itemRect.top - listRect.top;
+      } else if (itemRect.bottom > listRect.bottom) {
+        list.scrollTop += itemRect.bottom - listRect.bottom;
+      }
+      return;
+    }
+    item.scrollIntoView({
       block: 'nearest',
     });
-  }, [menu.items, menu.selectedIndex]);
+  }, [menu.items, menu.selectedIndex, mobile]);
 
   useEffect(() => {
     setHoverDetail(null);
@@ -1715,6 +1764,72 @@ function SlashCommandPanel({
       anchorRef.current?.closest<HTMLElement>('[data-web-shell-root]') ?? null,
     );
   }, [anchorRef]);
+
+  const updateViewportMaxHeight = useCallback(() => {
+    if (!mobile) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    const anchor = anchorRef.current;
+    const vv = window.visualViewport;
+    if (!anchor || !vv) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    if (rect.height === 0 && rect.top === 0) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    // The editing-keys row sits between the composer's top edge and the
+    // textarea and is unreachable while the menu is open (any tap outside
+    // the panel closes it), so the panel covers that row instead of leaving
+    // it as dead space above the input.
+    const textarea = anchor.querySelector<HTMLElement>(
+      'textarea[data-web-shell-composer-editor]',
+    );
+    const overlap = textarea
+      ? Math.max(0, textarea.getBoundingClientRect().top - rect.top - 4)
+      : 0;
+    setMobileOverlap((prev) => (prev === overlap ? prev : overlap));
+    // On iOS Safari the virtual keyboard overlays the layout viewport and
+    // shifts visualViewport.offsetTop; cap the menu to the visible room
+    // above its own bottom edge so the top Skills rows stay on screen.
+    const visibleAbove = rect.top + overlap - Math.max(0, vv.offsetTop);
+    const next = Math.max(POPOVER_MIN_HEIGHT, Math.floor(visibleAbove - 4));
+    setViewportMaxHeight((prev) => (prev === next ? prev : next));
+  }, [anchorRef, mobile]);
+
+  useLayoutEffect(() => {
+    if (!mobile) {
+      setViewportMaxHeight(undefined);
+      return;
+    }
+    if (anchorRef.current) {
+      updateViewportMaxHeight();
+    }
+  }, [anchorRef, mobile, updateViewportMaxHeight]);
+
+  useEffect(() => {
+    if (!mobile) return;
+    updateViewportMaxHeight();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', updateViewportMaxHeight);
+    vv?.addEventListener('scroll', updateViewportMaxHeight);
+    window.addEventListener('resize', updateViewportMaxHeight);
+    const anchor = anchorRef.current;
+    const observer =
+      anchor && typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(updateViewportMaxHeight)
+        : null;
+    if (anchor && observer) observer.observe(anchor);
+    return () => {
+      vv?.removeEventListener('resize', updateViewportMaxHeight);
+      vv?.removeEventListener('scroll', updateViewportMaxHeight);
+      window.removeEventListener('resize', updateViewportMaxHeight);
+      observer?.disconnect();
+    };
+  }, [anchorRef, mobile, updateViewportMaxHeight]);
 
   useEffect(() => {
     const preserveImeEscape = (event: KeyboardEvent) => {
@@ -1763,15 +1878,16 @@ function SlashCommandPanel({
           ref={panelRef}
           side="top"
           align="start"
-          alignOffset={compact ? 0 : 16}
-          sideOffset={compact ? 6 : 8}
+          alignOffset={stacked ? 0 : 16}
+          sideOffset={mobile ? -mobileOverlap : stacked ? 6 : 8}
           avoidCollisions={compact}
-          collisionPadding={compact ? 8 : 12}
+          collisionPadding={mobile ? 4 : stacked ? 8 : 12}
           collisionBoundary={collisionBoundary ?? undefined}
           className="duration-0 data-open:animate-none data-closed:animate-none"
           role={menu.items.length > 0 ? 'listbox' : undefined}
           data-web-shell-slash-menu
-          data-web-shell-compact-overlay={compact ? '' : undefined}
+          data-web-shell-compact-overlay={stacked ? '' : undefined}
+          data-web-shell-mobile-slash-menu={mobile ? '' : undefined}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => event.preventDefault()}
           onInteractOutside={(event) => {
@@ -1784,7 +1900,18 @@ function SlashCommandPanel({
               event.preventDefault();
             }
           }}
-          onMouseDown={(event) => event.preventDefault()}
+          onPointerDown={() => onPanelInteractStart?.()}
+          onPointerUp={() => onPanelInteractEnd?.()}
+          onPointerCancel={() => onPanelInteractEnd?.()}
+          onTouchStart={() => onPanelInteractStart?.()}
+          onTouchEnd={() => onPanelInteractEnd?.()}
+          onTouchCancel={() => onPanelInteractEnd?.()}
+          onMouseDown={(event) => {
+            onPanelInteractStart?.();
+            event.preventDefault();
+          }}
+          onMouseUp={() => onPanelInteractEnd?.()}
+          onClick={(event) => event.stopPropagation()}
           onMouseLeave={(event) => {
             const nextTarget = event.relatedTarget;
             if (
@@ -1796,7 +1923,16 @@ function SlashCommandPanel({
             setHoverDetail(null);
           }}
         >
-          <div className={styles.slashPanel}>
+          <div
+            className={styles.slashPanel}
+            style={
+              viewportMaxHeight !== undefined
+                ? ({
+                    '--slash-panel-viewport-max-height': `${viewportMaxHeight}px`,
+                  } as CSSProperties)
+                : undefined
+            }
+          >
             {menu.items.length === 0 && (loading || loadError) && (
               <div
                 role="status"
@@ -1807,6 +1943,7 @@ function SlashCommandPanel({
             )}
             <div className={styles.slashPanelBody}>
               <div
+                ref={listRef}
                 className={styles.slashList}
                 onScroll={() => setHoverDetail(null)}
               >
@@ -1852,11 +1989,12 @@ function SlashCommandPanel({
                             : ''
                         }`}
                         onMouseEnter={(event) => {
+                          if (mobile) return;
                           onSelect(index);
                           const detail = item.detail?.trim()
                             ? item.detail
                             : undefined;
-                          if ((!detail && !display.extensionName) || compact) {
+                          if ((!detail && !display.extensionName) || stacked) {
                             setHoverDetail(null);
                             return;
                           }
@@ -1888,6 +2026,11 @@ function SlashCommandPanel({
                           });
                         }}
                         onMouseDown={(event) => {
+                          onPanelInteractStart?.();
+                          event.preventDefault();
+                          event.stopPropagation();
+                        }}
+                        onClick={(event) => {
                           event.preventDefault();
                           event.stopPropagation();
                           onAccept(index);
@@ -1917,7 +2060,7 @@ function SlashCommandPanel({
         </PopoverContent>
       </Popover>
       <Popover
-        open={!compact && Boolean(hoverDetail)}
+        open={!stacked && Boolean(hoverDetail)}
         onOpenChange={(open) => {
           if (!open) setHoverDetail(null);
         }}
@@ -2023,6 +2166,7 @@ export const ChatEditor = memo(
       gitCwd,
       gitModeIntent,
       onGitModeIntentChange,
+      gitWorktreeRoot,
       gitStatus,
       onOpenGitDiff,
       onOpenCommit,
@@ -2037,7 +2181,9 @@ export const ChatEditor = memo(
       showChatWidthToggle = true,
       visibleToolbarActions,
       liveVoicePortalContainer,
+      collapsedVoice,
       contextChipPlacement = 'toolbar',
+      mobileControlsRow = false,
       tokenCount = 0,
       contextWindow = 0,
       contextUsageAlwaysVisible = false,
@@ -2075,8 +2221,10 @@ export const ChatEditor = memo(
       onOpenExistingWorkspace,
       atWorkspaceCwd,
       composerScopeKey,
+      addMenuScopeKey,
       disableLegacyHistoryFallback,
       shellModeEnabled = true,
+      oneShotShellMode,
       workspaceFeaturesEnabled = true,
       fileReferenceActions,
       fileUploadTarget,
@@ -2084,6 +2232,7 @@ export const ChatEditor = memo(
       attachmentsEnabled = workspaceFeaturesEnabled,
       onChatWidthModeChange,
       onFocusFooter,
+      onSubmitBlockedChange,
       dialogOpen = false,
       followupState,
       onAcceptFollowup,
@@ -2097,10 +2246,13 @@ export const ChatEditor = memo(
       composerTagIcons,
       voiceTarget,
       voiceStatusRevision,
+      composerIntegrations,
       onImageIngestionNotice,
+      preparePastedImage,
       onImagePreview,
       onAttachmentPreview,
       compactOverlays = false,
+      onCollapseComposer,
     } = props;
 
     const {
@@ -2292,6 +2444,7 @@ export const ChatEditor = memo(
       disableLegacyHistoryFallback:
         disableLegacyHistoryFallback ?? composerScopeKey === 'standalone',
       shellModeEnabled,
+      oneShotShellMode,
       attachmentsEnabled,
       workspaceFeaturesEnabled,
       fileReferenceActions,
@@ -2303,10 +2456,24 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
+      preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
+    const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
+    onSubmitBlockedChangeRef.current = onSubmitBlockedChange;
+    useEffect(() => {
+      onSubmitBlockedChange?.(composerSubmitBlocked);
+    }, [composerSubmitBlocked, onSubmitBlockedChange]);
+    useEffect(
+      () => () => {
+        onSubmitBlockedChangeRef.current?.(false);
+      },
+      [],
+    );
 
     const { t, language } = useI18n();
     const theme = useTheme();
@@ -2690,6 +2857,7 @@ export const ChatEditor = memo(
     // as does a popover row whose row unmounts. Any focus inside the control
     // sets this; a blur that lands on another element ends the ownership, one
     // that lands nowhere (the body) does not.
+    const modeControlGone = modeControlsDisabled || availableModes.length === 0;
     const modeControlHadFocusRef = useRef(false);
     // The control's last focused element — the trigger or a popover row. A
     // changed row set is not itself a loss: a widening, or a narrowing that
@@ -2700,16 +2868,18 @@ export const ChatEditor = memo(
     useEffect(() => {
       const rowsChanged = previousModeItemIdsRef.current !== modeItemIds;
       previousModeItemIdsRef.current = modeItemIds;
-      const gone = modeControlsDisabled || availableModes.length === 0;
       const focusedElement = modeControlFocusedElementRef.current;
       const focusedElementLost =
         focusedElement !== null && !focusedElement.isConnected;
-      if (!gone && (!rowsChanged || !focusedElementLost)) return;
+      if (!modeControlGone && (!rowsChanged || !focusedElementLost)) return;
       // A narrowing keeps the picker open; only an empty or locked control
       // closes it.
-      if (gone) setModeDropdownOpen(false);
+      if (modeControlGone) setModeDropdownOpen(false);
       const hadFocus = modeControlHadFocusRef.current;
-      const toolbar = toolbarLeadingRef.current;
+      const toolbar =
+        mobileControlsRowRef.current ??
+        toolbarLeadingRef.current ??
+        toolbarRef.current;
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
       if (active !== null && active !== doc?.body && active.isConnected) {
@@ -2725,7 +2895,7 @@ export const ChatEditor = memo(
           '[data-web-shell-mode-popover], [data-web-shell-mode-button]',
         );
         if (
-          !gone ||
+          !modeControlGone ||
           !inModeControl ||
           (active !== modeControlFocusedElementRef.current &&
             toolbar?.contains(active) !== true)
@@ -2756,13 +2926,7 @@ export const ChatEditor = memo(
         modeControlFocusedElementRef.current = null;
         focusComposer();
       }
-    }, [
-      modeItemIds,
-      availableModes.length,
-      modeControlsDisabled,
-      disabled,
-      focusComposer,
-    ]);
+    }, [modeItemIds, modeControlGone, disabled, focusComposer]);
     const [modelDropdownOpen, setModelDropdownOpen] = useState(false);
     const mobileModelSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
     useEffect(() => {
@@ -2818,8 +2982,11 @@ export const ChatEditor = memo(
     const [mobileFocused, setMobileFocused] = useState(false);
     const [expandedEditor, setExpandedEditor] = useState(false);
     const expandedSelectionRef = useRef<[number, number]>([0, 0]);
-    const [liveVoiceOpen, setLiveVoiceOpen] = useState(false);
-    const [liveVoiceSupported, setLiveVoiceSupported] = useState(false);
+    const BranchPickerPopoverComponent =
+      composerIntegrations?.BranchPickerPopover;
+    const VoiceButtonComponent = composerIntegrations?.VoiceButton;
+    const LiveVoiceButtonComponent = composerIntegrations?.LiveVoiceButton;
+
     useEffect(() => {
       setExpandedEditor(false);
     }, [sessionId, atWorkspaceCwd, disabled]);
@@ -2828,6 +2995,7 @@ export const ChatEditor = memo(
     const slashDetailRef = useRef<HTMLDivElement>(null);
     const atPanelRef = useRef<HTMLDivElement>(null);
     const toolbarRef = useRef<HTMLDivElement>(null);
+    const mobileControlsRowRef = useRef<HTMLDivElement>(null);
     const toolbarLeadingRef = useRef<HTMLDivElement>(null);
     const toolbarRightRef = useRef<HTMLDivElement>(null);
     const toolbarStartRef = useRef<HTMLDivElement>(null);
@@ -2836,56 +3004,6 @@ export const ChatEditor = memo(
     const toolbarMeasurementsRef = useRef<HTMLDivElement>(null);
     const widthToggleRef = useRef<HTMLButtonElement>(null);
     const [widthToggleFits, setWidthToggleFits] = useState(false);
-    const pendingVoiceInsertRef = useRef<{
-      text: string;
-      sessionId: string | undefined;
-      workspaceCwd: string | undefined;
-    } | null>(null);
-    const insertVoiceText = useCallback(
-      (text: string) => {
-        const existing = getComposerText();
-        const sep = existing && !/\s$/.test(existing) ? ' ' : '';
-        insertComposerText(`${sep}${text} `);
-        focusComposer();
-      },
-      [getComposerText, insertComposerText, focusComposer],
-    );
-    const insertVoiceTextRef = useRef(insertVoiceText);
-    // Capture snapshots onInsert; use current state and reveal the editor
-    // before insertion triggers focus and textarea sizing.
-    insertVoiceTextRef.current = (text) => {
-      if (isSimple && voiceActive) {
-        pendingVoiceInsertRef.current = {
-          text,
-          sessionId,
-          workspaceCwd: atWorkspaceCwd,
-        };
-        setVoiceActive(false);
-      } else {
-        insertVoiceText(text);
-      }
-    };
-    // A send must include the active dictation: finalize the capture and
-    // insert its transcript before the submit reads the draft. Insert
-    // directly rather than through the deferred simple-mode path — the
-    // submit follows in the same continuation, so there is no review step
-    // that needs the editor revealed first.
-    prepareVoiceSubmitRef.current = async () => {
-      const text = await voiceButtonRef.current?.flush();
-      const trimmed = text?.trim();
-      if (trimmed) insertVoiceText(trimmed);
-    };
-    useLayoutEffect(() => {
-      const pending = pendingVoiceInsertRef.current;
-      if (voiceActive || !pending) return;
-      pendingVoiceInsertRef.current = null;
-      if (
-        pending.sessionId === sessionId &&
-        pending.workspaceCwd === atWorkspaceCwd
-      ) {
-        insertVoiceText(pending.text);
-      }
-    }, [voiceActive, sessionId, atWorkspaceCwd, insertVoiceText]);
     const [toolbarLabelVisibility, setToolbarLabelVisibility] = useState({
       workspaceSelect: false,
       workspace: false,
@@ -2912,6 +3030,39 @@ export const ChatEditor = memo(
     }, [onSkillsOpenChange, skillsOpen]);
     const hasAtMenu = Boolean(atMenu);
     const editorViewRef = core.viewRef;
+    const slashPanelPointerActiveRef = useRef(false);
+    const slashPanelPointerTimerRef = useRef<number | null>(null);
+    const clearSlashPanelPointerState = useCallback(() => {
+      if (slashPanelPointerTimerRef.current !== null) {
+        window.clearTimeout(slashPanelPointerTimerRef.current);
+        slashPanelPointerTimerRef.current = null;
+      }
+      slashPanelPointerActiveRef.current = false;
+    }, []);
+    const markSlashPanelPointerStart = useCallback(() => {
+      if (slashPanelPointerTimerRef.current !== null) {
+        window.clearTimeout(slashPanelPointerTimerRef.current);
+        slashPanelPointerTimerRef.current = null;
+      }
+      slashPanelPointerActiveRef.current = true;
+    }, []);
+    const markSlashPanelPointerEnd = useCallback(() => {
+      if (slashPanelPointerTimerRef.current !== null) {
+        window.clearTimeout(slashPanelPointerTimerRef.current);
+      }
+      // iOS Safari can blur the textarea between touchend and synthetic click;
+      // keep the menu open across that brief gap so tapping a skill registers.
+      slashPanelPointerTimerRef.current = window.setTimeout(() => {
+        slashPanelPointerTimerRef.current = null;
+        slashPanelPointerActiveRef.current = false;
+      }, 400);
+    }, []);
+    useEffect(() => {
+      if (!hasSlashMenu) {
+        clearSlashPanelPointerState();
+      }
+    }, [clearSlashPanelPointerState, hasSlashMenu]);
+    useEffect(() => clearSlashPanelPointerState, [clearSlashPanelPointerState]);
 
     useEffect(() => {
       if (!hasSlashMenu && !hasAtMenu) return;
@@ -2957,6 +3108,24 @@ export const ChatEditor = memo(
       if (!visibleActionSet) return true;
       return visibleActionSet.has(action);
     };
+    const showVoiceToolbarAction = showToolbarAction('voice');
+    const voiceBridge = useComposerVoiceBridge({
+      VoiceButtonComponent,
+      LiveVoiceButtonComponent,
+      voiceActive,
+      setVoiceActive,
+      voiceButtonRef,
+      prepareVoiceSubmitRef,
+      getComposerText,
+      insertComposerText,
+      focusComposer,
+      submitComposerText: core.submitText,
+      isSimple,
+      sessionId,
+      atWorkspaceCwd,
+      showVoiceToolbarAction,
+      collapsedVoice,
+    });
     // A host with no details surface — the embedded side-task pane, which
     // already lives inside the right panel — keeps the transcript snapshot as
     // its only way to read the breakdown, and only that case advertises it.
@@ -2985,7 +3154,7 @@ export const ChatEditor = memo(
     // control beside where the chip was.
     const planChipHadFocusRef = useRef(false);
     const handOffChipFocus = useCallback(() => {
-      const toolbar = toolbarLeadingRef.current;
+      const toolbar = mobileControlsRowRef.current ?? toolbarLeadingRef.current;
       // Focus that is anywhere but lost is somewhere the user put it.
       const doc = toolbar?.ownerDocument;
       const active = getShadowAwareActiveElement(toolbar);
@@ -3115,11 +3284,16 @@ export const ChatEditor = memo(
       searchMode,
       searchQuery,
       searchMatches,
+      searchItems,
+      canManageHistory,
       searchActiveIndex,
       searchInputRef,
       searchUiRef,
       closeSearch,
+      submitSearchMatch,
       restoreSearchMatch,
+      toggleHistoryPin,
+      deleteHistoryEntry,
       handleSearchKeyDown,
       handleSearchInput,
       handleSearchCompositionEnd,
@@ -3277,8 +3451,11 @@ export const ChatEditor = memo(
     const workspaceIndicatorVisible = Boolean(
       workspaceName && showToolbarAction('workspace'),
     );
+    const hasGitBranchControl =
+      Boolean(gitModeIntent && onGitModeIntentChange) ||
+      Boolean(BranchPickerPopoverComponent);
     const gitBranchVisible = Boolean(
-      gitBranch && showToolbarAction('gitBranch'),
+      gitBranch && showToolbarAction('gitBranch') && hasGitBranchControl,
     );
     // Both chips say where the prompt goes rather than how it runs, so a caller
     // can move them out of the toolbar without touching their availability.
@@ -3315,10 +3492,6 @@ export const ChatEditor = memo(
     const showGitBranchDetails =
       isMobile ||
       (showGitBranchLabel && toolbarLabelVisibility.gitBranchDetails);
-    const showModeLabel = toolbarLabelVisibility.mode;
-    const showPlanLabel = toolbarLabelVisibility.plan;
-    const showWorkflowLabel = toolbarLabelVisibility.workflow;
-    const showModelLabel = toolbarLabelVisibility.model;
     // One renderer per chip so the toolbar, the row under the composer, and the
     // mobile row share them: the toolbar drops a label when its width budget is
     // tight, while the rows have a budget of their own and always keep it.
@@ -3360,13 +3533,14 @@ export const ChatEditor = memo(
             showDetails={showDetails}
             intent={gitModeIntent}
             onIntentChange={onGitModeIntentChange}
+            worktreeRoot={gitWorktreeRoot}
             open={activeContextMenu === 'git'}
             onOpenChange={(open) => setContextMenuOpen('git', open)}
             draft={gitModeDraft}
             onDraftChange={setGitModeDraft}
           />
-        ) : (
-          <BranchPickerPopover
+        ) : BranchPickerPopoverComponent ? (
+          <BranchPickerPopoverComponent
             open={activeContextMenu === 'branch'}
             onOpenChange={(open) => setContextMenuOpen('branch', open)}
             preservedStateRef={branchPickerPreservedStateRef}
@@ -3394,8 +3568,8 @@ export const ChatEditor = memo(
                 worktree={gitWorktree}
               />
             </button>
-          </BranchPickerPopover>
-        )
+          </BranchPickerPopoverComponent>
+        ) : null
       ) : null;
     const renderGitBranchMeasure = (
       compact: boolean,
@@ -3475,7 +3649,8 @@ export const ChatEditor = memo(
       !isSimple &&
       !mobileVoiceActive &&
       gitBranchVisible &&
-      !(gitModeIntent && onGitModeIntentChange);
+      !(gitModeIntent && onGitModeIntentChange) &&
+      Boolean(BranchPickerPopoverComponent);
 
     useEffect(() => {
       if (activeContextMenu !== 'workspace') setWorkspaceNewSubOpen(false);
@@ -3495,59 +3670,48 @@ export const ChatEditor = memo(
       gitModeContextAvailable,
       branchPickerContextAvailable,
     ]);
-    const [mobileLayoutTier, setMobileLayoutTier] =
-      useState<MobileComposerLayoutTier>(() =>
-        typeof window !== 'undefined'
-          ? resolveMobileLayoutTier(window.innerWidth)
-          : 'narrow',
-      );
-    useLayoutEffect(() => {
-      if (!isMobile || isSimple || mobileVoiceActive) return undefined;
-      const container = containerRef.current;
-      if (!container) return undefined;
-      const update = () => {
-        const measuredWidth = container.getBoundingClientRect().width;
-        const effectiveWidth =
-          measuredWidth > 0
-            ? measuredWidth
-            : typeof window !== 'undefined'
-              ? window.innerWidth
-              : 0;
-        const next = resolveMobileLayoutTier(effectiveWidth);
-        setMobileLayoutTier((current) => (current === next ? current : next));
-      };
-      update();
-      const resizeObserver = new ResizeObserver(update);
-      resizeObserver.observe(container);
-      window.addEventListener('resize', update);
-      return () => {
-        resizeObserver.disconnect();
-        window.removeEventListener('resize', update);
-      };
-    }, [isMobile, isSimple, mobileVoiceActive]);
+    const { mobileLayoutTier, pendingFocusSelectorRef } = useMobileComposerTier(
+      {
+        containerRef,
+        isMobile,
+        isSimple,
+        mobileVoiceActive,
+      },
+    );
 
-    const mobileHasInlineContext =
-      (contextChipPlacement !== 'header' &&
-        (workspaceSelectVisible || workspaceIndicatorVisible)) ||
-      gitBranchVisible ||
-      Boolean(gitContextControl);
-    const mobileHasBelowContext =
-      contextChipPlacement === 'header'
-        ? gitBranchVisible || Boolean(gitContextControl)
-        : mobileHasInlineContext;
-    const mobileContextRowVisible =
-      isMobile &&
-      !isSimple &&
-      !mobileVoiceActive &&
-      mobileLayoutTier !== 'narrow' &&
-      mobileHasInlineContext;
-    const mobileBelowContextRowVisible =
-      isMobile &&
-      !isSimple &&
-      !mobileVoiceActive &&
-      mobileLayoutTier === 'narrow' &&
-      (!mobileFocused || activeContextMenu !== null) &&
-      mobileHasBelowContext;
+    const mobileControls = resolveMobileComposerRows({
+      controlsRowEnabled: Boolean(mobileControlsRow),
+      isMobile,
+      isSimple,
+      mobileVoiceActive,
+      tier: mobileLayoutTier,
+      mobileFocused,
+      contextMenuOpen: activeContextMenu !== null,
+      contextChipPlacement,
+      hasWorkspaceContext: workspaceSelectVisible || workspaceIndicatorVisible,
+      hasGitContext: gitBranchVisible || Boolean(gitContextControl),
+      hasSessionControls:
+        showModeAction ||
+        showPlanToolbarControl ||
+        showWorkflowChip ||
+        showWorkflowSwitch ||
+        showModelAction,
+      modelLabelReady,
+      visibility: toolbarLabelVisibility,
+    });
+    const {
+      mobileContextRowVisible,
+      mobileBelowContextRowVisible,
+      showMobileControlsRow,
+    } = mobileControls;
+    useRestoreMovedSessionControlFocus({
+      containerRef,
+      pendingFocusSelectorRef,
+      mobileControlsRowRef,
+      toolbarLeadingRef,
+      showMobileControlsRow,
+      mobileLayoutTier,
+    });
     // The workspace/Git row lives inside the capped box on wide/medium touch
     // layouts, so its measured height is added back to the cap.
     const mobileContextRowRef = useRef<HTMLDivElement>(null);
@@ -3567,7 +3731,7 @@ export const ChatEditor = memo(
     }, [mobileContextRowVisible]);
 
     useLayoutEffect(() => {
-      if (isSimple) return undefined;
+      if (isSimple || showMobileControlsRow) return undefined;
       const toolbar = toolbarRef.current;
       const toolbarLeading = toolbarLeadingRef.current;
       const toolbarRight = toolbarRightRef.current;
@@ -3759,11 +3923,13 @@ export const ChatEditor = memo(
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
+      gitWorktreeRoot,
       gitStatus,
       isRunning,
       modelLabelReady,
       isSimple,
       isMobile,
+      showMobileControlsRow,
       modeLabel,
       planLabel,
       normalizedModelChipLabel,
@@ -3823,9 +3989,20 @@ export const ChatEditor = memo(
           !core.shellMode)) && (
         <AddMenu
           simpleMode={isSimple}
-          key={JSON.stringify([sessionId, atWorkspaceCwd, Boolean(disabled)])}
+          onOpenChange={(open) => {
+            if (open) {
+              core.closeSlashMenu();
+              if (isMobile) core.closeAtMenu();
+            }
+          }}
+          key={JSON.stringify([
+            addMenuScopeKey ?? sessionId,
+            addMenuScopeKey === undefined ? atWorkspaceCwd : undefined,
+            Boolean(disabled),
+          ])}
           disabled={disabled}
           commandsOnly={!showAddMenuAction}
+          onHistory={!isMobile ? core.searchState.openHistorySearch : undefined}
           mobileActions={
             isMobile
               ? {
@@ -3837,10 +4014,8 @@ export const ChatEditor = memo(
                     core.focus();
                   },
                   shellMode: core.shellMode,
-                  onLiveVoice:
-                    liveVoiceSupported && showToolbarAction('voice')
-                      ? () => setLiveVoiceOpen(true)
-                      : undefined,
+                  onLiveVoice: voiceBridge.onMobileLiveVoice,
+                  onPrepareLiveVoice: voiceBridge.onPrepareMobileLiveVoice,
                 }
               : undefined
           }
@@ -3855,8 +4030,10 @@ export const ChatEditor = memo(
             ),
             Boolean(core.workspaceActionsRef.current?.loadExtensionsStatus),
             Boolean(core.workspaceActionsRef.current?.loadMcpStatus),
+            Boolean(core.workspaceActionsRef.current?.listSessionReferences),
             Boolean(onSkillsOpenChange) || Boolean(skills?.length),
           ])}
+          workspaceClient={uploadWorkspace?.client}
           addFileAvailable={attachmentsEnabled}
           uploadAvailable={uploadEnabled}
           onAddFiles={handleAddMenuFiles}
@@ -3906,6 +4083,357 @@ export const ChatEditor = memo(
         />
       );
 
+    const sessionControls = (
+      <>
+        {showModeAction && (
+          <div
+            className={`${styles.dropdownWrapper} ${
+              mobileControls.showModeLabel ? '' : styles.dropdownWrapperCompact
+            }`}
+            onFocus={(event) => {
+              modeControlHadFocusRef.current = true;
+              if (event.target instanceof HTMLElement) {
+                modeControlFocusedElementRef.current = event.target;
+              }
+            }}
+            onBlur={(event) => {
+              // A blur that lands nowhere is the browser dropping a
+              // disabled or unmounted control's focus to the body —
+              // the loss the handoff above exists to catch.
+              if (event.relatedTarget instanceof HTMLElement) {
+                modeControlHadFocusRef.current = false;
+                modeControlFocusedElementRef.current = null;
+              }
+            }}
+          >
+            <ToolbarPopover
+              compact={compactOverlays}
+              modePopover
+              open={modeDropdownOpen && !modeControlGone}
+              items={modeItems}
+              activeId={currentMode}
+              onOpenChange={(open) => {
+                setModeDropdownOpen(open);
+                if (open) setModelDropdownOpen(false);
+              }}
+              onSelect={handleModeSelect}
+              tooltip={modeLabel}
+              trigger={
+                <button
+                  className={`${styles.toolBtn} ${styles.modeToolBtn} ${
+                    mobileControls.showModeLabel ? '' : styles.toolBtnCompact
+                  } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
+                  data-web-shell-mode-button
+                  {...touchDownGuard}
+                  disabled={modeControlGone}
+                  data-web-shell-toolbar-popover-trigger
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    core.closeSlashMenu();
+                    core.closeAtMenu();
+                  }}
+                  aria-label={t('status.mode')}
+                >
+                  <span className={styles.toolBtnModeIcon}>
+                    <ModeIcon mode={currentMode} />
+                  </span>
+                  {mobileControls.showModeLabel && (
+                    <span className={styles.toolBtnText}>{modeLabel}</span>
+                  )}
+                  <span className={styles.toolBtnArrow}>
+                    <ChevronDownIcon />
+                  </span>
+                </button>
+              }
+            />
+          </div>
+        )}
+        {showPlanChip && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className={`${styles.toolBtn} ${styles.planChip}`}
+                  data-web-shell-plan-control
+                  data-web-shell-plan-button
+                  {...touchDownGuard}
+                  data-web-shell-plan-chip
+                  data-labelled={mobileControls.showPlanLabel ? '' : undefined}
+                  // Always true, since the chip renders only while
+                  // Plan is on; it is what tells a host reading
+                  // these hooks that the control is pressed.
+                  aria-pressed={planMode}
+                  aria-label={planLabel}
+                  aria-describedby={planDescriptionId}
+                  // Not the native attribute: both hosts go busy
+                  // inside the chip's own click, and a focused button
+                  // that becomes disabled loses focus to the body
+                  // there and then.
+                  aria-disabled={planControlsDisabled || undefined}
+                  onFocus={() => {
+                    planChipHadFocusRef.current = true;
+                  }}
+                  onBlur={() => {
+                    planChipHadFocusRef.current = false;
+                  }}
+                  onClick={() => {
+                    // Inert while busy; the click still reaches the
+                    // composer surface, as one on a bare part of the
+                    // toolbar would.
+                    if (planControlsDisabled) return;
+                    onTogglePlan?.();
+                    // The chip unmounts once Plan is off, so it
+                    // hands focus on rather than dropping it to the
+                    // body. The composer surface this click also
+                    // reaches would focus too; asking here does not
+                    // leave the handoff to that. Propagation is left
+                    // alone so the surface still closes the
+                    // permission and model menus and the touch
+                    // quick actions, as it did for the switch this
+                    // replaces.
+                    core.focus();
+                  }}
+                >
+                  {/* The close mark shares the icon slot and takes
+                        it over on hover or keyboard focus, so a
+                        mouse user sees no × at rest and the chip
+                        keeps its width when the mark appears. */}
+                  <span
+                    className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
+                  >
+                    <ModeIcon mode="plan" />
+                    <span className={styles.planChipClose} aria-hidden="true">
+                      <XIcon size={12} strokeWidth={2} />
+                    </span>
+                  </span>
+                  {mobileControls.showPlanLabel && (
+                    <span className={styles.toolBtnText}>{planLabel}</span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <span id={planDescriptionId} className="sr-only">
+                {planTooltip}
+              </span>
+              <TooltipContent side="top">{planTooltip}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showWorkflowChip && workflowControl && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  className={`${styles.toolBtn} ${styles.planChip} ${styles.workflowChip}`}
+                  data-web-shell-workflow-chip
+                  {...touchDownGuard}
+                  data-workflow-state={workflowControl.status}
+                  data-unavailable={workflowChipUnavailable ? '' : undefined}
+                  data-labelled={
+                    mobileControls.showWorkflowLabel ? '' : undefined
+                  }
+                  aria-pressed
+                  aria-label={workflowControl.messages.label}
+                  aria-describedby={workflowChipDescriptionId}
+                  aria-busy={workflowControl.pending || undefined}
+                  // Not the native attribute, so focus survives the
+                  // pending write the chip's own click starts.
+                  aria-disabled={workflowControl.disabled || undefined}
+                  onFocus={() => {
+                    workflowChipHadFocusRef.current = true;
+                  }}
+                  onBlur={() => {
+                    workflowChipHadFocusRef.current = false;
+                  }}
+                  onClick={() => {
+                    if (workflowControl.disabled) return;
+                    onWorkflowModeChange?.(false);
+                  }}
+                >
+                  <span
+                    className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
+                  >
+                    <GitBranchIcon />
+                    <span className={styles.planChipClose} aria-hidden="true">
+                      <XIcon size={12} strokeWidth={2} />
+                    </span>
+                  </span>
+                  {mobileControls.showWorkflowLabel && (
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
+                  )}
+                </button>
+              </TooltipTrigger>
+              <span id={workflowChipDescriptionId} className="sr-only">
+                {workflowChipTooltip}
+              </span>
+              <TooltipContent side="top">{workflowChipTooltip}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showWorkflowSwitch && workflowControl && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <label
+                  className={`${styles.toolBtn} ${styles.planControl}`}
+                  data-web-shell-workflow-switch
+                  data-workflow-state={workflowControl.status}
+                  data-disabled={workflowControl.disabled ? '' : undefined}
+                >
+                  {mobileControls.showWorkflowLabel ? (
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
+                  ) : (
+                    <span className={styles.toolBtnModeIcon}>
+                      <GitBranchIcon />
+                    </span>
+                  )}
+                  <Switch
+                    size="sm"
+                    className="after:inset-x-0"
+                    aria-label={workflowControl.messages.label}
+                    aria-describedby={workflowSwitchDescriptionId}
+                    checked={Boolean(workflowControl.mode?.requested)}
+                    disabled={workflowControl.disabled}
+                    onCheckedChange={(next) => onWorkflowModeChange?.(next)}
+                  />
+                </label>
+              </TooltipTrigger>
+              <span id={workflowSwitchDescriptionId} className="sr-only">
+                {workflowControl.description}
+              </span>
+              <TooltipContent side="top">
+                {workflowControl.description}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showPlanSwitch && (
+          <TooltipProvider delayDuration={300}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <label
+                  className={`${styles.toolBtn} ${styles.planControl}`}
+                  data-web-shell-plan-control
+                  data-disabled={planControlsDisabled ? '' : undefined}
+                >
+                  {mobileControls.showPlanLabel ? (
+                    <span className={styles.toolBtnText}>{planLabel}</span>
+                  ) : (
+                    <span className={styles.toolBtnModeIcon}>
+                      <ModeIcon mode="plan" />
+                    </span>
+                  )}
+                  <Switch
+                    size="sm"
+                    className="after:inset-x-0"
+                    data-web-shell-plan-button
+                    {...touchDownGuard}
+                    aria-label={planLabel}
+                    aria-describedby={planDescriptionId}
+                    checked={planMode}
+                    disabled={planControlsDisabled}
+                    onCheckedChange={onTogglePlan}
+                  />
+                </label>
+              </TooltipTrigger>
+              <span id={planDescriptionId} className="sr-only">
+                {planTooltip}
+              </span>
+              <TooltipContent side="top">{planTooltip}</TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        )}
+        {showModelAction && (
+          <div
+            className={`${styles.dropdownWrapper} ${
+              mobileControls.showModelLabel ? '' : styles.dropdownWrapperCompact
+            }`}
+          >
+            <ToolbarPopover
+              compact={compactOverlays}
+              open={modelDropdownOpen}
+              items={modelItems}
+              searchAction={
+                modelRefresh?.refresh ? (
+                  <ModelRefreshControl state={modelRefresh} />
+                ) : undefined
+              }
+              searchStatus={<ModelRefreshError state={modelRefresh} />}
+              activeId={currentModel}
+              onOpenChange={(open) => {
+                setModelDropdownOpen(open);
+                if (open) {
+                  setModeDropdownOpen(false);
+                  void modelRefresh?.refreshLocal?.();
+                }
+              }}
+              onSelect={handleModelSelect}
+              itemTooltipMount={mountUnavailableModelTooltip}
+              modelPicker={modelPicker}
+              pickerContext={pickerContext}
+              tooltip={modelLabel}
+              showCheck
+              searchable
+              searchLabel={t('common.search')}
+              noResultsLabel={(query) => t('model.noMatch', { query })}
+              submenu={
+                showReasoningOptions
+                  ? {
+                      triggerLabel: modelLabel,
+                      triggerAriaLabel: `${t('model.select')}: ${modelLabel}`,
+                      sectionLabel: t('model.section'),
+                    }
+                  : undefined
+              }
+              header={
+                showReasoningOptions && reasoning ? (
+                  <ModelReasoningControls
+                    reasoning={reasoning}
+                    onSelect={onSelectReasoningEffort}
+                  />
+                ) : undefined
+              }
+              trigger={
+                <button
+                  className={`${styles.toolBtn} ${styles.modelToolBtn} ${
+                    mobileControls.showModelLabel ? '' : styles.toolBtnCompact
+                  }`}
+                  data-web-shell-model-button
+                  {...touchDownGuard}
+                  disabled={modelControlsDisabled}
+                  data-web-shell-toolbar-popover-trigger
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    core.closeSlashMenu();
+                    core.closeAtMenu();
+                  }}
+                  aria-label={`${t('model.select')}: ${normalizedModelChipLabel}`}
+                  title={normalizedModelChipLabel}
+                >
+                  <span className={styles.toolBtnModelIcon}>
+                    <ModelIcon />
+                  </span>
+                  {mobileControls.showModelLabel && (
+                    <span className={styles.toolBtnText}>
+                      {normalizedModelChipLabel}
+                    </span>
+                  )}
+                  <span className={styles.toolBtnArrow}>
+                    <ChevronDownIcon />
+                  </span>
+                </button>
+              }
+            />
+          </div>
+        )}
+      </>
+    );
+
     const toolbarLeading = (
       <div
         ref={toolbarLeadingRef}
@@ -3926,347 +4454,7 @@ export const ChatEditor = memo(
         <div className={styles.toolbarLeft}>
           {renderAddMenu()}
           {!isMobile && workspaceControls(true)}
-          {showModeAction && (
-            <div
-              className={`${styles.dropdownWrapper} ${
-                showModeLabel ? '' : styles.dropdownWrapperCompact
-              }`}
-              onFocus={(event) => {
-                modeControlHadFocusRef.current = true;
-                if (event.target instanceof HTMLElement) {
-                  modeControlFocusedElementRef.current = event.target;
-                }
-              }}
-              onBlur={(event) => {
-                // A blur that lands nowhere is the browser dropping a
-                // disabled or unmounted control's focus to the body —
-                // the loss the handoff above exists to catch.
-                if (event.relatedTarget instanceof HTMLElement) {
-                  modeControlHadFocusRef.current = false;
-                  modeControlFocusedElementRef.current = null;
-                }
-              }}
-            >
-              <ToolbarPopover
-                compact={compactOverlays}
-                modePopover
-                open={modeDropdownOpen}
-                items={modeItems}
-                activeId={currentMode}
-                onOpenChange={(open) => {
-                  setModeDropdownOpen(open);
-                  if (open) setModelDropdownOpen(false);
-                }}
-                onSelect={handleModeSelect}
-                tooltip={modeLabel}
-                trigger={
-                  <button
-                    className={`${styles.toolBtn} ${styles.modeToolBtn} ${
-                      showModeLabel ? '' : styles.toolBtnCompact
-                    } ${
-                      currentMode === 'yolo' ? styles.modeToolBtnDanger : ''
-                    }`}
-                    data-web-shell-mode-button
-                    disabled={
-                      modeControlsDisabled || availableModes.length === 0
-                    }
-                    data-web-shell-toolbar-popover-trigger
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      core.closeSlashMenu();
-                      core.closeAtMenu();
-                    }}
-                    aria-label={t('status.mode')}
-                  >
-                    <span className={styles.toolBtnModeIcon}>
-                      <ModeIcon mode={currentMode} />
-                    </span>
-                    {showModeLabel && (
-                      <span className={styles.toolBtnText}>{modeLabel}</span>
-                    )}
-                    <span className={styles.toolBtnArrow}>
-                      <ChevronDownIcon />
-                    </span>
-                  </button>
-                }
-              />
-            </div>
-          )}
-          {showPlanChip && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className={`${styles.toolBtn} ${styles.planChip}`}
-                    data-web-shell-plan-control
-                    data-web-shell-plan-button
-                    data-web-shell-plan-chip
-                    data-labelled={showPlanLabel ? '' : undefined}
-                    // Always true, since the chip renders only while
-                    // Plan is on; it is what tells a host reading
-                    // these hooks that the control is pressed.
-                    aria-pressed={planMode}
-                    aria-label={planLabel}
-                    aria-describedby={planDescriptionId}
-                    // Not the native attribute: both hosts go busy
-                    // inside the chip's own click, and a focused button
-                    // that becomes disabled loses focus to the body
-                    // there and then.
-                    aria-disabled={planControlsDisabled || undefined}
-                    onFocus={() => {
-                      planChipHadFocusRef.current = true;
-                    }}
-                    onBlur={() => {
-                      planChipHadFocusRef.current = false;
-                    }}
-                    onClick={() => {
-                      // Inert while busy; the click still reaches the
-                      // composer surface, as one on a bare part of the
-                      // toolbar would.
-                      if (planControlsDisabled) return;
-                      onTogglePlan?.();
-                      // The chip unmounts once Plan is off, so it
-                      // hands focus on rather than dropping it to the
-                      // body. The composer surface this click also
-                      // reaches would focus too; asking here does not
-                      // leave the handoff to that. Propagation is left
-                      // alone so the surface still closes the
-                      // permission and model menus and the touch
-                      // quick actions, as it did for the switch this
-                      // replaces.
-                      core.focus();
-                    }}
-                  >
-                    {/* The close mark shares the icon slot and takes
-                        it over on hover or keyboard focus, so a
-                        mouse user sees no × at rest and the chip
-                        keeps its width when the mark appears. */}
-                    <span
-                      className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
-                    >
-                      <ModeIcon mode="plan" />
-                      <span className={styles.planChipClose} aria-hidden="true">
-                        <XIcon size={12} strokeWidth={2} />
-                      </span>
-                    </span>
-                    {showPlanLabel && (
-                      <span className={styles.toolBtnText}>{planLabel}</span>
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <span id={planDescriptionId} className="sr-only">
-                  {planTooltip}
-                </span>
-                <TooltipContent side="top">{planTooltip}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showWorkflowChip && workflowControl && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <button
-                    type="button"
-                    className={`${styles.toolBtn} ${styles.planChip} ${styles.workflowChip}`}
-                    data-web-shell-workflow-chip
-                    data-workflow-state={workflowControl.status}
-                    data-unavailable={workflowChipUnavailable ? '' : undefined}
-                    data-labelled={showWorkflowLabel ? '' : undefined}
-                    aria-pressed
-                    aria-label={workflowControl.messages.label}
-                    aria-describedby={workflowChipDescriptionId}
-                    aria-busy={workflowControl.pending || undefined}
-                    // Not the native attribute, so focus survives the
-                    // pending write the chip's own click starts.
-                    aria-disabled={workflowControl.disabled || undefined}
-                    onFocus={() => {
-                      workflowChipHadFocusRef.current = true;
-                    }}
-                    onBlur={() => {
-                      workflowChipHadFocusRef.current = false;
-                    }}
-                    onClick={() => {
-                      if (workflowControl.disabled) return;
-                      onWorkflowModeChange?.(false);
-                    }}
-                  >
-                    <span
-                      className={`${styles.toolBtnModeIcon} ${styles.planChipIcon}`}
-                    >
-                      <GitBranchIcon />
-                      <span className={styles.planChipClose} aria-hidden="true">
-                        <XIcon size={12} strokeWidth={2} />
-                      </span>
-                    </span>
-                    {showWorkflowLabel && (
-                      <span className={styles.toolBtnText}>Workflow</span>
-                    )}
-                  </button>
-                </TooltipTrigger>
-                <span id={workflowChipDescriptionId} className="sr-only">
-                  {workflowChipTooltip}
-                </span>
-                <TooltipContent side="top">
-                  {workflowChipTooltip}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showWorkflowSwitch && workflowControl && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label
-                    className={`${styles.toolBtn} ${styles.planControl}`}
-                    data-web-shell-workflow-switch
-                    data-workflow-state={workflowControl.status}
-                    data-disabled={workflowControl.disabled ? '' : undefined}
-                  >
-                    {showWorkflowLabel ? (
-                      <span className={styles.toolBtnText}>Workflow</span>
-                    ) : (
-                      <span className={styles.toolBtnModeIcon}>
-                        <GitBranchIcon />
-                      </span>
-                    )}
-                    <Switch
-                      size="sm"
-                      className="after:inset-x-0"
-                      aria-label={workflowControl.messages.label}
-                      aria-describedby={workflowSwitchDescriptionId}
-                      checked={Boolean(workflowControl.mode?.requested)}
-                      disabled={workflowControl.disabled}
-                      onCheckedChange={(next) => onWorkflowModeChange?.(next)}
-                    />
-                  </label>
-                </TooltipTrigger>
-                <span id={workflowSwitchDescriptionId} className="sr-only">
-                  {workflowControl.description}
-                </span>
-                <TooltipContent side="top">
-                  {workflowControl.description}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showPlanSwitch && (
-            <TooltipProvider delayDuration={300}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label
-                    className={`${styles.toolBtn} ${styles.planControl}`}
-                    data-web-shell-plan-control
-                    data-disabled={planControlsDisabled ? '' : undefined}
-                  >
-                    {showPlanLabel ? (
-                      <span className={styles.toolBtnText}>{planLabel}</span>
-                    ) : (
-                      <span className={styles.toolBtnModeIcon}>
-                        <ModeIcon mode="plan" />
-                      </span>
-                    )}
-                    <Switch
-                      size="sm"
-                      className="after:inset-x-0"
-                      data-web-shell-plan-button
-                      aria-label={planLabel}
-                      aria-describedby={planDescriptionId}
-                      checked={planMode}
-                      disabled={planControlsDisabled}
-                      onCheckedChange={onTogglePlan}
-                    />
-                  </label>
-                </TooltipTrigger>
-                <span id={planDescriptionId} className="sr-only">
-                  {planTooltip}
-                </span>
-                <TooltipContent side="top">{planTooltip}</TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          )}
-          {showModelAction && (
-            <div
-              className={`${styles.dropdownWrapper} ${
-                showModelLabel ? '' : styles.dropdownWrapperCompact
-              }`}
-            >
-              <ToolbarPopover
-                compact={compactOverlays}
-                open={modelDropdownOpen}
-                items={modelItems}
-                searchAction={
-                  modelRefresh?.refresh ? (
-                    <ModelRefreshControl state={modelRefresh} />
-                  ) : undefined
-                }
-                searchStatus={<ModelRefreshError state={modelRefresh} />}
-                activeId={currentModel}
-                onOpenChange={(open) => {
-                  setModelDropdownOpen(open);
-                  if (open) {
-                    setModeDropdownOpen(false);
-                    void modelRefresh?.refreshLocal?.();
-                  }
-                }}
-                onSelect={handleModelSelect}
-                itemTooltipMount={mountUnavailableModelTooltip}
-                modelPicker={modelPicker}
-                pickerContext={pickerContext}
-                tooltip={modelLabel}
-                showCheck
-                searchable
-                searchLabel={t('common.search')}
-                noResultsLabel={(query) => t('model.noMatch', { query })}
-                submenu={
-                  showReasoningOptions
-                    ? {
-                        triggerLabel: modelLabel,
-                        triggerAriaLabel: `${t('model.select')}: ${modelLabel}`,
-                        sectionLabel: t('model.section'),
-                      }
-                    : undefined
-                }
-                header={
-                  showReasoningOptions && reasoning ? (
-                    <ModelReasoningControls
-                      reasoning={reasoning}
-                      onSelect={onSelectReasoningEffort}
-                    />
-                  ) : undefined
-                }
-                trigger={
-                  <button
-                    className={`${styles.toolBtn} ${styles.modelToolBtn} ${
-                      showModelLabel ? '' : styles.toolBtnCompact
-                    }`}
-                    data-web-shell-model-button
-                    disabled={modelControlsDisabled}
-                    data-web-shell-toolbar-popover-trigger
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      core.closeSlashMenu();
-                      core.closeAtMenu();
-                    }}
-                    aria-label={`${t('model.select')}: ${normalizedModelChipLabel}`}
-                    title={normalizedModelChipLabel}
-                  >
-                    <span className={styles.toolBtnModelIcon}>
-                      <ModelIcon />
-                    </span>
-                    {showModelLabel && (
-                      <span className={styles.toolBtnText}>
-                        {normalizedModelChipLabel}
-                      </span>
-                    )}
-                    <span className={styles.toolBtnArrow}>
-                      <ChevronDownIcon />
-                    </span>
-                  </button>
-                }
-              />
-            </div>
-          )}
+          {!showMobileControlsRow && sessionControls}
           {ToolbarEnd && (
             <div ref={toolbarEndRef} className={styles.toolbarEnd}>
               <ToolbarEnd
@@ -4487,14 +4675,33 @@ export const ChatEditor = memo(
               onChange={core.mobileComposer.onChange}
               onCompositionStart={() => core.setComposing(true)}
               onCompositionEnd={() => core.setComposing(false)}
-              onSelect={() => core.resetVerticalColumn()}
-              onFocus={() => setMobileFocused(true)}
-              onBlur={() => {
+              onSelect={(event) => {
+                core.resetVerticalColumn();
+                core.mobileComposer?.onSelect?.(event);
+              }}
+              onKeyDown={core.mobileComposer.onKeyDown}
+              onFocus={() => {
+                clearSlashPanelPointerState();
+                setMobileFocused(true);
+                core.mobileComposer?.onFocus?.();
+              }}
+              onBlur={(event) => {
                 setMobileFocused(false);
-                core.mobileComposer?.onBlur();
+                const nextTarget = event.relatedTarget;
+                const keepSlashMenu =
+                  slashPanelPointerActiveRef.current ||
+                  (nextTarget instanceof Node &&
+                    (slashPanelRef.current?.contains(nextTarget) ||
+                      slashDetailRef.current?.contains(nextTarget)));
+                core.mobileComposer?.onBlur(event, { keepSlashMenu });
               }}
               placeholder={core.mobileComposer.placeholder}
-              disabled={core.disabled}
+              // `disabled` makes the browser drop focus on the populated value
+              // while a first prompt prepares, closing the keyboard before the
+              // composer can clear and blur it. `readOnly` keeps focus; the
+              // hook's submit guards still refuse the send.
+              readOnly={core.disabled}
+              aria-disabled={core.disabled || undefined}
               rows={1}
               enterKeyHint="enter"
               autoCapitalize="off"
@@ -4506,6 +4713,15 @@ export const ChatEditor = memo(
             <div ref={core.containerRef} data-web-shell-composer-editor />
           )}
         </div>
+        {showMobileControlsRow && (
+          <div
+            ref={mobileControlsRowRef}
+            className={styles.mobileControlsRow}
+            data-web-shell-mobile-controls-row
+          >
+            {sessionControls}
+          </div>
+        )}
         <div
           ref={toolbarRef}
           className={styles.toolbar}
@@ -4524,91 +4740,78 @@ export const ChatEditor = memo(
             {isMobile &&
               !isSimple &&
               !mobileVoiceActive &&
-              !showAddMenuAction && (
-                <>
-                  <button
-                    type="button"
-                    className={styles.toolBtn}
-                    disabled={disabled}
-                    aria-label={t('composerMobile.history')}
-                    title={t('composerMobile.history')}
-                    onMouseDown={(event) => event.preventDefault()}
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      core.searchState.openHistorySearch();
-                    }}
-                  >
-                    <HistoryIcon />
-                  </button>
-                  {shellModeEnabled && (
-                    <button
-                      type="button"
-                      className={styles.toolBtn}
-                      disabled={disabled}
-                      aria-label={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      title={t(
-                        core.shellMode
-                          ? 'quickActions.exitShellMode'
-                          : 'quickActions.shellMode',
-                      )}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        core.toggleShellMode();
-                      }}
-                    >
-                      <span aria-hidden="true">!</span>
-                    </button>
+              !showAddMenuAction &&
+              shellModeEnabled && (
+                <button
+                  type="button"
+                  className={styles.toolBtn}
+                  disabled={disabled}
+                  aria-label={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
                   )}
-                </>
+                  title={t(
+                    core.shellMode
+                      ? 'quickActions.exitShellMode'
+                      : 'quickActions.shellMode',
+                  )}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    core.toggleShellMode();
+                  }}
+                >
+                  <span aria-hidden="true">!</span>
+                </button>
               )}
             {!isSimple && toolbarSecondary}
             {modeToggle}
-            {showToolbarAction('voice') && (
-              <>
-                <LiveVoiceButton
-                  portalContainer={liveVoicePortalContainer}
-                  hideInactiveTrigger={
+            {showVoiceToolbarAction &&
+              (LiveVoiceButtonComponent || VoiceButtonComponent) && (
+                <ComposerVoiceControls
+                  LiveVoiceButtonComponent={LiveVoiceButtonComponent}
+                  VoiceButtonComponent={VoiceButtonComponent}
+                  liveVoiceRef={voiceBridge.liveVoiceRef}
+                  voiceButtonRef={voiceButtonRef}
+                  liveVoicePortalContainer={liveVoicePortalContainer}
+                  liveVoicePortalVariant={collapsedVoice?.livePortalVariant}
+                  hideInactiveLiveTrigger={
                     isSimple || (isMobile && Boolean(showAddMenuAction))
                   }
-                  open={liveVoiceOpen}
-                  onOpenChange={setLiveVoiceOpen}
-                  onSupportedChange={setLiveVoiceSupported}
-                  onRequestFocusFallback={() => {
+                  liveVoiceOpen={voiceBridge.liveVoiceOpen}
+                  onLiveVoiceOpenChange={voiceBridge.setLiveVoiceOpen}
+                  onLiveVoiceSupportedChange={voiceBridge.setLiveVoiceSupported}
+                  onLiveVoiceActiveChange={voiceBridge.setLiveVoiceActive}
+                  onLiveRequestFocusFallback={() => {
                     containerRef.current
                       ?.querySelector<HTMLButtonElement>(
                         '[data-testid="composer-add-menu-trigger"]',
                       )
                       ?.focus();
                   }}
-                />
-                <span
-                  data-web-shell-simple-voice={isSimple ? '' : undefined}
-                  hidden={
+                  isSimple={isSimple}
+                  hideSimpleVoice={
                     isSimple &&
                     (core.hasContent || isRunning || composerPreparing) &&
                     !voiceActive
                   }
-                  style={{
-                    // Inline display must not override [hidden] in simple mode.
-                    display: !isSimple ? 'contents' : undefined,
-                  }}
-                >
-                  <VoiceButton
-                    ref={voiceButtonRef}
-                    disabled={disabled}
-                    onActiveChange={setVoiceActive}
-                    target={voiceTarget}
-                    statusRevision={voiceStatusRevision}
-                    onInsert={(text) => insertVoiceTextRef.current(text)}
-                  />
-                </span>
-              </>
-            )}
+                  disabled={disabled}
+                  onVoiceActiveChange={setVoiceActive}
+                  onVoiceAvailableChange={voiceBridge.setVoiceAvailable}
+                  voiceTarget={voiceTarget}
+                  voiceStatusRevision={voiceStatusRevision}
+                  voicePortalContainer={voiceBridge.voicePortalContainer}
+                  sessionKey={sessionId}
+                  onCollapsedVoiceSend={core.submitText}
+                  onCollapsedVoiceSendTranscript={
+                    voiceBridge.onSendCollapsedVoiceTranscript
+                  }
+                  submitBlocked={core.submitBlocked}
+                  submitLoading={submitLoading}
+                  onInsertVoice={voiceBridge.onInsertVoice}
+                />
+              )}
             {(isMobile || isSimple) &&
               isRunning &&
               (core.hasContent || voiceActive) && (
@@ -4856,80 +5059,33 @@ export const ChatEditor = memo(
             />
           )}
           {searchMode && (
-            <div
-              ref={searchUiRef}
-              className={styles.searchPanel}
-              onMouseDown={(event) => event.stopPropagation()}
-              onClick={(event) => event.stopPropagation()}
-            >
-              <div className={styles.searchBar}>
-                <span className={styles.searchLabel}>
-                  {t(
-                    isMobile ? 'composerMobile.history' : 'editor.searchLabel',
-                  )}
-                </span>
-                <input
-                  ref={searchInputRef}
-                  className={styles.searchInput}
-                  data-web-shell-composer-history-search
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  enterKeyHint="search"
-                  value={searchQuery}
-                  onChange={handleSearchInput}
-                  onCompositionEnd={handleSearchCompositionEnd}
-                  onKeyDown={handleSearchKeyDown}
-                  placeholder={t('editor.searchPlaceholder')}
-                />
-                {isMobile && (
-                  <button
-                    type="button"
-                    className={styles.toolBtn}
-                    aria-label={t('common.close')}
-                    onClick={() => closeSearch(true)}
-                  >
-                    <XIcon />
-                  </button>
-                )}
-              </div>
-              {searchMatches.length > 0 && (
-                <div className={styles.searchResults}>
-                  {searchMatches.map((match, matchIndex) => {
-                    return (
-                      <button
-                        key={`${match}-${matchIndex}`}
-                        type="button"
-                        className={`${styles.searchResult} ${
-                          matchIndex === searchActiveIndex
-                            ? styles.searchResultActive
-                            : ''
-                        }`}
-                        onMouseDown={(event) => event.preventDefault()}
-                        onClick={() => {
-                          if (restoreSearchMatch) {
-                            restoreSearchMatch(match);
-                          } else {
-                            core.replaceEditorText(match);
-                          }
-                          closeSearch(false);
-                        }}
-                      >
-                        <span className={styles.searchResultMarker}>
-                          {matchIndex === searchActiveIndex ? '›' : ''}
-                        </span>
-                        <span className={styles.searchResultText}>{match}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-              {searchMatches.length === 0 && (
-                <div className={styles.searchEmpty}>
-                  {t('editor.noHistory')}
-                </div>
-              )}
-            </div>
+            <HistorySearchPanel
+              isMobile={isMobile}
+              disabled={disabled}
+              sendDisabled={core.submitBlocked}
+              searchQuery={searchQuery}
+              searchMatches={searchMatches}
+              searchItems={searchItems}
+              canManageHistory={canManageHistory}
+              searchActiveIndex={searchActiveIndex}
+              searchInputRef={searchInputRef}
+              searchUiRef={searchUiRef}
+              onSearchInput={handleSearchInput}
+              onSearchCompositionEnd={handleSearchCompositionEnd}
+              onSearchKeyDown={handleSearchKeyDown}
+              onClose={closeSearch}
+              onSelect={(match) => {
+                if (restoreSearchMatch) {
+                  restoreSearchMatch(match);
+                } else {
+                  core.replaceEditorText(match);
+                }
+                closeSearch(false);
+              }}
+              onSend={(match) => submitSearchMatch(match)}
+              onTogglePin={toggleHistoryPin}
+              onDelete={deleteHistoryEntry}
+            />
           )}
           <div className={styles.content} data-web-shell-composer-content>
             {core.pastedImages.length > 0 && (
@@ -4945,6 +5101,7 @@ export const ChatEditor = memo(
                           onImagePreview ? () => onImagePreview(src) : undefined
                         }
                       />
+                      <PastedImageUploadStatus image={img} />
                       <button
                         type="button"
                         className={styles.imageRemove}
@@ -4954,7 +5111,7 @@ export const ChatEditor = memo(
                           if (disabled) return;
                           core.removeImage(i);
                         }}
-                        aria-label="Remove image"
+                        aria-label={t('composer.removeImage')}
                       >
                         <svg
                           width="8"
@@ -5063,7 +5220,7 @@ export const ChatEditor = memo(
                             if (disabled) return;
                             core.removeFile(i);
                           }}
-                          aria-label={`Remove ${title}`}
+                          aria-label={t('composer.removeTag', { name: title })}
                         >
                           <svg
                             width="8"
@@ -5148,6 +5305,7 @@ export const ChatEditor = memo(
                                 {t('editor.pastedTextShowInEditor')}
                                 <ChevronRightIcon
                                   size={12}
+                                  className="rtl:-scale-x-100"
                                   aria-hidden="true"
                                 />
                               </button>
@@ -5182,9 +5340,15 @@ export const ChatEditor = memo(
                 panelRef={slashPanelRef}
                 detailRef={slashDetailRef}
                 compact={compactOverlays}
+                mobile={isMobile}
+                onPanelInteractStart={markSlashPanelPointerStart}
+                onPanelInteractEnd={markSlashPanelPointerEnd}
                 onClose={core.closeSlashMenu}
                 onSelect={core.selectSlashCompletion}
-                onAccept={(index) => core.acceptSlashCompletion(index, true)}
+                onAccept={(index) => {
+                  clearSlashPanelPointerState();
+                  return core.acceptSlashCompletion(index, true);
+                }}
               />
             )}
             {core.atMenu && (
@@ -5193,6 +5357,7 @@ export const ChatEditor = memo(
                 anchorRef={containerRef}
                 panelRef={atPanelRef}
                 compact={compactOverlays}
+                mobile={Boolean(core.mobileComposer)}
                 onSelect={core.selectAtCompletion}
                 onAccept={core.acceptAtCompletion}
                 onBack={() => {
@@ -5283,22 +5448,80 @@ export const ChatEditor = memo(
                   >
                     <SlashIcon />
                   </button>
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.insertAt')}
+                    aria-haspopup="listbox"
+                    aria-expanded={hasAtMenu}
+                    title={t('composerMobile.insertAt')}
+                    data-web-shell-mobile-insert-at
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.pressEditingKey('at')}
+                  >
+                    <AtSignIcon aria-hidden="true" />
+                  </button>
+                  {/* Beside the Up/Down recall keys: the Add drawer buries
+                      this below every attachment and reference page, which
+                      is too deep for the only entry to past prompts. */}
+                  <button
+                    type="button"
+                    className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                    disabled={disabled}
+                    aria-label={t('composerMobile.history')}
+                    title={t('composerMobile.history')}
+                    data-web-shell-mobile-history
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => core.searchState.openHistorySearch()}
+                  >
+                    <HistoryIcon />
+                  </button>
                   <div className={styles.mobileEditingTail}>
-                    <button
-                      type="button"
-                      className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
-                        mobileFocused ? '' : styles.mobileKeyboardPlaceholder
-                      }`}
-                      disabled={!mobileFocused}
-                      aria-hidden={!mobileFocused}
-                      aria-label={t('composerMobile.hideKeyboard')}
-                      onMouseDown={(event) => event.preventDefault()}
-                      onClick={() =>
-                        core.mobileComposer?.textareaRef.current?.blur()
-                      }
-                    >
-                      <KeyboardIcon />
-                    </button>
+                    {!mobileFocused && onCollapseComposer ? (
+                      <button
+                        key="mobile-collapse-composer"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
+                        aria-label={t('composerMobile.collapseComposer')}
+                        title={t('composerMobile.collapseComposer')}
+                        data-web-shell-mobile-collapse-composer
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          if (searchMode) closeSearch(true, false);
+                          setModeDropdownOpen(false);
+                          setModelDropdownOpen(false);
+                          setActiveContextMenu(null);
+                          setExpandedEditor(false);
+                          onCollapseComposer();
+                        }}
+                      >
+                        <PanelBottomCloseIcon />
+                      </button>
+                    ) : (
+                      <button
+                        key="mobile-hide-keyboard"
+                        type="button"
+                        className={`${styles.toolBtn} ${styles.mobileEditingActionBtn} ${
+                          mobileFocused ? '' : styles.mobileKeyboardPlaceholder
+                        }`}
+                        disabled={!mobileFocused}
+                        aria-hidden={!mobileFocused}
+                        aria-label={t('composerMobile.hideKeyboard')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          clearSlashPanelPointerState();
+                          core.closeSlashMenu();
+                          core.closeAtMenu();
+                          core.mobileComposer?.textareaRef.current?.blur();
+                        }}
+                      >
+                        <KeyboardIcon />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className={`${styles.toolBtn} ${styles.mobileEditingActionBtn}`}
@@ -5312,6 +5535,8 @@ export const ChatEditor = memo(
                           textarea?.selectionStart ?? 0,
                           textarea?.selectionEnd ?? 0,
                         ];
+                        core.closeSlashMenu();
+                        core.closeAtMenu();
                         setExpandedEditor(true);
                       }}
                     >
@@ -5510,7 +5735,9 @@ export const ChatEditor = memo(
                     <span className={styles.toolBtnModeIcon}>
                       <GitBranchIcon />
                     </span>
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                   </span>
                 </>
               )}
@@ -5533,7 +5760,9 @@ export const ChatEditor = memo(
                     data-toolbar-measure="workflow:expanded"
                     className={`${styles.toolBtn} ${styles.planControl}`}
                   >
-                    <span className={styles.toolBtnText}>Workflow</span>
+                    <span className={styles.toolBtnText}>
+                      {t('workflow.title')}
+                    </span>
                     <Switch
                       size="sm"
                       tabIndex={-1}
@@ -5649,6 +5878,7 @@ export const ChatEditor = memo(
                 value={core.mobileComposer.value}
                 onChange={core.mobileComposer.onChange}
                 onPasteCapture={core.imageTransferHandlers.onPasteCapture}
+                onFocus={() => core.mobileComposer?.onFocus?.()}
                 onBlur={(event) => {
                   expandedSelectionRef.current = [
                     event.currentTarget.selectionStart,
@@ -5656,7 +5886,8 @@ export const ChatEditor = memo(
                   ];
                   core.mobileComposer?.onBlur();
                 }}
-                disabled={core.disabled}
+                readOnly={core.disabled}
+                aria-disabled={core.disabled || undefined}
                 onSelect={(event) => {
                   expandedSelectionRef.current = [
                     event.currentTarget.selectionStart,

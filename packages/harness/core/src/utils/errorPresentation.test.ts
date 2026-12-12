@@ -125,6 +125,19 @@ describe('Provider display regression', () => {
     },
   );
 
+  it('shows the Qoder quota confirmation message for a paid business error', () => {
+    const error = new ModelInferenceError('HTTP 403', {
+      code: '147',
+      kind: 'invalid_request',
+      status: 403,
+      phase: 'before_output',
+    });
+    expect(resolveErrorPresentation(error, 'qoder')).toEqual({
+      displayErrorCode: '147',
+      fallbackMessage: 'The current model requires confirmation to continue with Credits.',
+    });
+  });
+
   it('uses the existing nested transport and message parsers for display', () => {
     const timeout = new ModelInferenceError('private diagnostic', {
       code: 'network_failure',

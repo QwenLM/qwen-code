@@ -39,7 +39,6 @@ public class ManagedLocalConfiguration {
                 || !BrokerSecurity.isLoopback(properties.getInternalServer().getAddress())) {
             throw new IllegalStateException("Managed local listeners must use loopback addresses");
         }
-        requireLoopbackUrl(properties.getHarness().getBaseUrl());
         requireLoopbackUrl(properties.getSessionStore().getBaseUrl());
         var broker = properties.getRuntimeBroker();
         if (!"signed".equals(properties.getAuth().getMode())
