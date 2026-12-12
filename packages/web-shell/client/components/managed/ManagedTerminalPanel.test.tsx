@@ -396,6 +396,46 @@ describe('ManagedTerminalPanel', () => {
     expect(ticketFn).toHaveBeenCalledTimes(1);
   });
 
+  it('releases the previous PTY when the session changes', async () => {
+    const ticketFn = vi
+      .fn()
+      .mockResolvedValueOnce({ ticket: 'ticket-one', expiresInSeconds: 30 })
+      .mockResolvedValueOnce({ ticket: 'ticket-two', expiresInSeconds: 30 });
+    const terminal = await render(ticketFn);
+    const first = FakeWebSocket.instances[0]!;
+    first.open();
+
+    await act(async () => {
+      root!.render(
+        <ManagedTerminalPanel
+          terminal={terminal}
+          sessionId="s2"
+          terminalId="t2"
+          clientId="c1"
+          onClose={onClose}
+          restoreFocus={restoreFocus}
+        />,
+      );
+    });
+    await flush();
+
+    // The old live socket carries the release frame exactly once; the new
+    // session mints its own ticket and socket instead of reusing the old PTY.
+    expect(first.send).toHaveBeenCalledWith('\x00{"type":"release"}');
+    expect(first.close).toHaveBeenCalled();
+    expect(ticketFn).toHaveBeenCalledTimes(2);
+    expect(ticketFn).toHaveBeenLastCalledWith(
+      's2',
+      't2',
+      expect.objectContaining({ clientId: 'c1' }),
+    );
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(FakeWebSocket.instances[1]!.protocols).toEqual([
+      'qwen-ws',
+      'qwen-bearer.ticket-two',
+    ]);
+  });
+
   it('keeps the dialog open when Escape reaches the terminal', async () => {
     const ticketFn = vi
       .fn()

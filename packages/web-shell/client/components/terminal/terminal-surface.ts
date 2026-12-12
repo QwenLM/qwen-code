@@ -1,0 +1,319 @@
+/**
+ * @license
+ * Copyright 2025 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
+import type { WebShellTheme } from '../../themeContext';
+import { CONTROL_FRAME_PREFIX, xtermTheme } from './terminal-protocol';
+
+type TranslateFn = (
+  key: string,
+  vars?: Record<string, string | number>,
+) => string;
+
+export interface TerminalSurfaceOptions {
+  /**
+   * The lazily loaded xterm constructors. The surface must not import them
+   * statically: that would pull xterm back into the eagerly loaded chunk the
+   * runtime split keeps it out of.
+   */
+  runtime: { Terminal: typeof Terminal; FitAddon: typeof FitAddon };
+  container: HTMLElement;
+  theme: WebShellTheme;
+  /** Live accessor so locale switches reach notices without a remount. */
+  translate(): TranslateFn;
+  getSocket(): WebSocket | null;
+  sendInput(data: string): void;
+  /** Gates input and post-restore focus; omitted means always active. */
+  isActive?(): boolean;
+  /**
+   * The Managed worker's normal post-replay close (snapshot → replay → exit →
+   * 4000) nulls the socket before the deferred write callback swaps the
+   * terminal; the replayed screen must still mount. The daemon requires the
+   * same live socket instead.
+   */
+  allowRestoreAfterClose?: boolean;
+  /** Called when a snapshot control frame is delivered. */
+  onSnapshot?(): void;
+  /** Called when binary output arrives without a snapshot boundary. */
+  onProtocolMismatch?(): void;
+}
+
+interface TerminalHost {
+  term: Terminal;
+  fit: FitAddon;
+  host: HTMLDivElement;
+}
+
+/**
+ * The xterm rendering and interaction layer shared by the daemon terminal tab
+ * and the Managed terminal dialog. It owns terminal creation, theme, fit and
+ * resize, input arming, control-frame notices, and snapshot replay/restore.
+ * It never opens a socket or decides reconnect/release policy — those stay in
+ * each panel, which drives this surface through the options above.
+ */
+export class TerminalSurface {
+  private readonly opts: TerminalSurfaceOptions;
+  private readonly container: HTMLElement;
+  private theme: WebShellTheme;
+  private term: Terminal | null = null;
+  private fitAddon: FitAddon | null = null;
+  private input: { dispose(): void };
+  private readonly resizeObserver: ResizeObserver;
+  private resizeTimeout: ReturnType<typeof setTimeout> | undefined;
+  private noticeWritten = false;
+  private awaitingSnapshot = true;
+  private snapshot: { replay: boolean; handlesPrimaryDa: boolean } | undefined;
+  private restoring: TerminalHost | undefined;
+  private disposed = false;
+  /** Set by exit/mismatch frames here, and by backend terminal conditions. */
+  ended = false;
+
+  constructor(opts: TerminalSurfaceOptions) {
+    this.opts = opts;
+    this.container = opts.container;
+    this.theme = opts.theme;
+    const created = this.createTerminal();
+    this.term = created.term;
+    this.fitAddon = created.fit;
+    this.container.replaceChildren(created.host);
+    this.input = this.term.onData(this.handleInput);
+    this.resizeObserver = new ResizeObserver(() => {
+      if (!this.fitAddon || !this.term) return;
+      clearTimeout(this.resizeTimeout);
+      this.resizeTimeout = setTimeout(() => {
+        try {
+          this.fitAddon?.fit();
+          this.sendResize();
+        } catch {
+          // Fit can throw if the terminal was disposed.
+        }
+      }, 100);
+    });
+    this.resizeObserver.observe(this.container);
+  }
+
+  get terminal(): Terminal | null {
+    return this.term;
+  }
+
+  private createTerminal(handlesPrimaryDa = false): TerminalHost {
+    const { Terminal, FitAddon } = this.opts.runtime;
+    const term = new Terminal({
+      allowProposedApi: true,
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'Menlo, Monaco, "Courier New", monospace',
+      theme: this.term?.options.theme ?? xtermTheme(this.theme),
+    });
+    const fit = new FitAddon();
+    const host = document.createElement('div');
+    host.style.height = '100%';
+    term.loadAddon(fit);
+    term.parser.registerCsiHandler({ final: 'c' }, () => handlesPrimaryDa);
+    term.open(host);
+    return { term, fit, host };
+  }
+
+  private handleInput = (data: string): void => {
+    if (!(this.opts.isActive?.() ?? true)) return;
+    this.opts.sendInput(data);
+  };
+
+  setTheme(theme: WebShellTheme): void {
+    this.theme = theme;
+    if (this.term) this.term.options.theme = xtermTheme(theme);
+  }
+
+  fit(): void {
+    this.fitAddon?.fit();
+  }
+
+  refresh(): void {
+    this.term?.refresh(0, this.term.rows - 1);
+  }
+
+  focus(): void {
+    this.term?.focus();
+  }
+
+  blur(): void {
+    this.term?.blur();
+  }
+
+  sendResize(): void {
+    const ws = this.opts.getSocket();
+    if (ws?.readyState !== WebSocket.OPEN || !this.term) return;
+    ws.send(
+      CONTROL_FRAME_PREFIX +
+        JSON.stringify({
+          type: 'resize',
+          cols: this.term.cols,
+          rows: this.term.rows,
+        }),
+    );
+  }
+
+  /** Re-arm the snapshot boundary and notice latch on a fresh connection. */
+  armSnapshot(): void {
+    this.awaitingSnapshot = true;
+    this.snapshot = undefined;
+    this.noticeWritten = false;
+  }
+
+  writeNotice(message: string, color: '31' | '33'): void {
+    this.term?.writeln(`\r\n\x1b[${color}m[${message}]\x1b[0m`);
+  }
+
+  writeReconnectNotice(): void {
+    if (this.noticeWritten) return;
+    this.writeNotice(
+      this.opts.translate()('terminal.notice.reconnecting'),
+      '33',
+    );
+    this.noticeWritten = true;
+  }
+
+  writeLostNotice(): void {
+    // The lost notice is the terminal state: it must replace a stale
+    // "reconnecting" notice, not be swallowed by the shared latch. It goes
+    // to the restoring terminal when one is pending so the post-replay
+    // swap keeps it on screen instead of leaving it on the disposed one.
+    (this.restoring?.term ?? this.term)?.writeln(
+      `\r\n\x1b[31m[${this.opts.translate()('terminal.notice.lost')}]\x1b[0m`,
+    );
+    this.noticeWritten = true;
+  }
+
+  /** Dispose a pending replay successor, e.g. on an unexpected close. */
+  abortRestore(): void {
+    this.restoring?.term.dispose();
+    this.restoring = undefined;
+  }
+
+  handleMessage(event: MessageEvent, ws: WebSocket): void {
+    if (this.disposed || this.opts.getSocket() !== ws) return;
+    if (typeof event.data === 'string') {
+      this.writeMessage(event.data);
+      return;
+    }
+    const text = new TextDecoder().decode(event.data as ArrayBuffer);
+    if (this.snapshot) {
+      this.restoreSnapshot(text, ws);
+    } else if (this.awaitingSnapshot) {
+      this.ended = true;
+      this.opts.onProtocolMismatch?.();
+      ws.send(CONTROL_FRAME_PREFIX + JSON.stringify({ type: 'release' }));
+      this.term?.writeln(
+        `\r\n${this.opts.translate()('terminal.notice.protocolMismatch')}`,
+      );
+      ws.close(4002, 'Terminal protocol mismatch');
+    } else {
+      (this.restoring?.term ?? this.term)?.write(text);
+    }
+  }
+
+  private writeMessage(text: string): void {
+    if (!text.startsWith(CONTROL_FRAME_PREFIX) || !this.handleControl(text)) {
+      this.term?.write(text);
+    }
+  }
+
+  private handleControl(raw: string): boolean {
+    const t = this.opts.translate();
+    try {
+      const ctrl = JSON.parse(raw.slice(CONTROL_FRAME_PREFIX.length)) as {
+        type?: unknown;
+        exitCode?: unknown;
+        message?: unknown;
+        replay?: unknown;
+        handlesPrimaryDa?: unknown;
+      };
+      if (
+        ctrl.type === 'snapshot' &&
+        this.awaitingSnapshot &&
+        !this.snapshot &&
+        typeof ctrl.replay === 'boolean' &&
+        typeof ctrl.handlesPrimaryDa === 'boolean'
+      ) {
+        this.snapshot = {
+          replay: ctrl.replay,
+          handlesPrimaryDa: ctrl.handlesPrimaryDa,
+        };
+        this.opts.onSnapshot?.();
+        return true;
+      } else if (ctrl.type === 'exit') {
+        this.ended = true;
+        const exitCode =
+          typeof ctrl.exitCode === 'number' ? String(ctrl.exitCode) : '?';
+        (this.restoring?.term ?? this.term)?.writeln(
+          `\r\n\x1b[33m[${t('terminal.notice.exited', { exitCode })}]\x1b[0m`,
+        );
+        return true;
+      } else if (ctrl.type === 'error') {
+        const message =
+          typeof ctrl.message === 'string'
+            ? ctrl.message
+            : t('terminal.notice.unknownError');
+        (this.restoring?.term ?? this.term)?.writeln(
+          `\r\n\x1b[31m[${t('terminal.notice.error', { message })}]\x1b[0m`,
+        );
+        return true;
+      }
+    } catch {
+      // Preserve malformed NUL-prefixed PTY output below.
+    }
+    return false;
+  }
+
+  private restoreSnapshot(text: string, ws: WebSocket): void {
+    const snapshot = this.snapshot!;
+    const current = this.term!;
+    const next = this.createTerminal(snapshot.handlesPrimaryDa);
+    const replay = snapshot.replay;
+    this.snapshot = undefined;
+    this.awaitingSnapshot = false;
+    this.restoring = next;
+    next.term.resize(current.cols, current.rows);
+    // A new PTY's buffered output has never been answered. Reconnect history has.
+    const liveInput = replay ? undefined : next.term.onData(this.handleInput);
+    next.term.write(text, () => {
+      // A null socket means no successor replaced this one: the close that
+      // produced it may be the worker's normal post-replay close (snapshot
+      // → replay → exit → 4000), whose replayed screen and exit notice must
+      // still reach the container. Only a different live socket rejects.
+      const socket = this.opts.getSocket();
+      const socketCurrent =
+        socket === ws || (this.opts.allowRestoreAfterClose && socket === null);
+      if (this.disposed || !socketCurrent || this.restoring !== next) {
+        liveInput?.dispose();
+        return;
+      }
+      next.term.options.theme = current.options.theme;
+      this.input.dispose();
+      this.term = next.term;
+      this.fitAddon = next.fit;
+      this.input = liveInput ?? next.term.onData(this.handleInput);
+      this.restoring = undefined;
+      this.container.replaceChildren(next.host);
+      current.dispose();
+      next.fit.fit();
+      this.sendResize();
+      if (this.opts.isActive?.() ?? true) next.term.focus();
+    });
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    clearTimeout(this.resizeTimeout);
+    this.resizeObserver.disconnect();
+    this.input.dispose();
+    this.restoring?.term.dispose();
+    this.term?.dispose();
+    this.term = null;
+    this.fitAddon = null;
+  }
+}
