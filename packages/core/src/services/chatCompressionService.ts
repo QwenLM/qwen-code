@@ -1008,8 +1008,10 @@ export class ChatCompressionService {
     const historyToSummarize = preserveTail
       ? curatedHistory.slice(0, candidateTailStart)
       : [...sideQueryBase, ...visiblePendingHistory];
-    const sideQueryHistory =
-      withoutCompactionTranscriptHint(historyToSummarize);
+    const sideQueryHistory = withoutCompactionTranscriptHint(
+      historyToSummarize,
+      { forSummarization: true },
+    );
     const summaryHistoryChanged = historyToSummarize !== sideQueryHistory;
     const pendingToolResultTokenCount = estimateContentTokens(
       visiblePendingHistory,
@@ -1347,7 +1349,7 @@ export class ChatCompressionService {
       providerSupportsCacheSharing &&
       hasProviderTokenCount &&
       sharedRequestFits &&
-      // Removing the previous hint also changes this request's warmed prefix.
+      // Removing runtime instructions changes this request's warmed prefix.
       !summaryHistoryChanged &&
       // The shared request is built from the UNSLIMMED history. A
       // payload-overflow compaction exists because that exact payload was
@@ -1370,7 +1372,7 @@ export class ChatCompressionService {
                 `effectiveLimit=${reactiveContextCeiling}, window=${contextLimit}, ` +
                 `ceiling=${opts.observedServerCeiling ?? 'none'}`
               : summaryHistoryChanged
-                ? 'removed a prior transcript hint from the warmed prefix'
+                ? 'removed runtime instructions from the warmed prefix'
                 : 'payload-overflow recovery ships the slimmed cold path only';
       debugLogger.debug(`[compaction] skipping cache sharing: ${reason}`);
     }
@@ -2048,8 +2050,8 @@ export class ChatCompressionService {
             compressionOutputTokenCount,
         );
         if (summaryHistoryChanged) {
-          // Provider usage excludes the old hint stripped from the side
-          // query. It still lived in the original prompt token count.
+          // Provider usage excludes runtime instructions stripped from the side
+          // query. They still lived in the original prompt token count.
           newTokenCount = Math.max(
             0,
             newTokenCount -
