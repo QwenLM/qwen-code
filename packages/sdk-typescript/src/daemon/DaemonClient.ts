@@ -746,6 +746,8 @@ export interface CreateSessionRequest {
    */
   sessionScope?: 'single' | 'thread';
   approvalMode?: string;
+  /** Enter plan mode while preserving `approvalMode` as the plan execution policy. */
+  planMode?: boolean;
   /** Immutable creator attribution stored with a newly created session. */
   sourceType?: string;
   /** Optional source-specific identifier. Requires `sourceType`. */
@@ -3671,6 +3673,7 @@ export class DaemonClient {
           ...(req.approvalMode !== undefined
             ? { approvalMode: req.approvalMode }
             : {}),
+          ...(req.planMode !== undefined ? { planMode: req.planMode } : {}),
           ...(req.sourceType !== undefined
             ? { sourceType: req.sourceType }
             : {}),

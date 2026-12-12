@@ -718,6 +718,12 @@ import {
   createAndAttachSessionForPrompt,
   isDaemonApprovalMode,
 } from './utils/sessionPreparation';
+import {
+  createPendingWelcomePrompt,
+  resolveActivePendingWelcomePrompt,
+  shouldShowPendingWelcomePrompt,
+  type PendingWelcomePrompt,
+} from './utils/pending-welcome-prompt';
 import { titleFromPrompt } from './utils/sessionTitleFromPrompt';
 import {
   getComposerPlaceholderKey,
@@ -1395,6 +1401,7 @@ type LiveMessageListProps = Omit<
   baselineBlocks: readonly DaemonTranscriptBlock[];
   baselineSummary?: DaemonTranscriptBlockChangeSummary;
   baselineMessages: Message[];
+  pendingWelcomeMessage?: Message | null;
   recapMessage: LocalAnchoredMessage | null;
   messagesRef: { current: Message[] };
   onTranscriptChange?: (blocks: readonly DaemonTranscriptBlock[]) => void;
@@ -1407,6 +1414,7 @@ const LiveMessageList = memo(
       baselineBlocks,
       baselineSummary,
       baselineMessages,
+      pendingWelcomeMessage,
       recapMessage,
       messagesRef,
       onTranscriptChange,
@@ -1439,8 +1447,14 @@ const LiveMessageList = memo(
       ],
     );
     const displayMessages = useMemo(
-      () => buildDisplayMessages(messages, recapMessage),
-      [messages, recapMessage],
+      () =>
+        buildDisplayMessages(
+          messages.length === 0 && pendingWelcomeMessage
+            ? [pendingWelcomeMessage]
+            : messages,
+          recapMessage,
+        ),
+      [messages, pendingWelcomeMessage, recapMessage],
     );
     useLayoutEffect(() => {
       messagesRef.current = messages;
@@ -5546,9 +5560,25 @@ export function App({
   const lastNotifiedNonWorkspaceContextRef = useRef<
     'standalone' | 'live' | undefined
   >(undefined);
+  const [pendingWelcomePrompt, setPendingWelcomePrompt] =
+    useState<PendingWelcomePrompt | null>(null);
+  const activePendingWelcomePrompt = resolveActivePendingWelcomePrompt({
+    pending: pendingWelcomePrompt,
+    managedMode,
+    currentSourceVersion: composerSourceVersionRef.current,
+    currentWorkspaceCwd: composerWorkspaceCwd,
+    currentSessionId: connection.sessionId,
+    projectedMessageCount: messages.length,
+  });
   const displayMessages = useMemo(
-    () => buildDisplayMessages(messages, recapMessage),
-    [messages, recapMessage],
+    () =>
+      buildDisplayMessages(
+        messages.length === 0 && activePendingWelcomePrompt
+          ? [activePendingWelcomePrompt.message]
+          : messages,
+        recapMessage,
+      ),
+    [messages, activePendingWelcomePrompt, recapMessage],
   );
   useEffect(() => {
     const failed = failedPromptRef.current;
@@ -14741,13 +14771,58 @@ export function App({
       if (!hasAsyncPreflight && shouldShowPreparing) {
         startPreparing();
       }
+      let pendingWelcomeToken: symbol | undefined;
+      const clearPendingWelcome = () => {
+        if (!pendingWelcomeToken) return;
+        const token = pendingWelcomeToken;
+        pendingWelcomeToken = undefined;
+        setPendingWelcomePrompt((current) =>
+          current?.token === token ? null : current,
+        );
+      };
+      if (
+        shouldShowPendingWelcomePrompt({
+          startedWithoutSession: !connectionRef.current.sessionId,
+          preserveComposer,
+          retry: opts?.retry,
+          optimisticUserMessage: opts?.optimisticUserMessage,
+          hasInFlightCreate: createSessionPromiseRef.current !== null,
+          overloadPaused: overloadPausedRef.current && !managedModeRef.current,
+          text: preparedPrompt,
+          images,
+          files,
+        })
+      ) {
+        pendingWelcomeToken = Symbol('pending-welcome-prompt');
+        setPendingWelcomePrompt(
+          createPendingWelcomePrompt({
+            token: pendingWelcomeToken,
+            sourceVersion: admissionSource.sourceVersion,
+            workspaceCwd: admissionSource.workspaceCwd,
+            text: preparedPrompt,
+            images,
+            files,
+            inputAnnotations: preparedInputAnnotations,
+          }),
+        );
+      }
       const existingSessionWorkspaceCwd = getComposerWorkspaceCwd();
       let allocatedSessionId: string | undefined;
       let detachedSession: DaemonSessionClient | undefined;
       let allocation: PromptSessionAllocation | undefined;
       try {
         allocation = await ensureSessionForPrompt(
-          opts?.onSessionAllocated,
+          (sessionId) => {
+            if (pendingWelcomeToken) {
+              const token = pendingWelcomeToken;
+              setPendingWelcomePrompt((current) =>
+                current?.token === token
+                  ? { ...current, allocatedSessionId: sessionId }
+                  : current,
+              );
+            }
+            opts?.onSessionAllocated?.(sessionId);
+          },
           opts?.suppressSessionTitle
             ? undefined
             : titleFromPrompt(preparedPrompt, preparedInputAnnotations),
@@ -14758,6 +14833,7 @@ export function App({
         // A detached allocation is dispatched to its own session below; the
         // current-connection guards only apply to the attached path.
         if (!detachedSession && !admissionSourceIsCurrent(allocatedSessionId)) {
+          clearPendingWelcome();
           restoreCancelledSubmitState();
           return;
         }
@@ -14766,6 +14842,7 @@ export function App({
           detachedSession = allocation?.detachedSession;
         }
       } catch (error) {
+        clearPendingWelcome();
         await allocation?.detachedSession?.detach().catch(() => {});
         throw error;
       } finally {
@@ -14778,6 +14855,7 @@ export function App({
         }
       }
       if (detachedSession && allocatedSessionId) {
+        clearPendingWelcome();
         // Preparation outlived the current view. Dispatch admission-only
         // through the created client. The transcript store, prompt status,
         // and composer belong to the session the user opened — never touch
@@ -14881,18 +14959,24 @@ export function App({
         }
         return;
       }
-      if (!appMountedRef.current) return;
+      if (!appMountedRef.current) {
+        clearPendingWelcome();
+        return;
+      }
       if (!admissionSourceIsCurrent(allocatedSessionId)) {
+        clearPendingWelcome();
         restoreCancelledSubmitState();
         return;
       }
       if (refuseModelSetup(preparedPrompt)) {
+        clearPendingWelcome();
         restoreCancelledSubmitState();
         return;
       }
       const sessionIdAfterEnsure =
         connectionRef.current.sessionId ?? allocatedSessionId;
       if (!sessionIdAfterEnsure) {
+        clearPendingWelcome();
         restoreCancelledSubmitState();
         return false;
       }
@@ -15105,6 +15189,11 @@ export function App({
         }
       };
       reportOptimisticUserMessage();
+      if (
+        getLatestUserBlock(store.getSnapshot().blocks) !== previousUserMessage
+      ) {
+        clearPendingWelcome();
+      }
       try {
         return await resultPromise;
       } catch (error) {
@@ -15122,6 +15211,7 @@ export function App({
         }
         throw error;
       } finally {
+        clearPendingWelcome();
         if (inFlightPrompt && inFlightPromptRef.current === inFlightPrompt) {
           inFlightPromptRef.current = null;
         }
@@ -24116,7 +24206,7 @@ export function App({
         metadata,
       );
       if (accepted !== false) {
-        resumeChatBottomFollow('smooth');
+        resumeChatBottomFollow('auto');
       }
       return accepted;
     },
@@ -29878,6 +29968,9 @@ export function App({
                                 baselineBlocks={blocks}
                                 baselineSummary={blockChangeSummary}
                                 baselineMessages={messages}
+                                pendingWelcomeMessage={
+                                  activePendingWelcomePrompt?.message ?? null
+                                }
                                 recapMessage={recapMessage}
                                 messagesRef={messagesRef}
                                 onTranscriptChange={onTranscriptChange}
@@ -29914,17 +30007,20 @@ export function App({
                                     : undefined
                                 }
                                 isResponding={
-                                  streamingState !== 'idle' &&
-                                  !suppressFailedPromptRetryStreaming
+                                  Boolean(activePendingWelcomePrompt) ||
+                                  (streamingState !== 'idle' &&
+                                    !suppressFailedPromptRetryStreaming)
                                 }
                                 transcriptReloadPaused={
                                   streamingState !== 'idle'
                                 }
                                 activeTurnStartedAt={
-                                  suppressFailedPromptRetryStreaming
-                                    ? undefined
-                                    : (failedPromptRetry?.startedAt ??
-                                      activeTurnStartedAt)
+                                  activePendingWelcomePrompt
+                                    ? activePendingWelcomePrompt.startedAt
+                                    : suppressFailedPromptRetryStreaming
+                                      ? undefined
+                                      : (failedPromptRetry?.startedAt ??
+                                        activeTurnStartedAt)
                                 }
                                 workspaceCwd={connection.workspaceCwd || ''}
                                 timelineAction={connection.sessionId ? searchTrigger : undefined}
