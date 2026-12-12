@@ -571,11 +571,18 @@ export interface AutofixPrActiveStatusInfo {
   needsHumanCount: number;
 }
 
-const ACTIVE_STATUS_PRIORITY: Record<AutofixPrActiveStatus, number> = {
-  needsHuman: 4,
+const SESSION_PRIORITY = {
+  needsHuman: 6,
+  retrying: 5,
+  overdue: 4,
   fixing: 3,
-  retrying: 2,
-  watching: 1,
+  watching: 2,
+  pending: 1,
+};
+
+type SessionWatchInfo = {
+  status: keyof typeof SESSION_PRIORITY;
+  needsHumanCount: number;
 };
 
 /**
@@ -606,8 +613,8 @@ export function getWatchActiveStatus(
 export function summarizeSessionPrWatchStatus(
   index: ReadonlyMap<string, IndexedAutofixPrWatch>,
   prs: ReadonlyArray<{ url: string; state?: string }>,
-): AutofixPrActiveStatusInfo | null {
-  let best: AutofixPrActiveStatusInfo | null = null;
+): SessionWatchInfo | null {
+  let best: SessionWatchInfo | null = null;
   let totalNeedsHuman = 0;
   const seenPrKeys = new Set<string>();
   for (const pr of prs) {
@@ -617,18 +624,24 @@ export function summarizeSessionPrWatchStatus(
     seenPrKeys.add(prKey);
     const entry = index.get(prKey);
     if (!entry) continue;
-    const info = getWatchActiveStatus(
+    let info: SessionWatchInfo | null = getWatchActiveStatus(
       entry.watch,
       entry.phase,
       entry.needsHumanCount,
     );
+    if (!info && entry.phase === 'idle') {
+      info = {
+        status: entry.watch.lastCheck ? 'overdue' : 'pending',
+        needsHumanCount: 0,
+      };
+    }
     if (!info) continue;
     if (info.status === 'needsHuman') {
       totalNeedsHuman += info.needsHumanCount;
     }
     if (
       !best ||
-      ACTIVE_STATUS_PRIORITY[info.status] > ACTIVE_STATUS_PRIORITY[best.status]
+      SESSION_PRIORITY[info.status] > SESSION_PRIORITY[best.status]
     ) {
       best = info;
     }

@@ -541,6 +541,46 @@ describe('indexAutofixPrWatches and helpers', () => {
     ).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
   });
 
+  it('prioritizes retry and overdue across PRs but honors clone deduplication and terminal wins', () => {
+    const late = watch({
+      checkedRecently: false,
+      lastCheck: '2026-01-01T00:00:00Z',
+    });
+    const retry = watch({
+      pr: 13,
+      url: 'https://github.com/o/r/pull/13',
+      fix: { fresh: false, attempt: null, startedAt: null },
+    });
+    const live = watch({ pr: 14, url: 'https://github.com/o/r/pull/14' });
+    const lists = new Map([
+      ['main', { available: true, root: '/a', watches: [late, retry, live] }],
+    ]);
+    const summary = () =>
+      summarizeSessionPrWatchStatus(indexAutofixPrWatches(lists), [
+        live,
+        late,
+        retry,
+      ]);
+    expect(summary()?.status).toBe('retrying');
+    lists.set('other', {
+      available: true,
+      root: '/b',
+      watches: [{ ...retry, stopped: 'closed' }],
+    });
+    expect(summary()?.status).toBe('overdue');
+    const human = {
+      ...live,
+      needsHuman: [{ sha: 'a', at: 'now', text: 'inspect' }],
+    };
+    for (const root of ['/c', '/c', '/d'])
+      lists.set(String(lists.size), {
+        available: true,
+        root,
+        watches: [human],
+      });
+    expect(summary()).toEqual({ status: 'needsHuman', needsHumanCount: 2 });
+  });
+
   it('resolves session-owned autofix actions consistently across fresh start, resume, restart, ownership, and unavailable rows', () => {
     const url = 'https://github.com/o/r/pull/12';
     const emptyList = { available: true, watches: [] };

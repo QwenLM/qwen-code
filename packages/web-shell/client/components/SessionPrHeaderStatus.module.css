@@ -88,6 +88,37 @@
   cursor: pointer;
 }
 
+.compactAction[data-web-shell-session-pr-summary]:has(
+    [data-autofix-pr-badge-state]
+  ) {
+  display: grid;
+  grid-template-columns: 14px 14px;
+  grid-template-rows: 15px 13px;
+  width: 34px;
+  justify-items: center;
+}
+
+.compactAction [data-autofix-pr-badge-state] {
+  display: contents;
+}
+
+.compactAction [data-autofix-pr-badge-state] span {
+  grid-column: 1 / -1;
+  font-size: 10px;
+  letter-spacing: -0.3px;
+}
+
+.compactAction [data-autofix-pr-badge-state] svg {
+  width: 12px;
+  height: 12px;
+}
+
+.compactAction:has([data-autofix-pr-badge-state]) .attentionDot {
+  inset-inline-start: 12px;
+  inset-inline-end: auto;
+  top: 0;
+}
+
 .compactAction:hover,
 .compactAction:focus-visible,
 .compactAction[aria-expanded='true'] {

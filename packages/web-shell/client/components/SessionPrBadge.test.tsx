@@ -236,7 +236,55 @@ describe('SessionPrBadge', () => {
     ).toBeNull();
   });
 
-  it('shows a visible watch indicator dot and status suffix when an open PR is watched, fixing, or needs human input', () => {
+  it.each([
+    [makeWatch({ checkedRecently: false }), 'First check'],
+    [
+      makeWatch({ checkedRecently: false, lastCheck: '2026-01-01T00:00:00Z' }),
+      'Overdue',
+    ],
+    [
+      makeWatch({ fix: { attempt: null, startedAt: null, fresh: false } }),
+      'Retry due',
+    ],
+    [makeWatch({ watch: null, checkedRecently: false }), undefined],
+    [makeWatch({ stopped: 'merged' }), undefined],
+  ] as const)('renders scheduled watch state %#', (watch, expected) => {
+    const badge = renderBadge([pr(9500)], false, makeAutofixCtx([watch]));
+    expect(
+      badge.querySelector('[data-autofix-pr-badge-state]')?.textContent,
+    ).toBe(expected);
+  });
+
+  it('keeps compact watch labels distinct without a tooltip', () => {
+    const states = [
+      makeWatch(),
+      makeWatch({ fix: { attempt: null, startedAt: null, fresh: true } }),
+      makeWatch({ fix: { attempt: null, startedAt: null, fresh: false } }),
+      makeWatch({ checkedRecently: false, lastCheck: '2026-01-01T00:00:00Z' }),
+      makeWatch({ checkedRecently: false }),
+    ];
+    expect(
+      states.map(
+        (watch) =>
+          renderBadge([pr(9500)], true, makeAutofixCtx([watch])).querySelector(
+            '[data-autofix-pr-badge-state]',
+          )?.textContent,
+      ),
+    ).toEqual(['Watch', 'Fix', 'Retry', 'Late', 'Wait']);
+  });
+
+  it('does not advertise cached activity after a failed refresh', () => {
+    const badge = renderBadge([pr(9500)], false, {
+      ...makeAutofixCtx([makeWatch()]),
+      error: '503',
+    });
+    expect(badge.querySelector('a')?.getAttribute('aria-label')).toContain(
+      'Watch refresh failed',
+    );
+    expect(badge.textContent).not.toContain('Watching');
+  });
+
+  it('shows a watch icon, text and status suffix for open PRs', () => {
     const watchingBadge = renderBadge(
       [pr(9500, 'open')],
       false,
@@ -248,7 +296,8 @@ describe('SessionPrBadge', () => {
     expect(watchingDot?.getAttribute('data-autofix-pr-badge-state')).toBe(
       'watching',
     );
-    expect(watchingDot?.className).toContain(badgeStyles.watchDotWatching);
+    expect(watchingDot?.textContent).toBe('Watching');
+    expect(watchingDot?.querySelector('svg')).toBeTruthy();
     expect(
       watchingBadge.querySelector('a')?.getAttribute('aria-label'),
     ).toContain('Watching');
@@ -268,7 +317,7 @@ describe('SessionPrBadge', () => {
     expect(fixingDot?.getAttribute('data-autofix-pr-badge-state')).toBe(
       'fixing',
     );
-    expect(fixingDot?.className).toContain(badgeStyles.watchDotFixing);
+    expect(fixingDot?.textContent).toBe('Fixing');
 
     const needsHumanBadge = renderBadge(
       [pr(9500, 'open')],
@@ -291,7 +340,7 @@ describe('SessionPrBadge', () => {
     expect(needsHumanDot?.getAttribute('data-autofix-pr-badge-state')).toBe(
       'needsHuman',
     );
-    expect(needsHumanDot?.className).toContain(badgeStyles.watchDotAttention);
+    expect(needsHumanDot?.textContent).toBe('Human 1');
     expect(
       needsHumanBadge.querySelector('a')?.getAttribute('aria-label'),
     ).toContain('Needs you (1)');

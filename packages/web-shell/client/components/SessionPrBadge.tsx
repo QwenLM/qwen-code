@@ -13,6 +13,12 @@ import {
 } from 'react';
 import type { DaemonSessionPrInfo } from '@qwen-code/sdk/daemon';
 import {
+  EyeIcon,
+  WrenchIcon,
+  RotateCwIcon,
+  UserRoundIcon,
+  AlarmClockIcon,
+  CloudOffIcon,
   CircleCheckIcon,
   CircleDotDashedIcon,
   CircleXIcon,
@@ -73,6 +79,66 @@ interface SessionPrBadgeProps {
 }
 
 type Translate = ReturnType<typeof useI18n>['t'];
+
+const watchIcons = {
+  watching: EyeIcon,
+  fixing: WrenchIcon,
+  retrying: RotateCwIcon,
+  needsHuman: UserRoundIcon,
+  overdue: AlarmClockIcon,
+  pending: Clock3Icon,
+  unknown: CloudOffIcon,
+};
+
+export function sessionWatchStatus(
+  ctx: ReturnType<typeof useAutofixPrOptional>,
+  prs: readonly DaemonSessionPrInfo[],
+) {
+  if (!ctx?.loaded) return null;
+  if (ctx.error !== null) {
+    return prs.some((pr) => isPrOpenForAutofix(pr.state))
+      ? { status: 'unknown' as const, needsHumanCount: 0 }
+      : null;
+  }
+  return summarizeSessionPrWatchStatus(ctx.watchIndex, prs);
+}
+
+export function describeSessionWatch(
+  ctx: ReturnType<typeof useAutofixPrOptional>,
+  prs: readonly DaemonSessionPrInfo[],
+  t: Translate,
+  compact = false,
+) {
+  const info = sessionWatchStatus(ctx, prs);
+  if (!info) return null;
+  const { status, needsHumanCount: count } = info;
+  const Icon = watchIcons[status];
+  const text = t(`sessionWatch.${status}`, { count });
+  return {
+    label:
+      status === 'unknown'
+        ? t('sessionWatch.unavailable')
+        : status === 'needsHuman'
+          ? t('autofixPr.action.needsHuman', { count })
+          : text,
+    signal: (
+      <span
+        className={styles.watchSignal}
+        data-autofix-pr-badge-state={status}
+        aria-hidden="true"
+      >
+        <Icon />
+        <span>
+          {compact
+            ? status === 'needsHuman'
+              ? count
+              : t(`sessionWatch.short.${status}`)
+            : text}
+        </span>
+      </span>
+    ),
+  };
+}
 
 export type PrAttentionSignalKind =
   | 'conflict'
@@ -661,28 +727,8 @@ export function SessionPrBadge({
     : t('sidebar.sessionPr', { number: primary.number });
   const attention = derivePrAttention(sessionId, primary);
   const stateSuffix = sessionPrStateLabel(t, primary.state, attention.isDraft);
-  const watchStatus =
-    autofixPr && isPrOpenForAutofix(primary.state)
-      ? summarizeSessionPrWatchStatus(autofixPr.watchIndex, ordered)
-      : null;
-  const watchLabel = watchStatus
-    ? watchStatus.status === 'needsHuman'
-      ? t('autofixPr.action.needsHuman', {
-          count: watchStatus.needsHumanCount,
-        })
-      : watchStatus.status === 'fixing'
-        ? t('autofixPr.action.fixing')
-        : watchStatus.status === 'retrying'
-          ? t('autofixPr.action.retrying')
-          : t('autofixPr.action.watching')
-    : null;
-  const dotClass = watchStatus
-    ? watchStatus.status === 'watching'
-      ? styles.watchDotWatching
-      : watchStatus.status === 'fixing'
-        ? styles.watchDotFixing
-        : styles.watchDotAttention
-    : undefined;
+  const watch = describeSessionWatch(autofixPr, ordered, t, compact);
+  const watchLabel = watch?.label;
   const described = describePrAttention(attention, t);
   const ariaParts = [
     label,
@@ -756,13 +802,7 @@ export function SessionPrBadge({
             />
             #{primary.number}
             {multiple ? ` +${ordered.length - 1}` : ''}
-            {watchStatus && (
-              <span
-                className={`${styles.watchDot} ${dotClass}`}
-                data-autofix-pr-badge-state={watchStatus.status}
-                aria-hidden="true"
-              />
-            )}
+            {watch?.signal}
             <PrAttentionSignals attention={attention} />
           </a>
         </TooltipTrigger>
