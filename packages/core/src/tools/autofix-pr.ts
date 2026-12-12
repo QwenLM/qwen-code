@@ -1265,7 +1265,12 @@ class AutofixPrInvocation extends BaseToolInvocation<
     // Under the task this session scheduled, whatever the turn copied.
     const run = await runAutofixPrHelper(
       this.config,
-      autofixPrArgs({ ...this.params, task: fix.task.task }),
+      [
+        ...autofixPrArgs({ ...this.params, task: fix.task.task }),
+        ...(['completed', 'failed', 'cancelled'].includes(ended.status)
+          ? [`--outcome=${ended.status}`]
+          : []),
+      ],
       signal,
     );
     // A refusal leaves the attempt to claim again (a helper busy with the

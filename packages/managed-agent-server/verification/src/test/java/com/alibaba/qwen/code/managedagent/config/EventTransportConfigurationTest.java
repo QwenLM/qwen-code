@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcTransportConsumerStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.apache.rocketmq.client.apis.ClientConfiguration;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
 import org.apache.rocketmq.client.apis.consumer.LitePushConsumer;
@@ -19,6 +20,13 @@ import org.apache.rocketmq.client.apis.consumer.LitePushConsumerBuilder;
 import org.apache.rocketmq.client.apis.message.Message;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.ProducerBuilder;
+import org.apache.rocketmq.client.java.exception.ForbiddenException;
+import org.apache.rocketmq.client.java.exception.InternalErrorException;
+import org.apache.rocketmq.client.java.exception.LiteSubscriptionQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.LiteTopicQuotaExceededException;
+import org.apache.rocketmq.client.java.exception.ProxyTimeoutException;
+import org.apache.rocketmq.client.java.exception.TooManyRequestsException;
+import org.apache.rocketmq.client.java.exception.UnauthorizedException;
 import org.apache.rocketmq.shaded.io.grpc.Status;
 import org.apache.rocketmq.shaded.io.grpc.StatusRuntimeException;
 import org.junit.jupiter.api.BeforeEach;
@@ -320,5 +328,109 @@ class EventTransportConfigurationTest {
         verify(owner).close();
         verify(bootstrap).close();
         verify(producer).close();
+    }
+
+    @Test
+    void bindsNamespaceSslToggleAndAclCredentialsWithoutExposingSecretsInHealth() throws Exception {
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.namespace=rmq-ns-1",
+                "qwen.managed-agent.event-transport.ssl-enabled=false",
+                "qwen.managed-agent.event-transport.access-key=ak-secret-id",
+                "qwen.managed-agent.event-transport.secret-key=sk-secret-value")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    Health health = started.getBean("eventTransportHealthIndicator",
+                            HealthIndicator.class).health();
+                    assertThat(health.getStatus()).isEqualTo(
+                            org.springframework.boot.actuate.health.Status.UP);
+                    assertThat(health.getDetails().toString())
+                            .doesNotContain("ak-secret-id")
+                            .doesNotContain("sk-secret-value");
+                });
+        ArgumentCaptor<ClientConfiguration> captor = ArgumentCaptor.forClass(ClientConfiguration.class);
+        verify(probeBuilder).setClientConfiguration(captor.capture());
+        ClientConfiguration cfg = captor.getValue();
+        assertThat(cfg.getNamespace()).isEqualTo("rmq-ns-1");
+        assertThat(cfg.isSslEnabled()).isFalse();
+        assertThat(cfg.getCredentialsProvider()).isPresent();
+        assertThat(cfg.getCredentialsProvider().get().getSessionCredentials().getAccessKey())
+                .isEqualTo("ak-secret-id");
+        assertThat(cfg.getCredentialsProvider().get().getSessionCredentials().getAccessSecret())
+                .isEqualTo("sk-secret-value");
+    }
+
+    @Test
+    void halfConfiguredAclFailsStartup() {
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.access-key=ak-only")
+                .run(started -> assertThat(started).hasFailed()
+                        .getFailure().hasStackTraceContaining("access-key and secret-key"));
+    }
+
+    @Test
+    void aclAndQuotaRefusalsOnCapabilityProbeNameCredentialsInsteadOfLiteTopicRemedy() throws Exception {
+        for (ClientException refusal : List.of(
+                new UnauthorizedException(40100, "req-acl", "invalid secret"),
+                new ForbiddenException(40300, "req-forbid", "forbidden"),
+                new TooManyRequestsException(42900, "req-limit", "too many requests"),
+                new LiteTopicQuotaExceededException(42901, "req-lite", "lite topic quota"),
+                new LiteSubscriptionQuotaExceededException(42902, "req-sub", "sub quota"))) {
+            setUp();
+            doThrow(refusal).when(probe).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+            enabled().withPropertyValues(
+                    "qwen.managed-agent.event-transport.access-key=ak-bad",
+                    "qwen.managed-agent.event-transport.secret-key=sk-bad")
+                    .run(started -> assertThat(started).hasFailed()
+                            .getFailure()
+                            .hasStackTraceContaining("ACL credentials")
+                            .satisfies(failure -> {
+                                String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                                assertThat(trace).doesNotContain("enableLmq").doesNotContain("mqadmin");
+                            }));
+        }
+    }
+
+    @Test
+    void brokerStoreErrorsOnCapabilityProbeNameStoreHealthInsteadOfLiteTopicRemedy() throws Exception {
+        for (ClientException storeError : List.of(
+                new InternalErrorException(50001, "req-disk", "disk full"),
+                new ProxyTimeoutException(50400, "req-timeout", "proxy timeout"))) {
+            setUp();
+            doThrow(storeError).when(probe).subscribeLite(RocketMqEventClients.CAPABILITY_PROBE_LITE);
+            enabled().run(started -> assertThat(started).hasFailed()
+                    .getFailure()
+                    .hasStackTraceContaining("disk space, message store and HA")
+                    .satisfies(failure -> {
+                        String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                        assertThat(trace).doesNotContain("enableLmq").doesNotContain("mqadmin");
+                    }));
+        }
+    }
+
+    @Test
+    void wakeBootstrapSubscriptionRefusalsNameAclOrStoreInsteadOfLiteGroupRemedy() throws Exception {
+        for (ClientException refusal : List.of(
+                new UnauthorizedException(40100, "req-wake-acl", "denied"),
+                new LiteSubscriptionQuotaExceededException(42902, "req-wake-quota", "sub quota"))) {
+            setUp();
+            doThrow(refusal).when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+            enabled().run(started -> assertThat(started).hasFailed()
+                    .getFailure()
+                    .hasStackTraceContaining("ACL credentials, quota and flow control")
+                    .satisfies(failure -> {
+                        String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                        assertThat(trace).doesNotContain("mqadmin updateSubGroup");
+                    }));
+        }
+        setUp();
+        doThrow(new ProxyTimeoutException(50400, "req-wake-timeout", "proxy timeout"))
+                .when(bootstrap).subscribeLite("qwen-wake-bootstrap");
+        enabled().run(started -> assertThat(started).hasFailed()
+                .getFailure()
+                .hasStackTraceContaining("disk space, message store and HA")
+                .satisfies(failure -> {
+                    String trace = org.assertj.core.util.Throwables.getStackTrace(failure);
+                    assertThat(trace).doesNotContain("mqadmin updateSubGroup");
+                }));
     }
 }

@@ -3121,6 +3121,35 @@ describe('WebShellSidebar rail navigation', () => {
     );
   });
 
+  it('keeps a touch drag owned by its initiating pointer', async () => {
+    renderSidebar(false, { layout: 'rail' });
+    await flushSidebar();
+    const grip = container.querySelector(`.${sidebarStyles.touchGrip}`)!;
+    const bar = container.querySelector('aside')!;
+    const width = () => bar.style.getPropertyValue('--web-shell-sidebar-width');
+    function touch(type: string, pointerId: number, clientX: number) {
+      const event = new PointerEvent(type, { bubbles: true, clientX });
+      Object.defineProperty(event, 'pointerId', { value: pointerId });
+      grip.dispatchEvent(event);
+    }
+    act(() => touch('pointerdown', 1, 356));
+    act(() => touch('pointerdown', 2, 250));
+    act(() => touch('pointermove', 2, 280));
+    expect(width()).toBe('356px');
+    act(() => touch('pointercancel', 2, 280));
+    act(() => touch('pointerup', 3, 300));
+    act(() => touch('pointermove', 1, 390));
+    expect(width()).toBe('390px');
+    act(() => touch('pointerup', 1, 400));
+    const key = 'qwen-code-web-shell-sidebar-width';
+    expect(window.localStorage.getItem(key)).toBe('400');
+    act(() => {
+      touch('pointerdown', 4, 400);
+      touch('pointercancel', 4, 400);
+    });
+    expect(bar.classList.contains(sidebarStyles.resizing)).toBe(false);
+  });
+
   it('mirrors pointer drag resize deltas in Arabic RTL mode', async () => {
     renderSidebar(false, { layout: 'rail', language: 'ar' });
     await flushSidebar();
