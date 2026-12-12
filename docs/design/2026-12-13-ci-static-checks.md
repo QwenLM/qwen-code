@@ -1,0 +1,23 @@
+# Reusing integration type information and overlapping static checks
+
+[English](2026-12-13-ci-static-checks.md) | [简体中文](2026-12-13-ci-static-checks.zh-CN.md)
+
+## Motivation
+
+In [one full run](https://github.com/QwenLM/qwen-code/actions/runs/49009344576/job/150745985053), desktop isolation, TUI dependency direction and the serve boundary took 4, 9 and 14 seconds in sequence. ShellCheck and yamllint took another 10 and 4 seconds. Those timings identify independent work that can overlap. Savings still need measurement on CI.
+
+The first no-AK shard also checks the integration project on each revision. It emits no JavaScript or declarations, so it can reuse TypeScript's incremental state without restoring package outputs.
+
+## Execution and cache scope
+
+- Run the serve check alongside desktop followed by TUI. Run ShellCheck alongside yamllint after tool setup. Each group waits for both paths and fails on any error. ESLint, Prettier and the helper test pool retain their own steps to limit peak concurrency.
+- Only shard 1 of a full same-repository pull request with a successful build uses the remote cache. The cache holds only `node_modules/.cache/ci-integration.tsbuildinfo`. Keys separate OS, architecture, PR number, dependency lockfile, root manifest and both TypeScript configurations. The head SHA distinguishes immutable entries. A matching prefix lets a newer revision reuse earlier metadata.
+- Always run the typecheck with `--noEmit --incremental`, including on an exact hit. TypeScript checks changed inputs. A cache miss or service failure leaves the gate enabled. Forks and merge groups still run their applicable checks without this remote cache. Emitting package builds retain their clean-build rules.
+
+## Lint gate freshness
+
+After the squash merge of [#20178](https://github.com/QwenLM/qwen-code/pull/20178), [an older run](https://github.com/QwenLM/qwen-code/actions/runs/49009065360/job/150745148005) flagged an identical core barrel allowlist as stale. For the two ESLint legacy allowlists only, an ancestry mismatch now triggers a comparison of root tree entries at the base change and PR head. Both must be regular files with mode `100644` and the same blob SHA. A differing, missing or unreadable entry keeps the stale verdict.
+
+## Verification and rollback
+
+Exercise each parallel command failing alone and confirm every sibling finishes. Check a cold typecheck, an unchanged rerun and a type error introduced after the cache is populated. Confirm that only compiler metadata is written. Check equal and differing allowlist blobs and missing or nonregular entries. Compare subsequent CI timings with the serial baseline. If transfer costs exceed the savings, remove the cache step independently of the required typecheck.

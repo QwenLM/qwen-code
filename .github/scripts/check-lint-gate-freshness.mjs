@@ -589,9 +589,26 @@ async function narrowsToPrettierIgnore({
   return head.every((entry) => base.includes(entry));
 }
 
-// Gate files whose stale verdict a purely subtractive scope argument can
-// narrow. Everything else keeps whole-file containment.
+// Squash merging a PR can make its own still-running check see a new
+// commit for the same allowlist. Only accept identical regular files.
+async function sameAllowlist({ fetchJson, repo, file, baseSha, headSha }) {
+  const [base, head] = await Promise.all(
+    [baseSha, headSha].map(async (sha) => {
+      const tree = await fetchJson(`/repos/${repo}/git/trees/${sha}`);
+      return tree.tree.find((entry) => entry.path === file);
+    }),
+  );
+  return (
+    base?.mode === '100644' &&
+    head?.mode === '100644' &&
+    Boolean(base.sha) &&
+    base.sha === head.sha
+  );
+}
+
 const NARROWINGS = {
+  'eslint.legacy-filenames.mjs': sameAllowlist,
+  'eslint.legacy-core-barrel-imports.mjs': sameAllowlist,
   'eslint.config.js': narrowsToIgnoredScope,
   '.prettierignore': narrowsToPrettierIgnore,
   '.github/workflows/ci.yml': narrowsToUnchangedLintSlice,

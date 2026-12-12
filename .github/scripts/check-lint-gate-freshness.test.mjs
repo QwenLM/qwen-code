@@ -1166,6 +1166,31 @@ test('a contained eslint verdict pays no content fetch', async () => {
   assert.deepEqual(calls, []);
 });
 
+test('a squash must preserve the exact ESLint allowlist blob to pass', async () => {
+  for (const file of [
+    'eslint.legacy-core-barrel-imports.mjs',
+    'eslint.legacy-filenames.mjs',
+  ]) {
+    const base = { path: file, mode: '100644', sha: blob('allowlist') };
+    const check = (head) =>
+      findStaleGateFiles({
+        ...BASE_OPTS,
+        gateFiles: [file],
+        fetchJson: async (path) => {
+          if (path === `/repos/QwenLM/qwen-code/git/trees/${GATE_SHA}`)
+            return { tree: [base] };
+          if (path === `/repos/QwenLM/qwen-code/git/trees/${HEAD_SHA}`)
+            return { tree: [head] };
+          return divergedJson()(path);
+        },
+      });
+    assert.deepEqual(await check(base), []);
+    assert.equal((await check({ ...base, sha: blob('changed') })).length, 1);
+    assert.equal((await check({ ...base, mode: '120000' })).length, 1);
+    assert.equal((await check({ ...base, path: 'other' })).length, 1);
+  }
+});
+
 test('other gate files never reach the content fetch', async () => {
   const calls = [];
   const stale = await findStaleGateFiles({
