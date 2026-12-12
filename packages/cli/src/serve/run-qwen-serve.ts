@@ -9,7 +9,7 @@ import {
   readOperatorSandboxSettings,
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
-import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
+import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
@@ -30,7 +30,7 @@ import express, {
   type Response,
 } from 'express';
 import { resolveChannelLocale } from '@qwen-code/serve/support/utils/channel-locale.js';
-import { isContainedRelative } from '../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { writeStderrLine, writeStdoutLine } from '../utils/stdioHelpers.js';
 import {
   isHostedHarnessPullMode,
@@ -74,6 +74,10 @@ import {
   type BridgeEvent,
 } from '@qwen-code/acp-bridge/eventBus';
 import { resolveSessionRestoreTimeoutMs } from '@qwen-code/acp-bridge/sessionRestoreTimeout';
+import {
+  DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD,
+  deriveShardRssHighWaterBytes,
+} from '@qwen-code/acp-bridge/channelSharding';
 import { MAX_CHANNEL_CONTROL_WORKSPACES } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { assertChannelControlWorkspaceCapacity } from './channel-control-capacity.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
@@ -266,7 +270,7 @@ import type { WorkspaceRuntimeRemovalController } from './routes/workspace-manag
 import {
   allowOriginMode,
   listenerMaxConnections,
-  parseDaemonStatusDetail,
+  parseDaemonStatusQuery,
   positiveFiniteOrNull,
   pushChannelRestoreIssues,
   resolveWriterIdleBudgetMs,
@@ -2104,6 +2108,15 @@ function sessionPromptSettledCloseGraceMs(value: number | undefined): number {
     : DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS;
 }
 
+function resolvedServeMaxSessionsPerChild(
+  opts: Pick<ServeOptions, 'maxSessionsPerChild' | 'experimentalPairedEngines'>,
+): number | undefined {
+  if (opts.experimentalPairedEngines) return undefined;
+  const raw = opts.maxSessionsPerChild;
+  if (raw === undefined) return DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD;
+  return raw === 0 || raw === Infinity ? undefined : raw;
+}
+
 function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
@@ -2480,12 +2493,9 @@ function createBootstrapServeApp(input: {
   });
 
   app.get(BOOTSTRAP_DAEMON_STATUS_PATH, async (req: Request, res: Response) => {
-    const detail = parseDaemonStatusDetail(req.query['detail']);
-    if (!detail.ok || !detail.detail) {
-      res.status(400).json({
-        error: 'detail must be one of: summary, full',
-        code: 'invalid_detail',
-      });
+    const detail = parseDaemonStatusQuery(req.query);
+    if (!detail.ok) {
+      res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
     const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
@@ -2617,6 +2627,7 @@ function createBootstrapServeApp(input: {
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        maxSessionsPerChild: resolvedServeMaxSessionsPerChild(opts) ?? null,
         acpConnectionCap: null,
         acpPreAttachMaxFramesPerStream: null,
         acpPreAttachMaxFramesPerConnection: null,
@@ -4318,6 +4329,17 @@ async function runQwenServeImpl(
       );
     }
   }
+  if (opts.maxSessionsPerChild !== undefined) {
+    if (
+      opts.maxSessionsPerChild !== Infinity &&
+      (!Number.isSafeInteger(opts.maxSessionsPerChild) ||
+        opts.maxSessionsPerChild < 0)
+    ) {
+      throw new TypeError(
+        `Invalid maxSessionsPerChild: ${opts.maxSessionsPerChild}. Must be a non-negative integer (0 = disabled).`,
+      );
+    }
+  }
   if (opts.initializeTimeoutMs !== undefined) {
     if (!isPositiveIntegerMs(opts.initializeTimeoutMs)) {
       throw new TypeError(
@@ -5617,6 +5639,16 @@ async function runQwenServeImpl(
     // (which registers a per-connection `ClientMcpRegistrar`'s sender on
     // `mcp_register`). Inert unless `opts.clientMcpOverWs` is on.
     const clientMcpSenderRegistry = new ClientMcpSenderRegistry();
+    const resolvedMaxPerChild = resolvedServeMaxSessionsPerChild(opts);
+    const shardingBridgeOpts =
+      resolvedMaxPerChild !== undefined
+        ? {
+            maxSessionsPerChild: resolvedMaxPerChild,
+            shardMemoryHighWaterBytes: deriveShardRssHighWaterBytes(
+              childHeapPolicy?.snapshot().perChildCeilingMb,
+            ),
+          }
+        : {};
     const runtimeBridges: AcpSessionBridge[] = [];
     // Epoch sources are deliberately never evicted: a removed workspace
     // that is re-registered under the same cwd must continue from its
@@ -6297,7 +6329,6 @@ async function runQwenServeImpl(
         clientMcpSender: clientMcpSenderRegistry.lookup,
         onCreateSubSession: subSessionLauncher.launch,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
-        onClientDetached: prepareBindings.onClientDetached(boundWorkspace),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             boundWorkspace,
@@ -6317,13 +6348,11 @@ async function runQwenServeImpl(
           ? { restoreAskUserQuestion: true }
           : {}),
         freshSessionAdmission: totalSessionAdmission.admit,
-        sessionLifecycle: (event) => {
-          if (event.type === 'registered' && primaryGenerationGuard.closed) {
-            return;
-          }
-          prepareBindings.handleLifecycleEvent(boundWorkspace, event);
-          sessionOwnerIndex.handleBridgeSessionLifecycle(event);
-        },
+        ...prepareBindings.bridgeOptions(
+          boundWorkspace,
+          () => primaryGenerationGuard.closed,
+          (event) => sessionOwnerIndex.handleBridgeSessionLifecycle(event),
+        ),
         ...(opts.maxPendingPromptsPerSession !== undefined
           ? { maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession }
           : {}),
@@ -6363,6 +6392,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -6955,7 +6985,6 @@ async function runQwenServeImpl(
         onCreateSubSession: secondarySubSessionLauncher.launch,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
-        onClientDetached: prepareBindings.onClientDetached(workspaceInput.cwd),
         onCreateCurrentSessionScheduledTask:
           createCurrentSessionScheduledTaskHandler(
             workspaceInput.cwd,
@@ -6975,13 +7004,11 @@ async function runQwenServeImpl(
           ? { restoreAskUserQuestion: true }
           : {}),
         freshSessionAdmission: totalSessionAdmission.admit,
-        sessionLifecycle: (event) => {
-          if (event.type === 'registered' && secondaryGenerationGuard.closed) {
-            return;
-          }
-          prepareBindings.handleLifecycleEvent(workspaceInput.cwd, event);
-          sessionOwnerIndex.handleBridgeSessionLifecycle(event);
-        },
+        ...prepareBindings.bridgeOptions(
+          workspaceInput.cwd,
+          () => secondaryGenerationGuard.closed,
+          (event) => sessionOwnerIndex.handleBridgeSessionLifecycle(event),
+        ),
         ...(opts.maxPendingPromptsPerSession !== undefined
           ? { maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession }
           : {}),
@@ -7021,6 +7048,7 @@ async function runQwenServeImpl(
         sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
           opts.sessionPromptSettledCloseGraceMs,
         ),
+        ...shardingBridgeOpts,
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -8021,7 +8049,6 @@ async function runQwenServeImpl(
           clientMcpSender: wsClientMcpRegistry.lookup,
           onCreateSubSession: wsSubSessionLauncher.launch,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
-          onClientDetached: prepareBindings.onClientDetached(cwd),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
               cwd,
@@ -8041,11 +8068,11 @@ async function runQwenServeImpl(
             ? { restoreAskUserQuestion: true }
             : {}),
           freshSessionAdmission: totalSessionAdmission.admit,
-          sessionLifecycle: (event) => {
-            if (event.type === 'registered' && generationGuard.closed) return;
-            prepareBindings.handleLifecycleEvent(cwd, event);
-            sessionOwnerIndex.handleBridgeSessionLifecycle(event);
-          },
+          ...prepareBindings.bridgeOptions(
+            cwd,
+            () => generationGuard.closed,
+            (event) => sessionOwnerIndex.handleBridgeSessionLifecycle(event),
+          ),
           ...(opts.maxPendingPromptsPerSession !== undefined
             ? { maxPendingPromptsPerSession: opts.maxPendingPromptsPerSession }
             : {}),
@@ -8085,6 +8112,7 @@ async function runQwenServeImpl(
           sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
             opts.sessionPromptSettledCloseGraceMs,
           ),
+          ...shardingBridgeOpts,
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),
@@ -8825,6 +8853,7 @@ async function runQwenServeImpl(
                     'Workspace bridge shutdown could not be confirmed.',
                   );
                 }
+                if (reason !== 'daemon_shutdown') throw shutdownError;
               }
             }
             bridgeStopped = true;

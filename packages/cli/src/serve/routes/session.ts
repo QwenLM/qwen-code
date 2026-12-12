@@ -74,7 +74,10 @@ import {
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
-import type { SessionArtifactInput } from '@qwen-code/acp-bridge/sessionArtifacts';
+import {
+  normalizeSessionArtifactListFilter,
+  type SessionArtifactInput,
+} from '@qwen-code/acp-bridge/sessionArtifacts';
 import {
   SESSION_ATTACHMENT_CHUNK_BYTES,
   SessionAttachmentUploadError,
@@ -304,6 +307,13 @@ import {
   requirePrimarySessionRuntime,
   requireSessionRuntime,
 } from './session-runtime.js';
+import {
+  sendAmbiguousSessionOwnerResponse,
+  sendSessionWorkspaceConflictResponse,
+  sendUntrustedSessionOwnerResponse,
+} from './session-routing-errors.js';
+import { captureRuntimeGenerationAssertion as captureRuntimeGenerationAssertionShared } from './runtime-generation-assertion.js';
+import { registerSessionTitleSuggestionRoutes } from './session-title-suggestion.js';
 import {
   branchExists,
   isDirtyTree,
@@ -769,18 +779,17 @@ export function registerSessionRoutes(
           .find((entry) => entry.current?.runtime.bridge === bridge)
           ?.workspaceId,
     });
-  const captureRuntimeGenerationAssertion = (
-    runtime: WorkspaceRuntime,
-  ): (() => void) | undefined => {
-    const registeredGeneration = workspaceRegistry.getManagedEntryByWorkspaceId(
-      runtime.workspaceId,
-    )?.current;
-    const guard =
-      registeredGeneration?.runtime === runtime
-        ? registeredGeneration.guard
-        : runtime.generationGuard;
-    return guard ? () => guard.assertOpen() : undefined;
-  };
+  const captureRuntimeGenerationAssertion = (runtime: WorkspaceRuntime) =>
+    captureRuntimeGenerationAssertionShared(workspaceRegistry, runtime);
+  // Registered here (not in createServeApp) so server.ts stays within its
+  // file-size ratchet ceiling; registerSessionRoutes already holds these deps.
+  registerSessionTitleSuggestionRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+  });
   const LANGUAGE_CODES = deps.languageCodes;
   const workspaceArtifactCaches = new WeakMap<
     WorkspaceRuntime,
@@ -1747,20 +1756,13 @@ export function registerSessionRoutes(
     sessionId: string,
     runtimes: readonly WorkspaceRuntime[],
   ): void => {
-    const workspaceIds = runtimes.map((runtime) => runtime.workspaceId);
-    logSessionRoutingFailure(route, 'ambiguous', {
-      sessionId,
-      workspaceIds,
-    });
-    res.status(500).json({
-      error: `Session owner is ambiguous for "${sessionId}"`,
-      code: 'ambiguous_session_owner',
-      sessionId,
+    sendAmbiguousSessionOwnerResponse(
+      res,
       route,
-      ...(runtimes.every((runtime) => !isInternalWorkspaceRuntime(runtime))
-        ? { workspaceIds }
-        : {}),
-    });
+      sessionId,
+      runtimes,
+      daemonLog,
+    );
   };
 
   const sendUntrustedSessionOwner = (
@@ -1769,19 +1771,13 @@ export function registerSessionRoutes(
     sessionId: string,
     runtime: WorkspaceRuntime,
   ): void => {
-    logSessionRoutingFailure(route, 'untrusted_workspace', {
+    sendUntrustedSessionOwnerResponse(
+      res,
+      route,
       sessionId,
-      workspaceId: runtime.workspaceId,
-      workspaceCwd: runtime.workspaceCwd,
-    });
-    // Reuse the shared responder so the untrusted-workspace response format and
-    // message stay consistent across every session route; the route-specific
-    // context is preserved via the extra fields and the logging above.
-    sendUntrustedWorkspaceResponse(res, {
-      sessionId,
-      workspaceCwd: runtime.workspaceCwd,
-      workspaceId: runtime.workspaceId,
-    });
+      runtime,
+      daemonLog,
+    );
   };
 
   const assertTrustedSessionOwner = (
@@ -1809,27 +1805,14 @@ export function registerSessionRoutes(
       'workspaceCwd' | 'workspaceId' | 'provenance'
     >,
   ): void => {
-    logSessionRoutingFailure(route, 'workspace_conflict', {
+    sendSessionWorkspaceConflictResponse(
+      res,
+      route,
       sessionId,
-      workspaceId: runtime.workspaceId,
-      workspaceCwd: runtime.workspaceCwd,
-      liveWorkspaceId: liveRuntime.workspaceId,
-      liveWorkspaceCwd: liveRuntime.workspaceCwd,
-    });
-    res.status(409).json({
-      error: `Session "${sessionId}" is already live or restoring in another workspace runtime.`,
-      code: 'session_workspace_conflict',
-      sessionId,
-      ...(!isInternalWorkspaceRuntime(runtime) &&
-      !isInternalWorkspaceRuntime(liveRuntime)
-        ? {
-            workspaceId: runtime.workspaceId,
-            workspaceCwd: runtime.workspaceCwd,
-            liveWorkspaceId: liveRuntime.workspaceId,
-            liveWorkspaceCwd: liveRuntime.workspaceCwd,
-          }
-        : {}),
-    });
+      runtime,
+      liveRuntime,
+      daemonLog,
+    );
   };
 
   const sendUnsupportedSessionMoveWorkspace = (
@@ -9581,14 +9564,27 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        res
-          .status(200)
-          .json(
-            await runtime.bridge.getSessionArtifacts(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-            ),
-          );
+        try {
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: req.query['turnId'],
+            turnIds: req.query['turnIds'],
+          });
+          res
+            .status(200)
+            .json(
+              await runtime.bridge.getSessionArtifacts(
+                sessionId,
+                clientId !== undefined ? { clientId } : undefined,
+                filter,
+              ),
+            );
+        } catch (err) {
+          if (sendArtifactValidationError(res, err)) return;
+          sendBridgeError(res, err, {
+            route: 'GET /session/:id/artifacts',
+            sessionId,
+          });
+        }
       },
       { cwdBound: true },
     ),
@@ -9666,6 +9662,7 @@ export function registerSessionRoutes(
             clientRetained: body[
               'clientRetained'
             ] as SessionArtifactInput['clientRetained'],
+            turnId: body['turnId'] as SessionArtifactInput['turnId'],
           };
           const result = await runtime.bridge.addSessionArtifact(
             sessionId,

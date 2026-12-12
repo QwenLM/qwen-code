@@ -166,6 +166,7 @@ const state = vi.hoisted(() => ({
   backgroundActionParking: false,
   wakeActionParking: false,
   suspensionPlacementRelease: false,
+  ephemeralTextDeltas: false,
   wakeStamps: [] as unknown[],
   assertWritable: vi.fn(async () => undefined),
   toolResults: null as DurableToolResultResourceStore | null,
@@ -385,6 +386,7 @@ vi.mock(
         supportsWakeActionParking: () => state.wakeActionParking,
         supportsSuspensionPlacementRelease: () =>
           state.suspensionPlacementRelease,
+        supportsEphemeralTextDeltas: () => state.ephemeralTextDeltas,
         journalStore,
         resourceStore,
         toolResultResources: state.toolResults ?? resourceStore,
@@ -1107,6 +1109,7 @@ async function setupHostedTextSession() {
   state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
   state.toolResults = null;
   state.suspensionPlacementRelease = false;
+  state.ephemeralTextDeltas = false;
   state.ownershipQuiesces.length = 0;
   state.ownershipReleases.length = 0;
   state.ownershipTransitions.length = 0;

@@ -20,19 +20,31 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
+import { postDaemonJsonNoTimeout } from './restJson.js';
+import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 import {
   isDaemonSessionPrInfo,
   refreshWorkspaceSessionPr as refreshPr,
   updateWorkspaceSessionMetadata,
 } from './session-pr.js';
 import {
+  buildSessionArtifactsPath,
+  type DaemonSessionArtifactListFilter,
+} from './session-artifacts.js';
+import {
   channelEventsQuerySuffix,
+  daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionTasksSuffix,
   transcriptPageSuffix,
   turnIndexPageSuffix,
   type DaemonSessionTasksOptions,
 } from './query-suffixes.js';
+import type { DaemonStatusRequestOptions } from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
@@ -355,6 +367,7 @@ import type {
   DaemonPermissionRuleType,
   DaemonPermissionScope,
   DaemonWorkspaceSettingsStatus,
+  DaemonWorkspaceSettingWriteOptions,
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
@@ -414,10 +427,7 @@ import {
   type RestoreStandaloneSessionRequest,
 } from './standalone-sessions.js';
 
-import {
-  parseArtifactLibraryStreamEvent,
-  parseSessionGenerationEvent,
-} from './stream-event-parsers.js';
+import { parseArtifactLibraryStreamEvent } from './stream-event-parsers.js';
 const WORKSPACE_MEMORY_REMEMBER_PATH = '/workspace/memory/remember';
 const WORKSPACE_MEMORY_FORGET_PATH = '/workspace/memory/forget';
 const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
@@ -1563,17 +1573,13 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Consolidated daemon status report (`GET /daemon/status`). The default
-   * `summary` detail reads cheap in-memory counters; `full` adds per-session,
-   * ACP-connection, auth, and workspace diagnostics sections.
-   */
+  /** Consolidated daemon status report (`GET /daemon/status`). */
   async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport> {
-    const query = detail === 'summary' ? '' : `?detail=${detail}`;
     return await this.jsonRequest<DaemonStatusReport>(
-      `/daemon/status${query}`,
+      `/daemon/status${daemonStatusQuerySuffix(detail, options)}`,
       'GET /daemon/status',
     );
   }
@@ -5091,6 +5097,41 @@ export class DaemonClient {
     return (await res.json()) as DaemonSessionRecapResult;
   }
 
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /session/:id/title/suggest',
+      opts,
+    );
+  }
+
+  async suggestStandaloneSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    return postDaemonJsonNoTimeout(
+      this.restPostContext(),
+      `/standalone/sessions/${urlEncode(sessionId)}/title/suggest`,
+      'POST /standalone/sessions/:id/title/suggest',
+      opts,
+    );
+  }
+
+  /** @internal */
+  restPostContext() {
+    return {
+      baseUrl: this.baseUrl,
+      fetch: this._fetch,
+      headers: this.headers.bind(this),
+      failOnError: this.failOnError.bind(this),
+    };
+  }
+
   /**
    * Ask a live session's Mods for a transcript row over REST. Check for
    * `session_mod_rows` in `capabilities.features` before calling. The daemon
@@ -6262,56 +6303,40 @@ export class DaemonClient {
     );
   }
 
-  async workspaceSettings(opts?: {
+  workspaceSettings(opts?: {
     clientId?: string;
   }): Promise<DaemonWorkspaceSettingsStatus> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/settings`,
-      {
-        method: 'GET',
-        headers: this.headers({}, opts?.clientId),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'GET /workspace/settings');
-        }
-        return (await res.json()) as DaemonWorkspaceSettingsStatus;
-      },
-    );
+    return this.jsonRequest('/workspace/settings', 'GET /workspace/settings', {
+      clientId: opts?.clientId,
+    });
   }
 
-  async setWorkspaceSetting(
+  setWorkspaceSetting(
     scope: 'workspace' | 'user',
     key: string,
     value: unknown,
-    opts?: {
-      clientId?: string;
-      mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
-    },
+    opts?: DaemonWorkspaceSettingWriteOptions,
   ): Promise<DaemonSettingUpdateResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/settings`,
-      {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: JSON.stringify({
-          scope,
-          key,
-          value,
-          ...(opts?.mcpServerMutation
-            ? { mcpServerMutation: opts.mcpServerMutation }
-            : {}),
-        }),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'POST /workspace/settings');
-        }
-        return (await res.json()) as DaemonSettingUpdateResult;
-      },
+    const body = opts?.mcpServerMutation
+      ? { scope, key, value, mcpServerMutation: opts.mcpServerMutation }
+      : { scope, key, value };
+    return this.jsonRequest('/workspace/settings', 'POST /workspace/settings', {
+      method: 'POST',
+      body,
+      clientId: opts?.clientId,
+    });
+  }
+
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonSettingUpdateResult> {
+    const query = new URLSearchParams({ scope, key });
+    return this.jsonRequest(
+      `/workspace/settings?${query}`,
+      'DELETE /workspace/settings',
+      { method: 'DELETE', clientId: opts?.clientId },
     );
   }
 
@@ -8657,9 +8682,10 @@ export class DaemonClient {
   async listSessionArtifacts(
     sessionId: string,
     clientId?: string,
+    filter?: DaemonSessionArtifactListFilter,
   ): Promise<DaemonSessionArtifactsEnvelope> {
     return await this.jsonRequest<DaemonSessionArtifactsEnvelope>(
-      `/session/${urlEncode(sessionId)}/artifacts`,
+      buildSessionArtifactsPath(sessionId, filter),
       'GET /session/:id/artifacts',
       { clientId },
     );
@@ -8673,11 +8699,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts`,
       'POST /session/:id/artifacts',
-      {
-        method: 'POST',
-        body: artifact,
-        clientId,
-      },
+      { method: 'POST', body: artifact, clientId },
     );
   }
 
@@ -8689,10 +8711,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionArtifactMutationResult>(
       `/session/${urlEncode(sessionId)}/artifacts/${urlEncode(artifactId)}`,
       'DELETE /session/:id/artifacts/:artifactId',
-      {
-        method: 'DELETE',
-        clientId,
-      },
+      { method: 'DELETE', clientId },
     );
   }
 
@@ -10256,6 +10275,18 @@ export class WorkspaceDaemonClient {
     );
   }
 
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return postDaemonJsonNoTimeout(
+      this.client.restPostContext(),
+      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /workspaces/:workspace/session/:id/title/suggest',
+      opts,
+    );
+  }
+
   refreshSessionPr(...args: [sessionId: string, prNumber: number]) {
     return refreshPr(this.client, this.workspaceSelector, ...args);
   }
@@ -10533,23 +10564,30 @@ export class WorkspaceDaemonClient {
     scope: 'workspace',
     key: string,
     value: unknown,
-    opts?: {
-      clientId?: string;
-      mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
-    },
+    opts?: DaemonWorkspaceSettingWriteOptions,
   ): Promise<DaemonSettingUpdateResult> {
+    const body = opts?.mcpServerMutation
+      ? { scope, key, value, mcpServerMutation: opts.mcpServerMutation }
+      : { scope, key, value };
     return this.post(
       '/settings',
       'POST /workspaces/:workspace/settings',
-      {
-        scope,
-        key,
-        value,
-        ...(opts?.mcpServerMutation
-          ? { mcpServerMutation: opts.mcpServerMutation }
-          : {}),
-      },
+      body,
       opts?.clientId,
+    );
+  }
+
+  unsetWorkspaceSetting(
+    scope: 'workspace',
+    key: string,
+    opts?: { clientId?: string },
+  ): Promise<DaemonSettingUpdateResult> {
+    const query = new URLSearchParams({ scope, key });
+    return this.client.workspaceJsonRequest(
+      this.workspaceSelector,
+      `/settings?${query}`,
+      'DELETE /workspaces/:workspace/settings',
+      { method: 'DELETE', clientId: opts?.clientId },
     );
   }
 

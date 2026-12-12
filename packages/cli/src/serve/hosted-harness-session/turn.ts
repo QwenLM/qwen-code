@@ -79,6 +79,7 @@ import {
 } from '../hosted-question-wait.js';
 import { HostedRecoveryQuiescingError } from '../hosted-runtime-recovery.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
+import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   endHostedAction,
@@ -199,6 +200,7 @@ interface AdmittedHostedPrompt {
   readonly input?: ReturnType<typeof parseHostedInput>;
   readonly modelSelection?: HostedModelSelection;
   readonly approvalSelection?: HostedApprovalSelection;
+  readonly eventDelivery?: 'ingest';
 }
 
 export async function hostedApprovalForTurn(
@@ -507,11 +509,15 @@ export async function executeHostedTurn(
       (await readHostedInput(session.managed, promptId, text)));
   const harness = createManagedHarnessHandle(session.managed);
   let questionRecoveryBroker: HostedWorkspaceBroker | undefined;
+  const ephemeralDeltasEnabled =
+    (admitted === undefined || admitted.eventDelivery === 'ingest') &&
+    session.stores?.supportsEphemeralTextDeltas?.() === true;
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
       resumeModel.messageId,
       resumeModel,
+      ephemeralDeltasEnabled,
     );
     const attempt = authority
       .eventsInSequenceRange(1, authority.committedSequence)
@@ -553,8 +559,12 @@ export async function executeHostedTurn(
       );
     }
   }
+  let approvalRecoveryDriverStart: number | undefined;
   if (resumeApproval) {
     const plan = resumeApproval.plan;
+    if (plan.stage !== 'approval') {
+      approvalRecoveryDriverStart = Date.now();
+    }
     if (plan.runtime?.provisionerKind) {
       if (
         !brokerOptions ||
@@ -668,6 +678,7 @@ export async function executeHostedTurn(
         if (parkRegistration)
           registerHostedActionPark(session.managed, undefined);
       }
+      approvalRecoveryDriverStart = Date.now();
       if (authority.action(actionId)?.state === 'requested')
         await endHostedAction(
           session.managed,
@@ -850,6 +861,9 @@ export async function executeHostedTurn(
           session.managed,
           promptId,
           () => session.eventIngests?.get(promptId)?.wake(),
+          ephemeralDeltasEnabled
+            ? ensureHostedPromptDeltaBuffer(session, promptId)
+            : undefined,
         );
         const commit = async (
           type: 'assistant' | 'tool_result',
@@ -949,6 +963,13 @@ export async function executeHostedTurn(
             resumeApproval,
             resumeApproval.plan.approvalOrdinal + 1,
             abort.signal,
+            () => {
+              if (approvalRecoveryDriverStart !== undefined) {
+                session.onApprovalRecoveryStart?.(
+                  Math.max(0, Date.now() - approvalRecoveryDriverStart),
+                );
+              }
+            },
           );
           resumeFromToolResults = parts;
           onResumeReady?.();
@@ -1905,7 +1926,12 @@ export function registerHostedPromptRoute({
               undefined,
               undefined,
               workflowLaunch,
-              { input: promptInput, modelSelection, approvalSelection },
+              {
+                input: promptInput,
+                modelSelection,
+                approvalSelection,
+                ...(eventDelivery ? { eventDelivery: 'ingest' as const } : {}),
+              },
             ),
           (result) => {
             const state = (

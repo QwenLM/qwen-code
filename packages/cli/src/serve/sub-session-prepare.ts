@@ -497,5 +497,20 @@ export function createSubSessionPrepareWorkspaceBindings(timeoutMs?: number) {
         coordinator.handleSessionClosed(workspaceCwd, event.sessionId);
       }
     },
+    bridgeOptions: <T extends { type: string; sessionId: string }>(
+      workspaceCwd: string,
+      isClosed: () => boolean,
+      forwardLifecycle: (event: T) => void,
+    ) => ({
+      onClientDetached: (sessionId: string, clientId: string) =>
+        coordinator.handleClientDetached(workspaceCwd, sessionId, clientId),
+      sessionLifecycle: (event: T): void => {
+        if (event.type === 'registered' && isClosed()) return;
+        if (event.type === 'removed') {
+          coordinator.handleSessionClosed(workspaceCwd, event.sessionId);
+        }
+        forwardLifecycle(event);
+      },
+    }),
   };
 }

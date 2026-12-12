@@ -1532,6 +1532,7 @@ export function createSubSessionLauncher(
   ): Promise<{
     session: BridgeSession;
     assertWorktreeReady(sessionId: string): void;
+    coldRestored: boolean;
   }> => {
     if (sessionId === normalizeSessionIdForLookup(callerSessionId)) {
       throw new Error('A session cannot send a message to itself.');
@@ -1645,7 +1646,8 @@ export function createSubSessionLauncher(
       backgroundClient: true,
       ...metadata,
     });
-    return { session, assertWorktreeReady };
+    const coldRestored = !isLive || !session.attached;
+    return { session, assertWorktreeReady, coldRestored };
   };
 
   const run = async (
@@ -1845,6 +1847,7 @@ export function createSubSessionLauncher(
     const prepareAndQueue = async (): Promise<BridgeSession> => {
       let sub: BridgeSession;
       let assertWorktreeReady: (() => void) | undefined;
+      let coldRestored = false;
       if (followUpSessionId !== undefined) {
         const resumed = await resumeExistingSession(
           bridge,
@@ -1853,6 +1856,7 @@ export function createSubSessionLauncher(
           byPerson,
         );
         sub = resumed.session;
+        coldRestored = resumed.coldRestored;
         assertWorktreeReady = () => resumed.assertWorktreeReady(sub.sessionId);
         // The bridge keys the session by the id it resumed, which can differ
         // in spelling from the one the caller passed.
@@ -2000,7 +2004,7 @@ export function createSubSessionLauncher(
       }
 
       if (
-        !reusing &&
+        (!reusing || coldRestored) &&
         !standalone &&
         !isScheduledTaskRunSource(info) &&
         info.callerSessionId &&

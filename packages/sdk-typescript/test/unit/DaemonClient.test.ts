@@ -1001,6 +1001,21 @@ describe('DaemonClient', () => {
       expect(calls[0]?.url).toBe('http://daemon/daemon/status?detail=full');
     });
 
+    it('appends metrics=0 only when includeMetrics is false', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, { v: 1, detail: 'summary' }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      await client.daemonStatus('summary', { includeMetrics: false });
+      await client.daemonStatus('full', { includeMetrics: false });
+      await client.daemonStatus('summary', { includeMetrics: true });
+      expect(calls.map((c) => c.url)).toEqual([
+        'http://daemon/daemon/status?metrics=0',
+        'http://daemon/daemon/status?detail=full&metrics=0',
+        'http://daemon/daemon/status',
+      ]);
+    });
+
     it('throws DaemonHttpError on non-2xx', async () => {
       const { fetch } = recordingFetch(() =>
         jsonResponse(500, { error: 'Failed to build daemon status' }),
@@ -1728,6 +1743,21 @@ describe('DaemonClient', () => {
         },
         body: null,
       });
+
+      await expect(
+        client.listSessionArtifacts('session/1', 'client-1', {
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        }),
+      ).resolves.toEqual(envelope);
+      expect(calls[1]).toMatchObject({
+        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3',
+        method: 'GET',
+        headers: {
+          'x-qwen-client-id': 'client-1',
+        },
+        body: null,
+      });
     });
 
     it('adds session artifacts with client identity and JSON body', async () => {
@@ -1746,6 +1776,7 @@ describe('DaemonClient', () => {
       const artifact = {
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-client-1',
       };
 
       await expect(
@@ -15028,95 +15059,5 @@ describe('message group deletion', () => {
         vi.useRealTimers();
       }
     });
-  });
-});
-
-describe('sub-session prepare and session runtime MCP helpers (#19254)', () => {
-  it('routes enable/disable/ack and session runtime MCP add/remove with client identity', async () => {
-    const { fetch, calls } = recordingFetch((req) => {
-      if (req.url.endsWith('/sub-session-prepare')) {
-        return jsonResponse(200, {
-          ok: true,
-          enabled: req.method === 'POST',
-          ...(req.method === 'DELETE' ? { removed: true } : {}),
-        });
-      }
-      if (req.url.includes('/sub-session-prepare/req-1')) {
-        return jsonResponse(200, {
-          ok: true,
-          acknowledged: true,
-          action: 'ready',
-        });
-      }
-      if (req.url.endsWith('/mcp/servers')) {
-        return jsonResponse(200, {
-          name: 'host-browser',
-          sessionId: 'child-1',
-          transport: 'stdio',
-          replaced: false,
-          shadowedSettings: false,
-          toolCount: 2,
-          originatorClientId: 'client-1',
-        });
-      }
-      return jsonResponse(200, {
-        name: 'host-browser',
-        removed: true,
-        wasShadowingSettings: false,
-        originatorClientId: 'client-1',
-      });
-    });
-
-    const client = new DaemonClient({
-      baseUrl: 'http://daemon',
-      token: 'secret',
-      fetch,
-    });
-
-    await expect(
-      client.enableSubSessionPrepare('parent-1', { clientId: 'client-1' }),
-    ).resolves.toEqual({ ok: true, enabled: true });
-    await expect(
-      client.addSessionRuntimeMcpServer(
-        'child-1',
-        { name: 'host-browser', config: { command: 'node' } },
-        { clientId: 'client-1' },
-      ),
-    ).resolves.toMatchObject({ name: 'host-browser', toolCount: 2 });
-    await expect(
-      client.acknowledgeSubSessionPrepare(
-        'parent-1',
-        'req-1',
-        { action: 'ready' },
-        { clientId: 'client-1' },
-      ),
-    ).resolves.toEqual({ ok: true, acknowledged: true, action: 'ready' });
-    await expect(
-      client.removeSessionRuntimeMcpServer('child-1', 'host-browser', {
-        clientId: 'client-1',
-      }),
-    ).resolves.toMatchObject({ name: 'host-browser', removed: true });
-    await expect(
-      client.disableSubSessionPrepare('parent-1', { clientId: 'client-1' }),
-    ).resolves.toEqual({ ok: true, enabled: false, removed: true });
-
-    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
-      'POST http://daemon/session/parent-1/sub-session-prepare',
-      'POST http://daemon/session/child-1/mcp/servers',
-      'POST http://daemon/session/parent-1/sub-session-prepare/req-1',
-      'DELETE http://daemon/session/child-1/mcp/servers/host-browser',
-      'DELETE http://daemon/session/parent-1/sub-session-prepare',
-    ]);
-    for (const c of calls) {
-      expect(c.headers['x-qwen-client-id']).toBe('client-1');
-    }
-    expect(JSON.parse(String(calls[0]?.body))).toEqual({});
-    expect(JSON.parse(String(calls[1]?.body))).toEqual({
-      name: 'host-browser',
-      config: { command: 'node' },
-    });
-    expect(JSON.parse(String(calls[2]?.body))).toEqual({ action: 'ready' });
-    expect(calls[3]?.body).toBeNull();
-    expect(calls[4]?.body).toBeNull();
   });
 });

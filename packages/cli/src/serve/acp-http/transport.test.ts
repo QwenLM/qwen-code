@@ -103,10 +103,6 @@ import { CredentialStore } from '../local-control/credentials.js';
 import { tagListener } from '../local-control/listener-identity.js';
 import { parseAllowOriginPatterns } from '../auth.js';
 import {
-  createSubSessionPrepareCoordinator,
-  type SubSessionPrepareCoordinator,
-} from '../sub-session-prepare.js';
-import {
   MAX_TRUST_REASON_LENGTH,
   MAX_VOICE_MODEL_LENGTH,
 } from '../validation-limits.js';
@@ -749,6 +745,9 @@ class FakeBridge {
   lastArtifactListContext:
     | Parameters<HttpAcpBridge['getSessionArtifacts']>[1]
     | undefined;
+  lastArtifactListFilter:
+    | Parameters<HttpAcpBridge['getSessionArtifacts']>[2]
+    | undefined;
   lastRemovedArtifact:
     | {
         sessionId: string;
@@ -759,9 +758,11 @@ class FakeBridge {
   async getSessionArtifacts(
     sessionId: string,
     context: Parameters<HttpAcpBridge['getSessionArtifacts']>[1],
+    filter?: Parameters<HttpAcpBridge['getSessionArtifacts']>[2],
   ) {
     this.lastArtifactListSessionId = sessionId;
     this.lastArtifactListContext = context;
+    this.lastArtifactListFilter = filter;
     return {
       v: 1,
       sessionId,
@@ -839,69 +840,6 @@ class FakeBridge {
       removed: true,
       wasShadowingSettings: false,
       originatorClientId,
-    };
-  }
-  sessionRuntimeMcpAdds: Array<{
-    sessionId: string;
-    name: string;
-    config: Record<string, unknown>;
-    originatorClientId?: string;
-  }> = [];
-  sessionRuntimeMcpRemoves: Array<{
-    sessionId: string;
-    name: string;
-    originatorClientId?: string;
-  }> = [];
-  getSessionOwnerClientId(sessionId: string) {
-    return sessionId === 'sess-1' ? this.spawnClientId : undefined;
-  }
-  publishedControlEvents: Array<{
-    sessionId: string;
-    event: { type: string; data: Record<string, unknown> };
-  }> = [];
-  publishSessionControlEvent(
-    sessionId: string,
-    event: { type: string; data: Record<string, unknown> },
-  ) {
-    this.publishedControlEvents.push({ sessionId, event });
-    return 1;
-  }
-  async addSessionRuntimeMcpServer(
-    sessionId: string,
-    name: string,
-    config: Record<string, unknown>,
-    originatorClientId?: string,
-  ) {
-    this.sessionRuntimeMcpAdds.push({
-      sessionId,
-      name,
-      config,
-      originatorClientId,
-    });
-    return {
-      name,
-      transport: 'stdio' as const,
-      replaced: false,
-      shadowedSettings: false,
-      toolCount: 1,
-      originatorClientId: originatorClientId ?? '',
-    };
-  }
-  async removeSessionRuntimeMcpServer(
-    sessionId: string,
-    name: string,
-    originatorClientId?: string,
-  ) {
-    this.sessionRuntimeMcpRemoves.push({
-      sessionId,
-      name,
-      originatorClientId,
-    });
-    return {
-      name,
-      removed: true as const,
-      wasShadowingSettings: false,
-      originatorClientId: originatorClientId ?? '',
     };
   }
   async runWorkspaceMemoryRemember(request: Record<string, unknown>) {
@@ -1238,7 +1176,6 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
   let base: string;
   let bridge: FakeBridge;
   let acpHandle: AcpHttpHandle | undefined;
-  let subSessionPrepare: SubSessionPrepareCoordinator;
   let previousRuntimeDir: string | undefined;
   let runtimeDir: string;
 
@@ -1290,16 +1227,12 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       },
     });
     const archiveCoordinator = new SessionArchiveCoordinator();
-    subSessionPrepare = createSubSessionPrepareCoordinator({
-      requireActiveOwnerStream: true,
-    });
     acpHandle = mountAcpHttp(app, bridge as unknown as HttpAcpBridge, {
       boundWorkspace,
       workspace: fakeWorkspace,
       enabled: true,
       workspaceRememberLane,
       archiveCoordinator,
-      subSessionPrepare,
       requestedSessionIdAdmission: createRequestedSessionIdAdmission({
         archiveCoordinator,
         getBridges: () => [bridge as unknown as HttpAcpBridge],
@@ -11173,7 +11106,11 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         jsonrpc: '2.0',
         id: 58,
         method: '_qwen/session/artifacts',
-        params: { sessionId: 'sess-1' },
+        params: {
+          sessionId: 'sess-1',
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        },
       });
       const frames = await takeFrames(await streamRes, 2);
       expect(frames[1]).toMatchObject({
@@ -11188,6 +11125,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       expect(bridge.lastArtifactListContext).toEqual({
         clientId: 'client-1',
         fromLoopback: true,
+      });
+      expect(bridge.lastArtifactListFilter).toEqual({
+        turnId: 'turn-1',
+        turnIds: ['turn,2', 'turn-3'],
       });
     });
 
@@ -11215,6 +11156,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
           metadata: { table: 'fact_orders' },
           retention: 'ephemeral',
           clientRetained: false,
+          turnId: 'turn-rpc-1',
           source: 'tool',
           trustedPublisher: true,
           clientId: 'forged-client',
@@ -11235,6 +11177,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
         metadata: { table: 'fact_orders' },
         retention: 'ephemeral',
         clientRetained: false,
+        turnId: 'turn-rpc-1',
       });
       const artifact = bridge.lastAddedArtifact?.artifact as
         | Record<string, unknown>
@@ -12438,219 +12381,6 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       });
       const frames = await takeFrames(await streamRes, 1);
       expect(frames[0]).toMatchObject({ error: { code: -32602 } });
-    });
-
-    it('_qwen/session/mcp/servers/add and remove validate server name and authorize owned sessions', async () => {
-      const connId = await initialize();
-      const streamRes = openStream(connId);
-      await new Promise((r) => setTimeout(r, 30));
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 70,
-        method: 'session/new',
-        params: {},
-      });
-      await new Promise((r) => setTimeout(r, 30));
-      // Invalid server name (whitespace) must be rejected before calling bridge.
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 71,
-        method: '_qwen/session/mcp/servers/add',
-        params: { sessionId: 'sess-1', name: 'a b', config: { command: 'x' } },
-      });
-      // Missing session must be rejected with 404 session_not_found.
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 72,
-        method: '_qwen/session/mcp/servers/add',
-        params: {
-          sessionId: 'missing-sess',
-          name: 'host-browser',
-          config: { command: 'node' },
-        },
-      });
-      // Existing session owned by another connection must be rejected with 403 forbidden_session_client.
-      const otherConnId = await initialize();
-      const otherStreamRes = openStream(otherConnId);
-      await new Promise((r) => setTimeout(r, 30));
-      await post(otherConnId, {
-        jsonrpc: '2.0',
-        id: 720,
-        method: '_qwen/session/mcp/servers/add',
-        params: {
-          sessionId: 'sess-1',
-          name: 'host-browser',
-          config: { command: 'node' },
-        },
-      });
-      // Owned session add + remove succeed.
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 73,
-        method: '_qwen/session/mcp/servers/add',
-        params: {
-          sessionId: 'sess-1',
-          name: 'host-browser',
-          config: { command: 'node' },
-        },
-      });
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 74,
-        method: '_qwen/session/mcp/servers/remove',
-        params: { sessionId: 'sess-1', name: 'host-browser' },
-      });
-      const frames = await takeFrames(await streamRes, 5);
-      const otherFrames = await takeFrames(await otherStreamRes, 1);
-      expect(frames[1]).toMatchObject({
-        id: 71,
-        error: { code: -32602, data: { code: 'invalid_server_name' } },
-      });
-      expect(frames[2]).toMatchObject({
-        id: 72,
-        error: {
-          code: -32602,
-          data: { httpStatus: 404, code: 'session_not_found' },
-        },
-      });
-      expect(otherFrames[0]).toMatchObject({
-        id: 720,
-        error: {
-          code: -32602,
-          data: { httpStatus: 403, code: 'forbidden_session_client' },
-        },
-      });
-      expect(frames[3]).toMatchObject({
-        id: 73,
-        result: { name: 'host-browser', toolCount: 1 },
-      });
-      expect(frames[4]).toMatchObject({
-        id: 74,
-        result: { name: 'host-browser', removed: true },
-      });
-      expect(bridge.sessionRuntimeMcpAdds).toHaveLength(1);
-      expect(bridge.sessionRuntimeMcpAdds[0]?.originatorClientId).toBeTruthy();
-      expect(bridge.sessionRuntimeMcpRemoves).toHaveLength(1);
-      expect(bridge.sessionRuntimeMcpRemoves[0]?.originatorClientId).toBe(
-        bridge.sessionRuntimeMcpAdds[0]?.originatorClientId,
-      );
-    });
-
-    it('_qwen/session/sub_session_prepare enable, ack (unknown 404), and disable work over ACP', async () => {
-      const connId = await initialize();
-      const streamRes = openStream(connId);
-      await new Promise((r) => setTimeout(r, 30));
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 75,
-        method: 'session/new',
-        params: {},
-      });
-      await new Promise((r) => setTimeout(r, 30));
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 76,
-        method: '_qwen/session/sub_session_prepare/enable',
-        params: { sessionId: 'sess-1' },
-      });
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 77,
-        method: '_qwen/session/sub_session_prepare/ack',
-        params: {
-          sessionId: 'sess-1',
-          requestId: 'missing-req',
-          action: 'abort',
-          reason: 'host unavailable',
-        },
-      });
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 78,
-        method: '_qwen/session/sub_session_prepare/disable',
-        params: { sessionId: 'sess-1' },
-      });
-      const frames = await takeFrames(await streamRes, 4);
-      expect(frames[1]).toMatchObject({
-        id: 76,
-        result: { ok: true, enabled: true },
-      });
-      expect(frames[2]).toMatchObject({
-        id: 77,
-        error: { data: { httpStatus: 404 } },
-      });
-      expect(frames[3]).toMatchObject({
-        id: 78,
-        result: { ok: true, enabled: false, removed: true },
-      });
-    });
-
-    it('_qwen/session/sub_session_prepare ack ready settles pending prepare and SSE disconnect cancels it (#19254 R5-16/R5-17)', async () => {
-      const connId = await initialize();
-      const streamRes = openStream(connId);
-      await new Promise((r) => setTimeout(r, 30));
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 79,
-        method: 'session/new',
-        params: {},
-      });
-      await new Promise((r) => setTimeout(r, 30));
-      const sessStream = await openStream(connId, 'sess-1');
-      await new Promise((r) => setTimeout(r, 30));
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 80,
-        method: '_qwen/session/sub_session_prepare/enable',
-        params: { sessionId: 'sess-1' },
-      });
-      const resolvedStream = await streamRes;
-
-      // R5-16: ack action='ready' resolves pending prepare().
-      const pendingReady = subSessionPrepare.prepare({
-        parentBridge: bridge as unknown as HttpAcpBridge,
-        parentWorkspaceCwd: boundWorkspace,
-        parentSessionId: 'sess-1',
-        ownerClientId: bridge.spawnClientId!,
-        childSessionId: 'child-ready',
-        childWorkspaceCwd: boundWorkspace,
-        timeoutMs: 5_000,
-      });
-      const readyEvent = bridge.publishedControlEvents.at(-1)?.event.data as {
-        requestId: string;
-      };
-      expect(readyEvent?.requestId).toBeTruthy();
-      await post(connId, {
-        jsonrpc: '2.0',
-        id: 81,
-        method: '_qwen/session/sub_session_prepare/ack',
-        params: {
-          sessionId: 'sess-1',
-          requestId: readyEvent.requestId,
-          action: 'ready',
-        },
-      });
-      await expect(pendingReady).resolves.toBeUndefined();
-      const ackFrames = await takeFrames(resolvedStream, 3);
-      expect(ackFrames[2]).toMatchObject({
-        id: 81,
-        result: { ok: true, acknowledged: true, action: 'ready' },
-      });
-
-      // R5-17: closing the owning SSE session stream triggers activeStreamDisconnect.
-      const pendingDisconnect = subSessionPrepare.prepare({
-        parentBridge: bridge as unknown as HttpAcpBridge,
-        parentWorkspaceCwd: boundWorkspace,
-        parentSessionId: 'sess-1',
-        ownerClientId: bridge.spawnClientId!,
-        childSessionId: 'child-disc',
-        childWorkspaceCwd: boundWorkspace,
-        timeoutMs: 5_000,
-      });
-      await sessStream.body?.cancel();
-      await expect(pendingDisconnect).rejects.toMatchObject({
-        code: 'prepare_client_disconnected',
-      });
     });
 
     it('_qwen/sessions/delete rejects non-array', async () => {

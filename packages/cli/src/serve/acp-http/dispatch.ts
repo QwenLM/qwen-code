@@ -119,6 +119,7 @@ import {
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionTranscriptSnapshotUnavailableError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
+  normalizeSessionArtifactListFilter,
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
@@ -4439,9 +4440,14 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}session/artifacts`: {
           const sessionId = String(params['sessionId'] ?? '');
           if (!this.requireOwned(conn, sessionId, id)) return;
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: params['turnId'],
+            turnIds: params['turnIds'],
+          });
           const result = await this.bridge.getSessionArtifacts(
             sessionId,
             this.sessionCtx(conn, sessionId, loopback),
+            filter,
           );
           this.replyConn(conn, id, result as unknown);
           return;
