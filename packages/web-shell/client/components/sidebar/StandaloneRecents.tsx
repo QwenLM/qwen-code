@@ -34,6 +34,7 @@ import {
 import { useI18n } from '../../i18n';
 import { DialogShell } from '../dialogs/DialogShell';
 import { SessionRenameDialog } from '../dialogs/SessionRenameDialog';
+import { isSessionTitleSuggestionSupported } from './sessionTitleSuggestion';
 import { Button } from '../ui/button';
 import {
   compareArchivedSessions,
@@ -762,6 +763,15 @@ export function StandaloneRecents({
           busy={busySessionId === renameCandidate.sessionId}
           onChange={setRenameValue}
           onClose={() => setRenameCandidate(undefined)}
+          onSuggestTitle={
+            isSessionTitleSuggestionSupported(workspace.capabilities)
+              ? (signal) =>
+                  workspace.client.suggestStandaloneSessionTitle(
+                    renameCandidate.sessionId,
+                    { signal },
+                  )
+              : undefined
+          }
           onSubmit={(displayName) => {
             void run(renameCandidate.sessionId, async () => {
               await workspace.client.renameStandaloneSession(

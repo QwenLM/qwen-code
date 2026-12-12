@@ -39,6 +39,52 @@ describe('CodeQL workflow failure reporting', () => {
     expect(analysis.with.category).toBe('${{ matrix.category }}');
   });
 
+  it('partitions JavaScript between the primary tree and the Harness tree without breaking category continuity or TRAP caching', () => {
+    const entries = yml.jobs.codeql.strategy.matrix.include;
+    const legNames = entries.map((entry) => entry.name ?? entry.language);
+    expect(new Set(legNames).size).toBe(entries.length);
+
+    const js = entries.filter((entry) => entry.language === 'javascript');
+    expect(js).toHaveLength(2);
+
+    const [primary, harness] = js;
+    // Pin the exact matrix keys on the primary JS leg: `analyze` folds every
+    // matrix key into the default category when `category` is unset, so adding
+    // any key here would fork the primary Security tab category.
+    expect(Object.keys(primary).sort()).toEqual(['language', 'timeout']);
+    expect(typeof primary.timeout).toBe('number');
+    expect(Object.keys(harness).sort()).toEqual([
+      'category',
+      'language',
+      'name',
+      'timeout',
+    ]);
+    expect(harness.name).toBe('harness');
+    expect(harness.category).toBe('harness');
+
+    const init = yml.jobs.codeql.steps.find((step) =>
+      String(step.uses ?? '').startsWith('github/codeql-action/init@'),
+    );
+    const analysis = yml.jobs.codeql.steps.find((step) =>
+      String(step.uses ?? '').startsWith('github/codeql-action/analyze@'),
+    );
+
+    // Evaluate the inline config expression for every matrix entry and verify
+    // the emitted YAML partitions the exact same paths symmetrically.
+    const configExpr = init.with.config;
+    const match = configExpr.match(
+      /^\$\{\{ matrix\.language == 'javascript' && \(matrix\.name == 'harness' && '([^']+)' \|\| '([^']+)'\) \|\| '' \}\}$/,
+    );
+    expect(match).not.toBeNull();
+    const [, harnessConfigYaml, primaryConfigYaml] = match;
+    const splitPaths = ['packages/harness', 'packages/qwen'];
+    expect(parse(primaryConfigYaml)).toEqual({ 'paths-ignore': splitPaths });
+    expect(parse(harnessConfigYaml)).toEqual({ paths: splitPaths });
+
+    expect(init.with['trap-caching']).toBe(false);
+    expect(analysis.with.category).toBe('${{ matrix.category }}');
+  });
+
   it('reports a scheduled scan that was cancelled, not only one that failed', () => {
     // A `timeout-minutes` overrun reports `cancelled`: `failure()` alone
     // missed 57 of 59 dead nightlies (#13249).
