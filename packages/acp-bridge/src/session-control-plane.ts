@@ -2547,7 +2547,7 @@ function inlineAttachmentBlockBytes(
   return total;
 }
 
-const DEFAULT_MAX_SESSIONS = 32;
+const DEFAULT_MAX_SESSIONS = 128;
 // Keep in sync with CLI serve/server.ts and SDK DaemonClient.ts.
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const CHAT_RECORD_UUID_RE =
@@ -2663,7 +2663,7 @@ export function createSessionControlPlane(
     opts.delegateReadTextFileToClient ?? true;
   const stagingEnabled = opts.stageLargeSameHostWrites === true;
   const staging = createSameHostStagingManager(stagingEnabled);
-  // `undefined` → default 32 (intentionally tight to avoid resource cliffs).
+  // `undefined` → default 128 (see `ServeOptions.maxSessions` for sizing).
   // `0` → explicitly unlimited (operator opt-out).
   // `Infinity` → unlimited (programmatic opt-out — accepted as a
   //              long-standing alias since the cap check is `>= max`).
@@ -15420,17 +15420,22 @@ export function createSessionControlPlane(
       );
     },
 
-    async getWorkspaceHooksStatus() {
+    async getWorkspaceHooksStatus(options?: { includeHealth?: boolean }) {
       return requestWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
+        options,
       );
     },
 
-    async getSessionHooksStatus(sessionId) {
+    async getSessionHooksStatus(
+      sessionId,
+      options?: { includeHealth?: boolean },
+    ) {
       return requestSessionStatus(
         sessionId,
         SERVE_STATUS_EXT_METHODS.sessionHooks,
+        options,
       );
     },
 

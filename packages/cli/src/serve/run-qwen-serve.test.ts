@@ -5899,7 +5899,7 @@ describe('serve.maxSessions boot resolution', () => {
   });
 
   it('keeps the built-in default for an invalid setting', async () => {
-    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(32);
+    await expect(bootAndAdvertise(undefined, -1)).resolves.toBe(128);
   });
 });
 

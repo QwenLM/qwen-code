@@ -1465,7 +1465,9 @@ interface FakeBridgeOpts {
   workspaceProvidersImpl?: () => Promise<ServeWorkspaceProvidersStatus>;
   workspaceEnvImpl?: () => Promise<ServeWorkspaceEnvStatus>;
   workspacePreflightImpl?: () => Promise<ServeWorkspacePreflightStatus>;
-  workspaceHooksImpl?: () => Promise<ServeWorkspaceHooksStatus>;
+  workspaceHooksImpl?: (options?: {
+    includeHealth?: boolean;
+  }) => Promise<ServeWorkspaceHooksStatus>;
   workspaceExtensionsImpl?: () => Promise<ServeWorkspaceExtensionsStatus>;
   sessionContextImpl?: (
     sessionId: string,
@@ -3080,9 +3082,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       workspacePreflightCalls += 1;
       return workspacePreflightImpl();
     },
-    async getWorkspaceHooksStatus() {
+    async getWorkspaceHooksStatus(options?: { includeHealth?: boolean }) {
       workspaceHooksCalls += 1;
-      return workspaceHooksImpl();
+      return workspaceHooksImpl(options);
     },
     async getWorkspaceExtensionsStatus() {
       workspaceExtensionsCalls += 1;
@@ -3577,7 +3579,11 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
     isChannelLive() {
       return false;
     },
-    async queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T> {
+    async queryWorkspaceStatus<T>(
+      method: string,
+      idle: () => T,
+      params?: Record<string, unknown>,
+    ): Promise<T> {
       // Dispatch based on method to mirror ACP child routing.
       if (method === 'qwen/status/workspace/mcp') {
         workspaceMcpCalls += 1;
@@ -3597,7 +3603,9 @@ function fakeBridge(opts: FakeBridgeOpts = {}): FakeBridge {
       }
       if (method === 'qwen/status/workspace/hooks') {
         workspaceHooksCalls += 1;
-        return workspaceHooksImpl() as Promise<T>;
+        return workspaceHooksImpl(
+          params as { includeHealth?: boolean } | undefined,
+        ) as Promise<T>;
       }
       if (method === 'qwen/status/workspace/extensions') {
         workspaceExtensionsCalls += 1;
@@ -8250,14 +8258,19 @@ describe('createServeApp', () => {
           },
         },
       };
-      const bridge = fakeBridge({ workspaceHooksImpl: async () => hooks });
+      const bridge = fakeBridge({
+        workspaceHooksImpl: async (options) => {
+          expect(options).toEqual({ includeHealth: true });
+          return hooks;
+        },
+      });
       const app = createServeApp(
         { ...baseOpts, workspace: WS_BOUND },
         undefined,
         { bridge },
       );
       const res = await request(app)
-        .get('/workspace/hooks')
+        .get('/workspace/hooks?includeHealth=true')
         .set('Host', `127.0.0.1:${baseOpts.port}`);
 
       expect(res.status).toBe(200);

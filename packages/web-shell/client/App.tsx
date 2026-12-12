@@ -27048,6 +27048,7 @@ export function App({
     openable: headerPrOpenable,
   } = useHeaderPrSession({
     summary: currentSessionSummary,
+    autofixPr: autofixPrContextValue,
     sessionId: connection.sessionId,
     hasActivePrompt: sessionHasActivePrompt,
     mainView,
