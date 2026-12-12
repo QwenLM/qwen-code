@@ -121,9 +121,10 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
   - `process.on('exit')` 清理钩子仅在存在存活 worker 时挂载，全部退出后立即注销。
 - **零孤儿进程保证**：
   - 正常退出时父进程发送 `{"id": 0, "op": "shutdown", "force": true}` 并关闭 `stdin`。
-  - 父进程异常崩溃或被 `SIGKILL` 时，操作系统自动关闭子进程 `stdin`（EOF）与 `stdout`（`BrokenPipe`）：读循环遇 EOF 退出，`FrameSink` 遇 `BrokenPipe` 触发 `cancel_all()`，所有工作线程快速汇合退出，不残留孤儿进程。
+  - 父进程异常崩溃或被 `SIGKILL` 时，操作系统自动关闭子进程 `stdin`（EOF）与 `stdout`（`BrokenPipe`）：未伴随 `shutdown` 帧的意外 `stdin` EOF 会与 `FrameSink` 的 `BrokenPipe` 一同立即触发 `cancel_all()`，中止所有排队与在途任务并快速汇合退出，不白烧 CPU 也不残留孤儿进程。
 - **单请求超时、卡死探测、崩溃排空与指数退避**：
-  - 每条在途请求配有独立不活动超时定时器（收到 `chunk` 帧即重置）。超时后立即向调用方返回 `fallback: 'timeout'`、发送 `cancel` 帧，并发起 `ping` 存活探测（`1.5 s` 超时）：收到 `pong` 则继续复用健康 worker；漏回 `pong` 则判定 worker 卡死，执行 `SIGTERM` → `200 ms` → `SIGKILL` 强杀并计入崩溃退避。
+  - 每条在途请求配有独立不活动超时定时器（收到 `chunk` 帧即重置）。请求执行超时后立即向调用方返回 `fallback: 'timeout'`、发送 `cancel` 帧，并发起 `ping` 存活探测（`1.5 s` 超时）：收到 `pong` 则继续复用健康 worker；漏回 `pong` 则判定 worker 卡死，执行 `SIGTERM` → `200 ms` → `SIGKILL` 强杀并计入崩溃退避。上层调用方严格区分执行超时 `'timeout'`（直接按超时语义结算，不叠加第二次 30 秒 one-shot 等待）与握手超时 `'handshake_timeout'`（尚未扫描目标，安全落回 one-shot）。
+  - 发帧前守卫在客户端提前拦截超长请求（`> 16 MiB`，远低于 Rust 侧 `32 MiB` 行上限，直接回 `'request_too_large'`）与孤立 UTF-16 代理对（Rust 严格 JSON 解析器会拒绝，直接回 `'unsupported'`），避免边缘输入误杀健康 worker；意外的 `id: 0` 协议错误帧与 `chunk` 后接 `ok` 的畸形序列快速判为 `'protocol_error'`；握手前 `exit 126/127` 直接标为永久失败不进入崩溃重试循环。
   - worker 异常退出或破坏协议时，立即将所有在途请求排空为 `fallback`，各调用方透明自动回落 one-shot 完成请求；带 `onResult` 回调的流式调用方仅把尚未交付的 key 回放给 one-shot，杜绝重复回调。
   - 连续崩溃按指数退避（`1 s → 2 s → 4 s → ... → 60 s`），退避窗口内直走 one-shot 不重启 worker，防止崩溃风暴；健康完成请求后立即清零退避计数。
 
@@ -156,7 +157,13 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 - **Rust 单元测试（`cargo test --release --frozen`）**：覆盖协议帧解析、`ready`/`ping`/`shutdown`、非法与超长请求恢复、多字节 UTF-8 跨写入切分安全、`> 256 KiB` 自动分片升级、预取消 sink 终结帧、公平 `ThreadBudget` 借还与全部 7 个 op 对 one-shot 的逐字节 parity。
 - **跨目标类型检查**：`cargo check --target x86_64-pc-windows-msvc`（开启 `-D warnings`）。
 - **CI 一致性电池**：`.github/scripts/verify-session-scan-helper-parity.cjs` 验证提交件与重建件在 `worker` 握手、`ping`/`pong`、`scan-catalog` 逐字节输出以及 `shutdown_ack` 上完全一致。
-- **TypeScript 真实子进程集成测试（`session-scanner-worker.test.ts`）**：覆盖乱序多路复用、`AbortSignal` 取消传播、在途崩溃自动回退 one-shot、连续崩溃指数退避与恢复、卡死 `ping` 探测强杀、旧版 exit-2 降级、空闲自动回收与懒重启、父进程 `SIGKILL` 触发 `stdin EOF` 零孤儿退出、5 分钟空闲超时下 CLI `.unref()` 零挂起退出、顶层 `await shutdownSessionScannerWorkers()` 正常结算、禁用环境变量兼容以及全部 7 个 op 100% 输出 parity。
+- **TypeScript 真实子进程集成测试（`session-scanner-worker.test.ts`、`session-scanner-worker.adversarial.test.ts`）**：覆盖乱序多路复用、并发上限、`AbortSignal` 取消传播、在途崩溃自动回退 one-shot、连续崩溃指数退避与恢复、卡死 `ping` 探测强杀、旧版 exit-2 与永久 exit-126/127 识别、握手超时回退、超长请求发帧前拦截、`id: 0` 协议错误快速失败、`chunk` 后接 `ok` 畸形帧拒绝、孤立 UTF-16 代理对旁路、流式部分崩溃 `onResult` 不重复回放、空闲自动回收与懒重启、父进程 `SIGKILL` 触发 `stdin EOF` 零孤儿退出、5 分钟空闲超时下 CLI `.unref()` 零挂起退出、顶层 `await shutdownSessionScannerWorkers()` 正常结算、禁用环境变量兼容以及全部 7 个 op 100% 输出 parity。
+
+### 真实 Daemon 集成验证
+
+`integration-tests/cli/qwen-serve-session-scan-worker.test.ts` 以隔离存储驱动真实 `qwen serve` 进程走 HTTP，并对真实进程树断言：8 路多工作区并发突发期间复用同一 worker、关闭 worker 的对照 daemon 返回逐字段一致的行且零 worker 进程、存活 worker 被 `SIGKILL` 后由 one-shot 承接冷工作区 listing、退避窗口过后以新 pid 懒重启，以及 daemon 优雅退出与被 `SIGKILL` 两条路径均零孤儿 worker。
+
+**实测范围说明**：对已扫描过的工作区重复请求 listing 会由 daemon 的 metadata/快照路径承接，完全不触发原生扫描。该结论由「不杀 worker」的对照臂采样 worker 的 `/proc` CPU 时间确立：追加新转录（甚至 40 个新会话）后 CPU 增量为 0。因此常驻 worker 的收益作用于**冷原生扫描**（工作区首次 listing、真正到达扫描器的目录刷新、提示词时间与前缀校验等），而非每一次 HTTP listing；崩溃恢复也据此针对目录仍为冷态的工作区取证。
 
 ### 同机交错 A/B 实测基准
 
@@ -173,4 +180,4 @@ Worker 启动后立刻发出唯一一条 `ready` 帧：
 
 ### Vendored 二进制同步说明
 
-本机（x64 Linux）已重编并同步 `x64-linux` 与 `riscv64-linux` 两枚二进制（源码生产前缀摘要 `63f770672f39`）；`arm64-linux` 与 `arm64-darwin` 缺少本地交叉链接器，需由 `Verify Session Scan helper` CI 车道产物取回同步。
+本机（x64 Linux）已重编并同步 `x64-linux` 与 `riscv64-linux` 两枚二进制（源码生产前缀摘要 `cf30ea72dd89`）；`arm64-linux` 与 `arm64-darwin` 缺少本地交叉链接器，需由 `Verify Session Scan helper` CI 车道产物取回同步。

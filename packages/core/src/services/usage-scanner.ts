@@ -1694,7 +1694,11 @@ export async function aggregateTokenUsageMonthWithRust(
       recordSessionScannerOutcome(binary, 'healthy');
       return null;
     }
-    // Worker unavailable / busy / timed out / crashed: fall back to one-shot.
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
   }
 
   return new Promise<RustTokenLedgerResult | null>((resolve) => {

@@ -31,6 +31,7 @@ const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
 const KILL_GRACE_MS = 200;
 const MAX_EMPTY_FRAMES = 1024;
 const MAX_WORKER_FRAME_CHARS = 96 * 1024 * 1024;
+const DEFAULT_MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const MAX_WORKERS_BY_BINARY = 16;
 
 const PERMANENT_SPAWN_ERROR_CODES = new Set([
@@ -40,9 +41,28 @@ const PERMANENT_SPAWN_ERROR_CODES = new Set([
   'EPERM',
 ]);
 
+function hasLoneSurrogate(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        i += 1;
+        continue;
+      }
+      return true;
+    }
+    if (code >= 0xdc00 && code <= 0xdfff) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export interface SessionScannerWorkerConfig {
   readonly idleTimeoutMs?: number;
   readonly maxInFlight?: number;
+  readonly maxRequestBytes?: number;
   readonly handshakeTimeoutMs?: number;
   readonly livenessPingTimeoutMs?: number;
   readonly baseBackoffMs?: number;
@@ -68,8 +88,10 @@ export type SessionScannerWorkerFallbackReason =
   | 'unsupported'
   | 'backoff'
   | 'concurrency_limit'
+  | 'request_too_large'
   | 'spawn_error'
   | 'permanent_spawn_error'
+  | 'handshake_timeout'
   | 'worker_exited'
   | 'protocol_error'
   | 'timeout'
@@ -107,6 +129,7 @@ export interface SessionScannerWorkerStats {
 interface ResolvedConfig {
   idleTimeoutMs: number;
   maxInFlight: number;
+  maxRequestBytes: number;
   handshakeTimeoutMs: number;
   livenessPingTimeoutMs: number;
   baseBackoffMs: number;
@@ -121,6 +144,7 @@ function resolveConfig(override?: SessionScannerWorkerConfig): ResolvedConfig {
       override?.idleTimeoutMs ?? SESSION_SCANNER_WORKER_DEFAULT_IDLE_TIMEOUT_MS,
     maxInFlight:
       override?.maxInFlight ?? SESSION_SCANNER_WORKER_DEFAULT_MAX_IN_FLIGHT,
+    maxRequestBytes: override?.maxRequestBytes ?? DEFAULT_MAX_REQUEST_BYTES,
     handshakeTimeoutMs:
       override?.handshakeTimeoutMs ?? DEFAULT_HANDSHAKE_TIMEOUT_MS,
     livenessPingTimeoutMs:
@@ -322,7 +346,9 @@ class PersistentScannerWorker {
   private idleTimer: ReturnType<typeof setTimeout> | undefined;
   private livenessPingId: number | undefined;
   private livenessPingTimer: ReturnType<typeof setTimeout> | undefined;
-  private cancelPendingHandshake: (() => void) | undefined;
+  private cancelPendingHandshake:
+    | ((reason: SessionScannerWorkerFallbackReason) => void)
+    | undefined;
   private intentionalStop = false;
   private lastStartFailureReason: SessionScannerWorkerFallbackReason =
     'spawn_error';
@@ -360,6 +386,12 @@ class PersistentScannerWorker {
     if (this.unsupported) {
       return { kind: 'fallback', reason: 'unsupported' };
     }
+    if (
+      request.args.some(hasLoneSurrogate) ||
+      (request.stdin !== undefined && hasLoneSurrogate(request.stdin))
+    ) {
+      return { kind: 'fallback', reason: 'unsupported' };
+    }
     const cfg = this.config();
     if (!this.ready && Date.now() < this.restartBlockedUntil) {
       return { kind: 'fallback', reason: 'backoff' };
@@ -393,11 +425,23 @@ class PersistentScannerWorker {
       return { kind: 'fallback', reason: 'worker_exited' };
     }
 
-    this.clearIdleTimer();
     const id = this.allocateId();
+    const stream = request.stream === true || request.onChunk !== undefined;
+    const frame =
+      JSON.stringify({
+        id,
+        op: request.op,
+        args: request.args,
+        ...(request.stdin ? { stdin: request.stdin } : {}),
+        ...(stream ? { stream: true } : {}),
+      }) + '\n';
+    if (Buffer.byteLength(frame, 'utf8') > cfg.maxRequestBytes) {
+      return { kind: 'fallback', reason: 'request_too_large' };
+    }
+
+    this.clearIdleTimer();
     const timeoutMs = request.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const maxOutputBytes = request.maxOutputBytes ?? Number.MAX_SAFE_INTEGER;
-    const stream = request.stream === true || request.onChunk !== undefined;
 
     return new Promise<SessionScannerWorkerResult>((resolve) => {
       const entry: PendingRequest = {
@@ -424,15 +468,6 @@ class PersistentScannerWorker {
       this.inFlight.set(id, entry);
       setChildRefState(child, true);
       this.armRequestTimer(entry);
-
-      const frame =
-        JSON.stringify({
-          id,
-          op: request.op,
-          args: request.args,
-          ...(request.stdin ? { stdin: request.stdin } : {}),
-          ...(stream ? { stream: true } : {}),
-        }) + '\n';
 
       if (!this.writeToChild(child, frame)) {
         this.failWorker(child, 'worker_exited', true);
@@ -522,18 +557,18 @@ class PersistentScannerWorker {
         }
         resolveHandshake(ok);
       };
-      this.cancelPendingHandshake = () => {
-        this.lastStartFailureReason = 'worker_exited';
+      this.cancelPendingHandshake = (reason) => {
+        this.lastStartFailureReason = reason;
         finishHandshake(false);
       };
 
       const handshakeTimer = setTimeout(() => {
         if (handshakeDone) return;
-        this.lastStartFailureReason = 'timeout';
+        this.lastStartFailureReason = 'handshake_timeout';
         debugLogger.warn(
           `Persistent session-scan worker ${this.binaryPath} failed to emit ready frame within ${cfg.handshakeTimeoutMs}ms.`,
         );
-        this.failWorker(child, 'timeout', true);
+        this.failWorker(child, 'handshake_timeout', true);
         finishHandshake(false);
       }, cfg.handshakeTimeoutMs);
       handshakeTimer.unref?.();
@@ -674,8 +709,9 @@ class PersistentScannerWorker {
       child.once('error', (err: NodeJS.ErrnoException) => {
         if (this.child !== child) return;
         this.recordSpawnError(err.code);
-        this.cleanupDeadChild(child, this.lastStartFailureReason);
+        const failureReason = this.lastStartFailureReason;
         finishHandshake(false);
+        this.cleanupDeadChild(child, failureReason);
       });
 
       child.once('close', (code, signal) => {
@@ -687,6 +723,12 @@ class PersistentScannerWorker {
             debugLogger.debug(
               `Session-scan helper ${this.binaryPath} does not support persistent worker mode (exit 2); falling back to one-shot.`,
             );
+          } else if ((code === 126 || code === 127) && !this.intentionalStop) {
+            this.unsupported = true;
+            this.lastStartFailureReason = 'permanent_spawn_error';
+            debugLogger.warn(
+              `Persistent session-scan worker ${this.binaryPath} failed permanently (exit ${code}); disabling worker for this binary.`,
+            );
           } else if (!this.intentionalStop) {
             this.recordCrash();
             this.lastStartFailureReason = 'worker_exited';
@@ -695,8 +737,9 @@ class PersistentScannerWorker {
               `Persistent session-scan worker exited before ready (code=${code}, signal=${signal})${stderrText ? `: ${stderrText}` : ''}.`,
             );
           }
-          this.cleanupDeadChild(child, this.lastStartFailureReason);
+          const failureReason = this.lastStartFailureReason;
           finishHandshake(false);
+          this.cleanupDeadChild(child, failureReason);
           return;
         }
 
@@ -725,6 +768,13 @@ class PersistentScannerWorker {
       return;
     }
     if (type === 'shutdown_ack') {
+      return;
+    }
+    if (id === 0 && type === 'error') {
+      debugLogger.warn(
+        `Persistent session-scan worker ${this.binaryPath} reported protocol-level error: ${String(frame['message'] ?? 'unknown')}`,
+      );
+      this.failWorker(child, 'protocol_error', true);
       return;
     }
 
@@ -760,7 +810,11 @@ class PersistentScannerWorker {
 
     if (type === 'ok') {
       const stdout = frame['stdout'];
-      if (typeof stdout !== 'string') {
+      if (
+        typeof stdout !== 'string' ||
+        entry.chunks.length > 0 ||
+        entry.collectedBytes > 0
+      ) {
         this.failWorker(child, 'protocol_error', true);
         return;
       }
@@ -981,7 +1035,7 @@ class PersistentScannerWorker {
     this.ready = false;
     this.clearIdleTimer();
     this.clearLivenessPing();
-    this.cancelPendingHandshake?.();
+    this.cancelPendingHandshake?.(reason);
     const pendingIds = [...this.inFlight.keys()];
     for (const id of pendingIds) {
       this.settleInFlight(id, { kind: 'fallback', reason });
@@ -1026,7 +1080,7 @@ class PersistentScannerWorker {
     this.intentionalStop = true;
     this.child = undefined;
     this.ready = false;
-    this.cancelPendingHandshake?.();
+    this.cancelPendingHandshake?.('worker_exited');
     const pendingIds = [...this.inFlight.keys()];
     for (const id of pendingIds) {
       this.settleInFlight(id, { kind: 'fallback', reason: 'worker_exited' });
@@ -1052,7 +1106,7 @@ class PersistentScannerWorker {
     this.intentionalStop = true;
     this.child = undefined;
     this.ready = false;
-    this.cancelPendingHandshake?.();
+    this.cancelPendingHandshake?.('worker_exited');
 
     const pendingIds = [...this.inFlight.keys()];
     for (const id of pendingIds) {

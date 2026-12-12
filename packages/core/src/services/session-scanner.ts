@@ -696,7 +696,11 @@ async function runSessionScanner(
       attempt.settle('unclassified', String(workerResult.exitCode));
       return undefined;
     }
-    // Worker unavailable / busy / timed out / crashed: fall through to one-shot.
+    if (workerResult.reason === 'timeout') {
+      attempt.settle('transient', 'worker-timeout');
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall through to one-shot.
     signal?.throwIfAborted();
   }
 
@@ -1225,6 +1229,8 @@ export async function verifyTranscriptPrefixWithRust(
       throw options.signal?.reason;
     } else if (workerResult.kind === 'error') {
       consecutiveSigkillCounts.delete(binary);
+      usedWorkerTerminalResult = true;
+    } else if (workerResult.reason === 'timeout') {
       usedWorkerTerminalResult = true;
     }
   }

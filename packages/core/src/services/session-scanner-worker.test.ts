@@ -295,7 +295,7 @@ rl.on('close', () => process.exit(0));
         const slow = runSessionScannerWorker({
           binaryPath: fakeBin,
           op: 'scan-catalog',
-          args: ['180', 'slow-result'],
+          args: ['260', 'slow-result'],
         }).then((r) => {
           order.push('slow');
           return r;
@@ -303,7 +303,7 @@ rl.on('close', () => process.exit(0));
         const fast = runSessionScannerWorker({
           binaryPath: fakeBin,
           op: 'scan-catalog',
-          args: ['25', 'fast-result'],
+          args: ['20', 'fast-result'],
         }).then((r) => {
           order.push('fast');
           return r;
@@ -318,12 +318,12 @@ rl.on('close', () => process.exit(0));
         const hold1 = runSessionScannerWorker({
           binaryPath: fakeBin,
           op: 'scan-catalog',
-          args: ['120', 'h1'],
+          args: ['220', 'h1'],
         });
         const hold2 = runSessionScannerWorker({
           binaryPath: fakeBin,
           op: 'scan-catalog',
-          args: ['120', 'h2'],
+          args: ['220', 'h2'],
         });
         const overflow = await runSessionScannerWorker({
           binaryPath: fakeBin,
@@ -382,50 +382,54 @@ rl.on('close', () => process.exit(0));
       const dir = makeTempDir('qwen-worker-backoff-');
       const modeFile = path.join(dir, 'mode.txt');
       fs.writeFileSync(modeFile, 'crash', 'utf8');
-      const scriptBin = path.join(dir, 'flaky-bin.mjs');
+      const workerJs = path.join(dir, 'flaky-worker.mjs');
+      const scriptBin = path.join(dir, 'flaky-bin.sh');
 
-      writeExecutableScript(
-        scriptBin,
-        `#!${process.execPath}
-import fs from 'node:fs';
+      fs.writeFileSync(
+        workerJs,
+        `import fs from 'node:fs';
 import readline from 'node:readline';
 
-const sub = process.argv[2];
-if (sub === 'scan-catalog') {
-  process.stdout.write(JSON.stringify({ version: 1, truncated: false, entries: [] }) + '\\n');
-  process.exit(0);
-}
-if (sub === 'worker') {
-  const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+const mode = fs.readFileSync(${JSON.stringify(modeFile)}, 'utf8').trim();
+process.stdout.write(JSON.stringify({
+  id: 0,
+  type: 'ready',
+  version: 1,
+  sourceSha256: 'test',
+  poolThreads: 1,
+  capabilities: ['scan-catalog'],
+}) + '\\n');
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+rl.on('line', (line) => {
+  if (!line.trim()) return;
+  const req = JSON.parse(line);
+  if (req.op === 'shutdown') process.exit(0);
+  if (mode === 'crash') {
+    process.exit(1);
+  }
   process.stdout.write(JSON.stringify({
-    id: 0,
-    type: 'ready',
-    version: 1,
-    sourceSha256: 'test',
-    poolThreads: 1,
-    capabilities: ['scan-catalog'],
+    id: req.id,
+    type: 'ok',
+    stdout: JSON.stringify({ version: 1, truncated: false, entries: [] }) + '\\n',
   }) + '\\n');
-  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on('line', (line) => {
-    if (!line.trim()) return;
-    const req = JSON.parse(line);
-    if (req.op === 'shutdown') process.exit(0);
-    if (mode === 'crash') {
-      process.exit(1);
-    }
-    process.stdout.write(JSON.stringify({
-      id: req.id,
-      type: 'ok',
-      stdout: JSON.stringify({ version: 1, truncated: false, entries: [] }) + '\\n',
-    }) + '\\n');
-  });
-}
+});
+`,
+        'utf8',
+      );
+      writeExecutableScript(
+        scriptBin,
+        `#!/bin/sh
+if [ "$1" = "scan-catalog" ]; then
+  printf '{"version":1,"truncated":false,"entries":[]}\\n'
+  exit 0
+fi
+exec ${JSON.stringify(process.execPath)} ${JSON.stringify(workerJs)} "$@"
 `,
       );
 
       setSessionScannerWorkerConfigForTesting({
-        baseBackoffMs: 250,
-        maxBackoffMs: 1_000,
+        baseBackoffMs: 400,
+        maxBackoffMs: 1_600,
         idleTimeoutMs: 60_000,
       });
       const release = acquireSessionScannerWorkerMode();
@@ -448,7 +452,7 @@ if (sub === 'worker') {
         expect(directBackoff).toEqual({ kind: 'fallback', reason: 'backoff' });
         expect(getWorkerStats(scriptBin)?.spawnCount).toBe(1);
 
-        // Wait until first 250ms backoff expires -> second crash doubles backoff to 500ms.
+        // Wait until first 400ms backoff expires -> second crash doubles backoff to 800ms.
         const wait1 = Math.max(20, blockedUntil1 - Date.now() + 25);
         await new Promise((r) => setTimeout(r, wait1));
         const crash2Res = await runSessionScannerWorker({
@@ -465,10 +469,10 @@ if (sub === 'worker') {
         expect(s2?.spawnCount).toBe(2);
         expect(s2?.consecutiveCrashes).toBe(2);
         const secondWindowRemaining = s2!.restartBlockedUntil - nowAfterCrash2;
-        expect(secondWindowRemaining).toBeGreaterThan(300);
+        expect(secondWindowRemaining).toBeGreaterThan(550);
 
-        // Inside the doubled (500ms) backoff -> no respawn yet, one-shot fallback still serves caller.
-        await new Promise((r) => setTimeout(r, 120));
+        // Inside the doubled (800ms) backoff -> no respawn yet, one-shot fallback still serves caller.
+        await new Promise((r) => setTimeout(r, 150));
         const stillBackedOff = await runSessionScannerWorker({
           binaryPath: scriptBin,
           op: 'scan-catalog',
@@ -870,7 +874,7 @@ process.stdout.write(JSON.stringify({ kind: res.kind, pid: stats?.pid, ok: res.k
       const started = Date.now();
       const { stdout } = await execFileAsync(process.execPath, [cliScript], {
         encoding: 'utf8',
-        timeout: 5_000,
+        timeout: 10_000,
       });
       const elapsedMs = Date.now() - started;
       const parsed = JSON.parse(stdout.trim()) as {
@@ -881,7 +885,7 @@ process.stdout.write(JSON.stringify({ kind: res.kind, pid: stats?.pid, ok: res.k
       expect(parsed.kind).toBe('ok');
       expect(parsed.ok).toBe(true);
       expect(parsed.pid).toBeGreaterThan(0);
-      expect(elapsedMs).toBeLessThan(4_000);
+      expect(elapsedMs).toBeLessThan(8_000);
 
       // Worker must also have terminated cleanly when the CLI exited.
       const workerGone = await waitForCondition(

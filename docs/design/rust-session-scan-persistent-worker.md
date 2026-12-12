@@ -201,16 +201,28 @@ Every accepted task `id >= 1` produces **exactly one** terminal frame (`ok`,
   - On normal exit, the parent sends `{"id": 0, "op": "shutdown", "force": true}`
     and closes `stdin`.
   - On parent crash / `SIGKILL`, the OS closes `stdin` (EOF) and `stdout`
-    (`BrokenPipe`). The worker reader loop exits on EOF, `FrameSink` triggers
-    `cancel_all()` on `BrokenPipe`, all worker threads join, and the helper
-    process exits cleanly.
+    (`BrokenPipe`). Unexpected `stdin` EOF without a preceding `shutdown` frame
+    immediately triggers `cancel_all()` (in addition to `FrameSink`'s
+    `BrokenPipe` cancellation), draining all worker threads and exiting cleanly
+    without burning CPU on queued work or leaving orphan processes.
 - **Request timeout, liveness ping, crash draining, and exponential backoff**:
   - Each in-flight request carries an inactivity timer (reset on every `chunk`
-    frame). On timeout, the client immediately returns `fallback: 'timeout'`,
-    sends a `cancel` frame, and probes worker health with a `ping` frame
-    (`1.5 s` timeout). Healthy workers stay alive; hung workers that miss
-    `pong` are killed (`SIGTERM` → `200 ms` → `SIGKILL`), drained, and placed
-    in crash backoff.
+    frame). On request execution timeout, the client immediately returns
+    `fallback: 'timeout'`, sends a `cancel` frame, and probes worker health
+    with a `ping` frame (`1.5 s` timeout). Healthy workers stay alive; hung
+    workers that miss `pong` are killed (`SIGTERM` → `200 ms` → `SIGKILL`),
+    drained, and placed in crash backoff. Upper-layer callers distinguish
+    execution `'timeout'` (settle directly without stacking a second 30 s
+    one-shot wait) from `'handshake_timeout'` (which safely falls back to
+    one-shot).
+  - Pre-send request guards intercept oversized frames (`> 16 MiB`, well below
+    the Rust `32 MiB` line limit, returning `'request_too_large'`) and lone
+    UTF-16 surrogates (which Rust's strict JSON string parser rejects, returning
+    `'unsupported'`) client-side so healthy workers are never killed by edge
+    inputs. Unexpected `id: 0` protocol errors and malformed `chunk`-then-`ok`
+    sequences fail fast with `'protocol_error'`, and permanent exit codes
+    `126`/`127` before `ready` mark the binary permanently unsupported without
+    crash-retry loops.
   - When a worker crashes or violates protocol, every in-flight request is
     immediately settled as `fallback`, allowing callers to complete seamlessly
     via one-shot. Streaming callers with `onResult` callbacks only replay
@@ -264,13 +276,38 @@ read-side state into native memory without changing the transport layer:
 - **CI parity battery**: `.github/scripts/verify-session-scan-helper-parity.cjs`
   verifies `worker` handshake, `ping`/`pong`, `scan-catalog` byte-for-byte
   parity, and `shutdown_ack` across committed and rebuilt binaries.
-- **TypeScript real-subprocess suite (`session-scanner-worker.test.ts`)**:
-  out-of-order multiplexing, `AbortSignal` cancel propagation, mid-flight crash
+- **TypeScript real-subprocess suites (`session-scanner-worker.test.ts`,
+  `session-scanner-worker.adversarial.test.ts`)**: out-of-order multiplexing,
+  concurrency limits, `AbortSignal` cancel propagation, mid-flight crash
   one-shot fallback, exponential crash backoff & recovery, hung-worker ping
-  kill, legacy exit-2 unsupported detection, idle auto-reap & lazy respawn,
-  parent `SIGKILL` stdin-EOF zero-orphan exit, CLI `.unref()` non-hanging exit
-  with a 5-minute idle timeout, top-level `await shutdownSessionScannerWorkers()`
-  settlement, disable env vars, and 100% output parity across all 7 ops.
+  kill, legacy exit-2 and permanent exit-126/127 detection, handshake timeout
+  fallback, oversized request pre-send fallback, `id: 0` protocol error
+  fail-fast, malformed `chunk`-then-`ok` rejection, lone UTF-16 surrogate
+  bypass, mid-batch streaming `onResult` replay without duplicates, idle
+  auto-reap & lazy respawn, parent `SIGKILL` stdin-EOF zero-orphan exit, CLI
+  `.unref()` non-hanging exit with a 5-minute idle timeout, top-level
+  `await shutdownSessionScannerWorkers()` settlement, disable env vars, and
+  100% output parity across all 7 ops.
+
+### Real-Daemon Integration Verification
+
+`integration-tests/cli/qwen-serve-session-scan-worker.test.ts` drives actual
+`qwen serve` processes over HTTP with isolated storage and asserts on the real
+process tree: one worker reused across an 8-way multi-workspace burst, a
+worker-disabled control daemon returning identical rows with zero worker
+processes, one-shot fallback serving a cold workspace after the live worker is
+`SIGKILL`ed, lazy respawn with a new pid after the crash backoff, and zero
+orphan workers after both graceful daemon shutdown and daemon `SIGKILL`.
+
+**Measured scope note**: a repeat listing of an already-scanned workspace is
+served from the daemon's metadata/snapshot path without any native scan. This
+was established with a no-kill control arm sampling the worker's `/proc` CPU
+time: appending fresh transcripts (even 40 new sessions) produced a zero CPU
+delta. The persistent-worker win therefore applies to cold native scans
+(first listing of a workspace, catalog refreshes that reach the scanner,
+prompt-time and prefix-verification work), not to every HTTP listing. Crash
+recovery is consequently witnessed against workspaces whose catalog is still
+cold.
 
 ### Same-Host Interleaved A/B Benchmark
 
@@ -296,6 +333,6 @@ concurrent inner-thread oversubscription.
 ### Vendored Binary Synchronization Note
 
 `x64-linux` and `riscv64-linux` binaries are rebuilt locally and stamped with
-the exact production source digest (`63f770672f39`). `arm64-linux` and
+the exact production source digest (`cf30ea72dd89`). `arm64-linux` and
 `arm64-darwin` lack local cross-linkers on this x64 Linux host and are
 synchronized from the `Verify Session Scan helper` CI workflow artifacts.

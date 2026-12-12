@@ -505,6 +505,10 @@ pub(crate) fn run_worker_loop_with_budget<R: BufRead, W: Write + Send + 'static>
         }
         match read_line_bounded(&mut reader, &mut line_buf, MAX_REQUEST_LINE_BYTES) {
             Ok(LineRead::Eof) => {
+                // Unexpected stdin EOF without a graceful `shutdown` frame
+                // means the parent process died or dropped the pipe: cancel
+                // queued and in-flight work immediately instead of burning CPU.
+                force_cancel_on_exit = true;
                 break;
             }
             Ok(LineRead::TooLong) => {
@@ -1489,9 +1493,16 @@ mod tests {
     }
 
     fn run_session(input: &str, pool_threads: usize) -> Vec<String> {
+        let mut full = input.to_string();
+        if !full.contains("\"op\":\"shutdown\"") {
+            if !full.ends_with('\n') && !full.is_empty() {
+                full.push('\n');
+            }
+            full.push_str("{\"id\":0,\"op\":\"shutdown\"}\n");
+        }
         let out_buf = Arc::new(Mutex::new(Vec::new()));
         let writer = SharedBuffer(Arc::clone(&out_buf));
-        let cursor = Cursor::new(input.as_bytes().to_vec());
+        let cursor = Cursor::new(full.into_bytes());
         run_worker_loop_with_budget(cursor, writer, pool_threads, pool_threads, "deadbeef")
             .unwrap();
         let raw = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
@@ -1889,5 +1900,43 @@ mod tests {
         sink.finish_success().unwrap();
         let raw = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
         assert_eq!(raw.trim(), "{\"id\":55,\"type\":\"cancelled\"}");
+    }
+
+    #[test]
+    fn worker_unexpected_eof_without_shutdown_cancels_queued_work() {
+        // Queue many lightweight requests with 1 worker thread and immediately
+        // hit stdin EOF (no shutdown frame). Because EOF arms cancel_all(),
+        // queued tasks after the first must be cancelled rather than executed.
+        let tmp = TempDir::new("eof-cancel");
+        let dir_json = json_escape_str(tmp.0.to_str().unwrap());
+        let mut input = String::new();
+        for id in 1..=32u64 {
+            input.push_str(&format!(
+                "{{\"id\":{id},\"op\":\"scan-catalog\",\"args\":[{dir_json}]}}\n"
+            ));
+        }
+        let out_buf = Arc::new(Mutex::new(Vec::new()));
+        let writer = SharedBuffer(Arc::clone(&out_buf));
+        run_worker_loop_with_budget(
+            Cursor::new(input.into_bytes()),
+            writer,
+            1,
+            1,
+            "deadbeef",
+        )
+        .unwrap();
+        let raw = String::from_utf8(out_buf.lock().unwrap().clone()).unwrap();
+        let cancelled_count = raw
+            .lines()
+            .filter(|l| l.contains("\"type\":\"cancelled\""))
+            .count();
+        assert!(
+            cancelled_count > 0,
+            "expected unexpected EOF without shutdown to cancel queued tasks, got:\n{raw}"
+        );
+        assert!(
+            !raw.contains("\"type\":\"shutdown_ack\""),
+            "unexpected EOF must not emit shutdown_ack"
+        );
     }
 }

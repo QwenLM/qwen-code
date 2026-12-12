@@ -831,7 +831,10 @@ export async function scanSessionPromptTimesBatchWithRust(
       }
       return undefined;
     }
-    // Worker unavailable / busy / timed out / crashed: fall back to one-shot.
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
     if (onResult) {
       oneShotTargets = wireTargets.filter((t) => !seenResultKeys.has(t.key));
       if (oneShotTargets.length === 0) {
