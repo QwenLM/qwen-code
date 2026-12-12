@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Google LLC
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -70,7 +70,7 @@ describe('subscribe guard across a conditional close', () => {
     vi.restoreAllMocks();
   });
 
-  it('allows a subscribe during a conditional-close probe and refuses it once teardown begins', async () => {
+  it('serves subscribes during a conditional close, delivers session_closed on commit, and refuses after deregistration', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
     const probeStarted = deferred<void>();
@@ -83,9 +83,9 @@ describe('subscribe guard across a conditional close', () => {
       extMethodImpl: async (method, params) => {
         if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
           // The bounded hold probe carries `onlyIfUnheld`; the agent close
-          // that follows the grant does not. Gate them separately so the
-          // teardown can be held after `closing` is set but before the entry
-          // leaves `byId`.
+          // that follows the grant does not. Gate them separately so both
+          // windows (pre-grant probe and child-refusable teardown round trip)
+          // are exercised while the entry is still registered in `byId`.
           if (params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true) {
             probeStarted.resolve();
             await probeFinish.promise;
@@ -118,15 +118,32 @@ describe('subscribe guard across a conditional close', () => {
       );
       const spawning = bridge.spawnOrAttach({ workspaceCwd: WS_A });
       await probeStarted.promise;
-      // The child has not answered yet, so the session may still survive the
-      // probe: a reconnecting client must not be handed a terminal 404.
+      // Neither the conditional-close probe nor the child-refusable teardown
+      // round trip may hand a reconnecting client a terminal 404.
       const duringProbe = openSseSubscription(bridge, old.sessionId);
       probeFinish.resolve();
       await teardownStarted.promise;
-      // Teardown has begun (`closing` set) but the entry is still registered,
-      // so this refusal must come from the closing guard, not a missing entry.
       expect(bridge.sessionCount).toBe(1);
-      const refusal = (() => {
+      const duringTeardownTypes: string[] = [];
+      const duringTeardownIter = bridge
+        .subscribeEvents(old.sessionId)
+        [Symbol.asyncIterator]();
+      const drainDuringTeardown = (async () => {
+        while (true) {
+          const step = await duringTeardownIter.next();
+          if (step.done) break;
+          duringTeardownTypes.push(step.value.type);
+        }
+      })();
+      teardownFinish.resolve();
+      await spawning;
+      await drainDuringTeardown;
+      expect(duringTeardownTypes).toContain('session_closed');
+      await duringProbe.close();
+
+      // Once teardown commits and deregisters the entry, a new subscribe fails
+      // cleanly with session_not_found.
+      const afterClose = (() => {
         try {
           bridge.subscribeEvents(old.sessionId);
           return undefined;
@@ -134,13 +151,74 @@ describe('subscribe guard across a conditional close', () => {
           return error;
         }
       })();
-      expect(refusal).toBeInstanceOf(SessionNotFoundError);
-      expect((refusal as SessionNotFoundError).code).toBe('session_closing');
-      teardownFinish.resolve();
-      await spawning;
-      await duringProbe.close();
+      expect(afterClose).toBeInstanceOf(SessionNotFoundError);
+      expect((afterClose as SessionNotFoundError).code).toBe(
+        'session_not_found',
+      );
     } finally {
       probeFinish.resolve();
+      teardownFinish.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('keeps a subscribe alive when the child definitively refuses the teardown round trip', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const teardownStarted = deferred<void>();
+    const teardownFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'refused-teardown-subscriber',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          if (params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true) {
+            return { closed: true };
+          }
+          teardownStarted.resolve();
+          await teardownFinish.promise;
+          throw new RequestError(-32000, 'child refused teardown');
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const closing = bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+      });
+      await teardownStarted.promise;
+
+      // `entry.closing` is true while `notifyAgentSessionClose` is in flight,
+      // yet the child can still refuse with a definitive RequestError and keep
+      // the session live. Subscribing here must succeed instead of returning a
+      // terminal 404.
+      const iter = bridge
+        .subscribeEvents(session.sessionId)
+        [Symbol.asyncIterator]();
+      teardownFinish.resolve();
+      await closing;
+      expect(bridge.sessionCount).toBe(1);
+
+      // The surviving subscription continues receiving live events from the
+      // kept session with no spurious session_closed terminal.
+      const nextEvent = iter.next();
+      await handle.agentConnection.sessionUpdate({
+        sessionId: session.sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'still-live-after-refusal' },
+        },
+      });
+      const step = await nextEvent;
+      expect(step.done).toBe(false);
+      expect(step.value?.type).toBe('session_update');
+      await iter.return?.();
+    } finally {
       teardownFinish.resolve();
       await bridge.shutdown();
     }

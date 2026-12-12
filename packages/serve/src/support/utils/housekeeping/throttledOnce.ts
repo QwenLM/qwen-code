@@ -4,7 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdir, open, stat, unlink, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import {
+  mkdir,
+  open,
+  readFile,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 
@@ -71,7 +79,8 @@ export async function runThrottledOnce(
     return { status: 'fresh', retryAfterMs: firstFreshForMs };
   }
 
-  let acquired = await tryAcquire(opts.lockPath);
+  const ownerToken = randomUUID();
+  let acquired = await tryAcquire(opts.lockPath, ownerToken);
   if (!acquired) {
     // Possibly stale from crashed process — check age and take over.
     // There is a tiny race between `unlink` and the second `tryAcquire`
@@ -82,11 +91,11 @@ export async function runThrottledOnce(
       const age = Date.now() - s.mtimeMs;
       if (Math.abs(age) > staleLockMs) {
         await unlink(opts.lockPath).catch(() => {});
-        acquired = await tryAcquire(opts.lockPath);
+        acquired = await tryAcquire(opts.lockPath, ownerToken);
       }
     } catch {
       // Lock vanished between checks — try once more.
-      acquired = await tryAcquire(opts.lockPath);
+      acquired = await tryAcquire(opts.lockPath, ownerToken);
     }
     if (!acquired) {
       debugLogger.debug(`${opts.name}: skipping, lock held`);
@@ -129,9 +138,17 @@ export async function runThrottledOnce(
     }
     return { status: taskCompleted ? 'completed' : 'incomplete' };
   } finally {
-    await unlink(opts.lockPath).catch(() => {
-      debugLogger.debug(`${opts.name}: lock unlink failed (harmless)`);
-    });
+    // Only remove the lock if it still carries our token: if a slow run was
+    // taken over as stale by a successor, an unconditional unlink would delete
+    // the successor's lock.
+    const currentToken = await readFile(opts.lockPath, 'utf8').catch(
+      () => undefined,
+    );
+    if (currentToken === ownerToken) {
+      await unlink(opts.lockPath).catch(() => {
+        debugLogger.debug(`${opts.name}: lock unlink failed (harmless)`);
+      });
+    }
   }
 }
 
@@ -155,15 +172,26 @@ async function markerFreshForMs(
   return undefined;
 }
 
-async function tryAcquire(lockPath: string): Promise<boolean> {
+async function tryAcquire(
+  lockPath: string,
+  ownerToken: string,
+): Promise<boolean> {
+  let fh;
   try {
-    const fh = await open(lockPath, 'wx');
-    await fh.close();
-    return true;
+    fh = await open(lockPath, 'wx');
   } catch (e) {
     if ((e as NodeJS.ErrnoException)?.code === 'EEXIST') {
       return false;
     }
     throw e;
   }
+  try {
+    await fh.writeFile(ownerToken, 'utf8');
+  } catch (e) {
+    await fh.close().catch(() => {});
+    await unlink(lockPath).catch(() => {});
+    throw e;
+  }
+  await fh.close();
+  return true;
 }

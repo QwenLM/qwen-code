@@ -119,6 +119,7 @@ describe('runThrottledOnce', () => {
     vi.mocked(fsPromises.open).mockImplementationOnce(async () => {
       fs.writeFileSync(markerPath, 'completed elsewhere');
       return {
+        writeFile: vi.fn(async () => {}),
         close: vi.fn(async () => {}),
       } as unknown as FileHandle;
     });
@@ -162,6 +163,67 @@ describe('runThrottledOnce', () => {
     expect(ran).toEqual({ status: 'completed' });
     expect(task).toHaveBeenCalledOnce();
     expect(fs.existsSync(markerPath)).toBe(true);
+    expect(fs.existsSync(lockPath)).toBe(false);
+  });
+
+  it('does not delete a successor lock when an overtaken holder finishes', async () => {
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let releaseFirstTask!: () => void;
+    const firstHold = new Promise<void>((resolve) => {
+      releaseFirstTask = resolve;
+    });
+    let releaseSecondTask!: () => void;
+    const secondHold = new Promise<void>((resolve) => {
+      releaseSecondTask = resolve;
+    });
+    let secondEntered!: () => void;
+    const secondStarted = new Promise<void>((resolve) => {
+      secondEntered = resolve;
+    });
+
+    const firstRun = runThrottledOnce(
+      { name: 'test', markerPath, lockPath, staleLockMs: MS_PER_HOUR },
+      async () => {
+        releaseFirst();
+        await firstHold;
+        return false;
+      },
+    );
+    await firstEntered;
+
+    // Age the first holder's lock past staleLockMs so a second process takes over.
+    const past = new Date(Date.now() - 2 * MS_PER_HOUR);
+    fs.utimesSync(lockPath, past, past);
+
+    const secondRun = runThrottledOnce(
+      { name: 'test', markerPath, lockPath, staleLockMs: MS_PER_HOUR },
+      async () => {
+        secondEntered();
+        await secondHold;
+      },
+    );
+    await secondStarted;
+    const successorToken = fs.readFileSync(lockPath, 'utf8');
+    expect(successorToken.length).toBeGreaterThan(0);
+
+    // First holder finishes while successor is still running: it must leave
+    // the successor's lock intact so a third caller sees 'locked'.
+    releaseFirstTask();
+    await expect(firstRun).resolves.toEqual({ status: 'incomplete' });
+    expect(fs.existsSync(lockPath)).toBe(true);
+    expect(fs.readFileSync(lockPath, 'utf8')).toBe(successorToken);
+
+    const thirdRun = await runThrottledOnce(
+      { name: 'test', markerPath, lockPath, staleLockMs: MS_PER_HOUR },
+      async () => {},
+    );
+    expect(thirdRun).toEqual({ status: 'locked' });
+
+    releaseSecondTask();
+    await expect(secondRun).resolves.toEqual({ status: 'completed' });
     expect(fs.existsSync(lockPath)).toBe(false);
   });
 

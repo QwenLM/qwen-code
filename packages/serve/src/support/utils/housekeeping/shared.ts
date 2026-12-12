@@ -31,14 +31,17 @@ const OPENAI_LOGS_MARKER = '.openai-logs-cleanup';
 const DEBUG_LOGS_MARKER = '.debug-logs-cleanup';
 const EMPTY_PROJECTS_MARKER = '.empty-projects-cleanup';
 
-// ACP binds two fixed non-UUID session-id contexts whose debug logs land in
-// the same sweep directory: sessionIdContext.run('workspace-mcp-discovery')
-// and the 'transcript-replay' fallback (acpAgent.ts). Those stems fail
-// isValidSessionId, and each is one fixed-name file appended across every
-// run with no rotation — so they would grow unbounded in exactly the
-// directory this pass keeps bounded. Sweep them by name; the mtime cutoff
-// already protects a file still being appended to.
+// Fixed non-UUID session ids whose debug logs land in the same sweep directory:
+// sessionIdContext.run('workspace-mcp-discovery') and the 'transcript-replay'
+// fallback (acpAgent.ts), `new Config({ sessionId: 'daemon-transcript-replay' })`
+// (history-replay-page.ts), and `new Config({ sessionId: 'mcp-reconnect' })`
+// (commands/mcp/reconnect.ts). Those stems fail isValidSessionId, and each is
+// one fixed-name file appended across every run with no rotation — so they
+// would grow unbounded in exactly the directory this pass keeps bounded. Sweep
+// them by name; the mtime cutoff already protects a file still being appended.
 const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
+  'daemon-transcript-replay',
+  'mcp-reconnect',
   'transcript-replay',
   'workspace-mcp-discovery',
 ]);

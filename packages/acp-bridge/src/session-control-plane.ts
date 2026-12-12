@@ -12766,17 +12766,6 @@ export function createSessionControlPlane(
     subscribeEvents(sessionId, subOpts) {
       const entry = byId.get(sessionId);
       if (!entry) throw new SessionNotFoundError(sessionId);
-      // Only real teardown refuses a subscribe. `activeWorkCloseInFlight` also
-      // spans a conditional-close probe the child may REFUSE, after which the
-      // session is still live; a 404 there is terminal for EventSource and the
-      // web-shell provider, so it would permanently abandon a usable session.
-      if (entry.closing) {
-        throw new SessionNotFoundError(
-          sessionId,
-          'The session is closing',
-          'session_closing',
-        );
-      }
       const raw = entry.events.subscribe(subOpts);
       // DAEMON-005: a reconnecting poll-based client stops the deferred timer
       // but keeps the grace-hold stamp alive so the session survives the

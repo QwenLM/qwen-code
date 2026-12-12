@@ -901,6 +901,35 @@ describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
     expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('outside-victim');
   });
 
+  it('returns completed=false when initial logDir realpath fails with non-ENOENT', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const entryPath = path.join(logDir, staleName);
+    fs.writeFileSync(entryPath, 'regular');
+
+    const realRealpath = fsPromises.realpath;
+    let realpathCalls = 0;
+    vi.spyOn(fsPromises, 'realpath').mockImplementation(async (p, options) => {
+      realpathCalls++;
+      if (realpathCalls === 2) {
+        throw Object.assign(new Error('too many symbolic links'), {
+          code: 'ELOOP',
+        });
+      }
+      return realRealpath(p, options);
+    });
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(realpathCalls).toBe(2);
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+    expect(fs.existsSync(entryPath)).toBe(true);
+  });
+
   it('returns completed=false when mid-sweep confinement realpath fails with non-ENOENT', async () => {
     const logDir = path.join(workspace, 'logs', 'openai');
     fs.mkdirSync(logDir, { recursive: true });

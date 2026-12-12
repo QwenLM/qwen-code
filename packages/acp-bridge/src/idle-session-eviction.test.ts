@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Google LLC
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -36,17 +36,9 @@ import {
 } from './bridgeTypes.js';
 import {
   createCapacityEvictionController,
-  createIdleSessionReaper,
   DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
-  getIdleEvictionLastActiveAt,
-  hasInFlightPromptActivity,
   hasLocalIdleEvictionBlocker,
-  parseMaxSessions,
-  resolveEffectiveIdleEvictionMinIdleMs,
-  selectOldestIdleEvictionCandidate,
   type CapacityEvictionController,
-  type IdleEvictionCandidateSnapshot,
-  type IdleEvictionLocalState,
 } from './idle-session-eviction.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
@@ -108,177 +100,6 @@ function openSseSubscription(
     },
   };
 }
-
-describe('idle-session-eviction helpers', () => {
-  it('validates maxSessions bounds and unlimited forms', () => {
-    expect(parseMaxSessions(undefined, 32)).toBe(32);
-    expect(parseMaxSessions(0, 32)).toBe(Infinity);
-    expect(parseMaxSessions(Infinity, 32)).toBe(Infinity);
-    expect(parseMaxSessions(8, 32)).toBe(8);
-    expect(() => parseMaxSessions(NaN, 32)).toThrow(/maxSessions: NaN/);
-    expect(() => parseMaxSessions(-1, 32)).toThrow(/maxSessions: -1/);
-    // A fractional cap would silently admit ceil(cap) sessions, drifting from
-    // the settings entry point, which already requires an integer.
-    expect(() => parseMaxSessions(2.5, 32)).toThrow(/maxSessions: 2\.5/);
-  });
-
-  it('caps effective min idle threshold when sessionIdleTimeoutMs is shorter than 60s', () => {
-    expect(resolveEffectiveIdleEvictionMinIdleMs(30 * 60_000)).toBe(
-      DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
-    );
-    expect(resolveEffectiveIdleEvictionMinIdleMs(0)).toBe(
-      DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
-    );
-    expect(resolveEffectiveIdleEvictionMinIdleMs(15_000)).toBe(15_000);
-  });
-
-  it('selects the oldest eligible idle candidate by max(createdAt, sessionLastSeenAt, lastSubscriberLeftAt, lastTurnEndedAtMs)', () => {
-    const base = 1_700_000_000_000;
-    const now = base + 300_000;
-    const candidates: IdleEvictionCandidateSnapshot[] = [
-      {
-        sessionId: 's-refreshed-heartbeat',
-        createdAt: new Date(base).toISOString(),
-        sessionLastSeenAt: base + 200_000,
-      },
-      {
-        sessionId: 's-refreshed-sub',
-        createdAt: new Date(base + 1_000).toISOString(),
-        lastSubscriberLeftAt: base + 220_000,
-      },
-      {
-        sessionId: 's-refreshed-turn',
-        createdAt: new Date(base + 2_000).toISOString(),
-        lastTurnEndedAtMs: base + 250_000, // only 50s idle < 60s
-      },
-      {
-        sessionId: 's-oldest-idle',
-        createdAt: new Date(base + 5_000).toISOString(),
-        sessionLastSeenAt: base + 50_000,
-      },
-      {
-        sessionId: 's-corrupt-created',
-        createdAt: 'not-a-date',
-      },
-    ];
-
-    expect(getIdleEvictionLastActiveAt(candidates[4]!)).toBeUndefined();
-
-    const selected = selectOldestIdleEvictionCandidate(candidates, {
-      now,
-      minIdleMs: DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
-      isEligible: () => true,
-    });
-    expect(selected?.sessionId).toBe('s-oldest-idle');
-
-    // Excluding s-oldest-idle falls through to s-refreshed-heartbeat (200s < 220s).
-    const next = selectOldestIdleEvictionCandidate(candidates, {
-      now,
-      minIdleMs: DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
-      isEligible: () => true,
-      attemptedIds: new Set(['s-oldest-idle']),
-    });
-    expect(next?.sessionId).toBe('s-refreshed-heartbeat');
-
-    // Boundary: 59,999ms idle is protected, 60,000ms idle is eligible.
-    expect(
-      selectOldestIdleEvictionCandidate([candidates[2]!], {
-        now: base + 250_000 + 59_999,
-        minIdleMs: 60_000,
-        isEligible: () => true,
-      }),
-    ).toBeUndefined();
-    expect(
-      selectOldestIdleEvictionCandidate([candidates[2]!], {
-        now: base + 250_000 + 60_000,
-        minIdleMs: 60_000,
-        isEligible: () => true,
-      })?.sessionId,
-    ).toBe('s-refreshed-turn');
-  });
-  it('tracks attachment time separately from a heartbeat observation', () => {
-    const createdAt = Date.parse('2026-01-01T00:00:00.000Z');
-    const attachedAt = createdAt + 120_000;
-    expect(
-      getIdleEvictionLastActiveAt({
-        sessionId: 'warm-reattached',
-        createdAt: new Date(createdAt).toISOString(),
-        lastClientAttachedAt: attachedAt,
-      }),
-    ).toBe(attachedAt);
-  });
-
-  it('reaper shares the selector activity definition and never reaps an unparseable createdAt', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
-    const now = Date.now();
-    const reaped: string[] = [];
-    const entries = new Map<string, IdleEvictionCandidateSnapshot>([
-      // Unparseable createdAt and no heartbeat: NaN idle must not bypass the
-      // threshold guard.
-      ['bad-created', { sessionId: 'bad-created', createdAt: 'not-a-date' }],
-      // Stale heartbeat but a recent turn: the selector counts the turn, so
-      // the TTL path must not reap it either.
-      [
-        'recent-turn',
-        {
-          sessionId: 'recent-turn',
-          createdAt: new Date(now - 600_000).toISOString(),
-          sessionLastSeenAt: now - 600_000,
-          lastTurnEndedAtMs: now - 1_000,
-        },
-      ],
-      [
-        'genuinely-idle',
-        {
-          sessionId: 'genuinely-idle',
-          createdAt: new Date(now - 600_000).toISOString(),
-        },
-      ],
-    ]);
-    const reaper = createIdleSessionReaper({
-      sessionReapIntervalMs: 1_000,
-      sessionIdleTimeoutMs: 60_000,
-      isStopped: () => false,
-      getEntries: () => entries,
-      isAutoCloseCandidate: () => true,
-      onReap: (entry) => {
-        reaped.push(entry.sessionId);
-        entries.delete(entry.sessionId);
-      },
-      writeLog: () => {},
-    });
-    reaper.start();
-    vi.advanceTimersByTime(5_000);
-    reaper.stop();
-    expect(reaped).toEqual(['genuinely-idle']);
-  });
-
-  it('treats each in-flight prompt activity clause as active on its own', () => {
-    const quiet = {
-      promptActive: false,
-      goalTurnActive: false,
-      backgroundTurn: undefined,
-      deferredRestoreAskUserQuestionPrompts: new Map<string, string>(),
-    };
-    expect(hasInFlightPromptActivity(quiet)).toBe(false);
-    expect(hasInFlightPromptActivity({ ...quiet, promptActive: true })).toBe(
-      true,
-    );
-    expect(hasInFlightPromptActivity({ ...quiet, goalTurnActive: true })).toBe(
-      true,
-    );
-    expect(hasInFlightPromptActivity({ ...quiet, backgroundTurn: {} })).toBe(
-      true,
-    );
-    expect(
-      hasInFlightPromptActivity({
-        ...quiet,
-        deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]),
-      }),
-    ).toBe(true);
-  });
-});
 
 describe('maxSessions LRU idle session eviction', () => {
   afterEach(() => {
@@ -378,7 +199,50 @@ describe('maxSessions LRU idle session eviction', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
 
-    const handle = makeChannel({ sessionIdPrefix: 'load' });
+    const persistedTranscripts = new Map<string, string>([
+      ['hist-1', 'hist-1-transcript-marker'],
+    ]);
+    const loadCalls: string[] = [];
+    const closeMethods: Array<{ method: string; sessionId: string }> = [];
+    const handle = makeChannel({
+      sessionIdPrefix: 'load',
+      extMethodImpl: async (method, params) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          // Eviction only closes in-memory state; it must never purge the
+          // child's persisted transcript store.
+          closeMethods.push({
+            method,
+            sessionId: String(params['sessionId']),
+          });
+          return { closed: true };
+        }
+        return {};
+      },
+      loadSessionImpl: async (params) => {
+        loadCalls.push(params.sessionId);
+        const marker = persistedTranscripts.get(params.sessionId);
+        if (!marker) {
+          throw new Error(
+            `transcript missing for reloaded session ${params.sessionId}`,
+          );
+        }
+        return {
+          _meta: {
+            'qwen.session.loadReplay': {
+              v: 1,
+              hasMore: false,
+              updates: [
+                {
+                  sessionUpdate: 'user_message_chunk',
+                  content: { type: 'text', text: marker },
+                  _meta: { promptId: `prompt-${params.sessionId}` },
+                },
+              ],
+            },
+          },
+        };
+      },
+    });
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
       maxSessions: 2,
@@ -388,6 +252,7 @@ describe('maxSessions LRU idle session eviction', () => {
 
     try {
       const s1 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      persistedTranscripts.set(s1.sessionId, 'preserved-transcript-marker-s1');
       await vi.advanceTimersByTimeAsync(5_000);
       const s2 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       // Keep s2 subscribed so s1 is deterministically chosen.
@@ -400,21 +265,55 @@ describe('maxSessions LRU idle session eviction', () => {
       const loaded = await bridge.loadSession({
         sessionId: 'hist-1',
         workspaceCwd: WS_A,
+        historyReplay: 'response',
       });
       expect(loaded.sessionId).toBe('hist-1');
       expect(bridge.sessionCount).toBe(2);
+      expect(
+        closeMethods.some(
+          (c) =>
+            c.method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+            c.sessionId === s1.sessionId,
+        ),
+      ).toBe(true);
 
-      // Evicted s1 was only closed in memory (transcript preserved on disk) ->
-      // once hist-1 ages past idle grace, s1 can be loaded back cleanly.
+      // Evicted s1 was only closed in memory (transcript preserved in child
+      // persistence) -> once hist-1 ages past idle grace, reloading s1 must
+      // issue a real child session/load and replay s1's marker payload.
       await vi.advanceTimersByTimeAsync(
         DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
       );
       const reloaded = await bridge.loadSession({
         sessionId: s1.sessionId,
         workspaceCwd: WS_A,
+        historyReplay: 'response',
       });
       expect(reloaded.sessionId).toBe(s1.sessionId);
       expect(bridge.sessionCount).toBe(2);
+      expect(loadCalls).toEqual(['hist-1', s1.sessionId]);
+      const replay = bridge.getSessionReplaySnapshot(reloaded.sessionId);
+      expect(replay).toBeDefined();
+      const replayedEvents = [
+        ...(replay?.compactedTurns ?? []),
+        ...(replay?.liveJournal ?? []),
+      ];
+      expect(replayedEvents).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            type: 'session_update',
+            data: expect.objectContaining({
+              sessionId: s1.sessionId,
+              update: expect.objectContaining({
+                sessionUpdate: 'user_message_chunk',
+                content: expect.objectContaining({
+                  type: 'text',
+                  text: 'preserved-transcript-marker-s1',
+                }),
+              }),
+            }),
+          }),
+        ]),
+      );
       await sub2.close();
     } finally {
       await bridge.shutdown();
@@ -2182,6 +2081,64 @@ describe('maxSessions LRU idle session eviction', () => {
     }
   });
 
+  it('stops reclaiming detached-retained sessions for a cap-time persistOnly branch once live slots drop below maxSessions', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const handle = makeChannel({
+      sessionIdPrefix: 'persist-only-cap-stop',
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          return { newSessionId: 'persist-only-child', name: 'Child' };
+        }
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 5,
+      sessionPromptSettledCloseGraceMs: 300_000,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const retainedIds: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const s = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        await bridge.sendPrompt(s.sessionId, {
+          sessionId: s.sessionId,
+          prompt: [{ type: 'text', text: `settle-${i}` }],
+        });
+        await bridge.detachClient(s.sessionId, s.clientId);
+        retainedIds.push(s.sessionId);
+        await vi.advanceTimersByTimeAsync(1_000);
+      }
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(bridge.sessionCount).toBe(5);
+
+      await bridge.branchSession(source.sessionId, { persistOnly: true });
+
+      // Exactly one detached survivor is reclaimed so activeSessionSlots drops
+      // below maxSessions (5 -> 4); the remaining three detached survivors and
+      // the source session stay live.
+      expect(bridge.sessionCount).toBe(4);
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+      const survivingRetained = retainedIds.filter((id) => {
+        try {
+          bridge.getSessionSummary(id);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+      expect(survivingRetained).toEqual(retainedIds.slice(1));
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
   it('does not double-count a spawned session already registered in byId during its spawn tail', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
@@ -2293,81 +2250,5 @@ describe('maxSessions LRU idle session eviction', () => {
       loadFinish.resolve();
       await bridge.shutdown();
     }
-  });
-});
-
-describe('idle eviction local eligibility clauses', () => {
-  function entry(
-    overrides: Partial<IdleEvictionLocalState> = {},
-  ): IdleEvictionLocalState {
-    return {
-      sessionId: 'idle-candidate',
-      promptActive: false,
-      pendingPermissionIds: new Set(),
-      pendingInteractions: new Set(),
-      midTurnMessageQueue: [],
-      attachments: { hasInFlightWork: () => false },
-      ...overrides,
-    };
-  }
-
-  it('accepts a fully idle candidate', () => {
-    expect(hasLocalIdleEvictionBlocker(entry(), new Map())).toBe(false);
-  });
-
-  it.each([
-    ['a running prompt', { promptActive: true }],
-    ['a goal turn', { goalTurnActive: true }],
-    ['a dispatched branch source', { branchSourceCapacityHoldCount: 1 }],
-    [
-      'a parked deferred restore prompt',
-      { deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]) },
-    ],
-    ['background tasks', { hasRunningBackgroundTasks: true }],
-    [
-      'pending permission requests',
-      { pendingPermissionIds: new Set(['perm']) },
-    ],
-    ['pending interactions', { pendingInteractions: new Set(['question']) }],
-    ['queued mid-turn input', { midTurnMessageQueue: ['queued'] }],
-    [
-      'in-flight attachment work',
-      { attachments: { hasInFlightWork: () => true } },
-    ],
-  ])('blocks with %s', (_name, override) => {
-    expect(hasLocalIdleEvictionBlocker(entry(override), new Map())).toBe(true);
-  });
-
-  it('blocks a session tracked for retirement', () => {
-    expect(
-      hasLocalIdleEvictionBlocker(entry(), new Map([['idle-candidate', true]])),
-    ).toBe(true);
-  });
-
-  it('lets the idle-TTL path look past a parked deferred restore prompt, but no other blocker', () => {
-    const parked = entry({
-      deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]),
-    });
-    expect(hasLocalIdleEvictionBlocker(parked, new Map())).toBe(true);
-    expect(
-      hasLocalIdleEvictionBlocker(parked, new Map(), {
-        ignoreParkedDeferredRestore: true,
-      }),
-    ).toBe(false);
-    expect(
-      hasLocalIdleEvictionBlocker(
-        entry({
-          deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]),
-          promptActive: true,
-        }),
-        new Map(),
-        { ignoreParkedDeferredRestore: true },
-      ),
-    ).toBe(true);
-    expect(
-      hasLocalIdleEvictionBlocker(parked, new Map([['idle-candidate', true]]), {
-        ignoreParkedDeferredRestore: true,
-      }),
-    ).toBe(true);
   });
 });

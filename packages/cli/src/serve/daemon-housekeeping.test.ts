@@ -1,6 +1,6 @@
 /**
  * @license
- * Copyright 2025 Google LLC
+ * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -25,6 +25,7 @@ import {
   getEmptyProjectsMarkerPath,
   getOpenAILogsMarkerPath,
   getSubagentMarkerPath,
+  isHousekeepingDebugLogSessionStem,
   needsCatchUp,
   resolveOpenAILogCleanupTarget,
   runOpenAILogCleanup,
@@ -1953,5 +1954,80 @@ describe('daemon-housekeeping', () => {
 
     expect(seenConfinedTo).toEqual([nestedUntrusted]);
     expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-collision');
+  });
+
+  it('sweeps stale mcp-reconnect and daemon-transcript-replay debug logs and pins all fixed CLI non-UUID stems', async () => {
+    const cliSrcRoot = path.resolve(__dirname, '..');
+    const discoveredStems = new Set<string>();
+    const walk = (dir: string): void => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === '__tests__' || entry.name === 'node_modules') {
+            continue;
+          }
+          walk(full);
+          continue;
+        }
+        if (
+          !/\.tsx?$/.test(entry.name) ||
+          /\.(test|spec|test-helper)\.tsx?$/.test(entry.name)
+        ) {
+          continue;
+        }
+        const src = fs.readFileSync(full, 'utf8');
+        for (const m of src.matchAll(
+          /sessionIdContext\.run\(\s*['"]([a-zA-Z0-9_-]+)['"]/g,
+        )) {
+          discoveredStems.add(m[1]!);
+        }
+        for (const m of src.matchAll(
+          /new Config\(\{[\s\S]{0,300}?sessionId:\s*['"]([a-zA-Z0-9_-]+)['"]/g,
+        )) {
+          discoveredStems.add(m[1]!);
+        }
+      }
+    };
+    walk(cliSrcRoot);
+
+    // Positive control: the scanner must actually find the known fixed stems.
+    expect(discoveredStems.has('workspace-mcp-discovery')).toBe(true);
+    expect(discoveredStems.has('mcp-reconnect')).toBe(true);
+    expect(discoveredStems.has('daemon-transcript-replay')).toBe(true);
+    for (const stem of discoveredStems) {
+      expect(
+        isHousekeepingDebugLogSessionStem(stem),
+        `fixed non-UUID session stem "${stem}" is missing from PSEUDO_DEBUG_SESSION_STEMS`,
+      ).toBe(true);
+    }
+
+    const debugDir = path.join(fakeQwenDir, 'debug');
+    const staleReconnect = path.join(debugDir, 'mcp-reconnect.txt');
+    const staleDaemonReplay = path.join(
+      debugDir,
+      'daemon-transcript-replay.txt',
+    );
+    const unrelatedNote = path.join(debugDir, 'notes.txt');
+    seedFileWithAge(staleReconnect, 45 * MS_PER_DAY, 'stale reconnect log');
+    seedFileWithAge(staleDaemonReplay, 45 * MS_PER_DAY, 'stale replay log');
+    seedFileWithAge(unrelatedNote, 45 * MS_PER_DAY, 'keep unrelated');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(staleReconnect)).toBe(false);
+    expect(fs.existsSync(staleDaemonReplay)).toBe(false);
+    expect(fs.existsSync(unrelatedNote)).toBe(true);
   });
 });
