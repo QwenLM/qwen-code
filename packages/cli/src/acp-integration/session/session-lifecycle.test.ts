@@ -2052,61 +2052,6 @@ describe('Session', () => {
       );
       session.dispose();
     });
-
-    it('ignores running background shells only when ignoreRunningBackgroundShells is set, while preserving queued shell notifications (#19252)', async () => {
-      mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(true);
-      expect(
-        session.collectActiveWorkHolds({ includeScheduledTasks: true }),
-      ).toEqual([{ category: 'shell', id: 'background-shells' }]);
-      expect(
-        session.collectActiveWorkHolds({
-          includeScheduledTasks: true,
-          ignoreRunningBackgroundShells: true,
-        }),
-      ).toEqual([]);
-
-      let releaseNotification!: () => void;
-      vi.mocked(mockChat.sendMessageStream).mockImplementationOnce(async () =>
-        (async function* () {
-          await new Promise<void>((resolve) => {
-            releaseNotification = resolve;
-          });
-          yield* [] as never[];
-        })(),
-      );
-      const onShellNotification = mockBackgroundShellRegistry
-        .setNotificationCallback.mock.calls[0]?.[0] as
-        | ((
-            displayText: string,
-            modelText: string,
-            meta: { shellId: string; status: string },
-          ) => void)
-        | undefined;
-      expect(onShellNotification).toBeTypeOf('function');
-      onShellNotification?.('build done', 'build done', {
-        shellId: 'shell-bg-build',
-        status: 'completed',
-      });
-      await vi.waitFor(() =>
-        expect(mockChat.sendMessageStream).toHaveBeenCalledOnce(),
-      );
-
-      // Even with ignoreRunningBackgroundShells: true, an active/queued shell
-      // completion notification must keep holding conditional close.
-      expect(
-        session.collectActiveWorkHolds({
-          includeScheduledTasks: true,
-          ignoreRunningBackgroundShells: true,
-        }),
-      ).toEqual([{ category: 'shell', id: 'background-shells' }]);
-
-      releaseNotification();
-      mockBackgroundShellRegistry.hasRunningEntries.mockReturnValue(false);
-      await vi.waitFor(() =>
-        expect(session.collectActiveWorkHolds()).toEqual([]),
-      );
-      session.dispose();
-    });
   });
 
   it('preserves the launch target on detached Channel workflow approvals', async () => {

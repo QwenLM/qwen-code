@@ -7,13 +7,13 @@
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getHeadCommit } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import {
+  cascadeClosedParentChildren,
   hasNonShellHoldCategories,
   isOrphanedUnattachedSubSession,
   ORPHANED_CHILD_CLOSE_CANDIDATE_OPTS,
   ORPHANED_CHILD_TEARDOWN_OPTS,
   parseRefusedCloseHolds,
   persistSubSessionParentLink,
-  recordClosedParentSession,
 } from './sub-session-parent-lifecycle.js';
 import {
   applySessionStartupConfig,
@@ -3419,7 +3419,7 @@ export function createSessionControlPlane(
       return;
     }
     if (isOrphanedUnattachedSubSession(entry, closedParentSessionIds)) {
-      await closeOrphanedSubSessionIfUnheld(entry, reason, opts);
+      await closeOrphanedSubSessionIfUnheld(entry, reason);
       return;
     }
     if (!entryIsAutoCloseCandidate(entry, opts)) return;
@@ -3434,26 +3434,22 @@ export function createSessionControlPlane(
   async function closeOrphanedSubSessionIfUnheld(
     entry: SessionEntry,
     trigger: string,
-    opts?: { allowChannelSubscribers?: boolean; ignoreCloseGrace?: boolean },
   ): Promise<void> {
-    const closeOpts = { ...opts, ...ORPHANED_CHILD_CLOSE_CANDIDATE_OPTS };
-    if (!entryIsAutoCloseCandidate(entry, closeOpts)) return;
+    if (!entryIsAutoCloseCandidate(entry, ORPHANED_CHILD_CLOSE_CANDIDATE_OPTS))
+      return;
     await closeIfChildUnheld(entry, {
       trigger,
       ...ORPHANED_CHILD_TEARDOWN_OPTS,
     });
   }
 
-  function cascadeParentSessionClosed(parentSessionId: string): void {
-    const children = recordClosedParentSession(
+  const cascadeParentSessionClosed = (parentSessionId: string): void =>
+    cascadeClosedParentChildren(
       closedParentSessionIds,
       byId,
       parentSessionId,
+      (child) => void closeOrphanedSubSessionIfUnheld(child, 'parent_closed'),
     );
-    for (const child of children) {
-      void closeOrphanedSubSessionIfUnheld(child, 'parent_closed');
-    }
-  }
 
   /**
    * Confirm with the child, then tear down locally — holding the in-flight flag

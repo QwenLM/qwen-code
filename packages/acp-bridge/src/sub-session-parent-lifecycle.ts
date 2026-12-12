@@ -110,6 +110,21 @@ export function recordClosedParentSession<T extends SubSessionLineageEntry>(
   return unattachedChildren;
 }
 
+export function cascadeClosedParentChildren<T extends SubSessionLineageEntry>(
+  closedParentIds: Set<string>,
+  byId: ReadonlyMap<string, T>,
+  parentSessionId: string,
+  onOrphanedChild: (child: T) => void,
+): void {
+  for (const child of recordClosedParentSession(
+    closedParentIds,
+    byId,
+    parentSessionId,
+  )) {
+    onOrphanedChild(child);
+  }
+}
+
 export interface PersistSubSessionParentLinkArgs {
   readonly sessionId: string;
   readonly parentSessionId: string;
