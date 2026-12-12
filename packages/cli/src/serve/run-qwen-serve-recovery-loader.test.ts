@@ -17,6 +17,7 @@ import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 const preloadedRuntime = await vi.hoisted(async () => {
   const server = await import('./server.js');
   const acpBridge = await import('@qwen-code/acp-bridge/bridge');
+  await import('./create-sub-session.js');
   return { server, acpBridge };
 });
 

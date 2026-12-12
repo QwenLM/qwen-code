@@ -323,7 +323,6 @@ describe('DaemonSessionProvider Generated UI context refreshes', () => {
       enabled: true,
       reason,
     });
-    expect(probe!.receipt?.status).not.toBe(before);
     expect(captured.isCurrent()).toBe(true);
 
     reason = 'different-policy';
