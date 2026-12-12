@@ -99,6 +99,7 @@ import { WebShellThemeId, type WebShellTheme } from '../../themeContext';
 import { useBrand, useBrandName } from '../../brandContext';
 import { useI18n } from '../../i18n';
 import { useWebShellNavigation } from '../../navigation';
+import { resolveLiveSessionWorkspaceCwd } from '../../daemon/session/session-context';
 import {
   buildSessionLink,
   type SessionUrlTarget,
@@ -2431,10 +2432,12 @@ export function WebShellSidebar({
     value: string;
   } | null>(null);
   const [groupMenu, setGroupMenu] = useState<GroupMenuState | null>(null);
-  const groupMenuOpenRef = useRef(groupMenu !== null);
+  const groupMenuOpenRef = useRef(
+    groupMenu !== null || actionSheetTarget !== null,
+  );
   useEffect(() => {
-    groupMenuOpenRef.current = groupMenu !== null;
-  }, [groupMenu]);
+    groupMenuOpenRef.current = groupMenu !== null || actionSheetTarget !== null;
+  }, [actionSheetTarget, groupMenu]);
   const [groupEditor, setGroupEditor] = useState<GroupEditorState | null>(null);
   const [groupName, setGroupName] = useState('');
   const [groupColor, setGroupColor] = useState<DaemonSessionGroupColor>('blue');
@@ -3945,9 +3948,11 @@ export function WebShellSidebar({
     try {
       const catalog = await workspaceActions.listSessionGroups();
       setGroups(catalog.groups);
-      setMenuGroups(catalog.groups);
-      setMenuGroupsWorkspaceCwd(primaryWorkspaceCwd);
-      setColorOptions(catalog.colorOptions);
+      if (!groupMenuOpenRef.current) {
+        setMenuGroups(catalog.groups);
+        setMenuGroupsWorkspaceCwd(primaryWorkspaceCwd);
+        setColorOptions(catalog.colorOptions);
+      }
       // Empty catalogs still settle the latch — sessions/groups hydrate on
       // independent requests, so readiness cannot wait for a non-empty list.
       // Failures must not settle it (see sessionsCatalogReady above).
@@ -6892,6 +6897,19 @@ export function WebShellSidebar({
     onOpenSession: handleLoadSession,
   });
 
+  const liveWorkspaceCwd = useMemo(() => {
+    const caps = workspace.capabilities ?? connection.capabilities;
+    if (!caps) return undefined;
+    try {
+      return resolveLiveSessionWorkspaceCwd({
+        ...caps,
+        workspaces: [...workspaces],
+      });
+    } catch {
+      return undefined;
+    }
+  }, [connection.capabilities, workspace.capabilities, workspaces]);
+
   const navigationBase = useWebShellNavigation()?.basePath;
   const buildSessionActions = useCallback(
     (
@@ -6936,7 +6954,8 @@ export function WebShellSidebar({
         if (standalone) {
           target = { sessionId: session.sessionId, context: 'standalone' };
         } else if (isLiveSession) {
-          target = { sessionId: session.sessionId, context: 'live' };
+          if (liveWorkspaceCwd !== undefined && scope.cwd === liveWorkspaceCwd)
+            target = { sessionId: session.sessionId, context: 'live' };
         } else {
           const workspaceId =
             scope.kind === 'primary'
@@ -7182,6 +7201,7 @@ export function WebShellSidebar({
       navigationBase,
       workspace.baseUrl,
       lockedWorkspaceCwd,
+      liveWorkspaceCwd,
       workspaces,
       workspaceCatalogAdvertised,
       primaryWorkspaceCwd,
@@ -7247,11 +7267,13 @@ export function WebShellSidebar({
       const stamp = sessionSortStamp(session, sessionSort);
       // Rows stay text-only; the precise date lives in the hover popover.
       const time = stamp ? formatDateTime(stamp) : '';
-      const busy = standalone?.busy || busySessionIds.has(sessionIdentity);
+      const busy = standalone?.busy ?? busySessionIds.has(sessionIdentity);
       const exporting =
-        standalone?.busy || exportingSessionIds.has(sessionIdentity);
+        standalone?.busy ?? exportingSessionIds.has(sessionIdentity);
       const completedUnread =
-        !isCurrentSession(session) && completedUnreadIds.has(sessionIdentity);
+        !standalone &&
+        !isCurrentSession(session) &&
+        completedUnreadIds.has(sessionIdentity);
       // Pinned group members also render in the Pinned section; callers
       // suppress the rename form on the duplicate row so only one input can
       // mount — a rival input's autofocus would blur this one and its blur
@@ -9557,7 +9579,9 @@ export function WebShellSidebar({
     const stamp = sessionSortStamp(session, sessionSort);
     const time = stamp ? formatDateTime(stamp) : '';
     const completedUnread =
-      !isCurrentSession(session) && completedUnreadIds.has(sessionIdentity);
+      !standalone &&
+      !isCurrentSession(session) &&
+      completedUnreadIds.has(sessionIdentity);
     const liveStarting =
       livePresence?.state === 'starting' &&
       (livePresence.coordinator?.sessionId === session.sessionId ||
@@ -9611,7 +9635,10 @@ export function WebShellSidebar({
       groupPicker: showGroup
         ? {
             loading: actionSheetGroupsLoading,
-            groups: menuGroups,
+            groups:
+              menuGroupsWorkspaceCwd === getSessionWorkspaceCwd(session)
+                ? menuGroups
+                : [],
             colorOptions: menuColorOptions,
             selectedGroupId,
             selectedColor,

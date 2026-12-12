@@ -788,6 +788,11 @@ describe('WebShellSidebar session menu P0', () => {
         displayName: 'Live workspace chat',
         workspaceCwd: '/tmp/live',
       }),
+      makeSession('live-stray', {
+        displayName: 'Live stray in primary',
+        workspaceCwd: '/tmp/project',
+        sourceType: 'qwen-live',
+      }),
     ];
     active.data = active.sessions;
     workspace.client = {
@@ -877,6 +882,157 @@ describe('WebShellSidebar session menu P0', () => {
     expect(writeClipboardTextMock).toHaveBeenLastCalledWith(
       `${window.location.origin}/app/session/live-chat?context=live`,
     );
+
+    // A qwen-live session outside the resolved live workspace must not emit
+    // ?context=live (opening it would route to /tmp/live instead of /tmp/project).
+    const strayLiveMenu = await openDesktopMenu('Live stray in primary');
+    expect(
+      readGroupOrder(strayLiveMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Copy session link');
+
+    // Ambiguous live runtimes (>1 kind:'live' workspaces) must also hide copyLink
+    // because resolveLiveSessionWorkspaceCwd rejects opening ?context=live.
+    const multiLiveCapabilities = {
+      ...liveCapabilities,
+      workspaces: [
+        ...liveCapabilities.workspaces,
+        {
+          id: 'ws-live-2',
+          cwd: '/tmp/live-2',
+          primary: false,
+          trusted: true,
+          kind: 'live' as const,
+        },
+      ],
+    };
+    connection.capabilities =
+      multiLiveCapabilities as typeof connection.capabilities;
+    workspace.capabilities = connection.capabilities;
+    renderSidebar(
+      { canOpenSplitView: true, onAddSessionToSplitView: vi.fn() },
+      { navBasePath: '/app', enableNav: true },
+    );
+    await act(async () => flushSidebar());
+    const multiLiveMenu = await openDesktopMenu('Live workspace chat');
+    expect(
+      readGroupOrder(multiLiveMenu, '[role="menuitem"]').flat(),
+    ).not.toContain('Copy session link');
+  });
+
+  it('isolates standalone row busy state from primary workspace and scopes touch group picker to target workspace', async () => {
+    let resolveArchive!: (value: boolean) => void;
+    active.archiveSession.mockImplementationOnce(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveArchive = resolve;
+        }),
+    );
+    active.sessions = [
+      makeSession('twin-busy', {
+        displayName: 'Primary twin busy',
+        workspaceCwd: '/tmp/project',
+      }),
+    ];
+    active.data = active.sessions;
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) =>
+      cwd === '/tmp/other'
+        ? {
+            sessions: [
+              makeSession('sec-group-row', {
+                displayName: 'Secondary touch group',
+                workspaceCwd: '/tmp/other',
+                groupId: 'g-sec',
+              }),
+            ],
+          }
+        : { sessions: [] },
+    );
+    listStandaloneSessionsPage.mockResolvedValue({
+      sessions: [
+        {
+          ...makeSession('twin-busy', { displayName: 'Standalone twin idle' }),
+          sourceType: 'standalone',
+          context: { kind: 'standalone' },
+        },
+      ],
+    });
+
+    renderSidebar({}, { navBasePath: '/app', enableNav: true });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Standalone twin idle');
+    });
+
+    // Make primary 'twin-busy' busy by starting an archive that stays pending.
+    const primaryMenu = await openDesktopMenu('Primary twin busy');
+    await act(async () => {
+      click(
+        Array.from(
+          primaryMenu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+        ).find((el) => el.textContent?.startsWith('Archive'))!,
+      );
+      await flushSidebar();
+    });
+    expect(findRow('Primary twin busy').className).toContain('busySession');
+    expect(findRow('Standalone twin idle').className).not.toContain(
+      'busySession',
+    );
+    await act(async () => {
+      resolveArchive(true);
+      await flushSidebar();
+    });
+
+    // On touch, a delayed primary group reload settling while the secondary
+    // action sheet is open must not clobber the secondary workspace's groups.
+    let resolvePrimaryGroups!: (value: {
+      groups: Array<{ id: string; name: string; color: string }>;
+      colorOptions: string[];
+    }) => void;
+    workspaceActions.listSessionGroups.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvePrimaryGroups = resolve;
+        }),
+    );
+    act(() => {
+      root?.unmount();
+    });
+    root = createRoot(container);
+    setTouchMedia(true);
+    renderSidebar({}, { navBasePath: '/app', enableNav: true });
+    await vi.waitFor(() => {
+      expect(container.textContent).toContain('Secondary touch group');
+    });
+    const recentSection = container.querySelector(
+      '[data-testid="recent-sessions"]',
+    )!;
+    const touchTrigger = findRow(
+      'Secondary touch group',
+      recentSection,
+    ).querySelector<HTMLButtonElement>('button[aria-label="More actions"]')!;
+    await act(async () => {
+      click(touchTrigger);
+      await flushSidebar();
+    });
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    )!;
+    const groupBtn = Array.from(
+      sheet.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((el) => el.textContent?.includes('Group'))!;
+    await act(async () => {
+      click(groupBtn);
+      await flushSidebar();
+    });
+    expect(sheet.textContent).toContain('SecGroup');
+    await act(async () => {
+      resolvePrimaryGroups({
+        groups: [{ id: 'g-work', name: 'Work', color: 'green' }],
+        colorOptions: ['red', 'green'],
+      });
+      await flushSidebar();
+    });
+    expect(sheet.textContent).toContain('SecGroup');
+    expect(sheet.textContent).not.toContain('Work');
   });
 
   it('offers Split View for scheduled task rows on desktop and touch while keeping ID-collision guards', async () => {
