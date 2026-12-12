@@ -44,7 +44,7 @@ Windows 任务单独检查 `github.repository`，在 fork 中手动触发、定�
 `classify_pr` 的 `runs-on` 上加入了 `github.repository == 'QwenLM/qwen-code'`
 合取项：门禁很轻量，不可信 fork 排 hosted 队的延迟可以接受，默认把未评审 fork
 挡在持久池外是值得的，同时避免名为 `qwen-code` 的 fork 在不可达的上游池上无限排队。
-fork 可以改写这条 `runs-on`，所以它只能用于调度（见下方残余面说明）。
+这是吞吐策略，不是围栏——fork 能改写这条 `runs-on`（见下方残余面说明）。
 association 门禁仍在 `ubuntu_runner`
 （`integration_cli`、`web_shell_e2e_smoke` 及结果汇总 job）上约束常驻池执行，并
 在 `pr_test_runner` 与 `lint_runner` 上划分常驻机群与 `ecs-qwen-ephemeral` 路由。
