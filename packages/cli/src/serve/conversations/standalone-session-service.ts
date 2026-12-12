@@ -41,6 +41,10 @@ import {
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import {
+  prefetchBridgeTranscriptTailUuid,
+  withPrimedTranscriptTailUuid,
+} from '../prompt-terminal-ledger.js';
+import {
   SessionIdCaseConflictError,
   SessionStorageEntryError,
   SessionTranscriptDurabilityError,
@@ -288,7 +292,7 @@ export type StandaloneSessionLookup =
   | StandaloneSessionCreating;
 
 export interface ListStandaloneSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | 'createdAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -4478,24 +4482,34 @@ export class StandaloneSessionService {
     prompt: string,
     promptId: string,
   ): Promise<CreatedStandaloneChildSession['initialPrompt']> {
+    const primedTailUuid = await prefetchBridgeTranscriptTailUuid(
+      bridge,
+      sessionId,
+    );
     const lastEventId = bridge.getSessionLastEventId(sessionId);
     let resolveAdmission!: () => void;
     const admission = new Promise<void>((resolve) => {
       resolveAdmission = resolve;
     });
     let admitted = false;
-    const turn = bridge.sendPrompt(
+    const turn = withPrimedTranscriptTailUuid(
+      bridge,
       sessionId,
-      { sessionId, prompt: [{ type: 'text', text: prompt }] },
-      undefined,
-      {
-        promptId,
-        onPromptAdmitted: () => {
-          if (admitted) return;
-          admitted = true;
-          resolveAdmission();
-        },
-      },
+      primedTailUuid,
+      () =>
+        bridge.sendPrompt(
+          sessionId,
+          { sessionId, prompt: [{ type: 'text', text: prompt }] },
+          undefined,
+          {
+            promptId,
+            onPromptAdmitted: () => {
+              if (admitted) return;
+              admitted = true;
+              resolveAdmission();
+            },
+          },
+        ),
     );
     let admissionFailure: unknown;
     void turn.then(resolveAdmission, (error: unknown) => {

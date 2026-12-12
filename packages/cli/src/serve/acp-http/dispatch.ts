@@ -54,6 +54,7 @@ import {
   SessionArchivingError,
 } from '../acp-session-bridge.js';
 import type * as BridgeErrors from '../acp-session-bridge.js';
+import { runWithAsyncTranscriptTailUuid } from '../prompt-terminal-ledger.js';
 import { FsError } from '../fs/errors.js';
 import { workflowRequestErrorStatus } from '../workflow-errors.js';
 import { WorkspaceRuntimeInitializationError } from '../workspace-runtime-coordinator.js';
@@ -6602,28 +6603,34 @@ export class AcpDispatcher {
     const metadata = params['_meta'] as Record<string, unknown> | undefined;
     const submittedPrompt = metadata?.[SUBMITTED_PROMPT_META_KEY];
     try {
-      const result = await this.bridge.sendPrompt(
+      const result = await runWithAsyncTranscriptTailUuid(
+        this.bridge,
         sessionId,
-        // SECURITY NOTE: `params.sessionId` already equals the routing
-        // `sessionId` (both from the same params), so there's no routing
-        // divergence today. eventDetailMode is an intentional daemon extension:
-        // like REST prompt, it controls this turn's shared retention/delivery.
-        // If the bridge ever trusts an additional privileged
-        // `sendPrompt` field by name (e.g. a priority/temperature override),
-        // force-stamp it here like the REST surface does (`{ ...body,
-        // sessionId, prompt }`) so it can't become client-controlled.
-        params as unknown as Parameters<HttpAcpBridge['sendPrompt']>[1],
-        abort.signal,
-        {
-          ...this.sessionCtx(conn, sessionId, fromLoopback),
-          userPrompt: true,
-          ...(typeof submittedPrompt === 'string' &&
-          metadata?.[CHANNEL_PROMPT_META_KEY] === undefined &&
-          metadata?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY] === undefined &&
-          metadata?.[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY] === undefined
-            ? { submittedPrompt }
-            : {}),
-        },
+        () =>
+          this.bridge.sendPrompt(
+            sessionId,
+            // SECURITY NOTE: `params.sessionId` already equals the routing
+            // `sessionId` (both from the same params), so there's no routing
+            // divergence today. eventDetailMode is an intentional daemon extension:
+            // like REST prompt, it controls this turn's shared retention/delivery.
+            // If the bridge ever trusts an additional privileged
+            // `sendPrompt` field by name (e.g. a priority/temperature override),
+            // force-stamp it here like the REST surface does (`{ ...body,
+            // sessionId, prompt }`) so it can't become client-controlled.
+            params as unknown as Parameters<HttpAcpBridge['sendPrompt']>[1],
+            abort.signal,
+            {
+              ...this.sessionCtx(conn, sessionId, fromLoopback),
+              userPrompt: true,
+              ...(typeof submittedPrompt === 'string' &&
+              metadata?.[CHANNEL_PROMPT_META_KEY] === undefined &&
+              metadata?.[DAEMON_PROMPT_DISPLAY_TEXT_META_KEY] === undefined &&
+              metadata?.[CHANNEL_WORKER_PROMPT_AUTHORIZATION_META_KEY] ===
+                undefined
+                ? { submittedPrompt }
+                : {}),
+            },
+          ),
       );
       if (id !== undefined) this.replySession(conn, sessionId, id, result);
     } catch (err) {
