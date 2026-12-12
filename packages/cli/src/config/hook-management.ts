@@ -481,10 +481,29 @@ function sameResolvedInvocation(a: HookConfig, b: HookConfig): boolean {
   switch (a.type) {
     case HookType.Command: {
       const other = b as typeof a;
-      return (
-        a.command === other.command &&
-        JSON.stringify(a.args ?? null) === JSON.stringify(other.args ?? null)
-      );
+      if (
+        a.command !== other.command ||
+        JSON.stringify(a.args ?? null) !== JSON.stringify(other.args ?? null)
+      ) {
+        return false;
+      }
+      // Two placeholders can resolve to the same command yet be distinct
+      // configured hooks with different keys; when the row carries the raw
+      // display spelling, it decides identity over the resolved value.
+      if (
+        other.commandForDisplay !== undefined &&
+        (a.commandForDisplay ?? a.command) !== other.commandForDisplay
+      ) {
+        return false;
+      }
+      if (
+        other.argsForDisplay !== undefined &&
+        JSON.stringify(a.argsForDisplay ?? a.args ?? null) !==
+          JSON.stringify(other.argsForDisplay)
+      ) {
+        return false;
+      }
+      return true;
     }
     case HookType.Http:
       return a.url === (b as typeof a).url;

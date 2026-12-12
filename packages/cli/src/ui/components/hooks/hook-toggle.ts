@@ -6,7 +6,11 @@
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
+  HookEventName,
   HooksConfigSource,
+  HookType,
+  isCommandHookArgs,
+  isNonBlankHookCommand,
   type HookConfig,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { SettingScope } from '../../../config/settings.js';
@@ -21,6 +25,26 @@ import {
 } from '../../../config/hook-management.js';
 import { reloadHooksFromSettings } from '../../../config/hook-reload.js';
 import { t } from '../../../i18n/index.js';
+
+const HOOK_EVENT_NAMES: ReadonlySet<string> = new Set(
+  Object.values(HookEventName),
+);
+
+function isRunnableExtensionHook(cfg: HookConfig): boolean {
+  switch (cfg.type) {
+    case HookType.Command:
+      return (
+        isNonBlankHookCommand(cfg.command) &&
+        (cfg.args === undefined || isCommandHookArgs(cfg.args))
+      );
+    case HookType.Http:
+      return typeof cfg.url === 'string' && cfg.url !== '';
+    case HookType.Prompt:
+      return typeof cfg.prompt === 'string' && cfg.prompt !== '';
+    default:
+      return false;
+  }
+}
 
 export function nonSettingsHookTargets(config: Config | undefined) {
   const hookSystem = config?.getHookSystem();
@@ -51,7 +75,7 @@ export function nonSettingsHookTargets(config: Config | undefined) {
     for (const extension of config?.getExtensions?.() ?? []) {
       if (!extension.isActive || !extension.hooks) continue;
       for (const [eventName, defs] of Object.entries(extension.hooks)) {
-        if (!Array.isArray(defs)) continue;
+        if (!HOOK_EVENT_NAMES.has(eventName) || !Array.isArray(defs)) continue;
         for (const def of defs) {
           if (!def || typeof def !== 'object' || !Array.isArray(def.hooks)) {
             continue;
@@ -59,6 +83,9 @@ export function nonSettingsHookTargets(config: Config | undefined) {
           for (const hookConfig of def.hooks) {
             if (!hookConfig || typeof hookConfig !== 'object') continue;
             const cfg = hookConfig as HookConfig;
+            // Mirror the registry: an entry it would skip never runs, so it
+            // must not keep a shared disabled alias alive.
+            if (!isRunnableExtensionHook(cfg)) continue;
             targets.push({
               key: computeHookKey(cfg, eventName, def.matcher),
               ...(typeof cfg.name === 'string' && cfg.name !== ''

@@ -561,4 +561,52 @@ describe('toggleHookFromDialog', () => {
     });
     expect(disabledOf(fixture.readUser())).toEqual(['shared-ext-name']);
   });
+
+  it('does not let a malformed extension hook keep a shared disabled alias alive', async () => {
+    const userHook = commandHook('echo user-shared', {
+      name: 'shared-ext-name',
+    });
+    const userKey = computeHookKey(
+      userHook as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    fixture.writeUser({
+      disableAllHooks: true,
+      hooks: {
+        ...hookBlock('PreToolUse', [userHook]),
+        disabled: [userKey, 'shared-ext-name'],
+      },
+    });
+    settings = loadSettings(fixture.workspace, {
+      skipLoadEnvironment: true,
+      workspaceTrusted: true,
+    });
+    const pausedConfig = {
+      ...config(),
+      getHookSystem: () => undefined,
+      getExtensions: () => [
+        {
+          isActive: true,
+          hooks: {
+            // The registry skips both: a command with no command literal, and
+            // a valid hook under an unknown event. Neither runs, so neither
+            // may protect the shared alias from cleanup.
+            Stop: [{ hooks: [{ type: 'command', name: 'shared-ext-name' }] }],
+            BogusEvent: hookBlock('PreToolUse', [
+              commandHook('echo ext-shared', { name: 'shared-ext-name' }),
+            ])['PreToolUse'],
+          },
+        },
+      ],
+    } as unknown as Config;
+    await toggleHookFromDialog(pausedConfig, settings, {
+      key: userKey,
+      name: 'shared-ext-name',
+      source: HooksConfigSource.User,
+    });
+    // Both the key and the shared alias are removable, so the disabled list
+    // empties and the key is pruned from the file.
+    expect(disabledOf(fixture.readUser())).toBeUndefined();
+  });
 });

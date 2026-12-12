@@ -31,10 +31,12 @@ const ALL_HOOKS_DRIFT =
  * Shared by the `/hooks` command and both hook dialogs, so a toggle made in a
  * dialog reloads exactly like one made from the command line. Read-only opening
  * works without an active HookSystem; mutation callers apply hot
- * `disableAllHooks` transitions when the Config permits them, restoring the
- * hash-bound approval subject before initializing a HookSystem while never
- * mutating approval state or emitting prompts in bare, safe, locked, or
- * all-disabled sessions.
+ * `disableAllHooks` transitions when the Config permits them. A lazy init
+ * withholds the project block until the hash-bound approval decision is
+ * restored after it succeeds, so a refused or failed init never mutates
+ * approval state, never exposes an unapproved or rejected repository hook, and
+ * leaves the configured listing intact. Bare, safe, locked and all-disabled
+ * sessions never emit approval prompts.
  */
 export async function reloadHooksFromSettings(
   config: Config,
@@ -58,9 +60,6 @@ export async function reloadHooksFromSettings(
   }
 
   const wasApprovalGated = config.isProjectHooksApprovalGated();
-  const hadApprovalSubject =
-    config.getProjectHooksApprovalSubject?.() !== undefined;
-  const wasPendingApproval = config.isProjectHooksPendingApproval?.() === true;
   const hadDisableAllHooks = config.getDisableAllHooks?.() === true;
 
   // Keep the startup settings paths after --worktree changes cwd, and never
@@ -95,25 +94,18 @@ export async function reloadHooksFromSettings(
   // edits. On failure their previous snapshot stays in effect.
   const systemScopes = [SettingScope.System, SettingScope.SystemDefaults];
   const systemReloaded = settings.reloadScopesFromDiskAtomically(systemScopes);
-  config.setHooksFromSettings(
-    resolveHookSettingsForConfig(
-      settings.merged.hooks,
-      {
-        systemHooks: settings.getSystemHooks(),
-        userHooks: settings.getUserHooks(),
-        projectHooks: settings.getProjectHooks(),
-      },
-      bareOrSafe,
-      // Keep the confirmation hook while an MCP allow-list hides the server.
-      config.getTopTierMcpServers()?.['external-context'],
-    ),
+  const resolvedHooks = resolveHookSettingsForConfig(
+    settings.merged.hooks,
+    {
+      systemHooks: settings.getSystemHooks(),
+      userHooks: settings.getUserHooks(),
+      projectHooks: settings.getProjectHooks(),
+    },
+    bareOrSafe,
+    // Keep the confirmation hook while an MCP allow-list hides the server.
+    config.getTopTierMcpServers()?.['external-context'],
   );
 
-  // Restore the approval subject and hash-bound decision BEFORE a lazy
-  // `setDisableAllHooks(false)` initializes HookSystem, so a previously
-  // rejected block is never loaded and an approved block is served. If lazy
-  // initialization is refused (e.g. disableAllHooksLocked), undo any newly
-  // attached approval subject below so locked sessions stay unmutated.
   let approvalState: ReturnType<typeof applyProjectHooksApproval>;
   const approval = !bareOrSafe
     ? getProjectHooksForApproval(settings)
@@ -121,7 +113,19 @@ export async function reloadHooksFromSettings(
   const approvalStoreState = !bareOrSafe
     ? getProjectHooksApprovalState(approval)
     : undefined;
-  if (!bareOrSafe) {
+  // A lazy `setDisableAllHooks(false)` builds the HookSystem from the current
+  // blocks and gate. Withhold the project block and defer the hash-bound
+  // decision until init succeeds, so a refused (locked/sandbox) or failed init
+  // never mutates approval state and never registers an unapproved or rejected
+  // repository hook. An existing HookSystem reloads in place, so it restores
+  // the decision before the toggle exactly as before.
+  const deferApproval = !hadHookSystem && !bareOrSafe;
+  config.setHooksFromSettings(
+    deferApproval
+      ? { ...resolvedHooks, projectHooks: undefined }
+      : resolvedHooks,
+  );
+  if (!bareOrSafe && !deferApproval) {
     config.setProjectHooksApproval?.(approval, approvalStoreState);
     if (wasApprovalGated) {
       approvalState = applyProjectHooksApproval(config, approval);
@@ -134,26 +138,23 @@ export async function reloadHooksFromSettings(
       hookSystem = config.getHookSystem();
     }
   } finally {
-    // If lazy HookSystem initialization did not happen (policy-locked or
-    // initialization threw), clear the provisionally loaded hook blocks before
-    // resetting approval state so `config.getProjectHooks()` can never expose
-    // unapproved or rejected repository hooks.
-    if (!bareOrSafe && !hadHookSystem && !config.getHookSystem()) {
-      config.setHooksFromSettings({
-        hooks: undefined,
-        systemHooks: undefined,
-        userHooks: undefined,
-        projectHooks: undefined,
-      });
-      if (!hadApprovalSubject && !wasPendingApproval) {
-        config.setProjectHooksApproval?.(undefined, undefined);
-      }
+    if (deferApproval && !config.getHookSystem()) {
+      // Lazy init did not happen: restore the full resolved blocks so the
+      // listing keeps every configured hook. Approval was never touched on
+      // this path, so the gate reads exactly as at startup.
+      config.setHooksFromSettings(resolvedHooks);
     }
   }
 
   if (hookSystem) {
-    if (!bareOrSafe && !hadHookSystem && config.isProjectHooksApprovalGated()) {
-      approvalState = applyProjectHooksApproval(config, approval);
+    if (deferApproval) {
+      // Init succeeded with the project block withheld; restore the hash-bound
+      // decision and the block, then re-evaluate the gate before reloading.
+      config.setProjectHooksApproval?.(approval, approvalStoreState);
+      config.setHooksFromSettings(resolvedHooks);
+      if (config.isProjectHooksApprovalGated()) {
+        approvalState = applyProjectHooksApproval(config, approval);
+      }
     }
     await hookSystem.reload();
     if (!bareOrSafe && !nextAllDisabled && approvalState === 'pending') {

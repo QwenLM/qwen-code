@@ -839,4 +839,43 @@ describe('hook management with real settings files', () => {
     expect(matched?.key).toBe(key2);
     expect(matched?.name).toBeUndefined();
   });
+
+  it('does not hijack a row whose placeholder resolves equal to a sibling but keeps a distinct raw spelling', () => {
+    vi.stubEnv('R13_VAR_A', 'same');
+    vi.stubEnv('R13_VAR_B', 'same');
+    const hook1 = commandHook('echo ${R13_VAR_A}', { name: '123' });
+    const hook2 = commandHook('echo ${R13_VAR_B}', {
+      name: 123 as unknown as string,
+    });
+    const key1 = computeHookKey(
+      commandHook('echo ${R13_VAR_A}') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    const key2 = computeHookKey(
+      commandHook('echo ${R13_VAR_B}') as unknown as HookConfig,
+      'PreToolUse',
+      undefined,
+    );
+    expect(key1).not.toBe(key2);
+    fixture.writeUser({ hooks: hookBlock('PreToolUse', [hook1, hook2]) });
+    const settings = loadSettings(fixture.workspace, {
+      workspaceTrusted: true,
+    });
+    const managed = collectManagedHooks(settings).hooks;
+    // The listing row for hook2: resolved command equal to hook1, but the raw
+    // display spelling and coerced name identify hook2.
+    const matched = findManagedHookForRuntimeRow(managed, {
+      source: HooksConfigSource.User,
+      eventName: HookEventName.PreToolUse,
+      config: {
+        type: HookType.Command,
+        command: 'echo same',
+        commandForDisplay: 'echo ${R13_VAR_B}',
+        name: '123',
+      },
+    });
+    expect(matched?.key).toBe(key2);
+    expect(matched?.key).not.toBe(key1);
+  });
 });

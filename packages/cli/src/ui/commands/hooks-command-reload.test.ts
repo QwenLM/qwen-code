@@ -823,7 +823,9 @@ describe('/hooks reload with real settings files', () => {
     await hooksCommand.action!(lockedCtx, 'enable --all');
     expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
     expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
-    expect(lockedConfig.getProjectHooks()).toBeUndefined();
+    // A refused toggle must leave the configured listing intact, not wipe it.
+    expect(lockedConfig.getHookSystem()).toBeUndefined();
+    expect(lockedConfig.getUserHooks()).toBeDefined();
 
     vi.spyOn(lockedConfig, 'setDisableAllHooks').mockRejectedValueOnce(
       new Error('init failed'),
@@ -831,17 +833,49 @@ describe('/hooks reload with real settings files', () => {
     await hooksCommand.action!(lockedCtx, 'enable --all');
     expect(lockedConfig.isProjectHooksPendingApproval()).toBe(false);
     expect(lockedConfig.getProjectHooksApprovalSubject()).toBeUndefined();
-    expect(lockedConfig.getProjectHooks()).toBeUndefined();
+    expect(lockedConfig.getHookSystem()).toBeUndefined();
+    expect(lockedConfig.getUserHooks()).toBeDefined();
 
-    // Transient init failure on an unlocked session must not leave unapproved
-    // projectHooks exposed to a later direct setDisableAllHooks(false) call.
-    const transientConfig = new Config({
-      sessionId: 'hooks-transient-init-fail',
+    // A real loadCliConfig session carries projectHooksApprovalSubject even
+    // when the gate is off (locked/sandbox/all-disabled). A refused enable
+    // must preserve that subject and never flip the session pending or gated.
+    const realSubject = getProjectHooksForApproval(lockedSettings);
+    expect(realSubject).toBeDefined();
+    const realConfig = new Config({
+      sessionId: 'hooks-locked-real-subject',
       targetDir: repo,
       cwd: repo,
       debugMode: false,
       folderTrust: false,
       trustedFolder: true,
+      usageStatisticsEnabled: false,
+      disableAllHooks: true,
+      disableAllHooksLocked: true,
+      projectHooksApprovalSubject: realSubject,
+    });
+    await realConfig.initialize();
+    expect(realConfig.getProjectHooksApprovalSubject()).toBeDefined();
+    expect(realConfig.isProjectHooksApprovalGated()).toBe(false);
+    const realCtx = createMockCommandContext();
+    realCtx.services.config = realConfig;
+    realCtx.services.settings = lockedSettings;
+    await hooksCommand.action!(realCtx, 'enable --all');
+    expect(realConfig.isProjectHooksPendingApproval()).toBe(false);
+    expect(realConfig.isProjectHooksApprovalGated()).toBe(false);
+    expect(realConfig.getProjectHooksApprovalSubject()).toEqual(realSubject);
+    expect(realConfig.getHookSystem()).toBeUndefined();
+    expect(realConfig.getUserHooks()).toBeDefined();
+
+    // Transient init failure on an unlocked, untrusted session must leave the
+    // gate exactly as startup so a later direct setDisableAllHooks(false)
+    // still withholds the unapproved project block.
+    const transientConfig = new Config({
+      sessionId: 'hooks-transient-init-fail',
+      targetDir: repo,
+      cwd: repo,
+      debugMode: false,
+      folderTrust: true,
+      trustedFolder: false,
       usageStatisticsEnabled: false,
       disableAllHooks: true,
     });
@@ -853,7 +887,9 @@ describe('/hooks reload with real settings files', () => {
       new Error('transient init failure'),
     );
     await hooksCommand.action!(transientCtx, 'enable --all');
+    expect(transientConfig.isProjectHooksPendingApproval()).toBe(false);
     expect(transientConfig.getProjectHooks()).toBeUndefined();
+    expect(transientConfig.getUserHooks()).toBeDefined();
     await transientConfig.setDisableAllHooks(false);
     expect(
       transientConfig

@@ -442,10 +442,11 @@ OpenTUI reads the live cursor ref after a held-arrow burst, rather than the
 index captured by the old render. Like Enter, it also re-checks that this live
 cursor belongs to the currently painted selection window; a burst must not
 commit a hook the user has not seen. Both dialog owners assign a generation
-to each toggle; an older
-async completion cannot overwrite the latest notice or refresh its rows with a
-stale result. A reload failure after persistence explicitly says the hook was
-saved instead of mislabelling the whole toggle as a failed write.
+to each toggle. Every persisted toggle bumps the listing refresh token so the
+rows re-read the settings, while only the notice is generation-guarded: an
+older async completion cannot overwrite the latest notice. A reload failure
+after persistence explicitly says the hook was saved instead of mislabelling
+the whole toggle as a failed write.
 
 ## Design decisions and rationale
 
