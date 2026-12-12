@@ -288,7 +288,14 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     );
     expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
     expect(res.stderr).toMatch(/\[trace incremental rust\].*"mode":"fallback"/);
+    // Outer ceiling stays above the child's own cap so fixture writing and
+    // spawn overhead cannot make vitest abort before the child reports.
+  }, 150_000);
 
+  // Separate case so each bench child keeps a timeout its own enclosing test
+  // can actually reach; sharing one ceiling would let the first child consume
+  // the budget the second one declares.
+  it('routes a linear 45,000-record session through compact-cold and pins that mode via reader tracing', async () => {
     const linearSid = '45454545-4545-4454-8454-454545454546';
     const linearFile = path.join(tempDir, `${linearSid}.jsonl`);
     writeChainedTranscript(linearFile, linearSid, tempDir, 45_000);
@@ -306,7 +313,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     expect(linearRes.stderr).toMatch(
       /\[trace incremental rust\].*"mode":"compact_cold"/,
     );
-  }, 180_000);
+  }, 150_000);
 
   it('fails loudly when the base index misses cache due to a transient pre-cache stat EIO instead of reporting skipped-oversized', async () => {
     const sid = '77777777-7777-4777-8777-777777777777';
@@ -486,7 +493,9 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
     );
     expect(res.stdout).toContain('| 100% (incr: skipped-oversized) |');
     expect(res.stderr).toMatch(/\[trace incremental rust\].*"mode":"fallback"/);
-  }, 180_000);
+    // Writing the 180,000-record fixture also runs inside this clock, so the
+    // ceiling stays above the child's own 180 s cap.
+  }, 210_000);
 
   it('exercises the synthetic --size-mb workload and verifies non-empty turn parity (R3-8)', async () => {
     const res = await execFileAsync(
