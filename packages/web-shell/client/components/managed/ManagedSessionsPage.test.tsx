@@ -6122,6 +6122,8 @@ describe('ManagedSessionsPage', () => {
     return messageErrors().map((message) => message.content);
   }
 
+  const sendError = (reason: string) => `Failed to send message\n${reason}`;
+
   async function retryMessage() {
     expect(mocks.messageListProps?.showRetryHint).toBe(true);
     expect(messageErrors().some((message) => message.retryable)).toBe(true);
@@ -6876,7 +6878,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError('Network failed'));
     // Retry lives in the message, not in a box beside the composer; Discard
     // stays reachable because a permanent failure cannot be retried away.
     expect(
@@ -6949,7 +6951,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('For session A only');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Network failed']);
+    expect(messageErrorTexts()).toEqual([sendError('Network failed')]);
 
     await click('Task s2Completed');
     await render('s2');
@@ -7001,7 +7003,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1');
     await input('Retry me elsewhere');
     await click('Send');
-    expect(messageErrorTexts()).toEqual(['Lost response']);
+    expect(messageErrorTexts()).toEqual([sendError('Lost response')]);
     const original = mocks.client.submitPrompt.mock.calls[0];
 
     await render('s2');
@@ -7053,7 +7055,7 @@ describe('ManagedSessionsPage', () => {
     await render();
     await input('Do the work');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Network failed');
+    expect(messageErrorTexts()).toContain(sendError('Network failed'));
     const textarea = () => container.querySelector('textarea');
     expect(textarea()?.disabled).toBe(true);
 
@@ -7890,7 +7892,7 @@ describe('ManagedSessionsPage', () => {
     await render('s1', 'en', provider, undefined, true, host);
     await input('For session A');
     await click('Send');
-    expect(messageErrorTexts()).toContain('Submit exploded');
+    expect(messageErrorTexts()).toContain(sendError('Submit exploded'));
     // The notice describes the conversation it came from; session B must not
     // inherit it.
     await render('s2', 'en', provider, undefined, true, host);
@@ -8443,6 +8445,21 @@ describe('ManagedSessionsPage', () => {
     },
   );
 
+  it('keeps a new submit retry when an earlier turn failed with the same message', async () => {
+    const message = 'Failed to fetch';
+    mocks.client.getTranscript.mockResolvedValue({
+      events: [{ ...event(1, ''), type: 'failed', data: { message } }],
+      lastEventId: 1,
+    });
+    mocks.client.submitPrompt.mockRejectedValueOnce(new TypeError(message));
+    await render('s1', 'zh-CN');
+    await input('Try again');
+    await click('Send');
+
+    expect(messageErrorTexts()).toEqual([message, `发送消息失败\n${message}`]);
+    expect(messageErrors()[1].retryable).toBe(true);
+  });
+
   it('shows a fresh action error alongside a sticky terminal stop', async () => {
     vi.useFakeTimers();
     mocks.client.getSession
@@ -8458,7 +8475,7 @@ describe('ManagedSessionsPage', () => {
     });
     expect(messageErrorTexts()).toContain('Not found');
     mocks.client.submitPrompt.mockRejectedValueOnce(
-      new JavaManagedAgentHttpError(409, 'turn_active', 'Turn already active'),
+      new JavaManagedAgentHttpError(409, 'turn_active', 'Busy', 'req-409'),
     );
     await input('Is anything there?');
     await click('Send');
@@ -8466,17 +8483,23 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found', 'Turn already active']);
+    const actionError =
+      'Failed to send message\nBusy\nHTTP 409 · turn_active · Request ID: req-409';
+    expect(alerts).toEqual(['Not found', actionError]);
     const actionId = messageErrors().find(
-      (message) => message.content === 'Turn already active',
+      (message) => message.content === actionError,
     )!.id;
     // 读取恢复后移除停止原因，但仍存在的操作错误保留稳定消息 ID。
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6_000);
       await flush();
     });
-    expect(messageErrorTexts()).toEqual(['Turn already active']);
+    expect(messageErrorTexts()).toEqual([actionError]);
     expect(messageErrors()[0].id).toBe(actionId);
+    await render('s1', 'en', provider, undefined, false);
+    expect(container.querySelector('nav [role="alert"]')?.textContent).toBe(
+      actionError,
+    );
   });
 
   it('shows a failed older-page fetch alongside a sticky terminal stop', async () => {
@@ -8530,7 +8553,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Not found']);
+    expect(alerts).toEqual([
+      'Failed to send message\nNot found\nHTTP 404 · session_not_found',
+    ]);
     // 后续读取恢复时，同一错误保留消息 ID，避免重复追加消息。
     const standingId = messageErrors()[0].id;
     await act(async () => {
@@ -8538,7 +8563,7 @@ describe('ManagedSessionsPage', () => {
       await flush();
     });
     const healed = messageErrorTexts();
-    expect(healed).toEqual(['Not found']);
+    expect(healed).toEqual(alerts);
     expect(messageErrors()[0].id).toBe(standingId);
   });
 
@@ -8591,7 +8616,9 @@ describe('ManagedSessionsPage', () => {
     await input('Is anything there?');
     await click('Send');
     const alerts = messageErrorTexts();
-    expect(alerts).toEqual(['Bad gateway']);
+    expect(alerts).toEqual([
+      'Failed to send message\nBad gateway\nHTTP 502 · bad_gateway',
+    ]);
   });
 
   it('merges a gapped stream with a durable snapshot and keeps paged history', async () => {
