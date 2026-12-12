@@ -235,3 +235,12 @@ The `is_first` header branch did not clear `parsed.ui_event` when `scan_usage_li
 - Re-running the 12-case Round-3A adversarial suite flipped **7/12 bugs → 12/12 pass**; the 13-case Round-3B suite passed **13/13 on Node 26.12.1 and 13/13 on Node 22.23.4**, plus cross-partition `postRunApiEvents`, fork-only trailing partition, and 12,000-event execution-ID omission checks.
 - Frozen 62-file fallback status stays **54 ok / 8 explicit JS recovery** (zero regression from the tightened guards).
 - After merging `origin/main` (including S6 `#19981` `catalog.rs` and `#20029` restoring the main build and ratchet gates), all four vendored helpers are rebuilt from the merged crate so both S6 and S8 remain present.
+
+### 8.8 Expert-review hardening
+
+Addressing the three non-blocking inline suggestions from expert review:
+
+- **Zero-allocation UTF-16 length check**: `utf16_len_lossy_exceeds(bytes, 64 * 1024)` replaces `String::from_utf8_lossy(trimmed).encode_utf16().count() > 64 * 1024` in both `parse_malformed_usage_line` and `nested_fork_restringify_safe`, using `slice::utf8_chunks()` with early exit so crafted 128 MiB invalid-UTF-8 lines allocate 0 extra bytes instead of ~384 MiB per worker.
+- **No-panic partition spawning and lock recovery**: `scan_usage_file_mt_unix` uses `thread::Builder::new().spawn_scoped(...)` (returning `None` for per-file sequential rescan on OS thread refusal instead of panicking the whole helper batch) and `results.lock().unwrap_or_else(|e| e.into_inner())`.
+- **Per-file early cancellation**: a per-file `cancel_file` atomic stops sibling partition workers on their next read once any partition hits a genuine fallback or triggers a sequential rescan (while letting partition 0 still parse line 1 so headerless files remain deterministically `Empty`), and returns `Fallback` directly on genuine mid-file fallback without re-reading the prefix sequentially.
+- Rust unit suite expanded to **85/85** (`utf16_len_lossy_exceeds_matches_from_utf8_lossy` + `mt_partition_early_cancel_handles_midfile_fallback_and_headerless_empty`).

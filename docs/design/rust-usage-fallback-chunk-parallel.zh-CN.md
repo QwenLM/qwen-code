@@ -235,3 +235,12 @@ triage 询问“行尾原始 U+2028 切分后的空余段（或空行）是否�
 - 第三轮 12 组对抗探针从 **7 处真实缺陷转为 12/12 通过**；扩展的 13 组探针在 **Node 26.12.1 与 Node 22.23.4 均 13/13 通过**，并覆盖跨分块 `postRunApiEvents`、尾分区全 fork 与 12,000 同 ID 省略溢出。
 - 冻结 62 份真实文件仍保持 **54 ok / 8 明确 JS 恢复**，收紧后的守卫未造成真实语料回退反弹。
 - 合入最新 `origin/main`（含 S6 `#19981` 的 `catalog.rs` 与 `#20029` 恢复的主线构建与棘轮门禁）后，四枚 vendored helper 均从合并后的 crate 重建，确保 S6 与 S8 同时保留。
+
+### 8.8 专家评审加固
+
+闭合专家评审中提出的三项非阻塞行内建议：
+
+- **零分配 UTF-16 长度判定**：在 `parse_malformed_usage_line` 与 `nested_fork_restringify_safe` 中以 `utf16_len_lossy_exceeds(bytes, 64 * 1024)` 替换 `String::from_utf8_lossy(trimmed).encode_utf16().count() > 64 * 1024`，直接基于 `slice::utf8_chunks()` 早退计数，避免 128 MiB 非法 UTF-8 行触发 ~384 MiB/worker 的临时堆膨胀。
+- **无 panic 线程创建与锁恢复**：`scan_usage_file_mt_unix` 改用 `thread::Builder::new().spawn_scoped(...)`，遇 OS 线程创建受限时返回 `None` 退回单文件顺序重扫（不再 panic 整批 helper），并用 `unwrap_or_else(|e| e.into_inner())` 恢复互斥锁。
+- **单文件级分块早停**：引入 `cancel_file` 原子标志，任一分块命中真实 fallback 或触发顺序重扫时通知兄弟分块在下一读块提前退出（同时允许第 0 分块先解析首行，确保无 header 文件稳定返回 `Empty`）；命中真实中段 fallback 时直接返回 `Fallback`，免去重复顺序扫描前半文件。
+- Rust 单测扩充至 **85/85**（新增 `utf16_len_lossy_exceeds_matches_from_utf8_lossy` 与 `mt_partition_early_cancel_handles_midfile_fallback_and_headerless_empty`）。

@@ -214,6 +214,28 @@ fn first_timestamp_field(trimmed: &[u8]) -> Result<Option<String>, ()> {
     Ok(None)
 }
 
+fn utf16_len_lossy_exceeds(bytes: &[u8], limit: usize) -> bool {
+    if bytes.len() <= limit {
+        return false;
+    }
+    let mut units = 0usize;
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            units += ch.len_utf16();
+            if units > limit {
+                return true;
+            }
+        }
+        if !chunk.invalid().is_empty() {
+            units += 1;
+            if units > limit {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Returns true when JS `retainTranscriptRows`'s `JSON.parse` + `Object.hasOwn`
 /// + `JSON.stringify` round-trip (used for `<= 64 KiB` UTF-16 lines carrying a
 /// nested `"forkedFrom"`) cannot alter fork filtering, `ui_telemetry` detection,
@@ -222,7 +244,7 @@ fn nested_fork_restringify_safe(trimmed: &[u8], top_timestamp: Option<&str>) -> 
     if trimmed.len() > FORK_PARSE_UTF8_BOUND {
         return true;
     }
-    if String::from_utf8_lossy(trimmed).encode_utf16().count() > 64 * 1024 {
+    if utf16_len_lossy_exceeds(trimmed, 64 * 1024) {
         return true;
     }
     // `\uXXXX` escapes can unescape into `forkedFrom`, `ui_telemetry`, or `timestamp`.
@@ -369,7 +391,7 @@ fn parse_malformed_usage_line(
     trimmed: &[u8],
     recovered_tail: Option<&[u8]>,
 ) -> Result<ParsedUsageLine, ()> {
-    let over_js_parse_limit = String::from_utf8_lossy(trimmed).encode_utf16().count() > 64 * 1024;
+    let over_js_parse_limit = utf16_len_lossy_exceeds(trimmed, 64 * 1024);
     let top_timestamp = if over_js_parse_limit {
         raw_last_top_level_timestamp(trimmed)
     } else {
@@ -1633,6 +1655,7 @@ fn scan_usage_file_source(
     force_keep_exec_ids: bool,
     keep_exec_id_sessions: Option<&HashSet<String>>,
     stop: &AtomicBool,
+    cancel: Option<&AtomicBool>,
     scratch: &mut UsageWorkerScratch,
     readline_unicode_separators: bool,
 ) -> UsageFileResult {
@@ -1672,11 +1695,11 @@ fn scan_usage_file_source(
     scratch.line_buf.clear();
 
     let mut process_line = |line_bytes: &[u8],
-                        header: &mut Option<UsageHeader>,
-                        collect_exec_ids: &mut bool,
-                        accum: &mut FileUsageAccum,
-                        last_line_ts: &mut Option<String>,
-                        last_ts_fallback: &mut Option<String>|
+                            header: &mut Option<UsageHeader>,
+                            collect_exec_ids: &mut bool,
+                            accum: &mut FileUsageAccum,
+                            last_line_ts: &mut Option<String>,
+                            last_ts_fallback: &mut Option<String>|
      -> Result<bool, ()> {
         let fast_object_bounds = line_bytes.len() >= 2
             && line_bytes[0] == b'{'
@@ -1773,7 +1796,8 @@ fn scan_usage_file_source(
             }
         };
 
-        if has_raw_forked && !nested_fork_restringify_safe(trimmed, parsed.top_timestamp.as_deref()) {
+        if has_raw_forked && !nested_fork_restringify_safe(trimmed, parsed.top_timestamp.as_deref())
+        {
             return Err(());
         }
 
@@ -1870,7 +1894,9 @@ fn scan_usage_file_source(
     };
 
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::Relaxed)
+            || (header.is_some() && cancel.is_some_and(|c| c.load(Ordering::Relaxed)))
+        {
             return UsageFileResult::Fallback { idx };
         }
         let n = match source.read(&mut scratch.read_buf) {
@@ -2088,17 +2114,25 @@ fn scan_usage_file_mt_unix(
     if part_count < 2 {
         return None;
     }
+    let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
+    let cancel_file = AtomicBool::new(false);
+    let need_rescan = AtomicBool::new(false);
+    let saw_real_fallback = AtomicBool::new(false);
+    let mut spawn_failed = false;
     let mut results: Vec<Option<UsageFileResult>> = (0..part_count).map(|_| None).collect();
     let results_mutex = Mutex::new(&mut results);
     thread::scope(|scope| {
         for part in 0..part_count {
             let results = &results_mutex;
+            let cancel_ref = &cancel_file;
+            let need_rescan_ref = &need_rescan;
+            let saw_real_fallback_ref = &saw_real_fallback;
             let range = UsageFileRange {
                 start: boundaries[part],
                 end: boundaries[part + 1],
                 is_first: part == 0,
             };
-            scope.spawn(move || {
+            let spawned = thread::Builder::new().spawn_scoped(scope, move || {
                 let mut scratch = UsageWorkerScratch::new();
                 let result = scan_usage_file_source(
                     idx,
@@ -2109,13 +2143,52 @@ fn scan_usage_file_mt_unix(
                     force_keep_exec_ids,
                     keep_exec_id_sessions,
                     stop,
+                    Some(cancel_ref),
                     &mut scratch,
                     readline_unicode_separators,
                 );
-                results.lock().unwrap()[part] = Some(result);
+                match &result {
+                    UsageFileResult::Ok {
+                        accum,
+                        omit_exec_ids,
+                        ..
+                    } => {
+                        if !accum.merge_is_exact()
+                            || (part == 0 && *omit_exec_ids != expected_omit_exec_ids)
+                        {
+                            need_rescan_ref.store(true, Ordering::Relaxed);
+                            cancel_ref.store(true, Ordering::Release);
+                        }
+                    }
+                    UsageFileResult::Fallback { .. } => {
+                        if !cancel_ref.load(Ordering::Acquire) {
+                            saw_real_fallback_ref.store(true, Ordering::Relaxed);
+                            cancel_ref.store(true, Ordering::Release);
+                        }
+                    }
+                    UsageFileResult::Empty { .. } | UsageFileResult::Skip { .. } => {
+                        need_rescan_ref.store(true, Ordering::Relaxed);
+                        cancel_ref.store(true, Ordering::Release);
+                    }
+                }
+                results.lock().unwrap_or_else(|e| e.into_inner())[part] = Some(result);
             });
+            if spawned.is_err() {
+                cancel_file.store(true, Ordering::Release);
+                spawn_failed = true;
+                break;
+            }
         }
     });
+    if spawn_failed
+        || need_rescan.load(Ordering::Relaxed)
+        || matches!(results.first(), Some(Some(UsageFileResult::Empty { .. })))
+    {
+        return None;
+    }
+    if saw_real_fallback.load(Ordering::Relaxed) {
+        return Some(UsageFileResult::Fallback { idx });
+    }
     let Some(Some(UsageFileResult::Ok {
         omit_exec_ids: part0_omit_exec_ids,
         ..
@@ -2123,7 +2196,6 @@ fn scan_usage_file_mt_unix(
     else {
         return None;
     };
-    let expected_omit_exec_ids = omit_exec_ids_default && !force_keep_exec_ids;
     if *part0_omit_exec_ids != expected_omit_exec_ids {
         // Partition 0's header sessionId matched `keep_exec_id_sessions` even
         // though the filename did not, so later partitions ran without
@@ -2204,6 +2276,7 @@ fn scan_one_usage_file(
         force_keep_exec_ids,
         keep_exec_id_sessions,
         stop,
+        None,
         scratch,
         readline_unicode_separators,
     )
@@ -3484,14 +3557,14 @@ mod tests {
             Ok(FastUsageLine::NeedsTelemetry)
         ); // escaped keys require the full field parser
         assert!(scan(br#"{"timestamp":"2026-01-01T00:00:00.000Z"}{"type":"user"}"#).is_err()); // glued objects
-        // Corrupt <=64 KiB line with nested-before-top timestamp must fail closed
-        // so JS parseLineTolerant decides endTs vs lastTsFallback.
+                                                                                               // Corrupt <=64 KiB line with nested-before-top timestamp must fail closed
+                                                                                               // so JS parseLineTolerant decides endTs vs lastTsFallback.
         assert!(scan(
             br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"},"timestamp":"2026-01-01T00:00:00.000Z",}"#
         )
         .is_err()); // trailing comma
-        // Missing comma before depth-1 `"timestamp":` must fail closed to match
-        // JS extractLastTopLevelTimestamp (including after `"subtype"` value).
+                    // Missing comma before depth-1 `"timestamp":` must fail closed to match
+                    // JS extractLastTopLevelTimestamp (including after `"subtype"` value).
         assert!(scan(
             br#"{"payload":{"timestamp":"2020-01-01T00:00:00.000Z"} "timestamp":"2026-01-01T00:00:00.000Z"}"#
         )
@@ -3615,8 +3688,7 @@ mod tests {
             );
         }
         // No colon: JS does not capture.
-        let missing =
-            format!("{{\"timestamp\" \"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
+        let missing = format!("{{\"timestamp\" \"2026-12-01T10:00:00.000Z\",\"pad\":\"{pad}\",}}");
         assert_eq!(raw_last_top_level_timestamp(missing.as_bytes()), None);
         // Depth-2 only: JS does not capture.
         let nested = format!(
@@ -4080,12 +4152,129 @@ mod tests {
             raw_last_top_level_timestamp(esc_line.as_bytes()).as_deref(),
             Some("2026\\x41bad")
         );
-        let valid_u = format!(
-            "{{\"pad\":\"{pad}\",\"timestamp\":\"2026-12-01T10:15:00.000\\u005A\","
-        );
+        let valid_u =
+            format!("{{\"pad\":\"{pad}\",\"timestamp\":\"2026-12-01T10:15:00.000\\u005A\",");
         assert_eq!(
             raw_last_top_level_timestamp(valid_u.as_bytes()).as_deref(),
             Some("2026-12-01T10:15:00.000Z")
         );
+    }
+
+    #[test]
+    fn utf16_len_lossy_exceeds_matches_from_utf8_lossy() {
+        let samples: &[&[u8]] = &[
+            b"",
+            b"ascii-12345",
+            "café中文😀🚀".as_bytes(),
+            &[0xFF, 0xFF, 0xFF, b'a', 0x80, 0xC0, 0xAF],
+            &[
+                0xE2, 0x80, b'x', 0xF0, 0x9F, 0x98, b'y', 0xF0, 0x9F, 0x98, 0x80,
+            ],
+        ];
+        for sample in samples {
+            let expected_units = String::from_utf8_lossy(sample).encode_utf16().count();
+            for limit in [
+                0,
+                1,
+                expected_units.saturating_sub(1),
+                expected_units,
+                expected_units + 1,
+            ] {
+                assert_eq!(
+                    utf16_len_lossy_exceeds(sample, limit),
+                    expected_units > limit,
+                    "sample={sample:?} limit={limit} expected_units={expected_units}"
+                );
+            }
+        }
+        // Boundary around 64 KiB with invalid UTF-8 bytes (no 3x lossy expansion).
+        let exact_invalid = vec![0xFFu8; 64 * 1024];
+        assert!(!utf16_len_lossy_exceeds(&exact_invalid, 64 * 1024));
+        let over_invalid = vec![0xFFu8; 64 * 1024 + 1];
+        assert!(utf16_len_lossy_exceeds(&over_invalid, 64 * 1024));
+        // 3-byte UTF-8 chars: > 64 KiB bytes yet <= 64 KiB UTF-16 code units.
+        let bmp_3byte = "中".repeat(64 * 1024);
+        assert!(bmp_3byte.len() > 64 * 1024);
+        assert!(!utf16_len_lossy_exceeds(bmp_3byte.as_bytes(), 64 * 1024));
+        let bmp_3byte_over = "中".repeat(64 * 1024 + 1);
+        assert!(utf16_len_lossy_exceeds(
+            bmp_3byte_over.as_bytes(),
+            64 * 1024
+        ));
+        // 4-byte emoji: each char is 2 UTF-16 code units.
+        let emoji_exact = "😀".repeat(32 * 1024);
+        assert!(!utf16_len_lossy_exceeds(emoji_exact.as_bytes(), 64 * 1024));
+        let emoji_over = "😀".repeat(32 * 1024 + 1);
+        assert!(utf16_len_lossy_exceeds(emoji_over.as_bytes(), 64 * 1024));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn mt_partition_early_cancel_handles_midfile_fallback_and_headerless_empty() {
+        let dir = std::env::temp_dir().join(format!("qwen-usage-mt-cancel-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let pad_line = format!(
+            "{{\"type\":\"assistant\",\"timestamp\":\"2026-12-01T10:00:01.000Z\",\"pad\":\"{}\"}}\n",
+            "x".repeat(4000)
+        );
+        let header_line =
+            "{\"sessionId\":\"sess-mt-cancel\",\"cwd\":\"/tmp/p\",\"timestamp\":\"2026-12-01T10:00:00.000Z\"}\n";
+        let fallback_line =
+            "{\"subtype\":\"ui\\u005ftelemetry\",\"nested\":{\"forkedFrom\":\"p\"}}\n";
+
+        // 1. Valid header + genuine fallback line in partition 1 -> direct Fallback without rescan.
+        let fallback_path = dir.join("midfile-fallback.jsonl");
+        {
+            let mut f = File::create(&fallback_path).unwrap();
+            f.write_all(header_line.as_bytes()).unwrap();
+            for _ in 0..1200 {
+                f.write_all(pad_line.as_bytes()).unwrap();
+            }
+            f.write_all(fallback_line.as_bytes()).unwrap();
+            for _ in 0..3200 {
+                f.write_all(pad_line.as_bytes()).unwrap();
+            }
+        }
+        let f = File::open(&fallback_path).unwrap();
+        let len = f.metadata().unwrap().len();
+        assert!(len >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        let stop = AtomicBool::new(false);
+        let mt_res = scan_usage_file_mt_unix(0, &f, len, 4, None, false, false, None, &stop, false);
+        assert!(matches!(mt_res, Some(UsageFileResult::Fallback { idx: 0 })));
+
+        // 2. Headerless line 1 + genuine fallback line in partition 1 -> part 0 still yields Empty.
+        let headerless_path = dir.join("headerless-with-fallback.jsonl");
+        {
+            let mut f = File::create(&headerless_path).unwrap();
+            f.write_all(b"{\"notHeader\":true}\n").unwrap();
+            for _ in 0..1200 {
+                f.write_all(pad_line.as_bytes()).unwrap();
+            }
+            f.write_all(fallback_line.as_bytes()).unwrap();
+            for _ in 0..3200 {
+                f.write_all(pad_line.as_bytes()).unwrap();
+            }
+        }
+        let f2 = File::open(&headerless_path).unwrap();
+        let len2 = f2.metadata().unwrap().len();
+        assert!(len2 >= USAGE_SINGLE_FILE_MT_MIN_BYTES);
+        let mt_res2 =
+            scan_usage_file_mt_unix(0, &f2, len2, 4, None, false, false, None, &stop, false);
+        assert!(mt_res2.is_none());
+        let mut scratch = UsageWorkerScratch::new();
+        let final_res = scan_one_usage_file(
+            0,
+            headerless_path.to_str().unwrap(),
+            None,
+            false,
+            false,
+            None,
+            &stop,
+            &mut scratch,
+            false,
+            4,
+        );
+        assert!(matches!(final_res, UsageFileResult::Empty { idx: 0 }));
+        let _ = fs::remove_dir_all(&dir);
     }
 }
