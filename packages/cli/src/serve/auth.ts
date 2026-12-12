@@ -797,3 +797,29 @@ export function createMutationGate(
   return (opts: MutationGateOptions = {}): RequestHandler =>
     opts.strict ? strictDenier : passthrough;
 }
+
+/**
+ * Predicate for process-global daemon control routes (`/daemon/update`,
+ * `/daemon/cleanup`) that require the primary listener and runtime credential
+ * (or an open primary listener when no runtime token is configured).
+ */
+export function createPrimaryRuntimeCredentialGate(
+  runtimeToken: string | undefined,
+): (req: Request) => boolean {
+  const credentials = singleTokenCredentials(runtimeToken);
+  return (req: Request): boolean => {
+    const listener = listenerIdentityOf(req);
+    if (listener.kind !== 'primary') return false;
+    if (credentials.isOpen(listener)) return true;
+    const header = req.headers.authorization ?? '';
+    const separator = header.indexOf(' ');
+    return (
+      separator > 0 &&
+      header.slice(0, separator).toLowerCase() === 'bearer' &&
+      credentials.verify(
+        header.slice(separator + 1).replace(/^[ \t]+/, ''),
+        listener,
+      )
+    );
+  };
+}

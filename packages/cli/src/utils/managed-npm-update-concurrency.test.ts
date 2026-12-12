@@ -25,6 +25,9 @@ const fixture = vi.hoisted(() => ({
   bareName: '',
   original: '',
   lstatCalls: [] as string[],
+  linkErrorCode: '',
+  linkCalls: 0,
+  wxWriteFailCode: '',
 }));
 
 // Keep production deletion, creation and linking operations on the real
@@ -33,6 +36,8 @@ const fixture = vi.hoisted(() => ({
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const lstat = actual.lstat.bind(actual);
+  const link = actual.link.bind(actual);
+  const writeFile = actual.writeFile.bind(actual);
   return {
     ...actual,
     lstat: async (...args: Parameters<typeof actual.lstat>) => {
@@ -48,6 +53,36 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return lstat(...args);
     },
+    link: async (...args: Parameters<typeof actual.link>) => {
+      fixture.linkCalls++;
+      if (fixture.linkErrorCode) {
+        const error: NodeJS.ErrnoException = new Error(
+          `hard link unsupported (${fixture.linkErrorCode})`,
+        );
+        error.code = fixture.linkErrorCode;
+        throw error;
+      }
+      return link(...args);
+    },
+    writeFile: async (...args: Parameters<typeof actual.writeFile>) => {
+      const opts = args[2];
+      if (
+        fixture.wxWriteFailCode &&
+        typeof opts === 'object' &&
+        opts !== null &&
+        'flag' in opts &&
+        opts.flag === 'wx'
+      ) {
+        // Simulate O_CREAT|O_EXCL creating a 0-byte target file before a mid-write ENOSPC.
+        fs.writeFileSync(String(args[0]), '');
+        const error: NodeJS.ErrnoException = new Error(
+          `write failed (${fixture.wxWriteFailCode})`,
+        );
+        error.code = fixture.wxWriteFailCode;
+        throw error;
+      }
+      return writeFile(...args);
+    },
   };
 });
 
@@ -55,6 +90,9 @@ beforeEach(() => {
   fixture.bareName = '';
   fixture.original = '';
   fixture.lstatCalls = [];
+  fixture.linkErrorCode = '';
+  fixture.linkCalls = 0;
+  fixture.wxWriteFailCode = '';
 });
 
 afterEach(() => {
@@ -186,7 +224,8 @@ describe('managed npm lease concurrency', () => {
         expect(fs.existsSync(held!.leasePath)).toBe(true);
         await held!.release();
       } finally {
-        if (lateLease) await lateLease.release();
+        const leaseToRelease = lateLease as ManagedNpmVersionLease | null;
+        if (leaseToRelease) await leaseToRelease.release();
         if (
           child.pid !== undefined &&
           child.exitCode === null &&
@@ -268,4 +307,117 @@ describe('managed npm lease concurrency', () => {
       }
     },
   );
+
+  it.each(['EOPNOTSUPP', 'EPERM'] as const)(
+    'falls back to atomic exclusive writeFile when link(2) fails with %s and still protects the version (R5-4)',
+    async (errorCode) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-lease-wx-'));
+      const launcherId = '574c8526593fb595';
+      const launcherRoot = path.join(root, launcherId);
+      const versionsDir = path.join(launcherRoot, 'versions');
+      const target = path.join(versionsDir, '0.29.0');
+      const current = path.join(versionsDir, '0.29.4');
+      try {
+        for (const directory of [target, current]) {
+          fs.mkdirSync(path.join(directory, 'node_modules'), {
+            recursive: true,
+          });
+          fs.writeFileSync(
+            path.join(directory, 'node_modules', 'bundle.js'),
+            'runtime',
+          );
+        }
+        fs.writeFileSync(
+          path.join(launcherRoot, 'active.json'),
+          JSON.stringify({ version: '0.29.4' }),
+        );
+        fixture.linkErrorCode = errorCode;
+
+        const lease = await acquireManagedNpmVersionLease({
+          updateRoot: root,
+          launcherId,
+          version: '0.29.0',
+          registerExitHandler: false,
+        });
+        expect(fixture.linkCalls).toBeGreaterThan(0);
+        expect(lease).not.toBeNull();
+        expect(fs.existsSync(lease!.leasePath)).toBe(true);
+        // No leftover `.tmp-*` file after exclusive write fallback.
+        const leaseEntries = fs.readdirSync(path.join(launcherRoot, 'leases'));
+        expect(leaseEntries.filter((n) => n.startsWith('.tmp-'))).toEqual([]);
+
+        const pruned = await pruneManagedNpmUpdateVersions({
+          updateRoot: root,
+          keepVersions: 1,
+          minAgeMs: 0,
+          pinned: null,
+        });
+        expect(pruned.removed).toBe(0);
+        expect(fs.existsSync(target)).toBe(true);
+
+        await lease!.release();
+        expect(fs.existsSync(lease!.leasePath)).toBe(false);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'preserves competing bare-PID lease on EEXIST even when link(2) falls back to wx (R5-4)',
+    async () => {
+      const root = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-lease-wx-eexist-'),
+      );
+      const launcherId = '574c8526593fb595';
+      const bare = path.join(root, launcherId, 'leases', `${process.pid}.json`);
+      fixture.bareName = path.basename(bare);
+      fixture.original = JSON.stringify({
+        version: '0.29.1',
+        pid: process.pid,
+        pidNs: readPidNamespaceId()! + 1,
+        procStart: readProcStartToken(process.pid),
+        startedAt: new Date().toISOString(),
+      });
+      fixture.linkErrorCode = 'EOPNOTSUPP';
+      try {
+        const lease = await acquireManagedNpmVersionLease({
+          updateRoot: root,
+          launcherId,
+          version: '0.29.2',
+          registerExitHandler: false,
+        });
+        expect(lease).not.toBeNull();
+        expect(fs.readFileSync(bare, 'utf8')).toBe(fixture.original);
+        expect(path.basename(lease!.leasePath)).toMatch(
+          new RegExp(`${process.pid}-[0-9a-f]{8}\\.json$`),
+        );
+        await lease!.release();
+        expect(fs.readFileSync(bare, 'utf8')).toBe(fixture.original);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('removes a partial target file when wx fallback fails mid-write (ENOSPC)', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-lease-wx-enospc-'),
+    );
+    const launcherId = '574c8526593fb595';
+    fixture.linkErrorCode = 'EOPNOTSUPP';
+    fixture.wxWriteFailCode = 'ENOSPC';
+    try {
+      const lease = await acquireManagedNpmVersionLease({
+        updateRoot: root,
+        launcherId,
+        version: '0.29.2',
+        registerExitHandler: false,
+      });
+      expect(lease).toBeNull();
+      expect(fs.readdirSync(path.join(root, launcherId, 'leases'))).toEqual([]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

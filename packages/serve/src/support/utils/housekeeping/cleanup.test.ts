@@ -711,6 +711,19 @@ describe('cleanupOldDebugLogs', () => {
     expect(fs.existsSync(oldSessionDir)).toBe(true);
   });
 
+  it('reports root-scan errors and completed=false when debug or file-history root is unreadable (R5-15)', async () => {
+    // A regular file where a directory is expected produces ENOTDIR on every
+    // platform (including root containers where chmod 000 is bypassed).
+    fs.writeFileSync(debugRoot, 'not-a-directory');
+    const debugResult = await cleanupDebugLogs({ cutoffDate: cutoff });
+    expect(debugResult).toEqual({ removed: 0, errors: 1, completed: false });
+
+    const fileHistoryRoot = path.join(qwenHome, FILE_HISTORY_DIR);
+    fs.writeFileSync(fileHistoryRoot, 'not-a-directory');
+    const fhResult = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
+    expect(fhResult).toEqual({ removed: 0, errors: 1, completed: false });
+  });
+
   it('clamps oversized retention periods and defends against non-finite nowMs', () => {
     const clamped = getCutoffDate(1e18, 1_000_000);
     expect(clamped.getTime()).toBe(-8_640_000_000_000_000);

@@ -7,7 +7,12 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  registerSession,
+  unregisterSession,
+} from '@qwen-code/qwen-code-core/services/session-registry.js';
 import {
   SessionWriterLease,
   SessionWriterUnavailableError,
@@ -20,6 +25,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createDaemonHousekeepingController,
   daemonHousekeepingMarkerPath,
+  daemonRuntimeBaseRegistryDir,
 } from './daemon-housekeeping.js';
 import {
   defaultSettings,
@@ -341,4 +347,315 @@ describe('daemon housekeeping session-writer lock protection', () => {
       }
     },
   );
+
+  it('protects global file-history for a live foreign session whose lock lives in a sibling daemon external runtime base (R5-1)', async () => {
+    const siblingBase = path.join(rootDir, 'sibling-runtime');
+    const siblingWorkspace = path.join(rootDir, 'sibling-workspace');
+    fs.mkdirSync(siblingBase, { recursive: true });
+    fs.mkdirSync(siblingWorkspace, { recursive: true });
+
+    const foreignSid = '12121212-1212-4121-8121-121212121212';
+    const staleSid = '34343434-3434-4343-8343-343434343434';
+    const foreignArtifacts = seedOldSession(foreignSid);
+    const staleArtifacts = seedOldSession(staleSid);
+
+    const siblingRuntime = {
+      workspaceCwd: siblingWorkspace,
+      primary: true,
+      trusted: true,
+      sessionRuntimeBaseDir: siblingBase,
+      bridge: {
+        getDaemonStatusSnapshot: () => ({ sessions: [] }),
+      },
+    };
+    const siblingController = createDaemonHousekeepingController({
+      primaryWorkspace: siblingWorkspace,
+      workspaceRegistry: {
+        list: () => [siblingRuntime],
+        listAll: () => [siblingRuntime],
+      } as unknown as WorkspaceRegistry,
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      startupDelayMs: 60 * 60 * 1000,
+      now: () => nowMs,
+    });
+
+    const lockPath = writeActiveSessionWriterLock(
+      siblingBase,
+      foreignSid,
+      process.pid,
+    );
+    siblingController.start();
+    try {
+      const report = await controller.runCleanup({
+        categories: ['file-history'],
+      });
+      expect(report.categories[0]?.skipped).toBeUndefined();
+      expect(fs.existsSync(foreignArtifacts.fh)).toBe(true);
+      expect(fs.existsSync(staleArtifacts.fh)).toBe(false);
+    } finally {
+      await siblingController.stop();
+      fs.rmSync(lockPath, { force: true });
+    }
+
+    // Negative control: once the sibling stops and releases its lock, the old
+    // file-history entry is reclaimed.
+    await controller.runCleanup({ categories: ['file-history'] });
+    expect(fs.existsSync(foreignArtifacts.fh)).toBe(false);
+  });
+
+  it('protects global file-history for sessions registered in machine-global $QWEN_HOME/sessions and default $QWEN_HOME locks when running under a custom QWEN_RUNTIME_DIR (R5-1)', async () => {
+    const customRuntime = path.join(rootDir, 'daemon-a-runtime');
+    fs.mkdirSync(customRuntime, { recursive: true });
+    Storage.setRuntimeBaseDir(customRuntime);
+
+    const customWs = path.join(rootDir, 'custom-ws');
+    fs.mkdirSync(customWs, { recursive: true });
+    const customRuntimeObj = {
+      workspaceCwd: customWs,
+      primary: true,
+      trusted: true,
+      sessionRuntimeBaseDir: customRuntime,
+      bridge: {
+        getDaemonStatusSnapshot: () => ({ sessions: [] }),
+      },
+    };
+    const customController = createDaemonHousekeepingController({
+      primaryWorkspace: customWs,
+      workspaceRegistry: {
+        list: () => [customRuntimeObj],
+        listAll: () => [customRuntimeObj],
+      } as unknown as WorkspaceRegistry,
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+
+    const regSid = '56565656-5656-4565-8565-565656565656';
+    const defaultLockSid = '78787878-7878-4787-8787-787878787878';
+    const regArtifacts = seedOldSession(regSid);
+    const defaultLockArtifacts = seedOldSession(defaultLockSid);
+    const staleArtifacts = seedOldSession(UUID_OLD);
+
+    const registration = await registerSession({
+      sessionId: regSid,
+      cwd: customWs,
+      slot: 'own',
+    });
+    const defaultLockPath = writeActiveSessionWriterLock(
+      qwenHome,
+      defaultLockSid,
+      process.pid,
+    );
+
+    try {
+      const report = await customController.runCleanup({
+        categories: ['file-history'],
+      });
+      expect(report.categories[0]?.skipped).toBeUndefined();
+      expect(fs.existsSync(regArtifacts.fh)).toBe(true);
+      expect(fs.existsSync(defaultLockArtifacts.fh)).toBe(true);
+      expect(fs.existsSync(staleArtifacts.fh)).toBe(false);
+    } finally {
+      await unregisterSession(registration.slot);
+      fs.rmSync(defaultLockPath, { force: true });
+      await customController.stop();
+    }
+  });
+
+  it('fails closed on file-history when a sibling runtime-base registration is corrupt or points to an unreachable foreign path (R5-1)', async () => {
+    const staleArtifacts = seedOldSession(UUID_OLD);
+    const regDir = daemonRuntimeBaseRegistryDir();
+    fs.mkdirSync(regDir, { recursive: true });
+    const regFile = path.join(regDir, '99999991-abcdef0123456789.json');
+
+    // Corrupt sibling registration -> fail closed on file-history and do not stamp marker.
+    fs.writeFileSync(regFile, '{corrupt');
+    const badRegReport = await controller.runCleanup({
+      reason: 'scheduled',
+      force: false,
+    });
+    expect(
+      badRegReport.categories.find((c) => c.category === 'file-history'),
+    ).toMatchObject({
+      skipped: true,
+      skipReason: 'session_enumeration_unavailable',
+    });
+    expect(fs.existsSync(staleArtifacts.fh)).toBe(true);
+    expect(
+      fs.existsSync(
+        daemonHousekeepingMarkerPath(path.join(rootDir, 'workspace')),
+      ),
+    ).toBe(false);
+
+    if (process.platform === 'linux') {
+      const ownNs = readPidNamespaceId();
+      const ownStart = readProcStartToken(process.pid);
+      fs.writeFileSync(
+        regFile,
+        JSON.stringify({
+          v: 1,
+          pid: 99999991,
+          pidNs: ownNs! + 1,
+          procStart: ownStart,
+          runtimeBaseDirs: [path.join(rootDir, 'container-only-runtime')],
+        }),
+      );
+      const foreignReport = await controller.runCleanup({
+        reason: 'scheduled',
+        force: false,
+      });
+      expect(
+        foreignReport.categories.find((c) => c.category === 'file-history'),
+      ).toMatchObject({
+        skipped: true,
+        skipReason: 'session_enumeration_unavailable',
+      });
+      expect(fs.existsSync(staleArtifacts.fh)).toBe(true);
+    }
+
+    fs.rmSync(regFile, { force: true });
+  });
+
+  it('does not stamp the throttle marker when updates prune hits ELOCKED contention or debug root is unreadable (R5-14, R5-15)', async () => {
+    const launcherDir = path.join(
+      qwenHome,
+      'updates',
+      'npm',
+      '574c8526593fb595',
+    );
+    const versionsDir = path.join(launcherDir, 'versions');
+    fs.mkdirSync(path.join(versionsDir, '0.29.2'), { recursive: true });
+    const activeFile = path.join(launcherDir, 'active.json');
+    fs.writeFileSync(activeFile, JSON.stringify({ version: '0.29.2' }));
+
+    const release = await lockfile.lock(activeFile, { realpath: false });
+    try {
+      const busyReport = await controller.runCleanup({
+        reason: 'scheduled',
+        force: false,
+      });
+      expect(
+        busyReport.categories.find((c) => c.category === 'updates'),
+      ).toMatchObject({
+        skipped: true,
+        skipReason: 'managed_updates_busy',
+      });
+      expect(
+        fs.existsSync(
+          daemonHousekeepingMarkerPath(path.join(rootDir, 'workspace')),
+        ),
+      ).toBe(false);
+    } finally {
+      await release();
+    }
+
+    // Regular file where debug directory is expected -> non-ENOENT root scan error.
+    const debugRoot = Storage.getGlobalDebugDir();
+    fs.rmSync(debugRoot, { recursive: true, force: true });
+    fs.writeFileSync(debugRoot, 'not-a-directory');
+    const debugErrReport = await controller.runCleanup({
+      reason: 'scheduled',
+      force: false,
+    });
+    expect(
+      debugErrReport.categories.find((c) => c.category === 'debug-logs'),
+    ).toMatchObject({
+      errors: 1,
+      skipped: true,
+      skipReason: 'enumeration_incomplete',
+    });
+    expect(
+      fs.existsSync(
+        daemonHousekeepingMarkerPath(path.join(rootDir, 'workspace')),
+      ),
+    ).toBe(false);
+  });
+
+  it.each(['draining', 'transitioning', 'blocked'] as const)(
+    'skips session-scoped sweeps when any workspace entry is %s (R3-1, R5-3)',
+    async (state) => {
+      const wsSecondary = path.join(rootDir, 'ws-secondary');
+      fs.mkdirSync(wsSecondary, { recursive: true });
+      const activeArtifacts = seedOldSession(UUID_ACTIVE);
+      const registry = {
+        list: () => [],
+        listAll: () => [],
+        listAllEntries: () => [
+          { workspaceId: 'b', workspaceCwd: wsSecondary, state },
+        ],
+      } as unknown as WorkspaceRegistry;
+      const wsPrimary = path.join(rootDir, 'workspace');
+      const blockedController = createDaemonHousekeepingController({
+        primaryWorkspace: wsPrimary,
+        workspaceRegistry: registry,
+        isPrimaryWorkspaceTrusted: () => true,
+        readSettings: () => defaultSettings(),
+        now: () => nowMs,
+      });
+
+      const report = await blockedController.runCleanup({
+        reason: 'scheduled',
+        force: false,
+      });
+      for (const category of ['file-history', 'debug-logs', 'subagents']) {
+        expect(
+          report.categories.find((c) => c.category === category),
+        ).toMatchObject({
+          skipped: true,
+          skipReason: 'session_enumeration_unavailable',
+        });
+      }
+      expect(fs.existsSync(activeArtifacts.fh)).toBe(true);
+      expect(fs.existsSync(activeArtifacts.log)).toBe(true);
+      expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(
+        false,
+      );
+      await blockedController.stop();
+    },
+  );
+
+  it('reclaims dead sibling runtime-base registrations once their locks drain and keeps dryRun read-only', async () => {
+    const deadSiblingBase = path.join(rootDir, 'dead-sibling-runtime');
+    fs.mkdirSync(deadSiblingBase, { recursive: true });
+    const regDir = daemonRuntimeBaseRegistryDir();
+    fs.mkdirSync(regDir, { recursive: true });
+
+    const ownNs = readPidNamespaceId();
+    const ownStart = readProcStartToken(process.pid);
+    const ownBoot = ownStart ? ownStart.split(':', 1)[0] : null;
+    const deadRegFile = path.join(regDir, '99999992-0123456789abcdef.json');
+    fs.writeFileSync(
+      deadRegFile,
+      JSON.stringify({
+        v: 1,
+        pid: 99999992,
+        pidNs: ownNs,
+        procStart: ownBoot ? `${ownBoot}:1` : null,
+        runtimeBaseDirs: [deadSiblingBase],
+      }),
+    );
+
+    // 1. Orphan child still holds a live lock in deadSiblingBase -> protect file-history and keep registration.
+    const orphanSid = '98989898-9898-4989-8989-989898989898';
+    const orphanArtifacts = seedOldSession(orphanSid);
+    const orphanLock = writeActiveSessionWriterLock(
+      deadSiblingBase,
+      orphanSid,
+      process.pid,
+    );
+    await controller.runCleanup({ categories: ['file-history'] });
+    expect(fs.existsSync(orphanArtifacts.fh)).toBe(true);
+    expect(fs.existsSync(deadRegFile)).toBe(true);
+
+    // 2. Dry-run preview must not unlink the dead registration even after the lock disappears.
+    fs.rmSync(orphanLock, { force: true });
+    await controller.runCleanup({ dryRun: true, categories: ['file-history'] });
+    expect(fs.existsSync(deadRegFile)).toBe(true);
+
+    // 3. Real pass sees 0 live locks under deadSiblingBase and reclaims the dead registration file.
+    await controller.runCleanup({ categories: ['file-history'] });
+    expect(fs.existsSync(deadRegFile)).toBe(false);
+    expect(fs.existsSync(orphanArtifacts.fh)).toBe(false);
+  });
 });

@@ -321,4 +321,17 @@ describe('cleanupOldToolResults', () => {
     expect(fs.existsSync(oldFile)).toBe(true);
     expect(fs.existsSync(hashDir)).toBe(true);
   });
+
+  it('reports an incomplete error when the temp root cannot be scanned (non-ENOENT)', async () => {
+    const blockedRoot = path.join(externalDir, 'not-a-dir');
+    fs.writeFileSync(blockedRoot, 'file');
+    const res = await cleanupOldToolResults(blockedRoot, MS_PER_DAY);
+    expect(res).toEqual({
+      filesDeleted: 0,
+      bytesFreed: 0,
+      dirsRemoved: 0,
+      errors: 1,
+      completed: false,
+    });
+  });
 });

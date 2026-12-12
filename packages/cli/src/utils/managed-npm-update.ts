@@ -72,9 +72,12 @@ function readDirectoryEntries(directory: string): fs.Dirent[] {
   }
 }
 
+const TEMP_ACTIVE_FILE_RE = /^active\.json\.([1-9]\d*)(?:-[0-9a-f]{8})?$/;
+
 function cleanupOrphanedManagedNpmUpdateArtifacts(
   launcherRoot: string,
   versionsDir: string,
+  nowMs: number = Date.now(),
 ): void {
   for (const entry of readDirectoryEntries(versionsDir)) {
     const match = /^\.(.+)-([1-9]\d*)-[A-Za-z0-9]{6}$/.exec(entry.name);
@@ -87,6 +90,8 @@ function cleanupOrphanedManagedNpmUpdateArtifacts(
         path.join(versionsDir, entry.name),
         match[1],
         Number(match[2]),
+        nowMs,
+        DEFAULT_MANAGED_NPM_MIN_AGE_MS,
       )
     ) {
       continue;
@@ -102,16 +107,16 @@ function cleanupOrphanedManagedNpmUpdateArtifacts(
   }
 
   for (const entry of readDirectoryEntries(launcherRoot)) {
-    const match = /^active\.json\.([1-9]\d*)(?:-[0-9a-f]{8})?$/.exec(
-      entry.name,
-    );
+    const match = TEMP_ACTIVE_FILE_RE.exec(entry.name);
     if (
       !entry.isFile() ||
       entry.isSymbolicLink() ||
       !match ||
-      !hasStaleStagingOwner(
+      !canReclaimTemporaryActiveFile(
         path.join(launcherRoot, entry.name),
         Number(match[1]),
+        nowMs,
+        DEFAULT_MANAGED_NPM_MIN_AGE_MS,
       )
     ) {
       continue;
@@ -668,6 +673,45 @@ const LEASES_DIR_NAME = 'leases';
 
 // Shared only by the same version's short lease-publication and prune phases.
 // proper-lockfile appends its own .lock suffix to this key.
+const HARD_LINK_UNSUPPORTED_CODES = new Set([
+  'EPERM',
+  'EOPNOTSUPP',
+  'ENOTSUP',
+  'ENOSYS',
+  'EXDEV',
+]);
+
+async function installExclusiveLeaseFile(
+  tmpPath: string,
+  targetPath: string,
+  payload: string,
+): Promise<void> {
+  try {
+    await fsPromises.link(tmpPath, targetPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === undefined || !HARD_LINK_UNSUPPORTED_CODES.has(code)) {
+      throw error;
+    }
+    // Filesystems without hard-link support (CIFS/SMB, FAT/exFAT, some FUSE
+    // mounts) fall back to atomic exclusive creation (`wx`), preserving the
+    // EEXIST retry semantics without overwriting a competing claimant.
+    try {
+      await fsPromises.writeFile(targetPath, payload, {
+        mode: 0o600,
+        flag: 'wx',
+      });
+    } catch (writeError) {
+      if ((writeError as NodeJS.ErrnoException).code !== 'EEXIST') {
+        // Remove any 0-byte/truncated file created before a mid-write failure
+        // (e.g. ENOSPC) so it cannot wedge future prune passes as unreadable.
+        await fsPromises.unlink(targetPath).catch(() => {});
+      }
+      throw writeError;
+    }
+  }
+}
+
 function managedNpmVersionPruneLockPath(
   launcherRoot: string,
   version: string,
@@ -760,26 +804,35 @@ function parseManagedNpmLeaseRecord(
   };
 }
 
-function canReclaimManagedNpmLease(record: ManagedNpmLeaseRecord): boolean {
+type ManagedNpmOwnerState = 'stale' | 'live' | 'unproven';
+
+function classifyManagedNpmOwnerRecord(
+  record: ManagedNpmLeaseRecord,
+): ManagedNpmOwnerState {
   const ownNamespace = readPidNamespaceId();
   if (
     record.pidNs !== ownNamespace ||
     (process.platform === 'linux' && ownNamespace === null)
   ) {
-    return false;
+    return 'unproven';
   }
   if (process.platform !== 'linux') {
-    return !isSameProcess(record.pid, record.procStart);
+    return isSameProcess(record.pid, record.procStart) ? 'live' : 'stale';
   }
   if (
     record.procStart === null ||
     record.procStart.split(':', 1)[0] !== readLocalBootId()
   ) {
-    return false;
+    return 'unproven';
   }
-  if (!isPidAlive(record.pid)) return true;
+  if (!isPidAlive(record.pid)) return 'stale';
   const current = readProcStartToken(record.pid);
-  return current !== null && current !== record.procStart;
+  if (current === null) return 'unproven';
+  return current !== record.procStart ? 'stale' : 'live';
+}
+
+function canReclaimManagedNpmLease(record: ManagedNpmLeaseRecord): boolean {
+  return classifyManagedNpmOwnerRecord(record) === 'stale';
 }
 
 const STAGING_OWNER_FILE = '.qwen-owner.json';
@@ -815,28 +868,43 @@ function writeManagedNpmStagingOwner(
   }
 }
 
-function hasStaleStagingOwner(
+function inspectStagingOwnerState(
   ownerFile: string,
   filenamePid: number,
   version?: string,
-): boolean {
+): ManagedNpmOwnerState {
   try {
     const stat = fs.lstatSync(ownerFile);
-    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    if (!stat.isFile() || stat.isSymbolicLink()) return 'unproven';
     const owner = parseManagedNpmLeaseRecord(
       JSON.parse(fs.readFileSync(ownerFile, 'utf8')),
       filenamePid,
     );
-    if (
-      !owner ||
-      (version !== undefined && owner.version !== version) ||
-      !canReclaimManagedNpmLease(owner)
-    ) {
-      return false;
+    if (!owner || (version !== undefined && owner.version !== version)) {
+      return 'unproven';
     }
-    return true;
+    return classifyManagedNpmOwnerRecord(owner);
   } catch {
-    return false;
+    return 'unproven';
+  }
+}
+
+function latestStagingMtimeMs(stagingDir: string): number | null {
+  try {
+    const dirStat = fs.lstatSync(stagingDir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return null;
+    let latest = dirStat.mtimeMs;
+    for (const child of [STAGING_OWNER_FILE, 'node_modules', 'package.json']) {
+      try {
+        const childStat = fs.lstatSync(path.join(stagingDir, child));
+        if (childStat.mtimeMs > latest) latest = childStat.mtimeMs;
+      } catch {
+        // Optional child absent.
+      }
+    }
+    return latest;
+  } catch {
+    return null;
   }
 }
 
@@ -844,12 +912,39 @@ function canReclaimStagingDirectory(
   stagingDir: string,
   version: string,
   filenamePid: number,
+  nowMs: number,
+  unprovenMinAgeMs: number,
 ): boolean {
-  return hasStaleStagingOwner(
+  const state = inspectStagingOwnerState(
     path.join(stagingDir, STAGING_OWNER_FILE),
     filenamePid,
     version,
   );
+  if (state === 'stale') return true;
+  if (state === 'live') return false;
+  // Unproven owners (previous boot, destroyed container, or pre-owner legacy
+  // staging) stay protected while fresh and are reclaimed once older than the
+  // conservative age bound — well past runNpmInstall's 10-minute hard timeout.
+  const latestMtime = latestStagingMtimeMs(stagingDir);
+  return latestMtime !== null && nowMs - latestMtime >= unprovenMinAgeMs;
+}
+
+function canReclaimTemporaryActiveFile(
+  tempActivePath: string,
+  filenamePid: number,
+  nowMs: number,
+  unprovenMinAgeMs: number,
+): boolean {
+  const state = inspectStagingOwnerState(tempActivePath, filenamePid);
+  if (state === 'stale') return true;
+  if (state === 'live') return false;
+  try {
+    const stat = fs.lstatSync(tempActivePath);
+    if (!stat.isFile() || stat.isSymbolicLink()) return false;
+    return nowMs - stat.mtimeMs >= unprovenMinAgeMs;
+  } catch {
+    return false;
+  }
 }
 
 async function selectManagedNpmLeaseTarget(
@@ -1038,14 +1133,14 @@ export async function acquireManagedNpmVersionLease(
       await fsPromises.rename(tmpPath, leasePath);
     } else {
       try {
-        await fsPromises.link(tmpPath, leasePath);
+        await installExclusiveLeaseFile(tmpPath, leasePath, payload);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         leasePath = path.join(
           realLeasesDir,
           `${pid}-${randomBytes(4).toString('hex')}.json`,
         );
-        await fsPromises.link(tmpPath, leasePath);
+        await installExclusiveLeaseFile(tmpPath, leasePath, payload);
       }
       await fsPromises.unlink(tmpPath).catch(() => {});
     }
@@ -1148,6 +1243,9 @@ export interface PruneManagedNpmUpdatesResult {
   reclaimedBytes: number;
   errors: number;
   removedVersions: string[];
+  /** True when contention or unreadable state prevented inspecting/pruning every launcher or candidate. */
+  incomplete?: boolean;
+  incompleteReason?: string;
 }
 
 function isStrictlyWithin(parentReal: string, childReal: string): boolean {
@@ -1175,9 +1273,13 @@ interface PruneLeasesResult {
   versions: string[];
 }
 
+const LEASE_TMP_FILE_RE = /^\.tmp-([1-9]\d*)-[0-9a-f]{8}$/;
+const LEASE_TMP_MAX_AGE_MS = 5 * 60 * 1000;
+
 async function readActiveLeasesForPrune(
   realLauncherRoot: string,
   dryRun: boolean,
+  nowMs: number,
 ): Promise<PruneLeasesResult | { status: 'unreadable' }> {
   const leasesDir = path.join(realLauncherRoot, LEASES_DIR_NAME);
   let dirStat: fs.Stats;
@@ -1220,6 +1322,24 @@ async function readActiveLeasesForPrune(
 
   const versions: string[] = [];
   for (const entry of entries) {
+    if (LEASE_TMP_FILE_RE.test(entry.name)) {
+      if (!dryRun && entry.isFile() && !entry.isSymbolicLink()) {
+        const tmpFilePath = path.join(realLeasesDir, entry.name);
+        try {
+          const st = await fsPromises.lstat(tmpFilePath);
+          if (
+            st.isFile() &&
+            !st.isSymbolicLink() &&
+            nowMs - st.mtimeMs >= LEASE_TMP_MAX_AGE_MS
+          ) {
+            await fsPromises.unlink(tmpFilePath).catch(() => {});
+          }
+        } catch {
+          // Vanished or transiently unreadable; do not block lease enumeration.
+        }
+      }
+      continue;
+    }
     const match = LEASE_FILE_RE.exec(entry.name);
     if (!match) continue;
     if (!entry.isFile() || entry.isSymbolicLink()) {
@@ -1321,6 +1441,10 @@ export async function pruneManagedNpmUpdateVersions(
     errors: 0,
     removedVersions: [],
   };
+  const markIncomplete = (reason: string) => {
+    result.incomplete = true;
+    result.incompleteReason ??= reason;
+  };
 
   const dryRun = options.dryRun === true;
   const keepVersions =
@@ -1334,6 +1458,7 @@ export async function pruneManagedNpmUpdateVersions(
     options.minAgeMs >= 0
       ? options.minAgeMs
       : DEFAULT_MANAGED_NPM_MIN_AGE_MS;
+  const orphanMinAgeMs = Math.max(minAgeMs, DEFAULT_MANAGED_NPM_MIN_AGE_MS);
   const nowMs = (options.now ?? Date.now)();
   const updateRoot =
     options.updateRoot ??
@@ -1354,6 +1479,7 @@ export async function pruneManagedNpmUpdateVersions(
       error,
     );
     result.errors++;
+    markIncomplete('managed_updates_unreadable');
     return result;
   }
 
@@ -1371,6 +1497,7 @@ export async function pruneManagedNpmUpdateVersions(
       error,
     );
     result.errors++;
+    markIncomplete('managed_updates_unreadable');
     return result;
   }
 
@@ -1433,6 +1560,7 @@ export async function pruneManagedNpmUpdateVersions(
           debugLogger.debug(
             `Skipping managed npm update prune for ${launcherEntry.name}: lock held`,
           );
+          markIncomplete('managed_updates_busy');
           continue;
         }
         debugLogger.warn(
@@ -1440,6 +1568,7 @@ export async function pruneManagedNpmUpdateVersions(
           error,
         );
         result.errors++;
+        markIncomplete('managed_updates_unreadable');
         continue;
       }
     }
@@ -1450,18 +1579,80 @@ export async function pruneManagedNpmUpdateVersions(
         debugLogger.warn(
           `Skipping managed npm update prune for ${launcherEntry.name}: unreadable active.json`,
         );
+        markIncomplete('managed_updates_unreadable');
         continue;
       }
 
       const leasesRead = await readActiveLeasesForPrune(
         realLauncherRoot,
         dryRun,
+        nowMs,
       );
       if (leasesRead.status === 'unreadable') {
         debugLogger.warn(
           `Skipping managed npm update prune for ${launcherEntry.name}: unreadable live lease`,
         );
+        markIncomplete('managed_updates_unreadable');
         continue;
+      }
+
+      // Reclaim orphaned temporary activation payloads (`active.json.<pid>[-<8hex>]`).
+      try {
+        const launcherDirEntries = await fsPromises.readdir(realLauncherRoot, {
+          withFileTypes: true,
+        });
+        for (const launcherChild of launcherDirEntries) {
+          const tempActiveMatch = TEMP_ACTIVE_FILE_RE.exec(launcherChild.name);
+          if (
+            !launcherChild.isFile() ||
+            launcherChild.isSymbolicLink() ||
+            !tempActiveMatch
+          ) {
+            continue;
+          }
+          const tempActivePath = path.join(
+            realLauncherRoot,
+            launcherChild.name,
+          );
+          if (
+            !canReclaimTemporaryActiveFile(
+              tempActivePath,
+              Number(tempActiveMatch[1]),
+              nowMs,
+              orphanMinAgeMs,
+            )
+          ) {
+            continue;
+          }
+          try {
+            const realTempActive = await fsPromises.realpath(tempActivePath);
+            if (!isStrictlyWithin(realLauncherRoot, realTempActive)) {
+              continue;
+            }
+            const bytes = await measurePathBytes(realTempActive);
+            if (!dryRun) {
+              await fsPromises.unlink(realTempActive);
+            }
+            result.orphanedStagingRemoved++;
+            result.reclaimedBytes += bytes;
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+              debugLogger.warn(
+                `Failed to prune orphaned temporary active file ${tempActivePath}:`,
+                error,
+              );
+              result.errors++;
+            }
+          }
+        }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          debugLogger.warn(
+            `Cannot scan launcher root ${realLauncherRoot} for temporary active files:`,
+            error,
+          );
+          result.errors++;
+        }
       }
 
       let entries: fs.Dirent[];
@@ -1472,6 +1663,7 @@ export async function pruneManagedNpmUpdateVersions(
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
           result.errors++;
+          markIncomplete('managed_updates_unreadable');
         }
         continue;
       }
@@ -1491,6 +1683,8 @@ export async function pruneManagedNpmUpdateVersions(
             path.join(realVersionsDir, entry.name),
             stagingMatch[1],
             stagingPid,
+            nowMs,
+            orphanMinAgeMs,
           )
         ) {
           const stagingPath = path.join(realVersionsDir, entry.name);
@@ -1540,6 +1734,7 @@ export async function pruneManagedNpmUpdateVersions(
 
       for (const version of validVersions) {
         if (lockCompromised) {
+          markIncomplete('managed_updates_busy');
           break;
         }
         if (protectedVersions.has(version)) {
@@ -1578,6 +1773,7 @@ export async function pruneManagedNpmUpdateVersions(
             await fsPromises.mkdir(leasesDir, { recursive: true, mode: 0o700 });
             const realLeasesDir = await fsPromises.realpath(leasesDir);
             if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {
+              markIncomplete('managed_updates_unreadable');
               result.kept++;
               continue;
             }
@@ -1603,6 +1799,7 @@ export async function pruneManagedNpmUpdateVersions(
                 debugLogger.debug(
                   `Deferring managed npm update prune for ${version}: version lock is held`,
                 );
+                markIncomplete('managed_updates_busy');
                 result.kept++;
                 continue;
               }
@@ -1611,12 +1808,13 @@ export async function pruneManagedNpmUpdateVersions(
                 error,
               );
               result.errors++;
+              markIncomplete('managed_updates_unreadable');
               continue;
             }
             try {
               const [freshActive, freshLeases] = await Promise.all([
                 readActiveVersionForPrune(activeFile),
-                readActiveLeasesForPrune(realLauncherRoot, false),
+                readActiveLeasesForPrune(realLauncherRoot, false, nowMs),
               ]);
               if (
                 freshActive.status === 'unreadable' ||
@@ -1625,6 +1823,11 @@ export async function pruneManagedNpmUpdateVersions(
               ) {
                 debugLogger.warn(
                   `Stopping managed npm update prune for ${launcherEntry.name}: protection state unavailable before removing ${version}`,
+                );
+                markIncomplete(
+                  lockCompromised
+                    ? 'managed_updates_busy'
+                    : 'managed_updates_unreadable',
                 );
                 break;
               }

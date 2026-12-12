@@ -5,7 +5,7 @@
  */
 
 import express from 'express';
-import type { NextFunction, Request, Response } from 'express';
+import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -57,9 +57,10 @@ describe('registerDaemonCleanupRoutes', () => {
     runtimeToken?: string;
     listenerKind?: 'primary' | 'local-control' | 'remote-access';
     runCleanup?: DaemonHousekeepingController['runCleanup'];
+    mutate?: (opts?: { strict?: boolean }) => RequestHandler;
   }) {
     const app = express();
-    app.use(express.json());
+    app.use(express.json({ strict: false }));
 
     const runCleanup =
       opts.runCleanup ??
@@ -75,9 +76,11 @@ describe('registerDaemonCleanupRoutes', () => {
       }),
     } as unknown as DaemonHousekeepingController;
 
-    const mutate = vi.fn(
-      () => (_req: Request, _res: Response, next: NextFunction) => next(),
-    );
+    const mutate =
+      opts.mutate ??
+      vi.fn(
+        () => (_req: Request, _res: Response, next: NextFunction) => next(),
+      );
     registerDaemonCleanupRoutes(app, {
       housekeeping,
       runtimeToken: opts.runtimeToken,
@@ -100,15 +103,28 @@ describe('registerDaemonCleanupRoutes', () => {
     };
   }
 
-  it('applies the strict mutation gate to the destructive POST', async () => {
-    const { url, mutate } = await startApp({});
-    const res = await fetch(`${url}/daemon/cleanup`, {
+  it('enforces the strict mutation gate on POST without invoking runCleanup (R5-10)', async () => {
+    const mutate = vi.fn((opts?: { strict?: boolean }): RequestHandler => {
+      if (opts?.strict) {
+        return (_req: Request, res: Response) => {
+          res.status(401).json({ code: 'token_required' });
+        };
+      }
+      return (_req: Request, _res: Response, next: NextFunction) => next();
+    });
+    const { url, runCleanup } = await startApp({ mutate });
+
+    const getRes = await fetch(`${url}/daemon/cleanup`);
+    expect(getRes.status).toBe(200);
+
+    const postRes = await fetch(`${url}/daemon/cleanup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: '{}',
     });
-    expect(res.status).toBe(200);
     expect(mutate).toHaveBeenCalledWith({ strict: true });
+    expect(postRes.status).toBe(401);
+    expect(runCleanup).not.toHaveBeenCalled();
   });
 
   it('serves GET /daemon/cleanup status and executes POST /daemon/cleanup with dryRun & category filtering', async () => {
@@ -154,6 +170,11 @@ describe('registerDaemonCleanupRoutes', () => {
     const { url, runCleanup } = await startApp({});
 
     for (const badBody of [
+      [],
+      'not-an-object',
+      123,
+      null,
+      true,
       { unknownKey: true },
       { dryRun: 'yes' },
       { categories: [] },

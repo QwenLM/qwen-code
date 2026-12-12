@@ -17,6 +17,8 @@ export interface CleanupResult {
   bytesFreed: number;
   dirsRemoved: number;
   errors: number;
+  /** False when the root temp directory itself could not be scanned (non-ENOENT). */
+  completed?: boolean;
 }
 
 export interface CleanupOldToolResultsOptions {
@@ -102,6 +104,10 @@ export async function cleanupOldToolResults(
   try {
     projectDirs = await fs.readdir(resolvedTempDir);
   } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') {
+      result.errors++;
+      result.completed = false;
+    }
     debugLogger.debug(`Cannot read globalTempDir ${resolvedTempDir}:`, error);
     return result;
   }

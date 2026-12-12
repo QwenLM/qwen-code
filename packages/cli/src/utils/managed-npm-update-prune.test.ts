@@ -19,6 +19,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireManagedNpmVersionLease,
   DEFAULT_MANAGED_NPM_MIN_AGE_MS,
+  prepareManagedNpmUpdate,
   pruneManagedNpmUpdateVersions,
 } from './managed-npm-update.js';
 
@@ -761,5 +762,219 @@ describe('pruneManagedNpmUpdateVersions', () => {
     expect(third).not.toBeNull();
     expect(fs.existsSync(third!.leasePath)).toBe(true);
     await third!.release();
+  });
+
+  it.skipIf(process.platform !== 'linux')(
+    'reclaims foreign-boot staging directories after the age bound while preserving fresh ones (R5-2)',
+    async () => {
+      const root = mkTempRoot();
+      const launcherRoot = path.join(root, LAUNCHER_ID);
+      const versionsDir = path.join(launcherRoot, 'versions');
+      fs.mkdirSync(versionsDir, { recursive: true });
+      writeVersion(versionsDir, '0.29.4', new Date(Date.now() - 5 * DAY_MS));
+      fs.writeFileSync(
+        path.join(launcherRoot, 'active.json'),
+        JSON.stringify({ version: '0.29.4' }),
+      );
+
+      const identity = readCurrentIdentity(process.pid);
+      expect(identity.pidNs).not.toBeNull();
+      const foreignOwner = JSON.stringify({
+        version: '0.29.5',
+        pid: 99999991,
+        pidNs: identity.pidNs,
+        procStart: '00000000-0000-0000-0000-000000000000:42',
+      });
+
+      const freshForeign = path.join(versionsDir, '.0.29.5-99999991-aaa111');
+      fs.mkdirSync(freshForeign, { recursive: true });
+      fs.writeFileSync(
+        path.join(freshForeign, '.qwen-owner.json'),
+        foreignOwner,
+      );
+
+      const agedForeign = path.join(versionsDir, '.0.29.5-99999991-bbb222');
+      fs.mkdirSync(path.join(agedForeign, 'node_modules'), { recursive: true });
+      const agedOwnerFile = path.join(agedForeign, '.qwen-owner.json');
+      fs.writeFileSync(agedOwnerFile, foreignOwner);
+      fs.writeFileSync(
+        path.join(agedForeign, 'node_modules', 'partial.js'),
+        'p'.repeat(120),
+      );
+      const twoDaysAgo = new Date(Date.now() - 2 * DAY_MS);
+      fs.utimesSync(agedOwnerFile, twoDaysAgo, twoDaysAgo);
+      fs.utimesSync(
+        path.join(agedForeign, 'node_modules'),
+        twoDaysAgo,
+        twoDaysAgo,
+      );
+      fs.utimesSync(agedForeign, twoDaysAgo, twoDaysAgo);
+
+      const pruned = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(pruned.orphanedStagingRemoved).toBe(1);
+      expect(fs.existsSync(freshForeign)).toBe(true);
+      expect(fs.existsSync(agedForeign)).toBe(false);
+    },
+  );
+
+  it('reclaims aged legacy active.json.<dead pid> without identity payload in both prune and prepare (R5-12)', async () => {
+    const root = mkTempRoot();
+    vi.stubEnv('QWEN_HOME', path.join(root, 'home'));
+    vi.stubEnv('NPM_CONFIG_GLOBALCONFIG', path.join(root, 'npmrc'));
+    fs.writeFileSync(path.join(root, 'npmrc'), '');
+    fs.writeFileSync(
+      path.join(root, 'package.json'),
+      JSON.stringify({ name: '@qwen-code/qwen-code', version: '1.0.0' }),
+    );
+    const bootstrap = path.join(root, 'cli-entry.js');
+    fs.writeFileSync(bootstrap, '');
+    const updateRoot = path.join(root, 'updates');
+    const prepared = prepareManagedNpmUpdate('0.29.5', bootstrap, updateRoot);
+    fs.mkdirSync(path.join(prepared.launcherRoot, 'versions'), {
+      recursive: true,
+    });
+    fs.writeFileSync(
+      path.join(prepared.launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.5' }),
+    );
+
+    const legacyPayload = JSON.stringify({
+      version: '0.29.4',
+      bootstrap,
+      baseVersion: '1.0.0',
+      bootstrapCtimeMs: 1,
+    });
+    const oldDate = new Date(Date.now() - 2 * DAY_MS);
+
+    const agedLegacyForPrune = path.join(
+      prepared.launcherRoot,
+      'active.json.99999993',
+    );
+    fs.writeFileSync(agedLegacyForPrune, legacyPayload);
+    fs.utimesSync(agedLegacyForPrune, oldDate, oldDate);
+
+    const freshLegacy = path.join(
+      prepared.launcherRoot,
+      'active.json.99999994',
+    );
+    fs.writeFileSync(freshLegacy, legacyPayload);
+
+    const pruned = await pruneManagedNpmUpdateVersions({
+      updateRoot,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(pruned.orphanedStagingRemoved).toBe(1);
+    expect(fs.existsSync(agedLegacyForPrune)).toBe(false);
+    expect(fs.existsSync(freshLegacy)).toBe(true);
+
+    // Also reclaimed during prepareManagedNpmUpdate once past the age bound.
+    fs.utimesSync(freshLegacy, oldDate, oldDate);
+    prepareManagedNpmUpdate('0.29.6', bootstrap, updateRoot);
+    expect(fs.existsSync(freshLegacy)).toBe(false);
+  });
+
+  it('reclaims aged lease temp files while preserving fresh ones and honoring dryRun (R5-13)', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    const leasesDir = path.join(launcherRoot, 'leases');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    fs.mkdirSync(leasesDir, { recursive: true });
+    writeVersion(versionsDir, '0.29.4', new Date(Date.now() - 5 * DAY_MS));
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.4' }),
+    );
+
+    const nowMs = Date.now();
+    const freshTmp = path.join(leasesDir, '.tmp-99999991-a1b2c3d4');
+    const agedTmp = path.join(leasesDir, '.tmp-99999992-deadbeef');
+    fs.writeFileSync(freshTmp, '{}');
+    fs.writeFileSync(agedTmp, '{}');
+    const tenMinAgo = new Date(nowMs - 10 * 60 * 1000);
+    fs.utimesSync(agedTmp, tenMinAgo, tenMinAgo);
+
+    const preview = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      dryRun: true,
+      now: () => nowMs,
+      pinned: null,
+    });
+    expect(preview.incomplete).toBeUndefined();
+    expect(fs.existsSync(agedTmp)).toBe(true);
+    expect(fs.existsSync(freshTmp)).toBe(true);
+
+    const actual = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      now: () => nowMs,
+      pinned: null,
+    });
+    expect(actual.incomplete).toBeUndefined();
+    expect(fs.existsSync(agedTmp)).toBe(false);
+    expect(fs.existsSync(freshTmp)).toBe(true);
+  });
+
+  it('reports incomplete=true on lock contention, unreadable active.json, or unreadable leases (R5-14)', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    const leasesDir = path.join(launcherRoot, 'leases');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    fs.mkdirSync(leasesDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    writeVersion(versionsDir, '0.29.1', oldDate);
+    writeVersion(versionsDir, '0.29.2', oldDate);
+    const activeFile = path.join(launcherRoot, 'active.json');
+    fs.writeFileSync(activeFile, JSON.stringify({ version: '0.29.2' }));
+
+    // 1. Lock contention (ELOCKED)
+    const release = await lockfile.lock(activeFile, { realpath: false });
+    try {
+      const busy = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(busy.incomplete).toBe(true);
+      expect(busy.incompleteReason).toBe('managed_updates_busy');
+      expect(busy.removed).toBe(0);
+    } finally {
+      await release();
+    }
+
+    // 2. Unreadable active.json
+    fs.writeFileSync(activeFile, '{broken');
+    const badActive = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(badActive.incomplete).toBe(true);
+    expect(badActive.incompleteReason).toBe('managed_updates_unreadable');
+
+    // 3. Unreadable lease file
+    fs.writeFileSync(activeFile, JSON.stringify({ version: '0.29.2' }));
+    fs.writeFileSync(path.join(leasesDir, '12345.json'), '{broken');
+    const badLease = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(badLease.incomplete).toBe(true);
+    expect(badLease.incompleteReason).toBe('managed_updates_unreadable');
   });
 });

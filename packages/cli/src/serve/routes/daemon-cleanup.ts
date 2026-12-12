@@ -6,6 +6,7 @@
 
 import type { Application, Request, RequestHandler } from 'express';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
   DAEMON_CLEANUP_CATEGORIES,
   DaemonCleanupInProgressError,
@@ -13,8 +14,6 @@ import {
   type DaemonCleanupCategory,
   type DaemonHousekeepingController,
 } from '../daemon-housekeeping.js';
-import { singleTokenCredentials } from '../local-control/credentials.js';
-import { listenerIdentityOf } from '../local-control/listener-identity.js';
 
 export interface DaemonCleanupRouteDeps {
   housekeeping: DaemonHousekeepingController;
@@ -107,22 +106,7 @@ export function registerDaemonCleanupRoutes(
   app: Application,
   deps: DaemonCleanupRouteDeps,
 ): void {
-  const credentials = singleTokenCredentials(deps.runtimeToken);
-  const canControl = (req: Request): boolean => {
-    const listener = listenerIdentityOf(req);
-    if (listener.kind !== 'primary') return false;
-    if (credentials.isOpen(listener)) return true;
-    const header = req.headers.authorization ?? '';
-    const separator = header.indexOf(' ');
-    return (
-      separator > 0 &&
-      header.slice(0, separator).toLowerCase() === 'bearer' &&
-      credentials.verify(
-        header.slice(separator + 1).replace(/^[ \t]+/, ''),
-        listener,
-      )
-    );
-  };
+  const canControl = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
 
   const primaryOnly: RequestHandler = (req, res, next) => {
     if (canControl(req)) {

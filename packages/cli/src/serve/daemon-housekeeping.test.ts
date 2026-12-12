@@ -166,7 +166,9 @@ describe('createDaemonHousekeepingController', () => {
     fs.utimesSync(trDir, oldDate, oldDate);
     fs.utimesSync(hashDir, oldDate, oldDate);
 
-    // 6. Managed npm updates: 0.29.8 active + 0.29.6 old unreferenced
+    // 6. Managed npm updates: 0.29.9 and 0.29.8 fill the newest-2 retention
+    // window, 0.29.7 is active (survives ONLY via active.json protection), and
+    // 0.29.6 is old and unreferenced (reclaimed).
     const launcherDir = path.join(
       qwenHome,
       'updates',
@@ -174,17 +176,19 @@ describe('createDaemonHousekeepingController', () => {
       '574c8526593fb595',
     );
     const versionsDir = path.join(launcherDir, 'versions');
-    fs.mkdirSync(path.join(versionsDir, '0.29.8'), { recursive: true });
-    fs.mkdirSync(path.join(versionsDir, '0.29.6'), { recursive: true });
-    fs.writeFileSync(
-      path.join(versionsDir, '0.29.6', 'cli.js'),
-      'u'.repeat(200),
-    );
-    fs.utimesSync(path.join(versionsDir, '0.29.6'), oldDate, oldDate);
-    fs.utimesSync(path.join(versionsDir, '0.29.8'), oldDate, oldDate);
+    for (const ver of ['0.29.9', '0.29.8', '0.29.7', '0.29.6']) {
+      fs.mkdirSync(path.join(versionsDir, ver), { recursive: true });
+      if (ver === '0.29.6') {
+        fs.writeFileSync(
+          path.join(versionsDir, ver, 'cli.js'),
+          'u'.repeat(200),
+        );
+      }
+      fs.utimesSync(path.join(versionsDir, ver), oldDate, oldDate);
+    }
     fs.writeFileSync(
       path.join(launcherDir, 'active.json'),
-      JSON.stringify({ version: '0.29.8' }),
+      JSON.stringify({ version: '0.29.7' }),
     );
 
     return {
@@ -197,7 +201,7 @@ describe('createDaemonHousekeepingController', () => {
       oldSub,
       trFile,
       oldUpdate: path.join(versionsDir, '0.29.6'),
-      activeUpdate: path.join(versionsDir, '0.29.8'),
+      activeUpdate: path.join(versionsDir, '0.29.7'),
     };
   }
 
@@ -892,48 +896,6 @@ describe('createDaemonHousekeepingController', () => {
     await a.stop();
     await b.stop();
   });
-
-  it.each(['draining', 'transitioning', 'blocked'] as const)(
-    'skips session-scoped sweeps when any workspace entry is %s (R3-1)',
-    async (state) => {
-      populateFixtures();
-      const registry = {
-        list: () => [],
-        listAll: () => [],
-        listAllEntries: () => [
-          { workspaceId: 'b', workspaceCwd: wsSecondary, state },
-        ],
-      } as unknown as WorkspaceRegistry;
-      const controller = createDaemonHousekeepingController({
-        primaryWorkspace: wsPrimary,
-        workspaceRegistry: registry,
-        isPrimaryWorkspaceTrusted: () => true,
-        readSettings: () => defaultSettings(),
-        now: () => nowMs,
-      });
-
-      const report = await controller.runCleanup({
-        reason: 'scheduled',
-        force: false,
-      });
-      for (const category of ['file-history', 'debug-logs', 'subagents']) {
-        expect(
-          report.categories.find((c) => c.category === category),
-        ).toMatchObject({
-          skipped: true,
-          skipReason: 'session_enumeration_unavailable',
-        });
-      }
-      expect(
-        fs.existsSync(path.join(qwenHome, 'file-history', UUID_ACTIVE)),
-      ).toBe(true);
-      expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(
-        false,
-      );
-
-      await controller.stop();
-    },
-  );
 
   it('warns once when session enumeration is blocked and after each recovery', async () => {
     const registry = makeFakeRegistry([

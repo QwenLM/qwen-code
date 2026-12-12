@@ -6,6 +6,8 @@
 
 import type { Argv, CommandModule } from 'yargs';
 import * as fs from 'node:fs';
+import type { Agent } from 'undici';
+import { loadUndici } from '@qwen-code/serve/support/utils/load-undici.js';
 import {
   readDaemonDiscoveries,
   readDaemonToken,
@@ -30,7 +32,10 @@ import {
 
 // A full sweep (notably agent-worktrees across many workspaces) can exceed two
 // minutes; aborting the request early would report a completed pass as failed.
-const CLEANUP_REQUEST_TIMEOUT_MS = 600_000;
+// Undici's default headersTimeout is 300s, so configure an explicit dispatcher
+// beyond the 10-minute AbortSignal deadline.
+export const CLEANUP_REQUEST_TIMEOUT_MS = 600_000;
+export const CLEANUP_DISPATCHER_TIMEOUT_MS = CLEANUP_REQUEST_TIMEOUT_MS + 5_000;
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
 export type DaemonCleanupTargetHealth = 'running' | 'unreachable' | 'stale';
@@ -224,7 +229,6 @@ export async function runDaemonCleanupCommand(
   const stdout = deps.stdout ?? writeStdoutLine;
   const stderr = deps.stderr ?? writeStderrLine;
   const env = deps.env ?? process.env;
-  const fetchImpl = deps.fetchImpl ?? fetch;
 
   let categories: DaemonCleanupCategory[] | undefined;
   if (argv.category !== undefined) {
@@ -295,14 +299,9 @@ export async function runDaemonCleanupCommand(
           deps.removeStaleDiscovery ??
           ((r) => removeDaemonDiscovery(r.port, { expectedPid: r.pid }))
         )(record);
-        if (removed) {
-          // Only reclaim the credential sidecar once the record is actually
-          // gone, matching `qwen daemon status --prune`.
-          (deps.removeToken ?? removeDaemonToken)(record.port, record.pid);
-        }
       } catch (error) {
-        // An unwritable discovery/token directory must surface this command's
-        // own diagnostic, not a raw yargs stack dump.
+        // An unwritable discovery directory must surface this command's own
+        // diagnostic, not a raw yargs stack dump.
         stderr(
           `qwen daemon cleanup: could not remove the stale discovery record for port ${record.port}: ${sanitizeDaemonLogLine(
             error instanceof Error ? error.message : String(error),
@@ -311,9 +310,26 @@ export async function runDaemonCleanupCommand(
         return 1;
       }
       if (removed) {
+        let tokenRemovalError: unknown;
+        try {
+          // Only reclaim the credential sidecar once the record is actually
+          // gone, matching `qwen daemon status --prune`.
+          (deps.removeToken ?? removeDaemonToken)(record.port, record.pid);
+        } catch (error) {
+          tokenRemovalError = error;
+        }
         stderr(
           `qwen daemon cleanup: removed stale discovery record for port ${record.port} (pid ${record.pid} is gone); no live daemon to clean.`,
         );
+        if (tokenRemovalError !== undefined) {
+          stderr(
+            `qwen daemon cleanup: could not remove the stale daemon token for port ${record.port}: ${sanitizeDaemonLogLine(
+              tokenRemovalError instanceof Error
+                ? tokenRemovalError.message
+                : String(tokenRemovalError),
+            )}`,
+          );
+        }
       } else if (!fs.existsSync(target.entry.path)) {
         // ENOENT is not "republished": the record is already gone, so there is
         // nothing left to remove and re-running selects nothing.
@@ -376,18 +392,37 @@ export async function runDaemonCleanupCommand(
     headers['Authorization'] = `Bearer ${token}`;
   }
 
+  const requestUrl = new URL('/daemon/cleanup', record.url);
+  const requestInit: RequestInit = {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({
+      dryRun: argv.dryRun === true,
+      ...(categories ? { categories } : {}),
+    }),
+    signal: AbortSignal.timeout(CLEANUP_REQUEST_TIMEOUT_MS),
+    redirect: 'manual',
+  };
+
   let response: Response;
+  let text = '';
+  let dispatcher: Agent | undefined;
   try {
-    response = await fetchImpl(new URL('/daemon/cleanup', record.url), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        dryRun: argv.dryRun === true,
-        ...(categories ? { categories } : {}),
-      }),
-      signal: AbortSignal.timeout(CLEANUP_REQUEST_TIMEOUT_MS),
-      redirect: 'manual',
-    });
+    if (deps.fetchImpl) {
+      response = await deps.fetchImpl(requestUrl, requestInit);
+    } else {
+      const undici = await loadUndici();
+      dispatcher = new undici.Agent({
+        headersTimeout: CLEANUP_DISPATCHER_TIMEOUT_MS,
+        bodyTimeout: CLEANUP_DISPATCHER_TIMEOUT_MS,
+      });
+      const undiciFetch = undici.fetch as unknown as typeof fetch;
+      response = await undiciFetch(requestUrl, {
+        ...requestInit,
+        dispatcher,
+      } as RequestInit);
+    }
+    text = await response.text().catch(() => '');
   } catch (error) {
     stderr(
       `qwen daemon cleanup: request to ${sanitizeDaemonLogLine(record.url)} failed: ${sanitizeDaemonLogLine(
@@ -395,9 +430,12 @@ export async function runDaemonCleanupCommand(
       )}`,
     );
     return 1;
+  } finally {
+    if (dispatcher) {
+      await dispatcher.close().catch(() => {});
+    }
   }
 
-  const text = await response.text().catch(() => '');
   let body: unknown;
   try {
     body = text ? JSON.parse(text) : undefined;
@@ -424,15 +462,16 @@ export async function runDaemonCleanupCommand(
     return 1;
   }
 
+  const exitCode = payload.cleanup.totalErrors > 0 ? 1 : 0;
   if (argv.json === true) {
     stdout(JSON.stringify(payload, null, 2));
-    return 0;
+    return exitCode;
   }
 
   for (const line of formatCleanupReportLines(payload)) {
     stdout(line);
   }
-  return 0;
+  return exitCode;
 }
 
 export function createDaemonCleanupCommand(

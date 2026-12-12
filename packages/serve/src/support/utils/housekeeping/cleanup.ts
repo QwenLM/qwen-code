@@ -39,6 +39,8 @@ export interface CleanupResult {
    * minimal `{ removed, errors }` shape stay unchanged.
    */
   reclaimedBytes?: number;
+  /** False when the root directory itself could not be scanned (non-ENOENT). */
+  completed?: boolean;
 }
 
 export interface CleanupOptions {
@@ -170,6 +172,8 @@ async function sweepOldSessionDirs(
     entries = await readdir(root, { withFileTypes: true });
   } catch (e) {
     if (isENOENT(e)) return result;
+    result.errors++;
+    result.completed = false;
     debugLogger.error('readdir failed', e);
     return result;
   }
@@ -333,6 +337,8 @@ export async function cleanupOldDebugLogs(
     entries = await readdir(root, { withFileTypes: true });
   } catch (e) {
     if (isENOENT(e)) return result;
+    result.errors++;
+    result.completed = false;
     debugLogger.error('readdir failed', e);
     return result;
   }

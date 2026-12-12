@@ -5,9 +5,14 @@
  */
 
 import * as fs from 'node:fs';
+import * as http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import * as loadUndiciModule from '@qwen-code/serve/support/utils/load-undici.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonDiscoveryEntry } from '../serve/daemon-discovery.js';
 import {
+  CLEANUP_DISPATCHER_TIMEOUT_MS,
+  CLEANUP_REQUEST_TIMEOUT_MS,
   formatCleanupReportLines,
   runDaemonCleanupCommand,
   selectCleanupTarget,
@@ -105,6 +110,8 @@ describe('daemon cleanup command', () => {
     const [url, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
       .calls[0] as [URL, RequestInit];
     expect(url.href).toBe('http://127.0.0.1:4170/daemon/cleanup');
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('manual');
     expect((init.headers as Record<string, string>)['Authorization']).toBe(
       'Bearer sidecar-token',
     );
@@ -114,6 +121,33 @@ describe('daemon cleanup command', () => {
     });
     expect(out.join('\n')).toContain('dry run');
     expect(out.join('\n')).toContain('2.0 MiB');
+  });
+
+  it('omits categories from the POST payload when --category is not supplied (R5-5)', async () => {
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(JSON.stringify(makePayload(false)), { status: 200 }),
+    ) as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: () => {},
+      },
+    );
+
+    expect(code).toBe(0);
+    const [, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock
+      .calls[0] as [URL, RequestInit];
+    expect(init.method).toBe('POST');
+    expect(init.redirect).toBe('manual');
+    const parsedBody = JSON.parse(String(init.body)) as Record<string, unknown>;
+    expect(Object.keys(parsedBody)).toEqual(['dryRun']);
+    expect(parsedBody).toEqual({ dryRun: false });
   });
 
   it('refuses empty category flags without triggering a full sweep (R4-3)', async () => {
@@ -599,5 +633,134 @@ describe('daemon cleanup command', () => {
     expect(formatCleanupReportLines(makePayload(false)).join('\n')).toContain(
       'Daemon cleanup completed',
     );
+  });
+
+  it('reports discovery removal separately when token sidecar removal fails (R5-7)', async () => {
+    const err: string[] = [];
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'bearer')] }),
+        probeHealth: async () => 'stale',
+        removeStaleDiscovery: () => true,
+        removeToken: () => {
+          throw Object.assign(new Error('EACCES: permission denied'), {
+            code: 'EACCES',
+          });
+        },
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+    expect(code).toBe(1);
+    const stderrText = err.join('\n');
+    expect(stderrText).toContain('removed stale discovery record');
+    expect(stderrText).toContain('could not remove the stale daemon token');
+    expect(stderrText).not.toContain(
+      'could not remove the stale discovery record',
+    );
+  });
+
+  it('returns exit code 1 when cleanup reports errors in both human and --json modes (R5-8)', async () => {
+    const failedPayload: DaemonCleanupHttpResponse = {
+      ...makePayload(false),
+      cleanup: {
+        ...makePayload(false).cleanup,
+        totalRemoved: 0,
+        totalReclaimedBytes: 0,
+        totalErrors: 2,
+        categories: [
+          {
+            category: 'updates',
+            removed: 0,
+            reclaimedBytes: 0,
+            errors: 2,
+          },
+        ],
+      },
+    };
+
+    for (const json of [false, true]) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runDaemonCleanupCommand(
+        { json },
+        {
+          readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+          fetchImpl: vi.fn(
+            async () =>
+              new Response(JSON.stringify(failedPayload), { status: 200 }),
+          ) as unknown as typeof fetch,
+          env: {},
+          stdout: (line) => out.push(line),
+          stderr: (line) => err.push(line),
+        },
+      );
+      expect(code).toBe(1);
+      expect(err).toEqual([]);
+      expect(out.join('\n')).toContain(
+        json ? '"totalErrors": 2' : '2 error(s)',
+      );
+    }
+  });
+
+  it('uses an undici dispatcher configured beyond the 10-minute deadline and closes it on the default transport path (R5-6)', async () => {
+    expect(CLEANUP_REQUEST_TIMEOUT_MS).toBeGreaterThan(300_000);
+    expect(CLEANUP_DISPATCHER_TIMEOUT_MS).toBeGreaterThan(
+      CLEANUP_REQUEST_TIMEOUT_MS,
+    );
+
+    const actualUndici = await loadUndiciModule.loadUndici();
+    const observedAgentOptions: unknown[] = [];
+    const createdAgents: Array<InstanceType<typeof actualUndici.Agent>> = [];
+    class InstrumentedAgent extends actualUndici.Agent {
+      constructor(opts?: ConstructorParameters<typeof actualUndici.Agent>[0]) {
+        observedAgentOptions.push(opts);
+        super(opts);
+        createdAgents.push(this);
+      }
+    }
+    const loadSpy = vi.spyOn(loadUndiciModule, 'loadUndici').mockResolvedValue({
+      ...actualUndici,
+      Agent: InstrumentedAgent,
+    });
+
+    const server = http.createServer((req, res) => {
+      expect(req.method).toBe('POST');
+      expect(req.url).toBe('/daemon/cleanup');
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(makePayload(true)));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runDaemonCleanupCommand(
+        { dryRun: true, json: true },
+        {
+          readDiscoveries: () => ({ entries: [makeEntry(port)] }),
+          env: {},
+          stdout: (line) => out.push(line),
+          stderr: (line) => err.push(line),
+        },
+      );
+      expect(code).toBe(0);
+      expect(err).toEqual([]);
+      expect(JSON.parse(out.join('\n')).cleanup.dryRun).toBe(true);
+      expect(observedAgentOptions).toEqual([
+        {
+          headersTimeout: CLEANUP_DISPATCHER_TIMEOUT_MS,
+          bodyTimeout: CLEANUP_DISPATCHER_TIMEOUT_MS,
+        },
+      ]);
+      expect(createdAgents).toHaveLength(1);
+      expect(createdAgents[0]!.closed).toBe(true);
+    } finally {
+      loadSpy.mockRestore();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

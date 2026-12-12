@@ -817,7 +817,9 @@ export async function listLiveSessions(): Promise<SessionRegistryRecord[]> {
  * - skips only records provably dead in this PID namespace and boot;
  * - never unlinks or mutates registry files.
  */
-export async function listSessionStorageRoots(): Promise<string[]> {
+async function scanPotentiallyLiveSessionRecords(): Promise<
+  SessionRegistryRecord[]
+> {
   const dir = getSessionRegistryDir();
   let entries: string[];
   try {
@@ -831,7 +833,7 @@ export async function listSessionStorageRoots(): Promise<string[]> {
 
   const ownNamespace = readPidNamespaceId();
   const ownBootId = readLocalBootId();
-  const roots = new Set<string>();
+  const records: SessionRegistryRecord[] = [];
 
   await Promise.all(
     entries.map(async (name) => {
@@ -861,12 +863,37 @@ export async function listSessionStorageRoots(): Promise<string[]> {
         !isSameProcess(record.pid, record.procStart);
       if (provablyLocalDead) return;
 
-      if (record.cwd) roots.add(record.cwd);
-      if (record.projectRoot) roots.add(record.projectRoot);
+      records.push(record);
     }),
   );
 
+  return records;
+}
+
+export async function listSessionStorageRoots(): Promise<string[]> {
+  const records = await scanPotentiallyLiveSessionRecords();
+  const roots = new Set<string>();
+  for (const record of records) {
+    if (record.cwd) roots.add(record.cwd);
+    if (record.projectRoot) roots.add(record.projectRoot);
+  }
   return [...roots];
+}
+
+/**
+ * Read-only fail-closed reader of session IDs for sessions that may still be
+ * live across this `$QWEN_HOME`, including sessions running under separate
+ * `QWEN_RUNTIME_DIR` / `advanced.runtimeOutputDir` roots or foreign PID
+ * namespaces/boots. Shares the same fail-closed semantics as
+ * {@link listSessionStorageRoots}.
+ */
+export async function listSessionRegistryActiveSessionIds(): Promise<string[]> {
+  const records = await scanPotentiallyLiveSessionRecords();
+  const sessionIds = new Set<string>();
+  for (const record of records) {
+    if (record.sessionId) sessionIds.add(record.sessionId);
+  }
+  return [...sessionIds];
 }
 
 /**
