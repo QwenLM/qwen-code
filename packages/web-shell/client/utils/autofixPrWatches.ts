@@ -285,6 +285,8 @@ export interface IndexedAutofixPrWatch {
   needsHumanCount: number;
   /** Distinct clones currently in an active phase for this PR. */
   activeCloneCount: number;
+  /** Whether any non-terminal `idle` clone has completed at least one check. */
+  idleCheckedOnce: boolean;
 }
 
 const PHASE_PRIORITY: Record<AutofixPrWatchPhase, number> = {
@@ -339,6 +341,7 @@ export function indexAutofixPrWatches(
         ? watchPendingNeedsHumanCount(watch)
         : 0;
       const cloneActive = isNewClone && isWatchActivePhase(phase) ? 1 : 0;
+      const cloneIdleCheckedOnce = phase === 'idle' && Boolean(watch.lastCheck);
       const existing = index.get(key);
       if (!existing) {
         const terminal = isTerminalWatchPhase(phase);
@@ -350,6 +353,7 @@ export function indexAutofixPrWatches(
           ...(listRoot ? { listRoot } : {}),
           needsHumanCount: terminal ? 0 : cloneNeedsHuman,
           activeCloneCount: terminal ? 0 : cloneActive,
+          idleCheckedOnce: terminal ? false : cloneIdleCheckedOnce,
         });
       } else {
         const winningPhase =
@@ -363,6 +367,9 @@ export function indexAutofixPrWatches(
         const totalActiveClones = terminal
           ? 0
           : existing.activeCloneCount + cloneActive;
+        const totalIdleCheckedOnce = terminal
+          ? false
+          : existing.idleCheckedOnce || cloneIdleCheckedOnce;
         if (PHASE_PRIORITY[phase] > PHASE_PRIORITY[existing.phase]) {
           index.set(key, {
             watch,
@@ -372,12 +379,14 @@ export function indexAutofixPrWatches(
             ...(listRoot ? { listRoot } : {}),
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
+            idleCheckedOnce: totalIdleCheckedOnce,
           });
         } else {
           index.set(key, {
             ...existing,
             needsHumanCount: totalNeedsHuman,
             activeCloneCount: totalActiveClones,
+            idleCheckedOnce: totalIdleCheckedOnce,
           });
         }
       }
@@ -631,7 +640,7 @@ export function summarizeSessionPrWatchStatus(
     );
     if (!info && entry.phase === 'idle') {
       info = {
-        status: entry.watch.lastCheck ? 'overdue' : 'pending',
+        status: entry.idleCheckedOnce ? 'overdue' : 'pending',
         needsHumanCount: 0,
       };
     }

@@ -292,6 +292,9 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   const ariaLabel = [prLabel, ...statusLabels, watch?.label]
     .filter(Boolean)
     .join(' · ');
+  const titleLabel = [prLabel, ...statusLabels, watch?.detail]
+    .filter(Boolean)
+    .join(' · ');
   const handleOpenChange = (nextOpen: boolean) => {
     setOpenForCompact(nextOpen ? compact : null);
     if (nextOpen) onOpen();
@@ -319,7 +322,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}
-      title={ariaLabel}
+      title={titleLabel}
       aria-haspopup="dialog"
       aria-expanded={detailsOpen}
       onClick={() => handleOpenChange(!detailsOpen)}

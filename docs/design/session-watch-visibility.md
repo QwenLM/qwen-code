@@ -8,9 +8,9 @@ The sidebar dot conflates retries and human requests; the conversation summary i
 
 ## Decisions
 
-- `autofixPrWatches.ts` reads the shared `watchIndex` once per distinct open PR. Keep its clone winner and pending counts; terminal PRs and ended watches cannot advertise activity. Across PRs prefer human count, retry, overdue, fixing, then watching. This is a session summary, not an ownership claim.
-- Only classify a scheduled idle watch with a previous check as overdue. A first check is pending; one-off or incomplete scheduling is not a recurring watch. Hide absent data during initial load. A failed refresh makes the aggregate uncertain, even when cached entries remain.
-- `SessionPrBadge` and `SessionPrHeaderStatus` share an icon, short `sessionWatch` text and accessible name. Keep the compact attention dot independent. Show the header even with the sidebar open when there is a watch signal.
+- `autofixPrWatches.ts` reads the shared `watchIndex` once per distinct open PR. Keep its clone winner, pending counts, and idle check presence (`idleCheckedOnce`, ORed across `idle` clones only and cleared on terminal PRs); terminal PRs and ended watches cannot advertise activity. Across PRs prefer human count, retry, overdue, fixing, watching, then pending. This is a session summary, not an ownership claim.
+- Only classify a scheduled idle watch with a previous check as overdue. A first check is pending; one-off or incomplete scheduling is not a recurring watch. Hide absent data during initial load. A failed refresh makes the aggregate uncertain for valid open PR URLs, even when cached entries remain.
+- `SessionPrBadge` and `SessionPrHeaderStatus` share an icon, short `sessionWatch` text, and an accessible name that includes the visible label (WCAG 2.5.3) while keeping descriptive text for tooltips. Keep the compact attention dot independent. Show the header even with the sidebar open when there is a watch signal.
 
 ## Acceptance and limits
 

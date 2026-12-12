@@ -38,6 +38,7 @@ import { isExternalOpenUrl } from '../utils/externalOpen';
 import { formatRelativeTime } from '../utils/formatRelativeTime';
 import {
   isPrOpenForAutofix,
+  normalizePrUrlKey,
   summarizeSessionPrWatchStatus,
 } from '../utils/autofixPrWatches';
 import {
@@ -102,7 +103,10 @@ export function sessionWatchStatus(
 ) {
   if (!ctx?.loaded) return null;
   if (ctx.error !== null) {
-    return prs.some((pr) => isPrOpenForAutofix(pr.state))
+    return prs.some(
+      (pr) =>
+        isPrOpenForAutofix(pr.state) && normalizePrUrlKey(pr.url) !== null,
+    )
       ? { status: 'unknown' as const, needsHumanCount: 0 }
       : null;
   }
@@ -120,13 +124,18 @@ export function describeSessionWatch(
   const { status, needsHumanCount: count } = info;
   const Icon = watchIcons[status];
   const text = t(`sessionWatch.${status}`, { count });
+  const visible = compact
+    ? status === 'needsHuman'
+      ? String(count)
+      : t(`sessionWatch.short.${status}`)
+    : text;
+  const detail = status === 'unknown' ? t('sessionWatch.unavailable') : text;
+  const label = detail.toLowerCase().includes(visible.toLowerCase())
+    ? detail
+    : `${visible} (${detail})`;
   return {
-    label:
-      status === 'unknown'
-        ? t('sessionWatch.unavailable')
-        : status === 'needsHuman'
-          ? t('autofixPr.action.needsHuman', { count })
-          : text,
+    label,
+    detail,
     signal: (
       <span
         className={styles.watchSignal}
@@ -134,13 +143,7 @@ export function describeSessionWatch(
         aria-hidden="true"
       >
         <Icon />
-        <span>
-          {compact
-            ? status === 'needsHuman'
-              ? count
-              : t(`sessionWatch.short.${status}`)
-            : text}
-        </span>
+        <span>{visible}</span>
       </span>
     ),
   };
@@ -735,15 +738,14 @@ export function SessionPrBadge({
   const attention = derivePrAttention(sessionId, primary);
   const stateSuffix = sessionPrStateLabel(t, primary.state, attention.isDraft);
   const watch = describeSessionWatch(autofixPr, ordered, t, compact);
-  const watchLabel = watch?.label;
   const described = describePrAttention(attention, t);
   const ariaParts = [
     label,
     stateSuffix,
-    watchLabel,
+    watch?.label,
     ...described.ariaLabels,
   ].filter(Boolean);
-  const tooltipHeading = [label, stateSuffix, watchLabel]
+  const tooltipHeading = [label, stateSuffix, watch?.detail]
     .filter(Boolean)
     .join(' · ');
   const hasDetails =
