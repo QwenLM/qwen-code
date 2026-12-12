@@ -197,7 +197,8 @@ final class JournalLifecycleAuthorization {
                 + " AND record_kind = 'DOMAIN' AND domain = 'config_install' AND record_id = ?"
                 + " AND settled_at IS NULL) THEN 1 ELSE 0 END AS is_config_blocked, "
                 + (includeQueue ? "m.status AS session_status, CASE WHEN EXISTS (SELECT 1 FROM ma_user_message"
-                        + " WHERE tenant_id = ? AND session_id = ? AND state IN ('queued', 'claimed'))"
+                        + " WHERE tenant_id = ? AND session_id = ? AND "
+                        + JdbcManagedUserMessageStore.CLAIMABLE_STATES + ")"
                         + " THEN 1 ELSE 0 END AS has_open_messages, " : "")
                 + ManagedSchemaTime.SQL_NOW + " AS database_now"
                 + " FROM (SELECT 1 AS present) one"

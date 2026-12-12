@@ -345,8 +345,9 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
         try (var executor = Executors.newFixedThreadPool(2)) {
             Future<List<Message>> claim = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class,
                     "claimAuthorized", () -> {
-                        String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
-                        List<Message> result = store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
+                        List<Message> result = store.claimAuthorized(tenant, "racing-auth",
+                                () -> sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth),
+                                "prompt-auth", false);
                         claimed.countDown();
                         try {
                             release.await(30, TimeUnit.SECONDS);
@@ -365,10 +366,11 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             release.countDown();
             assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
             submit.get(30, TimeUnit.SECONDS);
-            assertThat(executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized", () -> {
-                String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
-                return store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
-            })).get(30, TimeUnit.SECONDS)).singleElement().extracting(Message::state).isEqualTo("claimed");
+            assertThat(executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
+                    () -> store.claimAuthorized(tenant, "racing-auth",
+                            () -> sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth),
+                            "prompt-auth", false))).get(30, TimeUnit.SECONDS)).singleElement()
+                    .extracting(Message::state).isEqualTo("claimed");
         } finally {
             release.countDown();
             transactions.executeWithoutResult(transaction -> {

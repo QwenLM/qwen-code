@@ -9,11 +9,13 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
+import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.sql.SQLException;
@@ -165,13 +167,22 @@ class ManagedSessionStoreControllerTest {
 
         when(store.ordinaryClaimFindsNothing("tenant", "session", "token", owner)).thenReturn(false);
         when(store.authorizeOrdinaryStatus("tenant", "session", "token", owner)).thenReturn("ACTIVE");
+        var claimed = new Message("message", 1, 1, "claimed", List.of(), null);
         when(userMessages.claimAuthorized(eq("tenant"), eq("session"), any(), eq("prompt"), eq(false)))
                 .thenAnswer(call -> {
                     assertThat(call.<Supplier<String>>getArgument(2).get()).isEqualTo("ACTIVE");
-                    return List.of();
+                    return List.of(claimed);
                 });
-        assertThat(controller.claimUserMessages(tenant, "session", "token", request)).isEqualTo(List.of());
+        assertThat(controller.claimUserMessages(tenant, "session", "token", request)).isEqualTo(List.of(claimed));
         verify(userMessages).claimAuthorized(eq("tenant"), eq("session"), any(), eq("prompt"), eq(false));
         verify(store).authorizeOrdinaryStatus("tenant", "session", "token", owner);
+    }
+
+    @Test
+    void claimRouteOpensNoTransactionOfItsOwn() throws Exception {
+        var route = ManagedSessionStoreController.class.getMethod("claimUserMessages", TenantContext.class,
+                String.class, String.class, ManagedSessionStoreController.QueueClaim.class);
+        assertThat(new AnnotationTransactionAttributeSource()
+                .getTransactionAttribute(route, ManagedSessionStoreController.class)).isNull();
     }
 }
