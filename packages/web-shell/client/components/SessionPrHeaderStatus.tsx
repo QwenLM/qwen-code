@@ -25,6 +25,8 @@ import {
 } from '../utils/prAttention';
 import {
   describePrAttention,
+  describeSessionWatch,
+  sessionWatchStatus,
   openableSessionPrs,
   orderSessionPrsForDisplay,
   PrAttentionSignals,
@@ -37,6 +39,10 @@ import {
   type SessionActionSheetItem,
 } from './sidebar/SessionActionSheet';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  useAutofixPrOptional,
+  type AutofixPrContextValue,
+} from './autofixPr/AutofixPrContext';
 import styles from './SessionPrHeaderStatus.module.css';
 
 const NO_SESSION_ACTIONS: readonly SessionActionSheetItem[] = [];
@@ -51,7 +57,7 @@ const ATTENTION_DOT_CLASS = {
 
 /**
  * The left session list already shows the PR badge, so the conversation header
- * carries it only while that list is not on screen. In the rail layout the
+ * normally hides it unless there is a watch signal. In the rail layout the
  * Home and Channels sections both keep the session rows (Channels included,
  * see WebShellSidebar's `statusSurfaceHidden` comment); the Live section lists
  * no project sessions. In the single-column layout the Home column is always
@@ -120,6 +126,7 @@ export function resolveHeaderPrSession(
  * neither rebuild the session object nor re-filter the binding list.
  */
 export function useHeaderPrSession({
+  autofixPr,
   summary,
   sessionId,
   hasActivePrompt,
@@ -132,6 +139,7 @@ export function useHeaderPrSession({
   sidebarRailLayout,
   sidebarPage,
 }: {
+  autofixPr?: AutofixPrContextValue | null;
   summary: DaemonSessionSummary | undefined;
   sessionId: string | undefined;
   hasActivePrompt: boolean;
@@ -171,9 +179,13 @@ export function useHeaderPrSession({
     sidebarRailLayout,
     sidebarPage,
   });
+  const watch = useMemo(
+    () => sessionWatchStatus(autofixPr ?? null, openable),
+    [autofixPr, openable],
+  );
   return {
     activeSession,
-    headerSession: sidebarVisible ? undefined : activeSession,
+    headerSession: sidebarVisible && !watch ? undefined : activeSession,
     openable,
   };
 }
@@ -194,6 +206,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
   onOpen,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
+  const autofixPr = useAutofixPrOptional();
   const [openForCompact, setOpenForCompact] = useState<boolean | null>(null);
   const [summaryElement, setSummaryElement] =
     useState<HTMLButtonElement | null>(null);
@@ -275,7 +288,13 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       statusLabels.push(labelText);
     }
   }
-  const ariaLabel = [prLabel, ...statusLabels].filter(Boolean).join(' · ');
+  const watch = describeSessionWatch(autofixPr, openable, t, compact);
+  const ariaLabel = [prLabel, ...statusLabels, watch?.label]
+    .filter(Boolean)
+    .join(' · ');
+  const titleLabel = [prLabel, ...statusLabels, watch?.detail]
+    .filter(Boolean)
+    .join(' · ');
   const handleOpenChange = (nextOpen: boolean) => {
     setOpenForCompact(nextOpen ? compact : null);
     if (nextOpen) onOpen();
@@ -303,12 +322,13 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
       data-pr-summary-terminal={isTerminal ? '' : undefined}
       data-pr-attention-tone={compactDot?.tone}
       aria-label={ariaLabel}
-      title={ariaLabel}
+      title={titleLabel}
       aria-haspopup="dialog"
       aria-expanded={detailsOpen}
       onClick={() => handleOpenChange(!detailsOpen)}
     >
       <SessionPrStateIcon state={primary.state} isDraft={attention.isDraft} />
+      {watch?.signal}
       {compactDot ? (
         <span
           className={[
@@ -355,6 +375,7 @@ export const SessionPrHeaderStatus = memo(function SessionPrHeaderStatus({
           #{primary.number}
           {openable.length > 1 ? ` +${openable.length - 1}` : ''}
         </span>
+        {watch?.signal}
         {primaryLabel ? (
           <span className={styles.primaryLabel} data-pr-summary-status="">
             {primaryLabel}

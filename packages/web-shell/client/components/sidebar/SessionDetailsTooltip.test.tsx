@@ -2339,6 +2339,14 @@ describe('SessionDetailsTooltip', () => {
       watchPill!.click();
       await Promise.resolve();
     });
+    expect(openWatch).not.toHaveBeenCalled();
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="watch-details"] [data-testid="autofix-pr-watch"] button',
+        )!
+        .click(),
+    );
     expect(openWatch).toHaveBeenCalledWith(
       expect.objectContaining({ phase: 'watching' }),
     );

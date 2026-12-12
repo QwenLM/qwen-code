@@ -2,8 +2,8 @@
 
 [English](acp-child-session-sharding.md) | [简体中文](acp-child-session-sharding.zh-CN.md)
 
-Status: Proposed & Implemented (Slice S9)  
-Date: 2026-12-11
+Status: Implemented (Slice S9; landed in #19983)  
+Date: 2026-12-12
 
 ## Problem Statement
 
@@ -56,7 +56,8 @@ In production `qwen serve` (`0.29.9`, 7.6h observation window), all 41 active se
 For a fresh session (`doSpawn`) or cold restore (`restoreSessionWithReplay`) under single-factory sharding:
 
 1. Compute each live shard's load:
-   `slotLoad(ci) = ci.sessionIds.size + ci.sessionSpawnsInFlight + ci.pendingRestoreIds.size + (ci.harness.shardReservations ?? 0)`.
+   `slotLoad(ci) = |ci.sessionIds ∪ ci.pendingRestoreIds| + ci.sessionSpawnsInFlight + (ci.harness.shardReservations ?? 0)`.
+   Taking the union over `sessionIds` and `pendingRestoreIds` avoids double-counting a session that is being rewound in place, while distinct concurrent cold restores still count individually.
    A selected live shard stays reserved until its caller registers the session
    counter, so concurrent selections cannot over-admit past the cap — the same
    accounting the starting-shard coordinator uses.
@@ -94,8 +95,8 @@ For a fresh session (`doSpawn`) or cold restore (`restoreSessionWithReplay`) und
 - **Session affinity**: Every `SessionEntry` holds its owning `entry.channel` and `entry.connection`. All session-scoped operations (`sendPrompt`, `cancelSession`, `getSessionContext`, `setSessionModel`, `setSessionApprovalMode`, `closeSession`, `detachClient`, SSE subscription, etc.) resolve through `entry.connection` / `channelInfoForEntry(entry)`.
 - **Workspace reload fan-out**:
   - `setUserLanguage` and `refreshExtensionsForAllSessions` already fan out across all live channels / connections.
-  - `workspaceCommand` fans out `workspaceReload`, `workspaceModelProvidersReload`, `workspaceSkillsRefresh`, `workspaceSessionWorkflow`, `workspaceMcpRestart`, `workspaceDirectories`, and `projectHooksApprove` to all sibling live shards alongside the primary shard. For `qwen/permissions/setRules` and `workspaceDirectories`, the primary persists to disk first and siblings receive a non-cancelling `workspaceChange` (`kind: 'permissions'` / `'directories'`, `tightening: false`) to reload from disk or replay the single directory mutation without concurrent file writes; `projectHooksApprove` only mutates in-memory approval state and is broadcast directly. Non-Skills broadcast results aggregate `configsRefreshed/Failed`, `sessionsRefreshed/Failed`, `sessionsSkipped`, `warnings`, and `errors` across shards so a primary success cannot hide sibling partial failures.
-  - Security-relevant fan-out (`permissions`, `directories`, `projectHooksApprove`, MCP `manage`, and runtime MCP `remove`) is **fail-closed**: if any sibling rejects or times out, the bridge terminates that unacknowledged shard (`retireUnacknowledged`) so its sessions cannot keep using stale permissions/tools, and returns `WorkspaceChangePartiallyAppliedError`. Ordinary reload fan-out remains best-effort.
+  - `workspaceCommand` fans out `workspaceReload`, `workspaceModelProvidersReload`, `workspaceSkillsRefresh`, `workspaceSessionWorkflow`, `workspaceMcpRestart`, `workspaceDirectories`, and `projectHooksApprove` to all sibling live shards alongside the primary shard. For `qwen/permissions/setRules` and `workspaceDirectories`, the primary persists to disk first and siblings receive a non-cancelling `workspaceChange` (`kind: 'permissions'` / `'directories'`, `tightening: false`) to reload from disk or replay the single directory mutation without concurrent file writes; `projectHooksApprove` only mutates in-memory approval state and is broadcast directly. Broadcast results (including skills refresh) aggregate `configsRefreshed/Failed`, `sessionsRefreshed/Failed`, `sessionsSkipped`, `warnings`, and `errors` across shards so a primary success cannot hide sibling partial failures.
+  - Security-relevant and settings fan-out (`permissions`, `directories`, `projectHooksApprove`, settings `workspaceReload` excluding `generatedUiOnly`, MCP `manage`, and runtime MCP `remove`) is **fail-closed**: if any sibling rejects or times out, the bridge terminates that unacknowledged shard (`retireUnacknowledged`) so its sessions cannot keep using stale permissions/settings/tools, and returns `WorkspaceChangePartiallyAppliedError`. Ordinary reload fan-out remains best-effort.
   - `reloadWorkspaceMcp` fans out `workspaceMcpReload` to every sibling live shard.
   - `manageMcpServer` (`approve` / `enable` / `disable` / `authenticate` / `clear-auth`) fans out a runtime-only `workspaceChange` (`kind: 'mcpManage'`) to siblings after the primary completes, so siblings reconcile live tool state without re-persisting settings or launching a second OAuth flow. The primary's status refresh and `mcp_server_changed` broadcast are published **before** that fan-out, so a partially-failed fan-out still tells clients what the primary applied. Because OAuth completes asynchronously, the request-time reconcile reaches siblings while the server is still `pending`; when a later status refresh observes it leaving `pending`, the bridge fans the same reconcile out again (best-effort, warnings only) so siblings converge against the shared credentials instead of holding no tools until their next fresh session. The internal runtime-change handler requires a trusted daemon parent and reuses the agent's live MCP config enumerator (bootstrap + discovery + active sessions), so it also converges when a shard has no active session. A sibling directory change applies to the shard's own agent config as well as its session configs, and reports the same "a session keeps this directory" warning the primary does.
   - A rejected sibling counts into `sessionsFailed` / `configsFailed` for skills refresh, so the caller's partial-failure gate does not advance applied-state bookkeeping for a shard that never refreshed. Merged results key on the primary's observed value type, so `sessionsRefreshed` merges as an id array for reload and as a numeric counter for skills.

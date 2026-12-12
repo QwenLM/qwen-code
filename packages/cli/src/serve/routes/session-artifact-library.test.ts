@@ -41,10 +41,15 @@ import {
 import { countSseStream, getSseOccupancy } from '../sse-occupancy.js';
 import type { WorkspaceSessionArtifactsEnvelope } from '../server/session-artifact-library.js';
 
-vi.mock('../../runtime/live-session-source.js', async (original) => ({
-  ...(await original<typeof import('../../runtime/live-session-source.js')>()),
-  readLoadableLiveConversationMetadata: vi.fn(async () => ({})),
-}));
+vi.mock(
+  '@qwen-code/serve/support/runtime/live-session-source.js',
+  async (original) => ({
+    ...(await original<
+      typeof import('@qwen-code/serve/support/runtime/live-session-source.js')
+    >()),
+    readLoadableLiveConversationMetadata: vi.fn(async () => ({})),
+  }),
+);
 
 const id = '550e8400-e29b-41d4-a716-446655440000';
 const route = `/workspaces/primary/session/${id}/artifact-library`;

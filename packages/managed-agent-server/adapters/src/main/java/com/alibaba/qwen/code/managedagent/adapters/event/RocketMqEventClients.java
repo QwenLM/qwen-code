@@ -7,8 +7,10 @@ import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
 import org.apache.rocketmq.client.apis.ClientConfiguration;
+import org.apache.rocketmq.client.apis.ClientConfigurationBuilder;
 import org.apache.rocketmq.client.apis.ClientException;
 import org.apache.rocketmq.client.apis.ClientServiceProvider;
+import org.apache.rocketmq.client.apis.StaticSessionCredentialsProvider;
 import org.apache.rocketmq.client.apis.consumer.ConsumeResult;
 import org.apache.rocketmq.client.apis.consumer.LitePushConsumer;
 import org.apache.rocketmq.client.apis.producer.Producer;
@@ -69,21 +71,37 @@ public final class RocketMqEventClients {
             String lastError) {
     }
 
-    private record EndpointConfig(
+    record EndpointConfig(
             String endpoints,
             String topic,
+            String namespace,
+            boolean sslEnabled,
+            String accessKey,
+            String secretKey,
             String capabilityProbeGroup,
             String wakeBootstrapLiteTopic,
             String wakeBootstrapGroup,
             String ownerGroup) {
         static EndpointConfig from(ManagedAgentSettings.EventTransport config) {
             return new EndpointConfig(
-                    config.getEndpoints(),
-                    config.getTopic(),
+                    StringUtils.trimToEmpty(config.getEndpoints()),
+                    StringUtils.trimToEmpty(config.getTopic()),
+                    StringUtils.trimToEmpty(config.getNamespace()),
+                    config.isSslEnabled(),
+                    StringUtils.trimToEmpty(config.getAccessKey()),
+                    StringUtils.trimToEmpty(config.getSecretKey()),
                     config.getCapabilityProbeGroup(),
                     config.getWakeBootstrapLiteTopic(),
                     config.getWakeBootstrapGroup(),
                     config.getOwnerGroup());
+        }
+
+        @Override
+        public String toString() {
+            return "EndpointConfig[endpoints=" + endpoints + ", topic=" + topic
+                    + ", namespace=" + namespace + ", sslEnabled=" + sslEnabled
+                    + ", aclConfigured=" + (StringUtils.isNotBlank(accessKey) && StringUtils.isNotBlank(secretKey))
+                    + "]";
         }
     }
 
@@ -226,14 +244,14 @@ public final class RocketMqEventClients {
 
     public LiteTopicEventTransport journal(Publisher publisher, ManagedAgentSettings properties) {
         var config = properties.getEventTransport();
-        return new LiteTopicEventTransport(publisher::current, provider, config.getTopic(),
+        return new LiteTopicEventTransport(publisher::current, provider, StringUtils.trimToEmpty(config.getTopic()),
                 config.getWakeBootstrapLiteTopic());
     }
 
     public LiteTopicPublicEventTransport publicEvents(Publisher publisher, ManagedAgentSettings properties,
             ObjectMapper json, BiFunction<String, String, Optional<String>> workspaceOf) {
         return new LiteTopicPublicEventTransport(publisher::current, provider,
-                properties.getEventTransport().getTopic(), json, workspaceOf);
+                StringUtils.trimToEmpty(properties.getEventTransport().getTopic()), json, workspaceOf);
     }
 
     public Publisher producer(ManagedAgentSettings properties) throws ClientException {
@@ -494,9 +512,19 @@ public final class RocketMqEventClients {
         }
         long nextDelayMs = TimeUnit.NANOSECONDS.toMillis(delayNanos);
         if (nextState == State.DEGRADED_MISCONFIGURED) {
-            LOG.error("event-transport reconnect attempt {} rejected by broker at {} on topic {} (retrying in {} ms);"
-                    + " traffic remains disabled: {}", attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary,
-                    failure);
+            if (previous != nextState) {
+                LOG.error("event-transport reconnect attempt {} rejected by broker at {} on topic {}"
+                        + " (retrying in {} ms); traffic remains disabled: {}",
+                        attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary, failure);
+            } else if (attempt == 1L || attempt % 5L == 0L) {
+                LOG.warn("event-transport reconnect attempt {} still rejected by broker at {} on topic {}"
+                        + " (retrying in {} ms); traffic remains disabled: {}",
+                        attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary);
+            } else {
+                LOG.debug("event-transport reconnect attempt {} still rejected by broker at {} on topic {}"
+                        + " (retrying in {} ms); traffic remains disabled: {}",
+                        attempt, cfg.endpoints(), cfg.topic(), nextDelayMs, summary);
+            }
         } else if (previous != nextState || attempt == 1L || attempt % 5L == 0L) {
             LOG.warn("event-transport broker still unreachable at {} on topic {} (attempt {}, retrying in {} ms): {}",
                     cfg.endpoints(), cfg.topic(), attempt, nextDelayMs, summary);
@@ -538,9 +566,31 @@ public final class RocketMqEventClients {
     }
 
     private static ClientConfiguration clientConfiguration(EndpointConfig config) {
-        return ClientConfiguration.newBuilder()
+        if (StringUtils.isBlank(config.endpoints())) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.endpoints must be set when event-transport is enabled");
+        }
+        if (StringUtils.isBlank(config.topic())) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.topic must be set when event-transport is enabled");
+        }
+        boolean hasAccessKey = StringUtils.isNotBlank(config.accessKey());
+        boolean hasSecretKey = StringUtils.isNotBlank(config.secretKey());
+        if (hasAccessKey != hasSecretKey) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.event-transport.access-key and secret-key must both be set or both be blank");
+        }
+        ClientConfigurationBuilder builder = ClientConfiguration.newBuilder()
                 .setEndpoints(config.endpoints())
-                .build();
+                .enableSsl(config.sslEnabled());
+        if (StringUtils.isNotBlank(config.namespace())) {
+            builder.setNamespace(config.namespace());
+        }
+        if (hasAccessKey) {
+            builder.setCredentialProvider(
+                    new StaticSessionCredentialsProvider(config.accessKey(), config.secretKey()));
+        }
+        return builder.build();
     }
 
     private static void closeQuietly(Closeable closeable, Throwable failure) {
@@ -618,6 +668,26 @@ public final class RocketMqEventClients {
             consumer.subscribeLite(cfg.wakeBootstrapLiteTopic());
         } catch (ClientException | RuntimeException failure) {
             closeQuietly(consumer, failure);
+            if (hasCause(failure, InternalErrorException.class, ProxyTimeoutException.class)) {
+                throw new IllegalStateException("the event-transport broker"
+                        + " could not subscribe wake bootstrap group " + cfg.wakeBootstrapGroup()
+                        + " to " + cfg.wakeBootstrapLiteTopic() + " on topic " + cfg.topic()
+                        + ": check the broker's disk space, message store and HA"
+                        + " state, and the proxy-to-broker path, not the group's LITE binding",
+                        failure);
+            }
+            if (hasCause(failure, TooManyRequestsException.class,
+                    LiteTopicQuotaExceededException.class,
+                    LiteSubscriptionQuotaExceededException.class,
+                    UnauthorizedException.class,
+                    ForbiddenException.class)) {
+                throw new IllegalStateException("the event-transport wake"
+                        + " bootstrap group " + cfg.wakeBootstrapGroup()
+                        + " was refused on " + cfg.wakeBootstrapLiteTopic()
+                        + " on topic " + cfg.topic()
+                        + ": check the broker's ACL credentials, quota and flow"
+                        + " control, not the group's LITE binding", failure);
+            }
             if (isUnreachable(failure)) {
                 throw brokerUnreachable(cfg, "wake bootstrap subscription", failure);
             }
@@ -647,6 +717,24 @@ public final class RocketMqEventClients {
             probe.subscribeLite(CAPABILITY_PROBE_LITE);
             probe.unsubscribeLite(CAPABILITY_PROBE_LITE);
         } catch (Exception failure) {
+            if (hasCause(failure, InternalErrorException.class, ProxyTimeoutException.class)) {
+                throw new IllegalStateException("the event-transport broker"
+                        + " could not run the LiteTopic capability probe on topic " + topic
+                        + ": check the broker's disk space, message store and HA"
+                        + " state, and the proxy-to-broker path, not LiteTopic support",
+                        failure);
+            }
+            if (hasCause(failure, TooManyRequestsException.class,
+                    LiteTopicQuotaExceededException.class,
+                    LiteSubscriptionQuotaExceededException.class,
+                    UnauthorizedException.class,
+                    ForbiddenException.class)) {
+                throw new IllegalStateException("the event-transport broker"
+                        + " answered and refused the LiteTopic capability probe on"
+                        + " topic " + topic + ": check the broker's ACL credentials,"
+                        + " quota and flow control, not LiteTopic support",
+                        failure);
+            }
             if (isUnreachable(failure)) {
                 throw brokerUnreachable(cfg, "LiteTopic capability probe", failure);
             }
@@ -660,6 +748,19 @@ public final class RocketMqEventClients {
                     + "); check qwen.managed-agent.event-transport.endpoints",
                     failure);
         }
+    }
+
+    @SafeVarargs
+    private static boolean hasCause(Throwable failure, Class<? extends Throwable>... types) {
+        Set<Throwable> visited = Collections.newSetFromMap(new IdentityHashMap<>());
+        for (Throwable current = failure; current != null && visited.add(current); current = current.getCause()) {
+            for (Class<? extends Throwable> type : types) {
+                if (type.isInstance(current)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     private static void verifyTopicAcceptsLiteMessages(

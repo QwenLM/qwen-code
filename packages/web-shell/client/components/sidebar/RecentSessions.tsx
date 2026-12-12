@@ -21,6 +21,8 @@ import {
   readWorkspaceExpanded,
   writeWorkspaceExpanded,
 } from './workspaceExpansion';
+import { SessionList } from './SessionList';
+import type { SessionSort } from './SessionSortMenu';
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
@@ -37,7 +39,7 @@ export interface RecentSessionEntry {
 
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionSort,
 ) {
   const unique = new Map<string, RecentSessionEntry>();
   for (const entry of entries) {
@@ -59,8 +61,8 @@ export function sortRecentSessions(
       ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
         ? Date.parse(session.lastUserPromptAt!)
         : Number.MIN_SAFE_INTEGER
-      : sortBy === 'recencyAt'
-        ? Date.parse(session.recencyAt ?? session.createdAt ?? '') || 0
+      : sortBy === 'recencyAt' || sortBy === 'createdAt'
+        ? Date.parse(session[sortBy] ?? session.createdAt ?? '') || 0
         : Math.max(
             Date.parse(session.updatedAt ?? '') || 0,
             Date.parse(session.createdAt ?? '') || 0,
@@ -69,6 +71,8 @@ export function sortRecentSessions(
     .sort(
       (a, b) =>
         activity(b.session) - activity(a.session) ||
+        (sortBy === 'createdAt' &&
+          a.session.sessionId.localeCompare(b.session.sessionId)) ||
         JSON.stringify([a.workspaceCwd, a.session.sessionId]).localeCompare(
           JSON.stringify([b.workspaceCwd, b.session.sessionId]),
         ),
@@ -79,7 +83,7 @@ export function sortRecentSessions(
 async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
+  sortBy?: SessionSort,
   isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
@@ -180,7 +184,7 @@ async function readBatchedWorkspacePages(
   client: DaemonClient,
   cwds: readonly string[],
   workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
-  sortBy: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | undefined,
+  sortBy: SessionSort | undefined,
   pageCache: BatchCatalogPageCache,
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
@@ -398,7 +402,7 @@ async function readBatchedWorkspacePages(
 }
 
 interface RecentSessionsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
+  sortBy?: SessionSort;
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -789,7 +793,7 @@ export function RecentSessions({
         </div>
       </div>
       {expanded && (
-        <div className={styles.pinnedSessionList}>
+        <SessionList className={styles.pinnedSessionList} scope={sortBy}>
           {failed && (
             <button
               className={styles.retry}
@@ -831,7 +835,7 @@ export function RecentSessions({
               })}
             </button>
           )}
-        </div>
+        </SessionList>
       )}
     </section>
   );

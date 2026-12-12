@@ -44,6 +44,7 @@ import {
   vouchedScanRootsAsync,
   type AutofixPrGateCursor,
   type AutofixPrSavedWatchOptions,
+  type AutofixPrState,
   type AutofixPrWatchOptions,
   type NeedsHumanItem,
 } from './state.js';
@@ -88,6 +89,7 @@ export interface WatchStatus {
   lastWatch?: AutofixPrSavedWatchOptions;
   /** A `cleanup` that kept the worktree ended the watch: when and why. */
   ended: { at: string; reason: string } | null;
+  activity?: AutofixPrState['activity'];
   needsHuman: NeedsHumanItem[];
   worktreePath: string;
   worktreeExists: boolean;
@@ -393,6 +395,7 @@ export function runStatus(args: {
         watch: state.watch ?? null,
         ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
+        ...(state.activity ? { activity: state.activity } : {}),
         needsHuman: state.needsHuman ?? [],
         // The recorded path goes stale when the clone moves; this one does
         // not — except an in-place watch's, which is the user's checkout
@@ -633,6 +636,7 @@ export async function runStatusAsync(args: {
         watch: state.watch ?? null,
         ...(state.lastWatch ? { lastWatch: state.lastWatch } : {}),
         ended: state.ended ?? null,
+        ...(state.activity ? { activity: state.activity } : {}),
         needsHuman: state.needsHuman ?? [],
         worktreePath: watchPaths.worktreePath,
         worktreeExists,

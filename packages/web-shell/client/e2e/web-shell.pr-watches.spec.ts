@@ -91,6 +91,19 @@ async function setup(
   const scenario = createWebShellDaemonScenario({
     capabilities: { features: FEATURES },
   });
+  scenario.sessions[0]!.displayName = 'Cache strategy';
+  scenario.sessions[0]!.prs = [
+    {
+      number: 12,
+      url: 'https://github.com/acme/widgets/pull/12',
+      state: 'open',
+      activity: {
+        observedAt: new Date().toISOString(),
+        checks: 'failing',
+        reviewDecision: 'approved',
+      },
+    },
+  ];
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(testInfo.project.use.baseURL),
   });
@@ -153,7 +166,50 @@ async function gotoSession(
   await expect(page.getByText('Loading...')).toHaveCount(0);
 }
 
-test('lists the PR watches and stops one in the session that owns it', async ({
+test('inspects an active watch without leaving the session @smoke', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon } = await setup(page, testInfo);
+  await gotoSession(page, scenario, daemon);
+  await page.getByText('Cache strategy', { exact: true }).first().hover();
+  const tooltip = page.locator('[data-web-shell-session-details-content]');
+  const trigger = tooltip.getByTestId('autofix-pr-action');
+  await trigger.press('Enter');
+  const details = page.getByTestId('watch-details');
+  await expect(details.getByText(/Should the cache key/)).toBeVisible();
+  const tooltipBox = await tooltip.boundingBox();
+  const detailsBox = await details.boundingBox();
+  expect(tooltipBox).not.toBeNull();
+  expect(detailsBox).not.toBeNull();
+  const outsidePoint = {
+    x: detailsBox!.x + detailsBox!.width - 12,
+    y: detailsBox!.y + detailsBox!.height - 12,
+  };
+  expect(
+    outsidePoint.x < tooltipBox!.x ||
+      outsidePoint.x > tooltipBox!.x + tooltipBox!.width ||
+      outsidePoint.y < tooltipBox!.y ||
+      outsidePoint.y > tooltipBox!.y + tooltipBox!.height,
+  ).toBe(true);
+  await page.mouse.move(
+    tooltipBox!.x + tooltipBox!.width / 2,
+    tooltipBox!.y + 12,
+  );
+  await page.mouse.move(outsidePoint.x, outsidePoint.y);
+  await page.waitForTimeout(250);
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('Every 2 min');
+  await expect(
+    details.getByRole('button', { name: 'Stop watch' }),
+  ).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath('watch-popover.png') });
+  await page.keyboard.press('Escape');
+  await expect(details).toBeHidden();
+  await expect(trigger).toBeFocused();
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('lists the PR watches and stops one in the session that owns it @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 1280, height: 860 });
@@ -174,7 +230,21 @@ test('lists the PR watches and stops one in the session that owns it', async ({
     'Owned by a session outside this Web Shell',
   );
   await expect(pageView).toContainText('PR merged');
-  await watches.nth(0).getByText('Needs your decision (1)').click();
+  await expect(watches.nth(0).getByText(/Should the cache key/)).toBeVisible();
+  await expect(watches.nth(2)).toBeHidden();
+  await expect(pageView).toContainText('CI failing');
+  await expect(pageView).toContainText('Approved');
+  const search = pageView.getByRole('searchbox');
+  await search.fill('strategy');
+  await expect(watches).toHaveCount(1);
+  await search.fill('#7');
+  await expect(watches.first()).toContainText('PR merged');
+  await expect(watches.first()).toBeVisible();
+  await search.clear();
+  await pageView.getByRole('button', { name: /Watching 1/ }).click();
+  await expect(watches).toHaveCount(1);
+  await expect(watches.first()).toContainText('widgets#40');
+  await pageView.getByRole('button', { name: /All 3/ }).click();
   await page.screenshot({
     path: testInfo.outputPath('01-pr-watches-page.png'),
     fullPage: true,

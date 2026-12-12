@@ -52,6 +52,7 @@ import {
   SessionNotFoundError,
   TotalSessionLimitExceededError,
   WorkspaceMismatchError,
+  WorkspaceDrainingError,
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
 import { SessionRetirementLedger } from './session-retirement.js';
@@ -16573,7 +16574,9 @@ describe('createAcpSessionBridge', () => {
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
     });
-    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const { sessionId } = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+    });
 
     const first = bridge.shutdown();
     const second = bridge.shutdown();
@@ -16583,7 +16586,10 @@ describe('createAcpSessionBridge', () => {
     expect(killSync).toHaveBeenCalledOnce();
     // A channel-only failure is not cached: until the exit is observed, the
     // next shutdown attempts the teardown again and reports its own failure.
-    await expect(bridge.shutdown()).rejects.toBe(retryFailure);
+    const retry = bridge.shutdown();
+    expect(retry).not.toBe(first);
+    expect(bridge.shutdown()).toBe(retry);
+    await expect(retry).rejects.toBe(retryFailure);
     expect(kill).toHaveBeenCalledTimes(2);
     handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
     await handle.channel.exited;
@@ -16591,6 +16597,9 @@ describe('createAcpSessionBridge', () => {
     // shutdown resolves without running the teardown again.
     await expect(bridge.shutdown()).resolves.toBeUndefined();
     expect(kill).toHaveBeenCalledTimes(2);
+    await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
+      WorkspaceDrainingError,
+    );
   });
 
   it('waits for every live channel before reporting a shutdown failure', async () => {

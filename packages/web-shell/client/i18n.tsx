@@ -2356,6 +2356,28 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'scheduledTasks.gate.hint':
     'Runs from the project directory before each scheduled fire, outside the model. Exit 0 with output wakes the session with that output attached as data; exit 0 with nothing on stdout skips the fire with no turn; a non-zero exit reports only its stderr, and only when the gate starts failing. It runs unattended only where the session would run the same command without asking — a saved Monitor(…) or Bash(…) rule, a read-only command, or an auto or yolo session; otherwise every fire is blocked.',
   'scheduledTasks.gate.cardPrefix': 'Gate:',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'watchManagement.all': 'All',
+        'watchManagement.attention': 'Needs attention',
+        'watchManagement.fixing': 'Fixing',
+        'watchManagement.normal': 'Watching',
+        'watchManagement.ended': 'Finished',
+        'watchManagement.search': 'Search #number, repository or session title',
+        'watchManagement.noResults': 'No matching watches',
+        'watchManagement.here': 'This session',
+        'watchManagement.other': 'Another session',
+        'watchManagement.interval': (v) => `Every ${v?.minutes} min`,
+        'watchManagement.inPlace': 'In place',
+        'watchManagement.worktree': 'Separate worktree',
+        'watchManagement.reply': 'Reply',
+        'watchManagement.resolve': 'Resolve threads',
+        'watchManagement.on': 'On',
+        'watchManagement.off': 'Off',
+        'watchManagement.passing': 'CI passing',
+        'watchManagement.none': 'No checks',
+      } satisfies Messages)),
   'autofixPrWatches.title': 'PR watches',
   'autofixPrWatches.description':
     'The /autofix-pr watches of your workspaces: what each round did, and what waits for you.',
@@ -2954,6 +2976,20 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Try a different title or a phrase from a conversation.',
   'sidebar.searchRecentEmpty': 'Your recent sessions will appear here.',
   'sidebar.searchPartialFailure': 'Some sessions could not be searched.',
+  'sidebar.searchStageMetadata': 'Matching titles, branches and PRs',
+  'sidebar.searchStageContent': 'Searching conversations',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} workspaces`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} files`,
+  'sidebar.searchStop': 'Stop',
+  'sidebar.searchStopped': 'Search stopped.',
+  'sidebar.searchTimedOut':
+    'Some workspaces timed out, so their results are partial.',
+  'sidebar.searchTruncated':
+    'Only the 200 most recent sessions per workspace are searched.',
+  'sidebar.searchScopeAll': 'All workspaces',
+  'sidebar.searchScopeCurrent': 'Current workspace',
   'sidebar.searchNavigate': 'Navigate',
   'sidebar.searchOpen': 'Open',
   'sidebar.rename': 'Rename',

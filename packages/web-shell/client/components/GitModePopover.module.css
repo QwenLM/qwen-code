@@ -124,8 +124,28 @@
 .popover {
   width: 310px;
   max-width: calc(100vw - 16px);
+  max-height: min(460px, var(--radix-popover-content-available-height, 460px));
+  overflow-y: auto;
   padding: 6px;
   gap: 2px;
+}
+
+.sheetBody {
+  display: flex;
+  min-height: 0;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0 12px;
+  outline: none;
+}
+
+.sheetFooter {
+  padding: 8px 12px 0;
+  flex-shrink: 0;
 }
 
 .header {
@@ -353,4 +373,27 @@
   cursor: not-allowed;
   transform: none;
   filter: none;
+}
+
+/* The sheet stands in for the popover in narrow desktop windows too, so touch
+   floors stay keyed on coarse pointers just like the model sheet. */
+@media (hover: none) and (pointer: coarse) {
+  :global([data-web-shell-git-mode-sheet]) .option {
+    min-height: 44px;
+    padding: 10px 12px;
+  }
+
+  :global([data-web-shell-git-mode-sheet]) .branchInput {
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  :global([data-web-shell-git-mode-sheet]) .confirmBranch,
+  :global([data-web-shell-git-mode-sheet])
+    [data-web-shell-git-mode-sheet-done] {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 8px 14px;
+    font-size: 14px;
+  }
 }

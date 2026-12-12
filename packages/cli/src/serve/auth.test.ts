@@ -700,11 +700,17 @@ describe('allowOriginCors (T2.4 #4514)', () => {
       /X-Qwen-Event-Epoch/,
     );
     expect(res.headers.get('access-control-allow-headers')).toMatch(
+      /Cache-Control/,
+    );
+    expect(res.headers.get('access-control-allow-headers')).toMatch(
+      /X-Qwen-Mux-Stream-Token/,
+    );
+    expect(res.headers.get('access-control-allow-headers')).toMatch(
       /If-None-Match/,
     );
     expect(res.headers.get('access-control-max-age')).toBe('86400');
     expect(res.headers.get('access-control-expose-headers')).toBe(
-      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id',
+      'Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE-Stream-Id, X-Qwen-Mux-Stream-Token',
     );
   });
 

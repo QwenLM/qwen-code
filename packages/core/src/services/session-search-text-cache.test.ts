@@ -36,6 +36,7 @@ import {
 import {
   resetSessionSearchTextCacheForTesting,
   sessionSearchTextCacheDir,
+  SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
 import { SessionService } from './sessionService.js';
 
@@ -87,8 +88,8 @@ describe.skipIf(!hasLocalScanner)(
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_BYTES', '0');
       resetSessionScannerCacheForTesting();
-      // Tests that assert builder scheduling opt back in explicitly so detached
-      // builds never race synchronous `buildCache()` calls.
+      // Tests that assert builder scheduling opt back in explicitly so
+      // background builds never race synchronous `buildCache()` calls.
       setSessionSearchTextBuildForTesting(false);
       spawnArgs = [];
       const realSpawn: SessionSearchSpawn = spawn;
@@ -220,10 +221,10 @@ describe.skipIf(!hasLocalScanner)(
       return JSON.parse(out.trim().split('\n').at(-1)!);
     }
 
-    const search = (
+    const search = async (
       query: string,
       options?: Parameters<SessionService['searchSessionContent']>[1],
-    ) => service.searchSessionContent(query, options);
+    ) => (await service.searchSessionContent(query, options)).hits;
 
     /** Forces the authoritative JavaScript reader, used as the parity oracle. */
     async function jsReference(
@@ -323,6 +324,109 @@ describe.skipIf(!hasLocalScanner)(
 
       setSessionSearchTextBuildForTesting(false);
       expect(await jsReference('needle')).toEqual(cold);
+    });
+
+    it('unrefs the build deadline, kills a stalled build at it, and frees the in-flight slot', async () => {
+      seedThreeSessions();
+      setSessionSearchTextBuildForTesting(true);
+
+      const builderChildren: Array<
+        EventEmitter & {
+          kill: ReturnType<typeof vi.fn>;
+          unref: ReturnType<typeof vi.fn>;
+        }
+      > = [];
+      const buildSpawnOpts: Array<{
+        detached?: boolean;
+        stdio?: unknown;
+      }> = [];
+      const realSpawn: SessionSearchSpawn = spawn;
+      setSessionSearchSpawnForTesting(((
+        cmd: string,
+        args: readonly string[],
+        opts: Parameters<SessionSearchSpawn>[2],
+      ) => {
+        spawnArgs.push([...args]);
+        if (args[0] === 'build-search-text') {
+          buildSpawnOpts.push(opts as { detached?: boolean });
+          const fake = Object.assign(new EventEmitter(), {
+            kill: vi.fn(),
+            unref: vi.fn(),
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+          });
+          builderChildren.push(fake);
+          return fake as unknown as ReturnType<SessionSearchSpawn>;
+        }
+        return realSpawn(cmd, args, opts);
+      }) as SessionSearchSpawn);
+
+      // Capture the deadline timer instead of waiting on wall clock: the abort
+      // must be triggered by the code under test, and the timer's own unref is
+      // what keeps a one-shot CLI from being held open by a background build.
+      const realSetTimeout = globalThis.setTimeout;
+      let fireDeadline: (() => void) | undefined;
+      const deadlineUnref = vi.fn();
+      const setTimeoutSpy = vi
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(((
+          handler: TimerHandler,
+          timeout?: number,
+          ...rest: unknown[]
+        ) => {
+          const timer = (
+            realSetTimeout as unknown as (...a: unknown[]) => NodeJS.Timeout
+          )(handler, timeout, ...rest);
+          if (timeout === SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS) {
+            fireDeadline = handler as () => void;
+            const originalUnref = timer.unref.bind(timer);
+            deadlineUnref.mockImplementation(() => originalUnref());
+            (timer as unknown as { unref: () => void }).unref = deadlineUnref;
+          }
+          return timer;
+        }) as unknown as typeof globalThis.setTimeout);
+
+      try {
+        await search('needle');
+        expect(builderChildren).toHaveLength(1);
+        // Pin the invariant the comment and both design docs state: the builder
+        // is unref'd but NOT spawn-detached. Adding `detached: true` to the build
+        // spawn would move it into its own process group so Ctrl-C no longer
+        // reaches it. stdio stays 'ignore', which is what makes child.unref()
+        // sufficient; a live pipe would hold the event loop open regardless.
+        expect(buildSpawnOpts).toHaveLength(1);
+        expect(buildSpawnOpts[0].detached ?? false).toBe(false);
+        expect(buildSpawnOpts[0].stdio).toEqual(['ignore', 'ignore', 'ignore']);
+        expect(deadlineUnref).toHaveBeenCalledTimes(1);
+        expect(fireDeadline).toBeTypeOf('function');
+
+        // This child never closes on its own, so only the deadline can free the
+        // slot. Without release() in the abort listener the cache would never
+        // warm again for the lifetime of the process. Do not emit 'close' here:
+        // the close listener also releases, which would mask the mutation.
+        fireDeadline?.();
+        expect(builderChildren[0].kill).toHaveBeenCalledWith('SIGTERM');
+
+        const baseNow = Date.now();
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(baseNow + 120_000);
+        try {
+          await search('needle');
+          expect(builderChildren).toHaveLength(2);
+          // A late `close` from the timed-out child must not release the
+          // replacement build's in-flight slot.
+          builderChildren[0].emit('close', null, 'SIGTERM');
+          nowSpy.mockReturnValue(baseNow + 240_000);
+          await search('needle');
+          expect(builderChildren).toHaveLength(2);
+          builderChildren[1].emit('close', 0, null);
+        } finally {
+          nowSpy.mockRestore();
+        }
+      } finally {
+        setTimeoutSpy.mockRestore();
+        setSessionSearchTextBuildForTesting(false);
+      }
     });
 
     it('searches a current projection without rewriting it', async () => {
@@ -781,6 +885,25 @@ describe.skipIf(!hasLocalScanner)(
       expect(killed).toBe(true);
       expect(spawnArgs.some((a) => a[0] === 'build-search-text')).toBe(false);
       expect(cacheEntries()).toEqual([]);
+    });
+
+    it('forwards bounded threads and per-hit streaming on the projection-cache path', async () => {
+      seedThreeSessions();
+      buildCache();
+      const streamed: string[] = [];
+      const hits = await search('needle', {
+        threads: 4,
+        onHit: (hit) => streamed.push(hit.sessionId),
+      });
+      // The cache arm must carry the same bounded-worker and streaming
+      // contract as the raw arm; dropping either silently disables progress
+      // visibility and bounded disk parallelism for warm searches.
+      expect(spawnArgs[0][0]).toBe('search-sessions-text');
+      const threadsIdx = spawnArgs[0].indexOf('--threads');
+      expect(threadsIdx).toBeGreaterThan(-1);
+      expect(spawnArgs[0][threadsIdx + 1]).toBe('4');
+      expect(streamed.length).toBeGreaterThan(0);
+      expect(streamed).toEqual(hits.map((h) => h.sessionId));
     });
   },
 );

@@ -4,6 +4,14 @@
   gap: 6px;
   font-size: 12px;
   line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .summary button.action,
+  .needsHuman summary {
+    min-height: 44px;
+  }
 }
 
 .headline {
@@ -29,7 +37,7 @@
   border-radius: 999px;
   border: 1px solid var(--border);
   color: var(--foreground);
-  white-space: nowrap;
+  max-width: 100%;
 }
 
 .phase_fixing {

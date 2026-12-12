@@ -44,6 +44,7 @@ function makeApp(workspaceRegistry: WorkspaceRegistry) {
         acpSse: 0,
         acpWs: 0,
         daemonLink: 0,
+        sessionSearch: 0,
       },
       byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
     }),

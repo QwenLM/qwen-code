@@ -4,7 +4,7 @@
 
 ## Status
 
-Implemented for the Daemon 0.29.9 performance slice S1. The verification section is updated from measurements against the final change set.
+Merged in PR #20002 (`2109c398a27`, 2026-12-12) for the Daemon 0.29.9 performance slice S1. The verification section reflects measurements against the final delivered change set.
 
 ## Problem and current state
 

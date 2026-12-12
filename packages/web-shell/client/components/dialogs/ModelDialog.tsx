@@ -132,7 +132,11 @@ export function ModelDialog({
   const initialIndex =
     currentIdx >= 0
       ? currentIdx
-      : (isFastMode || isVoiceMode || mode === 'advisor' || mode === 'image') &&
+      : (isFastMode ||
+            isVoiceMode ||
+            isVisionMode ||
+            mode === 'advisor' ||
+            mode === 'image') &&
           currentModel
         ? -1
         : 0;
@@ -259,8 +263,13 @@ export function ModelDialog({
         })}
       </div>
 
+      {/* A disabled row is a pinned stored value the catalogue no longer offers:
+          it carries no verified modality or context facts, so claiming "text
+          only / unknown" would describe the opposite of what is configured.
+          Image mode also hides them for its empty-id "no image model" row. */}
       {selectedModel &&
-      (mode !== 'image' || (selectedModel.id && !selectedModel.disabled)) ? (
+      !selectedModel.disabled &&
+      (mode !== 'image' || selectedModel.id) ? (
         <>
           <div className={styles.divider} />
           <div className={styles.detail}>

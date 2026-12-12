@@ -70,7 +70,7 @@ import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
 } from './auth/device-flow.js';
-import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
+import { createServerSameHostBridgeOptions } from './same-host-bridge-options.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
@@ -1630,12 +1630,12 @@ export function createServeApp(
         // Wire the production status provider so direct embeds / tests
         // that don't inject `deps.bridge` get daemon env + preflight cells.
         statusProvider,
-        ...createSameHostBridgeOptions({
+        ...createServerSameHostBridgeOptions({
           workspaceCwd: boundWorkspace,
           fsFactory,
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
           isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
-          sessionRuntimeBaseDir: Storage.getRuntimeBaseDir(),
+          daemonLog: deps.daemonLog,
         }),
         // Reverse tool channel: answer the child's `client_mcp/message`
         // ext-method by reaching the WS connection that hosts the named server.
@@ -3593,16 +3593,18 @@ export function createServeApp(
   };
 
   if (deps.persistSetting) {
-    const persistSetting = deps.persistSetting;
+    const persist = deps.persistSetting;
+    const persistSetting = async (...args: Parameters<typeof persist>) => {
+      await persist(...args);
+    };
     registerWorkspaceSettingsRoutes(app, {
       boundWorkspace: primaryBoundWorkspace,
+      env: primaryRuntimeEffectiveEnv,
       isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
       captureGenerationAssertion: capturePrimaryGenerationAssertion,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       syncImageModel: (scope) =>
         syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
       updateSessionWorkflow: (enabled) =>
@@ -3659,9 +3661,7 @@ export function createServeApp(
       workspaceRegistry,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       persistSettings: deps.persistSettings,
       invalidateServeFeaturesCache,
     });
@@ -3684,9 +3684,7 @@ export function createServeApp(
       mutate,
       safeBody,
       languageCodes,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       workspaceRegistry,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, [
@@ -3698,9 +3696,7 @@ export function createServeApp(
       workspaceRegistry,
       mutate,
       safeBody,
-      persistSetting: async (...args) => {
-        await persistSetting(...args);
-      },
+      persistSetting,
       sendBridgeError,
       invalidateServeFeaturesCache,
       broadcastSettingsChanged,

@@ -1732,6 +1732,7 @@ describe('ACP child session sharding (single-factory)', () => {
     await vi.waitFor(() =>
       expect(events.some((e) => e.type === 'mcp_server_removed')).toBe(true),
     );
+    expect(bridge.hasRuntimeMcpServers()).toBe(false);
     void collect;
   });
 

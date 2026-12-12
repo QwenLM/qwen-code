@@ -1558,7 +1558,7 @@ describe('background fixes', () => {
       },
     });
     expect(log().at(-1)).toBe(
-      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt}`,
+      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt} --outcome=completed`,
     );
     expect(backgroundFixOf('session-a', 12)).toBeUndefined();
     expect((await run(claim)).error?.message).toMatch(
@@ -1785,7 +1785,7 @@ describe('background fixes', () => {
   it('claims under the task this session scheduled, whatever the turn copied', async () => {
     await granted();
     const fix = await launched();
-    fix.end({ status: 'completed', report: '' });
+    fix.end({ status: 'failed', report: 'private failure details' });
     fix.bodySettled();
     expect(
       (
@@ -1798,7 +1798,7 @@ describe('background fixes', () => {
       ).error,
     ).toBeUndefined();
     expect(log().at(-1)).toBe(
-      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt}`,
+      `fix-end 12 --task=feedc0ffee12 --attempt=${fix.attempt} --outcome=failed`,
     );
   });
 

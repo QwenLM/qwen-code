@@ -3209,17 +3209,11 @@ export function useQueuedPrompts({
             : undefined,
           payloadCompleteness: 'complete',
         };
-        if (
-          imageList.length > 0 ||
-          fileList.length > 0 ||
-          annotatedFileList.length > 0
-        ) {
-          queuedPromptsRef.current = [
-            ...queuedPromptsRef.current,
-            pendingAdmission,
-          ];
-          setQueuedPrompts(queuedPromptsRef.current);
-        }
+        queuedPromptsRef.current = [
+          ...queuedPromptsRef.current,
+          pendingAdmission,
+        ];
+        setQueuedPrompts(queuedPromptsRef.current);
         if (onComplete) {
           settleCompletionCallback(midTurnMessageId, onComplete);
         }
@@ -3436,15 +3430,38 @@ export function useQueuedPrompts({
               );
               return;
             }
-            if (targetIsCurrent()) onAdmitted?.();
-            const next = queuedPromptsRef.current.filter(
-              (prompt) => prompt.midTurnMessageId !== midTurnMessageId,
-            );
-            queuedPromptsRef.current = next;
-            setQueuedPrompts(next);
             if (targetIsCurrent()) {
+              onAdmitted?.();
+              const alreadyHandled =
+                displayedServerPromptIdsRef.current.has(midTurnMessageId) ||
+                settledServerPromptIdsRef.current.has(midTurnMessageId);
+              const next =
+                alreadyHandled || !latestSessionActiveRef.current
+                  ? queuedPromptsRef.current.filter(
+                      (prompt) => prompt.midTurnMessageId !== midTurnMessageId,
+                    )
+                  : queuedPromptsRef.current.map((prompt) =>
+                      prompt.midTurnMessageId === midTurnMessageId &&
+                      prompt.midTurnState === 'submitting'
+                        ? {
+                            ...prompt,
+                            midTurnState: 'queued' as const,
+                          }
+                        : prompt,
+                    );
+              if (!areQueuedPromptsEqual(queuedPromptsRef.current, next)) {
+                queuedPromptsRef.current = next;
+                setQueuedPrompts(next);
+              }
               await reconcileMidTurnMessages(targetSessionId);
             } else {
+              const next = queuedPromptsRef.current.filter(
+                (prompt) => prompt.midTurnMessageId !== midTurnMessageId,
+              );
+              if (!areQueuedPromptsEqual(queuedPromptsRef.current, next)) {
+                queuedPromptsRef.current = next;
+                setQueuedPrompts(next);
+              }
               pendingMidTurnAdmissionsRef.current.delete(midTurnMessageId);
               completionCallbacksRef.current.delete(midTurnMessageId);
             }
@@ -4425,7 +4442,13 @@ export function useQueuedPrompts({
   const editQueuedPrompt = useCallback(
     async (id: number) => {
       const target = queuedPromptsRef.current.find((p) => p.id === id);
-      if (!target || target.serverState === 'submitting') return;
+      if (
+        !target ||
+        target.serverState === 'submitting' ||
+        target.midTurnState === 'submitting'
+      ) {
+        return;
+      }
       if (target.payloadCompleteness === 'summary-only') {
         return;
       }
