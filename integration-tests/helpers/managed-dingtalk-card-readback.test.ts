@@ -1,0 +1,232 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile } from 'node:child_process';
+import { createHash, createHmac } from 'node:crypto';
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { afterEach, beforeEach, expect, it } from 'vitest';
+
+const channelId = 'h5e-smoke-test17813';
+const eventId = 'dingtalk:stream-event';
+const deliveryId = 'chin-ding:reply';
+const channelList = '/v1/agent-channels?limit=100';
+const deliveries = `/v1/agent-channels/${channelId}/deliveries`;
+const deliveryPath = `${deliveries}/chin-ding%3Areply`;
+const trackId = `qwen-managed-${createHash('sha256').update(deliveryId).digest('hex').slice(0, 32)}`;
+const admitted = {
+  platform_event_id: eventId,
+  state: 'admitted',
+  input_id: 'chin-ding',
+};
+const delivered = {
+  object: 'agent.channel.delivery',
+  id: deliveryId,
+  channel_id: channelId,
+  state: 'delivered',
+  segments: [0, 1].map((ordinal) => ({
+    ordinal,
+    segment_id: `${deliveryId}:${ordinal}`,
+    provider_receipt: trackId,
+  })),
+};
+const page = (data: unknown[]) => ({ object: 'list', data, has_more: false });
+const channel = (routes: unknown[]) =>
+  page([{ id: channelId, platform: 'dingtalk', state: 'connected', routes }]);
+
+let server: Server;
+let origin: string;
+let replies: { status?: number; body: unknown }[];
+let requests: { method?: string; path: string; headers: IncomingHttpHeaders }[];
+
+beforeEach(async () => {
+  replies = [];
+  requests = [];
+  server = createServer((request, response) => {
+    const reply = replies.shift();
+    requests.push({
+      method: request.method,
+      path: request.url ?? '',
+      headers: request.headers,
+    });
+    response.writeHead(reply?.status ?? (reply ? 200 : 500), {
+      'content-type': 'application/json',
+    });
+    response.end(JSON.stringify(reply ? reply.body : {}));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('No address');
+  origin = `http://127.0.0.1:${address.port}`;
+});
+
+afterEach(async () => {
+  server.closeAllConnections();
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+function run(args: string[], auth: NodeJS.ProcessEnv = {}) {
+  return promisify(execFile)(
+    process.execPath,
+    [
+      '--import',
+      'tsx',
+      fileURLToPath(
+        new URL('./managed-dingtalk-card-readback.ts', import.meta.url),
+      ),
+      ...args,
+    ],
+    {
+      cwd: fileURLToPath(new URL('../../', import.meta.url)),
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        SMOKE_PUBLIC_URL: origin,
+        SMOKE_CHANNEL_ID: channelId,
+        SMOKE_TENANT: 'test-tenant',
+        SMOKE_ACTOR: 'test-actor',
+        QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: 'X-Smoke-Actor',
+        SMOKE_PUBLIC_SIGNING_KEY: '',
+        ...auth,
+      },
+    },
+  );
+}
+
+it('follows signed pagination and checks both empty histories', async () => {
+  const signingKey = 'a-test-key-for-the-readback-fixture';
+  replies.push(
+    { body: { ...page([]), has_more: true, next_cursor: 'next+/=' } },
+    { body: channel([]) },
+    { body: page([]) },
+  );
+  const result = await run(['--baseline'], {
+    QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: '',
+    SMOKE_PUBLIC_SIGNING_KEY: signingKey,
+  });
+  expect(JSON.parse(result.stdout)).toEqual({ routes: 0, deliveries: 0 });
+  expect(requests.map(({ path }) => path)).toEqual([
+    channelList,
+    `${channelList}&cursor=next%2B%2F%3D`,
+    `${deliveries}?limit=2`,
+  ]);
+  for (const { path, method, headers } of requests) {
+    const [pathname, query] = path.split('?');
+    const canonical = [
+      'qwen-broker-auth-v1',
+      'GET',
+      pathname,
+      query,
+      'test-tenant',
+      'test-actor',
+      headers['x-qwen-signature-timestamp'],
+      createHash('sha256').update('').digest('hex'),
+      '',
+    ].join('\n');
+    expect(method).toBe('GET');
+    expect(headers['x-qwen-signature']).toBe(
+      `v1=${createHmac('sha256', signingKey).update(canonical).digest('hex')}`,
+    );
+  }
+});
+
+it('stops the baseline once the channel has a route', async () => {
+  replies.push({ body: channel([admitted]) }, { body: page([]) });
+  await expect(run(['--baseline'])).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining('already has routes'),
+  });
+  expect(requests.map(({ path }) => path)).toEqual([channelList]);
+});
+
+it('requires an empty delivery history even when there are no routes', async () => {
+  replies.push({ body: channel([]) }, { body: page([delivered]) });
+  await expect(run(['--baseline'])).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining('empty delivery list'),
+  });
+  expect(requests.map(({ path }) => path)).toEqual([
+    channelList,
+    `${deliveries}?limit=2`,
+  ]);
+});
+
+it('waits for admission and both receipts on the original card', async () => {
+  replies.push(
+    { body: channel([{ platform_event_id: eventId, state: 'staged' }]) },
+    { body: channel([admitted]) },
+    { status: 404, body: { error: { code: 'delivery_not_found' } } },
+    { body: { ...delivered, state: 'partial' } },
+    { body: delivered },
+  );
+  const result = await run(['--wait', eventId]);
+  expect(JSON.parse(result.stdout)).toEqual({
+    state: 'delivered',
+    deliveryId,
+    trackId,
+    ordinals: [0, 1],
+  });
+  expect(requests.map(({ path }) => path)).toEqual([
+    channelList,
+    channelList,
+    deliveryPath,
+    deliveryPath,
+    deliveryPath,
+  ]);
+  expect(
+    requests.every(({ headers }) => headers['x-smoke-actor'] === 'test-actor'),
+  ).toBe(true);
+});
+
+it('rejects an unrelated event before requesting a delivery', async () => {
+  replies.push({
+    body: channel([{ ...admitted, platform_event_id: 'dingtalk:old' }]),
+  });
+  await expect(run(['--wait', eventId])).rejects.toMatchObject({
+    code: 1,
+    stderr: expect.stringContaining('unrelated or extra route'),
+  });
+  expect(requests).toHaveLength(1);
+});
+
+it.each<[number, unknown, string]>([
+  [401, { error: { code: 'unauthorized' } }, 'HTTP 401'],
+  [404, { error: { code: 'channel_not_found' } }, 'HTTP 404'],
+  [200, { ...delivered, state: 'unknown' }, 'settled as unknown'],
+  [200, null, 'Unexpected delivery identity'],
+  [200, { ...delivered, id: 'wrong-delivery' }, 'Unexpected delivery identity'],
+  [
+    200,
+    { ...delivered, segments: delivered.segments.slice(0, 1) },
+    'two ordered receipts',
+  ],
+  [
+    200,
+    {
+      ...delivered,
+      segments: [
+        delivered.segments[0],
+        { ...delivered.segments[1], provider_receipt: 'text-receipt' },
+      ],
+    },
+    'two ordered receipts',
+  ],
+])(
+  'rejects a non-qualifying delivery response (%s, %s)',
+  async (status, body, message) => {
+    replies.push({ body: channel([admitted]) }, { status, body });
+    await expect(run(['--wait', eventId])).rejects.toMatchObject({
+      code: 1,
+      stdout: '',
+      stderr: expect.stringContaining(message),
+    });
+    expect(requests.map(({ path }) => path)).toEqual([
+      channelList,
+      deliveryPath,
+    ]);
+  },
+);
