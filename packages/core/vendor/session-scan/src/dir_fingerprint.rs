@@ -1,0 +1,347 @@
+// Copyright 2026 Qwen Team
+// SPDX-License-Identifier: Apache-2.0
+
+use std::io::{self, BufWriter, Write};
+use std::path::Path;
+
+pub(crate) const DEFAULT_DIR_FINGERPRINT_MAX_FILES: usize = 50_000;
+
+#[cfg(unix)]
+use crate::json::write_json_str;
+
+#[cfg(unix)]
+pub(crate) fn is_catalog_relevant_filename(name: &str) -> bool {
+    if name.ends_with(".ledger.jsonl") {
+        return false;
+    }
+    name.ends_with(".jsonl") || name.ends_with(".title.json")
+}
+
+#[cfg(unix)]
+fn unix_timespec_to_ms(secs: i64, nsecs: i64) -> f64 {
+    (secs as f64) * 1000.0 + (nsecs as f64) / 1_000_000.0
+}
+
+#[cfg(unix)]
+struct DirFingerprintEntry {
+    name: String,
+    ino: u64,
+    size: u64,
+    mtime_ms: f64,
+    ctime_ms: f64,
+}
+
+#[cfg(unix)]
+fn write_dir_state_simple<W: Write>(
+    out: &mut W,
+    kind: &str,
+    identity: Option<(u64, u64)>,
+) -> io::Result<()> {
+    match identity {
+        Some((dev, ino)) => writeln!(
+            out,
+            "{{\"version\":1,\"kind\":\"{}\",\"dirDev\":{},\"dirIno\":{}}}",
+            kind, dev, ino
+        ),
+        None => writeln!(out, "{{\"version\":1,\"kind\":\"{}\"}}", kind),
+    }
+}
+
+#[cfg(unix)]
+fn fingerprint_dir_to_writer<W: Write>(
+    dir_path: &Path,
+    threads: usize,
+    max_files: usize,
+    out: &mut W,
+) -> io::Result<()> {
+    use std::fs;
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::thread;
+
+    let dir_meta = match fs::metadata(dir_path) {
+        Ok(m) if m.is_dir() => m,
+        _ => return write_dir_state_simple(out, "missing", None),
+    };
+    let dir_dev = dir_meta.dev();
+    let dir_ino = dir_meta.ino();
+    let dir_mtime_ms = unix_timespec_to_ms(dir_meta.mtime(), dir_meta.mtime_nsec());
+    let dir_ctime_ms = unix_timespec_to_ms(dir_meta.ctime(), dir_meta.ctime_nsec());
+    if !dir_mtime_ms.is_finite() || !dir_ctime_ms.is_finite() {
+        return write_dir_state_simple(out, "unsupported", None);
+    }
+
+    let read_dir = match fs::read_dir(dir_path) {
+        Ok(rd) => rd,
+        Err(_) => {
+            let still_dir = fs::metadata(dir_path)
+                .map(|m| m.is_dir())
+                .unwrap_or(false);
+            return if still_dir {
+                write_dir_state_simple(out, "stat_failed", Some((dir_dev, dir_ino)))
+            } else {
+                write_dir_state_simple(out, "missing", None)
+            };
+        }
+    };
+
+    let mut relevant_names: Vec<String> = Vec::new();
+    for entry_res in read_dir {
+        let entry = match entry_res {
+            Ok(e) => e,
+            Err(_) => {
+                let still_dir = fs::metadata(dir_path)
+                    .map(|m| m.is_dir())
+                    .unwrap_or(false);
+                return if still_dir {
+                    write_dir_state_simple(out, "stat_failed", Some((dir_dev, dir_ino)))
+                } else {
+                    write_dir_state_simple(out, "missing", None)
+                };
+            }
+        };
+        let Ok(name) = entry.file_name().into_string() else {
+            return write_dir_state_simple(out, "unsupported", None);
+        };
+        if !is_catalog_relevant_filename(&name) {
+            continue;
+        }
+        relevant_names.push(name);
+        if relevant_names.len() > max_files {
+            return write_dir_state_simple(out, "oversized", Some((dir_dev, dir_ino)));
+        }
+    }
+
+    let total = relevant_names.len();
+    let mut entries: Vec<DirFingerprintEntry> = Vec::with_capacity(total);
+    let failed = AtomicBool::new(false);
+    let non_finite = AtomicBool::new(false);
+
+    if total > 0 {
+        let worker_count = threads.max(1).min(total);
+        let chunk_size = total.div_ceil(worker_count).max(1);
+        thread::scope(|s| {
+            let mut handles = Vec::with_capacity(worker_count);
+            for chunk in relevant_names.chunks(chunk_size) {
+                let failed_ref = &failed;
+                let non_finite_ref = &non_finite;
+                handles.push(s.spawn(move || {
+                    let mut local = Vec::with_capacity(chunk.len());
+                    for name in chunk {
+                        if failed_ref.load(Ordering::Relaxed)
+                            || non_finite_ref.load(Ordering::Relaxed)
+                        {
+                            return Vec::new();
+                        }
+                        let meta = match fs::symlink_metadata(dir_path.join(name)) {
+                            Ok(m) => m,
+                            Err(_) => {
+                                failed_ref.store(true, Ordering::Relaxed);
+                                return Vec::new();
+                            }
+                        };
+                        let mtime_ms = unix_timespec_to_ms(meta.mtime(), meta.mtime_nsec());
+                        let ctime_ms = unix_timespec_to_ms(meta.ctime(), meta.ctime_nsec());
+                        if !mtime_ms.is_finite() || !ctime_ms.is_finite() {
+                            non_finite_ref.store(true, Ordering::Relaxed);
+                            return Vec::new();
+                        }
+                        local.push(DirFingerprintEntry {
+                            name: name.clone(),
+                            ino: meta.ino(),
+                            size: meta.len(),
+                            mtime_ms,
+                            ctime_ms,
+                        });
+                    }
+                    local
+                }));
+            }
+            for handle in handles {
+                match handle.join() {
+                    Ok(local) => entries.extend(local),
+                    Err(_) => failed.store(true, Ordering::Relaxed),
+                }
+            }
+        });
+    }
+
+    if non_finite.load(Ordering::Acquire) {
+        return write_dir_state_simple(out, "unsupported", None);
+    }
+    if failed.load(Ordering::Acquire) || entries.len() != total {
+        return write_dir_state_simple(out, "stat_failed", Some((dir_dev, dir_ino)));
+    }
+
+    write!(
+        out,
+        "{{\"version\":1,\"kind\":\"fingerprinted\",\"dirDev\":{},\"dirIno\":{},\"dirMtimeMs\":{},\"dirCtimeMs\":{},\"entries\":[",
+        dir_dev, dir_ino, dir_mtime_ms, dir_ctime_ms
+    )?;
+    for (idx, entry) in entries.iter().enumerate() {
+        if idx > 0 {
+            out.write_all(b",")?;
+        }
+        out.write_all(b"[")?;
+        write_json_str(out, &entry.name)?;
+        write!(
+            out,
+            ",{},{},{},{}]",
+            entry.ino, entry.size, entry.mtime_ms, entry.ctime_ms
+        )?;
+    }
+    out.write_all(b"]}\n")
+}
+
+#[cfg(not(unix))]
+fn fingerprint_dir_to_writer<W: Write>(
+    _dir_path: &Path,
+    _threads: usize,
+    _max_files: usize,
+    out: &mut W,
+) -> io::Result<()> {
+    out.write_all(b"{\"version\":1,\"kind\":\"unsupported\"}\n")
+}
+
+pub(crate) fn cmd_dir_fingerprint(dir: &str, threads: usize, max_files: usize) -> io::Result<()> {
+    let stdout = io::stdout();
+    let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
+    fingerprint_dir_to_writer(Path::new(dir), threads, max_files, &mut out)?;
+    out.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct TestDir(PathBuf);
+
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "qwen-dir-fp-{label}-{}-{id}",
+                std::process::id()
+            ));
+            fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+
+        fn join(&self, name: &str) -> PathBuf {
+            self.0.join(name)
+        }
+    }
+
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn run_fp(dir: &Path, threads: usize, max_files: usize) -> String {
+        let mut buf = Vec::new();
+        fingerprint_dir_to_writer(dir, threads, max_files, &mut buf).unwrap();
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn filters_catalog_relevant_filenames_and_excludes_ledgers_and_other_sidecars() {
+        let dir = TestDir::new("filter");
+        fs::write(dir.join("aaa.jsonl"), "{}\n").unwrap();
+        fs::write(dir.join("aaa.title.json"), "{}").unwrap();
+        fs::write(dir.join("aaa.ledger.jsonl"), "{}\n").unwrap();
+        fs::write(dir.join("aaa.pr.json"), "{}").unwrap();
+        fs::write(dir.join("aaa.worktree.json"), "{}").unwrap();
+        fs::write(dir.join("aaa.artifacts.json"), "{}").unwrap();
+        fs::write(dir.join("aaa.goal.json"), "{}").unwrap();
+        fs::write(dir.join("aaa.recency.json"), "{}").unwrap();
+        fs::write(dir.join("notes.txt"), "hello").unwrap();
+
+        let out = run_fp(&dir.0, 2, 100);
+        assert!(out.contains("\"kind\":\"fingerprinted\""), "{out}");
+        assert!(out.contains("[\"aaa.jsonl\","), "{out}");
+        assert!(out.contains("[\"aaa.title.json\","), "{out}");
+        for excluded in [
+            "aaa.ledger.jsonl",
+            "aaa.pr.json",
+            "aaa.worktree.json",
+            "aaa.artifacts.json",
+            "aaa.goal.json",
+            "aaa.recency.json",
+            "notes.txt",
+        ] {
+            assert!(!out.contains(excluded), "unexpected {excluded} in {out}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn handles_missing_dir_file_as_dir_oversized_and_symlink_semantics() {
+        let dir = TestDir::new("edge");
+
+        // Missing path -> missing
+        let missing = run_fp(&dir.join("does-not-exist"), 1, 100);
+        assert_eq!(missing.trim(), r#"{"version":1,"kind":"missing"}"#);
+
+        // Regular file passed as dir -> missing
+        let reg = dir.join("not-a-dir");
+        fs::write(&reg, "x").unwrap();
+        let file_as_dir = run_fp(&reg, 1, 100);
+        assert_eq!(file_as_dir.trim(), r#"{"version":1,"kind":"missing"}"#);
+
+        // Symlinked directory is followed by stat(dir)
+        let target_dir = dir.join("real-chats");
+        fs::create_dir(&target_dir).unwrap();
+        fs::write(target_dir.join("s1.jsonl"), "hello").unwrap();
+        // Dangling entry symlink must succeed via lstat (symlink_metadata)
+        std::os::unix::fs::symlink(
+            dir.join("nonexistent-target"),
+            target_dir.join("dangling.jsonl"),
+        )
+        .unwrap();
+        let link_dir = dir.join("link-chats");
+        std::os::unix::fs::symlink(&target_dir, &link_dir).unwrap();
+
+        let out = run_fp(&link_dir, 2, 100);
+        assert!(out.contains("\"kind\":\"fingerprinted\""), "{out}");
+        assert!(out.contains("[\"s1.jsonl\","), "{out}");
+        assert!(out.contains("[\"dangling.jsonl\","), "{out}");
+
+        // Exceeding max_files returns oversized with dirDev/dirIno
+        let over = run_fp(&target_dir, 2, 1);
+        assert!(over.contains("\"kind\":\"oversized\""), "{over}");
+        assert!(over.contains("\"dirDev\":"), "{over}");
+        assert!(over.contains("\"dirIno\":"), "{over}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn multithreaded_entries_match_single_threaded_set() {
+        let dir = TestDir::new("mt");
+        for i in 0..120 {
+            fs::write(dir.join(&format!("s-{i:03}.jsonl")), format!("line-{i}\n")).unwrap();
+        }
+        let out1 = run_fp(&dir.0, 1, 1000);
+        let out4 = run_fp(&dir.0, 4, 1000);
+        assert_eq!(out1, out4);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn rejects_non_utf8_filename_with_unsupported_fallback() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let dir = TestDir::new("non-utf8");
+        fs::write(dir.join("ok.jsonl"), "{}\n").unwrap();
+        let bad_name = OsString::from_vec(vec![0xff, 0xfe, b'.', b'j', b's', b'o', b'n', b'l']);
+        fs::write(dir.0.join(bad_name), "{}\n").unwrap();
+        let out = run_fp(&dir.0, 1, 100);
+        assert_eq!(out.trim(), r#"{"version":1,"kind":"unsupported"}"#);
+    }
+}

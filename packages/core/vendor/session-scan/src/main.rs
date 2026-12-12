@@ -12,6 +12,7 @@
 
 mod artifacts;
 mod catalog;
+mod dir_fingerprint;
 mod export;
 mod json;
 mod ledger;
@@ -29,6 +30,7 @@ use std::env;
 
 use crate::artifacts::{cmd_scan_artifacts, ArtifactScanError, DEFAULT_MAX_RETAINED_BYTES};
 use crate::catalog::{cmd_scan_catalog, cmd_scan_project_ids, DEFAULT_MAX_FILES};
+use crate::dir_fingerprint::{cmd_dir_fingerprint, DEFAULT_DIR_FINGERPRINT_MAX_FILES};
 use crate::export::{cmd_project_export, ProjectExportOptions, EXPORT_MAX_LINE_BYTES_DEFAULT};
 use crate::ledger::cmd_aggregate_token_ledger;
 use crate::platform::default_threads;
@@ -60,13 +62,14 @@ fn main() {
         return;
     }
     if args.len() < 2 {
-        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
+        eprintln!("usage: qwen-session-scan <scan-catalog|scan-project-ids|dir-fingerprint|prune-transcript|verify-prefix|search-sessions|search-sessions-text|build-search-text|scan-artifacts|scan-prompt-time|summarize-usage|aggregate-token-ledger|scan-pr-commands|project-export|--source-sha256> [path] [options]");
         std::process::exit(2);
     }
 
     let subcmd = args[1].as_str();
     let mut threads = default_threads();
     let mut max_files = DEFAULT_MAX_FILES;
+    let mut has_max_files = false;
     let mut cursor_mtime: Option<f64> = None;
     let mut has_cursor_name = false;
     let mut start_offset: u64 = 0;
@@ -191,6 +194,7 @@ fn main() {
                 i += 1;
                 if let Some(v) = args.get(i).and_then(|s| s.parse::<usize>().ok()) {
                     max_files = v;
+                    has_max_files = true;
                 }
             }
             "--max-raw-files" => {
@@ -630,6 +634,15 @@ fn main() {
             cmd_scan_catalog(target, threads, max_files, cursor_mtime, has_cursor_name)
         }
         "scan-project-ids" => cmd_scan_project_ids(target, threads, max_files),
+        "dir-fingerprint" => cmd_dir_fingerprint(
+            target,
+            threads,
+            if has_max_files {
+                max_files
+            } else {
+                DEFAULT_DIR_FINGERPRINT_MAX_FILES
+            },
+        ),
         "search-sessions" => cmd_search_sessions(target, threads, max_files, query_stdin),
         "aggregate-token-ledger" => cmd_aggregate_token_ledger(target, &since_date, threads),
         "verify-prefix" => {

@@ -7,7 +7,14 @@
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
-import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  CATALOG_HEAD_WINDOW_BUF_SIZE,
+  CATALOG_SIDECAR_BIT_ARTIFACTS,
+  CATALOG_SIDECAR_BIT_GOAL,
+  CATALOG_SIDECAR_BIT_LEDGER,
+  CATALOG_SIDECAR_BIT_PR,
+  CATALOG_SIDECAR_BIT_WORKTREE,
+} from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   collectPromptTimeScanBatchCandidates,
   runWithPromptTimeScanBatch,
@@ -143,6 +150,28 @@ const persistedSessionListCache = new PersistedSessionListCache(
         }
       }
     },
+    onSidecarMaskDirty: (snapshot, sessionId) => {
+      if (sessionId === null) {
+        for (const summary of snapshot.summaryById?.values() ??
+          snapshot.sessions) {
+          persistedSidecarMasks.delete(summary);
+        }
+        return;
+      }
+      const lower = sessionId.toLowerCase();
+      const index = getLowerSummaryIndex(snapshot);
+      if (index) {
+        for (const summary of index.get(lower) ?? []) {
+          persistedSidecarMasks.delete(summary);
+        }
+        return;
+      }
+      for (const summary of snapshot.sessions) {
+        if (summary.sessionId.toLowerCase() === lower) {
+          persistedSidecarMasks.delete(summary);
+        }
+      }
+    },
   },
 );
 // Row sidecars (PR, artifact, goal, worktree, continuation) invalidate on
@@ -161,6 +190,12 @@ interface CachedCatalogSnapshot extends PersistedSessionListSnapshot {
 const persistedSidecarLoads = new WeakMap<
   Readonly<BridgeSessionSummary>,
   PersistedSidecarLoad
+>();
+
+// Refreshed rows get fresh summary objects and therefore fall back to full probes.
+const persistedSidecarMasks = new WeakMap<
+  Readonly<BridgeSessionSummary>,
+  number
 >();
 
 type SessionListSortBy =
@@ -1223,48 +1258,103 @@ async function enrichSingleRowSidecars(
   signal: AbortSignal | undefined,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
+  sidecarMask?: number,
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
-  const continuationRows = new Map([[session.sessionId, { ...session }]]);
-  const worktreeRows = new Map([[session.sessionId, { ...session }]]);
-  const prRows = new Map([[session.sessionId, { ...session }]]);
-  const artifactRows = new Map([[session.sessionId, { ...session }]]);
-  const goalRows = new Map([[session.sessionId, { ...session }]]);
-  await Promise.all([
-    enrichPromptContinuation(continuationRows, service, archiveState, signal),
-    enrichWorktreeSidecars(
-      worktreeRows,
-      service,
-      archiveState,
-      signal,
-      isSessionRetirementFenced,
-      sharedGetRuntimeRoots,
-    ),
-    enrichPrSidecars(prRows, service, archiveState, signal),
-    enrichArtifactSummaries(artifactRows, service, archiveState, signal),
-    enrichGoalSidecars(goalRows, service, archiveState, signal),
-  ]);
+  const checkLedger =
+    sidecarMask === undefined ||
+    (sidecarMask & CATALOG_SIDECAR_BIT_LEDGER) !== 0;
+  const checkWorktree =
+    session.worktree !== undefined ||
+    sidecarMask === undefined ||
+    (sidecarMask & CATALOG_SIDECAR_BIT_WORKTREE) !== 0;
+  const checkPr =
+    sidecarMask === undefined || (sidecarMask & CATALOG_SIDECAR_BIT_PR) !== 0;
+  const checkArtifacts =
+    sidecarMask === undefined ||
+    (sidecarMask & CATALOG_SIDECAR_BIT_ARTIFACTS) !== 0;
+  const checkGoal =
+    sidecarMask === undefined || (sidecarMask & CATALOG_SIDECAR_BIT_GOAL) !== 0;
+
+  if (
+    !checkLedger &&
+    !checkWorktree &&
+    !checkPr &&
+    !checkArtifacts &&
+    !checkGoal
+  ) {
+    return { ...session };
+  }
+
+  const continuationRows = checkLedger
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const worktreeRows = checkWorktree
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const prRows = checkPr
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const artifactRows = checkArtifacts
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+  const goalRows = checkGoal
+    ? new Map([[session.sessionId, { ...session }]])
+    : undefined;
+
+  const tasks: Array<Promise<void>> = [];
+  if (continuationRows) {
+    tasks.push(
+      enrichPromptContinuation(continuationRows, service, archiveState, signal),
+    );
+  }
+  if (worktreeRows) {
+    tasks.push(
+      enrichWorktreeSidecars(
+        worktreeRows,
+        service,
+        archiveState,
+        signal,
+        isSessionRetirementFenced,
+        sharedGetRuntimeRoots,
+      ),
+    );
+  }
+  if (prRows) {
+    tasks.push(enrichPrSidecars(prRows, service, archiveState, signal));
+  }
+  if (artifactRows) {
+    tasks.push(
+      enrichArtifactSummaries(artifactRows, service, archiveState, signal),
+    );
+  }
+  if (goalRows) {
+    tasks.push(enrichGoalSidecars(goalRows, service, archiveState, signal));
+  }
+  await Promise.all(tasks);
   signal?.throwIfAborted();
   const merged: BridgeSessionSummary = { ...session };
-  const continuation = continuationRows.get(session.sessionId);
+  const continuation = continuationRows?.get(session.sessionId);
   if (continuation?.needsContinuation !== undefined) {
     merged.needsContinuation = continuation.needsContinuation;
   }
-  const worktree = worktreeRows.get(session.sessionId);
-  if (worktree?.worktree !== undefined) {
-    merged.worktree = worktree.worktree;
-  } else {
-    delete merged.worktree;
+  if (worktreeRows) {
+    const worktree = worktreeRows.get(session.sessionId);
+    if (worktree?.worktree !== undefined) {
+      merged.worktree = worktree.worktree;
+    } else {
+      delete merged.worktree;
+    }
   }
-  const pr = prRows.get(session.sessionId);
+  const pr = prRows?.get(session.sessionId);
   if (pr?.prs !== undefined) {
     merged.prs = pr.prs;
   }
-  const artifact = artifactRows.get(session.sessionId);
+  const artifact = artifactRows?.get(session.sessionId);
   if (artifact?.artifactCount !== undefined) {
     merged.artifactCount = artifact.artifactCount;
   }
-  const goal = goalRows.get(session.sessionId);
+  const goal = goalRows?.get(session.sessionId);
   if (goal?.goal !== undefined) {
     merged.goal = goal.goal;
   }
@@ -1333,6 +1423,8 @@ function readPersistedSidecars(
     cachedLoad.settled;
   if (!load || load.controller.signal.aborted) {
     const controller = new AbortController();
+    // A silently missed create must still be discovered by the 15s watchdog.
+    if (sidecarExpired) persistedSidecarMasks.delete(session);
     const read = async () =>
       enrichSingleRowSidecars(
         session,
@@ -1341,6 +1433,7 @@ function readPersistedSidecars(
         controller.signal,
         isSessionRetirementFenced,
         sharedGetRuntimeRoots,
+        isWatcherHealthy() ? persistedSidecarMasks.get(session) : undefined,
       );
     const started: PersistedSidecarLoad = {
       controller,
@@ -1370,6 +1463,15 @@ function readPersistedSidecars(
     // A fresh scan and its joiners already share this validated projection.
     if (!revalidateCachedWorktree) {
       return clonePersistedSummary(cached);
+    }
+    if (cached.worktree === undefined && isWatcherHealthy()) {
+      const liveMask = persistedSidecarMasks.get(session);
+      if (
+        liveMask !== undefined &&
+        (liveMask & CATALOG_SIDECAR_BIT_WORKTREE) === 0
+      ) {
+        return clonePersistedSummary(cached);
+      }
     }
     let worktreeLoad = metadataLoad.worktreeLoad;
     if (
@@ -1992,6 +2094,7 @@ async function loadAllPersistedSummaries(
       archiveState,
       signal,
       forCatalog: true,
+      includeSidecarMask: true,
       excludeSourceTypes: [...HIDDEN_CATALOG_SOURCE_TYPES],
     });
     signal.throwIfAborted();
@@ -2004,6 +2107,9 @@ async function loadAllPersistedSummaries(
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
       const summary = toSummary(item, workspaceCwd);
+      if (item.sidecarMask !== undefined) {
+        persistedSidecarMasks.set(summary, item.sidecarMask);
+      }
       const fileName = path.basename(item.filePath);
       const prevMeta = storageMetaById.get(summary.sessionId);
       if (

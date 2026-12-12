@@ -2611,6 +2611,85 @@ try {
     2,
     '--max-index-bytes on scan-artifacts must exit 2',
   );
+
+  // scan-catalog 5-bit sidecarMask + dir-fingerprint parity
+  const w10Dir = path.join(tmp, 'w10-chats');
+  fs.mkdirSync(w10Dir);
+  const w10None = '44444444-4444-4444-8444-444444444400';
+  const w10All = '44444444-4444-4444-8444-444444444401';
+  const w10Snap = '44444444-4444-4444-8444-444444444402';
+  for (const sid of [w10None, w10All, w10Snap]) {
+    fs.writeFileSync(
+      path.join(w10Dir, `${sid}.jsonl`),
+      JSON.stringify({
+        type: 'user',
+        cwd: tmp,
+        sessionId: sid,
+        timestamp: '2026-12-12T00:00:00.000Z',
+        message: { role: 'user', parts: [{ text: 'hi' }] },
+      }) + '\n',
+    );
+  }
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.pr.json`), '[]');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.worktree.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.artifacts.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.goal.json`), '{}');
+  fs.writeFileSync(path.join(w10Dir, `${w10All}.ledger.jsonl`), '{}\n');
+  fs.writeFileSync(
+    path.join(w10Dir, `${w10Snap}.1700000000000.12.worktree-snapshot.tar.gz`),
+    '',
+  );
+  fs.writeFileSync(path.join(w10Dir, `${w10None}.title.json`), '{}');
+
+  const w10CatCommitted = runHelper(committed, ['scan-catalog', w10Dir], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const w10CatRebuilt = runHelper(rebuilt, ['scan-catalog', w10Dir], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  assert.equal(
+    w10CatCommitted,
+    w10CatRebuilt,
+    'committed and rebuilt scan-catalog sidecarMask outputs differ',
+  );
+  const w10Entries = new Map(
+    JSON.parse(w10CatCommitted).entries.map((e) => [e.name, e]),
+  );
+  assert.equal(w10Entries.get(`${w10None}.jsonl`)?.sidecarMask, 0);
+  assert.equal(w10Entries.get(`${w10All}.jsonl`)?.sidecarMask, 31);
+  assert.equal(w10Entries.get(`${w10Snap}.jsonl`)?.sidecarMask, 2);
+
+  const fpCommitted = runHelper(
+    committed,
+    ['dir-fingerprint', w10Dir, '--threads', '2'],
+    { encoding: 'utf8', timeout: helperTimeout },
+  );
+  const fpRebuilt = runHelper(
+    rebuilt,
+    ['dir-fingerprint', w10Dir, '--threads', '2'],
+    { encoding: 'utf8', timeout: helperTimeout },
+  );
+  const fpParsed = JSON.parse(fpCommitted);
+  const fpRebuiltParsed = JSON.parse(fpRebuilt);
+  assert.equal(fpParsed.version, 1);
+  assert.equal(fpParsed.kind, 'fingerprinted');
+  assert.deepEqual(
+    [...fpParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+    [...fpRebuiltParsed.entries].sort((a, b) => a[0].localeCompare(b[0])),
+    'committed and rebuilt dir-fingerprint entries differ',
+  );
+  const fpNames = fpParsed.entries.map((e) => e[0]).sort();
+  assert.deepEqual(
+    fpNames,
+    [
+      `${w10None}.jsonl`,
+      `${w10None}.title.json`,
+      `${w10All}.jsonl`,
+      `${w10Snap}.jsonl`,
+    ].sort(),
+  );
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

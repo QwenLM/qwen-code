@@ -1,0 +1,432 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import fsPromises from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  resetSessionScannerCacheForTesting,
+  resolveSessionScanner,
+  setSessionScannerExecFileForTesting,
+  type SessionScannerExecFile,
+} from '@qwen-code/qwen-code-core/services/session-scanner.js';
+import {
+  captureCatalogDirStateAsync,
+  fingerprintsMatch,
+  isSessionCatalogRelevantFilename,
+  verifyCatalogDirFreshAsync,
+} from './persisted-session-list-cache-fs.js';
+
+const hasLocalScanner = resolveSessionScanner() !== undefined;
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function populateCatalogDir(dir: string, count: number): void {
+  for (let i = 0; i < count; i += 1) {
+    const id = `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+    fs.writeFileSync(path.join(dir, `${id}.jsonl`), `{"i":${i}}\n`);
+    if (i % 3 === 0) {
+      fs.writeFileSync(path.join(dir, `${id}.title.json`), '{}');
+    }
+    fs.writeFileSync(path.join(dir, `${id}.ledger.jsonl`), '{}\n');
+    fs.writeFileSync(path.join(dir, `${id}.pr.json`), '[]');
+  }
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  resetSessionScannerCacheForTesting();
+  while (tempDirs.length > 0) {
+    fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  }
+});
+
+describe('persisted-session-list-cache-fs Rust dir-fingerprint dual track', () => {
+  it.skipIf(!hasLocalScanner || process.platform === 'win32')(
+    'produces 100% identical captureCatalogDirStateAsync output for Rust and JS tracks',
+    async () => {
+      const dir = makeTempDir('qwen-dirfp-parity-');
+      populateCatalogDir(dir, 70);
+      // Include a dangling symlink to confirm lstat parity.
+      fs.symlinkSync(
+        path.join(dir, 'nonexistent'),
+        path.join(dir, 'dangling-session.jsonl'),
+      );
+
+      // Arm JS track via disable env.
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '1');
+      const jsState = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+
+      // Arm Rust track with threshold well below 70.
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '64');
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+      const rustState = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+
+      expect(lstatSpy).not.toHaveBeenCalled();
+      expect(jsState.kind).toBe('fingerprinted');
+      expect(rustState.kind).toBe('fingerprinted');
+      if (
+        jsState.kind !== 'fingerprinted' ||
+        rustState.kind !== 'fingerprinted'
+      ) {
+        return;
+      }
+
+      expect(
+        fingerprintsMatch(jsState.fingerprint, rustState.fingerprint),
+      ).toBe(true);
+      expect(rustState.fingerprint.dirDev).toBe(jsState.fingerprint.dirDev);
+      expect(rustState.fingerprint.dirIno).toBe(jsState.fingerprint.dirIno);
+      expect(
+        Object.is(
+          rustState.fingerprint.dirMtimeMs,
+          jsState.fingerprint.dirMtimeMs,
+        ),
+      ).toBe(true);
+      expect(
+        Object.is(
+          rustState.fingerprint.dirCtimeMs,
+          jsState.fingerprint.dirCtimeMs,
+        ),
+      ).toBe(true);
+      expect(rustState.fingerprint.relevantFiles.size).toBe(
+        jsState.fingerprint.relevantFiles.size,
+      );
+    },
+  );
+
+  it.skipIf(!hasLocalScanner || process.platform === 'win32')(
+    'verifies freshness via Rust without JS lstat/readdir on full-stat checks and detects every mutation kind',
+    async () => {
+      const root = makeTempDir('qwen-dirfp-verify-');
+      const dir = path.join(root, 'chats');
+      fs.mkdirSync(dir);
+      populateCatalogDir(dir, 70);
+
+      vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '64');
+      const captured = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+      expect(captured.kind).toBe('fingerprinted');
+      if (captured.kind !== 'fingerprinted') return;
+      const fp = captured.fingerprint;
+
+      // 1. Unchanged directory -> fresh via Rust, zero JS readdir/lstat calls.
+      const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+      const readdirSpy = vi.spyOn(fsPromises, 'readdir');
+      const fresh = await verifyCatalogDirFreshAsync(
+        dir,
+        fp,
+        isSessionCatalogRelevantFilename,
+        true,
+        50,
+      );
+      expect(fresh).toBe('fresh');
+      expect(lstatSpy).not.toHaveBeenCalled();
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      // 2. Non-catalog sidecar addition does not change content -> fresh.
+      fs.writeFileSync(path.join(dir, 'extra.artifacts.json'), '{}');
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          fp,
+          isSessionCatalogRelevantFilename,
+          true,
+          50,
+        ),
+      ).toBe('fresh');
+
+      // 3. In-place modification of a tracked .jsonl -> content_changed.
+      const target = path.join(
+        dir,
+        '00000000-0000-4000-8000-000000000000.jsonl',
+      );
+      fs.appendFileSync(target, '{"more":true}\n');
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          fp,
+          isSessionCatalogRelevantFilename,
+          true,
+          50,
+        ),
+      ).toBe('content_changed');
+
+      // Recapture after modification.
+      const captured2 = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+      expect(captured2.kind).toBe('fingerprinted');
+      if (captured2.kind !== 'fingerprinted') return;
+
+      // 4. Adding a new .jsonl -> content_changed.
+      const addedFile = path.join(dir, 'brand-new.jsonl');
+      fs.writeFileSync(addedFile, '{}\n');
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          captured2.fingerprint,
+          isSessionCatalogRelevantFilename,
+          true,
+          50,
+        ),
+      ).toBe('content_changed');
+
+      // 5. Deleting a tracked .jsonl -> content_changed (also exercises
+      // forceFullStat=false when clockTickSettled is false).
+      fs.unlinkSync(addedFile);
+      const captured3 = await captureCatalogDirStateAsync(
+        dir,
+        isSessionCatalogRelevantFilename,
+        50,
+      );
+      expect(captured3.kind).toBe('fingerprinted');
+      if (captured3.kind !== 'fingerprinted') return;
+      const fpUnsettled = {
+        ...captured3.fingerprint,
+        clockTickSettled: false,
+      };
+      lstatSpy.mockClear();
+      readdirSpy.mockClear();
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          fpUnsettled,
+          isSessionCatalogRelevantFilename,
+          false,
+          50,
+        ),
+      ).toBe('fresh');
+      expect(lstatSpy).not.toHaveBeenCalled();
+      expect(readdirSpy).not.toHaveBeenCalled();
+
+      fs.unlinkSync(target);
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          captured3.fingerprint,
+          isSessionCatalogRelevantFilename,
+          true,
+          50,
+        ),
+      ).toBe('content_changed');
+
+      // 6. Replacing directory with a new inode -> dir_replaced.
+      const moved = path.join(root, 'chats-old');
+      fs.renameSync(dir, moved);
+      fs.mkdirSync(dir);
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          captured2.fingerprint,
+          isSessionCatalogRelevantFilename,
+          true,
+          50,
+        ),
+      ).toBe('dir_replaced');
+    },
+  );
+
+  it('maps Rust oversized, stat_failed, and missing responses accurately in verifyCatalogDirFreshAsync', async () => {
+    const dir = makeTempDir('qwen-dirfp-verify-kinds-');
+    populateCatalogDir(dir, 5);
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+
+    const fakeBin = path.join(dir, 'fake-scanner');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+
+    const dirStat = fs.statSync(dir);
+    const fp = {
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino,
+      dirMtimeMs: dirStat.mtimeMs,
+      dirCtimeMs: dirStat.ctimeMs,
+      clockTickSettled: false,
+      relevantFiles: new Map(),
+    };
+
+    const respondWith = (payload: Record<string, unknown>) => {
+      setSessionScannerExecFileForTesting(((
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(null, JSON.stringify({ version: 1, ...payload }), '');
+      }) as unknown as SessionScannerExecFile);
+    };
+
+    respondWith({ kind: 'missing' });
+    expect(
+      await verifyCatalogDirFreshAsync(
+        dir,
+        fp,
+        isSessionCatalogRelevantFilename,
+        true,
+        50,
+      ),
+    ).toBe('dir_replaced');
+
+    respondWith({
+      kind: 'oversized',
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino,
+    });
+    expect(
+      await verifyCatalogDirFreshAsync(
+        dir,
+        fp,
+        isSessionCatalogRelevantFilename,
+        true,
+        50,
+      ),
+    ).toBe('content_changed');
+
+    respondWith({
+      kind: 'oversized',
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino + 1,
+    });
+    expect(
+      await verifyCatalogDirFreshAsync(
+        dir,
+        fp,
+        isSessionCatalogRelevantFilename,
+        true,
+        50,
+      ),
+    ).toBe('dir_replaced');
+
+    respondWith({
+      kind: 'stat_failed',
+      dirDev: dirStat.dev,
+      dirIno: dirStat.ino,
+    });
+    expect(
+      await verifyCatalogDirFreshAsync(
+        dir,
+        fp,
+        isSessionCatalogRelevantFilename,
+        true,
+        50,
+      ),
+    ).toBe('content_changed');
+  });
+
+  it('stays on JS track below threshold and for custom filename predicates', async () => {
+    const dir = makeTempDir('qwen-dirfp-gate-');
+    populateCatalogDir(dir, 10);
+    fs.writeFileSync(path.join(dir, 'custom.keep'), 'hello');
+
+    const execSpy = vi.fn();
+    setSessionScannerExecFileForTesting(
+      execSpy as unknown as SessionScannerExecFile,
+    );
+
+    // Below threshold (default 64): must not invoke Rust helper.
+    const small = await captureCatalogDirStateAsync(
+      dir,
+      isSessionCatalogRelevantFilename,
+      50,
+    );
+    expect(small.kind).toBe('fingerprinted');
+    expect(execSpy).not.toHaveBeenCalled();
+
+    // Above threshold (0), but custom predicate: must stay on JS track.
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+    const customPred = (name: string | null) =>
+      name === null || name.endsWith('.keep');
+    const customState = await captureCatalogDirStateAsync(dir, customPred, 50);
+    expect(execSpy).not.toHaveBeenCalled();
+    expect(customState.kind).toBe('fingerprinted');
+    if (customState.kind === 'fingerprinted') {
+      expect([...customState.fingerprint.relevantFiles.keys()]).toEqual([
+        'custom.keep',
+      ]);
+      expect(
+        await verifyCatalogDirFreshAsync(
+          dir,
+          customState.fingerprint,
+          customPred,
+          true,
+          50,
+        ),
+      ).toBe('fresh');
+      expect(execSpy).not.toHaveBeenCalled();
+    }
+  });
+
+  it('falls back transparently to JS when Rust dir-fingerprint fails', async () => {
+    const dir = makeTempDir('qwen-dirfp-fallback-');
+    populateCatalogDir(dir, 10);
+    vi.stubEnv('QWEN_DIR_FINGERPRINT_MIN_FILES', '0');
+
+    const fakeBin = path.join(dir, 'fake-scanner');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\n', { mode: 0o755 });
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+
+    const execStub = vi.fn(
+      (
+        _file: string,
+        _args: readonly string[],
+        _opts: unknown,
+        cb: (err: Error | null, stdout: string, stderr: string) => void,
+      ) => {
+        cb(null, JSON.stringify({ version: 1, kind: 'unsupported' }), '');
+      },
+    );
+    setSessionScannerExecFileForTesting(
+      execStub as unknown as SessionScannerExecFile,
+    );
+
+    const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+    const captured = await captureCatalogDirStateAsync(
+      dir,
+      isSessionCatalogRelevantFilename,
+      50,
+    );
+    expect(execStub).toHaveBeenCalledTimes(1);
+    expect(lstatSpy).toHaveBeenCalled();
+    expect(captured.kind).toBe('fingerprinted');
+    if (captured.kind !== 'fingerprinted') return;
+    expect(captured.fingerprint.relevantFiles.size).toBe(14); // 10 jsonl + 4 title.json
+
+    lstatSpy.mockClear();
+    const verified = await verifyCatalogDirFreshAsync(
+      dir,
+      captured.fingerprint,
+      isSessionCatalogRelevantFilename,
+      true,
+      50,
+    );
+    expect(execStub).toHaveBeenCalledTimes(2);
+    expect(lstatSpy).toHaveBeenCalled();
+    expect(verified).toBe('fresh');
+  });
+});

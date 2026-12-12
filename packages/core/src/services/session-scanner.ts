@@ -37,10 +37,23 @@ const moduleFile = fileURLToPath(import.meta.url);
 const moduleDirectory = resolveBundleDir(import.meta.url);
 
 export const RUST_SESSION_SCAN_DEFAULT_MIN_FILES = 32;
+export const RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES = 64;
 export const RUST_TRANSCRIPT_PRUNE_DEFAULT_MIN_BYTES = 2 * 1024 * 1024;
 export const CATALOG_HEAD_WINDOW_BUF_SIZE = LITE_READ_BUF_SIZE * 2;
 export const SESSION_SCAN_INACTIVITY_TIMEOUT_MS = 30_000;
 export const MAX_EMPTY_STDOUT_LINES = 1024;
+
+export const CATALOG_SIDECAR_BIT_PR = 1 << 0;
+export const CATALOG_SIDECAR_BIT_WORKTREE = 1 << 1;
+export const CATALOG_SIDECAR_BIT_ARTIFACTS = 1 << 2;
+export const CATALOG_SIDECAR_BIT_GOAL = 1 << 3;
+export const CATALOG_SIDECAR_BIT_LEDGER = 1 << 4;
+export const CATALOG_SIDECAR_MASK_ALL =
+  CATALOG_SIDECAR_BIT_PR |
+  CATALOG_SIDECAR_BIT_WORKTREE |
+  CATALOG_SIDECAR_BIT_ARTIFACTS |
+  CATALOG_SIDECAR_BIT_GOAL |
+  CATALOG_SIDECAR_BIT_LEDGER;
 
 export function createSessionScanInactivityWatchdog(
   label: string,
@@ -294,6 +307,7 @@ export type RustCatalogEntry =
       customTitle?: string;
       titleSource?: TitleSource;
       titleSidecar?: RustCatalogTitleSidecar;
+      sidecarMask?: number;
     };
 
 export function catalogPromptText(
@@ -339,6 +353,34 @@ export interface RustProjectIdScanOptions {
   binaryPath?: string;
 }
 
+export interface RustDirFingerprintEntry {
+  name: string;
+  ino: number;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+}
+
+export type RustDirFingerprintResult =
+  | { kind: 'missing' }
+  | { kind: 'oversized'; dirDev: number; dirIno: number }
+  | { kind: 'stat_failed'; dirDev: number; dirIno: number }
+  | {
+      kind: 'fingerprinted';
+      dirDev: number;
+      dirIno: number;
+      dirMtimeMs: number;
+      dirCtimeMs: number;
+      entries: RustDirFingerprintEntry[];
+    };
+
+export interface RustDirFingerprintOptions {
+  maxFiles?: number;
+  threads?: number;
+  signal?: AbortSignal;
+  binaryPath?: string;
+}
+
 export function resetSessionScannerCacheForTesting(): void {
   failedBinaryReasons.clear();
   consecutiveSigkillCounts.clear();
@@ -367,6 +409,15 @@ export function getRustSessionScanMinFiles(): number {
   return Number.isFinite(parsed) && parsed >= 0
     ? parsed
     : RUST_SESSION_SCAN_DEFAULT_MIN_FILES;
+}
+
+export function getRustDirFingerprintMinFiles(): number {
+  const raw = process.env['QWEN_DIR_FINGERPRINT_MIN_FILES']?.trim();
+  if (!raw) return RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES;
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : RUST_DIR_FINGERPRINT_DEFAULT_MIN_FILES;
 }
 
 export function hasPruneTranscriptHelper(): boolean {
@@ -834,6 +885,15 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       ? parseTitleSidecar(obj['titleSidecar'])
       : undefined;
 
+  const rawSidecarMask = obj['sidecarMask'];
+  const sidecarMask =
+    typeof rawSidecarMask === 'number' &&
+    Number.isInteger(rawSidecarMask) &&
+    rawSidecarMask >= 0 &&
+    rawSidecarMask <= 0x7fffffff
+      ? rawSidecarMask
+      : undefined;
+
   return {
     name,
     mtimeMs,
@@ -867,6 +927,7 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       : {}),
     ...(validTitleSource ? { titleSource: validTitleSource } : {}),
     ...(parsedSidecar !== undefined ? { titleSidecar: parsedSidecar } : {}),
+    ...(sidecarMask !== undefined ? { sidecarMask } : {}),
   };
 }
 
@@ -970,6 +1031,93 @@ export async function scanProjectIdsWithRust(
     entries.push(entry);
   }
   return entries;
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+export async function fingerprintCatalogDirWithRust(
+  dir: string,
+  options: RustDirFingerprintOptions = {},
+): Promise<RustDirFingerprintResult | undefined> {
+  options.signal?.throwIfAborted();
+  const binary = resolveSessionScanner(options.binaryPath);
+  if (!binary) return undefined;
+
+  const args = ['dir-fingerprint', dir];
+  if (options.maxFiles !== undefined) {
+    args.push('--max-files', String(options.maxFiles));
+  }
+  if (options.threads !== undefined) {
+    args.push('--threads', String(options.threads));
+  }
+
+  const stdout = await runSessionScanner(binary, args, options.signal);
+  if (stdout === undefined) return undefined;
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    return undefined;
+  }
+  if (!parsed || typeof parsed !== 'object') return undefined;
+  const payload = parsed as Record<string, unknown>;
+  if (payload['version'] !== 1) return undefined;
+
+  const kind = payload['kind'];
+  if (kind === 'missing') {
+    return { kind: 'missing' };
+  }
+  if (kind === 'oversized' || kind === 'stat_failed') {
+    const dirDev = payload['dirDev'];
+    const dirIno = payload['dirIno'];
+    if (!isFiniteNumber(dirDev) || !isFiniteNumber(dirIno)) return undefined;
+    return { kind, dirDev, dirIno };
+  }
+  if (kind !== 'fingerprinted') {
+    return undefined;
+  }
+
+  const dirDev = payload['dirDev'];
+  const dirIno = payload['dirIno'];
+  const dirMtimeMs = payload['dirMtimeMs'];
+  const dirCtimeMs = payload['dirCtimeMs'];
+  const rawEntries = payload['entries'];
+  if (
+    !isFiniteNumber(dirDev) ||
+    !isFiniteNumber(dirIno) ||
+    !isFiniteNumber(dirMtimeMs) ||
+    !isFiniteNumber(dirCtimeMs) ||
+    !Array.isArray(rawEntries)
+  ) {
+    return undefined;
+  }
+
+  const entries: RustDirFingerprintEntry[] = [];
+  for (const rawEntry of rawEntries) {
+    if (!Array.isArray(rawEntry) || rawEntry.length !== 5) return undefined;
+    const [name, ino, size, mtimeMs, ctimeMs] = rawEntry as unknown[];
+    if (
+      typeof name !== 'string' ||
+      !isFiniteNumber(ino) ||
+      !isFiniteNumber(size) ||
+      !isFiniteNumber(mtimeMs) ||
+      !isFiniteNumber(ctimeMs)
+    ) {
+      return undefined;
+    }
+    entries.push({ name, ino, size, mtimeMs, ctimeMs });
+  }
+  return {
+    kind: 'fingerprinted',
+    dirDev,
+    dirIno,
+    dirMtimeMs,
+    dirCtimeMs,
+    entries,
+  };
 }
 
 export class RustTranscriptLineTooLargeError extends Error {

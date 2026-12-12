@@ -11,6 +11,9 @@ import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { createWorktreeSessionMarkerExclusive } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { writeWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { resolveSessionScanner } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type {
@@ -217,6 +220,62 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     clearSessionListEtagCache();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
+
+  it.skipIf(process.platform === 'darwin' || !resolveSessionScanner())(
+    'invalidates a masked worktree on a dotted declared ID without rescanning',
+    async () => {
+      const id = 'test.dotted';
+      const slug = 'test';
+      const worktreePath = path.join(workspaceA, '.qwen', 'worktrees', slug);
+      await fs.mkdir(worktreePath, { recursive: true });
+      await createWorktreeSessionMarkerExclusive(worktreePath, id);
+      await writeTranscript(chatsDirA, workspaceA, id, 'dotted');
+      await fs.rename(
+        path.join(chatsDirA, `${id}.jsonl`),
+        path.join(chatsDirA, `${sessionA}.jsonl`),
+      );
+      const { post } = makeMultiWorkspaceApp();
+      const scan = vi.spyOn(SessionService.prototype, 'listSessions');
+      const probe = vi.spyOn(
+        SessionService.prototype,
+        'getWorktreeSessionPathForArchiveState',
+      );
+      const read = async () =>
+        (
+          await post({
+            workspaces: [{ workspace: 'workspace-a' }],
+            options: { size: 10 },
+          }).expect(200)
+        ).body.workspaces[0].sessions[0] as BridgeSessionSummary;
+      vi.stubEnv('QWEN_SESSION_SCAN_MIN_FILES', '0');
+      try {
+        const cold = await read();
+        expect(cold.sessionId).toBe(id);
+        expect(cold).not.toHaveProperty('sidecarMask');
+        expect(probe).not.toHaveBeenCalled();
+        await writeWorktreeSession(
+          path.join(chatsDirA, `${id}.worktree.json`),
+          {
+            slug,
+            worktreePath,
+            worktreeBranch: 'worktree-test',
+            originalCwd: workspaceA,
+            workspaceCwd: workspaceA,
+            originalBranch: 'main',
+            originalHeadCommit: 'source-sha',
+            worktreeBase: 'base-sha',
+          },
+        );
+        await vi.waitFor(
+          async () => expect((await read()).worktree?.slug).toBe(slug),
+          { timeout: 3000 },
+        );
+        expect(scan).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it('short-circuits unchanged batch members, shares validators across id/cwd selectors, and isolates from single-workspace lists', async () => {
     await writeTranscript(chatsDirA, workspaceA, sessionA, 'batch member');
