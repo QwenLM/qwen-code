@@ -2642,8 +2642,8 @@ export function createSubSessionLauncher(
         return {
           sessionId,
           ...(remote || worktree ? { workspaceCwd: boundWorkspace } : {}),
-          ...(reusing ? { taskId: completionTaskId } : {}),
           ...(worktree ? { worktreePath: worktree.path } : {}),
+          ...(reusing ? { taskId: completionTaskId } : {}),
           result,
           stopReason,
           ...(sub.parentSessionPersisted !== undefined
