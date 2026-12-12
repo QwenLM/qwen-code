@@ -4683,6 +4683,7 @@ export const ChatEditor = memo(
               onFocus={() => {
                 clearSlashPanelPointerState();
                 setMobileFocused(true);
+                core.mobileComposer?.onFocus?.();
               }}
               onBlur={(event) => {
                 setMobileFocused(false);
@@ -5872,6 +5873,7 @@ export const ChatEditor = memo(
                 value={core.mobileComposer.value}
                 onChange={core.mobileComposer.onChange}
                 onPasteCapture={core.imageTransferHandlers.onPasteCapture}
+                onFocus={() => core.mobileComposer?.onFocus?.()}
                 onBlur={(event) => {
                   expandedSelectionRef.current = [
                     event.currentTarget.selectionStart,

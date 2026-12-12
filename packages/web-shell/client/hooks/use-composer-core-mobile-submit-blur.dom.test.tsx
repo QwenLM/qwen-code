@@ -21,7 +21,6 @@ import {
 } from '../test/composerHarness';
 import type {
   ComposerSubmitCommit,
-  ComposerSubmitMetadata,
   UseComposerCoreOptions,
   UseComposerCoreReturn,
 } from './useComposerCore';
@@ -272,19 +271,14 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
     expect(document.activeElement).not.toBe(textarea);
   });
 
-  it('keeps the composer of an unrelated session when a first-prompt commitAccepted lands after a programmatic switch', async () => {
-    let commitPrompt: ComposerSubmitCommit | undefined;
-    let allocate: ComposerSubmitMetadata | undefined;
-    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
-      (_text, _images, _files, commitAccepted, metadata) => {
-        commitPrompt = commitAccepted;
-        allocate = metadata;
-        return false;
-      },
-    );
-    const harness = await mount({ onSubmit, sessionId: undefined });
+  it('keeps the composer of an unrelated session the user tapped after a welcome send', async () => {
+    const admission = deferredAdmission();
+    const { getTextarea, rerender } = await mount({
+      onSubmit: admission.onSubmit,
+      sessionId: undefined,
+    });
 
-    const textarea = harness.getTextarea();
+    const textarea = getTextarea();
     act(() => {
       textarea.focus();
       setTextareaInput(textarea, 'first prompt');
@@ -293,19 +287,42 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
       latest!.submitText();
     });
 
-    // The prompt allocates its own session through the submit's retention
-    // seam, then the composer is moved to an unrelated one.
-    await allocate!.retainDraftDuringSessionCreation!(async (allocated) => {
-      allocated('sess-first');
-      await harness.rerender({ sessionId: 'sess-first' });
+    // The host allocates through its own handle seam, so the submission never
+    // learns the allocated id. The user switches to an unrelated session and
+    // taps its composer to type; the arriving acceptance must not close it.
+    await rerender({ sessionId: 'sess-unrelated' });
+    act(() => {
+      textarea.blur();
+      textarea.focus();
     });
-    await harness.rerender({ sessionId: 'sess-unrelated' });
-    expect(textarea.value).toBe('');
     expect(document.activeElement).toBe(textarea);
 
+    admission.commit();
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  it('keeps a composer the user re-focused while an in-session admission was pending', async () => {
+    const admission = deferredAdmission();
+    const { getTextarea } = await mount({ onSubmit: admission.onSubmit });
+
+    const textarea = getTextarea();
     act(() => {
-      commitPrompt?.();
+      textarea.focus();
+      setTextareaInput(textarea, 'pending prompt');
     });
+    act(() => {
+      latest!.submitText();
+    });
+
+    // The user taps the composer again to start the next message before the
+    // deferred acceptance lands.
+    act(() => {
+      textarea.blur();
+      textarea.focus();
+    });
+    expect(document.activeElement).toBe(textarea);
+
+    admission.commit();
     expect(document.activeElement).toBe(textarea);
   });
 
@@ -798,5 +815,80 @@ describe('useComposerCore touch keyboard dismissal on submit', () => {
         '[data-web-shell-mobile-collapse-composer]',
       ),
     ).not.toBeNull();
+  });
+
+  it('keeps the slash menu when touch focus moves into the slash panel', async () => {
+    const { getTextarea, container } = await mount({
+      commands: [{ name: 'help', description: 'Show help' }],
+    });
+
+    const textarea = getTextarea();
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, '/');
+    });
+    expect(latest!.slashMenu).not.toBeNull();
+
+    const panelItem = container.querySelector<HTMLButtonElement>(
+      '[data-slash-panel-item]',
+    )!;
+    expect(panelItem).not.toBeNull();
+    act(() => {
+      panelItem.focus();
+    });
+    expect(latest!.slashMenu).not.toBeNull();
+  });
+
+  it('keeps a ChatEditor composer the user re-focused while admission was pending', async () => {
+    mockComposerPointerDevice(true);
+    let commitPrompt: ComposerSubmitCommit | undefined;
+    const onSubmit = vi.fn<UseComposerCoreOptions['onSubmit']>(
+      (_text, _images, _files, commitAccepted) => {
+        commitPrompt = commitAccepted;
+        return false;
+      },
+    );
+    const mounted = createComposerMount();
+
+    await act(async () => {
+      mounted.root.render(
+        <WebShellPortalRootContext.Provider value={null}>
+          <ThemeProvider value="dark">
+            <I18nProvider language="en">
+              <ChatEditor
+                onSubmit={onSubmit}
+                commands={[]}
+                sessionId="sess-chat"
+              />
+            </I18nProvider>
+          </ThemeProvider>
+        </WebShellPortalRootContext.Provider>,
+      );
+    });
+
+    const textarea = mounted.container.querySelector<HTMLTextAreaElement>(
+      'textarea[data-web-shell-composer-editor]',
+    )!;
+    act(() => {
+      textarea.focus();
+      setTextareaInput(textarea, 'pending in ChatEditor');
+    });
+    act(() => {
+      mounted.container
+        .querySelector<HTMLButtonElement>('[data-web-shell-composer-submit]')!
+        .click();
+    });
+    expect(onSubmit).toHaveBeenCalledOnce();
+
+    // The real component must forward focus arrivals to the hook, or the
+    // arriving acceptance would close the keyboard the user just reopened.
+    act(() => {
+      textarea.blur();
+      textarea.focus();
+    });
+    act(() => {
+      commitPrompt?.();
+    });
+    expect(document.activeElement).toBe(textarea);
   });
 });

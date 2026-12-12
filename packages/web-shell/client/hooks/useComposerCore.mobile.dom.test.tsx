@@ -223,7 +223,12 @@ it('hoists live desktop references when a touch composer joins the draft', async
 });
 
 afterEach(() => {
+  // Some cases build their own root instead of the shared harness mount;
+  // unmount it here too, or its hook instance leaks into later tests.
+  act(() => root?.unmount());
+  container?.remove();
   unmountComposerMount();
+  expect(document.body.querySelectorAll('textarea')).toHaveLength(0);
   localStorage.removeItem('qwen-web-shell-history');
   localStorage.removeItem('qwen-web-shell-command-history');
   for (let index = localStorage.length - 1; index >= 0; index--) {

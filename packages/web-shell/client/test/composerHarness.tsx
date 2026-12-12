@@ -138,9 +138,15 @@ export function ComposerHarness({
           ref={composer.mobileComposer.textareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
-            composer.mobileComposer?.onBlur(event);
+            // ChatEditor keeps the slash menu when focus moves into its panel.
+            const nextTarget = event.relatedTarget;
+            const keepSlashMenu =
+              nextTarget instanceof Element &&
+              nextTarget.closest('[data-slash-panel]') !== null;
+            composer.mobileComposer?.onBlur(event, { keepSlashMenu });
           }}
           onSelect={(event) => {
             composer.resetVerticalColumn();
@@ -148,6 +154,7 @@ export function ComposerHarness({
           }}
           onKeyDown={composer.mobileComposer.onKeyDown}
           placeholder={composer.mobileComposer.placeholder}
+          disabled={composer.disabled}
           data-web-shell-composer-editor
         />
       ) : (
@@ -158,14 +165,21 @@ export function ComposerHarness({
           ref={composer.mobileComposer.expandedTextareaRef}
           value={composer.mobileComposer.value}
           onChange={composer.mobileComposer.onChange}
+          onFocus={() => composer.mobileComposer?.onFocus?.()}
           onBlur={(event) => {
             onBlurObserved?.(event.currentTarget.value);
-            composer.mobileComposer?.onBlur(event);
+            composer.mobileComposer?.onBlur();
           }}
           onSelect={() => composer.resetVerticalColumn()}
           onPasteCapture={composer.imageTransferHandlers.onPasteCapture}
+          disabled={composer.disabled}
           data-expanded
         />
+      )}
+      {composer.slashMenu && (
+        <div data-slash-panel>
+          <button type="button" data-slash-panel-item />
+        </div>
       )}
       {composer.searchState.searchMode && (
         <input ref={composer.searchState.searchInputRef} data-history-search />

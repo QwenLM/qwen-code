@@ -1426,6 +1426,7 @@ export interface MobileComposerBackend {
     event?: React.FocusEvent<HTMLTextAreaElement>,
     options?: { keepSlashMenu?: boolean },
   ) => void;
+  onFocus?: () => void;
   placeholder: string;
 }
 
@@ -3939,6 +3940,15 @@ export function useComposerCore(
     ],
   );
 
+  // Counts focus arrivals on the rendered editor. A submit compares it with
+  // its commit-time value so a composer the user re-focused after sending
+  // keeps its keyboard. Disabling the input during session creation drops
+  // focus natively without a focus event, so it does not disturb the count.
+  const editorFocusCountRef = useRef(0);
+  const handleMobileFocus = useCallback(() => {
+    editorFocusCountRef.current += 1;
+  }, []);
+
   const handleMobileBlur = useCallback(
     (
       _event?: React.FocusEvent<HTMLTextAreaElement>,
@@ -4189,6 +4199,7 @@ export function useComposerCore(
       inputHistoryWorkspaceCwd: inputHistoryTargetRef.current?.workspaceCwd,
     };
     const draftTextAtSubmit = editorText;
+    const editorFocusCountAtSubmit = editorFocusCountRef.current;
     const submittedMigratedHistory =
       historyBrowseActiveRef.current &&
       sharedDraftRef.current?.showingMigratedHistory;
@@ -4317,15 +4328,14 @@ export function useComposerCore(
         if (
           composerMountedRef.current &&
           submissionIdentity.sessionId === undefined &&
-          (draftAssignment.assignedSessionId === undefined ||
-            currentIdentity.sessionId === draftAssignment.assignedSessionId) &&
+          editorFocusCountRef.current === editorFocusCountAtSubmit &&
           (composerText === '' || composerText === draftTextAtSubmit)
         ) {
           // An accepted first prompt leaves the welcome composer focused on
           // the session it created, so it dismisses like an in-session send.
-          // The layout effect only blurs while this editor still holds focus,
-          // and a composer that moved to a session this prompt did not
-          // allocate, or already holds a newer draft, keeps its keyboard.
+          // A composer the user re-focused since submitting — including one
+          // they switched to another session to type in — or that already
+          // holds a newer draft keeps its keyboard.
           scheduleTouchKeyboardDismiss();
         }
         recordSlashHistory();
@@ -4385,7 +4395,11 @@ export function useComposerCore(
         pendingMobileCaretRef.current = null;
         closeAtMenu();
       }
-      scheduleTouchKeyboardDismiss();
+      // A composer the user re-focused while admission was pending is being
+      // typed into again; dismissing it would close the keyboard under them.
+      if (editorFocusCountRef.current === editorFocusCountAtSubmit) {
+        scheduleTouchKeyboardDismiss();
+      }
     };
     const accepted = onSubmitRef.current(
       promptText,
@@ -5188,7 +5202,11 @@ export function useComposerCore(
     if (restoredReferences.length)
       view.dispatch({ effects: restoredReferences });
     const handleDraftBlur = () => saveCurrentDraftRef.current();
+    const handleDraftFocus = () => {
+      editorFocusCountRef.current += 1;
+    };
     view.dom.addEventListener('blur', handleDraftBlur, true);
+    view.dom.addEventListener('focus', handleDraftFocus, true);
     // Programmatic (non-gesture) focus is suppressed on touch devices even
     // when CodeMirror is forced via ?composer=codemirror: on iOS it claims
     // document.activeElement without opening the keyboard, and later taps may
@@ -5212,6 +5230,7 @@ export function useComposerCore(
 
     return () => {
       view.dom.removeEventListener('blur', handleDraftBlur, true);
+      view.dom.removeEventListener('focus', handleDraftFocus, true);
       saveCurrentDraftRef.current();
       view.dispatch({ effects: clearInlineTagsEffect.of() });
       view.destroy();
@@ -7064,6 +7083,7 @@ export function useComposerCore(
           onSelect: handleMobileSelect,
           onKeyDown: handleMobileKeyDown,
           onBlur: handleMobileBlur,
+          onFocus: handleMobileFocus,
           placeholder: composerPlaceholder,
         }
       : null,
