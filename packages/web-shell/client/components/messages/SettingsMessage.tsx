@@ -55,9 +55,9 @@ import {
 } from '../../themeContext';
 import {
   ModelManagementSection,
+  WorkspaceModelSettings,
   type ModelManagementProps,
 } from './ModelManagementSection';
-import { WorkspaceModelPreferencesSection } from './ModelPreferencesSection';
 import { LocalControlSettingsCard } from './LocalControlSettingsCard';
 import { OutputLanguageCombobox } from './OutputLanguageCombobox';
 import { Alert, AlertDescription } from '../ui/alert';
@@ -2044,14 +2044,8 @@ export function SettingsMessage({
             )}
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
-                {modelPreferencesCwd && (
-                  <WorkspaceModelPreferencesSection
-                    workspaceCwd={modelPreferencesCwd}
-                    scope={scope}
-                  />
-                )}
                 {activeRows.length > 0 && (
-                  <Card className={modelPreferencesCwd ? 'mt-4' : undefined}>
+                  <Card>
                     <CardHeader>
                       <CardTitle className="flex items-center gap-2">
                         <CategoryIcon category={activeGroup.id} />
@@ -2068,22 +2062,13 @@ export function SettingsMessage({
                   </Card>
                 )}
                 {showModelManagement && modelManagementSectionProps && (
-                  <div
-                    className={
-                      activeRows.length > 0 || modelPreferencesCwd
-                        ? 'mt-4'
-                        : undefined
-                    }
-                  >
+                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
                     {modelPreferencesCwd ? (
-                      <details>
-                        <summary className="mb-2 cursor-pointer text-sm font-medium">
-                          {t('settings.modelPreferences.providerSettings')}
-                        </summary>
-                        <ModelManagementSection
-                          {...modelManagementSectionProps}
-                        />
-                      </details>
+                      <WorkspaceModelSettings
+                        {...modelManagementSectionProps}
+                        workspaceCwd={modelPreferencesCwd}
+                        scope={scope}
+                      />
                     ) : (
                       <ModelManagementSection
                         {...modelManagementSectionProps}

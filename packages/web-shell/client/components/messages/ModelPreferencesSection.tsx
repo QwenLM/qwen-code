@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useId, useMemo, useState } from 'react';
+import { useCallback, useId, useMemo, useState, type ReactNode } from 'react';
 import {
   DaemonHttpError,
   type DaemonModelPreference,
@@ -16,7 +16,6 @@ import {
   type DaemonModelPreferencesPatch,
   type DaemonClient,
 } from '@qwen-code/sdk/daemon';
-import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useDaemonWorkspaceEventSignals } from '../../daemon/session/DaemonSessionProvider';
 import { useDaemonResource } from '../../daemon/workspace/hooks/useDaemonResource';
 import { useWorkspaceEventReload } from '../../daemon/workspace/hooks/useWorkspaceEventReload';
@@ -39,7 +38,16 @@ type DraftRow = {
   enabled?: boolean | null;
   effort?: DaemonModelPreferenceEffort | null;
 };
-type ScopeDraft = Record<string, DraftRow & { modelName: string }>;
+type Feedback = { error?: string; saved?: boolean };
+
+export interface ModelDefaultsState {
+  scope: DaemonModelPreferenceScope;
+  data?: DaemonModelPreferences;
+  loading?: boolean;
+  error?: Error;
+  onReload?: () => void;
+  onSave: (patch: DaemonModelPreferencesPatch) => Promise<void>;
+}
 
 const FIELDS = {
   enabled: 'reasoning.thinking',
@@ -66,33 +74,12 @@ function isValidContextWindow(value: string, limit: number): boolean {
   );
 }
 
-export function WorkspaceModelPreferencesSection({
-  workspaceCwd,
-  scope,
-}: {
-  workspaceCwd: string;
-  scope: DaemonModelPreferenceScope;
-}) {
-  const { client, baseUrl } = useWorkspace();
-  return (
-    <ScopedModelPreferencesSection
-      key={`${baseUrl}:${workspaceCwd}`}
-      client={client}
-      workspaceCwd={workspaceCwd}
-      scope={scope}
-    />
-  );
-}
-
-function ScopedModelPreferencesSection({
-  client,
-  workspaceCwd,
-  scope,
-}: {
-  client: DaemonClient;
-  workspaceCwd: string;
-  scope: DaemonModelPreferenceScope;
-}) {
+/** Loads and saves the workspace's per-model defaults for `scope`. */
+export function useWorkspaceModelDefaults(
+  client: DaemonClient,
+  workspaceCwd: string,
+  scope: DaemonModelPreferenceScope,
+): ModelDefaultsState {
   const target = useMemo(
     () => client.workspaceByCwd(workspaceCwd),
     [client, workspaceCwd],
@@ -100,281 +87,188 @@ function ScopedModelPreferencesSection({
   const load = useCallback(() => target.modelPreferences(), [target]);
   const { data, loading, error, reload, replaceData } = useDaemonResource(
     load,
-    {
-      autoLoad: true,
-    },
+    { autoLoad: true },
   );
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(signals?.settingsVersion, reload, true, true);
-
-  return (
-    <ModelPreferencesSection
-      scope={scope}
-      data={data}
-      loading={loading}
-      error={error}
-      onReload={reload}
-      onSave={async (patch) => {
-        replaceData(await target.updateModelPreferences(patch));
-      }}
-    />
-  );
+  return {
+    scope,
+    data,
+    loading,
+    error,
+    onReload: reload,
+    onSave: async (patch) => {
+      replaceData(await target.updateModelPreferences(patch));
+    },
+  };
 }
 
-export function ModelPreferencesSection({
-  scope,
-  data,
-  loading,
-  error,
-  onReload,
-  onSave,
-}: {
-  scope: DaemonModelPreferenceScope;
-  data?: DaemonModelPreferences;
-  loading?: boolean;
-  error?: Error;
-  onReload?: () => void;
-  onSave: (patch: DaemonModelPreferencesPatch) => Promise<void>;
-}) {
+/** Per-model drafts for each scope, saved one model at a time. */
+export function useModelDefaults(state: ModelDefaultsState | undefined) {
   const { t } = useI18n();
   const [drafts, setDrafts] = useState<
-    Partial<Record<DaemonModelPreferenceScope, ScopeDraft>>
+    Partial<Record<DaemonModelPreferenceScope, Record<string, DraftRow>>>
   >({});
-  const [feedback, setFeedback] = useState<
-    Partial<
-      Record<
-        DaemonModelPreferenceScope,
-        { saving?: boolean; error?: string; saved?: boolean }
-      >
-    >
-  >({});
+  const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
+  const [savingId, setSavingId] = useState<string>();
   const [staleData, setStaleData] = useState<DaemonModelPreferences>();
+  const scope = state?.scope ?? 'user';
+  const data = state?.data;
   const needsReload = staleData !== undefined && staleData === data;
-  const draft = drafts[scope] ?? {};
-  const entries = Object.entries(draft);
-  const status = feedback[scope];
-  const dirty = entries.length > 0;
   const writable = scope === 'user' || data?.workspaceWritable === true;
-  const models = (data?.models ?? []).filter(
+  const rows = (data?.models ?? []).filter(
     (model) =>
       !isDiscontinuedSettingsModel(model, {
         baseModelId: model.modelId,
         isCurrent: model.isCurrent,
       }),
   );
-  const byKey = new Map(models.map((model) => [model.key, model]));
-  const unavailable = entries.filter(([key]) => !byKey.has(key));
-  const nameCounts = new Map<string, number>();
-  for (const { name } of models) {
-    nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  }
-  const valid = entries.every(([key, row]) => {
-    const model = byKey.get(key);
-    return (
-      model &&
-      (row.contextWindow == null ||
-        isValidContextWindow(row.contextWindow, model.contextLimit))
-    );
-  });
-  const saving = feedback.user?.saving || feedback.workspace?.saving;
-  const canSave =
-    dirty && valid && writable && !saving && !loading && !needsReload;
-  const setStatus = (next: typeof status) =>
-    setFeedback((previous) => ({ ...previous, [scope]: next }));
-  const clearDraft = () =>
-    setDrafts((previous) => ({ ...previous, [scope]: undefined }));
-  const edit = (
-    { key, name, provider, authType }: DaemonModelPreferenceRow,
-    value: DraftRow,
-  ) => {
-    setDrafts((previous) => ({
-      ...previous,
-      [scope]: {
-        ...previous[scope],
-        [key]: {
-          ...previous[scope]?.[key],
-          ...value,
-          modelName: `${name} (${provider ?? authType})`,
-        },
-      },
-    }));
-    setStatus(undefined);
-  };
-  const discardUnavailable = (key: string) => {
+  const id = (key: string) => `${scope}:${key}`;
+  const setDraft = (key: string, next: DraftRow | undefined) =>
     setDrafts((previous) => {
-      const remaining = { ...previous[scope] };
-      delete remaining[key];
-      return { ...previous, [scope]: remaining };
+      const forScope = { ...previous[scope] };
+      if (next && Object.keys(next).length) forScope[key] = next;
+      else delete forScope[key];
+      return { ...previous, [scope]: forScope };
     });
-    setStatus(undefined);
-  };
-  const save = async () => {
-    setStatus({ saving: true });
-    try {
-      await onSave({
-        scope,
-        changes: entries.map(([key, { contextWindow, enabled, effort }]) => ({
-          key,
-          ...(contextWindow !== undefined
-            ? {
-                contextWindow:
-                  contextWindow === null ? null : Number(contextWindow),
-              }
-            : {}),
-          ...(enabled !== undefined || effort !== undefined
-            ? {
-                reasoning: {
-                  ...(enabled !== undefined ? { enabled } : {}),
-                  ...(effort !== undefined ? { effort } : {}),
-                },
-              }
-            : {}),
-        })),
-      });
-      clearDraft();
-      setStatus({ saved: true });
-    } catch (cause) {
-      if (cause instanceof DaemonHttpError && cause.status === 409) {
-        setStaleData(data);
-        setStatus(undefined);
-        return;
-      }
-      setStatus({
-        error:
-          cause instanceof Error
-            ? cause.message
-            : t('settings.modelPreferences.saveFailed'),
-      });
-    }
-  };
+  const setStatus = (key: string, next: Feedback | undefined) =>
+    setFeedback((previous) => {
+      const copy = { ...previous };
+      if (next) copy[id(key)] = next;
+      else delete copy[id(key)];
+      return copy;
+    });
 
-  return (
-    <form
-      className={styles.panel}
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (canSave) void save();
-      }}
-    >
-      <h3 className={styles.title}>{t('settings.modelPreferences.title')}</h3>
-      {(error || needsReload) && (
-        <div className={styles.error}>
-          <span role="alert">
-            {error?.message ?? t('settings.modelPreferences.catalogChanged')}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            onClick={onReload}
-            disabled={loading}
-          >
-            {t(
-              needsReload
-                ? 'settings.modelPreferences.reload'
-                : 'settings.modelPreferences.retry',
-            )}
-          </Button>
-        </div>
-      )}
-      {!data && !error && <p role="status">{t('settings.models.loading')}</p>}
-      {data && models.length === 0 && <p>{t('settings.models.empty')}</p>}
-      {models.length > 0 && (
-        <table
-          className={styles.table}
-          aria-label={t('settings.modelPreferences.title')}
-        >
-          <thead>
-            <tr>
-              <th scope="col">{t('settings.modelPreferences.name')}</th>
-              <th scope="col">{t(FIELDS.enabled)}</th>
-              <th scope="col">{t(FIELDS.effort)}</th>
-              <th scope="col">{t(FIELDS.contextWindow)}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {models.map((model) => (
-              <ModelPreferenceRow
-                key={model.key}
-                model={model}
-                showProvider={(nameCounts.get(model.name) ?? 0) > 1}
-                scope={scope}
-                draft={draft[model.key] ?? {}}
-                readOnly={!writable || status?.saving === true}
-                onEdit={(value) => edit(model, value)}
-              />
-            ))}
-          </tbody>
-        </table>
-      )}
-      {unavailable.map(([key, { modelName }]) => (
-        <div key={key} className={styles.error}>
-          <span role="alert">
-            {t('settings.modelPreferences.unavailableModel', {
-              model: modelName,
-            })}
-          </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            aria-label={`${t('settings.modelPreferences.discardEdits')} · ${modelName}`}
-            disabled={status?.saving}
-            onClick={() => discardUnavailable(key)}
-          >
-            {t('settings.modelPreferences.discardEdits')}
-          </Button>
-        </div>
-      ))}
-      {status?.error && (
-        <p className={styles.error} role="alert">
-          {status.error}
-        </p>
-      )}
-      {status?.saved && <p role="status">{t('settings.models.saved')}</p>}
-      {data && (
-        <footer className={styles.footer}>
-          <p>{t('settings.modelPreferences.appliesNextTurn')}</p>
-          <div className={styles.actions}>
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={!dirty || status?.saving}
-              onClick={() => {
-                clearDraft();
-                setStatus(undefined);
-              }}
-            >
-              {t('settings.models.cancel')}
-            </Button>
-            <Button type="submit" size="sm" disabled={!canSave}>
-              {t('settings.modelPreferences.save')}
-            </Button>
-          </div>
-        </footer>
-      )}
-    </form>
-  );
+  const draft = (key: string): DraftRow => drafts[scope]?.[key] ?? {};
+  return {
+    rows,
+    scope,
+    writable,
+    needsReload,
+    saving: savingId !== undefined,
+    isSaving: (key: string) => savingId === id(key),
+    draft,
+    status: (key: string) => feedback[id(key)],
+    edit(key: string, value: DraftRow) {
+      setDraft(key, { ...draft(key), ...value });
+      setStatus(key, undefined);
+    },
+    cancel(key: string) {
+      setDraft(key, undefined);
+      setStatus(key, undefined);
+    },
+    async save(key: string) {
+      if (!state) return;
+      const { contextWindow, enabled, effort } = draft(key);
+      const savedScope = scope;
+      setSavingId(id(key));
+      setStatus(key, undefined);
+      try {
+        await state.onSave({
+          scope,
+          changes: [
+            {
+              key,
+              ...(contextWindow !== undefined
+                ? {
+                    contextWindow:
+                      contextWindow === null ? null : Number(contextWindow),
+                  }
+                : {}),
+              ...(enabled !== undefined || effort !== undefined
+                ? {
+                    reasoning: {
+                      ...(enabled !== undefined ? { enabled } : {}),
+                      ...(effort !== undefined ? { effort } : {}),
+                    },
+                  }
+                : {}),
+            },
+          ],
+        });
+        setDrafts((previous) => {
+          const forScope = { ...previous[savedScope] };
+          delete forScope[key];
+          return { ...previous, [savedScope]: forScope };
+        });
+        setFeedback((previous) => ({
+          ...previous,
+          [`${savedScope}:${key}`]: { saved: true },
+        }));
+      } catch (cause) {
+        if (cause instanceof DaemonHttpError && cause.status === 409) {
+          setStaleData(data);
+          return;
+        }
+        setFeedback((previous) => ({
+          ...previous,
+          [`${savedScope}:${key}`]: {
+            error:
+              cause instanceof Error
+                ? cause.message
+                : t('settings.modelPreferences.saveFailed'),
+          },
+        }));
+      } finally {
+        setSavingId(undefined);
+      }
+    },
+  };
 }
 
-function ModelPreferenceRow({
+export type ModelDefaults = ReturnType<typeof useModelDefaults>;
+
+/** Effective values for the active scope, as the collapsed row summarizes them. */
+export function useDefaultsSummary() {
+  const { t, language } = useI18n();
+  return (
+    model: DaemonModelPreferenceRow,
+    scope: DaemonModelPreferenceScope,
+  ) => {
+    const effective =
+      scope === 'user' ? model.values.userEffective : model.values.effective;
+    const customized = (field: DaemonModelPreferenceField) =>
+      fieldValue(model.values[scope], field) !== undefined ||
+      model.inheritedSources[scope][field] !== 'model';
+    const parts: string[] = [];
+    const enabled = effective.reasoning?.enabled;
+    if (
+      model.reasoning?.canDisable &&
+      customized('enabled') &&
+      enabled !== undefined
+    )
+      parts.push(
+        `${t(FIELDS.enabled)} · ${t(enabled ? 'settings.models.on' : 'settings.models.off')}`,
+      );
+    const effort = effective.reasoning?.effort;
+    if (customized('effort') && effort && enabled !== false)
+      parts.push(`${t(FIELDS.effort)} · ${t(`reasoning.effort.${effort}`)}`);
+    const window = effective.contextWindow;
+    if (customized('contextWindow') && window !== undefined)
+      parts.push(
+        `${t(FIELDS.contextWindow)} · ${window.toLocaleString(language)}`,
+      );
+    return parts.join(' · ');
+  };
+}
+
+export function ModelDefaultsEditor({
   model,
-  showProvider,
-  scope,
-  draft,
-  readOnly,
-  onEdit,
+  label,
+  defaults,
 }: {
   model: DaemonModelPreferenceRow;
-  showProvider: boolean;
-  scope: DaemonModelPreferenceScope;
-  draft: DraftRow;
-  readOnly: boolean;
-  onEdit: (draft: DraftRow) => void;
+  /** Model label for accessible field names. */
+  label: string;
+  defaults: ModelDefaults;
 }) {
   const { t, language } = useI18n();
-  const limitId = useId();
+  const hintId = useId();
+  const { scope } = defaults;
+  const draft = defaults.draft(model.key);
+  const status = defaults.status(model.key);
+  const readOnly = !defaults.writable || defaults.isSaving(model.key);
+  const onEdit = (value: DraftRow) => defaults.edit(model.key, value);
   const scoped = model.values[scope];
   const inherited = model.values.inherited[scope];
   const effective =
@@ -399,68 +293,94 @@ function ModelPreferenceRow({
   const effort = model.locked.includes('effort')
     ? effective.reasoning?.effort
     : (ownEffort ?? inherited.reasoning?.effort);
-  const inheritedWindow = inherited.contextWindow ?? model.contextLimit;
-  const scopedWindow = scoped.contextWindow ?? inheritedWindow;
+  const inheritedWindow = Math.min(
+    inherited.contextWindow ?? model.contextLimit,
+    model.contextLimit,
+  );
   const context = model.locked.includes('contextWindow')
     ? String(model.values.effective.contextWindow ?? model.contextLimit)
-    : draft.contextWindow === null
-      ? String(inheritedWindow)
-      : (draft.contextWindow ??
-        String(Math.min(scopedWindow, model.contextLimit)));
-  const validContext = isValidContextWindow(context, model.contextLimit);
+    : draft.contextWindow !== undefined
+      ? (draft.contextWindow ?? '')
+      : scoped.contextWindow !== undefined
+        ? String(Math.min(scoped.contextWindow, model.contextLimit))
+        : '';
+  const validContext =
+    context === '' || isValidContextWindow(context, model.contextLimit);
   const maxTokens = model.contextLimit.toLocaleString(language);
-  const provider = showProvider ? (model.provider ?? model.authType) : null;
-  const name = provider ? `${model.name} · ${provider}` : model.name;
-  const label = (field: DaemonModelPreferenceField) =>
-    `${name} · ${t(FIELDS[field])}`;
+  const fieldLabel = (field: DaemonModelPreferenceField) =>
+    `${label} · ${t(FIELDS[field])}`;
   const editable = (field: DaemonModelPreferenceField) =>
     !readOnly && !model.locked.includes(field);
-  const fieldSource = (field: DaemonModelPreferenceField) => {
+  const dirty = Object.keys(draft).length > 0;
+  const canSave =
+    dirty &&
+    validContext &&
+    !readOnly &&
+    !defaults.saving &&
+    !defaults.needsReload;
+
+  const source = (field: DaemonModelPreferenceField) => {
     const value = draft[field];
     const set =
       value !== undefined
         ? value !== null
         : fieldValue(scoped, field) !== undefined;
-    const source = model.locked.includes(field)
+    const origin = model.locked.includes(field)
       ? 'system'
       : set
         ? scope
         : model.inheritedSources[scope][field];
+    if (origin === 'model') return null;
     return (
-      <div className={styles.source}>
-        <span>{t(`settings.modelPreferences.source.${source}`)}</span>
+      <span className={styles.source}>
+        <span>{t(`settings.modelPreferences.source.${origin}`)}</span>
         {set && editable(field) && (
           <button
             type="button"
             className={styles.reset}
-            aria-label={`${label(field)} · ${t('settings.modelPreferences.inherit')}`}
+            aria-label={`${fieldLabel(field)} · ${t('settings.modelPreferences.inherit')}`}
             onClick={() => onEdit({ [field]: null })}
           >
             {t('settings.modelPreferences.inherit')}
           </button>
         )}
-      </div>
+      </span>
     );
   };
+  const field = (
+    name: DaemonModelPreferenceField,
+    control: ReactNode,
+    description?: ReactNode,
+  ) => (
+    <div className={styles.field}>
+      <div className={styles.fieldText}>
+        <span className={styles.fieldTitle}>{t(FIELDS[name])}</span>
+        {(description || source(name)) && (
+          <span className={styles.fieldDescription}>
+            {description}
+            {source(name)}
+          </span>
+        )}
+      </div>
+      <div className={styles.fieldControl}>{control}</div>
+    </div>
+  );
+
   return (
-    <tr className={styles.modelRow}>
-      <th scope="row">
-        <span className={styles.name}>{model.name}</span>
-        {provider && <span className={styles.provider}>{provider}</span>}
-      </th>
-      <td>
-        <span className={styles.compactLabel} aria-hidden="true">
-          {t(FIELDS.enabled)}
-        </span>
-        {!model.reasoning ? (
-          '—'
-        ) : !model.reasoning.canDisable ? (
-          <span>{t('settings.modelPreferences.alwaysOn')}</span>
-        ) : (
-          <>
+    <form
+      className={styles.editor}
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (canSave) void defaults.save(model.key);
+      }}
+    >
+      {model.reasoning &&
+        field(
+          'enabled',
+          model.reasoning.canDisable ? (
             <Switch
               className={styles.thinkingToggle}
-              aria-label={label('enabled')}
+              aria-label={fieldLabel('enabled')}
               checked={enabled === true}
               disabled={
                 !editable('enabled') ||
@@ -468,16 +388,15 @@ function ModelPreferenceRow({
               }
               onCheckedChange={(value) => onEdit({ enabled: value })}
             />
-            {fieldSource('enabled')}
-          </>
+          ) : (
+            <span className={styles.muted}>
+              {t('settings.modelPreferences.alwaysOn')}
+            </span>
+          ),
         )}
-      </td>
-      <td>
-        <span className={styles.compactLabel} aria-hidden="true">
-          {t(FIELDS.effort)}
-        </span>
-        {model.reasoning?.efforts.length ? (
-          <>
+      {model.reasoning?.efforts.length
+        ? field(
+            'effort',
             <Select
               value={effort ?? ''}
               disabled={!editable('effort') || enabled !== true}
@@ -487,7 +406,7 @@ function ModelPreferenceRow({
             >
               <SelectTrigger
                 className={styles.effort}
-                aria-label={label('effort')}
+                aria-label={fieldLabel('effort')}
                 size="sm"
               >
                 <SelectValue
@@ -501,51 +420,81 @@ function ModelPreferenceRow({
                   </SelectItem>
                 ))}
               </SelectContent>
-            </Select>
-            {fieldSource('effort')}
-          </>
-        ) : (
-          '—'
-        )}
-      </td>
-      <td className={styles.contextCell}>
-        <span className={styles.compactLabel} aria-hidden="true">
-          {t(FIELDS.contextWindow)}
-        </span>
-        <div className={styles.contextControls}>
-          <div className={styles.windowField}>
-            <Input
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              aria-label={label('contextWindow')}
-              aria-invalid={!validContext}
-              aria-describedby={
-                validContext ? limitId : `${limitId} ${limitId}-error`
-              }
-              value={context}
-              disabled={!editable('contextWindow')}
-              onChange={(event) =>
-                onEdit({ contextWindow: event.currentTarget.value })
-              }
-            />
-            <span className={styles.windowUnit} aria-hidden="true">
-              {t('settings.modelPreferences.tokens')}
-            </span>
-          </div>
-          <span id={limitId} className={styles.windowLimit}>
-            {t('settings.modelPreferences.limit', { tokens: maxTokens })}
-          </span>
-        </div>
-        {!validContext && (
-          <div id={`${limitId}-error`} role="alert" className={styles.error}>
-            {t('settings.modelPreferences.invalidWindow', {
-              tokens: maxTokens,
+            </Select>,
+          )
+        : null}
+      {field(
+        'contextWindow',
+        <div className={styles.windowField}>
+          <Input
+            type="text"
+            inputMode="numeric"
+            autoComplete="off"
+            aria-label={fieldLabel('contextWindow')}
+            aria-invalid={!validContext}
+            aria-describedby={hintId}
+            value={context}
+            placeholder={t('settings.modelPreferences.inheritedWindow', {
+              tokens: inheritedWindow.toLocaleString(language),
             })}
-          </div>
-        )}
-        {fieldSource('contextWindow')}
-      </td>
-    </tr>
+            disabled={!editable('contextWindow')}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              onEdit({ contextWindow: value.trim() === '' ? null : value });
+            }}
+          />
+          <span className={styles.windowUnit} aria-hidden="true">
+            {t('settings.modelPreferences.tokens')}
+          </span>
+        </div>,
+        <span
+          id={hintId}
+          role={validContext ? undefined : 'alert'}
+          className={validContext ? undefined : styles.error}
+        >
+          {validContext
+            ? t('settings.modelPreferences.windowHint', { tokens: maxTokens })
+            : t('settings.modelPreferences.invalidWindow', {
+                tokens: maxTokens,
+              })}{' '}
+        </span>,
+      )}
+      {status?.error && (
+        <p className={styles.error} role="alert">
+          {status.error}
+        </p>
+      )}
+      {(dirty || status?.saved) && (
+        <div className={styles.footer}>
+          <span className={styles.muted} role="status">
+            {status?.saved
+              ? t('settings.models.saved')
+              : t('settings.modelPreferences.appliesNextTurn')}
+          </span>
+          {dirty && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label={`${t('settings.models.cancel')} · ${label}`}
+                disabled={defaults.saving}
+                onClick={() => defaults.cancel(model.key)}
+              >
+                {t('settings.models.cancel')}
+              </Button>
+              <Button
+                type="submit"
+                size="sm"
+                aria-label={`${t('settings.models.save')} · ${label}`}
+                disabled={!canSave}
+              >
+                {t('settings.models.save')}
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+    </form>
   );
 }

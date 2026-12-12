@@ -1,200 +1,219 @@
 .section {
+  --model-secondary: color-mix(
+    in srgb,
+    var(--foreground) 64%,
+    var(--background)
+  );
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 12px;
-  margin-bottom: 12px;
   border: 1px solid var(--border);
-  border-radius: 10px;
+  border-radius: 0.75rem;
   background: var(--background);
+  color: var(--foreground);
+  font-size: 0.875rem;
 }
 
 .header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.75rem;
+  padding: 0.875rem 1rem;
+}
+
+.heading {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
 }
 
 .title {
+  font-size: 0.9375rem;
   font-weight: 600;
-  color: var(--foreground);
 }
 
-.addButton {
-  padding: 4px 12px;
-  border: 1px solid var(--agent-blue-500);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--agent-blue-500);
-  font-size: 13px;
-  cursor: pointer;
+.subtitle,
+.hint,
+.groupName,
+.modelDetails,
+.summary,
+.note,
+.windowLimit {
+  color: var(--model-secondary);
+  font-size: 0.75rem;
 }
 
-.addButton:hover {
-  background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
+.filter {
+  padding: 0 1rem 0.75rem;
 }
 
 .hint,
-.empty {
-  font-size: 13px;
-  color: var(--muted-foreground);
-  padding: 4px 0;
+.notice {
+  padding: 0.5rem 1rem;
+  border-top: 1px solid var(--border);
 }
 
-.provider {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.providerName {
-  font-size: 12px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted-foreground);
-  margin-top: 4px;
-}
-
-.modelRow {
+.notice {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--secondary);
+  gap: 0.5rem;
+  color: var(--destructive);
 }
 
-.modelInfo {
+.group {
+  border-top: 1px solid var(--border);
+}
+
+.groupName {
+  padding: 0.625rem 1rem 0.25rem;
+  overflow-wrap: anywhere;
+}
+
+.row + .row {
+  border-top: 1px solid var(--border);
+}
+
+.rowHeader {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
+  gap: 0.25rem;
+  padding-inline-end: 0.75rem;
+}
+
+.rowToggle {
+  display: flex;
   min-width: 0;
+  flex: 1;
+  align-items: center;
+  gap: 0.625rem;
+  padding: 0.5625rem 0.5rem;
+  padding-inline-start: 0.75rem;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.rowToggle:hover {
+  background: color-mix(in srgb, var(--foreground) 3%, transparent);
+}
+
+.rowToggle:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
+}
+
+.chevron {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
+  color: var(--model-secondary);
+  transition: transform 120ms ease;
+}
+
+.rowToggle[data-state='open'] .chevron {
+  transform: rotate(90deg);
+}
+
+:global([dir='rtl']) .rowToggle:not([data-state='open']) .chevron {
+  transform: scaleX(-1);
+}
+
+.rowMain {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
 }
 
 .modelName {
-  font-weight: 500;
-  color: var(--foreground);
-  word-break: break-all;
-}
-
-.modelBaseUrl {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  color: var(--muted-foreground);
-  word-break: break-all;
-}
-
-.modelId {
-  font-family: var(--font-mono);
-  font-size: 12px;
-  color: var(--muted-foreground);
-  overflow-wrap: anywhere;
-}
-
-.modelDescription,
-.modelDetails {
-  flex-basis: 100%;
-  font-size: 12px;
-  color: var(--muted-foreground);
-  overflow-wrap: anywhere;
-}
-
-.modelDetails {
   display: flex;
-  align-items: center;
+  min-width: 0;
   flex-wrap: wrap;
-  gap: 6px 12px;
-}
-
-.capability {
-  padding: 1px 6px;
-  border: 1px solid var(--border);
-  border-radius: 4px;
-}
-
-.currentBadge {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: var(--agent-blue-500);
-  color: #fff;
-}
-
-.runtimeBadge {
-  font-size: 11px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  color: var(--muted-foreground);
-}
-
-.modelActions {
-  display: flex;
   align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
+  gap: 0.375rem;
+  font-weight: 500;
 }
 
-.actionButton,
-.deleteButton,
-.confirmButton {
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--background);
-  color: var(--foreground);
-  font-size: 13px;
-  cursor: pointer;
+.nameText {
+  overflow-wrap: anywhere;
+}
+
+.modelDetails {
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.actionButton:hover {
-  border-color: var(--agent-blue-500);
+.summary {
+  display: flex;
+  min-width: 0;
+  max-width: 40%;
+  align-items: center;
+  gap: 0.375rem;
 }
 
-.deleteButton {
-  color: var(--error-color);
-  border-color: color-mix(in srgb, var(--error-color) 40%, var(--border));
+.summaryText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.deleteButton:hover {
-  background: color-mix(in srgb, var(--error-color) 12%, transparent);
+.dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: var(--agent-blue-500, var(--primary));
 }
 
-.confirmButton {
-  color: #fff;
-  background: var(--error-color);
-  border-color: var(--error-color);
+.rowBody {
+  padding: 0 1rem 0.875rem;
+  padding-inline-start: 2.5rem;
 }
 
-.addButton:disabled,
-.actionButton:disabled,
-.deleteButton:disabled,
-.confirmButton:disabled {
-  opacity: 0.5;
-  cursor: default;
+.rowBody[data-state='closed'] {
+  display: none;
 }
 
-.addButton:focus-visible,
-.actionButton:focus-visible,
-.deleteButton:focus-visible,
-.confirmButton:focus-visible {
-  outline: 2px solid var(--agent-blue-500);
-  outline-offset: 2px;
+.note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.125rem;
+  padding-top: 0.625rem;
 }
 
-@media (max-width: 640px) {
-  .modelRow {
-    flex-direction: column;
-    align-items: stretch;
+.note:empty {
+  display: none;
+}
+
+.note code,
+.modelBaseUrl {
+  font-family: var(--font-mono, ui-monospace, monospace);
+  overflow-wrap: anywhere;
+}
+
+.windowLimit {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding-top: 0.25rem;
+}
+
+.windowNotice {
+  color: var(--muted-foreground);
+}
+
+@media (max-width: 520px) {
+  .summaryText {
+    display: none;
   }
 
-  .modelActions {
-    flex-wrap: wrap;
-    justify-content: flex-end;
+  .rowBody {
+    padding-inline-start: 1rem;
   }
 }
