@@ -204,4 +204,4 @@ Continuation and recovery stay in `LlmClient` and `LlmChat`. The differences in 
 
 - C10: a Stop hook's `continue: false` should end the turn instead of continuing the model;
 - C14 and T11: a PostToolUse or PreToolUse `stop` should end the turn instead of failing only the call (done 2026-11-25, see [Tool hooks end the turn](2026-11-25-tool-hook-continue-false.md));
-- C28: headless should fire StopFailure when a request fails, as the TUIs, ACP and the Hosted Harness do.
+- C28: since the baseline above, headless fires `StopFailure` on terminal API error events and thrown authentication failures. Like the TUI and ACP, it does not wait for the hook or use its result.
