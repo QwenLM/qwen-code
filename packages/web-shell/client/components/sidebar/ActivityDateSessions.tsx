@@ -4,6 +4,7 @@ import { SIDEBAR_SESSION_PREVIEW_LIMIT } from '../../constants/sessions';
 import { useI18n } from '../../i18n';
 import { activityRecency, type ActivityEntry } from './activity-model';
 import { SessionGroupSection } from './SessionGroupSection';
+import { SessionList } from './SessionList';
 import type { SessionSort } from './SessionSortMenu';
 import styles from './WebShellSidebar.module.css';
 
@@ -127,7 +128,7 @@ export function ActivityDateSessions({
   );
 
   return (
-    <div className="flex flex-col">
+    <SessionList className="flex flex-col" scope={sortBy}>
       {unavailable && (
         <button className={styles.retry} type="button" onClick={onRetry}>
           {t('sidebar.loadFailed')}
@@ -192,6 +193,6 @@ export function ActivityDateSessions({
           {t('common.loading')}
         </div>
       )}
-    </div>
+    </SessionList>
   );
 }

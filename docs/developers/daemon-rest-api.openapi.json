@@ -3079,7 +3079,12 @@
               },
               "sortBy": {
                 "type": "string",
-                "enum": ["updatedAt", "lastUserPromptAt", "recencyAt", "createdAt"]
+                "enum": [
+                  "updatedAt",
+                  "lastUserPromptAt",
+                  "recencyAt",
+                  "createdAt"
+                ]
               },
               "parentSessionId": {
                 "type": "string",

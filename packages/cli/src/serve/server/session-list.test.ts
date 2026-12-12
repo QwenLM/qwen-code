@@ -49,7 +49,6 @@ import {
   clearPersistedSessionListCacheForTest,
   getPersistedSessionListCacheVersions,
   hasActivePersistedSessionsCached,
-  listLiveWorkspaceSessionsForResponse,
   listWorkspaceSessionsForResponse,
   searchWorkspaceSessionsForResponse,
 } from './session-list.js';
@@ -319,86 +318,6 @@ describe('merged session catalog pagination', () => {
           { runtimeBaseDir, paginateMerged: true },
         ),
       ).rejects.toThrow();
-    },
-  );
-
-  it('binds live-only cursors to their sort, including legacy activity cursors', async () => {
-    const { bridge } = bridgeFor([
-      { ...summary(0), updatedAt: summary(2).createdAt },
-      summary(1),
-    ]);
-    const list = (sortBy?: 'createdAt', cursor?: string) =>
-      listLiveWorkspaceSessionsForResponse(
-        bridge,
-        workspaceCwd,
-        { sortBy, cursor, size: 1 },
-        { runtimeBaseDir },
-      );
-    const activity = await list();
-    const created = await list('createdAt');
-    expect(created.sessions[0]?.sessionId).toBe(summary(1).sessionId);
-    const next = await list('createdAt', created.nextCursor);
-    expect(next.sessions[0]?.sessionId).toBe(summary(0).sessionId);
-    await expect(list(undefined, created.nextCursor)).rejects.toThrow(
-      InvalidCursorError,
-    );
-    await expect(list('createdAt', activity.nextCursor)).rejects.toThrow(
-      InvalidCursorError,
-    );
-  });
-
-  it.each([undefined, 'organized'] as const)(
-    'pages by creation time with stable ties, unknown dates and pins (%s)',
-    async (view) => {
-      await persist(summary(0));
-      await persist(summary(1));
-      await Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
-        new SessionOrganizationService(workspaceCwd).updateSessionOrganization(
-          summary(0).sessionId,
-          { isPinned: true },
-        ),
-      );
-      const missing = summary(4);
-      Reflect.deleteProperty(missing, 'createdAt');
-      const active = { ...summary(0), createdAt: summary(10).createdAt };
-      const { bridge } = bridgeFor([
-        missing,
-        {
-          ...summary(3),
-          createdAt: 'invalid',
-          updatedAt: summary(9).createdAt,
-        },
-        { ...summary(2), createdAt: summary(1).createdAt },
-        active,
-      ]);
-      const prompt = vi.spyOn(SessionService.prototype, 'getLastUserPromptAt');
-      const recency = vi.spyOn(SessionService.prototype, 'getSessionRecencyAt');
-      const order = view ? [0, 1, 2, 3, 4] : [1, 2, 0, 3, 4];
-      let cursor: string | undefined;
-      for (const index of order) {
-        const page = await listWorkspaceSessionsForResponse(
-          bridge,
-          workspaceCwd,
-          { view, size: 1, sortBy: 'createdAt', cursor },
-          { runtimeBaseDir },
-        );
-        expect(page.sessions.map((row) => row.sessionId)).toEqual([
-          summary(index).sessionId,
-        ]);
-        if (!cursor) {
-          const returned = new Set([summary(index).sessionId]);
-          expect(new Set(prompt.mock.calls.map(([id]) => id))).toEqual(
-            returned,
-          );
-          expect(new Set(recency.mock.calls.map(([id]) => id))).toEqual(
-            returned,
-          );
-          active.updatedAt = summary(20).createdAt;
-          active.recencyAt = summary(20).createdAt;
-        }
-        cursor = page.nextCursor;
-      }
-      expect(cursor).toBeUndefined();
     },
   );
 

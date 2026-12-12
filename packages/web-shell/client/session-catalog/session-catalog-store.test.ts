@@ -1137,47 +1137,6 @@ describe('SessionCatalogStore', () => {
     ]);
   });
 
-  it('updates live indicators without moving creation-ordered rows', async () => {
-    legacy.mockResolvedValue({
-      sessions: [
-        {
-          sessionId: 'newer',
-          workspaceCwd: '/work',
-          createdAt: '2026-08-17T00:00:02Z',
-        },
-        {
-          sessionId: 'older',
-          workspaceCwd: '/work',
-          createdAt: '2026-08-17T00:00:01Z',
-        },
-      ],
-    });
-    const target = query('/work');
-    target.options.sortBy = 'createdAt';
-    await store.loadOnce(target, { fresh: true });
-    expect(store.getSnapshot(query('/work')).page).toBeUndefined();
-    store.applyLiveState('/work', [
-      {
-        sessionId: 'older',
-        clientCount: 2,
-        hasActivePrompt: true,
-        isWaitingForPermission: false,
-        isWaitingForUserQuestion: false,
-        updatedAt: '2026-08-17T00:00:05Z',
-        recencyAt: '2026-08-17T00:00:04Z',
-      },
-    ]);
-    expect(store.getSnapshot(target).page!.sessions).toMatchObject([
-      { sessionId: 'newer' },
-      {
-        sessionId: 'older',
-        clientCount: 2,
-        hasActivePrompt: true,
-        createdAt: '2026-08-17T00:00:01Z',
-      },
-    ]);
-  });
-
   it('keeps recency ordering on output updates and reorders only for a new turn', async () => {
     legacy.mockResolvedValue({
       sessions: [

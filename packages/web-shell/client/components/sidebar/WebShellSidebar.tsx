@@ -3,7 +3,7 @@ import {
   SessionSortMenu,
   readSessionGroupBy,
   readSessionSort,
-  resolveSessionSort,
+  resolveSessionSortState,
   sessionSortStamp,
   readWorkspaceFilter,
   writeSessionGroupBy,
@@ -1740,30 +1740,25 @@ export function WebShellSidebar({
     sessionContent === undefined &&
       connection.capabilities?.features?.includes(SESSION_ORGANIZATION_FEATURE),
   );
-  const sortFeatures = connection.capabilities?.features ?? [];
-  const questionSortSupported = sortFeatures.includes(
-    'session_last_user_prompt_sort',
-  );
-  const recencySortSupported = sortFeatures.includes('session_recency_sort');
-  const createdAtEnabled = sortFeatures.includes('session_created_at_sort');
-  const sessionSortSupported =
-    questionSortSupported || recencySortSupported || createdAtEnabled;
   const sortHost = focusedHostOrigin.replace(/\/+$/, '');
   const [sortPreference, setSortPreference] = useState(() => ({
     host: sortHost,
     value: readSessionSort(sortHost, 'recencyAt'),
   }));
-  const sessionSort = resolveSessionSort(
+  const {
+    questionEnabled: questionSortSupported,
+    recencyEnabled: recencySortSupported,
+    createdAtEnabled,
+    sortEnabled: sessionSortSupported,
+    sessionSort,
+    requestSort,
+    recencySort,
+    catalogSort,
+  } = resolveSessionSortState(
     sortHost,
     connection.capabilities?.features,
     sortPreference.host === sortHost ? sortPreference.value : undefined,
   );
-  const requestSort =
-    sessionSort === 'updatedAt' && !questionSortSupported
-      ? undefined
-      : sessionSort;
-  const recencySort = recencySortSupported ? 'recencyAt' : undefined;
-  const catalogSort = sessionSort === 'createdAt' ? sessionSort : recencySort;
   const changeSessionSort = (value: SessionSort) => {
     writeSessionSort(sortHost, value);
     setSortPreference({ host: sortHost, value });
@@ -11862,7 +11857,11 @@ export function WebShellSidebar({
                           />
                           {ws.primary && projectExpanded ? (
                             <SessionList
-                              scope={workspaceDrag ? null : sessionSort}
+                              scope={
+                                workspaceDrag
+                                  ? null
+                                  : `${selectedSessionSource}:${sessionSort}`
+                              }
                               className={styles.workspaceSessionBody}
                               style={
                                 workspaceDrag ? { display: 'none' } : undefined

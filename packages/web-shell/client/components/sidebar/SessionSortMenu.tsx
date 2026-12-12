@@ -76,6 +76,29 @@ export function resolveSessionSort(
   return preferred;
 }
 
+export function resolveSessionSortState(
+  host: string,
+  features: readonly string[] = [],
+  preference?: SessionSort,
+) {
+  const questionEnabled = features.includes('session_last_user_prompt_sort');
+  const recencyEnabled = features.includes('session_recency_sort');
+  const createdAtEnabled = features.includes('session_created_at_sort');
+  const sessionSort = resolveSessionSort(host, features, preference);
+  const recencySort = recencyEnabled ? ('recencyAt' as const) : undefined;
+  return {
+    questionEnabled,
+    recencyEnabled,
+    createdAtEnabled,
+    sortEnabled: questionEnabled || recencyEnabled || createdAtEnabled,
+    sessionSort,
+    requestSort:
+      sessionSort === 'updatedAt' && !questionEnabled ? undefined : sessionSort,
+    recencySort,
+    catalogSort: sessionSort === 'createdAt' ? sessionSort : recencySort,
+  };
+}
+
 export function writeSessionSort(host: string, sort: SessionSort): void {
   try {
     localStorage.setItem(`web-shell:session-sort:${host}`, sort);

@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-An older session jumps to its new rank without a visual cue. Keep the catalog order, focus and scroll position. Cover primary and secondary workspace lists, their groups, Recent and active standalone sessions. Exclude pinned, archived and Activity lists.
+An older session jumps to its new rank without a visual cue. Keep the catalog order, focus and scroll position. Cover primary and secondary workspace lists, their groups, date-grouped lists, Recent and active standalone sessions. Exclude pinned, archived and Activity lists.
 
 ## Design
 
