@@ -132,7 +132,7 @@ export function resolveMobileComposerRows({
   tier: MobileComposerLayoutTier;
   mobileFocused: boolean;
   contextMenuOpen: boolean;
-  contextChipPlacement: 'toolbar' | 'below' | 'header';
+  contextChipPlacement: 'toolbar' | 'below' | 'header' | 'external';
   hasWorkspaceContext: boolean;
   hasGitContext: boolean;
   hasSessionControls: boolean;
@@ -154,9 +154,16 @@ export function resolveMobileComposerRows({
 } {
   const activeMobileChrome = isMobile && !isSimple && !mobileVoiceActive;
   const hasInlineContext =
-    (contextChipPlacement !== 'header' && hasWorkspaceContext) || hasGitContext;
+    contextChipPlacement === 'external'
+      ? false
+      : (contextChipPlacement !== 'header' && hasWorkspaceContext) ||
+        hasGitContext;
   const hasBelowContext =
-    contextChipPlacement === 'header' ? hasGitContext : hasInlineContext;
+    contextChipPlacement === 'external'
+      ? false
+      : contextChipPlacement === 'header'
+        ? hasGitContext
+        : hasInlineContext;
   const showMobileControlsRow =
     activeMobileChrome &&
     controlsRowEnabled &&

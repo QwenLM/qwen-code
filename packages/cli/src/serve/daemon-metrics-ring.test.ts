@@ -6,8 +6,11 @@
 
 import { describe, it, expect } from 'vitest';
 import {
+  aggregateManagedChildResources,
   DaemonMetricsRing,
+  dedupeManagedRuntimesByBridge,
   MAX_ROUTES_PER_WINDOW,
+  type ChildResourceBridgeLike,
   type DaemonMetricsGauges,
 } from './daemon-metrics-ring.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
@@ -465,5 +468,130 @@ describe('computeCpuPercent', () => {
 
   it('clamps a negative delta to 0 (non-monotonic cpuUsage)', () => {
     expect(computeCpuPercent(cpu(1_000_000, 0), cpu(0, 0), 1000, 1)).toBe(0);
+  });
+});
+
+describe('aggregateManagedChildResources', () => {
+  const runtimeWith = (bridge: ChildResourceBridgeLike) => ({ bridge });
+
+  it('aggregates non-primary workspace children when primary has no live child', () => {
+    const idlePrimary: ChildResourceBridgeLike = {
+      isChannelLive: () => false,
+      getChildResourceSnapshot: () => ({ rssBytes: 999, cpuPercent: 9 }),
+    };
+    const busySecondary: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 3_264_175_144,
+        cpuPercent: 35,
+      }),
+    };
+    const busyThird: ChildResourceBridgeLike = {
+      liveChannelCount: 2,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 512_000_000,
+        cpuPercent: 12.5,
+      }),
+    };
+
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith(idlePrimary),
+        runtimeWith(busySecondary),
+        runtimeWith(busyThird),
+      ]),
+    ).toEqual({
+      childCpuPercent: 47.5,
+      childRssBytes: 3_264_175_144 + 512_000_000,
+    });
+  });
+
+  it('preserves single-workspace behavior for live and idle primary bridges', () => {
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith({
+          isChannelLive: () => true,
+          getChildResourceSnapshot: () => ({
+            rssBytes: 250_000_000,
+            cpuPercent: 8,
+          }),
+        }),
+      ]),
+    ).toEqual({ childCpuPercent: 8, childRssBytes: 250_000_000 });
+
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith({
+          isChannelLive: () => false,
+          getChildResourceSnapshot: () => undefined,
+        }),
+      ]),
+    ).toEqual({ childCpuPercent: 0, childRssBytes: 0 });
+  });
+
+  it('deduplicates repeated references to the same bridge instance', () => {
+    const sharedBridge: ChildResourceBridgeLike = {
+      liveChannelCount: 1,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 1_000_000,
+        cpuPercent: 20,
+      }),
+    };
+    const otherBridge: ChildResourceBridgeLike = {
+      liveChannelCount: 1,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: 500_000,
+        cpuPercent: 10,
+      }),
+    };
+    const runtimes = [
+      runtimeWith(sharedBridge),
+      runtimeWith(sharedBridge),
+      runtimeWith(otherBridge),
+    ];
+
+    expect(dedupeManagedRuntimesByBridge(runtimes)).toHaveLength(2);
+    expect(aggregateManagedChildResources(runtimes)).toEqual({
+      childCpuPercent: 30,
+      childRssBytes: 1_500_000,
+    });
+  });
+
+  it('gates on liveChannelCount === 0, ignores non-finite/negative readings, and clamps CPU to 100', () => {
+    const dormantSharded: ChildResourceBridgeLike = {
+      liveChannelCount: 0,
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 100_000, cpuPercent: 50 }),
+    };
+    const corruptBridge: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({
+        rssBytes: Number.NaN,
+        cpuPercent: -10,
+      }),
+    };
+    const hotA: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 400, cpuPercent: 70 }),
+    };
+    const hotB: ChildResourceBridgeLike = {
+      isChannelLive: () => true,
+      getChildResourceSnapshot: () => ({ rssBytes: 600, cpuPercent: 60 }),
+    };
+
+    expect(
+      aggregateManagedChildResources([
+        runtimeWith(dormantSharded),
+        runtimeWith(corruptBridge),
+        runtimeWith(hotA),
+        runtimeWith(hotB),
+      ]),
+    ).toEqual({
+      childCpuPercent: 100,
+      childRssBytes: 1_000,
+    });
   });
 });

@@ -290,10 +290,10 @@ export default defineConfig({
     // See scripts/vitest-global-setup.js and issue #9149.
     // Resolved against this config file (not vitest's root/cwd) so the guard
     // also loads when vitest is launched from elsewhere with --config.
-    globalSetup: path.resolve(
-      __dirname,
-      '../../scripts/vitest-global-setup.js',
-    ),
+    globalSetup: [
+      path.resolve(__dirname, '../../scripts/vitest-global-setup.js'),
+      path.resolve(__dirname, './vitest-global-setup.ts'),
+    ],
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',
     coverage: {

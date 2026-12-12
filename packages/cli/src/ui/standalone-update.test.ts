@@ -496,7 +496,10 @@ describe('standalone-update', () => {
 
       await expect(
         performStandaloneUpdate(standaloneDir, '1.0.0'),
-      ).rejects.toThrow('Another update is already in progress');
+      ).rejects.toMatchObject({
+        code: 'QWEN_UPDATE_IN_PROGRESS',
+        message: 'Another update is already in progress',
+      });
 
       // Clean up lock
       fs.unlinkSync(lockPath);

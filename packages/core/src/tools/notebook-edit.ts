@@ -56,7 +56,6 @@ import type {
   ModifiableDeclarativeTool,
   ModifyContext,
 } from './modifiable-tool.js';
-import { CommitAttributionService } from '../services/commitAttribution.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { checkTeamMemorySecrets } from '../memory/team-memory-secret-guard.js';
 import {
@@ -666,11 +665,13 @@ class NotebookEditInvocation extends BaseToolInvocation<
       });
 
       if (!this.modifyMetadata?.modifiedByUser) {
-        CommitAttributionService.getInstance().recordEdit(
-          this.params.notebook_path,
-          prepared.originalContent,
-          prepared.updatedContent,
-        );
+        this.config
+          .getCommitAttributionService?.()
+          .recordEdit(
+            this.params.notebook_path,
+            prepared.originalContent,
+            prepared.updatedContent,
+          );
       }
 
       let postWriteSizeBytes: number | undefined;

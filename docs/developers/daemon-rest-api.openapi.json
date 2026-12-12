@@ -3,7 +3,7 @@
   "info": {
     "title": "Qwen Code Daemon REST API",
     "version": "v1",
-    "description": "The supported 25-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
+    "description": "The supported 26-operation REST/SSE integration surface for qwen serve. The daemon registers a wider route surface, including other public, capability-gated routes that are not part of this compatibility promise.",
     "license": {
       "name": "Apache-2.0",
       "identifier": "Apache-2.0"
@@ -153,6 +153,68 @@
           },
           "401": {
             "description": "Bearer authentication failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Unexpected daemon error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/catalog": {
+      "post": {
+        "operationId": "listSessionsCatalog",
+        "tags": ["Sessions"],
+        "summary": "Read independent workspace catalogs",
+        "description": "Reads up to 20 independently paginated workspace catalogs in one request. A selector may carry the ETag from its previous identical member representation; unchanged members return notModified inside the HTTP 200 envelope instead of a full page.",
+        "externalDocs": {
+          "url": "https://qwenlm.github.io/qwen-code-docs/en/developers/qwen-serve-protocol/#post-sessionscatalog"
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-qwen-capability": "session_catalog_batch",
+        "x-qwen-scope": "persisted-workspace",
+        "x-qwen-stability": "stable",
+        "x-qwen-sdk-method": "DaemonClient.listSessionsCatalog",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionCatalogRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ordered full pages, member-level notModified instructions, or isolated member errors. The envelope is Cache-Control: no-store; member status 304 is not an HTTP 304 response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCatalogResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed JSON body, invalid batch envelope, invalid selector syntax (including over-long cursor or validator strings), invalid shared options, or too many workspaces. Per-workspace lookup, trust, runtime availability, and cursor-decoding failures are returned as isolated member errors inside the 200 envelope; non-matching validators fall back to full members.",
             "content": {
               "application/json": {
                 "schema": {
@@ -2951,6 +3013,524 @@
         "type": "object",
         "additionalProperties": false
       },
+      "SessionCatalogSelector": {
+        "type": "object",
+        "required": ["workspace"],
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "Registered workspace id or canonical absolute cwd."
+          },
+          "cursor": {
+            "type": "string",
+            "maxLength": 16384
+          },
+          "etag": {
+            "type": "string",
+            "maxLength": 256,
+            "description": "Weak validator returned by the previous full response for this exact workspace, cursor, and options representation."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCatalogRequest": {
+        "type": "object",
+        "required": ["workspaces"],
+        "properties": {
+          "workspaces": {
+            "oneOf": [
+              {
+                "type": "string",
+                "enum": ["all"]
+              },
+              {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 20,
+                "items": {
+                  "$ref": "#/components/schemas/SessionCatalogSelector"
+                }
+              }
+            ]
+          },
+          "options": {
+            "type": "object",
+            "properties": {
+              "size": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 100,
+                "default": 20
+              },
+              "archiveState": {
+                "type": "string",
+                "enum": ["active", "archived"]
+              },
+              "view": {
+                "type": "string",
+                "enum": ["organized"]
+              },
+              "group": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "sortBy": {
+                "type": "string",
+                "enum": [
+                  "updatedAt",
+                  "lastUserPromptAt",
+                  "recencyAt",
+                  "createdAt"
+                ]
+              },
+              "parentSessionId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256
+              },
+              "sourceType": {
+                "type": "string"
+              },
+              "sourceId": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "includeGroups": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCatalogGroup": {
+        "type": "object",
+        "required": ["id", "name", "color", "order", "createdAt", "updatedAt"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "color": {
+            "type": "string"
+          },
+          "order": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "SessionCatalogGroups": {
+        "type": "object",
+        "required": ["groups", "colorOptions"],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionCatalogGroup"
+            }
+          },
+          "colorOptions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "SessionCatalogListSummary": {
+        "type": "object",
+        "description": "List-surface session projection emitted by POST /sessions/catalog. Covers exactly the declared public list fields the daemon serializes into a member; the member ETag hashes this shape verbatim, so it must not be narrowed.",
+        "required": [
+          "sessionId",
+          "workspaceCwd",
+          "createdAt",
+          "clientCount",
+          "hasActivePrompt"
+        ],
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "workspaceCwd": {
+            "type": "string",
+            "description": "Normalized to the enclosing member's canonical cwd."
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lastUserPromptAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Recorded ISO time of the latest real user input on the active main branch. Absent when unavailable; never substituted by createdAt or updatedAt."
+          },
+          "recencyAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Latest logical turn start, independent of output and maintenance writes."
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "titleSource": {
+            "type": "string",
+            "enum": ["manual", "auto"]
+          },
+          "parentSessionId": {
+            "type": "string"
+          },
+          "sourceType": {
+            "type": "string"
+          },
+          "sourceId": {
+            "type": "string"
+          },
+          "clientCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasActivePrompt": {
+            "type": "boolean"
+          },
+          "pendingPromptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Prompts admitted but not yet finished (running + queued)."
+          },
+          "activeWorkState": {
+            "type": "string",
+            "enum": ["active", "idle", "unknown", "unsupported"]
+          },
+          "backgroundTurn": {
+            "type": "object",
+            "required": ["turnId", "taskId", "kind", "startedAt"],
+            "properties": {
+              "turnId": {
+                "type": "string"
+              },
+              "taskId": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": ["agent", "monitor", "shell", "workflow", "peer"]
+              },
+              "toolUseId": {
+                "type": "string"
+              },
+              "sourceTurnId": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "startedAt": {
+                "type": "number"
+              }
+            },
+            "additionalProperties": false
+          },
+          "hasRunningBackgroundTasks": {
+            "type": "boolean"
+          },
+          "isWaitingForPermission": {
+            "type": "boolean"
+          },
+          "isWaitingForUserQuestion": {
+            "type": "boolean"
+          },
+          "pendingInteractionCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasTurnError": {
+            "type": "boolean"
+          },
+          "needsContinuation": {
+            "type": "boolean",
+            "description": "Persisted prompt-ledger evidence that the latest prompt was cut off mid-flight. Absent without ledger evidence; never false."
+          },
+          "turnError": {
+            "type": "object",
+            "required": ["message"],
+            "properties": {
+              "message": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              },
+              "errorKind": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "pendingInteractions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PendingInteraction"
+            }
+          },
+          "isArchived": {
+            "type": "boolean"
+          },
+          "isPinned": {
+            "type": "boolean"
+          },
+          "pinnedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "groupId": {
+            "type": ["string", "null"]
+          },
+          "color": {
+            "type": ["string", "null"],
+            "description": "Quick color grouping tag; mutually exclusive with groupId in the UI. Presets: red, orange, yellow, green, blue, purple."
+          },
+          "worktree": {
+            "type": "object",
+            "required": ["slug", "path", "branch"],
+            "properties": {
+              "slug": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "branch": {
+                "type": "string"
+              },
+              "baseCommit": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "worktreeRemoved": {
+                "type": "object",
+                "required": ["archiveKey"],
+                "properties": {
+                  "archiveKey": {
+                    "type": "string"
+                  }
+                },
+                "additionalProperties": false
+              },
+              "canRestore": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          },
+          "branch": {
+            "type": "object",
+            "required": ["name", "baseBranch"],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "baseBranch": {
+                "type": "string"
+              },
+              "baseCommit": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          },
+          "baseCommit": {
+            "type": "string",
+            "description": "HEAD captured at creation for a plain session; branch/worktree sessions carry it on their meta instead."
+          },
+          "prs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionPr"
+            }
+          },
+          "artifactCount": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Present when non-zero. For live entries absent means zero unless artifactCountPending is true; for persisted entries absent means unknown."
+          },
+          "artifactCountPending": {
+            "type": "boolean",
+            "description": "True while artifact restore is in flight: artifactCount is omitted and must not be read as zero."
+          },
+          "goal": {
+            "type": "object",
+            "required": ["status", "objective", "updatedAt"],
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "active",
+                  "paused",
+                  "blocked",
+                  "usage_limited",
+                  "complete"
+                ]
+              },
+              "objective": {
+                "type": "string"
+              },
+              "updatedAt": {
+                "type": "string",
+                "format": "date-time"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionCatalogPage": {
+        "type": "object",
+        "required": ["workspace", "workspaceId", "cwd", "sessions"],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "sessions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionCatalogListSummary"
+            }
+          },
+          "nextCursor": {
+            "type": "string"
+          },
+          "liveMergeFailed": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "groups": {
+            "$ref": "#/components/schemas/SessionCatalogGroups"
+          },
+          "etag": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionCatalogNotModified": {
+        "type": "object",
+        "required": [
+          "workspace",
+          "workspaceId",
+          "cwd",
+          "ok",
+          "status",
+          "notModified",
+          "etag"
+        ],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "status": {
+            "type": "integer",
+            "enum": [304],
+            "description": "Member-level replay instruction; the batch envelope remains HTTP 200."
+          },
+          "notModified": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "etag": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionCatalogError": {
+        "type": "object",
+        "required": ["workspace", "error"],
+        "properties": {
+          "workspace": {
+            "type": "string"
+          },
+          "workspaceId": {
+            "type": "string"
+          },
+          "cwd": {
+            "type": "string"
+          },
+          "error": {
+            "type": "object",
+            "required": ["code", "message", "status"],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "status": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "SessionCatalogResult": {
+        "type": "object",
+        "required": ["workspaces"],
+        "properties": {
+          "workspaces": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/SessionCatalogPage"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionCatalogNotModified"
+                },
+                {
+                  "$ref": "#/components/schemas/SessionCatalogError"
+                }
+              ]
+            }
+          }
+        }
+      },
       "Error": {
         "type": "object",
         "properties": {
@@ -3525,6 +4105,128 @@
         },
         "additionalProperties": false
       },
+      "SessionPrCommentActivity": {
+        "type": "object",
+        "required": ["id", "createdAt"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "author": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          }
+        },
+        "additionalProperties": false
+      },
+      "SessionPrActivity": {
+        "type": "object",
+        "required": ["observedAt"],
+        "properties": {
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "commentsObservedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "headSha": {
+            "type": "string",
+            "pattern": "^[0-9a-fA-F]{7,64}$"
+          },
+          "isDraft": {
+            "type": "boolean"
+          },
+          "mergeable": {
+            "type": "string",
+            "enum": ["mergeable", "conflicting", "unknown"]
+          },
+          "mergeStateStatus": {
+            "type": "string",
+            "enum": [
+              "behind",
+              "blocked",
+              "clean",
+              "dirty",
+              "draft",
+              "has_hooks",
+              "unknown",
+              "unstable"
+            ]
+          },
+          "checks": {
+            "type": "string",
+            "enum": ["none", "passing", "failing", "pending"]
+          },
+          "failingChecks": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "failingChecksTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "pendingChecks": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "pendingChecksTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "reviewDecision": {
+            "type": "string",
+            "enum": ["approved", "changes_requested", "review_required"]
+          },
+          "approvedBy": {
+            "type": "array",
+            "maxItems": 5,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 100
+            }
+          },
+          "approvedByTotal": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "latestComment": {
+            "$ref": "#/components/schemas/SessionPrCommentActivity"
+          },
+          "unresolvedReviewThreads": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "unresolvedReviewThreadsTruncated": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionPr": {
         "type": "object",
         "required": ["number", "url"],
@@ -3541,6 +4243,17 @@
           "state": {
             "type": "string",
             "enum": ["open", "merged", "closed"]
+          },
+          "source": {
+            "type": "string",
+            "enum": ["create", "worktree", "review"]
+          },
+          "role": {
+            "type": "string",
+            "enum": ["review", "verify", "fix"]
+          },
+          "activity": {
+            "$ref": "#/components/schemas/SessionPrActivity"
           },
           "issues": {
             "type": "array",
