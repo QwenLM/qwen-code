@@ -319,6 +319,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/trajectory/execution-messages.ts',
       './client/trajectory/execution-messages.transcript-stub.ts',
     ],
+    [
+      './client/hooks/useAssistantFeedback.ts',
+      './client/hooks/useAssistantFeedback.transcript-stub.ts',
+    ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
     [
       './client/browser-notifications/messages.ts',

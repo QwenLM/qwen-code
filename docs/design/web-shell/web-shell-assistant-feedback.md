@@ -87,9 +87,11 @@ view.
 - The mark is keyed by the turn's admitted prompt id, not by a transcript block
   id. See "Turn identity" below for why that is the only value that survives a
   reload, and what happens when a turn has none.
-- At most `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) sessions are kept. The oldest is
-  dropped first, and editing a session moves it to the newest position so a
-  session in active use is not aged out by an untouched neighbour.
+- Local storage keeps the last `MAX_ASSISTANT_FEEDBACK_SESSIONS` (10) edited
+  sessions. The page also keeps up to ten snapshots of evicted sessions or
+  failed writes. Editing that session again can restore its marks. Newer edits
+  from another tab take precedence for the turns they changed. Reloading the
+  page discards these snapshots.
 - Clearing the last mark of a session removes that session's entry.
 
 Storage is best effort. A private or embedded context can refuse `localStorage`
@@ -199,11 +201,12 @@ marks on answers that still show Copy.
 - The mark is keyed by session and turn, so it requires both. A transcript
   without a session id is not offered the marks rather than accepting clicks that
   could not be stored.
-- Two tabs, or two panes, do not synchronize live, and a write replaces the whole
-  stored payload: each renders from the storage it read when it mounted, and a
-  mark made in one instance can be dropped by a write from another.
-- A session that is deleted, rewound, or forked leaves its marks behind until the
-  ten-session cap ages them out. They are never shown for a different session.
+- Two tabs, or two panes, do not synchronize live. Each write merges the pane's
+  pending marks and clears onto the freshest persisted store, so either survives
+  another pane's write. A cross-tab read-modify-write can still race, and a failed
+  write is retried by that pane's next mark.
+- Deleting, rewinding, or forking a session can leave marks in local storage
+  or a page snapshot. They are never shown for a different session.
 
 ## Risks
 
@@ -244,7 +247,10 @@ Unit tests:
   built from stamped blocks, and invents no id for a block that has none.
 - `hooks/useAssistantFeedback.test.tsx`: marks immediately without a host
   handler, notifies with `previousRating`, clears on a repeat click, restores the
-  mark after a remount, and keeps marks per session.
+  mark after a remount, and keeps marks per session. Concurrency cases preserve
+  two panes and distinct turns, do not resurrect a clear, retry a failed write
+  without dropping another pane's edit, and keep a mounted pane's earlier marks
+  after storage ages its session out.
 - `components/messages/AssistantMessage.test.tsx`: no marks unless opted in,
   `aria-pressed` projection, the per-direction colour class, pointer-versus-
   keyboard focus handling, click-to-notify payloads, and the localized titles.
