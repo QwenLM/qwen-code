@@ -1,0 +1,301 @@
+# Persistent Rust `qwen-session-scan` Worker (Issue #19608 Phase 2)
+
+[English](rust-session-scan-persistent-worker.md) | [简体中文](rust-session-scan-persistent-worker.zh-CN.md)
+
+- **Status**: Implemented (Phase 2 of `#19608`)
+- **Date**: 2026-12-12
+- **Related Issue**: `#19608` (Phase 1 Cargo crate modularization landed in `#19611`)
+
+## Problem Statement
+
+`qwen-session-scan` now hosts 13 high-frequency native subcommands inside a
+single zero-dependency multi-module Rust binary (~1.5–1.6 MiB):
+`scan-catalog`, `scan-project-ids`, `prune-transcript`, `verify-prefix`,
+`search-sessions`, `search-sessions-text`, `build-search-text`,
+`scan-artifacts`, `scan-prompt-time`, `summarize-usage`,
+`aggregate-token-ledger`, `scan-pr-commands`, and `project-export`.
+
+Before this change, every TypeScript invocation spawned a short-lived
+`fork+exec` child process:
+
+1. **Per-call process spawn overhead**: Every request paid 4–8 ms of process
+   creation, dynamic loader / allocator startup, and inner thread-pool setup.
+2. **Multi-workspace CPU oversubscription**: When multiple workspaces in a
+   long-lived `qwen serve` daemon refreshed concurrently, N independent helper
+   processes each spawned up to `default_threads()` inner worker threads,
+   competing for the same CPU cores.
+3. **No durable native memory boundary**: Short-lived processes cannot retain
+   warm native state across calls, forcing repeated full-JSON serialization over
+   pipes and amplifying V8 GC pressure (observed on a live daemon: `V8Worker`
+   accumulated `958s` CPU over 4.5 h with `1.20 GiB` peak `heapUsed`).
+
+## Goals and Scope Boundaries
+
+### Goals
+
+- Add a `worker` subcommand to `qwen-session-scan` speaking a compact,
+  multiplexed NDJSON protocol over stdin/stdout with a bounded shared thread
+  pool.
+- Reuse existing subcommand implementations via minimal `Write`-sink /
+  stdin-slice / cooperative-cancel signature pass-through — zero business logic
+  rewrites and byte-for-byte output parity with one-shot execution.
+- Provide a lazy, per-binary TypeScript worker client
+  (`packages/core/src/services/session-scanner-worker.ts`) enabled for
+  long-lived daemon hosts (`qwen serve`), with full fault tolerance, seamless
+  one-shot fallback, idle auto-reaping, and zero CLI exit hangs.
+- Establish the long-lived process boundary required for future native
+  in-worker indexes and caches.
+
+### Non-Goals and Orthogonal Boundaries
+
+- Do **not** rewrite scanning/pruning/usage business logic inside `catalog.rs`,
+  `prune.rs`, or `usage.rs`.
+- Do **not** route large bespoke streaming subcommands (`prune-transcript`,
+  `search-sessions`, `search-sessions-text`, `build-search-text`,
+  `summarize-usage`, `project-export`) through the worker in Phase 2; they stay
+  on their existing one-shot paths via explicit capability advertisement.
+- Do **not** modify `session-list.ts`, `packages/acp-bridge/`, or
+  `packages/cli/src/acp-integration/`.
+- Do **not** add in-worker persistent caches in this slice (covered in the
+  Evolution Roadmap below).
+
+## Wire Protocol Specification
+
+`qwen-session-scan worker [--threads N]` communicates via UTF-8 NDJSON (one
+JSON object per `\n`-terminated line) on stdin and stdout. Maximum incoming
+request line size is capped at `32 MiB`; oversized lines return an
+`invalid_request` error frame and recover cleanly at the next newline.
+
+### 1. Startup Handshake (Worker → Parent)
+
+Immediately after startup, the worker writes a single `ready` frame:
+
+```json
+{
+  "id": 0,
+  "type": "ready",
+  "version": 1,
+  "sourceSha256": "<64-hex>",
+  "poolThreads": 8,
+  "capabilities": [
+    "scan-catalog",
+    "scan-project-ids",
+    "verify-prefix",
+    "scan-prompt-time",
+    "scan-pr-commands",
+    "scan-artifacts",
+    "aggregate-token-ledger"
+  ]
+}
+```
+
+If an older helper binary does not recognize `worker` (exits with status `2`
+before emitting `ready`), the TypeScript client permanently marks that binary
+path as worker-unsupported for the process lifetime and serves subsequent calls
+directly via one-shot with zero retry overhead.
+
+### 2. Request Frames (Parent → Worker)
+
+- **Task execution** (`id >= 1`, unique among in-flight requests):
+
+```json
+{
+  "id": 1,
+  "op": "scan-catalog",
+  "args": ["/path/to/chats", "--max-files", "100"],
+  "stdin": "",
+  "stream": false
+}
+```
+
+- `args` matches one-shot `argv[2..]` verbatim, keeping flag parsing aligned
+  with `main.rs`.
+- `stdin` carries optional payload text for stdin-driven ops
+  (`scan-prompt-time`, `scan-pr-commands`, `scan-artifacts`).
+- `stream: true` instructs `WorkerOutputSink` to flush UTF-8-aligned `chunk`
+  frames incrementally on every subcommand `flush()` or at `64 KiB`.
+- **Cooperative cancellation**: `{"id": 1, "op": "cancel"}` sets the task's
+  `Arc<AtomicBool>` flag. Queued tasks skip execution; active tasks abort at
+  cooperative checkpoints or on their next `WorkerOutputSink::write`/`flush`.
+- **Health ping**: `{"id": 0, "op": "ping"}` (any `id >= 0`) is answered
+  immediately on the reader loop with `{"id": <id>, "type": "pong"}`, allowing
+  liveness checks even when all worker threads are busy.
+- **Graceful shutdown**: `{"id": 0, "op": "shutdown", "force": false}` stops
+  accepting new tasks, drains (or cancels all in-flight tasks when
+  `force: true`), joins all worker threads, emits
+  `{"id": 0, "type": "shutdown_ack"}` as the final frame, and exits `0`.
+
+### 3. Response Frames (Worker → Parent)
+
+All stdout writes are serialized through a single `Mutex<W>` (`FrameSink`)
+after formatting each frame into a thread-local buffer, guaranteeing atomic
+NDJSON framing across concurrent out-of-order completions:
+
+- Compact completion (`!stream` and payload `<= 256 KiB`):
+  `{"id": 1, "type": "ok", "stdout": "..."}`
+- Streaming or auto-upgraded large response (`stream: true` or payload
+  `> 256 KiB`):
+  one or more `{"id": 1, "type": "chunk", "data": "..."}` frames (split only on
+  valid UTF-8 character boundaries, never bisecting multi-byte code points),
+  terminated by `{"id": 1, "type": "done"}`.
+- Cancellation completion: `{"id": 1, "type": "cancelled"}`
+- Error completion:
+  `{"id": 1, "type": "error", "code": "usage"|"io"|"unsupported_op"|"invalid_request"|"busy", "exitCode": 1|2, "message": "..."}`
+
+Every accepted task `id >= 1` produces **exactly one** terminal frame (`ok`,
+`done`, `cancelled`, or `error`) unless stdout hits `BrokenPipe`.
+
+## Concurrency Multiplexing and Fair Thread Budgeting
+
+1. **Bounded worker pool**: `worker` spawns `pool_threads` fixed worker threads
+   (`available_parallelism().clamp(2, 8)` by default, or explicit `--threads N`
+   clamped to `1..=32`) consuming from a bounded queue (`MAX_QUEUED_TASKS = 256`).
+   When full, new requests immediately receive `{"code": "busy"}` so the caller
+   falls back to one-shot instead of growing unbounded memory.
+2. **Fair shared `ThreadBudget`**: Individual subcommands internally fan out
+   via `std::thread::scope`. To prevent N concurrent requests from spawning
+   `N × default_threads()` threads while still letting a solo request run at
+   full speed, the runtime maintains an atomic `ThreadBudget` capped at
+   `default_threads()` (`available_parallelism().clamp(2, 16)`, or the explicit
+   `--threads` value). Each task acquires a fair share
+   `min(desired, max(1, total_cap / active_tasks))` via an RAII guard, so:
+   - A solo request uses the full budget (parity with one-shot).
+   - An 8-way concurrent burst shares the budget evenly with zero starvation
+     and bounded CPU subscription.
+
+## Lifecycle, Fault Tolerance, and Zero-Orphan Guarantees
+
+### TypeScript Client (`session-scanner-worker.ts`)
+
+- **Per-binary lazy singleton with single-flight handshake**: Workers are keyed
+  by resolved `binaryPath` (bounded to 16 entries). Concurrent callers arriving
+  before `ready` share a single spawn/handshake promise, preventing spawn
+  stampedes.
+- **Explicit daemon opt-in and env controls**:
+  - Long-lived hosts (`qwen serve`) call `acquireSessionScannerWorkerMode()`
+    (ref-counted so overlapping hosts in the same process do not disable each
+    other) and release + `shutdownSessionScannerWorkers()` during
+    `serveAppLifecycle.addAppDrain`.
+  - Opt-in override: `QWEN_SESSION_SCAN_WORKER=1`.
+  - Kill switches: `QWEN_DISABLE_RUST_SESSION_SCAN=1`,
+    `QWEN_SESSION_SCAN_DISABLE=1`, `QWEN_DISABLE_RUST_SESSION_SCAN_WORKER=1`,
+    or `QWEN_SESSION_SCAN_WORKER=0`.
+  - Existing health probes (`inspectSessionScannerHealth`), cooldown gate
+    (`admitSessionScan`), and binary retirement (`retireSessionScannerBinary`)
+    remain authoritative; retiring a binary also shuts down its worker.
+  - Test mocks injecting `setSessionScannerExecFileForTesting` /
+    `set*SpawnForTesting` bypass the worker automatically so existing unit
+    suites observe zero behavioral drift.
+- **CLI exit safety (`.unref()` / `.ref()` discipline)**:
+  - While at least one request is in flight or handshaking, the child and
+    stdout handles are `.ref()`'d so the event loop waits for completion.
+  - When `inFlight.size === 0`, `child`, `stdin`, `stdout`, `stderr`, and the
+    5-minute idle timer are all `.unref()`'d so a short-lived CLI process exits
+    immediately upon completing its work.
+  - During explicit `shutdown()`, `child.ref()` is temporarily restored until
+    the worker exits so hosts with no other active handles do not exit with an
+    unsettled top-level `await`.
+  - A `process.on('exit')` hook is attached only while at least one worker is
+    alive and removed as soon as all workers exit.
+- **Zero-orphan guarantee**:
+  - On normal exit, the parent sends `{"id": 0, "op": "shutdown", "force": true}`
+    and closes `stdin`.
+  - On parent crash / `SIGKILL`, the OS closes `stdin` (EOF) and `stdout`
+    (`BrokenPipe`). The worker reader loop exits on EOF, `FrameSink` triggers
+    `cancel_all()` on `BrokenPipe`, all worker threads join, and the helper
+    process exits cleanly.
+- **Request timeout, liveness ping, crash draining, and exponential backoff**:
+  - Each in-flight request carries an inactivity timer (reset on every `chunk`
+    frame). On timeout, the client immediately returns `fallback: 'timeout'`,
+    sends a `cancel` frame, and probes worker health with a `ping` frame
+    (`1.5 s` timeout). Healthy workers stay alive; hung workers that miss
+    `pong` are killed (`SIGTERM` → `200 ms` → `SIGKILL`), drained, and placed
+    in crash backoff.
+  - When a worker crashes or violates protocol, every in-flight request is
+    immediately settled as `fallback`, allowing callers to complete seamlessly
+    via one-shot. Streaming callers with `onResult` callbacks only replay
+    unseen keys to one-shot, preventing duplicate callbacks.
+  - Repeated crashes apply exponential backoff (`1 s → 2 s → 4 s → ... → 60 s`)
+    during which callers go straight to one-shot without respawning, preventing
+    crash storms. A healthy completion resets the streak.
+
+## Zero-Behavior-Drift Integration
+
+Phase 2 wires 7 high-frequency call sites into the persistent worker:
+
+| Subcommand               | Rust Entrypoint                 | TS Caller                             | Streaming              |
+| ------------------------ | ------------------------------- | ------------------------------------- | ---------------------- |
+| `scan-catalog`           | `cmd_scan_catalog_to`           | `scanCatalogWithRust`                 | auto-chunk `> 256 KiB` |
+| `scan-project-ids`       | `cmd_scan_project_ids_to`       | `scanProjectIdsWithRust`              | auto-chunk `> 256 KiB` |
+| `verify-prefix`          | `cmd_verify_prefix_to`          | `verifyTranscriptPrefixWithRust`      | compact `ok`           |
+| `scan-prompt-time`       | `cmd_scan_prompt_time_with_io`  | `scanSessionPromptTimesBatchWithRust` | `stream: true`         |
+| `scan-pr-commands`       | `cmd_scan_pr_commands_with_io`  | `scanPrCommandsWithRust`              | `stream: true`         |
+| `scan-artifacts`         | `cmd_scan_artifacts_with_io`    | `scanSessionArtifactsBatchWithRust`   | `stream: true`         |
+| `aggregate-token-ledger` | `cmd_aggregate_token_ledger_to` | `aggregateTokenUsageMonthWithRust`    | auto-chunk `> 256 KiB` |
+
+## Evolution Roadmap: Native In-Worker Indexes and Caches
+
+With the persistent worker lifecycle, multiplexing, cancellation, and fault
+isolation established in this slice, subsequent slices can safely move hot
+read-side state into native memory without changing the transport layer:
+
+1. **Stat-validated catalog metadata cache**: Retain parsed `CatalogEntry`
+   records keyed by `(dev, ino, size, mtime, ctime)` + sidecar stamps inside
+   the worker, serving unchanged entries without re-opening `.jsonl` files and
+   returning compact delta/ETag responses.
+2. **Prompt-time & prefix-hash native cache**: Keep warm chunk-hash midstates
+   and prompt-time leaves in native memory so append-only refreshes hash only
+   the delta tail without shipping full chunk-hash hex arrays back to V8.
+3. **Incremental search-text / artifact projection cache**: Maintain bounded
+   LRU byte-budgeted projections in Rust (outside the V8 heap) to directly
+   reduce daemon `V8Worker` CPU and peak `heapUsed`.
+
+## Validation and Benchmark Results
+
+### Automated Coverage
+
+- **Rust unit tests (`cargo test --release --frozen`)**: protocol framing,
+  `ready`/`ping`/`shutdown`, invalid/oversized request recovery, UTF-8
+  multi-byte split safety, `> 256 KiB` auto-chunk upgrade, pre-cancelled sink,
+  fair `ThreadBudget` allocation/restoration, and byte-for-byte parity against
+  one-shot for all 7 worker ops.
+- **Cross-target check**: `cargo check --target x86_64-pc-windows-msvc` under
+  `-D warnings`.
+- **CI parity battery**: `.github/scripts/verify-session-scan-helper-parity.cjs`
+  verifies `worker` handshake, `ping`/`pong`, `scan-catalog` byte-for-byte
+  parity, and `shutdown_ack` across committed and rebuilt binaries.
+- **TypeScript real-subprocess suite (`session-scanner-worker.test.ts`)**:
+  out-of-order multiplexing, `AbortSignal` cancel propagation, mid-flight crash
+  one-shot fallback, exponential crash backoff & recovery, hung-worker ping
+  kill, legacy exit-2 unsupported detection, idle auto-reap & lazy respawn,
+  parent `SIGKILL` stdin-EOF zero-orphan exit, CLI `.unref()` non-hanging exit
+  with a 5-minute idle timeout, top-level `await shutdownSessionScannerWorkers()`
+  settlement, disable env vars, and 100% output parity across all 7 ops.
+
+### Same-Host Interleaved A/B Benchmark
+
+Measured on Linux x64 (`32` logical CPUs, Node.js `v26.12.1`) using
+6 alternating `AB / BA` rounds (median reported) against a warm-page-cache
+corpus (`64` catalog `.jsonl` files + `.title.json` sidecars, a `2,183,713`-byte
+transcript for `verify-prefix`, and an 8-file batch for `scan-prompt-time`).
+The worker arm **includes** the initial lazy spawn + `ready` handshake inside
+each measured round.
+
+| Scenario                                                | Calls | Spawns (One-shot → Worker) | Total (One-shot → Worker) | Speedup | P50 (One-shot → Worker) | P95 (One-shot → Worker) |
+| ------------------------------------------------------- | ----: | :------------------------: | :-----------------------: | ------: | :---------------------: | :---------------------: |
+| `scan-catalog` (50× sequential, 64 files)               |    50 |     `50 → 1` (`-98%`)      |   `237.8 ms → 128.4 ms`   | `1.85×` |   `4.45 ms → 2.33 ms`   |   `6.61 ms → 3.95 ms`   |
+| `verify-prefix` (`chunkRoot`, 50× sequential, 2.08 MiB) |    50 |     `50 → 1` (`-98%`)      |   `377.1 ms → 230.8 ms`   | `1.63×` |   `7.24 ms → 4.34 ms`   |   `9.16 ms → 5.86 ms`   |
+| `scan-prompt-time` (50× sequential, 8-file batch)       |    50 |     `50 → 1` (`-98%`)      |   `142.1 ms → 34.3 ms`    | `4.14×` |   `2.69 ms → 0.58 ms`   |   `3.59 ms → 1.51 ms`   |
+| 8-way concurrent mixed (5 waves × 8)                    |    40 |    `40 → 1` (`-97.5%`)     |    `77.6 ms → 62.4 ms`    | `1.24×` |   `7.66 ms → 2.78 ms`   |  `12.56 ms → 12.35 ms`  |
+
+**Scope disclaimer**: Wall-clock savings depend on host CPU count, disk/page
+cache residency, and per-call payload size; the deterministic, hardware-independent
+win is eliminating per-call `fork+exec` spawns (`50 → 1` / `40 → 1`) and capping
+concurrent inner-thread oversubscription.
+
+### Vendored Binary Synchronization Note
+
+`x64-linux` and `riscv64-linux` binaries are rebuilt locally and stamped with
+the exact production source digest (`63f770672f39`). `arm64-linux` and
+`arm64-darwin` lack local cross-linkers on this x64 Linux host and are
+synchronized from the `Verify Session Scan helper` CI workflow artifacts.

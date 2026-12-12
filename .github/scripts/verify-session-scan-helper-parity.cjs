@@ -2611,6 +2611,61 @@ try {
     2,
     '--max-index-bytes on scan-artifacts must exit 2',
   );
+
+  // Persistent worker subcommand parity: ready handshake, ping/pong,
+  // scan-catalog byte-for-byte parity with one-shot, and clean shutdown.
+  const workerInput =
+    [
+      JSON.stringify({ id: 0, op: 'ping' }),
+      JSON.stringify({ id: 1, op: 'scan-catalog', args: [chats] }),
+      JSON.stringify({ id: 0, op: 'shutdown' }),
+    ].join('\n') + '\n';
+  const parseWorkerSession = (raw) =>
+    raw
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+  const wCommitted = parseWorkerSession(
+    runHelper(committed, ['worker', '--threads', '2'], {
+      input: workerInput,
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    }),
+  );
+  const wRebuilt = parseWorkerSession(
+    runHelper(rebuilt, ['worker', '--threads', '2'], {
+      input: workerInput,
+      encoding: 'utf8',
+      timeout: helperTimeout,
+    }),
+  );
+  assert.equal(wCommitted[0]?.type, 'ready');
+  assert.equal(wCommitted[0]?.version, 1);
+  assert.equal(wCommitted[0]?.sourceSha256, expectedSha);
+  assert.equal(wRebuilt[0]?.type, 'ready');
+  assert.equal(wRebuilt[0]?.sourceSha256, expectedSha);
+  assert.ok(wCommitted.some((f) => f.type === 'pong' && f.id === 0));
+  assert.ok(wCommitted.some((f) => f.type === 'shutdown_ack' && f.id === 0));
+  const wCommittedCat = wCommitted.find((f) => f.id === 1 && f.type === 'ok');
+  const wRebuiltCat = wRebuilt.find((f) => f.id === 1 && f.type === 'ok');
+  const latestOneShotCommitted = runHelper(committed, ['scan-catalog', chats], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  const latestOneShotRebuilt = runHelper(rebuilt, ['scan-catalog', chats], {
+    encoding: 'utf8',
+    timeout: helperTimeout,
+  });
+  assert.equal(
+    wCommittedCat?.stdout,
+    latestOneShotCommitted,
+    'committed worker scan-catalog output must match one-shot byte-for-byte',
+  );
+  assert.equal(
+    wRebuiltCat?.stdout,
+    latestOneShotRebuilt,
+    'rebuilt worker scan-catalog output must match one-shot byte-for-byte',
+  );
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -855,7 +855,16 @@ pub(crate) fn cmd_aggregate_token_ledger(
     since: &str,
     threads: usize,
 ) -> io::Result<()> {
-    let mut out = BufWriter::with_capacity(64 * 1024, io::stdout());
+    cmd_aggregate_token_ledger_to(file_path, since, threads, io::stdout())
+}
+
+pub(crate) fn cmd_aggregate_token_ledger_to<W: Write>(
+    file_path: &str,
+    since: &str,
+    threads: usize,
+    sink: W,
+) -> io::Result<()> {
+    let mut out = BufWriter::with_capacity(64 * 1024, sink);
     if !since.is_ascii() {
         out.write_all(b"{\"version\":1,\"status\":\"fallback\"}\n")?;
         out.flush()?;

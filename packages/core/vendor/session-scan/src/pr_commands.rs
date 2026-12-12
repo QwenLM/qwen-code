@@ -628,13 +628,33 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
     }
     let mut stdin_raw = String::new();
     io::stdin().read_to_string(&mut stdin_raw)?;
+    let stop = AtomicBool::new(false);
+    cmd_scan_pr_commands_with_io(threads, files_stdin, &stdin_raw, io::stdout(), &stop)
+}
+
+pub(crate) fn cmd_scan_pr_commands_with_io<W: Write + Send>(
+    threads: usize,
+    files_stdin: bool,
+    stdin_raw: &str,
+    sink: W,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    if !files_stdin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "scan-pr-commands requires --files-stdin",
+        ));
+    }
     let files: Vec<String> = stdin_raw
         .lines()
         .filter(|l| !l.is_empty())
         .map(|l| l.to_string())
         .collect();
 
-    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, io::stdout()));
+    let out = Mutex::new(BufWriter::with_capacity(64 * 1024, sink));
+    if stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     {
         let mut guard = out.lock().unwrap();
         if let Err(e) = guard
@@ -650,12 +670,11 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
 
     if !files.is_empty() {
         let next_idx = AtomicUsize::new(0);
-        let stop = AtomicBool::new(false);
         let write_err: Mutex<Option<io::Error>> = Mutex::new(None);
         let worker_count = threads.clamp(1, 32).min(files.len());
         let files_ref = &files;
         let next_ref = &next_idx;
-        let stop_ref = &stop;
+        let stop_ref = stop;
         let out_ref = &out;
         let err_ref = &write_err;
 
@@ -701,6 +720,9 @@ pub(crate) fn cmd_scan_pr_commands(threads: usize, files_stdin: bool) -> io::Res
                 return Ok(());
             }
             return Err(e);
+        }
+        if stop.load(Ordering::Relaxed) {
+            return Ok(());
         }
     }
 

@@ -290,6 +290,29 @@ pub(crate) fn cmd_verify_prefix(
     require_trailing_newline: bool,
     threads: usize,
 ) -> io::Result<()> {
+    let stdout = io::stdout();
+    cmd_verify_prefix_to(
+        file_path,
+        prefix_size,
+        chunk_size,
+        expected_chunk_root,
+        expected_sha256,
+        require_trailing_newline,
+        threads,
+        stdout.lock(),
+    )
+}
+
+pub(crate) fn cmd_verify_prefix_to<W: Write>(
+    file_path: &str,
+    prefix_size: u64,
+    chunk_size: u64,
+    expected_chunk_root: Option<&str>,
+    expected_sha256: Option<&str>,
+    require_trailing_newline: bool,
+    threads: usize,
+    sink: W,
+) -> io::Result<()> {
     if !is_valid_prefix_chunk_size(chunk_size) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -344,8 +367,7 @@ pub(crate) fn cmd_verify_prefix(
         }
     };
 
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let mut out = BufWriter::new(sink);
 
     if prefix_size == 0 || meta.len() < prefix_size {
         writeln!(out, "{{\"version\":1,\"matched\":false}}")?;
