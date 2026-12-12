@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
@@ -334,20 +334,30 @@ describe('header and details surfaces share one parent-navigation policy', () =>
       workspaceCatalogAdvertised: false,
       primaryWorkspaceCwd: '/conn',
     });
+
+    expect(
+      resolveParentNavigationWorkspaceFacts({
+        workspaces: [ws('/p', { primary: true })],
+      }),
+    ).toEqual({
+      workspaceCatalogAdvertised: true,
+      primaryWorkspaceCwd: '/p',
+    });
   });
 
   it('has every parent-navigation caller delegate to the shared helper', () => {
-    const sidebarDir = ['components/sidebar', 'client/components/sidebar']
-      .map((candidate) => resolve(process.cwd(), candidate))
-      .find((candidate) =>
-        existsSync(join(candidate, 'SessionTreeControls.tsx')),
-      )!;
-    // `sidebar` -> `components` -> `client`, which owns App.tsx.
+    const testPath = expect.getState().testPath;
+    if (!testPath) {
+      throw new Error('Source contract requires the absolute test file path.');
+    }
+    const sidebarDir = dirname(testPath);
     for (const file of [
       join(sidebarDir, '..', '..', 'App.tsx'),
       join(sidebarDir, 'WebShellSidebar.tsx'),
       join(sidebarDir, '..', 'SessionOverviewPanel.tsx'),
+      join(sidebarDir, 'SessionTreeControls.tsx'),
     ]) {
+      expect(existsSync(file)).toBe(true);
       const source = readFileSync(file, 'utf8');
       expect(source).toContain('resolveParentNavigationWorkspaceFacts(');
       // A reintroduced private derivation must not restore its old inline
