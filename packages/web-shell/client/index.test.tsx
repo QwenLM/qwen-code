@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { webcrypto } from 'node:crypto';
+import type { SessionAdapter } from './daemon/session/session-adapter';
 import {
   TurnNotificationContext,
   type TurnNotificationObserver,
@@ -170,10 +171,20 @@ it('forwards initialCapabilities through the public provider wrapper', async () 
   );
 });
 
+function mockSessionAdapter(supportsWorkspace: boolean): SessionAdapter {
+  return {
+    supportsWorkspace,
+    createClient: vi.fn(),
+    create: vi.fn(),
+    load: vi.fn(),
+    submitPrompt: vi.fn(),
+  };
+}
+
 it.each([true, false])(
   'keeps a locked cwd and only enables opted-in workspace adapters (%s)',
   (supportsWorkspace) => {
-    const adapter = { supportsWorkspace };
+    const adapter = mockSessionAdapter(supportsWorkspace);
     render(
       <WebShellWithProviders
         lockWorkspaceCwd="/workspace"
@@ -393,7 +404,7 @@ describe('WebShellWithProviders top-level boundary', () => {
     const container = render(
       <WebShellWithProviders
         workspaceId="missing"
-        sessionAdapter={{ supportsWorkspace: true }}
+        sessionAdapter={mockSessionAdapter(true)}
       />,
     );
     act(() => container.querySelector('button')!.click());
