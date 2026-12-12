@@ -224,6 +224,7 @@ public class HarnessWorkPoll {
         this.credentials = new WriterCredentialPolicy(settings);
         this.bodyCredentials = new HolderRequestCredentials(credentials, settings.getHarness().getToken());
         harness.onClaimDemand(this::wake);
+        harness.onRequestQueued(this::wake);
         poller.scheduleWithFixedDelay(this::tick, TICK_MILLIS, TICK_MILLIS, TimeUnit.MILLISECONDS);
     }
 
@@ -378,6 +379,15 @@ public class HarnessWorkPoll {
                 wakePending.set(false);
                 waiters.values().forEach(this::check);
             });
+        }
+    }
+
+    /** Checks only the open poll of the boot a request was queued for, since no other poll can deliver it. */
+    private void wake(String bootId) {
+        for (Waiter waiter : waiters.values()) {
+            if (waiter.key().bootId().equals(bootId)) {
+                poller.execute(() -> check(waiter));
+            }
         }
     }
 

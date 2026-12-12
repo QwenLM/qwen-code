@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 public interface HarnessConnector extends AutoCloseable {
     public boolean isAvailable();
@@ -111,6 +112,10 @@ public interface HarnessConnector extends AutoCloseable {
 
     /** Runs after a push path records claim demand on this Java instance. */
     public default void onClaimDemand(Runnable listener) {
+    }
+
+    /** Runs after this Java instance queues a holder request for the Harness with this boot. */
+    public default void onRequestQueued(Consumer<String> listener) {
     }
 
     /** Runs after this Java instance records a holder's reply, so a caller waiting for it here proceeds at once. */
