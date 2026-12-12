@@ -2195,6 +2195,8 @@ export default {
     'Updates können nicht geprüft werden: {{reason}}',
   'Update successful! The new version will be used on your next run.':
     'Update erfolgreich! Die neue Version wird beim nächsten Start verwendet.',
+  'An update is already in progress. Restart Qwen Code when it finishes.':
+    'Ein Update läuft bereits. Starten Sie Qwen Code nach Abschluss des Updates neu.',
   'Update downloaded. It will be applied after you exit this session.':
     'Update heruntergeladen. Es wird nach dem Beenden dieser Sitzung angewendet.',
   'Update failed: {{error}}': 'Update fehlgeschlagen: {{error}}',

@@ -164,6 +164,7 @@ describe('serve layer ACP child session sharding integration', () => {
           acpSse: 0,
           acpWs: 0,
           daemonLink: 0,
+          sessionSearch: 0,
         },
         byListener: { primary: 0, 'local-control': 0, 'remote-access': 0 },
       }),
@@ -392,7 +393,7 @@ describe('serve layer ACP child session sharding integration', () => {
     }
   });
 
-  it('rejects invalid maxSessionsPerChild fail-closed at runQwenServe boot', async () => {
+  it('rejects invalid maxSessionsPerChild fail-closed at runQwenServe boot using the shared bridge resolver', async () => {
     for (const invalid of [-1, 1.5, Number.NaN]) {
       await expect(
         runQwenServe({
@@ -402,7 +403,9 @@ describe('serve layer ACP child session sharding integration', () => {
           workspace: '/tmp',
           maxSessionsPerChild: invalid,
         }),
-      ).rejects.toThrow(TypeError);
+      ).rejects.toThrow(
+        /Invalid maxSessionsPerChild: .*Must be a positive integer, 0, or Infinity\./,
+      );
     }
   });
 });

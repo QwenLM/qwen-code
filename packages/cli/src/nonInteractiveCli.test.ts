@@ -22,6 +22,7 @@ import type {
   WorkflowRunCompletionCallback,
 } from '@qwen-code/qwen-code-core';
 import type { CLIMessage, CLIUserMessage } from './nonInteractive/types.js';
+import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import {
   executeToolCall,
   isTelemetrySdkInitialized,
@@ -6963,6 +6964,30 @@ describe('runNonInteractive', () => {
       for (const call of recordToolResult.mock.calls) {
         expect(call[2]).toBeUndefined();
       }
+    });
+
+    it('adds the retry directive when a call fails validation three rounds in a row', async () => {
+      setupMetricsMock();
+      const tool = new ReadFileTool(mockConfig);
+      vi.mocked(mockToolRegistry.getTool).mockReturnValue(tool);
+      mockToolRegistry.ensureTool = vi.fn().mockResolvedValue(tool);
+      mockConfig.getMessageBus = () => undefined;
+      mockConfig.getDisableAllHooks = () => true;
+      for (const id of ['r-1', 'r-2', 'r-3']) {
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
+          createStreamFromEvents(toolCallEvents([id], tool.name, 'p-r')),
+        );
+      }
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents(finishTurn),
+      );
+
+      await runNonInteractive(mockConfig, mockSettings, 'read it', 'p-r');
+
+      const warned = mockLlmClient.sendMessageStream.mock.calls.map(
+        ([message]) => JSON.stringify(message).includes('RETRY LOOP DETECTED'),
+      );
+      expect(warned).toEqual([false, false, false, true]);
     });
 
     it('degrades a malformed string-arguments envelope without throwing', async () => {

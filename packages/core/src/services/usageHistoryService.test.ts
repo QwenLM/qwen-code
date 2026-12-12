@@ -1241,6 +1241,13 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
     }
   });
 
+  // Match retries even when they use a file URL or a relative path.
+  const argPath = (t: unknown): string => {
+    if (t instanceof URL) return fileURLToPath(t);
+    const s = String(t);
+    return s.startsWith('file:') ? fileURLToPath(s) : path.resolve(s);
+  };
+
   // The failure code is a matrix rather than one value: a retry re-added at the
   // selection-loop guard and gated on a single errno only fires in the arm that
   // produces that errno. These three span the plausible retry gates — vanished
@@ -1309,7 +1316,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
               ...a: unknown[]
             ) => Promise<fs.Stats>
           )(target, ...rest);
-          const p = String(target);
+          const p = argPath(target);
           if (p === coveredPath || p === ordinaryPath) {
             const origIsFile = st.isFile.bind(st);
             st.isFile = () => {
@@ -1335,15 +1342,6 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
         warmStatSpy.mockRestore();
       }
 
-      // These APIs also accept a URL, a `file:` URL string, or a relative path,
-      // so compare resolved paths rather than the raw argument — otherwise a
-      // retry written as `statSync(pathToFileURL(p))` slips past every per-path
-      // filter below.
-      const argPath = (t: unknown): string => {
-        if (t instanceof URL) return fileURLToPath(t);
-        const s = String(t);
-        return s.startsWith('file:') ? fileURLToPath(s) : path.resolve(s);
-      };
       // Pin the normaliser itself. Every probe count below asserts an empty
       // list, which is also what a broken attribution filter returns, so
       // without these the whole block would stay green if a branch were dropped.
@@ -1503,7 +1501,7 @@ describe('loadUsageHistory + persistSessionUsage (issue #4994 regression)', () =
       // per-path count at that site.
       for (const p of [coveredPath, ordinaryPath]) {
         expect(
-          statSpy.mock.calls.filter(([t]) => String(t) === p),
+          statSpy.mock.calls.filter(([t]) => argPath(t) === p),
         ).toHaveLength(2);
       }
     } finally {
