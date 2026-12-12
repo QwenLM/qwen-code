@@ -5,7 +5,10 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { ToolDisplayNames, ToolNames } from '@qwen-code/qwen-code-core';
+import {
+  ToolDisplayNames,
+  ToolNames,
+} from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import { TOOL_DISPLAY_BY_NAME } from './tool-display-map.js';
 
 describe('TOOL_DISPLAY_BY_NAME', () => {
