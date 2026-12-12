@@ -39,6 +39,7 @@ import {
   isAuxModelSelectorSettingKey,
   publicAuxModelSelectorValue,
 } from '@qwen-code/serve/support/utils/aux-model-selector.js';
+import type { DaemonSettingUpdateResult } from '@qwen-code/sdk/daemon';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,
@@ -457,7 +458,7 @@ function needsMcpServerMutationLock(
 
 function settingUpdateResponse(params: {
   key: string;
-  scope: string;
+  scope: DaemonSettingUpdateResult['scope'];
   mode: 'set' | 'unset';
   publicValue: unknown;
   def: SettingDefinition;
@@ -466,7 +467,7 @@ function settingUpdateResponse(params: {
     restartCheckCoversAllWorkspaces?: boolean;
   };
   imageSyncFailed: boolean;
-}) {
+}): DaemonSettingUpdateResult {
   const {
     key,
     scope,
@@ -1017,7 +1018,9 @@ export function registerWorkspaceSettingsRoutes(
     res.status(200).json(
       settingUpdateResponse({
         key,
-        scope,
+        // VALID_WRITE_SCOPES / QUALIFIED_WRITE_SCOPES already narrowed this
+        // string to the SDK scope union at runtime.
+        scope: scope as DaemonSettingUpdateResult['scope'],
         mode,
         publicValue,
         def,
@@ -1353,7 +1356,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     res.status(200).json(
       settingUpdateResponse({
         key,
-        scope,
+        // VALID_WRITE_SCOPES / QUALIFIED_WRITE_SCOPES already narrowed this
+        // string to the SDK scope union at runtime.
+        scope: scope as DaemonSettingUpdateResult['scope'],
         mode,
         publicValue,
         def,

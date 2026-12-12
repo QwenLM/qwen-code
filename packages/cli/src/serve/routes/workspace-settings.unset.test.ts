@@ -238,6 +238,30 @@ describe('DELETE /workspace/settings', () => {
     expect(missingKey.status).toBe(400);
     expect(missingKey.body.code).toBe('invalid_key');
 
+    // A present-but-null own property must not fall back to the query: the
+    // alternative nullish-coalescing read would persist instead of refusing.
+    const nullScope = await request(app)
+      .delete('/workspace/settings?scope=user&key=ui.theme')
+      .send({ scope: null });
+    expect(nullScope.status).toBe(400);
+    expect(nullScope.body.code).toBe('invalid_scope');
+
+    const nullKey = await request(app)
+      .delete('/workspace/settings?scope=user')
+      .send({ key: null });
+    expect(nullKey.status).toBe(400);
+    expect(nullKey.body.code).toBe('invalid_key');
+
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('does not read targets from the query for set requests', async () => {
+    const { app, persistSetting } = makeApp();
+    const res = await request(app)
+      .post('/workspace/settings?scope=user&key=ui.theme')
+      .send({ value: 'Qwen Dark' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_scope');
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
@@ -566,6 +590,21 @@ describe('DELETE /workspaces/:workspace/settings', () => {
         )
       ).body.code,
     ).toBe('workspace_mismatch');
+
+    // Present-but-null own properties must be refused, not nullish-fallback to
+    // the query — that fallback would have persisted a different target.
+    const nullScope = await request(app)
+      .delete('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
+      .send({ scope: null });
+    expect(nullScope.status).toBe(400);
+    expect(nullScope.body.code).toBe('invalid_scope');
+
+    const nullKey = await request(app)
+      .delete('/workspaces/secondary/settings?scope=workspace')
+      .send({ key: null });
+    expect(nullKey.status).toBe(400);
+    expect(nullKey.body.code).toBe('invalid_key');
+
     expect(persistSetting).not.toHaveBeenCalled();
     expect(invalidateServeFeaturesCache).not.toHaveBeenCalled();
 
@@ -575,6 +614,16 @@ describe('DELETE /workspaces/:workspace/settings', () => {
     );
     expect(untrustedRes.status).toBe(403);
     expect(untrusted.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('does not read targets from the query for qualified set requests', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+    const res = await request(app)
+      .post('/workspaces/secondary/settings?scope=workspace&key=ui.theme')
+      .send({ value: 'Qwen Dark' });
+    expect(res.status).toBe(400);
+    expect(res.body.code).toBe('invalid_scope');
+    expect(persistSetting).not.toHaveBeenCalled();
   });
 
   it('syncs sessionWorkflow, generatedUi, and imageModel on qualified unset', async () => {
