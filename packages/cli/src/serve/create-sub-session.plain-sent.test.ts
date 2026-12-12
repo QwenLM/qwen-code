@@ -47,6 +47,33 @@ describe('plain sent sub-session launches', () => {
         }),
       ]),
     );
+    const signal = new AbortController().signal;
+    const info = {
+      callerSessionId: 'parent-1',
+      taskIds: [res.sessionId],
+      timeoutMs: 0,
+    };
+    const [row] = launcher.listOutgoing('parent-1');
+    expect(row).not.toHaveProperty('result');
+    const list = await launcher.queryOutgoing(
+      { callerSessionId: 'parent-1' },
+      signal,
+    );
+    expect(list).toMatchObject({
+      tasks: [{ taskId: res.sessionId, status: 'completed' }],
+      timedOut: false,
+    });
+    expect(list).not.toHaveProperty('tasks.0.result');
+    await expect(launcher.queryOutgoing(info, signal)).resolves.toMatchObject({
+      tasks: [{ taskId: res.sessionId, status: 'completed', result: 'done' }],
+      timedOut: false,
+    });
+    await expect(
+      launcher.queryOutgoing({ ...info, callerSessionId: 'other' }, signal),
+    ).resolves.toEqual({
+      tasks: [{ taskId: res.sessionId, status: 'unavailable' }],
+      timedOut: false,
+    });
     expect(fake.workspaceEvents).toEqual([
       { type: 'sub_session_task_changed', data: { sessionId: 'parent-1' } },
       { type: 'sub_session_task_changed', data: { sessionId: 'parent-1' } },
@@ -85,6 +112,83 @@ describe('plain sent sub-session launches', () => {
       }),
     );
     expect(fake.notifications).toEqual([]);
+  });
+
+  it('releases only the pending wait on abort and all remaining waits on stop', async () => {
+    const fake = makeFakeBridge({ blockAfterEvents: true });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    vi.useFakeTimers();
+    try {
+      const callerSessionId = 'parent-1';
+      const { sessionId } = await launcher.launch({
+        callerSessionId,
+        prompt: 'work',
+        completion: 'sent',
+      });
+      const info = { callerSessionId, taskIds: [sessionId] };
+      const abort = new AbortController();
+      const signal = new AbortController().signal;
+      const count = vi.getTimerCount();
+      const one = launcher.queryOutgoing(info, abort.signal);
+      const two = launcher.queryOutgoing(info, signal);
+      expect(vi.getTimerCount()).toBe(count + 2);
+      abort.abort();
+      await expect(one).rejects.toMatchObject({ name: 'AbortError' });
+      expect(vi.getTimerCount()).toBe(count + 1);
+      await expect(
+        launcher.queryOutgoing({ ...info, timeoutMs: 0 }, signal),
+      ).resolves.toMatchObject({
+        tasks: [{ status: 'running' }],
+        timedOut: true,
+      });
+      launcher.stop();
+      await expect(two).rejects.toMatchObject({ name: 'AbortError' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      launcher.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds cached results per task and across callers', async () => {
+    const fake = makeFakeBridge({
+      events: (pid) => [chunk('x'.repeat(9000)), turnComplete(pid)],
+    });
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+    });
+    const signal = new AbortController().signal;
+    for (let i = 0; i <= 128; i++) {
+      const callerSessionId = `parent-${i}`;
+      const { sessionId } = await launcher.launch({
+        callerSessionId,
+        prompt: 'work',
+        completion: 'sent',
+      });
+      const read = await launcher.queryOutgoing(
+        { callerSessionId, taskIds: [sessionId] },
+        signal,
+      );
+      expect(read).toMatchObject({
+        tasks: [{ status: 'completed', result: 'x'.repeat(7999) + '…' }],
+      });
+    }
+    expect(launcher.listOutgoing('parent-0')).toHaveLength(1);
+    await expect(
+      launcher.queryOutgoing(
+        { callerSessionId: 'parent-0', taskIds: ['sub-1'] },
+        signal,
+      ),
+    ).resolves.toEqual({
+      tasks: [{ taskId: 'sub-1', status: 'unavailable' }],
+      timedOut: false,
+    });
+    launcher.stop();
   });
 
   it('does not list a scheduled-task run', async () => {

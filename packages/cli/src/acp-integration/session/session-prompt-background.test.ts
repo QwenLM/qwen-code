@@ -3109,6 +3109,67 @@ describe('Session', () => {
       },
     );
 
+    it('returns the per-prompt task id from create', async () => {
+      const spawn = vi.mocked(mockConfig.setSubSessionSpawner).mock.calls[0][0];
+      const result = { sessionId: 'worker', taskId: 'prompt-2' };
+      vi.mocked(mockClient.extMethod).mockResolvedValueOnce(result);
+      await expect(
+        spawn?.({ prompt: 'p', completion: 'sent' }),
+      ).resolves.toEqual(result);
+    });
+
+    it('binds queries to the current caller and aborts without waiting for ACP', async () => {
+      const query = vi.mocked(mockConfig.setSubSessionQuerier).mock.calls[0][0];
+      const controller = new AbortController();
+      const ext = vi.mocked(mockClient.extMethod);
+      ext.mockReturnValueOnce(new Promise(() => {}));
+      const params = {
+        taskIds: ['t'],
+        mode: 'all' as const,
+        timeoutMs: 30000,
+        callerSessionId: 'forged',
+      };
+      const pending = query?.(params, controller.signal);
+      const requestId = ext.mock.lastCall?.[1]?.['requestId'];
+      expect(requestId).toBeTypeOf('string');
+      expect(ext).toHaveBeenLastCalledWith(
+        SERVE_CONTROL_EXT_METHODS.querySubSessions,
+        {
+          ...params,
+          callerSessionId: 'test-session-id',
+          requestId,
+        },
+      );
+      controller.abort();
+      await expect(pending).rejects.toBe(controller.signal.reason);
+      expect(ext).toHaveBeenLastCalledWith(
+        SERVE_CONTROL_EXT_METHODS.cancelSubSessionQuery,
+        {
+          callerSessionId: 'test-session-id',
+          requestId,
+        },
+      );
+    });
+
+    it('registers query tools independently of create and honors their permissions', async () => {
+      mockConfig.getSubSessionQuerier = vi.fn().mockReturnValue(vi.fn());
+      mockConfig.getPermissionManager = vi.fn().mockReturnValue({
+        getToolRegistrationStatus: (name: string) =>
+          name === 'list_sub_sessions' ? 'registered' : 'deferred',
+      });
+      await registerCreateSubSessionTool(mockConfig);
+      expect(mockToolRegistry.registerTool).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'list_sub_sessions' }),
+      );
+      expect(
+        mockToolRegistry.registerPermissionDeferredFactory,
+      ).toHaveBeenCalledWith('wait_sub_sessions', expect.any(Function));
+      expect(mockToolRegistry.revealDeferredTool).not.toHaveBeenCalledWith(
+        'wait_sub_sessions',
+      );
+      expect(mockLlmClient.setTools).toHaveBeenCalledTimes(1);
+    });
+
     it('preserves Todo Stop Guard lineage for a sent sub-session completion', async () => {
       (
         session as unknown as {
@@ -4091,36 +4152,31 @@ describe('Session', () => {
       );
     });
 
-    it('reveals the deferred tool and refreshes the declarations after registering', async () => {
-      // The registration lands after `startChat()` froze the declaration
-      // snapshot, and the tool is deferred — without a reveal + refresh the
-      // model is never offered it for the rest of the session.
+    it('refreshes declarations after registering all three tools without revealing them', async () => {
       mockConfig.getPermissionManager = vi.fn().mockReturnValue(null);
-      mockConfig.getSubSessionSpawner = vi
-        .fn()
-        .mockReturnValue(async () => ({ sessionId: 'sub-1' }));
+      mockConfig.getSubSessionSpawner = vi.fn().mockReturnValue(vi.fn());
+      mockConfig.getSubSessionQuerier = vi.fn().mockReturnValue(vi.fn());
 
       await registerCreateSubSessionTool(mockConfig);
 
-      expect(mockToolRegistry.revealDeferredTool).toHaveBeenCalledWith(
+      for (const name of [
         'create_sub_session',
-      );
-      // The reveal is session-setup state, not ToolSearch discovery: it must
-      // be pinned so a `/clear` re-run re-declares the tool even when the
-      // budget-based startup preload withholds it.
-      expect(mockToolRegistry.pinDeferredToolReveal).toHaveBeenCalledWith(
-        'create_sub_session',
-      );
+        'list_sub_sessions',
+        'wait_sub_sessions',
+      ]) {
+        expect(mockToolRegistry.registerTool).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name,
+            shouldDefer: true,
+            alwaysLoad: false,
+          }),
+        );
+      }
+      expect(mockToolRegistry.revealDeferredTool).not.toHaveBeenCalled();
       expect(mockLlmClient.setTools).toHaveBeenCalledTimes(1);
-      // Order is load-bearing: reveal before the declaration refresh, both
-      // after the registration.
-      const registerOrder =
-        mockToolRegistry.registerTool.mock.invocationCallOrder[0];
-      const revealOrder =
-        mockToolRegistry.revealDeferredTool.mock.invocationCallOrder[0];
-      const setToolsOrder = mockLlmClient.setTools.mock.invocationCallOrder[0];
-      expect(registerOrder).toBeLessThan(revealOrder);
-      expect(revealOrder).toBeLessThan(setToolsOrder);
+      expect(
+        mockToolRegistry.registerTool.mock.invocationCallOrder[2],
+      ).toBeLessThan(mockLlmClient.setTools.mock.invocationCallOrder[0]);
     });
 
     it('skips create_sub_session when no sub-session spawner is wired', async () => {
@@ -4180,9 +4236,7 @@ describe('Session', () => {
       expect(mockToolRegistry.registerTool).toHaveBeenCalledWith(
         expect.objectContaining({ name: 'create_sub_session' }),
       );
-      expect(mockToolRegistry.revealDeferredTool).toHaveBeenCalledWith(
-        'create_sub_session',
-      );
+      expect(mockToolRegistry.revealDeferredTool).not.toHaveBeenCalled();
     });
 
     it('keeps permission-deferred create_sub_session behind ToolSearch', async () => {
@@ -4201,7 +4255,6 @@ describe('Session', () => {
       ).toHaveBeenCalledWith('create_sub_session', expect.any(Function));
       expect(mockToolRegistry.registerTool).not.toHaveBeenCalled();
       expect(mockToolRegistry.revealDeferredTool).not.toHaveBeenCalled();
-      expect(mockToolRegistry.pinDeferredToolReveal).not.toHaveBeenCalled();
       expect(mockLlmClient.setTools).toHaveBeenCalledTimes(1);
     });
 

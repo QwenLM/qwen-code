@@ -242,6 +242,12 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   create_sub_session: 'create_sub_session',
   CreateSubSession: 'create_sub_session',
   CreateSubSessionTool: 'create_sub_session',
+  list_sub_sessions: 'list_sub_sessions',
+  ListSubSessions: 'list_sub_sessions',
+  ListSubSessionsTool: 'list_sub_sessions',
+  wait_sub_sessions: 'wait_sub_sessions',
+  WaitSubSessions: 'wait_sub_sessions',
+  WaitSubSessionsTool: 'wait_sub_sessions',
 
   // List Agents tool
   list_agents: 'list_agents',

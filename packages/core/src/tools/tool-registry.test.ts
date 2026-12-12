@@ -1352,32 +1352,30 @@ describe('ToolRegistry', () => {
       expect(declared(registry)).toContain('web_fetch');
     });
 
-    it('pinned reveal survives clearRevealedDeferredTools, discovered reveals do not', () => {
+    it('keeps sub-session schemas on demand at startup and after /clear', () => {
       const registry = registryFor();
-      register(registry, deferred('daemon-setup'), deferred('discovered'));
-      registry.revealDeferredTool('daemon-setup');
-      registry.pinDeferredToolReveal('daemon-setup');
-      registry.revealDeferredTool('discovered');
+      const names = [
+        'create_sub_session',
+        'list_sub_sessions',
+        'wait_sub_sessions',
+      ];
+      register(
+        registry,
+        deferred('ordinary'),
+        ...names.map((n) => deferred(n)),
+      );
 
+      expect(registry.preloadDeferredToolsWithinBudget(1_000_000)).toBe(1);
+      expect(declared(registry)).toEqual(['ordinary']);
+      expect(registry.getDeferredToolSummary().map((t) => t.name)).toEqual(
+        expect.arrayContaining(names),
+      );
+
+      for (const name of names) registry.revealDeferredTool(name);
+      expect(declared(registry)).toEqual(expect.arrayContaining(names));
       registry.clearRevealedDeferredTools();
-
-      // A transient reveal is dropped by the reset...
-      expect(registry.isDeferredToolRevealed('discovered')).toBe(false);
-      expect(declared(registry)).not.toContain('discovered');
-      // ...but the pinned session-setup reveal survives it, so the fresh
-      // session's declaration list still offers the tool (a `/clear` whose
-      // budget-based preload withholds it would otherwise strand it).
-      expect(registry.isDeferredToolRevealed('daemon-setup')).toBe(true);
-      expect(declared(registry)).toContain('daemon-setup');
-    });
-
-    it('pin for an unregistered tool reveals nothing on clear', () => {
-      const registry = registryFor();
-      registry.pinDeferredToolReveal('ghost');
-
-      registry.clearRevealedDeferredTools();
-
-      expect(registry.isDeferredToolRevealed('ghost')).toBe(false);
+      expect(registry.preloadDeferredToolsWithinBudget(1_000_000)).toBe(1);
+      expect(declared(registry)).toEqual(['ordinary']);
     });
   });
 

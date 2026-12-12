@@ -216,6 +216,7 @@ describe('Session.pendingWorktreeNotice', () => {
         setApprovalRequestCallback: vi.fn(),
       }),
       setSubSessionSpawner: vi.fn(),
+      setSubSessionQuerier: vi.fn(),
       getSubSessionSpawner: vi.fn(),
       getGoalProposalHostSupported: vi.fn().mockReturnValue(false),
       // The Session constructor and Session.prompt both reach for the
