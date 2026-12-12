@@ -33,23 +33,37 @@ beforeEach(() => {
         capabilities: { workspaceBinding: true },
         data: [{ workspaceId: 'project', displayName: 'My project' }],
       });
+    const current = {
+      sessionId: 'current',
+      status: 'active',
+      title: 'Current task',
+      workspace: { workspaceId: 'project', cwdRelative: '.' },
+      createdAt: 1700000000000,
+      updatedAt: 1700000000000,
+      lastSequence: 0,
+      capabilities: { rename: true },
+    };
+    if (url.endsWith('/sessions/get'))
+      return Response.json({ ...current, title: 'Selected detail' });
+    if (url.endsWith('/transcript/query'))
+      return Response.json({
+        items: [],
+        events: [],
+        coveredSequence: 0,
+        hasMore: false,
+      });
     if (!url.endsWith('/sessions/query')) throw new Error(url);
     const request = JSON.parse(String(init.body));
     queries.push(request);
     const archived = request.archiveState === 'archived';
+    const session = archived
+      ? { ...current, sessionId: 'old', status: 'archived', title: 'Old task' }
+      : current;
     return Response.json({
-      data: [
-        {
-          sessionId: archived ? 'old' : 'current',
-          status: archived ? 'archived' : 'active',
-          title: archived ? 'Old task' : 'Current task',
-          workspace: { workspaceId: 'project', cwdRelative: '.' },
-          createdAt: 1700000000000,
-          updatedAt: 1700000000000,
-          lastSequence: 0,
-          capabilities: { rename: true },
-        },
-      ],
+      data:
+        request.titleQuery && !session.title.includes(request.titleQuery)
+          ? []
+          : [session],
       hasMore: false,
     });
   });
@@ -217,6 +231,70 @@ it('does not reopen a dismissed touch sheet after a desktop round trip', async (
     ),
   ).not.toBeNull();
   expect(host.querySelector(sheet)).toBeNull();
+});
+
+it('closes the drawer and releases the conversation on session selection', async () => {
+  vi.stubGlobal('innerWidth', 390);
+  const url = location.href;
+  try {
+    await boot();
+    const trigger = host.querySelector<HTMLButtonElement>(
+      'button[aria-controls][aria-expanded="false"]',
+    )!;
+    await act(async () => trigger.click());
+    expect(trigger.parentElement?.inert).toBe(true);
+    const row = host.querySelector<HTMLElement>(
+      'aside [data-managed-session-id="current"]',
+    )!;
+    await act(async () => row.click());
+    expect(new URL(location.href).searchParams.get('managedSession')).toBe(
+      'current',
+    );
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.parentElement?.inert).toBe(false);
+    expect(trigger.parentElement?.contains(document.activeElement)).toBe(true);
+  } finally {
+    history.replaceState(null, '', url);
+  }
+});
+
+it('keeps the selected detail out of nonmatching gateway search results', async () => {
+  const url = location.href;
+  try {
+    await boot();
+    await act(async () =>
+      host
+        .querySelector<HTMLElement>(
+          'aside [data-managed-session-id="current"]',
+        )!
+        .click(),
+    );
+    expect(
+      host.querySelector('aside [data-managed-session-id="current"]')
+        ?.textContent,
+    ).toContain('Selected detail');
+    await act(async () =>
+      host
+        .querySelector<HTMLButtonElement>(
+          'aside [aria-label="Search session titles"]',
+        )!
+        .click(),
+    );
+    const dialog = host.querySelector('[data-web-shell-dialog]')!;
+    const input = dialog.querySelector('input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'Unrelated');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(queries.at(-1)?.titleQuery).toBe('Unrelated');
+    expect(dialog.textContent).toContain('No sessions found');
+    expect(dialog.querySelector('[data-managed-session-id]')).toBeNull();
+  } finally {
+    history.replaceState(null, '', url);
+  }
 });
 
 it('leaves a directly embedded shell on its original inline navigation', async () => {

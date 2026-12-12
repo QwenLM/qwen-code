@@ -124,6 +124,18 @@ async function renderLayout(
   return props;
 }
 
+it('clears a non-empty archive query on Escape', async () => {
+  const props = await renderLayout({ searchQuery: 'archived project' });
+  const search = container.querySelector('input')!;
+  expect(search.value).toBe('archived project');
+  await act(async () => {
+    search.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+  });
+  expect(props.onSearchQueryChange).toHaveBeenCalledWith('');
+});
+
 it('renders generic rows, group counts and content slots', async () => {
   await renderLayout({
     managedContent: <div data-testid="managed-slot" />,
