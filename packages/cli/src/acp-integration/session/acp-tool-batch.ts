@@ -662,6 +662,29 @@ export async function runAcpToolBatch(
   };
 
   const results = new Map<ToolCallRequestInfo, AgentLoopToolResult>();
+  const recordWithoutContext = (
+    { request, executionRequest, response, status }: AgentLoopToolResult,
+    responseParts: Part[],
+  ) => {
+    const provenance = goalToolResultProvenance(
+      executionRequest,
+      responseParts,
+    );
+    config.getChatRecordingService()?.recordToolResult(
+      responseParts,
+      {
+        callId: request.callId,
+        status,
+        resultDisplay: response.resultDisplay,
+        persistedOutputFiles: response.persistedOutputFiles,
+        artifacts: response.artifacts,
+        error: response.error,
+        errorType: response.errorType,
+        executionStatus: response.executionStatus,
+      },
+      ...(provenance ? ([provenance] as const) : ([] as const)),
+    );
+  };
   try {
     const batch = await options.loop.runBatch({
       ...options.duplicates,
@@ -822,19 +845,52 @@ export async function runAcpToolBatch(
     }
     await emissions;
     const preserved = preservedQuestionCallIds([...results.values()]);
-    for (const response of batch.responses ?? []) {
-      if (!preserved?.has(response.callId)) response.record?.();
-    }
+    const ordered = options.requests.flatMap(
+      (request) => results.get(request) ?? [],
+    );
+    const responses = batch.responses ?? [];
+    // A turn aborted while the client was told about the results keeps the
+    // output but not the PreToolUse context.
+    const withoutContext =
+      signal.aborted &&
+      ordered.length === responses.length &&
+      ordered.some(({ response }) => response.responsePartsWithoutHookContext)
+        ? enforceFunctionResponseBudget(
+            ordered.map(({ response, executionRequest }, index) => ({
+              callId: response.callId,
+              toolName: executionRequest.name,
+              responseParts:
+                response.responsePartsWithoutHookContext ??
+                responses[index].parts,
+              persistedOutputFiles: response.persistedOutputFiles,
+              artifacts: response.artifacts,
+            })),
+            config.getToolOutputBatchBudget?.() ?? Number.POSITIVE_INFINITY,
+            false,
+            false,
+          )
+        : undefined;
+    responses.forEach(({ callId, record }, index) => {
+      if (preserved?.has(callId)) return;
+      if (withoutContext) {
+        recordWithoutContext(
+          ordered[index],
+          withoutContext[index].responseParts,
+        );
+      } else {
+        record?.();
+      }
+    });
     return {
-      parts: batch.parts,
+      parts: withoutContext
+        ? withoutContext.flatMap(({ responseParts }) => responseParts)
+        : batch.parts,
       stop: batch.stop,
       ...(batch.hookStopReason !== undefined
         ? { hookStopReason: batch.hookStopReason }
         : {}),
       stopAfterPermissionCancel,
-      results: options.requests.flatMap(
-        (request) => results.get(request) ?? [],
-      ),
+      results: ordered,
     };
   } finally {
     closed = true;
@@ -925,8 +981,9 @@ export function startAcpSharedLoopRound(options: {
     config: options.config,
     signal: options.signal,
     // Cancellation intent must settle before ACP decides whether an
-    // interrupted question batch belongs in the durable transcript.
-    deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
+    // interrupted question batch belongs in the durable transcript, and a
+    // turn cancelled while the client is notified records no hook context.
+    deferRecording: true,
     useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
     streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
     // The next prompt waits for this one, so a cancelled batch's

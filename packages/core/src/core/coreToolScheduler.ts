@@ -1561,6 +1561,7 @@ function appendHookContexts(
       response: {
         ...call.response,
         responseParts,
+        responsePartsWithoutHookContext: call.response.responseParts,
         contentLength:
           call.response.contentLength !== undefined
             ? call.response.contentLength +

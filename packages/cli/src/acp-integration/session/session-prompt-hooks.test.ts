@@ -3265,7 +3265,6 @@ describe('Session', () => {
         ] as const)(
           'drops PreToolUse context when the turn is cancelled while notifying %s',
           async (_label, decision, updateStatus, recordedStatus) => {
-            pinLegacyLoop();
             const execute = vi.fn().mockResolvedValue({
               llmContent: 'done',
               returnDisplay: 'done',

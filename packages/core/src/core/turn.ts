@@ -278,6 +278,12 @@ export interface ToolCallResponseInfo {
   projectCodeModeResult?: ProjectCodeModeResult;
   callId: string;
   responseParts: Part[];
+  /**
+   * `responseParts` before the call's hook context was appended and the
+   * batch budget applied. Set only when context was appended, for a surface
+   * that must drop it if its turn is aborted before the result is recorded.
+   */
+  responsePartsWithoutHookContext?: Part[];
   resultDisplay: ToolResultDisplay | undefined;
   error: Error | undefined;
   errorType: ToolErrorType | undefined;
