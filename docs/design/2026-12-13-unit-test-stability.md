@@ -4,17 +4,17 @@
 
 ## Evidence
 
-The [three-run sample](2026-12-12-linux-unit-sharding.md) puts the real QuickJS runtime suite at 245 seconds of median JUnit time. One worker used to own the whole file. In [#13384](https://github.com/QwenLM/qwen-code/issues/13384), [a CLI run](https://github.com/QwenLM/qwen-code/actions/runs/44983442381/job/137090774022) reported 23,448 passing tests and a worker timeout calling `onTaskUpdate`. Repeating the same workload still failed. These observations identify scheduling and retry risks. They do not establish a wall-time saving or a single root cause.
+The [three-run sample](2026-12-12-linux-unit-sharding.md) puts median JUnit time at 245 seconds for the QuickJS runtime suite and 144 seconds for middleware dispatch. One worker used to own each file. In [#13384](https://github.com/QwenLM/qwen-code/issues/13384), [a CLI run](https://github.com/QwenLM/qwen-code/actions/runs/44983442381/job/137090774022) reported 23,448 passing tests and a worker timeout calling `onTaskUpdate`. Repeating the same workload still failed. These observations identify scheduling and retry risks. They do not establish a wall-time saving or a single root cause.
 
 ## Decisions
 
-Separate model requests and host services (store, environment, settings and telemetry) from the remaining runtime tests. All three files register the same disposal hook with separate runtime and log arrays. Keep real workers, test bodies, per-file isolation and the existing per-test retry policy. Disabling isolation could share mocks, timers and process state across files.
+Separate model requests and host services (store, environment, settings and telemetry) from the remaining runtime tests. Split middleware failure recovery and timeout cases from registration and API checks. Each file owns its runtime and log arrays and retains the original disposal hook. Keep real workers, test bodies, per-file isolation and the existing per-test retry policy. Disabling isolation could share mocks, timers and process state across files.
 
 On ECS the Linux main lane normally caps Vitest at four workers and the side lane at two. Keep those first attempts. For each workspace or scripts suite with an all-passing report and only worker RPC timeouts, retry alone at half its lane's cap, rounded down to at least one. This reduces competing worker updates but may lengthen the retry. Each extra attempt needs the same evidence from its immediate predecessor. A recovered suite stops, and a different error stays fatal even when another suite can retry. The 55-minute step limit still applies.
 
 ## Verification and rollback
 
-Compare the moved groups and hooks with the original and check that all three files are collected. Use a stub npm to exercise both lanes, repeated timeouts and a later ordinary failure. Compare slower-shard duration, RPC incidents and retry minutes on comparable full PR runs. Refresh the [weights](2026-12-12-linux-unit-sharding.md#refreshing-the-weights) only with three complete successful ECS PR samples covering the new files. Until then the original path retains its historical weight and new paths start unweighted. Set `QWEN_CI_RPC_RETRY=off` to stop suite retries immediately. Recombine the suites if extra file startup outweighs parallelism.
+Compare the moved groups and hooks with the original and check that all five files are collected. Use a stub npm to exercise both lanes, repeated timeouts and a later ordinary failure. Compare slower-shard duration, RPC incidents and retry minutes on comparable full PR runs. Refresh the [weights](2026-12-12-linux-unit-sharding.md#refreshing-the-weights) only with three complete successful ECS PR samples covering the new files. Until then the original paths retain their historical weights and new paths start unweighted. Set `QWEN_CI_RPC_RETRY=off` to stop suite retries immediately. Recombine the suites if extra file startup outweighs parallelism.
 
 ## Weekly report and merge queue
 
