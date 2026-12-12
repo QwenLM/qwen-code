@@ -47,7 +47,6 @@ import {
   parseQwenAgentMessageMeta,
   QWEN_AGENT_MESSAGE_META_KEY,
   rebuildDaemonTranscriptBlockIndex,
-  type CreateSessionRequest,
   type CreateStandaloneSessionOptions,
   type DaemonEvent,
   type DaemonSessionContextStatus,
@@ -63,6 +62,10 @@ import {
   type RestoreStandaloneSessionRequest,
 } from '@qwen-code/sdk/daemon';
 import { createAcceptedPermissionTracker } from './accepted-permissions.js';
+import {
+  buildDetachedSessionCreateRequest,
+  type DetachedCreateSessionOverrides,
+} from './session-create-requests.js';
 import {
   bindSessionEventStream,
   clearSessionEventStream,
@@ -5893,14 +5896,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
         }),
         createDetachedSession: (
           workspaceCwd?: string,
-          overrides?: Pick<
-            CreateSessionRequest,
-            | 'approvalMode'
-            | 'sourceType'
-            | 'worktree'
-            | 'branch'
-            | 'startupConfig'
-          >,
+          overrides?: DetachedCreateSessionOverrides,
         ) => {
           const client =
             workspaceClientRef.current ??
@@ -5908,29 +5904,13 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               baseUrl: resolvedBaseUrl!,
               token: resolvedToken,
             });
-          const request = {
-            ...createSessionRequestRef.current,
-            sessionScope: 'thread' as const,
-            workspaceCwd:
-              workspaceCwd ??
+          const request = buildDetachedSessionCreateRequest(
+            createSessionRequestRef.current,
+            workspaceCwd ??
               activeWorkspaceCwdRef.current ??
               sessionRef.current?.workspaceCwd,
-            ...(overrides?.approvalMode !== undefined
-              ? { approvalMode: overrides.approvalMode }
-              : {}),
-            ...(overrides?.sourceType !== undefined
-              ? { sourceType: overrides.sourceType }
-              : {}),
-            ...(overrides?.worktree !== undefined
-              ? { worktree: overrides.worktree }
-              : {}),
-            ...(overrides?.branch !== undefined
-              ? { branch: overrides.branch }
-              : {}),
-            ...(overrides?.startupConfig
-              ? { startupConfig: overrides.startupConfig }
-              : {}),
-          };
+            overrides,
+          );
           const requestClientId = clientId
             ? clientIdRef.current
             : getStableClientId(undefined);

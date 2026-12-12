@@ -2527,10 +2527,11 @@ describe('App session callbacks', () => {
     );
     expect(picker?.getAttribute('data-current-model-id')).toBe('secondary-vl');
     await act(async () => picker?.click());
+    // Command-launched (unscoped) vision picker offers the session's ACP models.
     expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
       'workspace',
       'visionModel',
-      'fast-model-x',
+      'qwen',
     );
 
     testState.prompt = '/settings';

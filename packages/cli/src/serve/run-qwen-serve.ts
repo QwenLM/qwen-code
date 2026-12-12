@@ -171,11 +171,8 @@ import {
   PermissionAuditRing,
 } from './permission-audit.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
-import {
-  initDaemonLogger,
-  resolveDaemonLogBaseDir,
-  type DaemonLogger,
-} from './daemon-logger.js';
+import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
+import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
@@ -287,9 +284,11 @@ import {
 import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
+  aggregateManagedChildResources,
   buildDaemonPerfSnapshot,
   createDaemonPerfCounters,
   DaemonMetricsRing,
+  dedupeManagedRuntimesByBridge,
 } from './daemon-metrics-ring.js';
 import { DaemonInFlightTracker } from './server/in-flight-tracker.js';
 import { computeCpuPercent } from '@qwen-code/serve/support/runtime/cpu-percent.js';
@@ -1947,33 +1946,6 @@ function loadLiveDiscoveryRuntime(): Promise<LiveDiscoveryRuntime> {
   return liveDiscoveryRuntimePromise;
 }
 
-async function resolveDaemonLogBaseDirForRun(input: {
-  deps: RunQwenServeDeps;
-  bootSettings: ServeFastPathSettings | undefined;
-  boundWorkspace: string;
-}): Promise<string> {
-  if (input.deps.daemonLogBaseDir) {
-    return input.deps.daemonLogBaseDir;
-  }
-  if (input.deps.bootSettings === undefined) {
-    const core = await loadCoreRuntime();
-    if (core.Storage.getRuntimeBaseDir() !== core.Storage.getGlobalQwenDir()) {
-      return core.Storage.getGlobalDebugDir();
-    }
-  }
-  if (input.bootSettings?.advanced?.runtimeOutputDir !== undefined) {
-    return resolveDaemonLogBaseDir(
-      input.bootSettings.advanced.runtimeOutputDir,
-      input.boundWorkspace,
-    );
-  }
-  if (input.deps.bootSettings !== undefined) {
-    return resolveDaemonLogBaseDir(undefined, input.boundWorkspace);
-  }
-  const core = await loadCoreRuntime();
-  return core.Storage.getGlobalDebugDir();
-}
-
 let settingsRuntimePromise:
   | Promise<{
       settings: SettingsRuntime;
@@ -2070,6 +2042,7 @@ async function loadServeRuntimeModules() {
     getWorkspaceRuntimeCoordinatorIfSupported:
       workspaceRuntimeCoordinatorModule.getWorkspaceRuntimeCoordinatorIfSupported,
     createPromptLedgerSink: promptLedgerModule.createPromptLedgerSink,
+    bindBridgePromptLedger: promptLedgerModule.bindBridgePromptLedger,
     createPairedExecutionEngines:
       sessionExecutionEngineSelectorModule.createPairedExecutionEngines,
     createManagedExecutionEngine:
@@ -3953,11 +3926,10 @@ async function runQwenServeImpl(
   );
   // Init daemon logger early so all subsequent lifecycle events
   // (bridge spawn diagnostics, shutdown errors) are captured to file.
-  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun({
-    deps,
-    bootSettings,
-    boundWorkspace,
-  });
+  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun(
+    { deps, bootSettings, boundWorkspace },
+    loadCoreRuntime,
+  );
   const daemonLog: DaemonLogger = await initDaemonLogger({
     boundWorkspace,
     baseDir: daemonLogBaseDir,
@@ -6289,6 +6261,12 @@ async function runQwenServeImpl(
             () => guard.assertOpen(),
           );
         });
+    const primaryPromptLedger = deps.bridge
+      ? undefined
+      : runtime.createPromptLedgerSink(
+          boundWorkspace,
+          primarySessionRuntimeBaseDir,
+        );
     const bridge =
       deps.bridge ??
       runtime.createAcpSessionBridge({
@@ -6390,10 +6368,7 @@ async function runQwenServeImpl(
         acquireMcpAuthentication,
         // Prompt terminal ledger: persisted beside the transcript so a
         // restarted daemon can reconcile dangling prompts on cold load.
-        promptLedger: runtime.createPromptLedgerSink(
-          boundWorkspace,
-          primarySessionRuntimeBaseDir,
-        ),
+        promptLedger: primaryPromptLedger,
         sessionShellCommandEnabled,
         childEnvOverrides,
         ...(opts.experimentalPairedEngines
@@ -6436,6 +6411,7 @@ async function runQwenServeImpl(
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
           isWorkspaceTrusted: () => trustedWorkspace,
           sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           primaryGenerationGuard,
@@ -6443,6 +6419,7 @@ async function runQwenServeImpl(
         ),
       });
     if (!deps.bridge) {
+      runtime.bindBridgePromptLedger(bridge, primaryPromptLedger);
       bridgeRef = bridge;
       internalRuntimeBridgesForCleanup.push(bridge);
     }
@@ -6948,6 +6925,10 @@ async function runQwenServeImpl(
         workspaceInput.cwd,
         secondaryEnv.sessionRuntimeBaseDir,
       );
+      const secondaryPromptLedger = runtime.createPromptLedgerSink(
+        workspaceInput.cwd,
+        secondaryEnv.sessionRuntimeBaseDir,
+      );
       const secondaryBridge = runtime.createAcpSessionBridge({
         isWorkflowModeWriteAllowed: createRuntimeWorkflowOwnerCheck(
           workspaceInput.cwd,
@@ -7044,10 +7025,7 @@ async function runQwenServeImpl(
         boundWorkspace: workspaceInput.cwd,
         runtimeEpochSource: runtimeEpochSourceFor(workspaceInput.cwd),
         acquireMcpAuthentication,
-        promptLedger: runtime.createPromptLedgerSink(
-          workspaceInput.cwd,
-          secondaryEnv.sessionRuntimeBaseDir,
-        ),
+        promptLedger: secondaryPromptLedger,
         sessionShellCommandEnabled,
         childEnvOverrides,
         ...(opts.experimentalPairedEngines
@@ -7091,12 +7069,14 @@ async function runQwenServeImpl(
           fsFactory: secondaryBridgeFsFactory,
           isWorkspaceTrusted: () => secondaryTrusted,
           sessionRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           secondaryGenerationGuard,
           () => secondaryTrusted,
         ),
       });
+      runtime.bindBridgePromptLedger(secondaryBridge, secondaryPromptLedger);
       secondaryBridgeRef = secondaryBridge;
       runtimeBridges.push(secondaryBridge);
       internalRuntimeBridgesForCleanup.push(secondaryBridge);
@@ -7376,28 +7356,25 @@ async function runQwenServeImpl(
         // and kick an async refresh for the next tick, keeping the sampler
         // sync. Optional-chained: an injected bridge (RunQwenServeDeps.bridge)
         // built against the older contract may not implement these hooks.
-        const primaryEntry = workspaceRegistry.primaryEntry;
-        const primaryRuntimeBridge =
-          primaryEntry.state === 'active'
-            ? primaryEntry.current?.runtime.bridge
-            : undefined;
-        // The ring's `childRssBytes` gauge stays the PRIMARY workspace's
-        // reading — its published meaning is "ACP child process RSS", which on
-        // a paired Bridge is the sum of its engines' children. The aggregate
-        // across every workspace is reported separately, under
-        // `runtime.memory.children` in daemon status.
-        const child = primaryRuntimeBridge?.getChildResourceSnapshot?.();
+        // Aggregate across EVERY managed workspace runtime using the same
+        // deduplicated `listManaged()` process-holding set as
+        // `runtime.memory.children`, so work running in non-primary workspaces
+        // is reflected on the daemon metrics charts instead of reading 0.
+        const managedRuntimes = dedupeManagedRuntimesByBridge(
+          workspaceRegistry.listManaged(),
+        );
+        const child = aggregateManagedChildResources(managedRuntimes);
         // Only poll the child's resources when someone is watching: the
         // staleness guard already drops the reading to 0 when idle, so gating
         // avoids a 5s RPC round-trip (pipe + child CPU) for a chart nobody has
         // open.
         if (runtime.getActiveSseCount() > 0 || (acp?.wsStreams ?? 0) > 0) {
           // Refresh EVERY managed workspace, not just the primary: the caches
-          // this warms are what `runtime.memory.children` sums, and a child
-          // nobody refreshed reads as unmeasured there. No `isChannelLive`
-          // filter is needed — `refreshChildResource` already no-ops without a
-          // live channel and is single-flight per child.
-          for (const managed of workspaceRegistry.listManaged()) {
+          // this warms feed both `runtime.memory.children` and this metrics
+          // ring. No `isChannelLive` filter is needed — `refreshChildResource`
+          // already no-ops without a live channel and is single-flight per
+          // child.
+          for (const managed of managedRuntimes) {
             // The shipped bridge's `refreshChildResource` never rejects: it
             // catches the RPC failure itself, keeps the last good cache, and
             // tees the reason to the serve debug log — which is why this
@@ -7443,8 +7420,8 @@ async function runQwenServeImpl(
           wsConnections: acp?.wsStreams ?? 0,
           acpConnections: acp?.connectionCount ?? 0,
           rateLimitRejected,
-          childCpuPercent: child?.cpuPercent ?? 0,
-          childRssBytes: child?.rssBytes ?? 0,
+          childCpuPercent: child.childCpuPercent,
+          childRssBytes: child.childRssBytes,
         });
       } catch (err) {
         // A gauge getter threw (e.g. process.memoryUsage() in a restricted
@@ -8011,6 +7988,10 @@ async function runQwenServeImpl(
         resolveWorkspace: subSessionWorkspaces.resolve,
         isTrusted: (bridge) => subSessionWorkspaces.isTrusted(cwd, bridge),
       });
+      const wsPromptLedger =
+        provenance === 'live-conversation'
+          ? undefined
+          : runtime.createPromptLedgerSink(cwd, wsEnv.sessionRuntimeBaseDir);
       let wsBridge: ReturnType<typeof runtime.createAcpSessionBridge>;
       try {
         const wsAttachmentsRoots = sessionAttachmentsRoots(
@@ -8108,14 +8089,7 @@ async function runQwenServeImpl(
           acquireMcpAuthentication,
           // Live-conversation workspaces keep transcripts outside the
           // runtime storage layout, so no ledger sink is wired there.
-          ...(provenance === 'live-conversation'
-            ? {}
-            : {
-                promptLedger: runtime.createPromptLedgerSink(
-                  cwd,
-                  wsEnv.sessionRuntimeBaseDir,
-                ),
-              }),
+          ...(wsPromptLedger ? { promptLedger: wsPromptLedger } : {}),
           sessionShellCommandEnabled,
           // Only the Conversations runtime's children carry the private
           // provenance marker; every other workspace keeps the shared
@@ -8175,6 +8149,7 @@ async function runQwenServeImpl(
             fsFactory: wsFsFactory,
             isWorkspaceTrusted: () => trusted,
             sessionRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
+            daemonLog,
           }),
           persistApprovalMode: createPersistApprovalMode(
             generationGuard,
@@ -8185,6 +8160,7 @@ async function runQwenServeImpl(
         wsSubSessionLauncher.stop();
         throw err;
       }
+      runtime.bindBridgePromptLedger(wsBridge, wsPromptLedger);
       wsBridgeRef = wsBridge;
       const enableWorkspaceModelPreferences =
         workspaceModelPreferences && provenance !== 'live-conversation';
