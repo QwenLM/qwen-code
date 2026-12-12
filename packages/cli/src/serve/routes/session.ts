@@ -738,22 +738,24 @@ function isSessionNotFoundError(error: unknown): boolean {
 }
 
 /**
- * Both ceilings the unpaged attempt can hit are clearable by one bounded page:
- * the all-replay cap (`transcript_too_large`, dimension `replay`) and the unpaged
- * envelope's own byte/update budget, which the agent reports as
- * `transcript_page_too_large` carrying `reason` and no dimension. This predicate
- * is only consulted for that first attempt, so a page-cap rejection here is the
- * envelope rather than a page that is itself too big. Every other failure must
- * surface unchanged.
+ * The ceilings one bounded page can clear: the all-replay cap
+ * (`transcript_too_large`, dimension `replay`) and the unpaged envelope's own
+ * byte/update budget, which the agent reports as `transcript_page_too_large`
+ * carrying `reason` and no dimension. The same kind without a `reason` is the
+ * per-line size cap hit while building the index, which a bounded page rebuilds
+ * and therefore cannot clear. Every other failure must surface unchanged.
  */
 function isOversizedReplayRejection(error: unknown): boolean {
   const data = (error as { data?: unknown } | null | undefined)?.data;
   if (typeof data !== 'object' || data === null) return false;
-  const { errorKind, dimension } = data as {
+  const { errorKind, dimension, reason } = data as {
     errorKind?: unknown;
     dimension?: unknown;
+    reason?: unknown;
   };
-  if (errorKind === 'transcript_page_too_large') return true;
+  if (errorKind === 'transcript_page_too_large') {
+    return reason === 'bytes' || reason === 'updates';
+  }
   return errorKind === 'transcript_too_large' && dimension === 'replay';
 }
 
@@ -12881,6 +12883,15 @@ export function registerSessionRoutes(
             const outcome = await restoreFor(undefined).catch(
               (error: unknown) => {
                 if (!isOversizedReplayRejection(error)) throw error;
+                daemonLog?.info(
+                  'restart recovery retrying with a bounded page',
+                  {
+                    route,
+                    workspaceId: entry.workspaceId,
+                    sessionId: requested.sessionId,
+                    historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+                  },
+                );
                 return restoreFor(SESSION_TRANSCRIPT_DEFAULT_LIMIT);
               },
             );

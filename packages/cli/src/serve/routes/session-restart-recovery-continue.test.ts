@@ -1601,14 +1601,36 @@ describe('POST /sessions/recovery/continue', () => {
       expect(restoreMocks.restoreSessionCore.mock.calls[1]![0]).toMatchObject({
         historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
       });
+      expect(fixture.daemonLog.info).toHaveBeenCalledWith(
+        'restart recovery retrying with a bounded page',
+        {
+          route: 'POST /sessions/recovery/continue',
+          workspaceId: fixture.runtime.workspaceId,
+          sessionId: fixture.sessionId,
+          historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+        },
+      );
     }
   });
 
   it('does not retry a rejection the bounded page cannot clear', async () => {
-    for (const data of [
+    for (const rejection of [
       // A snapshot-dimension rejection is not the all-replay ceiling.
-      { errorKind: 'transcript_too_large', dimension: 'snapshot' },
-      { errorKind: 'session_not_found' },
+      {
+        code: -32011,
+        data: { errorKind: 'transcript_too_large', dimension: 'snapshot' },
+      },
+      { code: -32011, data: { errorKind: 'session_not_found' } },
+      // The per-line size cap reports the page kind with no reason. A bounded
+      // page rebuilds the same index, so retrying only doubles the cold load.
+      {
+        code: -32012,
+        data: {
+          errorKind: 'transcript_page_too_large',
+          pageBytes: 40_000_000,
+          maxBytes: 33_554_432,
+        },
+      },
     ]) {
       const fixture = makeFixture();
       fixture.seed([inFlight('p1', Date.now())]);
@@ -1618,9 +1640,9 @@ describe('POST /sessions/recovery/continue', () => {
         session: { sessionId: 'restored', clientId: 'batch-client' },
       });
       restoreMocks.restoreSessionCore.mockRejectedValueOnce({
-        code: -32011,
+        code: rejection.code,
         message: 'load rejected',
-        data: { ...data, sessionId: fixture.sessionId },
+        data: { ...rejection.data, sessionId: fixture.sessionId },
       });
 
       const response = await request(fixture.app)
@@ -1632,6 +1654,7 @@ describe('POST /sessions/recovery/continue', () => {
         code: 'continue_failed',
       });
       expect(restoreMocks.restoreSessionCore).toHaveBeenCalledOnce();
+      expect(fixture.daemonLog.info).not.toHaveBeenCalled();
     }
   });
 

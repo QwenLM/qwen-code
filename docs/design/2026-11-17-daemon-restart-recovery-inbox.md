@@ -354,10 +354,12 @@ whose cleanup has not settled — and carries the same `reason` discriminator as
 the single-session mappers, `retryable: true`, and `retryAfterSeconds`. The
 single-session `409` sends that hint as a `Retry-After` header and also carries
 `activeAction`/`requestedAction`; the batch member puts the hint inline because
-one response covers many sessions. A pending caller-supplied-id create is
-answered earlier by the shared admission layer as `session_id_conflict`; the
-batch member carries no conflict discriminator to tell that pending case from
-the `live` and `persisted` conflicts. `retryable` is set only on
+one response covers many sessions. On this route `session_id_conflict` is always
+a pending caller-supplied-id create, answered by the shared admission layer
+before the restore core's fence, and it clears once the create finishes — retry
+the member then. A live owner in another runtime is reported as
+`session_workspace_conflict`, and a concurrent same-id restore is the
+`restore_in_progress` fence above, not a conflict. `retryable` is set only on
 `restore_in_progress`, so a client must not gate its retry loop on that field
 alone.
 
