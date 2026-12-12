@@ -7529,6 +7529,19 @@ export function WebShellSidebar({
           onKeyDown={(event) => {
             if (event.key === 'Enter') {
               openRow();
+            } else if (
+              event.key === 'F2' &&
+              !event.ctrlKey &&
+              !event.metaKey &&
+              !event.altKey &&
+              event.target === event.currentTarget &&
+              !recent &&
+              showRename &&
+              !busy
+            ) {
+              event.preventDefault();
+              if (standalone) standalone.onRename();
+              else startRename(session);
             }
           }}
         >
