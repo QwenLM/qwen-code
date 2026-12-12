@@ -75,7 +75,7 @@ describe('pending-forget delete retry', () => {
     };
     const app = express();
     app.use(express.json());
-    registerWorkspaceManagementRoutes(app, {
+    const handle = registerWorkspaceManagementRoutes(app, {
       workspaceRegistry: registry,
       workspaceRegistrationStore: store,
       runtimeRemoval,
@@ -86,6 +86,7 @@ describe('pending-forget delete retry', () => {
       `/workspace-registrations/${id}`,
     );
     expect(forgotten.status).toBe(200);
+    expect(handle.hasPendingForgetClaims?.()).toBe(true);
 
     const writeAfterForget = vi
       .spyOn(claims, 'persistRemovedWorkspaceRetentionClaims')
@@ -97,6 +98,7 @@ describe('pending-forget delete retry', () => {
       .send({ force: false });
     expect(failed.status).toBe(500);
     expect(failed.body.code).toBe('workspace_runtime_removal_failed');
+    expect(handle.hasPendingForgetClaims?.()).toBe(true);
     expect(
       registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
     ).toBe('active');
@@ -106,6 +108,7 @@ describe('pending-forget delete retry', () => {
       .send({ force: false });
     expect(retried.status).toBe(200);
     expect(retried.body.removed).toBe(true);
+    expect(handle.hasPendingForgetClaims?.()).toBe(false);
     expect(beginRegistryDrain).toHaveBeenCalledTimes(2);
     expect(writeAfterForget).toHaveBeenCalledTimes(2);
     expect(
@@ -321,10 +324,74 @@ describe('pending-forget delete retry', () => {
     const retried = await request(app).delete(route).send({ force: false });
     expect(retried.status).toBe(200);
     expect(retried.body.removed).toBe(true);
+    expect(handle.hasPendingForgetClaims?.()).toBe(false);
     expect(removeByIds).toHaveBeenCalledTimes(2);
     expect(
       registry.getManagedByWorkspaceId(runtime.workspaceId),
     ).toBeUndefined();
+    await handle.flushPersistedForgetClaims?.();
+  });
+
+  it('reports persistedRegistrationRemoved when a pending-forget retry finds zero remaining store rows and keeps marker across busy 409 (R4-10, R4-11)', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'dynamic');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      removable: true,
+      registrationIds: [workspaceRegistrationId(owned.repo)],
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime, runtime]);
+    await makeRetainedSession(owned, {
+      slug: 'pending-zero-rows',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    let pendingStarts = 1;
+    const removeByIds = vi.fn().mockResolvedValue(0);
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: {
+        removeById: vi.fn().mockResolvedValue(true),
+        removeByIds,
+      } as unknown as WorkspaceRegistrationStore,
+      runtimeRemoval: {
+        beginDrain: vi.fn(),
+        cancelDrain: vi.fn(),
+        completeDrain: vi.fn(),
+        disposeRuntime: vi.fn().mockResolvedValue(undefined),
+        getActivity: vi.fn(() => ({
+          pendingSessionStarts: pendingStarts,
+          channelWorkers: 0,
+          voiceSessions: 0,
+        })),
+      },
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+    const id = workspaceRegistrationId(runtime.workspaceCwd);
+    expect(
+      (await request(app).delete(`/workspace-registrations/${id}`)).status,
+    ).toBe(200);
+    const route = `/workspaces/${encodeURIComponent(runtime.workspaceId)}`;
+
+    const busy = await request(app).delete(route).send({ force: false });
+    expect(busy.status).toBe(409);
+    expect(busy.body.code).toBe('workspace_busy');
+    expect(handle.hasPendingForgetClaims?.()).toBe(true);
+    expect(
+      registry.getManagedEntryByWorkspaceCwd(runtime.workspaceCwd)?.state,
+    ).toBe('active');
+
+    pendingStarts = 0;
+    const retried = await request(app).delete(route).send({ force: false });
+    expect(retried.status).toBe(200);
+    expect(retried.body.removed).toBe(true);
+    expect(retried.body.persistedRegistrationRemoved).toBe(true);
+    expect(removeByIds).toHaveBeenCalledOnce();
+    expect(handle.hasPendingForgetClaims?.()).toBe(false);
     await handle.flushPersistedForgetClaims?.();
   });
 });

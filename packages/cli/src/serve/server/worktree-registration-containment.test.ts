@@ -26,7 +26,7 @@ describe('workspace registration containment', () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it('serializes publication with checkout cleanup ownership', async () => {
+  it('serializes concurrent publications with checkout cleanup ownership', async () => {
     const base = makeRetentionRepo(root, 'reg-lock');
     const retained = await makeRetainedSession(base, {
       slug: 'reg-lock',
@@ -35,15 +35,19 @@ describe('workspace registration containment', () => {
     const nested = path.join(retained.worktreePath, 'packages', 'inner');
     fs.mkdirSync(nested, { recursive: true });
     const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
-    let published = false;
-    const pending = withWorkspaceRegistrationContainment(nested, () => {
-      published = true;
+    const events: string[] = [];
+    const first = withWorkspaceRegistrationContainment(nested, () => {
+      events.push('first');
     });
-    await new Promise((resolve) => setImmediate(resolve));
-    expect(published).toBe(false);
+    const second = withWorkspaceRegistrationContainment(nested, () => {
+      events.push('second');
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(events).toEqual([]);
+    events.push('release');
     release();
-    await pending;
-    expect(published).toBe(true);
+    await Promise.all([first, second]);
+    expect(events).toEqual(['release', 'first', 'second']);
   });
 
   it('rejects publication when the workspace directory vanished while waiting', async () => {
@@ -61,5 +65,46 @@ describe('workspace registration containment', () => {
     await expect(pending).rejects.toThrow(
       'workspace directory vanished before registration',
     );
+  });
+
+  it('still serializes and rejects after a concurrent removal unlinks the marker before its subdirectories (R4-3)', async () => {
+    const base = makeRetentionRepo(root, 'reg-marker-gone');
+    const retained = await makeRetainedSession(base, {
+      slug: 'reg-marker-gone',
+      dirty: true,
+    });
+    const nested = path.join(retained.worktreePath, 'packages', 'zzz-nested');
+    fs.mkdirSync(nested, { recursive: true });
+    const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
+    // Simulate git worktree remove / fs.rm deleting `.qwen-session` while
+    // subdirectories are still present and the cleanup op still owns the lock.
+    fs.rmSync(path.join(retained.worktreePath, '.qwen-session'), {
+      force: true,
+    });
+    let published = false;
+    const pending = withWorkspaceRegistrationContainment(nested, () => {
+      published = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(published).toBe(false);
+    fs.rmSync(nested, { recursive: true, force: true });
+    release();
+    await expect(pending).rejects.toThrow(
+      'workspace directory vanished before registration',
+    );
+    expect(published).toBe(false);
+  });
+
+  it('rejects an already-vanished unmarked directory while publishing a present unmarked directory (R4-3)', async () => {
+    const present = path.join(root, 'present-unmarked');
+    const vanished = path.join(root, 'vanished-unmarked');
+    fs.mkdirSync(present, { recursive: true });
+
+    await expect(
+      withWorkspaceRegistrationContainment(present, () => 'ok'),
+    ).resolves.toBe('ok');
+    await expect(
+      withWorkspaceRegistrationContainment(vanished, () => 'should-not-run'),
+    ).rejects.toThrow('workspace directory vanished before registration');
   });
 });

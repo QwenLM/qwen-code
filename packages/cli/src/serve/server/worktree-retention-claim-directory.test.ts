@@ -292,4 +292,28 @@ describe('retention claim integrity and directory ownership', () => {
     expect(fs.existsSync(markerPath)).toBe(true);
     expect(fs.existsSync(retained.sidecarPath)).toBe(true);
   }, 60_000);
+
+  it('closes the opened claim directory handle when entries() rejects (R4-8)', async () => {
+    const target = makeRetentionRepo(root, 'entries-reject');
+    const retained = await makeRetainedSession(target, {
+      slug: 'entries-reject',
+      dirty: true,
+    });
+    await persistRemovedWorkspaceRetentionClaims(target.runtime);
+    const closeSpy = vi.spyOn(RetentionClaimDirectory.prototype, 'close');
+    vi.spyOn(
+      RetentionClaimDirectory.prototype,
+      'entries',
+    ).mockRejectedValueOnce(
+      Object.assign(new Error('EIO: simulated readdir failure'), {
+        code: 'EIO',
+      }),
+    );
+
+    const reason = await evaluateRemovedWorkspaceRetentionClaim(
+      retained.worktreePath,
+    );
+    expect(reason).toContain('retention claim directory is unsafe');
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+  }, 60_000);
 });

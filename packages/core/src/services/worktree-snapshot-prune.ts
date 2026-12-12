@@ -9,7 +9,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { runGit } from '../utils/git-branches.js';
-import { readWorktreeSessionStrict } from './worktreeSessionService.js';
+import { readWorktreeSession } from './worktreeSessionService.js';
 
 export const WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX = '.worktree-snapshot.tar.gz';
 export const WORKTREE_SNAPSHOT_META_SUFFIX = '.worktree-snapshot.json';
@@ -237,14 +237,33 @@ async function readCurrentReferencedArchiveKeys(
     }
     for (const entry of entries) {
       if (!entry.endsWith('.worktree.json')) continue;
-      const record = await readWorktreeSessionStrict(path.join(dir, entry));
-      if (record.state === 'missing') continue;
-      if (record.state !== 'valid') {
+      const sidecarPath = path.join(dir, entry);
+      let invalid = false;
+      let session;
+      try {
+        // Use the lenient reader so benign link-then-unlink crash residues
+        // (nlink === 2) and concurrent disappearances do not disable pruning
+        // permanently while still capturing any live archiveKey reference.
+        session = await readWorktreeSession(sidecarPath, {
+          onInvalid: () => {
+            invalid = true;
+          },
+        });
+      } catch (error) {
         throw new Error(
-          `unreadable worktree record during prune: ${record.reason}`,
+          `unreadable worktree record during prune (${sidecarPath}): ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+          { cause: error },
         );
       }
-      const archiveKey = record.session.worktreeRemoved?.archiveKey;
+      if (invalid) {
+        throw new Error(
+          `unreadable worktree record during prune (${sidecarPath}): invalid sidecar`,
+        );
+      }
+      if (!session) continue;
+      const archiveKey = session.worktreeRemoved?.archiveKey;
       if (archiveKey !== undefined) keys.add(archiveKey);
     }
   }

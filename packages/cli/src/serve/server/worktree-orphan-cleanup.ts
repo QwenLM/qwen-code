@@ -43,6 +43,7 @@ import {
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
   canonicalPath,
+  PERMANENT_SIDECAR_CORRUPTION_REASONS,
   type WorktreeSidecarIndex,
 } from './worktree-sidecar-index.js';
 import { evaluateRemovedWorkspaceRetentionClaim } from './worktree-retention-claims.js';
@@ -250,12 +251,6 @@ export function acquireWorktreeCleanupLock(
   return acquireWorktreeOwnershipOp(plan.lockKey);
 }
 
-const PERMANENT_SIDECAR_CORRUPTION_REASONS = new Set([
-  'invalid sidecar JSON',
-  'invalid sidecar contents',
-  'unsafe sidecar size or identity',
-]);
-
 async function readSidecarForArchiveLock(sidecarPath: string) {
   let sidecar = await readWorktreeSessionStrict(sidecarPath);
   for (const delayMs of [5, 10, 20]) {
@@ -437,6 +432,7 @@ export async function verifyWorktreeCleanupOwnership(
       reason: 'checkout contains a registered workspace',
     };
   }
+  let current = sidecar;
   if (ownSidecarRemoved) {
     const removed = await readWorktreeSessionStrict(plan.sidecarPath);
     if (removed.state !== 'missing') {
@@ -459,7 +455,7 @@ export async function verifyWorktreeCleanupOwnership(
             : `unreadable sidecar (${locked.reason})`,
       };
     }
-    const current = locked.session;
+    current = locked.session;
     if (
       current.workspaceCwd === undefined ||
       current.supersededBy !== undefined ||
@@ -474,7 +470,6 @@ export async function verifyWorktreeCleanupOwnership(
       return { ok: false, reason: 'sidecar changed before delete' };
     }
   }
-  const current = sidecar;
   if (current.workspaceCwd === undefined) {
     return { ok: false, reason: 'sidecar workspace cwd is unavailable' };
   }

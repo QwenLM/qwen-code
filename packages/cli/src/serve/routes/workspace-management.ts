@@ -296,11 +296,15 @@ export function registerWorkspaceManagementRoutes(
     try {
       await clearRemovedWorkspaceRetentionClaimsForWorkspace(runtime);
     } catch (err) {
-      writeStderrLine(
-        `qwen serve: failed to retire re-registered workspace retention claims: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+      try {
+        writeStderrLine(
+          `qwen serve: failed to retire re-registered workspace retention claims: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      } catch {
+        // The runtime is registered; diagnostics are best-effort.
+      }
     }
   };
 
@@ -2299,9 +2303,6 @@ export function registerWorkspaceManagementRoutes(
 
         const activity = workspaceActivity(runtime);
         if (force !== true && isBusy(activity)) {
-          if (continuePersistedDrain) {
-            persistedForgetAwaitingRestart.add(runtime);
-          }
           await rollbackDrain();
           res.status(409).json({
             error: 'Workspace has active runtime resources',
@@ -2338,9 +2339,6 @@ export function registerWorkspaceManagementRoutes(
               }
             }
           } catch (err) {
-            if (continuePersistedDrain) {
-              persistedForgetAwaitingRestart.add(runtime);
-            }
             await rollbackDrain();
             writeStderrLine(
               `qwen serve: failed to remove workspace persistence: ${
@@ -2374,9 +2372,6 @@ export function registerWorkspaceManagementRoutes(
         }
         await convergeCommittedRemoval(committedRemoval);
       } catch (err) {
-        if (continuePersistedDrain) {
-          persistedForgetAwaitingRestart.add(runtime);
-        }
         await rollbackDrain();
         writeStderrLine(
           `qwen serve: DELETE /workspaces/:workspace failed: ${

@@ -35,6 +35,10 @@
  */
 const worktreeOwnershipOpTails = new Map<string, Promise<void>>();
 
+export function listActiveWorktreeOwnershipRoots(): string[] {
+  return [...worktreeOwnershipOpTails.keys()];
+}
+
 export async function acquireWorktreeOwnershipOp(
   worktreeKey: string,
 ): Promise<() => void> {

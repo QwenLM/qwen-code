@@ -14,6 +14,12 @@ import {
 
 const SIDECAR_SUFFIX = '.worktree.json';
 
+export const PERMANENT_SIDECAR_CORRUPTION_REASONS = new Set([
+  'invalid sidecar JSON',
+  'invalid sidecar contents',
+  'unsafe sidecar size or identity',
+]);
+
 export function canonicalPath(candidate: string): string {
   try {
     return fs.realpathSync(candidate);

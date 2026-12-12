@@ -177,10 +177,24 @@ describe('registration forget claim rollback', () => {
       expect(committedNonces()).toHaveLength(1);
       const nonce = committedNonces()[0]!;
 
+      const realPersist = claims.persistRemovedWorkspaceRetentionClaims;
+      let observedPreRollbackNonces: string[] = [];
+      const persistSpy = vi
+        .spyOn(claims, 'persistRemovedWorkspaceRetentionClaims')
+        .mockImplementationOnce(async (candidate) => {
+          const drain = await realPersist(candidate);
+          observedPreRollbackNonces = committedNonces();
+          return drain;
+        });
+
       const repeated = await request(app).delete(
         `/workspace-registrations/${registrationId}`,
       );
       expect(repeated.status).toBe(throws ? 500 : 404);
+      expect(persistSpy).toHaveBeenCalledTimes(1);
+      expect(observedPreRollbackNonces).toHaveLength(2);
+      expect(observedPreRollbackNonces).toContain(nonce);
+      expect(new Set(observedPreRollbackNonces).size).toBe(2);
       expect(committedNonces()).toEqual([nonce]);
       expect(registry.getByWorkspaceCwd(runtime.workspaceCwd)).toBe(runtime);
 
@@ -283,5 +297,65 @@ describe('registration forget claim rollback', () => {
 
     await handle.flushPersistedForgetClaims?.();
     expect(markerFiles(retained.worktreePath)).toEqual([]);
+  });
+
+  it('completes publication and runs runtimeAdded even when stderr throws EPIPE after claim retirement fails (R4-2)', async () => {
+    const primary = makeRetentionRepo(root, 'primary');
+    const owned = makeRetentionRepo(root, 'owned-epipe');
+    const runtime = {
+      ...owned.runtime,
+      primary: false,
+      provenance: 'live-conversation',
+      removable: false,
+    } as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([primary.runtime]);
+    const runtimeAdded = vi.fn().mockResolvedValue(undefined);
+    const disposeRuntime = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(
+      claims,
+      'clearRemovedWorkspaceRetentionClaimsForWorkspace',
+    ).mockRejectedValueOnce(new Error('gitdir unreadable'));
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('EPIPE: broken pipe, write'), {
+          code: 'EPIPE',
+        });
+      });
+
+    const app = express();
+    app.use(express.json());
+    const handle = registerWorkspaceManagementRoutes(app, {
+      workspaceRegistry: registry,
+      createWorkspaceRuntime: vi.fn().mockResolvedValue(runtime),
+      runtimeRemoval: {
+        beginDrain: vi.fn(),
+        cancelDrain: vi.fn(),
+        completeDrain: vi.fn(),
+        disposeRuntime,
+        runtimeAdded,
+        getActivity: vi.fn(() => ({
+          pendingSessionStarts: 0,
+          channelWorkers: 0,
+          voiceSessions: 0,
+        })),
+      },
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) => req.body as Record<string, unknown>,
+    });
+
+    await expect(
+      handle.publishOwnedRuntime(
+        runtime.workspaceCwd,
+        'live-conversation',
+        () => undefined,
+      ),
+    ).resolves.toBe(runtime);
+    expect(stderrSpy).toHaveBeenCalledOnce();
+    expect(registry.getManagedByWorkspaceCwd(runtime.workspaceCwd)).toBe(
+      runtime,
+    );
+    expect(runtimeAdded).toHaveBeenCalledWith(runtime);
+    expect(disposeRuntime).not.toHaveBeenCalled();
   });
 });

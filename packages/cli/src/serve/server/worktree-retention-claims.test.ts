@@ -32,7 +32,9 @@ import {
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
 } from './worktree-retention.js';
+import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
+  clearRemovedWorkspaceRetentionClaimsForWorkspace,
   evaluateRemovedWorkspaceRetentionClaim,
   persistRemovedWorkspaceRetentionClaims,
   REMOVED_WORKSPACE_CLAIM_DIR,
@@ -781,5 +783,151 @@ describe('removed workspace retention claims', () => {
       expect(after.session.worktreeRemoved).toBeDefined();
     }
     expect(snapshotFilesForSidecar(old.sidecarPath)).toHaveLength(2);
+  }, 60_000);
+
+  it('defers a live self-claim even when a non-exempt source sidecar remains on disk (R4-7)', async () => {
+    const base = makeRetentionRepo(root, 'live-self-exemption');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'live-self-exemption',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+
+    // No exemptSidecarPaths passed: only the active-self-claim exemption can
+    // allow the live owner workspace through while keeping the claim on disk.
+    const activeReason = await evaluateRemovedWorkspaceRetentionClaim(
+      retained.worktreePath,
+      (cwd) => cwd === appA.repo,
+      appA.repo,
+      [],
+    );
+    expect(activeReason).toBeUndefined();
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+
+    const inactiveReason = await evaluateRemovedWorkspaceRetentionClaim(
+      retained.worktreePath,
+      () => false,
+      appA.repo,
+      [],
+    );
+    expect(inactiveReason).toContain('checkout retained by removed workspace');
+  }, 60_000);
+
+  it('retries transient strict-read states during claim capture and includes sidecarPath on permanent corruption (R4-12)', async () => {
+    const base = makeRetentionRepo(root, 'transient-capture');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'transient-capture',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const realRead = worktreeSessions.readWorktreeSessionStrict;
+    let injected = false;
+    vi.spyOn(worktreeSessions, 'readWorktreeSessionStrict').mockImplementation(
+      async (filePath) => {
+        if (filePath === retained.sidecarPath && !injected) {
+          injected = true;
+          return {
+            state: 'invalid',
+            reason: 'sidecar disappeared during read',
+          };
+        }
+        return realRead(filePath);
+      },
+    );
+
+    const drain = await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+    expect(injected).toBe(true);
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+    await drain.rollback();
+
+    vi.restoreAllMocks();
+    fs.writeFileSync(retained.sidecarPath, '{corrupt-json');
+    await expect(
+      persistRemovedWorkspaceRetentionClaims(appA.runtime),
+    ).rejects.toThrow(retained.sidecarPath);
+  }, 60_000);
+
+  it('catches an alternating archive/unarchive migration via reverse-order confirming scan (Verify F5)', async () => {
+    const { appA, appB, old, keep, siblingSidecar } =
+      await makeClaimScenario(root);
+    const archived = appB.service.getWorktreeSessionPathForArchiveState(
+      'removed-workspace-claim',
+      'archived',
+    );
+    fs.mkdirSync(path.dirname(archived), { recursive: true });
+    fs.renameSync(siblingSidecar, archived);
+    await persistRemovedWorkspaceRetentionClaims(appB.runtime);
+
+    const activeProbe = appB.service.getWorktreeSessionPathForArchiveState(
+      'a-active-probe',
+      'active',
+    );
+    const archivedProbe = appB.service.getWorktreeSessionPathForArchiveState(
+      'a-archived-probe',
+      'archived',
+    );
+    await worktreeSessions.writeWorktreeSession(activeProbe, {
+      ...keep.sidecar,
+      workspaceCwd: appB.repo,
+    });
+    await worktreeSessions.writeWorktreeSession(archivedProbe, {
+      ...keep.sidecar,
+      workspaceCwd: appB.repo,
+    });
+
+    const readStrict = worktreeSessions.readWorktreeSessionStrict;
+    vi.spyOn(worktreeSessions, 'readWorktreeSessionStrict').mockImplementation(
+      async (...args) => {
+        const [candidate] = args;
+        if (candidate === activeProbe && fs.existsSync(archived)) {
+          fs.renameSync(archived, siblingSidecar);
+        } else if (
+          candidate === archivedProbe &&
+          fs.existsSync(siblingSidecar)
+        ) {
+          fs.renameSync(siblingSidecar, archived);
+        }
+        return readStrict(...args);
+      },
+    );
+
+    const reason = await evaluateRemovedWorkspaceRetentionClaim(
+      old.worktreePath,
+      () => false,
+      appA.repo,
+    );
+    expect(reason).toContain('changed during verification');
+    expect(claimFiles(old.worktreePath)).toHaveLength(1);
+  }, 60_000);
+
+  it('serializes claim retirement with checkout ownership ops (Verify F6)', async () => {
+    const base = makeRetentionRepo(root, 'clear-lock');
+    const appA = makeRuntime(base, root, 'app-a', true);
+    const retained = await makeRetainedSession(appA, {
+      slug: 'clear-lock',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await persistRemovedWorkspaceRetentionClaims(appA.runtime);
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+
+    const release = await acquireWorktreeOwnershipOp(retained.worktreePath);
+    let finished = false;
+    const clearing = clearRemovedWorkspaceRetentionClaimsForWorkspace(
+      appA.runtime,
+    ).then(() => {
+      finished = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(finished).toBe(false);
+    expect(claimFiles(retained.worktreePath)).toHaveLength(1);
+    release();
+    await clearing;
+    expect(finished).toBe(true);
+    expect(claimFiles(retained.worktreePath)).toEqual([]);
   }, 60_000);
 });

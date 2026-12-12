@@ -20,6 +20,7 @@ import type { WorkspaceRuntime } from '../workspace-registry.js';
 import {
   buildWorktreeSidecarIndex,
   canonicalPath,
+  PERMANENT_SIDECAR_CORRUPTION_REASONS,
 } from './worktree-sidecar-index.js';
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
 import {
@@ -218,6 +219,21 @@ async function rollbackMarkers(
   }
 }
 
+async function readSidecarForClaimCapture(sidecarPath: string) {
+  let record = await readWorktreeSessionStrict(sidecarPath);
+  for (const delayMs of [5, 10, 20]) {
+    if (
+      record.state !== 'invalid' ||
+      PERMANENT_SIDECAR_CORRUPTION_REASONS.has(record.reason)
+    ) {
+      return record;
+    }
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    record = await readWorktreeSessionStrict(sidecarPath);
+  }
+  return record;
+}
+
 async function readStableSnapshotCandidates(
   sidecarDirs: readonly string[],
 ): Promise<Map<string, WorktreeSession>> {
@@ -233,10 +249,12 @@ async function readStableSnapshotCandidates(
     for (const entry of entries) {
       if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
       const sidecarPath = path.join(directory, entry);
-      const record = await readWorktreeSessionStrict(sidecarPath);
+      const record = await readSidecarForClaimCapture(sidecarPath);
       if (record.state === 'missing') continue;
       if (record.state !== 'valid') {
-        throw new Error(`unreadable worktree record: ${record.reason}`);
+        throw new Error(
+          `unreadable worktree record (${sidecarPath}): ${record.reason}`,
+        );
       }
       snapshot.set(sidecarPath, record.session);
     }
@@ -445,11 +463,9 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
     return `retention claims unavailable: ${error instanceof Error ? error.message : String(error)}`;
   }
   const directory = path.join(gitDir, REMOVED_WORKSPACE_CLAIM_DIR);
-  let entries: string[];
   let claimDirectory: RetentionClaimDirectory;
   try {
     claimDirectory = await RetentionClaimDirectory.open(directory);
-    entries = (await claimDirectory.entries()).sort();
   } catch (error) {
     if (
       !(error instanceof RetentionClaimDirectoryChangedError) &&
@@ -460,6 +476,12 @@ export async function evaluateRemovedWorkspaceRetentionClaim(
     return `retention claim directory is unsafe: ${error instanceof Error ? error.message : String(error)}`;
   }
   try {
+    let entries: string[];
+    try {
+      entries = (await claimDirectory.entries()).sort();
+    } catch (error) {
+      return `retention claim directory is unsafe: ${error instanceof Error ? error.message : String(error)}`;
+    }
     for (const entry of entries) {
       if (!entry.endsWith('.json')) continue;
       const filePath = path.join(directory, entry);
