@@ -399,6 +399,34 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     );
   });
 
+  it('keeps escaped separators in model names inside a single response frame', async () => {
+    const cwd = '/repo/frames';
+    const timestamp = '2026-12-01T00:00:01.000Z';
+    const models = ['ordinary', 'a\u2028b\u2029c'];
+    const paths = models.map((model, i) => {
+      const sessionId = `50000000-0000-4000-8000-00000000001${i + 5}`;
+      return transcript(sessionId, [
+        JSON.stringify({ sessionId, cwd, timestamp }),
+        apiLine(sessionId, cwd, timestamp, model)
+          .replace('"subtype"', '"sub\\u0074ype"')
+          .replaceAll('\u2028', '\\u2028')
+          .replaceAll('\u2029', '\\u2029'),
+      ]);
+    });
+    const records = await expectNativeParity(paths);
+    for (const model of models) {
+      expect(
+        records.some((record) => record.models[model]?.requests === 1),
+      ).toBe(true);
+    }
+    const discovered = await discoverAndSummarizeUsageWithRust({
+      projectsDir: path.join(qwenDir, 'projects'),
+    });
+    expect(discovered?.entries).toMatchObject(
+      paths.map(() => ({ kind: 'scanned', outcome: { status: 'ok' } })),
+    );
+  });
+
   it('honors the readline flag in both directions on any host', async () => {
     const sessionId = '50000000-0000-4000-8000-000000000013';
     const cwd = '/repo/forced-flag';

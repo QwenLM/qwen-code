@@ -11,8 +11,8 @@ use std::thread;
 
 use crate::json::{
     contains_bytes_anchored, find_line_break, find_quote_backslash_or_e2, has_unicode_line_sep,
-    parse_strict_iso8601_ms, scan_string_token, trim_js_line_bytes, write_json_f64, write_json_str,
-    Depth1, Depth1Step, JsonParser,
+    parse_strict_iso8601_ms, scan_string_token, trim_js_line_bytes, write_json_f64, Depth1,
+    Depth1Step, JsonParser,
 };
 #[cfg(not(unix))]
 use crate::platform::system_time_to_ms;
@@ -2324,6 +2324,28 @@ fn scan_one_usage_file(
         scratch,
         readline_unicode_separators,
     )
+}
+
+// Node readline may split a response frame even inside a quoted JSON string.
+fn write_json_str<W: Write>(w: &mut W, value: &str) -> io::Result<()> {
+    if !has_unicode_line_sep(value.as_bytes()) {
+        return crate::json::write_json_str(w, value);
+    }
+    let mut encoded = Vec::new();
+    crate::json::write_json_str(&mut encoded, value)?;
+    let mut start = 0;
+    for (i, bytes) in encoded.windows(3).enumerate() {
+        if matches!(bytes, [0xe2, 0x80, 0xa8 | 0xa9]) {
+            w.write_all(&encoded[start..i])?;
+            w.write_all(if bytes[2] == 0xa8 {
+                b"\\u2028"
+            } else {
+                b"\\u2029"
+            })?;
+            start = i + 3;
+        }
+    }
+    w.write_all(&encoded[start..])
 }
 
 fn write_usage_meta_fields<W: Write>(w: &mut W, meta: &UsageFileMeta) -> io::Result<()> {

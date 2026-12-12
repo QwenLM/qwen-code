@@ -54,6 +54,7 @@ Node 22.23.4 retains raw U+2028/U+2029 inside a record, while both Node 24.22.1 
 
 - With the flag, the byte dispatcher splits complete physical records on the UTF-8 sequences `E2 80 A8` and `E2 80 A9`, matching Node 26 readline.
 - Without it, those sequences remain inside a JSON string and follow the regular JSON parser, as in Node 22.
+- Response frames always escape U+2028/U+2029. Otherwise a decoded model name can split an NDJSON frame and force the entire batch back to JS.
 - Both routes share the same timestamp and event accumulators. This is a caller compatibility flag, not a cache or a best-effort version heuristic.
 
 ### 3.3 Malformed rows without recovered telemetry
