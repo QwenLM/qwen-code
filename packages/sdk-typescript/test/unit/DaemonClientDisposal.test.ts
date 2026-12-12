@@ -6,12 +6,25 @@
 
 import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DaemonAttachmentUploadError } from '../../src/daemon/DaemonAttachmentUploadError.js';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
 import { DaemonTransportClosedError } from '../../src/daemon/DaemonTransport.js';
 
 const operations: Array<[string, (client: DaemonClient) => Promise<unknown>]> =
   [
+    ['health', (client) => client.health()],
+    [
+      'generation stream',
+      (client) => client.generateSessionContent('s', 'hello').next(),
+    ],
+    ['recap', (client) => client.recapSession('s')],
+    ['BTW', (client) => client.btwSession('s', 'question')],
+    ['shell command', (client) => client.shellCommand('s', 'echo hello')],
+    ['prompt', (client) => client.prompt('s', { prompt: [] })],
+    [
+      'non-blocking prompt',
+      (client) => client.promptNonBlocking('s', { prompt: [] }),
+    ],
+    ['events', (client) => client.subscribeEvents('s').next()],
     [
       'native REST',
       (client) => client.requestRest('/workspace/notify', { method: 'POST' }),
@@ -193,25 +206,30 @@ describe('DaemonClient disposal', () => {
     }
   });
 
-  it('blocks a custom transport even when dispose is a no-op', async () => {
-    const fetch = vi.fn();
-    const client = new DaemonClient({
-      baseUrl: 'http://daemon',
-      transport: {
-        type: 'rest',
-        fetch,
-        dispose: vi.fn(),
-        subscribeEvents: vi.fn(),
-        connected: true,
-        supportsReplay: true,
-      },
-    });
-    client.dispose();
-    await expect(client.health()).rejects.toBeInstanceOf(
-      DaemonTransportClosedError,
-    );
-    expect(fetch).not.toHaveBeenCalled();
-  });
+  it.each(operations)(
+    'blocks %s even when custom transport disposal is a no-op',
+    async (_name, operation) => {
+      const subscribeEvents = vi.fn();
+      const fetch = vi.fn();
+      const client = new DaemonClient({
+        baseUrl: 'http://daemon',
+        transport: {
+          type: 'rest',
+          fetch,
+          dispose: vi.fn(),
+          subscribeEvents,
+          connected: true,
+          supportsReplay: true,
+        },
+      });
+      client.dispose();
+      await expect(operation(client)).rejects.toBeInstanceOf(
+        DaemonTransportClosedError,
+      );
+      expect(subscribeEvents).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([100, 1024])(
     'rejects a %i KiB attachment after disposal without wrapping',
@@ -322,7 +340,7 @@ describe('DaemonClient disposal', () => {
         'large.bin',
         'application/octet-stream',
       ),
-    ).rejects.toBeInstanceOf(DaemonAttachmentUploadError);
+    ).rejects.toBeInstanceOf(DaemonTransportClosedError);
 
     const cleanup = fetch.mock.calls.filter(
       ([, init]) => init?.method === 'DELETE',

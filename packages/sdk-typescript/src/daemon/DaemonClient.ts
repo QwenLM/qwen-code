@@ -3225,6 +3225,13 @@ export class DaemonClient {
     );
   }
 
+  // Custom transports may still accept work after dispose. Teardown DELETEs
+  // intentionally use the raw fetch instead.
+  private get openTransport(): DaemonTransport {
+    if (this.disposed) throw new DaemonTransportClosedError();
+    return this.transport;
+  }
+
   private async *generateContentEvents<T extends { type: string }>(
     path: string,
     label: string,
@@ -3233,7 +3240,7 @@ export class DaemonClient {
     parse: (value: unknown) => T | undefined,
     requireTerminal: boolean,
   ): AsyncGenerator<T> {
-    const res = await this.transport.fetch(`${this.baseUrl}${path}`, {
+    const res = await this.openTransport.fetch(`${this.baseUrl}${path}`, {
       method: 'POST',
       headers: this.headers(
         {
@@ -5201,7 +5208,7 @@ export class DaemonClient {
     sessionId: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonSessionRecapResult> {
-    const res = await this.transport.fetch(
+    const res = await this.openTransport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/recap`,
       {
         method: 'POST',
@@ -5463,7 +5470,7 @@ export class DaemonClient {
     question: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonSessionBtwResult> {
-    const res = await this.transport.fetch(
+    const res = await this.openTransport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/btw`,
       {
         method: 'POST',
@@ -5798,6 +5805,7 @@ export class DaemonClient {
         }
       }
       opts?.signal?.throwIfAborted();
+      if (error instanceof DaemonTransportClosedError) throw error;
       if (
         !uploadId &&
         error instanceof DaemonHttpError &&
@@ -6142,7 +6150,7 @@ export class DaemonClient {
     command: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonShellCommandResult> {
-    const res = await this.transport.fetch(
+    const res = await this.openTransport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/shell`,
       {
         method: 'POST',
@@ -7598,7 +7606,7 @@ export class DaemonClient {
     const releasePromptSlot = this.reservePromptSlot(sessionId);
     let releaseOnExit = true;
     try {
-      const res = await this.transport.fetch(
+      const res = await this.openTransport.fetch(
         `${this.baseUrl}/session/${urlEncode(sessionId)}/prompt`,
         {
           method: 'POST',
@@ -7669,7 +7677,7 @@ export class DaemonClient {
   ): Promise<NonBlockingPromptAccepted | PromptResult> {
     const capabilityCheck = this.requirePinnedPromptCapability(req, signal);
     if (capabilityCheck) await capabilityCheck;
-    const res = await this.transport.fetch(
+    const res = await this.openTransport.fetch(
       `${this.baseUrl}/session/${urlEncode(sessionId)}/prompt`,
       {
         method: 'POST',
@@ -7894,7 +7902,7 @@ export class DaemonClient {
     // connect-phase timeout, Last-Event-ID, epoch pairing, maxQueued,
     // content-type validation, and SSE parsing (for REST) or JSON-RPC
     // notification filtering (for ACP transports).
-    yield* this.transport.subscribeEvents(sessionId, {
+    yield* this.openTransport.subscribeEvents(sessionId, {
       lastEventId: opts.lastEventId,
       epoch: opts.epoch,
       onEpoch: opts.onEpoch,

@@ -229,7 +229,7 @@ describe('session attachment chunk client', () => {
     client.dispose();
     await expect(upload()).rejects.toBeInstanceOf(DaemonTransportClosedError);
     resolveFirst(json({ features: ['session_attachment_chunk_upload'] }));
-    await expect(pending).rejects.toBeInstanceOf(DaemonAttachmentUploadError);
+    await expect(pending).rejects.toBeInstanceOf(DaemonTransportClosedError);
     await expect(upload()).rejects.toBeInstanceOf(DaemonTransportClosedError);
 
     expect(discoveries).toBe(1);
