@@ -196,7 +196,7 @@ export function streamGitRecords(
   args: string[],
   onRecord: (record: Buffer) => boolean,
   env?: Readonly<Record<string, string | undefined>>,
-  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal; stdin?: string } = {},
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
     if (options.signal?.aborted) {
@@ -208,6 +208,12 @@ export function streamGitRecords(
       env: gitEnv(env),
       windowsHide: true,
     });
+    if (options.stdin !== undefined) {
+      // A reader that stops early (`onRecord` returning true) is killed
+      // before the whole payload is consumed, so a closed pipe is expected.
+      child.stdin?.on('error', () => {});
+      child.stdin?.end(options.stdin);
+    }
     let settled = false;
     const onAbort = () => settle(() => resolve(true));
     const settle = (outcome: () => void) => {
