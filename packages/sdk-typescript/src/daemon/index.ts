@@ -147,6 +147,7 @@ export {
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
+  updateLocalUserTranscriptMessage,
   createDaemonToolPreview,
   createDaemonToolResultPreview,
   createDaemonTranscriptState,
@@ -696,6 +697,7 @@ export type {
   DaemonSessionPrInfo,
   DaemonSessionPrMergeStateStatus,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrRole,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -764,12 +766,23 @@ export type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionListView,
   DaemonSessionSearchMatch,
   DaemonSessionSearchOptions,
   DaemonSessionSearchResult,
+} from './types.js';
+export type {
+  DaemonSessionSearchStreamRequest,
+  DaemonSessionSearchStreamEvent,
+  DaemonSessionSearchStreamHit,
+  DaemonSessionSearchStreamProgress,
+  DaemonSessionSearchStreamWorkspace,
+  DaemonSessionSearchStreamWorkspaceDone,
+} from './stream-event-parsers.js';
+export type {
   DaemonWorkspaceSessionInfo,
   DaemonSessionCatalogVersion,
   DaemonSessionLiveState,
@@ -920,6 +933,7 @@ export type {
   DaemonHookEntry,
   DaemonHookEventMeta,
   DaemonHookEventName,
+  DaemonHookHealthStatus,
   DaemonHookMatcherKind,
   DaemonHookSource,
   DaemonHttpHookConfig,

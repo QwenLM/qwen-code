@@ -77,7 +77,8 @@ vi.mock('@agentclientprotocol/sdk', async (importOriginal) => ({
   PROTOCOL_VERSION: '1.0.0',
 }));
 
-vi.mock('./acp-output.js', () => ({
+vi.mock('./acp-output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./acp-output.js')>()),
   createAcpOutput: () => ({
     stream: new WritableStream<Uint8Array>(),
     close: () => Promise.resolve(),

@@ -72,7 +72,7 @@ import {
 } from './persisted-session-list-cache.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { laterActivityTimestamp } from './activity-timestamp.js';
-import { classifyTopLevelConversationSource } from '../../runtime/live-session-source.js';
+import { classifyTopLevelConversationSource } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -93,7 +93,6 @@ const RECENCY_ENRICH_CONCURRENCY = 16;
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
-const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
 const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
@@ -143,9 +142,9 @@ const persistedSessionListCache = new PersistedSessionListCache(
     },
   },
 );
-// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the 2s
-// TTL when unwatched; while a healthy directory watcher is active, individual
-// rows invalidate on write events with a 15s watchdog bound against silent drops.
+// Row sidecars (PR, artifact, goal, worktree, continuation) invalidate on
+// write events while a healthy directory watcher is active, with a 15s
+// watchdog against silent drops. Unwatched or degraded snapshots read through.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
@@ -1259,10 +1258,12 @@ async function enrichPersistedSummariesSidecars(
   archiveState: SessionArchiveState,
   signal?: AbortSignal,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
+  sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<void> {
   const entries = [...bySessionId.entries()];
   if (entries.length === 0) return;
-  const getRuntimeRoots = createRuntimeRootsLoader(service);
+  const getRuntimeRoots =
+    sharedGetRuntimeRoots ?? createRuntimeRootsLoader(service);
   await runWithConcurrency(
     entries,
     PAGE_SIDECAR_CONCURRENCY,
@@ -1293,17 +1294,15 @@ function readPersistedSidecars(
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
-  // Check live watcher health at read time: while healthy, onSidecarDirty
-  // evicts changed rows immediately and a 15s watchdog bounds silent misses;
-  // when unwatched or degraded, fall back immediately to the 2s TTL.
-  const sidecarTtlMs = isWatcherHealthy()
-    ? WATCHED_PERSISTED_SIDECAR_TTL_MS
-    : PERSISTED_SIDECAR_TTL_MS;
+  // Healthy watchers evict exact dirty rows; without one, only an in-flight
+  // load may be shared and every settled sidecar projection is read through.
+  const watcherHealthy = isWatcherHealthy();
   const sidecarExpired =
     cachedLoad !== undefined &&
     cachedLoad.settled &&
-    cachedLoad.completedAt !== undefined &&
-    Date.now() - cachedLoad.completedAt >= sidecarTtlMs;
+    (!watcherHealthy ||
+      cachedLoad.completedAt === undefined ||
+      Date.now() - cachedLoad.completedAt >= WATCHED_PERSISTED_SIDECAR_TTL_MS);
   let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
@@ -2669,6 +2668,9 @@ export async function listWorkspaceSessionsForResponse(
         const live = bridge.getSessionSummary(session.sessionId);
         if (live.workspaceCwd === workspaceCwd && hasActiveSessionWork(live)) {
           delete session.needsContinuation;
+          // This late read changed the body after the live snapshot. Even a
+          // second fingerprint could miss work that has already finished.
+          readOptions.onCatalogVersionsObserved?.(undefined);
         }
       } catch (error) {
         if (!(error instanceof SessionNotFoundError)) throw error;
@@ -3251,6 +3253,30 @@ export async function listLiveWorkspaceSessionsForResponse(
 
 export interface SearchWorkspaceSessionsResult {
   results: Array<{ session: BridgeSessionSummary; snippet: string }>;
+  /**
+   * The native helper hit its deadline and `results` is partial. Omitted when
+   * the scan completed, so existing clients see the previous shape.
+   */
+  timedOut?: boolean;
+  /**
+   * More persisted session files existed than the scan cap allowed, leaving
+   * older sessions unsearched. Omitted when every session file was inspected.
+   */
+  truncated?: boolean;
+}
+
+export interface SearchWorkspaceSessionsOptions {
+  maxResults?: number;
+  /** Native helper worker threads, bounded by the caller. */
+  threads?: number;
+  onProgress?: (progress: { scannedFiles: number; totalFiles: number }) => void;
+  /**
+   * Each enriched hit, as the scanner confirms it rather than after the whole
+   * workspace scan resolves. Omitting it keeps the batch-at-end behaviour.
+   */
+  onHit?: (
+    entry: SearchWorkspaceSessionsResult['results'][number],
+  ) => void | Promise<void>;
 }
 
 /**
@@ -3263,7 +3289,7 @@ export interface SearchWorkspaceSessionsResult {
 export async function searchWorkspaceSessionsForResponse(
   workspaceCwd: string,
   query: string,
-  options: { maxResults?: number } = {},
+  options: SearchWorkspaceSessionsOptions = {},
   readOptions: ListWorkspaceSessionsReadOptions = {},
 ): Promise<SearchWorkspaceSessionsResult> {
   readOptions.signal?.throwIfAborted();
@@ -3277,53 +3303,118 @@ export async function searchWorkspaceSessionsForResponse(
         ? { worktreeRoot: readOptions.worktreeRoot }
         : {}),
     });
-    const hits = await sessionService.searchSessionContent(query, {
-      ...(options.maxResults !== undefined
-        ? { maxResults: options.maxResults }
-        : {}),
-      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
-      allowSidecarWrite:
-        readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false,
-    });
     const bySessionId = new Map<string, BridgeSessionSummary>();
+    const results: SearchWorkspaceSessionsResult['results'] = [];
     // Ghost hits (sessions the client's loaded catalog page doesn't carry)
     // must render with the same organization state as catalog entries —
     // pin/group/color — or they break the pin/group invariants downstream.
     const organizationSnapshot =
       await createSessionOrganizationService(workspaceCwd).readSnapshot();
     readOptions.signal?.throwIfAborted();
-    for (const hit of hits) {
+    // Shared across batches: streaming a workspace's hits incrementally must
+    // not turn into one `git rev-parse` per hit.
+    const getRuntimeRoots = createRuntimeRootsLoader(sessionService);
+    let pending: Array<
+      Awaited<
+        ReturnType<SessionService['searchSessionContent']>
+      >['hits'][number]
+    > = [];
+    let chain: Promise<void> = Promise.resolve();
+    let flushError: unknown;
+    // Session ids the scanner has already streamed. The tail flush covers only
+    // hits never streamed, so nothing is emitted twice.
+    const streamed = new Set<string>();
+    const flush = async () => {
+      const batch = pending;
+      pending = [];
+      if (batch.length === 0) return;
+      const added = new Map<string, BridgeSessionSummary>();
+      // Each lookup is an independent disk read; serialising twenty of them
+      // dominated the route's latency once the native scan itself got fast.
+      await runWithConcurrency(
+        batch,
+        PAGE_SIDECAR_CONCURRENCY,
+        async (hit) => {
+          const item = await sessionService.getSessionListItem(hit.sessionId);
+          if (item && !isHiddenCatalogSource(item.sourceType)) {
+            const summary = applyOrganization(
+              toSummary(item, workspaceCwd),
+              organizationSnapshot.sessions.get(hit.sessionId),
+            );
+            bySessionId.set(hit.sessionId, summary);
+            added.set(hit.sessionId, summary);
+          }
+        },
+        { signal: readOptions.signal },
+      );
+      await enrichPersistedSummariesSidecars(
+        added,
+        sessionService,
+        'active',
+        readOptions.signal,
+        readOptions.isSessionRetirementFenced,
+        getRuntimeRoots,
+      );
       readOptions.signal?.throwIfAborted();
-      const item = await sessionService.getSessionListItem(hit.sessionId);
-      if (item && !isHiddenCatalogSource(item.sourceType))
-        bySessionId.set(
-          hit.sessionId,
-          applyOrganization(
-            toSummary(item, workspaceCwd),
-            organizationSnapshot.sessions.get(hit.sessionId),
-          ),
-        );
+      await enrichRecencyTimes(
+        [...added.values()],
+        sessionService,
+        'active',
+        readOptions,
+      );
+      // Enrichment may replace or merge entries, so publish the enriched
+      // objects back before emitting: artifact counts, PR badges and recency
+      // timestamps must be the ones the results carry.
+      for (const [sessionId, summary] of added)
+        bySessionId.set(sessionId, summary);
+      for (const hit of batch) {
+        const session = bySessionId.get(hit.sessionId);
+        if (!session) continue;
+        const row = { session, snippet: hit.snippet };
+        results.push(row);
+        await options.onHit?.(row);
+      }
+    };
+    const schedule = () => {
+      chain = chain.then(flush).catch((error: unknown) => {
+        flushError ??= error;
+      });
+    };
+    const search = await sessionService.searchSessionContent(query, {
+      ...(options.maxResults !== undefined
+        ? { maxResults: options.maxResults }
+        : {}),
+      ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+      ...(options.threads !== undefined ? { threads: options.threads } : {}),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      ...(options.onHit
+        ? {
+            onHit: (hit) => {
+              if (streamed.has(hit.sessionId)) return;
+              streamed.add(hit.sessionId);
+              pending.push(hit);
+              schedule();
+            },
+          }
+        : {}),
+      allowSidecarWrite:
+        readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false,
+    });
+    // Tail: hits the scanner confirmed before it stopped are flushed even when
+    // it timed out, so Stop no longer discards confirmed results.
+    for (const hit of search.hits) {
+      if (streamed.has(hit.sessionId)) continue;
+      streamed.add(hit.sessionId);
+      pending.push(hit);
     }
-    await enrichPersistedSummariesSidecars(
-      bySessionId,
-      sessionService,
-      'active',
-      readOptions.signal,
-      readOptions.isSessionRetirementFenced,
-    );
-    readOptions.signal?.throwIfAborted();
-    await enrichRecencyTimes(
-      [...bySessionId.values()],
-      sessionService,
-      'active',
-      readOptions,
-    );
-    const results: SearchWorkspaceSessionsResult['results'] = [];
-    for (const hit of hits) {
-      const session = bySessionId.get(hit.sessionId);
-      if (session) results.push({ session, snippet: hit.snippet });
-    }
-    return { results };
+    schedule();
+    await chain;
+    if (flushError !== undefined) throw flushError;
+    return {
+      results,
+      ...(search.timedOut ? { timedOut: true } : {}),
+      ...(search.truncated ? { truncated: true } : {}),
+    };
   });
 }
 

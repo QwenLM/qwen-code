@@ -3208,8 +3208,9 @@ describe('App session callbacks', () => {
     const view = renderApp();
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     expect(testState.latestChatEditorProps?.selectedWorkspaceCwd).toBe(
       '/work/secondary',
@@ -3360,8 +3361,9 @@ describe('App session callbacks', () => {
     renderApp();
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     await act(async () => {
       testState.latestChatEditorProps?.onSubmit('secondary prompt');
@@ -3401,8 +3403,9 @@ describe('App session callbacks', () => {
     renderApp({ onToast });
     await flush();
 
-    act(() => {
+    await act(async () => {
       testState.latestChatEditorProps?.onSelectWorkspace?.('/work/secondary');
+      await Promise.resolve();
     });
     // Mutate the accepted snapshot in place so the selection ref remains stale
     // and the create-time trust guard, rather than the cleanup effect, is tested.
