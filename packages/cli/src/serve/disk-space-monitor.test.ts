@@ -1,0 +1,411 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import {
+  advanceDiskMetricLevel,
+  buildDiskSpaceIssue,
+  collectDaemonDiskSpaceTargets,
+  computeByteThresholds,
+  computeInodeThresholds,
+  createDiskSpaceMonitor,
+  DISABLED_DISK_SPACE_SNAPSHOT,
+  type DiskSpaceStatFsReading,
+} from './disk-space-monitor.js';
+
+const GIB = 1024 ** 3;
+const MIB = 1024 ** 2;
+
+function statFsBytes(
+  freeBytes: number,
+  totalBytes: number,
+  inodes?: { free: number; total: number },
+): DiskSpaceStatFsReading {
+  const bsize = 4096;
+  return {
+    bsize,
+    blocks: Math.round(totalBytes / bsize),
+    bavail: Math.round(freeBytes / bsize),
+    files: inodes?.total ?? 0,
+    ffree: inodes?.free ?? 0,
+  };
+}
+
+describe('disk-space-monitor thresholds and hysteresis', () => {
+  it('caps large drives at 5/6/1/1.5 GiB and scales small containers by ratio', () => {
+    const large = computeByteThresholds(2048 * GIB);
+    expect(large).toEqual({
+      warnEnter: 5 * GIB,
+      warnExit: 6 * GIB,
+      critEnter: 1 * GIB,
+      critExit: 1.5 * GIB,
+    });
+
+    const small = computeByteThresholds(10 * GIB);
+    expect(small.warnEnter).toBeCloseTo(1 * GIB, 0);
+    expect(small.warnExit).toBeCloseTo(1.2 * GIB, 0);
+    expect(small.critEnter).toBeCloseTo(0.2 * GIB, 0);
+    expect(small.critExit).toBeCloseTo(0.3 * GIB, 0);
+    expect(small.critEnter).toBeLessThan(small.critExit);
+    expect(small.critExit).toBeLessThan(small.warnEnter);
+    expect(small.warnEnter).toBeLessThan(small.warnExit);
+  });
+
+  it('caps inode thresholds at 50k/60k/10k/15k and scales small inode tables', () => {
+    const large = computeInodeThresholds(50_000_000);
+    expect(large).toEqual({
+      warnEnter: 50_000,
+      warnExit: 60_000,
+      critEnter: 10_000,
+      critExit: 15_000,
+    });
+
+    const small = computeInodeThresholds(100_000);
+    expect(small).toEqual({
+      warnEnter: 5_000,
+      warnExit: 6_000,
+      critEnter: 1_000,
+      critExit: 1_500,
+    });
+  });
+
+  it('applies full hysteresis transitions without boundary flicker', () => {
+    const thresholds = computeByteThresholds(200 * GIB);
+    // ok stays ok at exact warnEnter boundary, flips strictly below
+    expect(advanceDiskMetricLevel('ok', 5 * GIB, thresholds)).toBe('ok');
+    expect(advanceDiskMetricLevel('ok', 5 * GIB - 1, thresholds)).toBe(
+      'warning',
+    );
+    // warning holds inside [5 GiB, 6 GiB) and clears at >= 6 GiB
+    expect(advanceDiskMetricLevel('warning', 5.5 * GIB, thresholds)).toBe(
+      'warning',
+    );
+    expect(advanceDiskMetricLevel('warning', 6 * GIB - 1, thresholds)).toBe(
+      'warning',
+    );
+    expect(advanceDiskMetricLevel('warning', 6 * GIB, thresholds)).toBe('ok');
+    // warning escalates to critical strictly below 1 GiB
+    expect(advanceDiskMetricLevel('warning', 1 * GIB, thresholds)).toBe(
+      'warning',
+    );
+    expect(advanceDiskMetricLevel('warning', 1 * GIB - 1, thresholds)).toBe(
+      'critical',
+    );
+    // critical holds below 1.5 GiB, steps down to warning at [1.5 GiB, 6 GiB),
+    // and recovers directly to ok at >= 6 GiB
+    expect(advanceDiskMetricLevel('critical', 1.4 * GIB, thresholds)).toBe(
+      'critical',
+    );
+    expect(advanceDiskMetricLevel('critical', 1.5 * GIB, thresholds)).toBe(
+      'warning',
+    );
+    expect(advanceDiskMetricLevel('critical', 6 * GIB, thresholds)).toBe('ok');
+    // direct ok -> critical jump
+    expect(advanceDiskMetricLevel('ok', 500 * MIB, thresholds)).toBe(
+      'critical',
+    );
+  });
+});
+
+describe('createDiskSpaceMonitor', () => {
+  it('deduplicates targets sharing a filesystem device and aggregates roles/paths', async () => {
+    const stat = vi.fn(async (p: string) => {
+      if (p.startsWith('/data')) return { dev: 20 };
+      return { dev: 10 };
+    });
+    const statfs = vi.fn(async (p: string) => {
+      if (p.startsWith('/data')) {
+        return statFsBytes(400 * MIB, 100 * GIB, {
+          free: 500_000,
+          total: 2_000_000,
+        });
+      }
+      return statFsBytes(3 * GIB, 200 * GIB, {
+        free: 400_000,
+        total: 2_000_000,
+      });
+    });
+
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      now: () => 1_700_000_000_000,
+      getTargets: () => [
+        { path: '/home/user/.qwen', role: 'qwen_home' },
+        { path: '/tmp', role: 'tmpdir' },
+        { path: '/home/user/repo', role: 'workspace' },
+        { path: '/data/work-repo', role: 'workspace' },
+      ],
+      stat,
+      statfs,
+    });
+
+    const snap = await monitor.refresh();
+    expect(statfs).toHaveBeenCalledTimes(2);
+    expect(snap.enabled).toBe(true);
+    expect(snap.level).toBe('critical');
+    expect(snap.sampledAtMs).toBe(1_700_000_000_000);
+    expect(snap.mounts).toHaveLength(2);
+    // Sorted critical before warning
+    expect(snap.mounts[0]).toMatchObject({
+      deviceKey: 'dev:20',
+      level: 'critical',
+      reason: 'bytes',
+      roles: ['workspace'],
+      paths: ['/data/work-repo'],
+    });
+    expect(snap.mounts[1]).toMatchObject({
+      deviceKey: 'dev:10',
+      level: 'warning',
+      reason: 'bytes',
+      roles: ['qwen_home', 'workspace', 'tmpdir'],
+      paths: ['/home/user/.qwen', '/tmp', '/home/user/repo'],
+    });
+    monitor.dispose();
+  });
+
+  it('tracks inode exhaustion independently and skips files === 0 filesystems', async () => {
+    let reading: DiskSpaceStatFsReading = statFsBytes(80 * GIB, 200 * GIB, {
+      free: 8_000,
+      total: 2_000_000,
+    });
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/var/app', role: 'workspace' },
+        { path: '/apfs/vol', role: 'tmpdir' },
+      ],
+      stat: async (p) => ({ dev: p.startsWith('/apfs') ? 2 : 1 }),
+      statfs: async (p) =>
+        p.startsWith('/apfs')
+          ? statFsBytes(80 * GIB, 200 * GIB, { free: 0, total: 0 })
+          : reading,
+    });
+
+    const first = await monitor.refresh();
+    expect(first.level).toBe('critical');
+    const appMount = first.mounts.find((m) => m.deviceKey === 'dev:1');
+    const apfsMount = first.mounts.find((m) => m.deviceKey === 'dev:2');
+    expect(appMount?.level).toBe('critical');
+    expect(appMount?.reason).toBe('inodes');
+    expect(appMount?.freeInodes).toBe(8_000);
+    expect(apfsMount?.level).toBe('ok');
+    expect(apfsMount?.freeInodes).toBeNull();
+    expect(apfsMount?.totalInodes).toBeNull();
+
+    // Freeing bytes while inodes are in hysteresis band steps down to warning
+    reading = statFsBytes(3 * GIB, 200 * GIB, {
+      free: 20_000,
+      total: 2_000_000,
+    });
+    const second = await monitor.refresh();
+    expect(second.mounts[0]?.level).toBe('warning');
+    expect(second.mounts[0]?.reason).toBe('both');
+
+    // Recover both past exit thresholds
+    reading = statFsBytes(8 * GIB, 200 * GIB, {
+      free: 80_000,
+      total: 2_000_000,
+    });
+    const third = await monitor.refresh();
+    expect(third.level).toBe('ok');
+    expect(third.mounts[0]?.reason).toBeNull();
+    monitor.dispose();
+  });
+
+  it('walks up missing leaf directories to nearest existing ancestor and fails open on errors', async () => {
+    const stat = vi.fn(async (p: string) => {
+      if (p === '/missing/a/b' || p === '/missing/a') {
+        throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      }
+      if (p === '/missing') return { dev: 7 };
+      if (p === '/denied') {
+        throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      }
+      return { dev: 8 };
+    });
+    const statfs = vi.fn(async (p: string) => {
+      if (p === '/broken') throw new Error('ENOSYS');
+      if (p === '/virtual') {
+        return { bsize: 4096, blocks: 0, bavail: 0, files: 0, ffree: 0 };
+      }
+      return statFsBytes(20 * GIB, 100 * GIB);
+    });
+
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/missing/a/b', role: 'qwen_home' },
+        { path: '/denied', role: 'workspace' },
+        { path: '/broken', role: 'workspace' },
+        { path: '/virtual', role: 'tmpdir' },
+      ],
+      stat,
+      statfs,
+    });
+
+    const snap = await monitor.refresh();
+    expect(snap.level).toBe('ok');
+    expect(snap.mounts).toHaveLength(1);
+    expect(snap.mounts[0]).toMatchObject({
+      deviceKey: 'dev:7',
+      probePath: '/missing',
+      paths: ['/missing/a/b'],
+    });
+    monitor.dispose();
+  });
+
+  it('coalesces overlapping refresh calls and freezes snapshot on dispose', async () => {
+    let resolveStatfs!: (value: DiskSpaceStatFsReading) => void;
+    let calls = 0;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => ({ dev: 1 }),
+      statfs: async () => {
+        calls += 1;
+        return new Promise<DiskSpaceStatFsReading>((resolve) => {
+          resolveStatfs = resolve;
+        });
+      },
+    });
+
+    const p1 = monitor.refresh();
+    const p2 = monitor.refresh();
+    expect(p1).toBe(p2);
+    expect(calls).toBe(0); // stat hasn't yielded yet
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(calls).toBe(1);
+
+    monitor.dispose();
+    resolveStatfs(statFsBytes(100 * MIB, 100 * GIB));
+    await p1;
+    // Disposed before completion: cached snapshot remains frozen at initial ok
+    expect(monitor.snapshot()).toEqual({
+      enabled: true,
+      level: 'ok',
+      sampledAtMs: 0,
+      mounts: [],
+    });
+  });
+
+  it('prunes hysteresis state for removed workspaces so re-added mounts start clean', async () => {
+    let includeSecond = true;
+    let secondFree = 2 * GIB;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () =>
+        includeSecond
+          ? [
+              { path: '/a', role: 'qwen_home' },
+              { path: '/b', role: 'workspace' },
+            ]
+          : [{ path: '/a', role: 'qwen_home' }],
+      stat: async (p) => ({ dev: p === '/a' ? 1 : 2 }),
+      statfs: async (p) =>
+        p === '/a'
+          ? statFsBytes(50 * GIB, 200 * GIB)
+          : statFsBytes(secondFree, 200 * GIB),
+    });
+
+    const s1 = await monitor.refresh();
+    expect(s1.level).toBe('warning');
+
+    // Remove /b and refresh -> pruned
+    includeSecond = false;
+    const s2 = await monitor.refresh();
+    expect(s2.level).toBe('ok');
+    expect(s2.mounts).toHaveLength(1);
+
+    // Re-add /b inside hysteresis band (5.5 GiB): because state was pruned it
+    // starts fresh at ok instead of reviving warning
+    includeSecond = true;
+    secondFree = 5.5 * GIB;
+    const s3 = await monitor.refresh();
+    expect(s3.level).toBe('ok');
+    monitor.dispose();
+  });
+});
+
+describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
+  it('excludes internal workspaces and falls back when no user workspace is registered', () => {
+    const withWorkspaces = collectDaemonDiskSpaceTargets({
+      qwenHomeDir: '/home/u/.qwen',
+      tmpDir: '/tmp',
+      fallbackWorkspaceCwd: '/fallback',
+      getWorkspaces: () => [
+        { workspaceCwd: '/internal/live', internal: true },
+        { workspaceCwd: '/repo/one', internal: false },
+        { workspaceCwd: '/repo/two' },
+      ],
+    });
+    expect(withWorkspaces).toEqual([
+      { path: '/home/u/.qwen', role: 'qwen_home' },
+      { path: '/repo/one', role: 'workspace' },
+      { path: '/repo/two', role: 'workspace' },
+      { path: '/tmp', role: 'tmpdir' },
+    ]);
+
+    const withFallback = collectDaemonDiskSpaceTargets({
+      qwenHomeDir: '/home/u/.qwen',
+      tmpDir: '/tmp',
+      fallbackWorkspaceCwd: '/fallback',
+      getWorkspaces: () => [{ workspaceCwd: '/internal/live', internal: true }],
+    });
+    expect(withFallback).toEqual([
+      { path: '/home/u/.qwen', role: 'qwen_home' },
+      { path: '/fallback', role: 'workspace' },
+      { path: '/tmp', role: 'tmpdir' },
+    ]);
+  });
+
+  it('builds warning and critical issues with byte, inode, and extra-mount summaries', async () => {
+    expect(buildDiskSpaceIssue(undefined)).toBeUndefined();
+    expect(buildDiskSpaceIssue(DISABLED_DISK_SPACE_SNAPSHOT)).toBeUndefined();
+
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/vol1', role: 'qwen_home' },
+        { path: '/vol2', role: 'workspace' },
+      ],
+      stat: async (p) => ({ dev: p === '/vol1' ? 1 : 2 }),
+      statfs: async (p) =>
+        p === '/vol1'
+          ? statFsBytes(500 * MIB, 100 * GIB, {
+              free: 200_000,
+              total: 1_000_000,
+            })
+          : statFsBytes(80 * GIB, 200 * GIB, {
+              free: 20_000,
+              total: 2_000_000,
+            }),
+    });
+    const critSnap = await monitor.refresh();
+    expect(buildDiskSpaceIssue(critSnap)).toEqual({
+      code: 'daemon_disk_critical',
+      severity: 'error',
+      message:
+        'Disk space critically low on /vol1 (500 MB free of 100.0 GB) (+1 more).',
+    });
+
+    const inodeMonitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/vol2', role: 'workspace' }],
+      stat: async () => ({ dev: 2 }),
+      statfs: async () =>
+        statFsBytes(80 * GIB, 200 * GIB, { free: 20_000, total: 2_000_000 }),
+    });
+    const warnSnap = await inodeMonitor.refresh();
+    expect(buildDiskSpaceIssue(warnSnap)).toEqual({
+      code: 'daemon_disk_low',
+      severity: 'warning',
+      message: 'Disk space low on /vol2 (20000 of 2000000 inodes free).',
+    });
+    monitor.dispose();
+    inodeMonitor.dispose();
+  });
+});

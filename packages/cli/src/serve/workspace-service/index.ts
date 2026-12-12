@@ -274,6 +274,7 @@ export function createDaemonWorkspaceService(
     contextFilename,
     statusProvider,
     workspaceProvidersStatusProvider,
+    workspaceModelPreferences = false,
     workspaceSkillsStatusProvider,
     isChannelLive,
     persistDisabledTools,
@@ -631,6 +632,10 @@ export function createDaemonWorkspaceService(
             await queryWorkspaceStatus<ServeWorkspaceProvidersStatus>(
               SERVE_STATUS_EXT_METHODS.workspaceProviders,
               () => createIdleWorkspaceProvidersStatus(boundWorkspace),
+              {
+                workspaceModelPreferences:
+                  workspaceModelPreferences && isWorkspaceTrusted(),
+              },
             );
           assertActiveGeneration();
           if (new QwenSubscriptionSession().getIdentity() !== identity)

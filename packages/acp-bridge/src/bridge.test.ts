@@ -6147,6 +6147,7 @@ describe('createAcpSessionBridge', () => {
           sessionId: 'session-1',
           direction: 'backward',
           limit: 1,
+          flushOnly: true,
         },
       },
     ]);
@@ -16553,12 +16554,16 @@ describe('createAcpSessionBridge', () => {
     expect(bridge.sessionCount).toBe(0);
   });
 
-  it('keeps a channel kill failure as the stable shutdown result', async () => {
+  it('retries a shutdown whose channel kill failed until the child exit is observed', async () => {
     const handle = makeChannel();
     const failure = new Error('raw exit was not confirmed');
+    const kill = vi.fn().mockRejectedValue(failure);
+    // Like the real one, this forced kill only signals; the exit arrives below.
+    const killSync = vi.fn();
     handle.channel = {
       ...handle.channel,
-      kill: vi.fn().mockRejectedValue(failure),
+      kill,
+      killSync,
     };
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
@@ -16570,8 +16575,16 @@ describe('createAcpSessionBridge', () => {
 
     expect(second).toBe(first);
     await expect(first).rejects.toBe(failure);
-    handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
+    expect(killSync).toHaveBeenCalledOnce();
+    // A channel-only failure is not cached: until the exit is observed, the
+    // next shutdown attempts the teardown again and reports the failure again.
     await expect(bridge.shutdown()).rejects.toBe(failure);
+    expect(kill).toHaveBeenCalledTimes(2);
+    handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
+    await handle.channel.exited;
+    // With the exit observed there is nothing left to tear down: the next
+    // shutdown resolves.
+    await expect(bridge.shutdown()).resolves.toBeUndefined();
   });
 
   it('waits for every live channel before reporting a shutdown failure', async () => {
@@ -31479,6 +31492,35 @@ describe('createAcpSessionBridge', () => {
       });
       await bridge.shutdown();
     });
+
+    it('forwards daemon-side model usage to the owning ACP child', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const session = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const usage = {
+        model: 'qwen3.5-omni-plus-realtime',
+        source: 'live' as const,
+        inputTokens: 485,
+        outputTokens: 184,
+        cachedTokens: 0,
+        totalTokens: 669,
+        durationMs: 2306,
+      };
+
+      await bridge.recordSessionModelUsage(session.sessionId, usage);
+
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.sessionModelUsage,
+        params: { sessionId: session.sessionId, ...usage },
+      });
+      await expect(
+        bridge.recordSessionModelUsage('missing-session', usage),
+      ).rejects.toThrow();
+      await bridge.shutdown();
+    });
   });
 
   describe('parentSessionId', () => {
@@ -38658,6 +38700,8 @@ describe('createAcpSessionBridge', () => {
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
           },
         },
@@ -38671,6 +38715,8 @@ describe('createAcpSessionBridge', () => {
         headSha: 'a'.repeat(40),
         checks: 'failing',
         failingChecks: ['CI / unit'],
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 2,
         reviewDecision: 'changes_requested',
       });
 
@@ -38685,6 +38731,8 @@ describe('createAcpSessionBridge', () => {
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
           },
         },
@@ -38703,6 +38751,8 @@ describe('createAcpSessionBridge', () => {
             isDraft: true,
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
             mergeStateStatus: 'blocked',
             unresolvedReviewThreads: 2,

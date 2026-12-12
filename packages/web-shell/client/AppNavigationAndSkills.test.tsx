@@ -41,6 +41,7 @@ import {
 
 import { PromptDispatchCancelledError } from './utils/promptAdmission';
 import type { McpAppPromptSubmission } from './hooks/useMcpAppMessages';
+import { mapSupportedCommands } from './daemon/session/mappers';
 
 describe('App session callbacks', () => {
   it('loads composer Skills only on demand and reuses pending and completed reads', async () => {
@@ -844,11 +845,51 @@ describe('App session callbacks', () => {
       expect.arrayContaining([
         expect.objectContaining({
           name: 'review',
+          description: 'Review changed code for bugs, security, and quality',
           argumentHint: '<path>',
           source: 'skill',
         }),
       ]),
     );
+  });
+
+  it('keeps ordinary commands distinct from same-named Skills', async () => {
+    Object.assign(
+      mockConnection,
+      mapSupportedCommands({
+        v: 1,
+        sessionId: 'session-1',
+        availableCommands: [
+          {
+            name: 'review',
+            description: 'Run the project review',
+            input: null,
+            _meta: { source: 'skill-dir-command', isSkill: false },
+          },
+          {
+            name: 'help',
+            description: 'A Skill named help',
+            input: null,
+            _meta: { source: 'skill-dir-command', isSkill: true },
+          },
+        ],
+        availableSkills: ['review', 'help'],
+      }),
+    );
+
+    renderApp({ language: 'zh-CN' });
+    await flush();
+
+    const commands = testState.latestChatEditorProps?.commands;
+    expect(
+      commands?.find((command) => command.name === 'review'),
+    ).toMatchObject({ description: 'Run the project review' });
+    const help = commands?.find((command) => command.name === 'help');
+    expect(help).toMatchObject({
+      source: 'builtin-command',
+      description: '查看帮助和可用命令',
+    });
+    expect(help?.displayCategory).toBeUndefined();
   });
 
   it('uses the active session command snapshot for Skill enable and empty disable updates', async () => {
@@ -1787,7 +1828,9 @@ describe('App session callbacks', () => {
     });
 
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(mockSessionActions.clearSession).toHaveBeenCalledWith(undefined);
+    expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
+      preserveFirstPrompt: true,
+    });
     expect(mockConnection.sessionContext).toEqual({
       kind: 'workspace',
       cwd: '/workspace',

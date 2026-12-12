@@ -195,6 +195,14 @@ public interface TurnExecutionStore {
             long fromSourceId, long retractionSourceId, String sourceBootId,
             String sourceEventEpoch, Long throughSourceId);
 
+    public default void retractHarnessTurnOutput(String tenantId, String sessionId,
+            String turnId, String owner, String eventEpoch,
+            long fromSourceId, long retractionSourceId, String sourceBootId,
+            String sourceEventEpoch, Long throughSourceId, String messageId) {
+        retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch,
+                fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId);
+    }
+
     public void recordHarnessEvents(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch,
             List<HarnessEvent> events);

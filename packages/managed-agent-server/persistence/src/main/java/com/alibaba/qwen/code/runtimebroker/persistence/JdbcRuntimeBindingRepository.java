@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
@@ -66,6 +67,11 @@ public final class JdbcRuntimeBindingRepository
     private final Supplier<String> idSupplier;
     private final RuntimeBindingSessionRelease sessionRelease;
     private final JdbcJournalPacks journalPacks;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     public JdbcRuntimeBindingRepository(DataSource dataSource,
             SecretProtector secretProtector) {
@@ -348,7 +354,7 @@ public final class JdbcRuntimeBindingRepository
                         if (receipt != null) {
                             return receipt;
                         }
-                        ToolExecutionRows.insertExecution(connection, candidate);
+                        ToolExecutionRows.insertExecution(connection, candidate, tracer.currentContext().orElse(null));
                         return candidate;
                     });
         } catch (IllegalStateException failure) {

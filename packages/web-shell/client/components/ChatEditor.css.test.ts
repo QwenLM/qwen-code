@@ -387,3 +387,121 @@ describe('Compact git badge visibility', () => {
     ]);
   });
 });
+
+describe('Mobile new-session controls row', () => {
+  it('renders ellipsis-capable block labels and preserves the keyboard attachments cap', () => {
+    // `.toolBtnText` uses `display: inline-flex` in the default toolbar, which
+    // prevents CSS ellipsis on direct text nodes in WebKit and Chromium.
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText',
+        ],
+        decls: [
+          'display: block',
+          'min-width: 0',
+          'flex: 1 1 auto',
+          'overflow: hidden',
+          'text-overflow: ellipsis',
+          'white-space: nowrap',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow) .attachments',
+        ],
+        decls: ['min-height: 56px'],
+      },
+    ]);
+
+    // The composer height cap must not squeeze the row below its 44px touch
+    // floor: overflow-x:auto zeroes the automatic minimum block size.
+    expect(entries((selector) => selector === '.mobileControlsRow')).toEqual([
+      {
+        at: '',
+        selectors: ['.mobileControlsRow'],
+        decls: [
+          'display: flex',
+          'align-items: center',
+          'gap: 4px',
+          'min-width: 0',
+          'max-width: 100%',
+          'flex-wrap: nowrap',
+          'flex: 0 0 auto',
+          'min-height: 44px',
+          'overflow-x: auto',
+          'scrollbar-width: none',
+        ],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .container:has(.mobileControlsRow)',
+        ],
+        decls: ['--chat-editor-attachments-max-height: 96px'],
+      },
+    ]);
+
+    expect(
+      entries(
+        (selector) =>
+          selector ===
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+      ),
+    ).toEqual([
+      {
+        at: '',
+        selectors: [
+          '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper:has(.modeToolBtn):not(:last-child)',
+        ],
+        decls: ['flex-shrink: 0', 'max-width: 48%'],
+      },
+    ]);
+
+    // jsdom's nwsapi selector engine throws on `:has(~ ...)` when
+    // getComputedStyle walks up to <html>; keep sibling checks `:has(~`-free.
+    expect(entries((selector) => /:has\(\s*~/.test(selector))).toEqual([]);
+
+    // `.mobileControlsRow .dropdownWrapper` ties `.dropdownWrapper:not(.dropdownWrapperCompact)`
+    // on specificity (0,4,0), so it must appear later in source order to keep
+    // its 44px touch target floor.
+    const allSelectors: string[] = [];
+    root.walkRules((rule) => {
+      for (const selector of rule.selectors) allSelectors.push(tidy(selector));
+    });
+    const genericIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .dropdownWrapper:not(.dropdownWrapperCompact)',
+    );
+    const controlsRowIndex = allSelectors.indexOf(
+      '.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .dropdownWrapper',
+    );
+    expect(genericIndex).toBeGreaterThan(-1);
+    expect(controlsRowIndex).toBeGreaterThan(genericIndex);
+  });
+});

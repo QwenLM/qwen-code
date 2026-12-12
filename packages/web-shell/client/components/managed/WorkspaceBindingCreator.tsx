@@ -1904,6 +1904,7 @@ export function WorkspaceBindingCreator({
               }
               showChatWidthToggle={false}
               contextChipPlacement="below"
+              mobileControlsRow
               gitContextControl={worktreeControl}
               currentModel={composerFooterModel}
               modelControlsDisabled={

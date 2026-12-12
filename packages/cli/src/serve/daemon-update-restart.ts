@@ -16,6 +16,101 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { normalizeServeFastPathArgv } from '@qwen-code/serve/support/utils/serve-fast-path-argv.js';
 
+function formatCloseError(error: unknown): string {
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    const details = error.errors.map(formatCloseError).join('; ');
+    return error.message ? `${error.message}: ${details}` : details;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * A registry or bridge the recovery sweep can force-kill. `activeProcessCount`
+ * is optional because only the process registry exposes it; when present it is
+ * the reap witness the settle below waits on.
+ */
+interface UpdateRestartCleanupTarget {
+  killAllSync(): void;
+  readonly activeProcessCount?: number;
+}
+
+const RECOVERY_SETTLE_DEADLINE_MS = 1_000;
+const RECOVERY_SETTLE_POLL_MS = 25;
+
+/**
+ * `execve()` keeps this PID but resets libuv's handle table, so a child
+ * SIGKILLed by the sweep is never reaped by the replacement image and stays
+ * `<defunct>` for the daemon's lifetime. Yield real timer turns until every
+ * target that reports a count is back to zero — the registry only drops a
+ * child once its root exit has been reaped. Targets without a count get the
+ * same turns but no exact witness, and a wedged child cannot hang the restart
+ * because its own deadline caps the wait at RECOVERY_SETTLE_DEADLINE_MS.
+ *
+ * These timers stay ref'd on purpose: `close()` already released the listener,
+ * monitors and log, so an unref'd timer would let Node exit before the reap —
+ * and before `execve()` — on a daemon with no other live handle.
+ */
+async function settleCleanupTargets(
+  targets: ReadonlyArray<UpdateRestartCleanupTarget | undefined>,
+): Promise<void> {
+  const deadline = Date.now() + RECOVERY_SETTLE_DEADLINE_MS;
+  do {
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, RECOVERY_SETTLE_POLL_MS);
+    });
+    if (targets.every((target) => (target?.activeProcessCount ?? 0) === 0)) {
+      return;
+    }
+  } while (Date.now() < deadline);
+}
+
+/**
+ * Closes the daemon prior to `execve()` for an update restart. Once the
+ * listening socket is confirmed closed and no blocking condition (such as an
+ * active channel worker holding a service lease) remains, teardown proof errors
+ * cannot be recovered by keeping the dead listener around; sweep the remaining
+ * children and proceed to `execve()` so the replacement daemon comes up.
+ *
+ * The sweep is best-effort and can reach nothing at all for the tree that
+ * raised the error: a truncated ownership snapshot rejects registry shutdown
+ * only after the tracked child released itself, so the registry is already
+ * empty and the descendant whose group the snapshot cut off was never known.
+ * Continuing is still the deliberate invariant — a closed listener cannot be
+ * restored, and aborting leaves no daemon at all.
+ */
+export async function closeDaemonForUpdateRestart(options: {
+  lifecycle: {
+    close(): Promise<void>;
+    isListenerClosed(): boolean;
+  };
+  hasBlockingShutdownState: () => boolean;
+  getCleanupTargets: () => Iterable<UpdateRestartCleanupTarget | undefined>;
+  logWarning: (message: string) => void;
+}): Promise<void> {
+  try {
+    await options.lifecycle.close();
+  } catch (error) {
+    if (
+      !options.lifecycle.isListenerClosed() ||
+      options.hasBlockingShutdownState()
+    ) {
+      throw error;
+    }
+    const targets = [...options.getCleanupTargets()];
+    for (const target of targets) {
+      try {
+        target?.killAllSync();
+      } catch {
+        // Best-effort cleanup before execve replaces this process.
+      }
+    }
+    await settleCleanupTargets(targets);
+    options.logWarning(
+      `qwen serve: continuing update restart after incomplete shutdown: ${formatCloseError(error)}`,
+    );
+  }
+}
+
 export function createDaemonUpdateRestarter(options: {
   argv: readonly string[];
   env: Readonly<NodeJS.ProcessEnv>;

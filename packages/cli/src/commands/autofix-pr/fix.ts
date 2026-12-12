@@ -12,6 +12,7 @@
 // the gate stays quiet.
 
 import { lstatSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { lstat as lstatAsync } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
@@ -23,6 +24,7 @@ import {
   NO_FOLLOW,
   readGateCursor,
   readRegularFile,
+  readRegularFileAsync,
   resolveWatchRoot,
   requireState,
   TASK_OPTION,
@@ -97,6 +99,29 @@ export function readFixMarker(
   let parsed: unknown;
   try {
     parsed = JSON.parse(readRegularFile(paths.fixPath) ?? 'null');
+  } catch {
+    parsed = null;
+  }
+  return {
+    attempt: isFixAttempt(parsed) ? parsed : null,
+    mtimeMs: stat.mtimeMs,
+  };
+}
+
+export async function readFixMarkerAsync(
+  paths: AutofixPrPaths,
+): Promise<{ attempt: AutofixPrFixAttempt | null; mtimeMs: number } | null> {
+  let stat;
+  try {
+    stat = await lstatAsync(paths.fixPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw err;
+  }
+  if (!stat.isFile()) return { attempt: null, mtimeMs: stat.mtimeMs };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse((await readRegularFileAsync(paths.fixPath)) ?? 'null');
   } catch {
     parsed = null;
   }

@@ -787,6 +787,7 @@ export default {
     'L\'extension "{{name}}" n\'a aucun paramètre à configurer.',
   'Settings for "{{name}}":': 'Paramètres pour "{{name}}" :',
   '(workspace)': '(espace de travail)',
+  '(workspace default)': '(valeur par défaut de l’espace de travail)',
   '(user)': '(utilisateur)',
   '[not set]': '[non défini]',
   '[value stored in keychain]': '[valeur stockée dans le trousseau]',

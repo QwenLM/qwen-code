@@ -347,6 +347,16 @@ describe('EmbeddedApp host wiring', () => {
       },
     });
   });
+  it('gives native account and export commands their own source', async () => {
+    const props = await renderApp();
+    expect(props['additionalSlashCommands']).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'account', source: 'custom-command' }),
+        expect.objectContaining({ name: 'export', source: 'custom-command' }),
+      ]),
+    );
+  });
+
   it.each([true, false])(
     'shows subscription slash entries only when bootstrap capability is %s',
     async (subscriptionEnabled) => {

@@ -5,6 +5,7 @@
  */
 
 import type { Part } from '@google/genai';
+import { context as otelContext } from '@opentelemetry/api';
 import { HTTP_MANAGED_SESSION_STORE_CONTRACT } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedInvocationObservation } from '@qwen-code/qwen-code-core/managed-runtime/managed-execution-diagnostics.js';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-checkpoint.js';
 import { createManagedHarnessHandle } from '@qwen-code/qwen-code-core/managed-runtime/managed-harness-factory.js';
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { withInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import type { Application, Request, Response } from 'express';
 import {
   sanitizeDaemonLogLine,
@@ -22,7 +24,10 @@ import {
   HostedModelUnavailableError,
   readHostedAgentInstructions,
 } from '../hosted-agent-definition.js';
-import { readHostedTurnApprovalSelection } from '../hosted-approval-selection.js';
+import {
+  readHostedTurnApprovalSelection,
+  type HostedApprovalSelection,
+} from '../hosted-approval-selection.js';
 import {
   commitHostedFileHistory,
   dropPendingHostedFileHistoryTurn,
@@ -37,7 +42,10 @@ import {
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
 import { parseHostedInput } from '../hosted-input.js';
-import { readHostedTurnModelSelection } from '../hosted-model-selection.js';
+import {
+  readHostedTurnModelSelection,
+  type HostedModelSelection,
+} from '../hosted-model-selection.js';
 import {
   answerResumedTurnCalls,
   fillParkedRoundAgentGaps,
@@ -49,6 +57,7 @@ import {
   settleParkedTurnCancelled,
   stopParkedRuntimeExecutions,
 } from '../hosted-runtime-recovery.js';
+import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import { refreshHostedSkillGrants } from '../hosted-skill-grants.js';
 import {
@@ -62,7 +71,6 @@ import {
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -317,674 +325,782 @@ export function registerHostedTakeoverRoutes({
       eventEpoch: epoch,
     });
     const sessionId = req.params['id'];
+    const parentContext = otelContext.active();
     void (async () => {
-      let toolTurn: HostedWorkspaceToolTurn | undefined;
-      let failureReason = 'error';
-      const turnResultRecord = (state: 'cancelled' | 'error' | 'completed') =>
-        record(session, sessionId, 'system', null, {
-          subtype: 'turn_result',
-          systemPayload: {
-            promptId,
-            state,
-            stopReason:
-              state === 'completed'
-                ? 'end_turn'
-                : state === 'error'
-                  ? failureReason
-                  : state,
-            endedAt: Date.now(),
-          },
-        });
-      try {
-        const harness = createManagedHarnessHandle(session.managed);
-        let projected = await session.managed.sink.project();
-        const initialRawRecords =
-          await session.managed.sink.projectModelRecords();
-        let unanswered = unansweredPrompts(session, projected);
-        let modelRecords = normalizeHostedTurnRecords(
-          initialRawRecords,
-          unanswered,
-        );
-        const settledPrompts = new Set(
-          session.managed.authority
-            .eventsInSequenceRange(
-              1,
-              session.managed.authority.committedSequence,
-            )
-            .filter((event) => event.kind === 'turn.settled')
-            .map((event) => event.payload['turnId']),
-        );
-        // Split at the last assistant message carrying function calls: earlier
-        // tool rounds stay in history, and only the parked round's results
-        // become the resume request. Otherwise a turn that parked after two
-        // tool rounds would resume with an unanswered call in between.
-        const deriveRound = (unanswered: ReadonlySet<string>) => {
-          const turnRecords = projected.filter(
-            (entry) => entry.daemonPromptId === promptId,
-          );
-          let lastCallIndex = -1;
-          for (const [index, entry] of turnRecords.entries()) {
-            if (
-              entry.type === 'assistant' &&
-              entry.message?.parts?.some((part) => part.functionCall)
-            ) {
-              lastCallIndex = index;
-            }
-          }
-          if (lastCallIndex < 0) {
-            throw new Error(
-              'Recovered Runtime turn has no journaled tool call.',
-            );
-          }
-          const parkedRound = new Set(
-            turnRecords.slice(lastCallIndex + 1).map((entry) => entry.uuid),
-          );
-          const history = modelRecords.filter(
-            (entry) =>
-              (entry.type === 'system' ||
-                settledPrompts.has(entry.daemonPromptId) ||
-                (entry.daemonPromptId === promptId &&
-                  !parkedRound.has(entry.uuid))) &&
-              !isExcludedHostedRecord(entry, unanswered),
-          );
-          const resumeParts = turnRecords
-            .slice(lastCallIndex + 1)
-            .filter((entry) => entry.type === 'tool_result')
-            .flatMap((entry) => entry.message?.parts ?? []);
-          return { history, resumeParts };
-        };
-        // An agent wait that never folded may legitimately hold no tool
-        // result yet (#13708) — the fold itself produces it below, so the
-        // no-results guard runs only after the resume arm has had its say.
-        let { history, resumeParts } = deriveRound(unanswered);
-        let parentUuid = projected.at(-1)?.uuid ?? null;
-        const messageRecord = (
-          type: 'assistant' | 'tool_result',
-          parts: Part[],
-          model: string,
-          identity?: Pick<
-            ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
-          >,
-        ) =>
-          record(session, sessionId, type, parentUuid, {
-            daemonPromptId: promptId,
-            model,
-            message: { role: type === 'assistant' ? 'model' : 'user', parts },
-            ...identity,
-          });
-        const deltas = new HostedTextDeltaStream(session.managed, promptId);
-        const commit = async (
-          type: 'assistant' | 'tool_result',
-          parts: Part[],
-          model: string,
-          identity?: Pick<
-            ChatRecord,
-            'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
-          >,
-          diagnostics?: readonly ManagedInvocationObservation[],
-        ) => {
-          const message = messageRecord(type, parts, model, identity);
-          if (type === 'assistant') {
-            const streamed = await deltas.takeMessageId();
-            if (streamed !== undefined) message.uuid = streamed;
-          }
-          await session.managed.sink.write(message, diagnostics);
-          parentUuid = message.uuid;
-          return message.uuid;
-        };
-        const workspaceContext: HostedWorkspaceContextSlot = {
-          read: () => session.workspaceContext,
-          write: (context) => {
-            session.workspaceContext = context;
-          },
-          invalidate: () => {
-            session.workspaceContext = undefined;
-          },
-        };
-        toolTurn = new HostedWorkspaceToolTurn(
-          brokerOptions,
-          session.managed,
-          harness,
-          promptId,
-          commit,
-          (type, parts, model) =>
-            Buffer.byteLength(
-              JSON.stringify(messageRecord(type, parts, model)),
-            ) <= HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
-          session.publication,
-          session.shell,
-          await hostedApprovalForTurn(session, promptId),
-          {
-            memory: session.memory,
-            memoryOnly: !session.toolProfile,
-            mcp: session.mcp,
-            clientFiles: session.clientFiles,
-            skills: session.skills,
-            skillGrants: await refreshHostedSkillGrants(session),
-            extensionConfig: session.extensionBundle
-              ? {
-                  revision: session.extensionBundle.configRevision,
-                  packages: session.extensionBundle.packages,
-                }
-              : undefined,
-            extensionAgents: extensionAgentsOf(session),
-            allowedToolNames: session.extensionAgentTools,
-            profile: session.toolProfile,
-            foregroundOnly: session.foregroundOnly,
-            context: workspaceContext,
-            childRuns: session.childRuns,
-            monitors: session.monitors,
-            loops: session.loops,
-            crons: session.crons,
-            wakeKick: () => session.monitorWake?.kick(),
-            backgroundLane: session.backgroundLane,
-            childAgents: childAgentsOf(session),
-            childDepth: session.childDepth,
-            messages: session.messages,
-            teams: session.teams,
-            commands: session.commands,
-            memberPlanMode: await ensureMemberPlanMode(session),
-            publicPlanMode:
-              (await readHostedTurnApprovalSelection(session.managed, promptId))
-                ?.planMode === true,
-          },
-        );
-        if (session.skills)
-          toolTurn.setToolOutputBudget(hostedToolOutputBudget(session.cwd));
-        let state: 'completed' | 'cancelled' | 'error' = 'completed';
+      let approvalSelection: HostedApprovalSelection | undefined;
+      let approvalSelectionError: unknown;
+      let hasApprovalSelectionError = false;
+      if (session.approval) {
         try {
-          // The agent wait (#13708): fold every run the checkpoint still
-          // owes, polling the relay ledger exactly as the live arm did, then
-          // re-derive the round — the fold's own tool_result is what the
-          // resume request carries.
-          if (
-            continueAuthorization.authorization.status === 'runnable' &&
-            continueAuthorization.authorization.checkpoint.agentWait !== null
-          ) {
-            const outstanding =
-              continueAuthorization.authorization.checkpoint.agentWait.runs.filter(
-                (run) => !run.consumed,
-              );
-            if (outstanding.length > 0) {
-              await toolTurn.resumeAgentWaitRuns(
-                outstanding,
-                'recovered',
-                abort.signal,
-              );
-            } else {
-              // The carried all-consumed shape: the takeover owes the
-              // Turn's identity to the next Turn-bound commit — restate
-              // the last resolve so this handle adopts it; without it the
-              // model's next Runtime batch dies as prior-activation work
-              // (R2-1). The model round must never start before the
-              // adoption is durable: the resolve's own read faults surface
-              // as a retriable block, and an inapplicable answer is a
-              // defect, never a round start (R2-9).
-              const lastRun =
-                continueAuthorization.authorization.checkpoint.agentWait.runs.at(
-                  -1,
-                );
-              if (lastRun !== undefined) {
-                let adopted;
-                try {
-                  adopted = await harness.resolveAwaitAgent(lastRun.childRunId);
-                } catch (cause) {
-                  throw new HostedToolRecoveryRequiredError(cause);
-                }
-                if (adopted === null)
-                  throw new Error(
-                    'Recovered agent wait did not adopt the takeover activation.',
-                  );
-              }
-            }
-            // Outstanding or not: a crash past the last fold (the carried
-            // all-consumed group) can strand sibling calls the dead loop
-            // never reached — each of them still owes its model a response,
-            // so the resume story answers them with the never-admitted fold.
-            // The fill is replay-safe: journaled ids are skipped. The
-            // answer names the interruption — nothing was cancelled here.
-            const filled = await fillParkedRoundAgentGaps({
-              managed: session.managed,
-              sessionId,
-              promptId,
-              cwd: session.cwd,
-              gapText: HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
-              children: session.childAgents,
-              messages: session.messages,
-              skills: session.skills,
-              hooks: session.hooks,
-              signal: abort.signal,
-              consume: (childRunId) => session.childConsumption.add(childRunId),
-            });
-            if (outstanding.length > 0 || filled > 0) {
-              projected = await session.managed.sink.project();
-              const rawRecords =
-                await session.managed.sink.projectModelRecords();
-              unanswered = unansweredPrompts(session, projected);
-              modelRecords = normalizeHostedTurnRecords(rawRecords, unanswered);
-              ({ history, resumeParts } = deriveRound(unanswered));
-            }
-          }
-          // H4e-b3: the command wait resumes exactly like the agent wait —
-          // re-enter each outstanding run's poll with what is left of its
-          // bound, then the round's never-reached calls pair off.
-          if (
-            continueAuthorization.authorization.status === 'runnable' &&
-            continueAuthorization.authorization.checkpoint.commandWait !== null
-          ) {
-            const commandWait =
-              continueAuthorization.authorization.checkpoint.commandWait;
-            if (session.commands === undefined)
-              throw new Error('Command wait checkpoint has no command funnel.');
-            const outstanding = commandWait.runs.filter((run) => !run.folded);
-            if (outstanding.length > 0) {
-              await toolTurn.resumeCommandWaitRuns(
-                outstanding,
-                commandWait.holdsWorkspaceMount,
-                'recovered',
-                abort.signal,
-              );
-            } else {
-              // The carried all-folded shape: restate the last resolve so
-              // this handle adopts the takeover activation.
-              const lastRun = commandWait.runs.at(-1);
-              if (lastRun !== undefined) {
-                let adopted;
-                try {
-                  adopted = await harness.resolveAwaitCommand(
-                    lastRun.commandId,
-                  );
-                } catch (cause) {
-                  throw new HostedToolRecoveryRequiredError(cause);
-                }
-                if (adopted === null)
-                  throw new Error(
-                    'Recovered command wait did not adopt the takeover activation.',
-                  );
-              }
-            }
-            const filled = await fillParkedRoundCommandGaps({
-              managed: session.managed,
-              sessionId,
-              promptId,
-              cwd: session.cwd,
-              gapText: HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
-              commands: session.commands,
-              children: session.childAgents,
-              messages: session.messages,
-              signal: abort.signal,
-            });
-            if (outstanding.length > 0 || filled > 0) {
-              projected = await session.managed.sink.project();
-              const rawRecords =
-                await session.managed.sink.projectModelRecords();
-              unanswered = unansweredPrompts(session, projected);
-              modelRecords = normalizeHostedTurnRecords(rawRecords, unanswered);
-              ({ history, resumeParts } = deriveRound(unanswered));
-            }
-          }
-          // A sibling the Runtime reconciliation does not own (a team
-          // call, a background launch) is answered before the resumed round
-          // reads it: by what committed when it committed before the
-          // Harness died — core's orphan repair would have the model retry
-          // it, and the retry redoes the work — and as never run otherwise,
-          // or the pending file history's check refuses the resume.
-          const answered = await answerResumedTurnCalls({
-            session: session.managed,
-            sessionId,
-            cwd: session.cwd,
+          approvalSelection = await readHostedTurnApprovalSelection(
+            session.managed,
             promptId,
-            skills: session.skills,
-            hooks: session.hooks,
-            children: session.childAgents,
-            teams: session.teams,
-            messages: session.messages,
-            commands: session.commands,
-          });
-          if (answered > 0) {
-            projected = await session.managed.sink.project();
-            const rawRecords = await session.managed.sink.projectModelRecords();
-            unanswered = unansweredPrompts(session, projected);
-            modelRecords = normalizeHostedTurnRecords(rawRecords, unanswered);
-            ({ history, resumeParts } = deriveRound(unanswered));
-          }
-          if (resumeParts.length === 0) {
-            throw new Error(
-              'Recovered Runtime turn has no journaled tool results.',
-            );
-          }
-          if (
-            continueAuthorization.authorization.status === 'runnable' &&
-            (continueAuthorization.authorization.checkpoint.agentWait !==
-              null ||
-              (continueAuthorization.authorization.checkpoint.commandWait !==
-                null &&
-                !continueAuthorization.authorization.checkpoint.commandWait
-                  .holdsWorkspaceMount))
-          ) {
-            // An agent-wait resume has no Runtime results to consume and
-            // must NOT claim the Workspace mount in advance of any tool
-            // work: the unconditional acquire would make the parent refuse
-            // its own later foreground agent call (R2-3). A command wait is
-            // the same unless its Turn held the mount, which its resume arm
-            // took back already: a member shares its lead's Workspace, and
-            // a mount it never held is not its to claim. The pending
-            // file-history obligation dies with the Turn the terminal
-            // record will close, exactly like the interrupted settle.
-            const savedHistory = await readHostedFileHistory(session.managed);
-            if (savedHistory?.pendingTurn === promptId) {
-              await commitHostedFileHistory(session.managed, {
-                schemaVersion: 1,
-                state: savedHistory.state,
-                pendingTurn: null,
-                pendingUndo: null,
-              });
-            }
-          } else {
-            // Reconcile the pending file-history obligation the recovered
-            // turn left behind before inference — a text-only continuation
-            // never re-acquires, so without this the marker outlives the
-            // turn and wedges every later cold load.
-            try {
-              await toolTurn.resumeCommittedResults(abort.signal);
-            } catch (cause) {
-              // A retryable Workspace acquisition refusal escapes
-              // resumeCommittedResults() raw (acquire() rethrows it as-is).
-              // This Turn's checkpoint still holds unconsumed Runtime
-              // receipts, so settling it terminally would strand them forever
-              // — classify it into the outer recovery-blocked handler, which
-              // leaves the Turn re-drivable by a later takeover. Any other
-              // raw escape (a transient warmup failure, …) still settles
-              // terminally below: the 200 is already sent and no
-              // blocked-on-recovery re-drive exists on this route for it.
-              // Only a recovery-classified error keeps the outer
-              // recovery-blocked handling, and a Turn settling here also
-              // drops its pending file-history marker, since it never resumes
-              // to reconcile it.
-              if (isRetryableWorkspaceAcquisition(cause))
-                throw new HostedToolRecoveryRequiredError(cause);
-              throw cause;
-            }
-          }
-          const result = await runHostedHarnessTextTurn({
-            sessionId,
-            cwd,
-            history,
-            excludedPromptIds: unansweredPrompts(session, projected),
-            classifierUserText: () => readHostedClassifierUserText(session),
-            setLoopClassifier: (classify) => {
-              session.loopClassify = classify;
-            },
-            commitCompression: async (payload) => {
-              await session.managed.sink.write(
-                record(session, sessionId, 'system', null, {
-                  subtype: 'chat_compression',
-                  systemPayload: payload,
-                }),
-              );
-              // A compaction is fresh context: the next loop fire must
-              // re-deliver the full guidance, not a dangling reminder.
-              session.loops?.resetResolverCache();
-            },
-            prompt: '',
-            promptId,
-            memory: session.memory,
-            ...(session.stores
-              ? {
-                  userMessages: {
-                    claim: async () =>
-                      (await session.stores!.claimUserMessages(promptId)).map(
-                        (message) => ({
-                          id: `${message.id}:${message.revision}`,
-                          ...parseHostedInput(message.input),
-                        }),
-                      ),
-                    commit: async (id: string, parts: Part[]) => {
-                      const message = record(
-                        session,
-                        sessionId,
-                        'user',
-                        parentUuid,
-                        {
-                          uuid: id,
-                          daemonPromptId: promptId,
-                          subtype: 'mid_turn_user_message',
-                          message: { role: 'user', parts },
-                        },
-                      );
-                      await session.managed.sink.write(message);
-                      parentUuid = message.uuid;
-                    },
-                    commitAssistant: async (parts: Part[], model: string) => {
-                      await commit('assistant', parts, model);
-                    },
-                  },
-                }
-              : {}),
-            signal: abort.signal,
-            workspaceContext,
-            agentDefinition: session.agentDefinition,
-            modelConfig: session.modelConfig,
-            publicChildModelRoute: session.publicChildModelRoute,
-            modelSelection: await readHostedTurnModelSelection(
-              session.managed,
-              promptId,
-            ),
-            extensionInstructions: session.extensionContext,
-            agentInstructions: await readHostedAgentInstructions(
-              session.agentDefinition,
-              session.managed.resources,
-            ),
-            skills: session.skills,
-            toolTurn,
-            resumeFromToolResults: resumeParts,
-            initialRound: consumedHostedModelRounds(projected, promptId),
-            ...(session.extensionAgentMaxTurns !== undefined
-              ? { maxRounds: session.extensionAgentMaxTurns }
-              : {}),
-            textDeltas: deltas,
-          });
-          await commit(
-            'assistant',
-            result.parts ?? [{ text: result.text }],
-            result.model,
           );
         } catch (cause) {
-          if (cause instanceof HostedToolRecoveryRequiredError) throw cause;
-          state = abort.signal.aborted ? 'cancelled' : 'error';
-          if (
-            state === 'error' &&
-            cause instanceof HostedImageInputUnsupportedError
-          )
-            failureReason = 'image_input_unsupported';
-          if (state === 'error' && cause instanceof HostedModelUnavailableError)
-            failureReason = 'model_unavailable';
-          if (state === 'error' && cause instanceof HostedModelRoundLimitError)
-            failureReason = 'model_round_limit';
-          if (state === 'error' && cause instanceof HostedModelApiError)
-            failureReason = cause.code;
-          if (state === 'error') {
-            const storeFailure = namedStoreFailure(cause);
-            if (storeFailure !== undefined) failureReason = storeFailure;
-            writeStderrLineSafe(
-              `qwen serve: Hosted Harness turn ${promptId} failed: ${describeManagedError(cause)}`,
-            );
-          }
+          approvalSelectionError = cause;
+          hasApprovalSelectionError = true;
         }
-        await toolTurn.finish();
-        // #13856: same hold bookkeeping as the prompt route — the close
-        // owes a drain for every Runtime a turn left held.
-        if (toolTurn.runtimeHeld) session.heldRuntimeTurns.add(promptId);
-        await harness.settleConsumedRuntimeContinuation();
-        // An interrupted drive can leave a call it committed — a team
-        // write, a background launch — without its answer: the fold owes
-        // it before the terminal record, or the durable settle strands
-        // the orphan and the next history's orphan repair retries the work
-        // under a new key. A fold refusal must not settle over unanswered
-        // calls, so the Turn stays re-drivable instead.
-        if (state !== 'completed') {
+      }
+      let modelSelection: HostedModelSelection | undefined;
+      let modelSelectionError: unknown;
+      let hasModelSelectionError = false;
+      try {
+        modelSelection = await readHostedTurnModelSelection(
+          session.managed,
+          promptId,
+        );
+      } catch (cause) {
+        modelSelectionError = cause;
+        hasModelSelectionError = true;
+      }
+      await withInteractionSpan(
+        {
+          getSessionId: () => sessionId,
+          getApprovalMode: () =>
+            approvalSelection?.mode ?? session.approval?.mode ?? 'default',
+        },
+        {
+          promptId,
+          model: modelSelection?.modelId ?? 'hosted-harness',
+          messageType: 'managed_runtime_continue',
+          parentContext,
+        },
+        async (): Promise<'ok' | 'error' | 'cancelled'> => {
+          let interactionStatus: 'ok' | 'error' | 'cancelled' = 'ok';
+          let toolTurn: HostedWorkspaceToolTurn | undefined;
+          let failureReason = 'error';
+          const turnResultRecord = (
+            state: 'cancelled' | 'error' | 'completed',
+          ) =>
+            record(session, sessionId, 'system', null, {
+              subtype: 'turn_result',
+              systemPayload: {
+                promptId,
+                state,
+                stopReason:
+                  state === 'completed'
+                    ? 'end_turn'
+                    : state === 'error'
+                      ? failureReason
+                      : state,
+                endedAt: Date.now(),
+              },
+            });
           try {
-            await answerRecoveredTurnCommittedCalls(
-              session,
-              sessionId,
+            const harness = createManagedHarnessHandle(session.managed);
+            let projected = await session.managed.sink.project();
+            const initialRawRecords =
+              await session.managed.sink.projectModelRecords();
+            let unanswered = unansweredPrompts(session, projected);
+            let modelRecords = normalizeHostedTurnRecords(
+              initialRawRecords,
+              unanswered,
+            );
+            const settledPrompts = new Set(
+              session.managed.authority
+                .eventsInSequenceRange(
+                  1,
+                  session.managed.authority.committedSequence,
+                )
+                .filter((event) => event.kind === 'turn.settled')
+                .map((event) => event.payload['turnId']),
+            );
+            // Split at the last assistant message carrying function calls: earlier
+            // tool rounds stay in history, and only the parked round's results
+            // become the resume request. Otherwise a turn that parked after two
+            // tool rounds would resume with an unanswered call in between.
+            const deriveRound = (unanswered: ReadonlySet<string>) => {
+              const turnRecords = projected.filter(
+                (entry) => entry.daemonPromptId === promptId,
+              );
+              let lastCallIndex = -1;
+              for (const [index, entry] of turnRecords.entries()) {
+                if (
+                  entry.type === 'assistant' &&
+                  entry.message?.parts?.some((part) => part.functionCall)
+                ) {
+                  lastCallIndex = index;
+                }
+              }
+              if (lastCallIndex < 0) {
+                throw new Error(
+                  'Recovered Runtime turn has no journaled tool call.',
+                );
+              }
+              const parkedRound = new Set(
+                turnRecords.slice(lastCallIndex + 1).map((entry) => entry.uuid),
+              );
+              const history = modelRecords.filter(
+                (entry) =>
+                  (entry.type === 'system' ||
+                    settledPrompts.has(entry.daemonPromptId) ||
+                    (entry.daemonPromptId === promptId &&
+                      !parkedRound.has(entry.uuid))) &&
+                  !isExcludedHostedRecord(entry, unanswered),
+              );
+              const resumeParts = turnRecords
+                .slice(lastCallIndex + 1)
+                .filter((entry) => entry.type === 'tool_result')
+                .flatMap((entry) => entry.message?.parts ?? []);
+              return { history, resumeParts };
+            };
+            // An agent wait that never folded may legitimately hold no tool
+            // result yet (#13708) — the fold itself produces it below, so the
+            // no-results guard runs only after the resume arm has had its say.
+            let { history, resumeParts } = deriveRound(unanswered);
+            let parentUuid = projected.at(-1)?.uuid ?? null;
+            const messageRecord = (
+              type: 'assistant' | 'tool_result',
+              parts: Part[],
+              model: string,
+              identity?: Pick<
+                ChatRecord,
+                | 'uuid'
+                | 'timestamp'
+                | 'clientInitiatedSkills'
+                | 'hostedModelRound'
+              >,
+            ) =>
+              record(session, sessionId, type, parentUuid, {
+                daemonPromptId: promptId,
+                model,
+                message: {
+                  role: type === 'assistant' ? 'model' : 'user',
+                  parts,
+                },
+                ...identity,
+              });
+            const deltas = new HostedTextDeltaStream(
+              session.managed,
               promptId,
+              () => session.eventIngests?.get(promptId)?.wake(),
+              session.stores?.supportsEphemeralTextDeltas?.() === true
+                ? ensureHostedPromptDeltaBuffer(session, promptId)
+                : undefined,
             );
-          } catch (foldCause) {
-            // A fold exit names its block the way the settlement exits do
-            // (#13800 R2-15): a model stage that met the store keeps its
-            // name — the write latch it armed leaves the fold only
-            // ManagedSessionWritesStoppedError — and otherwise the fold's
-            // own cause decides.
-            blockRecovery(
-              session,
-              failureReason === 'managed_session_store_unavailable'
-                ? failureReason
-                : namedStoreFailure(foldCause),
+            const commit = async (
+              type: 'assistant' | 'tool_result',
+              parts: Part[],
+              model: string,
+              identity?: Pick<
+                ChatRecord,
+                | 'uuid'
+                | 'timestamp'
+                | 'clientInitiatedSkills'
+                | 'hostedModelRound'
+              >,
+              diagnostics?: readonly ManagedInvocationObservation[],
+            ) => {
+              const message = messageRecord(type, parts, model, identity);
+              if (type === 'assistant') {
+                const streamed = await deltas.takeMessageId();
+                if (streamed !== undefined) message.uuid = streamed;
+              }
+              await session.managed.sink.write(message, diagnostics);
+              parentUuid = message.uuid;
+              return message.uuid;
+            };
+            const workspaceContext = { read: () => session.workspaceContext };
+            toolTurn = new HostedWorkspaceToolTurn(
+              brokerOptions,
+              session.managed,
+              harness,
+              promptId,
+              commit,
+              (type, parts, model) =>
+                Buffer.byteLength(
+                  JSON.stringify(messageRecord(type, parts, model)),
+                ) <= HTTP_MANAGED_SESSION_STORE_CONTRACT.maxInlineResourceBytes,
+              session.publication,
+              session.shell,
+              await (async () => {
+                if (hasApprovalSelectionError) throw approvalSelectionError;
+                return await hostedApprovalForTurn(
+                  session,
+                  promptId,
+                  approvalSelection ? { approvalSelection } : undefined,
+                );
+              })(),
+              {
+                memory: session.memory,
+                memoryOnly: !session.toolProfile,
+                mcp: session.mcp,
+                clientFiles: session.clientFiles,
+                skills: session.skills,
+                skillGrants: await refreshHostedSkillGrants(session),
+                extensionConfig: session.extensionBundle
+                  ? {
+                      revision: session.extensionBundle.configRevision,
+                      packages: session.extensionBundle.packages,
+                    }
+                  : undefined,
+                extensionAgents: extensionAgentsOf(session),
+                allowedToolNames: session.extensionAgentTools,
+                profile: session.toolProfile,
+                foregroundOnly: session.foregroundOnly,
+                childRuns: session.childRuns,
+                monitors: session.monitors,
+                loops: session.loops,
+                crons: session.crons,
+                wakeKick: () => session.monitorWake?.kick(),
+                backgroundLane: session.backgroundLane,
+                childAgents: childAgentsOf(session),
+                childDepth: session.childDepth,
+                messages: session.messages,
+                teams: session.teams,
+                commands: session.commands,
+                memberPlanMode: await ensureMemberPlanMode(session),
+                publicPlanMode: approvalSelection?.planMode === true,
+              },
             );
-            writeStderrLineSafe(
-              `qwen serve: Hosted Harness turn ${promptId} could not answer its committed calls: ${String(foldCause)}`,
-            );
-            return;
-          }
-        }
-        await session.managed.sink.write(turnResultRecord(state));
-        // A Turn that never resumes never reconciles its pending file
-        // history either: retire the obligation after the terminal record
-        // landed, and owe it to the next settled /prompt or close when the
-        // retirement itself fails — completing here cannot be recorded as
-        // an error, and a marker owed by a settled Turn must still
-        // retire eventually, or every later cold load is refused.
-        if (state !== 'completed') {
-          try {
-            await dropPendingHostedFileHistoryTurn(session.managed, promptId);
-          } catch (cause) {
-            session.fileHistoryOwed = promptId;
-            writeStderrLineSafe(
-              `qwen serve: Hosted Harness file-history retirement of settled Turn ${promptId} failed; it stays owed: ${String(cause)}`,
-            );
-          }
-        }
-        // H4b: a redriven turn that consumed child-agent tool results owes
-        // the same consumption flush as executeHostedTurn — without it the
-        // parent's run settles while its commits never land.
-        if (
-          state === 'completed' &&
-          session.childAgents &&
-          session.childConsumption.size > 0
-        ) {
-          // The settlement above is already durable: a rejected consume
-          // commit must not turn this completed turn into a reported
-          // failure. The failing id — and every id after it — stays owed
-          // for the next completed turn or recovery.
-          try {
-            const consumed = [...session.childConsumption].sort();
-            for (const childRunId of consumed) {
-              await session.childAgents.markConsumed(childRunId);
-              session.childConsumption.delete(childRunId);
+            if (session.skills)
+              toolTurn.setToolOutputBudget(hostedToolOutputBudget(session.cwd));
+            let state: 'completed' | 'cancelled' | 'error' = 'completed';
+            try {
+              // The agent wait (#13708): fold every run the checkpoint still
+              // owes, polling the relay ledger exactly as the live arm did, then
+              // re-derive the round — the fold's own tool_result is what the
+              // resume request carries.
+              if (
+                continueAuthorization.authorization.status === 'runnable' &&
+                continueAuthorization.authorization.checkpoint.agentWait !==
+                  null
+              ) {
+                const outstanding =
+                  continueAuthorization.authorization.checkpoint.agentWait.runs.filter(
+                    (run) => !run.consumed,
+                  );
+                if (outstanding.length > 0) {
+                  await toolTurn.resumeAgentWaitRuns(
+                    outstanding,
+                    'recovered',
+                    abort.signal,
+                  );
+                } else {
+                  // The carried all-consumed shape: the takeover owes the
+                  // Turn's identity to the next Turn-bound commit — restate
+                  // the last resolve so this handle adopts it; without it the
+                  // model's next Runtime batch dies as prior-activation work
+                  // (R2-1). The model round must never start before the
+                  // adoption is durable: the resolve's own read faults surface
+                  // as a retriable block, and an inapplicable answer is a
+                  // defect, never a round start (R2-9).
+                  const lastRun =
+                    continueAuthorization.authorization.checkpoint.agentWait.runs.at(
+                      -1,
+                    );
+                  if (lastRun !== undefined) {
+                    let adopted;
+                    try {
+                      adopted = await harness.resolveAwaitAgent(
+                        lastRun.childRunId,
+                      );
+                    } catch (cause) {
+                      throw new HostedToolRecoveryRequiredError(cause);
+                    }
+                    if (adopted === null)
+                      throw new Error(
+                        'Recovered agent wait did not adopt the takeover activation.',
+                      );
+                  }
+                }
+                // Outstanding or not: a crash past the last fold (the carried
+                // all-consumed group) can strand sibling calls the dead loop
+                // never reached — each of them still owes its model a response,
+                // so the resume story answers them with the never-admitted fold.
+                // The fill is replay-safe: journaled ids are skipped. The
+                // answer names the interruption — nothing was cancelled here.
+                const filled = await fillParkedRoundAgentGaps({
+                  managed: session.managed,
+                  sessionId,
+                  promptId,
+                  cwd: session.cwd,
+                  gapText: HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
+                  children: session.childAgents,
+                  messages: session.messages,
+                  skills: session.skills,
+                  hooks: session.hooks,
+                  signal: abort.signal,
+                  consume: (childRunId) =>
+                    session.childConsumption.add(childRunId),
+                });
+                if (outstanding.length > 0 || filled > 0) {
+                  projected = await session.managed.sink.project();
+                  const rawRecords =
+                    await session.managed.sink.projectModelRecords();
+                  unanswered = unansweredPrompts(session, projected);
+                  modelRecords = normalizeHostedTurnRecords(
+                    rawRecords,
+                    unanswered,
+                  );
+                  ({ history, resumeParts } = deriveRound(unanswered));
+                }
+              }
+              // H4e-b3: the command wait resumes exactly like the agent wait —
+              // re-enter each outstanding run's poll with what is left of its
+              // bound, then the round's never-reached calls pair off.
+              if (
+                continueAuthorization.authorization.status === 'runnable' &&
+                continueAuthorization.authorization.checkpoint.commandWait !==
+                  null
+              ) {
+                const commandWait =
+                  continueAuthorization.authorization.checkpoint.commandWait;
+                if (session.commands === undefined)
+                  throw new Error(
+                    'Command wait checkpoint has no command funnel.',
+                  );
+                const outstanding = commandWait.runs.filter(
+                  (run) => !run.folded,
+                );
+                if (outstanding.length > 0) {
+                  await toolTurn.resumeCommandWaitRuns(
+                    outstanding,
+                    commandWait.holdsWorkspaceMount,
+                    'recovered',
+                    abort.signal,
+                  );
+                } else {
+                  // The carried all-folded shape: restate the last resolve so
+                  // this handle adopts the takeover activation.
+                  const lastRun = commandWait.runs.at(-1);
+                  if (lastRun !== undefined) {
+                    let adopted;
+                    try {
+                      adopted = await harness.resolveAwaitCommand(
+                        lastRun.commandId,
+                      );
+                    } catch (cause) {
+                      throw new HostedToolRecoveryRequiredError(cause);
+                    }
+                    if (adopted === null)
+                      throw new Error(
+                        'Recovered command wait did not adopt the takeover activation.',
+                      );
+                  }
+                }
+                const filled = await fillParkedRoundCommandGaps({
+                  managed: session.managed,
+                  sessionId,
+                  promptId,
+                  cwd: session.cwd,
+                  gapText: HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
+                  commands: session.commands,
+                  children: session.childAgents,
+                  messages: session.messages,
+                  signal: abort.signal,
+                });
+                if (outstanding.length > 0 || filled > 0) {
+                  projected = await session.managed.sink.project();
+                  const rawRecords =
+                    await session.managed.sink.projectModelRecords();
+                  unanswered = unansweredPrompts(session, projected);
+                  modelRecords = normalizeHostedTurnRecords(
+                    rawRecords,
+                    unanswered,
+                  );
+                  ({ history, resumeParts } = deriveRound(unanswered));
+                }
+              }
+              // A sibling the Runtime reconciliation does not own (a team
+              // call, a background launch) is answered before the resumed round
+              // reads it: by what committed when it committed before the
+              // Harness died — core's orphan repair would have the model retry
+              // it, and the retry redoes the work — and as never run otherwise,
+              // or the pending file history's check refuses the resume.
+              const answered = await answerResumedTurnCalls({
+                session: session.managed,
+                sessionId,
+                cwd: session.cwd,
+                promptId,
+                skills: session.skills,
+                hooks: session.hooks,
+                children: session.childAgents,
+                teams: session.teams,
+                messages: session.messages,
+                commands: session.commands,
+              });
+              if (answered > 0) {
+                projected = await session.managed.sink.project();
+                const rawRecords =
+                  await session.managed.sink.projectModelRecords();
+                unanswered = unansweredPrompts(session, projected);
+                modelRecords = normalizeHostedTurnRecords(
+                  rawRecords,
+                  unanswered,
+                );
+                ({ history, resumeParts } = deriveRound(unanswered));
+              }
+              if (resumeParts.length === 0) {
+                throw new Error(
+                  'Recovered Runtime turn has no journaled tool results.',
+                );
+              }
+              if (
+                continueAuthorization.authorization.status === 'runnable' &&
+                (continueAuthorization.authorization.checkpoint.agentWait !==
+                  null ||
+                  (continueAuthorization.authorization.checkpoint
+                    .commandWait !== null &&
+                    !continueAuthorization.authorization.checkpoint.commandWait
+                      .holdsWorkspaceMount))
+              ) {
+                // An agent-wait resume has no Runtime results to consume and
+                // must NOT claim the Workspace mount in advance of any tool
+                // work: the unconditional acquire would make the parent refuse
+                // its own later foreground agent call (R2-3). A command wait is
+                // the same unless its Turn held the mount, which its resume arm
+                // took back already: a member shares its lead's Workspace, and
+                // a mount it never held is not its to claim. The pending
+                // file-history obligation dies with the Turn the terminal
+                // record will close, exactly like the interrupted settle.
+                const savedHistory = await readHostedFileHistory(
+                  session.managed,
+                );
+                if (savedHistory?.pendingTurn === promptId) {
+                  await commitHostedFileHistory(session.managed, {
+                    schemaVersion: 1,
+                    state: savedHistory.state,
+                    pendingTurn: null,
+                    pendingUndo: null,
+                  });
+                }
+              } else {
+                // Reconcile the pending file-history obligation the recovered
+                // turn left behind before inference — a text-only continuation
+                // never re-acquires, so without this the marker outlives the
+                // turn and wedges every later cold load.
+                try {
+                  await toolTurn.resumeCommittedResults(abort.signal);
+                } catch (cause) {
+                  // A retryable Workspace acquisition refusal escapes
+                  // resumeCommittedResults() raw (acquire() rethrows it as-is).
+                  // This Turn's checkpoint still holds unconsumed Runtime
+                  // receipts, so settling it terminally would strand them forever
+                  // — classify it into the outer recovery-blocked handler, which
+                  // leaves the Turn re-drivable by a later takeover. Any other
+                  // raw escape (a transient warmup failure, …) still settles
+                  // terminally below: the 200 is already sent and no
+                  // blocked-on-recovery re-drive exists on this route for it.
+                  // Only a recovery-classified error keeps the outer
+                  // recovery-blocked handling, and a Turn settling here also
+                  // drops its pending file-history marker, since it never resumes
+                  // to reconcile it.
+                  if (isRetryableWorkspaceAcquisition(cause))
+                    throw new HostedToolRecoveryRequiredError(cause);
+                  throw cause;
+                }
+              }
+              const result = await runHostedHarnessTextTurn({
+                sessionId,
+                cwd,
+                history,
+                excludedPromptIds: unansweredPrompts(session, projected),
+                classifierUserText: () => readHostedClassifierUserText(session),
+                setLoopClassifier: (classify) => {
+                  session.loopClassify = classify;
+                },
+                commitCompression: async (payload) => {
+                  await session.managed.sink.write(
+                    record(session, sessionId, 'system', null, {
+                      subtype: 'chat_compression',
+                      systemPayload: payload,
+                    }),
+                  );
+                  // A compaction is fresh context: the next loop fire must
+                  // re-deliver the full guidance, not a dangling reminder.
+                  session.loops?.resetResolverCache();
+                },
+                prompt: '',
+                promptId,
+                memory: session.memory,
+                ...(session.stores
+                  ? {
+                      userMessages: {
+                        claim: async () =>
+                          (
+                            await session.stores!.claimUserMessages(promptId)
+                          ).map((message) => ({
+                            id: `${message.id}:${message.revision}`,
+                            ...parseHostedInput(message.input),
+                          })),
+                        commit: async (id: string, parts: Part[]) => {
+                          const message = record(
+                            session,
+                            sessionId,
+                            'user',
+                            parentUuid,
+                            {
+                              uuid: id,
+                              daemonPromptId: promptId,
+                              subtype: 'mid_turn_user_message',
+                              message: { role: 'user', parts },
+                            },
+                          );
+                          await session.managed.sink.write(message);
+                          parentUuid = message.uuid;
+                        },
+                        commitAssistant: async (
+                          parts: Part[],
+                          model: string,
+                        ) => {
+                          await commit('assistant', parts, model);
+                        },
+                      },
+                    }
+                  : {}),
+                signal: abort.signal,
+                workspaceContext,
+                agentDefinition: session.agentDefinition,
+                modelConfig: session.modelConfig,
+                publicChildModelRoute: session.publicChildModelRoute,
+                modelSelection: (() => {
+                  if (hasModelSelectionError) throw modelSelectionError;
+                  return modelSelection;
+                })(),
+                extensionInstructions: session.extensionContext,
+                agentInstructions: await readHostedAgentInstructions(
+                  session.agentDefinition,
+                  session.managed.resources,
+                ),
+                userInstructions: session.userInstructions,
+                skills: session.skills,
+                toolTurn,
+                resumeFromToolResults: resumeParts,
+                initialRound: consumedHostedModelRounds(projected, promptId),
+                ...(session.extensionAgentMaxTurns !== undefined
+                  ? { maxRounds: session.extensionAgentMaxTurns }
+                  : {}),
+                textDeltas: deltas,
+              });
+              await commit(
+                'assistant',
+                result.parts ?? [{ text: result.text }],
+                result.model,
+              );
+            } catch (cause) {
+              if (cause instanceof HostedToolRecoveryRequiredError) throw cause;
+              state = abort.signal.aborted ? 'cancelled' : 'error';
+              if (
+                state === 'error' &&
+                cause instanceof HostedImageInputUnsupportedError
+              )
+                failureReason = 'image_input_unsupported';
+              if (
+                state === 'error' &&
+                cause instanceof HostedModelUnavailableError
+              )
+                failureReason = 'model_unavailable';
+              if (
+                state === 'error' &&
+                cause instanceof HostedModelRoundLimitError
+              )
+                failureReason = 'model_round_limit';
+              if (state === 'error' && cause instanceof HostedModelApiError)
+                failureReason = cause.code;
+              if (state === 'error') {
+                const storeFailure = namedStoreFailure(cause);
+                if (storeFailure !== undefined) failureReason = storeFailure;
+                writeStderrLineSafe(
+                  `qwen serve: Hosted Harness turn ${promptId} failed: ${describeManagedError(cause)}`,
+                );
+              }
+            }
+            await toolTurn.finish();
+            // #13856: same hold bookkeeping as the prompt route — the close
+            // owes a drain for every Runtime a turn left held.
+            if (toolTurn.runtimeHeld) session.heldRuntimeTurns.add(promptId);
+            await harness.settleConsumedRuntimeContinuation();
+            // An interrupted drive can leave a call it committed — a team
+            // write, a background launch — without its answer: the fold owes
+            // it before the terminal record, or the durable settle strands
+            // the orphan and the next history's orphan repair retries the work
+            // under a new key. A fold refusal must not settle over unanswered
+            // calls, so the Turn stays re-drivable instead.
+            if (state !== 'completed') {
+              try {
+                await answerRecoveredTurnCommittedCalls(
+                  session,
+                  sessionId,
+                  promptId,
+                );
+              } catch (foldCause) {
+                // A fold exit names its block the way the settlement exits do
+                // (#13800 R2-15): a model stage that met the store keeps its
+                // name — the write latch it armed leaves the fold only
+                // ManagedSessionWritesStoppedError — and otherwise the fold's
+                // own cause decides.
+                blockRecovery(
+                  session,
+                  failureReason === 'managed_session_store_unavailable'
+                    ? failureReason
+                    : namedStoreFailure(foldCause),
+                );
+                writeStderrLineSafe(
+                  `qwen serve: Hosted Harness turn ${promptId} could not answer its committed calls: ${String(foldCause)}`,
+                );
+                interactionStatus = 'error';
+                return interactionStatus;
+              }
+            }
+            await session.managed.sink.write(turnResultRecord(state));
+            session.eventIngests?.get(promptId)?.wake();
+            if (state === 'cancelled') interactionStatus = 'cancelled';
+            else if (state === 'error') interactionStatus = 'error';
+            // A Turn that never resumes never reconciles its pending file
+            // history either: retire the obligation after the terminal record
+            // landed, and owe it to the next settled /prompt or close when the
+            // retirement itself fails — completing here cannot be recorded as
+            // an error, and a marker owed by a settled Turn must still
+            // retire eventually, or every later cold load is refused.
+            if (state !== 'completed') {
+              try {
+                await dropPendingHostedFileHistoryTurn(
+                  session.managed,
+                  promptId,
+                );
+              } catch (cause) {
+                session.fileHistoryOwed = promptId;
+                writeStderrLineSafe(
+                  `qwen serve: Hosted Harness file-history retirement of settled Turn ${promptId} failed; it stays owed: ${String(cause)}`,
+                );
+              }
+            }
+            // H4b: a redriven turn that consumed child-agent tool results owes
+            // the same consumption flush as executeHostedTurn — without it the
+            // parent's run settles while its commits never land.
+            if (
+              state === 'completed' &&
+              session.childAgents &&
+              session.childConsumption.size > 0
+            ) {
+              // The settlement above is already durable: a rejected consume
+              // commit must not turn this completed turn into a reported
+              // failure. The failing id — and every id after it — stays owed
+              // for the next completed turn or recovery.
+              try {
+                const consumed = [...session.childConsumption].sort();
+                for (const childRunId of consumed) {
+                  await session.childAgents.markConsumed(childRunId);
+                  session.childConsumption.delete(childRunId);
+                }
+              } catch (cause) {
+                writeStderrLineSafe(
+                  'qwen serve: Hosted acceptance consumption faltered (owed ids kept): ' +
+                    String(cause),
+                );
+              }
             }
           } catch (cause) {
-            writeStderrLineSafe(
-              'qwen serve: Hosted acceptance consumption faltered (owed ids kept): ' +
-                String(cause),
-            );
+            if (cause instanceof HostedToolRecoveryRequiredError) {
+              if (cause instanceof HostedChildLedgerRecoveryRequiredError) {
+                session.recoveryCancelPromptId = promptId;
+                session.blocked = true;
+              } else {
+                session.recoveryCancelPromptId = undefined;
+                blockOnTurnRecovery(session, promptId, cause);
+              }
+              // A new recovery must drive the parked Turn, even at the same checkpoint.
+              if (
+                session.recoveryCancelPromptId === promptId ||
+                session.runtimeRecoveryPromptId === promptId
+              )
+                session.admissions.delete(promptId);
+              writeStderrLineSafe(
+                `qwen serve: Hosted Harness turn ${promptId} is recovery blocked: ${String(cause.cause)}`,
+              );
+              interactionStatus = 'error';
+              return interactionStatus;
+            }
+            // The terminal write (and toolTurn.finish() / the continuation
+            // consumption flush) sits outside the model-stage catch above: a
+            // store failure thrown from them lands here with failureReason
+            // still at its 'error' initial value. Classify the original cause
+            // once so the fallback record and the status surface keep the name
+            // (#13800 P2). It runs ahead of the fold below, so a fold exit
+            // names its block too (#13800 R2-15).
+            // An already-named failure (a model-route one) keeps its name: only
+            // the generic value is reclassified, as executeHostedTurn does.
+            const storeFailure = namedStoreFailure(cause);
+            if (storeFailure !== undefined && failureReason === 'error')
+              failureReason = storeFailure;
+            // A block this arm leaves is named by whichever of the turn, its
+            // outer cause or the failing write met the store (#13800).
+            const blockStoreFailure = (blockCause: unknown) =>
+              failureReason === 'managed_session_store_unavailable'
+                ? failureReason
+                : (storeFailure ?? namedStoreFailure(blockCause));
+            // The happy-path settle answers the drive's committed sibling calls
+            // before the terminal record; this compensating arm owes the same
+            // fold, or the durable settle strands a committed team/task call
+            // nobody ever answers. The fold gets its own try: a fold refusal is
+            // not an ambiguous terminal-write failure — the Turn stays
+            // re-drivable rather than settling over unanswered calls.
+            try {
+              await answerRecoveredTurnCommittedCalls(
+                session,
+                sessionId,
+                promptId,
+              );
+            } catch (foldCause) {
+              blockRecovery(session, blockStoreFailure(foldCause));
+              writeStderrLineSafe(
+                `qwen serve: Hosted Harness turn ${promptId} could not answer its committed calls: ${String(foldCause)}`,
+              );
+              interactionStatus = 'error';
+              return interactionStatus;
+            }
+            interactionStatus = 'error';
+            try {
+              await session.managed.sink.write(turnResultRecord('error'));
+              session.eventIngests?.get(promptId)?.wake();
+              // The direct settle above retired the pending file-history marker
+              // after its terminal record; the compensating path settles the
+              // same deadline, so it retires the marker the same way.
+              try {
+                await dropPendingHostedFileHistoryTurn(
+                  session.managed,
+                  promptId,
+                );
+              } catch (dropCause) {
+                session.fileHistoryOwed = promptId;
+                writeStderrLineSafe(
+                  `qwen serve: Hosted Harness file-history retirement of settled Turn ${promptId} failed; it stays owed: ${String(dropCause)}`,
+                );
+              }
+            } catch (settleCause) {
+              // The fallback terminal write couldn't commit either: keep the
+              // named store failure for the status surface (#13800), whichever
+              // of the turn, its outer cause or the settlement met the store.
+              blockRecovery(session, blockStoreFailure(settleCause));
+              writeStderrLineSafe(
+                `qwen serve: Hosted Harness turn ${promptId} could not settle: ${String(settleCause)}`,
+              );
+            }
+          } finally {
+            // Clear availability before the unbounded publisher drain, per the
+            // discipline in executeHostedTurn. A recovery-blocked exit keeps the
+            // adopted lease held: the parked Turn still owns it, and a release
+            // would persist RELEASED, wedging the later takeover's same-identity
+            // re-acquire on runtime_session_not_acquirable. Every arm that parks
+            // the re-drive blocked hands its Workspace mount back here, the way
+            // the prompt route's turn does (#13800).
+            if (!session.blocked) releaseRecoveredRuntime(session);
+            else await toolTurn?.releaseForRecoveryBlock();
+            session.active = undefined;
+            noteSessionActivity(session);
+            void toolTurn?.close().catch((cause: unknown) => {
+              session.runtimeRecoveryPromptId = undefined;
+              session.blocked = true;
+              writeStderrLineSafe(
+                `qwen serve: Hosted Shell publisher cleanup failed: ${String(cause)}`,
+              );
+            });
           }
-        }
-      } catch (cause) {
-        if (cause instanceof HostedToolRecoveryRequiredError) {
-          if (cause instanceof HostedChildLedgerRecoveryRequiredError) {
-            session.recoveryCancelPromptId = promptId;
-            session.blocked = true;
-          } else {
-            session.recoveryCancelPromptId = undefined;
-            blockOnTurnRecovery(session, promptId, cause);
-          }
-          // A new recovery must drive the parked Turn, even at the same checkpoint.
-          if (
-            session.recoveryCancelPromptId === promptId ||
-            session.runtimeRecoveryPromptId === promptId
-          )
-            session.admissions.delete(promptId);
-          writeStderrLineSafe(
-            `qwen serve: Hosted Harness turn ${promptId} is recovery blocked: ${String(cause.cause)}`,
-          );
-          return;
-        }
-        // The terminal write (and toolTurn.finish() / the continuation
-        // consumption flush) sits outside the model-stage catch above: a
-        // store failure thrown from them lands here with failureReason
-        // still at its 'error' initial value. Classify the original cause
-        // once so the fallback record and the status surface keep the name
-        // (#13800 P2). It runs ahead of the fold below, so a fold exit
-        // names its block too (#13800 R2-15).
-        // An already-named failure (a model-route one) keeps its name: only
-        // the generic value is reclassified, as executeHostedTurn does.
-        const storeFailure = namedStoreFailure(cause);
-        if (storeFailure !== undefined && failureReason === 'error')
-          failureReason = storeFailure;
-        // A block this arm leaves is named by whichever of the turn, its
-        // outer cause or the failing write met the store (#13800).
-        const blockStoreFailure = (blockCause: unknown) =>
-          failureReason === 'managed_session_store_unavailable'
-            ? failureReason
-            : (storeFailure ?? namedStoreFailure(blockCause));
-        // The happy-path settle answers the drive's committed sibling calls
-        // before the terminal record; this compensating arm owes the same
-        // fold, or the durable settle strands a committed team/task call
-        // nobody ever answers. The fold gets its own try: a fold refusal is
-        // not an ambiguous terminal-write failure — the Turn stays
-        // re-drivable rather than settling over unanswered calls.
-        try {
-          await answerRecoveredTurnCommittedCalls(session, sessionId, promptId);
-        } catch (foldCause) {
-          blockRecovery(session, blockStoreFailure(foldCause));
-          writeStderrLineSafe(
-            `qwen serve: Hosted Harness turn ${promptId} could not answer its committed calls: ${String(foldCause)}`,
-          );
-          return;
-        }
-        try {
-          await session.managed.sink.write(turnResultRecord('error'));
-          // The direct settle above retired the pending file-history marker
-          // after its terminal record; the compensating path settles the
-          // same deadline, so it retires the marker the same way.
-          try {
-            await dropPendingHostedFileHistoryTurn(session.managed, promptId);
-          } catch (dropCause) {
-            session.fileHistoryOwed = promptId;
-            writeStderrLineSafe(
-              `qwen serve: Hosted Harness file-history retirement of settled Turn ${promptId} failed; it stays owed: ${String(dropCause)}`,
-            );
-          }
-        } catch (settleCause) {
-          // The fallback terminal write couldn't commit either: keep the
-          // named store failure for the status surface (#13800), whichever
-          // of the turn, its outer cause or the settlement met the store.
-          blockRecovery(session, blockStoreFailure(settleCause));
-          writeStderrLineSafe(
-            `qwen serve: Hosted Harness turn ${promptId} could not settle: ${String(settleCause)}`,
-          );
-        }
-      } finally {
-        // Clear availability before the unbounded publisher drain, per the
-        // discipline in executeHostedTurn. A recovery-blocked exit keeps the
-        // adopted lease held: the parked Turn still owns it, and a release
-        // would persist RELEASED, wedging the later takeover's same-identity
-        // re-acquire on runtime_session_not_acquirable. Every arm that parks
-        // the re-drive blocked hands its Workspace mount back here, the way
-        // the prompt route's turn does (#13800).
-        if (!session.blocked) releaseRecoveredRuntime(session);
-        else await toolTurn?.releaseForRecoveryBlock();
-        session.active = undefined;
-        noteSessionActivity(session);
-        void toolTurn?.close().catch((cause: unknown) => {
-          session.runtimeRecoveryPromptId = undefined;
-          session.blocked = true;
-          writeStderrLineSafe(
-            `qwen serve: Hosted Shell publisher cleanup failed: ${String(cause)}`,
-          );
-        });
-      }
+          return interactionStatus;
+        },
+        (status) => status,
+      );
     })();
   });
 
@@ -1335,6 +1451,7 @@ export function registerHostedTakeoverRoutes({
             },
           }),
         );
+        session.eventIngests?.get(promptId)?.wake();
         // The recovered Turn settled, so /prompt stops refusing the Session.
         // The refusal stays armed on the retryable failure path, where the
         // coordinator's retry re-drives the same Turn.
@@ -1451,6 +1568,7 @@ export function registerHostedTakeoverRoutes({
                   },
                 }),
               );
+              session.eventIngests?.get(promptId)?.wake();
               landed = true;
             } catch (writeCause) {
               writeStderrLineSafe(

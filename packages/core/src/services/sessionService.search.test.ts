@@ -35,7 +35,9 @@ import {
 } from './session-scanner.js';
 import {
   resetSessionSearchScannerForTesting,
+  resetSessionSearchTextBuildForTesting,
   setSessionSearchSpawnForTesting,
+  setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
 
@@ -227,12 +229,16 @@ describe.each(SEARCH_MODES)(
       }
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
+      // Detached background builds have their own test suite; disable them here
+      // so parity tests never launch unawaited background helpers.
+      setSessionSearchTextBuildForTesting(false);
     });
 
     afterEach(() => {
       vi.unstubAllEnvs();
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
+      resetSessionSearchTextBuildForTesting();
     });
 
     it('returns no hits for an empty query or a missing chats dir', async () => {
@@ -469,8 +475,19 @@ describe.each(SEARCH_MODES)(
 
     it('aborts mid-scan when the signal fires during a large file', async () => {
       const filler = { text: `filler ${'x'.repeat(8192)}` };
+      // Rust arm: the match sits near the start so the helper emits its first
+      // match event while ~36 MiB of filler still remain to be scanned;
+      // aborting on that event deterministically lands mid-scan (a fixed
+      // wall-clock timer races the now-much-faster native scan).
+      // JS arm: the match stays at the end because JS returns on the first
+      // match per file, so an early match would finish before the 20 ms timer.
       const records: ChatRecord[] = [userText(SESSION_A, 'a1', 'first prompt')];
-      for (let i = 0; i < 3000; i++) {
+      if (mode.expectRustOnLargeDir) {
+        records.push(
+          assistantText(SESSION_A, 'early', 'needle near the start'),
+        );
+      }
+      for (let i = 0; i < 4500; i++) {
         records.push(
           recordFor(SESSION_A, {
             uuid: `f${i}`,
@@ -479,17 +496,60 @@ describe.each(SEARCH_MODES)(
           }),
         );
       }
-      records.push(assistantText(SESSION_A, 'last', 'needle at the end'));
+      if (!mode.expectRustOnLargeDir) {
+        records.push(assistantText(SESSION_A, 'last', 'needle at the end'));
+      }
       writeSession(SESSION_A, records);
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 20);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let helperChild: ReturnType<typeof spawn> | undefined;
+      let abortedOnMatchEvent = false;
+      if (mode.expectRustOnLargeDir) {
+        setSessionSearchSpawnForTesting(((
+          command: string,
+          args: readonly string[],
+          spawnOpts: SpawnOptions,
+        ) => {
+          const child = spawn(command, args, spawnOpts);
+          helperChild = child;
+          let buf = '';
+          child.stdout?.on('data', (chunk: Buffer) => {
+            buf += chunk.toString('utf8');
+            let nl = buf.indexOf('\n');
+            while (nl !== -1) {
+              const line = buf.slice(0, nl).trim();
+              buf = buf.slice(nl + 1);
+              if (line && !abortedOnMatchEvent) {
+                try {
+                  const ev = JSON.parse(line) as { type?: unknown };
+                  if (ev.type === 'match') {
+                    abortedOnMatchEvent = true;
+                    controller.abort();
+                  }
+                } catch {
+                  // Non-JSON stdout noise cannot trigger the abort.
+                }
+              }
+              nl = buf.indexOf('\n');
+            }
+          });
+          return child;
+        }) as unknown as SessionSearchSpawn);
+      } else {
+        timer = setTimeout(() => controller.abort(), 20);
+      }
       try {
         await expect(
           search('needle', { signal: controller.signal }),
         ).rejects.toThrow();
+        if (mode.expectRustOnLargeDir) {
+          expect(abortedOnMatchEvent).toBe(true);
+          // The helper must be terminated mid-scan, not run to completion.
+          expect(helperChild?.killed).toBe(true);
+        }
       } finally {
-        clearTimeout(timer);
+        if (timer) clearTimeout(timer);
       }
     });
 

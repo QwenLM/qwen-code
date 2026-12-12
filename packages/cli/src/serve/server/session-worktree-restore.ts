@@ -327,6 +327,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
           worktreePath: expected,
           snapshotPath: selected.snapshotPath,
           meta: { ...selected.meta, branch: expectedBranch },
+          worktreeRoot,
         });
         if (!firstExistingMatch) {
           throw new WorktreeRestoreUnavailableError(
@@ -410,6 +411,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
             worktreePath: expected,
             snapshotPath: selected.snapshotPath,
             meta: { ...selected.meta, branch: expectedBranch },
+            worktreeRoot,
           });
           if (!firstCreatedMatch) {
             throw new WorktreeRestoreUnavailableError(
@@ -462,6 +464,7 @@ export async function restoreWorktreeFromSessionSnapshot(options: {
         worktreePath: expected,
         snapshotPath: selected.snapshotPath,
         meta: { ...selected.meta, branch: expectedBranch },
+        worktreeRoot,
       });
       if (!secondMatch) {
         throw new WorktreeRestoreUnavailableError(

@@ -38,6 +38,7 @@ vi.mock('../config/settings-cache.js', () => ({
 
 const {
   canonicalWorkspacePath,
+  isContainedRelative,
   isDaemonOwnWorkspace,
   isSameWorkspaceRoot,
   loadSessionSettings,
@@ -191,6 +192,20 @@ describe('workspace-settings boundary', () => {
       ).toBe(true);
     },
   );
+
+  it('classifies every escape shape of a relative path', () => {
+    // Inside: the root itself, a plain child, and a child whose NAME starts
+    // with `..` (the shape a bare startsWith('..') misreads).
+    expect(isContainedRelative('')).toBe(true);
+    expect(isContainedRelative('packages')).toBe(true);
+    expect(isContainedRelative(path.join('packages', 'api'))).toBe(true);
+    expect(isContainedRelative('..config')).toBe(true);
+    expect(isContainedRelative('..')).toBe(false);
+    expect(isContainedRelative(path.join('..', 'sibling'))).toBe(false);
+    expect(isContainedRelative(path.join('..', '..config'))).toBe(false);
+    // Windows other-drive: path.relative yields an absolute path.
+    expect(isContainedRelative(path.resolve('elsewhere'))).toBe(false);
+  });
 
   it('keeps a child whose name starts with ".." inside the workspace', () => {
     // `path.relative` spells such a child `..config`, so a bare

@@ -138,11 +138,16 @@ export const AssistantMessage = memo(function AssistantMessage({
   const showFooter =
     !!content &&
     !blankAgentReply &&
-    (!isStreaming || hookTurn !== undefined) &&
+    !isStreaming &&
     (showFooterActions ||
       hookTurn !== undefined ||
       (turnSources?.length ?? 0) > 0) &&
     !documentMode;
+  const inlineHookFooter =
+    showFooter &&
+    !showFooterActions &&
+    !turnSources?.length &&
+    !footerAlwaysVisible;
   const customFooter = useMemo(
     () =>
       customFooterInfo
@@ -248,7 +253,9 @@ export const AssistantMessage = memo(function AssistantMessage({
     );
   }
   return (
-    <div className={styles.message}>
+    <div
+      className={`${styles.message}${inlineHookFooter ? ` ${styles.messageWithInlineHook}` : ''}`}
+    >
       {author && (
         <div className={styles.author}>
           <AuthorAvatar name={author.name} color={author.color} />
@@ -299,6 +306,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         <TooltipProvider delayDuration={300} disableHoverableContent>
           <div
             className={`${styles.messageFooter}${footerAlwaysVisible ? ` ${styles.messageFooterVisible}` : ''}`}
+            data-inline-hook-footer={inlineHookFooter ? '' : undefined}
           >
             {showFooterActions && (
               <>

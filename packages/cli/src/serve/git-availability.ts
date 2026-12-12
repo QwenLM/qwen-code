@@ -4,9 +4,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 
 let cached: boolean | undefined;
+let inFlight: Promise<boolean> | undefined;
+let generation = 0;
+
+/**
+ * Starts a non-blocking probe of the daemon host's `git` binary once and
+ * caches the result for both async callers and synchronous fallbacks.
+ */
+export function primeGitAvailability(): Promise<boolean> {
+  if (cached !== undefined) return Promise.resolve(cached);
+  if (inFlight !== undefined) return inFlight;
+  const runGeneration = generation;
+  inFlight = new Promise<boolean>((resolve) => {
+    execFile(
+      'git',
+      ['--version'],
+      { timeout: 3000, windowsHide: true },
+      (error) => {
+        const available = error === null;
+        if (generation === runGeneration) {
+          cached = available;
+          inFlight = undefined;
+        }
+        resolve(available);
+      },
+    );
+  });
+  return inFlight;
+}
+
+export function getGitAvailability(): Promise<boolean> {
+  return primeGitAvailability();
+}
 
 /**
  * Probes the daemon host's `git` binary once. Sandboxed or minimal hosts may
@@ -26,4 +58,10 @@ export function isGitAvailable(): boolean {
     cached = false;
   }
   return cached;
+}
+
+export function resetGitAvailabilityForTesting(): void {
+  generation += 1;
+  cached = undefined;
+  inFlight = undefined;
 }

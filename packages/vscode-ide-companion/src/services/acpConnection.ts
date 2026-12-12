@@ -108,7 +108,7 @@ export class AcpConnection {
       env['https_proxy'] = proxyUrl;
     }
 
-    const spawnCommand: string = getCliNodeExecutable();
+    const spawnCommand: string = getCliNodeExecutable(workingDir);
     const spawnArgs: string[] = [
       cliEntryPath,
       '--acp',

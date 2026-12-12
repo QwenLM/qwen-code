@@ -703,6 +703,7 @@ export default {
     'Erweiterung "{{name}}" hat keine zu konfigurierenden Einstellungen.',
   'Settings for "{{name}}":': 'Einstellungen für "{{name}}":',
   '(workspace)': '(Arbeitsbereich)',
+  '(workspace default)': '(Arbeitsbereichsstandard)',
   '(user)': '(Benutzer)',
   '[not set]': '[nicht gesetzt]',
   '[value stored in keychain]': '[Wert in Schlüsselbund gespeichert]',

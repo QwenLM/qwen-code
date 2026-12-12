@@ -200,6 +200,7 @@ export {
   truncateSpanError,
 } from './session-tracing.js';
 export type {
+  InteractionSpanConfig,
   StartInteractionOptions,
   StartLLMRequestSpanOptions,
   EndInteractionOptions,
@@ -279,5 +280,9 @@ export {
   areSensitiveSpanAttributesEnabled,
   truncateContent,
 } from './detailed-span-attributes.js';
-export { getTraceContext, formatTraceparent } from './trace-context.js';
+export {
+  getTraceContext,
+  formatTraceparent,
+  getInternalTracePropagationHeaders,
+} from './trace-context.js';
 export type { TraceContext } from './trace-context.js';

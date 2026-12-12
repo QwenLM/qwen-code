@@ -31,7 +31,10 @@ import {
   SessionApiHistoryAccumulator,
 } from './session-api-history.js';
 import { composePostCompactHistory } from './postCompactAttachments.js';
-import { microcompactHistory } from './microcompaction/microcompact.js';
+import {
+  collectMicrocompactionEdits,
+  microcompactHistory,
+} from './microcompaction/microcompact.js';
 import {
   InMemoryImagePayloadStore,
   replaceImagePayloadsInPlace,
@@ -69,6 +72,62 @@ describe('compressed recovery boundaries', () => {
   const pending = (text: string): Content => ({
     role: 'user',
     parts: [{ text }],
+  });
+
+  it('replays microcompaction without replacing pending records or duplicate media', () => {
+    const attachment = { inlineData: { mimeType: 'image/png', data: 'YQ==' } };
+    const toolResult = (id: string): Content => ({
+      role: 'user',
+      parts: [
+        {
+          functionResponse: { id, name: 'read_file', response: { output: id } },
+        },
+      ],
+    });
+    const history: Content[] = [
+      { role: 'user', parts: [attachment] },
+      toolResult('old output'),
+      { role: 'user', parts: [{ ...attachment }] },
+      toolResult('recent output'),
+    ];
+    const compacted = microcompactHistory(
+      history,
+      null,
+      { toolResultsNumToKeep: 1 },
+      { force: true },
+    ).history;
+    const edits = collectMicrocompactionEdits(history, compacted);
+    expect(edits.map(({ kind }) => kind)).toEqual(['media', 'tool']);
+
+    const original = checkpoint(history);
+    const sourceBeforeRestore = JSON.stringify(original);
+    const pendingInput: ChatRecord = {
+      ...original,
+      uuid: 'pending',
+      parentUuid: original.uuid,
+      type: 'user',
+      subtype: undefined,
+      message: { role: 'user', parts: [{ ...attachment }] },
+      systemPayload: undefined,
+    };
+    const replayed = buildApiHistoryFromConversation({
+      messages: [
+        original,
+        pendingInput,
+        {
+          ...original,
+          uuid: 'microcompaction',
+          parentUuid: pendingInput.uuid,
+          subtype: 'microcompaction',
+          systemPayload: { edits },
+        },
+      ],
+    });
+    expect(JSON.parse(JSON.stringify(replayed))).toEqual([
+      ...compacted,
+      pendingInput.message,
+    ]);
+    expect(JSON.stringify(original)).toBe(sourceBeforeRestore);
   });
 
   it.each([false, true])(

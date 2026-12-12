@@ -143,6 +143,17 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
     }
 
+    public void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);
+    }
+
+    @Transactional
+    public String authorizeOrdinaryStatus(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        return lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
+    }
+
     /**
      * The Session's creator actor, for the internal writer-binding routes that
      * have no user principal: the automation mutations act as the creator.
@@ -152,7 +163,6 @@ public class JdbcManagedSessionStore
         return storeRows.creatorActor(tenantId, sessionId);
     }
 
-    @Transactional
     public Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         return lifecycleAuthorization.approvalSelection(tenantId, sessionId, writerToken, request);
@@ -328,6 +338,13 @@ public class JdbcManagedSessionStore
     public ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions) {
         return resourceWrites.publishAgentInstructions(tenantId, workspaceId, sessionId, instructions);
+    }
+
+    @Override
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public ToolResultResourceRef publishSessionInstructions(String tenantId,
+            String workspaceId, String sessionId, String kind, String text) {
+        return resourceWrites.publishSessionInstructions(tenantId, workspaceId, sessionId, kind, text);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)

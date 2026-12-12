@@ -17,7 +17,12 @@ const GROUP_IDS: readonly ActivityDateGroupId[] = [
 ];
 
 function sortTime(entry: ActivityEntry, sortBy: SessionSort): number {
-  if (sortBy === 'updatedAt') return activityRecency(entry);
+  if (sortBy === 'recencyAt') return activityRecency(entry);
+  if (sortBy === 'updatedAt')
+    return Math.max(
+      Date.parse(entry.session.updatedAt ?? '') || 0,
+      Date.parse(entry.session.createdAt ?? '') || 0,
+    );
   const value = Date.parse(entry.session.lastUserPromptAt ?? '');
   return Number.isFinite(value) ? value : Number.MIN_SAFE_INTEGER;
 }
@@ -52,7 +57,11 @@ export function groupActivityDateSessions(
       sortTime(b, sortBy) - sortTime(a, sortBy) || a.key.localeCompare(b.key),
   );
   for (const entry of sorted) {
-    const activityKey = localDateKey(new Date(activityRecency(entry)));
+    const activityKey = localDateKey(
+      new Date(
+        sortTime(entry, sortBy === 'recencyAt' ? 'recencyAt' : 'updatedAt'),
+      ),
+    );
     const id =
       activityKey >= todayKey
         ? 'today'

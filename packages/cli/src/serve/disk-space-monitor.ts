@@ -1,0 +1,609 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
+import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
+
+export const DISK_SPACE_SAMPLE_MS = 30_000;
+
+export const DISK_BYTES_WARN_ENTER_CAP = 5 * 1024 ** 3;
+export const DISK_BYTES_WARN_EXIT_CAP = 6 * 1024 ** 3;
+export const DISK_BYTES_CRIT_ENTER_CAP = 1024 ** 3;
+export const DISK_BYTES_CRIT_EXIT_CAP = 1.5 * 1024 ** 3;
+
+export const DISK_BYTES_WARN_ENTER_RATIO = 0.1;
+export const DISK_BYTES_WARN_EXIT_RATIO = 0.12;
+export const DISK_BYTES_CRIT_ENTER_RATIO = 0.02;
+export const DISK_BYTES_CRIT_EXIT_RATIO = 0.03;
+
+export const DISK_INODES_MIN_TOTAL = 1_000;
+export const DISK_INODES_WARN_ENTER_CAP = 50_000;
+export const DISK_INODES_WARN_EXIT_CAP = 60_000;
+export const DISK_INODES_CRIT_ENTER_CAP = 10_000;
+export const DISK_INODES_CRIT_EXIT_CAP = 15_000;
+
+export const DISK_INODES_WARN_ENTER_RATIO = 0.05;
+export const DISK_INODES_WARN_EXIT_RATIO = 0.06;
+export const DISK_INODES_CRIT_ENTER_RATIO = 0.01;
+export const DISK_INODES_CRIT_EXIT_RATIO = 0.015;
+
+export type DiskSpaceLevel = 'ok' | 'warning' | 'critical';
+export type DiskSpaceReason = 'bytes' | 'inodes' | 'both';
+export type DiskSpaceTargetRole = 'qwen_home' | 'workspace' | 'tmpdir';
+
+export interface DiskSpaceTarget {
+  readonly path: string;
+  readonly role: DiskSpaceTargetRole;
+}
+
+export interface DiskSpaceMountSnapshot {
+  readonly deviceKey: string;
+  readonly probePath: string;
+  readonly paths: readonly string[];
+  readonly roles: readonly DiskSpaceTargetRole[];
+  readonly level: DiskSpaceLevel;
+  readonly reason: DiskSpaceReason | null;
+  readonly freeBytes: number;
+  readonly totalBytes: number;
+  readonly freeRatio: number;
+  readonly freeInodes: number | null;
+  readonly totalInodes: number | null;
+  readonly freeInodeRatio: number | null;
+  readonly warnEnterBytes: number;
+  readonly warnExitBytes: number;
+  readonly critEnterBytes: number;
+  readonly critExitBytes: number;
+  readonly warnEnterInodes: number | null;
+  readonly warnExitInodes: number | null;
+  readonly critEnterInodes: number | null;
+  readonly critExitInodes: number | null;
+}
+
+export interface DiskSpaceSnapshot {
+  readonly enabled: boolean;
+  readonly level: DiskSpaceLevel;
+  /** 0 until the first sample completes. */
+  readonly sampledAtMs: number;
+  readonly mounts: readonly DiskSpaceMountSnapshot[];
+}
+
+export const DISABLED_DISK_SPACE_SNAPSHOT: DiskSpaceSnapshot = {
+  enabled: false,
+  level: 'ok',
+  sampledAtMs: 0,
+  mounts: [],
+};
+
+export interface DiskSpaceStatReading {
+  readonly dev: number;
+}
+
+export interface DiskSpaceStatFsReading {
+  readonly bsize: number;
+  readonly blocks: number;
+  readonly bavail: number;
+  readonly files: number;
+  readonly ffree: number;
+}
+
+export interface DiskSpaceMonitorOptions {
+  readonly getTargets: () => readonly DiskSpaceTarget[];
+  readonly sampleMs?: number;
+  readonly autoStart?: boolean;
+  readonly stat?: (targetPath: string) => Promise<DiskSpaceStatReading>;
+  readonly statfs?: (targetPath: string) => Promise<DiskSpaceStatFsReading>;
+  readonly now?: () => number;
+}
+
+export interface DiskSpaceMonitor {
+  readonly snapshot: () => DiskSpaceSnapshot;
+  readonly refresh: () => Promise<DiskSpaceSnapshot>;
+  readonly dispose: () => void;
+}
+
+export interface DiskSpaceStatusIssue {
+  readonly code: 'daemon_disk_low' | 'daemon_disk_critical';
+  readonly severity: 'warning' | 'error';
+  readonly message: string;
+}
+
+interface MetricThresholds {
+  readonly warnEnter: number;
+  readonly warnExit: number;
+  readonly critEnter: number;
+  readonly critExit: number;
+}
+
+interface DeviceHysteresisState {
+  bytes: DiskSpaceLevel;
+  inodes: DiskSpaceLevel;
+}
+
+const ROLE_ORDER: Record<DiskSpaceTargetRole, number> = {
+  qwen_home: 0,
+  workspace: 1,
+  tmpdir: 2,
+};
+
+const LEVEL_RANK: Record<DiskSpaceLevel, number> = {
+  ok: 0,
+  warning: 1,
+  critical: 2,
+};
+
+const MAX_ANCESTOR_ASCENT = 64;
+
+export function advanceDiskMetricLevel(
+  current: DiskSpaceLevel,
+  value: number,
+  thresholds: MetricThresholds,
+): DiskSpaceLevel {
+  if (current === 'ok') {
+    if (value < thresholds.critEnter) return 'critical';
+    if (value < thresholds.warnEnter) return 'warning';
+    return 'ok';
+  }
+  if (current === 'warning') {
+    if (value < thresholds.critEnter) return 'critical';
+    if (value >= thresholds.warnExit) return 'ok';
+    return 'warning';
+  }
+  if (value >= thresholds.warnExit) return 'ok';
+  if (value >= thresholds.critExit) return 'warning';
+  return 'critical';
+}
+
+export function computeByteThresholds(totalBytes: number): MetricThresholds {
+  return {
+    warnEnter: Math.min(
+      DISK_BYTES_WARN_ENTER_CAP,
+      totalBytes * DISK_BYTES_WARN_ENTER_RATIO,
+    ),
+    warnExit: Math.min(
+      DISK_BYTES_WARN_EXIT_CAP,
+      totalBytes * DISK_BYTES_WARN_EXIT_RATIO,
+    ),
+    critEnter: Math.min(
+      DISK_BYTES_CRIT_ENTER_CAP,
+      totalBytes * DISK_BYTES_CRIT_ENTER_RATIO,
+    ),
+    critExit: Math.min(
+      DISK_BYTES_CRIT_EXIT_CAP,
+      totalBytes * DISK_BYTES_CRIT_EXIT_RATIO,
+    ),
+  };
+}
+
+export function computeInodeThresholds(totalInodes: number): MetricThresholds {
+  return {
+    warnEnter: Math.min(
+      DISK_INODES_WARN_ENTER_CAP,
+      Math.floor(totalInodes * DISK_INODES_WARN_ENTER_RATIO),
+    ),
+    warnExit: Math.min(
+      DISK_INODES_WARN_EXIT_CAP,
+      Math.floor(totalInodes * DISK_INODES_WARN_EXIT_RATIO),
+    ),
+    critEnter: Math.min(
+      DISK_INODES_CRIT_ENTER_CAP,
+      Math.floor(totalInodes * DISK_INODES_CRIT_ENTER_RATIO),
+    ),
+    critExit: Math.min(
+      DISK_INODES_CRIT_EXIT_CAP,
+      Math.floor(totalInodes * DISK_INODES_CRIT_EXIT_RATIO),
+    ),
+  };
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
+}
+
+async function resolveStatTarget(
+  rawPath: string,
+  statFn: (targetPath: string) => Promise<DiskSpaceStatReading>,
+): Promise<{ probePath: string; deviceKey: string } | null> {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  let current = path.resolve(trimmed);
+  for (let depth = 0; depth < MAX_ANCESTOR_ASCENT; depth += 1) {
+    try {
+      const stat = await statFn(current);
+      const deviceKey =
+        typeof stat.dev === 'number' && Number.isFinite(stat.dev)
+          ? `dev:${stat.dev}`
+          : `path:${current}`;
+      return { probePath: current, deviceKey };
+    } catch (error) {
+      const code = getErrorCode(error);
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+        return null;
+      }
+      const parent = path.dirname(current);
+      if (parent === current) return null;
+      current = parent;
+    }
+  }
+  return null;
+}
+
+function highestLevel(a: DiskSpaceLevel, b: DiskSpaceLevel): DiskSpaceLevel {
+  return LEVEL_RANK[a] >= LEVEL_RANK[b] ? a : b;
+}
+
+function resolveMountReason(
+  bytesLevel: DiskSpaceLevel,
+  inodesLevel: DiskSpaceLevel,
+): DiskSpaceReason | null {
+  const bytesAlert = bytesLevel !== 'ok';
+  const inodesAlert = inodesLevel !== 'ok';
+  if (bytesAlert && inodesAlert) return 'both';
+  if (bytesAlert) return 'bytes';
+  if (inodesAlert) return 'inodes';
+  return null;
+}
+
+function compareMounts(
+  a: DiskSpaceMountSnapshot,
+  b: DiskSpaceMountSnapshot,
+): number {
+  const rankDiff = LEVEL_RANK[b.level] - LEVEL_RANK[a.level];
+  if (rankDiff !== 0) return rankDiff;
+  if (a.freeBytes !== b.freeBytes) return a.freeBytes - b.freeBytes;
+  return a.probePath.localeCompare(b.probePath);
+}
+
+export function createDiskSpaceMonitor(
+  options: DiskSpaceMonitorOptions,
+): DiskSpaceMonitor {
+  const sampleMs = options.sampleMs ?? DISK_SPACE_SAMPLE_MS;
+  const statFn = options.stat ?? ((p: string) => fs.stat(p));
+  const statfsFn = options.statfs ?? ((p: string) => fs.statfs(p));
+  const now = options.now ?? (() => Date.now());
+  const deviceStates = new Map<string, DeviceHysteresisState>();
+
+  let latest: DiskSpaceSnapshot = {
+    enabled: true,
+    level: 'ok',
+    sampledAtMs: 0,
+    mounts: [],
+  };
+  let disposed = false;
+  let inFlight: Promise<DiskSpaceSnapshot> | null = null;
+
+  const runSample = async (): Promise<DiskSpaceSnapshot> => {
+    const rawTargets = options.getTargets();
+    const groups = new Map<
+      string,
+      {
+        probePath: string;
+        paths: string[];
+        seenPaths: Set<string>;
+        roles: Set<DiskSpaceTargetRole>;
+      }
+    >();
+
+    for (const target of rawTargets) {
+      if (disposed) return latest;
+      const trimmed = target.path.trim();
+      if (!trimmed) continue;
+      const normalized = path.resolve(trimmed);
+      const resolved = await resolveStatTarget(normalized, statFn);
+      if (!resolved) continue;
+      let group = groups.get(resolved.deviceKey);
+      if (!group) {
+        group = {
+          probePath: resolved.probePath,
+          paths: [],
+          seenPaths: new Set<string>(),
+          roles: new Set<DiskSpaceTargetRole>(),
+        };
+        groups.set(resolved.deviceKey, group);
+      }
+      if (!group.seenPaths.has(normalized)) {
+        group.seenPaths.add(normalized);
+        group.paths.push(normalized);
+      }
+      group.roles.add(target.role);
+    }
+
+    const activeDevices = new Set<string>();
+    const mounts: DiskSpaceMountSnapshot[] = [];
+
+    for (const [deviceKey, group] of groups) {
+      if (disposed) return latest;
+      let reading: DiskSpaceStatFsReading;
+      try {
+        reading = await statfsFn(group.probePath);
+      } catch {
+        continue;
+      }
+      const bsize = Number(reading.bsize);
+      const blocks = Number(reading.blocks);
+      const bavail = Number(reading.bavail);
+      if (
+        !Number.isFinite(bsize) ||
+        bsize <= 0 ||
+        !Number.isFinite(blocks) ||
+        blocks <= 0 ||
+        !Number.isFinite(bavail) ||
+        bavail < 0
+      ) {
+        continue;
+      }
+      const totalBytes = blocks * bsize;
+      if (!Number.isFinite(totalBytes) || totalBytes <= 0) {
+        continue;
+      }
+      const freeBytes = Math.min(bavail * bsize, totalBytes);
+      const freeRatio = freeBytes / totalBytes;
+      const byteThresholds = computeByteThresholds(totalBytes);
+
+      const state = deviceStates.get(deviceKey) ?? {
+        bytes: 'ok',
+        inodes: 'ok',
+      };
+      state.bytes = advanceDiskMetricLevel(
+        state.bytes,
+        freeBytes,
+        byteThresholds,
+      );
+
+      const files = Number(reading.files);
+      const ffree = Number(reading.ffree);
+      const hasInodes =
+        Number.isFinite(files) &&
+        Number.isFinite(ffree) &&
+        files >= DISK_INODES_MIN_TOTAL &&
+        ffree >= 0 &&
+        ffree <= files;
+
+      let inodeThresholds: MetricThresholds | null = null;
+      if (hasInodes) {
+        inodeThresholds = computeInodeThresholds(files);
+        state.inodes = advanceDiskMetricLevel(
+          state.inodes,
+          ffree,
+          inodeThresholds,
+        );
+      } else {
+        state.inodes = 'ok';
+      }
+
+      deviceStates.set(deviceKey, state);
+      activeDevices.add(deviceKey);
+
+      const level = highestLevel(state.bytes, state.inodes);
+      const reason = resolveMountReason(state.bytes, state.inodes);
+      const roles = [...group.roles].sort(
+        (a, b) => ROLE_ORDER[a] - ROLE_ORDER[b],
+      );
+
+      mounts.push({
+        deviceKey,
+        probePath: group.probePath,
+        paths: group.paths,
+        roles,
+        level,
+        reason,
+        freeBytes,
+        totalBytes,
+        freeRatio,
+        freeInodes: hasInodes ? ffree : null,
+        totalInodes: hasInodes ? files : null,
+        freeInodeRatio: hasInodes ? ffree / files : null,
+        warnEnterBytes: byteThresholds.warnEnter,
+        warnExitBytes: byteThresholds.warnExit,
+        critEnterBytes: byteThresholds.critEnter,
+        critExitBytes: byteThresholds.critExit,
+        warnEnterInodes: inodeThresholds ? inodeThresholds.warnEnter : null,
+        warnExitInodes: inodeThresholds ? inodeThresholds.warnExit : null,
+        critEnterInodes: inodeThresholds ? inodeThresholds.critEnter : null,
+        critExitInodes: inodeThresholds ? inodeThresholds.critExit : null,
+      });
+    }
+
+    if (disposed) return latest;
+
+    for (const key of deviceStates.keys()) {
+      if (!activeDevices.has(key)) {
+        deviceStates.delete(key);
+      }
+    }
+
+    mounts.sort(compareMounts);
+    let aggregateLevel: DiskSpaceLevel = 'ok';
+    for (const mount of mounts) {
+      aggregateLevel = highestLevel(aggregateLevel, mount.level);
+    }
+
+    latest = {
+      enabled: true,
+      level: aggregateLevel,
+      sampledAtMs: now(),
+      mounts,
+    };
+    return latest;
+  };
+
+  const refresh = (): Promise<DiskSpaceSnapshot> => {
+    if (disposed) return Promise.resolve(latest);
+    if (inFlight) return inFlight;
+    const pending = runSample().finally(() => {
+      if (inFlight === pending) {
+        inFlight = null;
+      }
+    });
+    inFlight = pending;
+    return pending;
+  };
+
+  let timer: ReturnType<typeof setInterval> | undefined;
+  if (options.autoStart !== false) {
+    queueMicrotask(() => {
+      if (!disposed) void refresh();
+    });
+    timer = setInterval(() => {
+      void refresh();
+    }, sampleMs);
+    timer.unref();
+  }
+
+  return {
+    snapshot: () => latest,
+    refresh,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      if (timer !== undefined) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+    },
+  };
+}
+
+export interface DiskSpaceWorkspaceCandidate {
+  readonly workspaceCwd: string;
+  readonly internal?: boolean;
+  readonly provenance?: WorkspaceRuntimeProvenance;
+}
+
+export function collectDaemonDiskSpaceTargets(input: {
+  readonly qwenHomeDir?: string;
+  readonly tmpDir?: string;
+  readonly getWorkspaces?: () => readonly DiskSpaceWorkspaceCandidate[];
+  readonly getWorkspaceRegistry?: () =>
+    | { readonly listAll: () => readonly DiskSpaceWorkspaceCandidate[] }
+    | undefined;
+  readonly fallbackWorkspaceCwd?: string;
+}): DiskSpaceTarget[] {
+  const targets: DiskSpaceTarget[] = [
+    {
+      path: input.qwenHomeDir ?? getGlobalQwenDirLite(),
+      role: 'qwen_home',
+    },
+  ];
+  const workspaces =
+    input.getWorkspaces?.() ?? input.getWorkspaceRegistry?.()?.listAll();
+  let addedWorkspace = false;
+  if (workspaces) {
+    for (const ws of workspaces) {
+      if (ws.internal === true || isInternalWorkspaceRuntime(ws)) continue;
+      if (!ws.workspaceCwd.trim()) continue;
+      targets.push({ path: ws.workspaceCwd, role: 'workspace' });
+      addedWorkspace = true;
+    }
+  }
+  if (!addedWorkspace && input.fallbackWorkspaceCwd?.trim()) {
+    targets.push({ path: input.fallbackWorkspaceCwd, role: 'workspace' });
+  }
+  targets.push({
+    path: input.tmpDir ?? os.tmpdir(),
+    role: 'tmpdir',
+  });
+  return targets;
+}
+
+export function createDaemonDiskSpaceMonitor(input: {
+  readonly qwenHomeDir?: string;
+  readonly tmpDir?: string;
+  readonly getWorkspaces?: () => readonly DiskSpaceWorkspaceCandidate[];
+  readonly getWorkspaceRegistry?: () =>
+    | { readonly listAll: () => readonly DiskSpaceWorkspaceCandidate[] }
+    | undefined;
+  readonly fallbackWorkspaceCwd?: string;
+  readonly sampleMs?: number;
+}): DiskSpaceMonitor {
+  return createDiskSpaceMonitor({
+    sampleMs: input.sampleMs,
+    getTargets: () => collectDaemonDiskSpaceTargets(input),
+  });
+}
+
+function formatBytesSummary(bytes: number): string {
+  const safe = Math.max(0, bytes);
+  if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
+  if (safe >= 1024 ** 2) return `${Math.round(safe / 1024 ** 2)} MB`;
+  if (safe >= 1024) return `${Math.round(safe / 1024)} KB`;
+  return `${Math.round(safe)} B`;
+}
+
+export function createManagedDiskSpaceSource(
+  injected: (() => DiskSpaceSnapshot) | undefined,
+  fallbackWorkspaceCwd: string,
+  getWorkspaceRegistry: () =>
+    | { readonly listAll: () => readonly DiskSpaceWorkspaceCandidate[] }
+    | undefined,
+): {
+  readonly getSnapshot: () => DiskSpaceSnapshot;
+  readonly dispose: () => void;
+} {
+  if (injected) {
+    return { getSnapshot: injected, dispose: () => {} };
+  }
+  const monitor = createDaemonDiskSpaceMonitor({
+    fallbackWorkspaceCwd,
+    getWorkspaceRegistry,
+  });
+  return {
+    getSnapshot: () => monitor.snapshot(),
+    dispose: () => monitor.dispose(),
+  };
+}
+
+export function applyDiskSpaceToIssues(
+  issues: { push(issue: DiskSpaceStatusIssue): unknown },
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot,
+): DiskSpaceSnapshot | undefined {
+  const snapshot = getDiskSpaceSnapshot?.();
+  const issue = buildDiskSpaceIssue(snapshot);
+  if (issue) issues.push(issue);
+  return snapshot;
+}
+
+export function buildDiskSpaceIssue(
+  snapshot: DiskSpaceSnapshot | undefined,
+): DiskSpaceStatusIssue | undefined {
+  if (!snapshot?.enabled || snapshot.level === 'ok') return undefined;
+  const alerts = snapshot.mounts.filter((mount) => mount.level !== 'ok');
+  const primary = alerts[0];
+  const critical = snapshot.level === 'critical';
+  const code = critical ? 'daemon_disk_critical' : 'daemon_disk_low';
+  const severity = critical ? 'error' : 'warning';
+  if (!primary) {
+    return {
+      code,
+      severity,
+      message: critical
+        ? 'Disk space is critically low on a monitored filesystem.'
+        : 'Disk space is running low on a monitored filesystem.',
+    };
+  }
+  const extraCount = alerts.length - 1;
+  const extraSuffix = extraCount > 0 ? ` (+${extraCount} more)` : '';
+  const detail =
+    primary.reason === 'inodes' &&
+    primary.freeInodes !== null &&
+    primary.totalInodes !== null
+      ? `${primary.freeInodes} of ${primary.totalInodes} inodes free`
+      : `${formatBytesSummary(primary.freeBytes)} free of ${formatBytesSummary(primary.totalBytes)}`;
+  return {
+    code,
+    severity,
+    message: critical
+      ? `Disk space critically low on ${primary.probePath} (${detail})${extraSuffix}.`
+      : `Disk space low on ${primary.probePath} (${detail})${extraSuffix}.`,
+  };
+}

@@ -12,6 +12,7 @@ import {
   MAX_EMPTY_STDOUT_LINES,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
+  recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
 
@@ -19,7 +20,7 @@ const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
 /**
  * Longest prompt scanned for `/review` or `/verify-pr` commands (UTF-16 code
  * units). Consumed by `session-pr-backfill.ts` and mirrored by
- * `PR_COMMAND_MAX_UTF16_LEN` in `qwen-session-scan.rs`.
+ * `PR_COMMAND_MAX_UTF16_LEN` in `vendor/session-scan/src/pr_commands.rs`.
  */
 export const PR_COMMAND_MAX_LENGTH = 16 * 1024;
 const PR_COMMAND_PREFIX_RE = /^\s*\/(?:review|verify-pr)/;
@@ -151,6 +152,7 @@ export async function scanPrCommandsWithRust(
         child,
         () => {
           timedOut = true;
+          recordSessionScannerOutcome(binary, 'healthy');
           const stderrText = stderrChunks.join('').trim();
           if (stderrText) {
             debugLogger.debug(
@@ -174,6 +176,7 @@ export async function scanPrCommandsWithRust(
       const failProtocol = (reason: string): void => {
         if (protocolError || settled) return;
         protocolError = true;
+        recordSessionScannerOutcome(binary, 'healthy');
         const stderrText = stderrChunks.join('').trim();
         debugLogger.debug(
           `Rust scan-pr-commands protocol abort (${reason})${stderrText ? `: ${stderrText}` : ''}; falling back to JS.`,
@@ -282,10 +285,12 @@ export async function scanPrCommandsWithRust(
       // frame, multi-byte UTF-8 split across chunks decodes intact, frame
       // assembly stays O(n), and `MAX_STDOUT_LINE_BYTES` enforces a true byte
       // ceiling across ASCII and multi-byte text alike.
+      let sawStdout = false;
       let pendingLineChunks: Buffer[] = [];
       let pendingLineBytes = 0;
       child.stdout?.on('data', (rawChunk: Buffer | string) => {
         if (settled || protocolError) return;
+        if (rawChunk.length > 0) sawStdout = true;
         const chunk = Buffer.isBuffer(rawChunk)
           ? rawChunk
           : Buffer.from(rawChunk, 'utf8');
@@ -343,6 +348,7 @@ export async function scanPrCommandsWithRust(
             `Rust scan-pr-commands spawn error: ${err.message}`,
           );
         }
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(null);
       });
 
@@ -356,16 +362,27 @@ export async function scanPrCommandsWithRust(
             binary,
             `exit code ${code}${stderrChunks.length ? `: ${stderrChunks.join('').trim()}` : ''}`,
           );
+          recordSessionScannerOutcome(binary, 'healthy');
           finish(null);
           return;
         }
         if (code !== 0 || signal !== null || !sawHeader || !sawDone) {
+          if (signal === 'SIGKILL' && !sawStdout) {
+            recordSessionScannerOutcome(
+              binary,
+              'sigkill-empty',
+              'scan-pr-commands',
+            );
+          } else {
+            recordSessionScannerOutcome(binary, 'healthy');
+          }
           debugLogger.debug(
             `Rust scan-pr-commands fallback (code=${code}, signal=${signal}, done=${sawDone})`,
           );
           finish(null);
           return;
         }
+        recordSessionScannerOutcome(binary, 'healthy');
         finish(results);
       });
     },

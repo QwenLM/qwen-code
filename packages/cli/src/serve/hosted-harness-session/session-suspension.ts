@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import type { HostedHarnessReleaseReceipt } from '@qwen-code/qwen-code-core/managed-runtime/hosted-harness-release.js';
 import type { ManagedSessionWakeStamp } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
+import { endInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
@@ -23,6 +24,7 @@ import {
   detachBackgroundPublishers,
   resolveBackgroundRuntimeSessions,
 } from '../hosted-background-delivery-recovery.js';
+import { clearHostedEphemeralDeltas } from '../hosted-ephemeral-deltas.js';
 import type { HostedHarnessInstance } from '../hosted-harness-instance.js';
 import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';
 import {
@@ -209,6 +211,7 @@ export function createHostedSessionSuspension({
       const receipt = await release.result;
       session.monitorWake?.close();
       for (const stop of session.streams) stop();
+      clearHostedEphemeralDeltas(session);
       await session.stores!.stopLocal();
       // Drop the client-files registration wherever the Session is dropped, so
       // a releasing instance does not leave a live relay client behind.
@@ -647,6 +650,8 @@ export function createHostedSessionSuspension({
           !park.registration.freeze()
         )
           return false;
+        // The frozen Turn's promise never settles to end its own span.
+        endInteractionSpan('ok', { promptId: park.promptId });
         if (session.deadlineTimer) clearTimeout(session.deadlineTimer);
         session.deadlineTimer = undefined;
         return true;
@@ -810,6 +815,7 @@ export function createHostedSessionSuspension({
           // reconciliation requests too, so it must come last.
           await session.stores!.stopLocal();
           for (const stop of session.streams) stop();
+          clearHostedEphemeralDeltas(session);
         } catch (cause) {
           lastTeardownError = cause;
           throw cause;
@@ -848,6 +854,7 @@ export function createHostedSessionSuspension({
       // stopLocal stays uncalled — the original client still owes the
       // seal reconciliation.
       for (const stop of session.streams) stop();
+      clearHostedEphemeralDeltas(session);
       void session.managed.stopRenewal().catch(() => undefined);
       // A teardown that failed before the writer step never reached its
       // stopWriterRenewal, and the removed resident's Store client would keep

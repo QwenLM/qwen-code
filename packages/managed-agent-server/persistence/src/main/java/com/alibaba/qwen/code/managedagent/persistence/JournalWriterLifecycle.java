@@ -261,7 +261,7 @@ final class JournalWriterLifecycle {
                 throw JournalFencing.writerConflict();
             }
             if (!extensionRecords.rebuildActivityBatch(tenantId, request.workspaceId(), sessionId, head.activityDiagnostics(), head.journalRevision(), head.committedSequence(), head.lastCommitDigest(),
-                    id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id))) {
+                    id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id, null))) {
                 return null;
             }
             Timestamp leaseUntil = laterOf(head.writerLeaseUntil(),
@@ -277,7 +277,7 @@ final class JournalWriterLifecycle {
         long generation = JournalStoreRows.increment(head.writerGeneration(),
                 "writer generation");
         if (!extensionRecords.rebuildActivityBatch(tenantId, request.workspaceId(), sessionId, head.activityDiagnostics(), head.journalRevision(), head.committedSequence(), head.lastCommitDigest(),
-                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id))) {
+                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id, null))) {
             return null;
         }
         Timestamp leaseUntil = plusMillis(now, request.leaseMillis());
@@ -309,14 +309,13 @@ final class JournalWriterLifecycle {
         JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         JournalStoreRows.validateCounter(request.writerGeneration(), "writerGeneration", 1);
         validateLeaseMillis(request.leaseMillis());
-        var placement = fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
-        fencing.lockSessionFirst(tenantId, sessionId);
-        JournalStoreRows.HeadRow head = storeRows.requireHeartbeatHead(tenantId, sessionId);
+        var root = fencing.lockRegisteredRoot(tenantId, sessionId);
+        var placement = fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
+        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
-        if (authority == null) {
-            fencing.requireNoLifecycleClaim(tenantId, sessionId);
-        }
-        Timestamp now = storeRows.databaseNow();
+        Timestamp now = authority == null
+                ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
+                : storeRows.databaseNow();
         boolean cleanup = authority != null && JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority);
         // A resident cleanup writer may outlive its lease while the coordinator
         // is down; its token and generation must still own the locked head.
@@ -324,12 +323,6 @@ final class JournalWriterLifecycle {
                 writerToken, now, !cleanup);
         Timestamp leaseUntil = laterOf(head.writerLeaseUntil(),
                 plusMillis(now, request.leaseMillis()));
-        jdbc.update(
-                "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
-                leaseUntil.getTime(),
-                now.getTime(),
-                tenantId,
-                sessionId);
         if (cleanup && placement != null) {
             JdbcHarnessPlacementStore.consumeClaim(jdbc, tenantId, sessionId);
         }
@@ -357,16 +350,25 @@ final class JournalWriterLifecycle {
                 jdbc.update("UPDATE ma_session_journal_tx SET activation_lease_until = ?, activation_renewal_seq = ?"
                                 + " WHERE tenant_id = ? AND session_id = ? AND journal_revision = ?",
                         until, activation.renewalSeq(), tenantId, sessionId, row.revision());
-                jdbc.update("UPDATE ma_session_head SET activation_expires_at = ?"
-                                + " WHERE tenant_id = ? AND harness_session_id = ?",
-                        until, tenantId, sessionId);
             }
+            // One head write carries both leases. A renewal that repeats the
+            // stored sequence rewrites the expiry activationLeaseRow just
+            // matched against the locked head.
+            jdbc.update("UPDATE ma_session_head SET writer_lease_until = ?, activation_expires_at = ?, gmt_modified = ?"
+                            + " WHERE tenant_id = ? AND harness_session_id = ?",
+                    leaseUntil.getTime(), until, now.getTime(), tenantId, sessionId);
             var lease = new ManagedSessionStoreModels.ActivationLease(
                     activation.activationId(), activation.epoch(), activation.renewalSeq(), until);
             return new WriterGrant(head.writerGeneration(), JournalStoreRows.epochMillis(leaseUntil), head.journalRevision(),
                     head.committedSequence(), head.lastCommitDigest(), head.activationEpoch(), false,
                     true, lease);
         }
+        jdbc.update(
+                "UPDATE ma_session_head SET writer_lease_until = ?, gmt_modified = ? WHERE tenant_id = ? AND harness_session_id = ?",
+                leaseUntil.getTime(),
+                now.getTime(),
+                tenantId,
+                sessionId);
         return grant(head, leaseUntil, false);
     }
 
@@ -691,7 +693,7 @@ final class JournalWriterLifecycle {
                                 tenantId, sessionId, workspaceId,
                                 row.getString("harness_instance_id"), row.getString("harness_owner_boot_id"),
                                 row.getLong("harness_placement_epoch"), row.getString("harness_placement_state")),
-                                null, false, row.getObject("retired_at") != null),
+                                null, null, false, row.getObject("retired_at") != null),
                         row.getString("tenant_id") == null ? null : storeRows.headMapper.mapRow(row, index),
                         ManagedSchemaTime.timestamp(row, "database_now")),
                 tenantId, sessionId, tenantId, sessionId).getFirst();

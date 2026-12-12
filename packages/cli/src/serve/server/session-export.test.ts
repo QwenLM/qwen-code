@@ -24,7 +24,8 @@ import {
   exportSessionTranscript,
 } from './session-export.js';
 
-vi.mock('../../ui/utils/export/index.js', () => ({
+vi.mock('../../ui/utils/export/index.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../ui/utils/export/index.js')>()),
   collectSessionData: vi.fn(),
   collectSessionMetadata: vi.fn(),
   generateExportFilename: vi.fn(),

@@ -79,6 +79,37 @@ function types(transitions: Array<{ type: string }>): string[] {
   return transitions.map((t) => t.type);
 }
 
+describe('pending check snapshots', () => {
+  const previous: PrWatchState = {
+    pr: identity,
+    observedAt: T0,
+    headSha: 'a'.repeat(40),
+    checks: 'pending',
+    pendingChecks: ['CI / queued'],
+    pendingChecksTotal: 3,
+  };
+
+  it('clears pending fields only for an authoritative non-pending observation', () => {
+    const cleared = detectPrTransitions(
+      identity,
+      previous,
+      obs({ checks: 'none', pendingChecks: [] }),
+      T1,
+    );
+    expect(cleared.state.pendingChecks).toBeUndefined();
+    expect(cleared.state.pendingChecksTotal).toBeUndefined();
+
+    const unnamedPending = detectPrTransitions(
+      identity,
+      previous,
+      obs({ checks: 'pending', pendingChecks: [], pendingChecksTotal: 3 }),
+      T1,
+    );
+    expect(unnamedPending.state.pendingChecks).toBeUndefined();
+    expect(unnamedPending.state.pendingChecksTotal).toBe(3);
+  });
+});
+
 describe('detectPrTransitions language', () => {
   const previous: PrWatchState = {
     pr: identity,
@@ -772,6 +803,7 @@ function okResult(
       state: 'open',
       checks: 'passing',
       failingChecks: [],
+      pendingChecks: [],
       ...overrides,
     },
   };
@@ -965,6 +997,61 @@ describe('observeWorkspacePrBindings', () => {
     }
   });
 
+  it('persists pending details beside failing checks and clears both on recovery', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        pendingChecks: [
+          'CI / queued\u0007',
+          'CI / lint\nline2',
+          'CI / build\u0085\u202eevil\u2066\u200b\ufeff',
+          'CI / e2e',
+          'CI / types',
+          'CI / extra-6',
+          'CI / extra-7',
+          'CI / extra-8',
+        ],
+      }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const mixed = await readPrWatchState(dir, id);
+    expect(mixed.kind).toBe('state');
+    if (mixed.kind === 'state') {
+      expect(mixed.state.checks).toBe('failing');
+      expect(mixed.state.failingChecks).toEqual(['CI / unit']);
+      expect(mixed.state.pendingChecks).toEqual([
+        'CI / queued',
+        'CI / lintline2',
+        'CI / buildevil',
+        'CI / e2e',
+        'CI / types',
+      ]);
+      expect(mixed.state.pendingChecksTotal).toBe(8);
+    }
+
+    view.mockImplementation(async (url: string) =>
+      okResult(url, {
+        checks: 'passing',
+        failingChecks: [],
+        pendingChecks: [],
+      }),
+    );
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T2) }),
+    );
+    const recovered = await readPrWatchState(dir, id);
+    expect(recovered.kind).toBe('state');
+    if (recovered.kind === 'state') {
+      expect(recovered.state.failingChecks).toBeUndefined();
+      expect(recovered.state.failingChecksTotal).toBeUndefined();
+      expect(recovered.state.pendingChecks).toBeUndefined();
+      expect(recovered.state.pendingChecksTotal).toBeUndefined();
+    }
+  });
+
   it('skips comment queries for merged/closed PRs and past deadline', async () => {
     const comments = vi.fn(async () => ({ kind: 'ok' as const }));
     const view = vi
@@ -1138,9 +1225,10 @@ describe('observeWorkspacePrBindings', () => {
           createdAt: '2026-12-01T09:00:00Z',
           author: 'octocat',
         },
+        unresolvedReviewThreads: 0,
       })
       .mockResolvedValueOnce({ kind: 'failed', message: 'rate limited' })
-      .mockResolvedValueOnce({ kind: 'ok' });
+      .mockResolvedValueOnce({ kind: 'ok', unresolvedReviewThreads: 0 });
     const id = prWatchIdentityFromUrl(prUrl(42))!;
     await observeWorkspacePrBindings(
       [binding(42)],
@@ -1364,6 +1452,97 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(nanDetection.state.commentsObservedAt).toBe(T2);
     expect(nanDetection.state.unresolvedReviewThreads).toBeUndefined();
+  });
+
+  it('preserves commentsObservedAt and prior thread count when a partial ok comment payload omits reviewThreads', async () => {
+    const view = vi.fn(async () =>
+      okResult(prUrl(42), {
+        checks: 'passing',
+        mergeStateStatus: 'clean',
+        reviewDecision: 'approved',
+      }),
+    );
+    const comments = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        latestComment: {
+          id: 'IC_1',
+          createdAt: '2026-12-01T09:00:00Z',
+          author: 'octocat',
+        },
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        latestComment: {
+          id: 'IC_1',
+          createdAt: '2026-12-01T09:00:00Z',
+          author: 'octocat',
+        },
+        unresolvedReviewThreads: 2,
+      })
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        latestComment: {
+          id: 'IC_2',
+          createdAt: '2026-12-01T10:15:00Z',
+          author: 'reviewer',
+        },
+      });
+    const logs: string[] = [];
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+
+    // 1. First read omits reviewThreads: commentsObservedAt stays undefined (never fresh).
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T0),
+        log: (line) => logs.push(line),
+      }),
+    );
+    const first = await readPrWatchState(dir, id);
+    expect(first.kind).toBe('state');
+    if (first.kind === 'state') {
+      expect(first.state.latestComment?.id).toBe('IC_1');
+      expect(first.state.commentsObservedAt).toBeUndefined();
+      expect(first.state.unresolvedReviewThreads).toBeUndefined();
+    }
+    expect(logs.some((line) => line.includes('omitted reviewThreads'))).toBe(
+      true,
+    );
+
+    // 2. Full read includes reviewThreads: advances commentsObservedAt and records count.
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T1),
+      }),
+    );
+    const second = await readPrWatchState(dir, id);
+    expect(second.kind).toBe('state');
+    if (second.kind === 'state') {
+      expect(second.state.commentsObservedAt).toBe(T1);
+      expect(second.state.unresolvedReviewThreads).toBe(2);
+    }
+
+    // 3. Subsequent partial read omits reviewThreads: preserves previous commentsObservedAt
+    // and prior unresolved thread count instead of letting downstream treat it as 0.
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, {
+        viewCommentActivity: comments,
+        now: () => Date.parse(T2),
+      }),
+    );
+    const third = await readPrWatchState(dir, id);
+    expect(third.kind).toBe('state');
+    if (third.kind === 'state') {
+      expect(third.state.latestComment?.id).toBe('IC_2');
+      expect(third.state.commentsObservedAt).toBe(T1);
+      expect(third.state.unresolvedReviewThreads).toBe(2);
+    }
   });
 
   it('skips a binding on a non-allowed host without any view call', async () => {

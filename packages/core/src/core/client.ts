@@ -14,13 +14,11 @@ import {
 import { isTopLevelSession } from '../agents/runtime/agent-context.js';
 import { logWorkflowKeyword } from '../telemetry/loggers.js';
 import { LoopType, WorkflowKeywordEvent } from '../telemetry/types.js';
-
 import {
   captureHookExecutionOwner,
   runWithHookExecutionOwner,
   type HookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
-
 // External dependencies
 import type {
   Content,
@@ -45,6 +43,7 @@ import { Storage } from '../config/storage.js';
 import { recordStartupEvent } from '../utils/startupEventSink.js';
 import {
   collectResidentMemoryBodies,
+  formatMicrocompactionLog,
   microcompactHistory,
   type MicrocompactMeta,
   type MicrocompactOptions,
@@ -3841,8 +3840,9 @@ export class LlmClient {
       const projectRoot = this.config.getProjectRoot();
       const targetDir = this.config.getTargetDir?.() ?? projectRoot;
       const owner = this.config.getProjectMemoryOwner?.();
+      const history = this.getHistoryShallow();
       const mcResult = microcompactHistory(
-        this.getHistoryShallow(),
+        history,
         lastCompletionTimestamp,
         this.config.getClearContextOnIdle(),
         {
@@ -3858,6 +3858,9 @@ export class LlmClient {
       const m = mcResult.meta;
       const changed = m.tokensSaved > 0;
       if (changed) {
+        this.config
+          .getChatRecordingService()
+          ?.recordMicrocompaction(history, mcResult.history);
         // setHistory conservatively clears loaded-skill tracking.
         this.getChat().setHistory(
           mcResult.history,
@@ -3873,34 +3876,7 @@ export class LlmClient {
           );
         }
       }
-      if (m.triggerReason === 'size') {
-        const pendingNote =
-          m.pendingToolResultChars && m.pendingToolResultChars > 0
-            ? ` (+${m.pendingToolResultChars} pending)`
-            : '';
-        const virtualAfter =
-          (m.toolResultCharsAfter ?? 0) + (m.pendingToolResultChars ?? 0);
-        const targetNote =
-          m.toolResultsLowWatermark !== undefined
-            ? `, target ${m.toolResultsLowWatermark}` +
-              (virtualAfter > m.toolResultsLowWatermark
-                ? ' (soft-exceeded)'
-                : '')
-            : '';
-        debugLogger.info(
-          `[TOOL-RESULT MC] tool result chars ${m.toolResultCharsBefore} > ` +
-            `${m.toolResultsTotalCharsThreshold}, cleared ${m.toolsCleared} ` +
-            `tool result(s) (~${m.tokensSaved} tokens), history now ` +
-            `${m.toolResultCharsAfter}${pendingNote}${targetNote}, kept ` +
-            `${m.toolsKept} tool result(s)`,
-        );
-      } else {
-        debugLogger.info(
-          `[TIME-BASED MC] gap ${m.gapMinutes}min > ${m.thresholdMinutes}min, ` +
-            `cleared ${m.toolsCleared} tool result(s) + ${m.mediaCleared} media (~${m.tokensSaved} tokens), ` +
-            `kept ${m.toolsKept} tool / ${m.mediaKept} media`,
-        );
-      }
+      debugLogger.info(formatMicrocompactionLog(m));
       return changed;
     } catch (err) {
       debugLogger.error(
@@ -5144,7 +5120,7 @@ export class LlmClient {
       // via the `compressed → ChatCompressed` bridge in turn.ts. Manual /compress
       // still calls tryCompressChat directly for the full reset (env refresh +
       // forceFullIdeContext flip).
-      const model = options?.modelOverride ?? this.config.getModel();
+      let model = options?.modelOverride ?? this.config.getModel();
       const sessionTokenLimit = this.config.getSessionTokenLimit();
       if (sessionTokenLimit > 0) {
         // An exact `\0` full-turn route selector resolves to its route before
@@ -5229,6 +5205,22 @@ export class LlmClient {
           endCurrentInteraction('cancelled');
           return new Turn(this.getChat(), prompt_id);
         }
+      }
+
+      if (
+        !signal.aborted &&
+        !options?.isConcurrentSideQuery &&
+        (messageType === SendMessageType.UserQuery ||
+          messageType === SendMessageType.Cron ||
+          messageType === SendMessageType.Goal ||
+          messageType === SendMessageType.Notification ||
+          messageType === SendMessageType.Teammate)
+      ) {
+        this.config
+          .getChatRecordingService()
+          ?.recordTurnStarted?.(
+            messageType === SendMessageType.Goal ? goalTurnKey! : prompt_id,
+          );
       }
 
       if (
@@ -5794,6 +5786,7 @@ export class LlmClient {
       attachedSnapshotSource = requestToSend;
       pushInitiated = true;
       agentOutput.beginResponse();
+      model = options?.modelOverride ?? this.config.getModel();
       const resultStream = turn.run(model, requestToSend, signal);
       let didUpdateIdeContextState = false;
       let steerInputSettled = false;

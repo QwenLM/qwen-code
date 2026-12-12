@@ -114,6 +114,7 @@ interface Harness {
       | 'getSessionLastEventId'
       | 'sendPrompt'
       | 'updateSessionMetadata'
+      | 'suggestSessionTitle'
       | 'killSession'
       | 'detachClient'
       | 'deleteSessionAttachments'
@@ -201,6 +202,10 @@ function createHarness(exportChannel?: string): Harness {
       return Promise.resolve({ stopReason: 'end_turn' });
     }),
     updateSessionMetadata: vi.fn((_id, metadata) => metadata),
+    suggestSessionTitle: vi.fn(async (id: string) => ({
+      sessionId: id,
+      title: 'Suggested standalone title',
+    })),
     killSession: vi.fn(async () => true),
     detachClient: vi.fn(async () => undefined),
     deleteSessionAttachments: vi.fn(async () => undefined),
@@ -1081,6 +1086,27 @@ describe('StandaloneSessionService', () => {
     expect(harness.bridge.updateSessionMetadata).toHaveBeenCalledWith(
       sessionId,
       { displayName: 'Named session' },
+      { clientId: 'client-1' },
+    );
+  });
+
+  it('suggests a title for a stored standalone session forwarding storageSessionId, archiveState, and signal', async () => {
+    const id = '11111111-1111-4111-8111-aaaaaaaaaaaa';
+    mockActiveStandalone(id.toUpperCase());
+    const harness = createHarness();
+    const controller = new AbortController();
+
+    await expect(
+      harness.service.suggestTitle(id, 'client-1', controller.signal),
+    ).resolves.toEqual({ sessionId: id, title: 'Suggested standalone title' });
+
+    expect(harness.bridge.suggestSessionTitle).toHaveBeenCalledWith(
+      id,
+      {
+        archiveState: 'active',
+        storageSessionId: id.toUpperCase(),
+        signal: controller.signal,
+      },
       { clientId: 'client-1' },
     );
   });
@@ -2765,55 +2791,72 @@ describe('StandaloneSessionService', () => {
     });
   });
 
-  it('merges only volatile live state onto authoritative persisted identity', async () => {
-    vi.spyOn(
-      SessionService.prototype,
-      'findSessionIdIgnoringCase',
-    ).mockResolvedValue(sessionId);
-    vi.spyOn(SessionService.prototype, 'getSessionLocation').mockResolvedValue(
-      'active',
-    );
-    vi.spyOn(
-      SessionService.prototype,
-      'readCreationMetadataIfReadable',
-    ).mockResolvedValue({ sourceType: 'standalone' });
-    vi.spyOn(SessionService.prototype, 'getSessionListItem').mockResolvedValue({
-      sessionId,
-      cwd: root.canonicalRoot,
-      startTime: '2026-08-24T00:00:00.000Z',
-      mtime: Date.parse('2026-08-24T01:00:00.000Z'),
-      prompt: 'persisted title',
-      filePath: '/transcripts/session.jsonl',
-      sourceType: 'standalone',
-      isArchived: false,
-    });
-    const harness = createHarness();
-    harness.bridge.getSessionSummary.mockReturnValue({
-      sessionId,
-      workspaceCwd: '/must-not-replace-owner-root',
-      createdAt: '2099-01-01T00:00:00.000Z',
-      updatedAt: '2026-08-24T02:00:00.000Z',
-      displayName: 'live title',
-      sourceType: 'standalone',
-      clientCount: 2,
-      hasActivePrompt: true,
-      isWaitingForPermission: true,
-    });
+  it.each([
+    ['2026-08-24T01:00:00.000Z', '2026-08-24T02:00:00.000Z'],
+    ['invalid', '2026-08-24T02:00:00.000Z'],
+    ['2026-08-24T03:00:00.000Z', '2026-08-24T03:00:00.000Z'],
+  ])(
+    'merges live recency onto persisted identity with timestamp %s',
+    async (persistedRecency, expectedRecency) => {
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionRecencyAt',
+      ).mockResolvedValue(persistedRecency);
+      vi.spyOn(
+        SessionService.prototype,
+        'findSessionIdIgnoringCase',
+      ).mockResolvedValue(sessionId);
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionLocation',
+      ).mockResolvedValue('active');
+      vi.spyOn(
+        SessionService.prototype,
+        'readCreationMetadataIfReadable',
+      ).mockResolvedValue({ sourceType: 'standalone' });
+      vi.spyOn(
+        SessionService.prototype,
+        'getSessionListItem',
+      ).mockResolvedValue({
+        sessionId,
+        cwd: root.canonicalRoot,
+        startTime: '2026-08-24T00:00:00.000Z',
+        mtime: Date.parse('2026-08-24T01:00:00.000Z'),
+        prompt: 'persisted title',
+        filePath: '/transcripts/session.jsonl',
+        sourceType: 'standalone',
+        isArchived: false,
+      });
+      const harness = createHarness();
+      harness.bridge.getSessionSummary.mockReturnValue({
+        sessionId,
+        workspaceCwd: '/must-not-replace-owner-root',
+        createdAt: '2099-01-01T00:00:00.000Z',
+        updatedAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: '2026-08-24T02:00:00.000Z',
+        displayName: 'live title',
+        sourceType: 'standalone',
+        clientCount: 2,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+      });
 
-    await expect(harness.service.get(sessionId)).resolves.toMatchObject({
-      sessionId,
-      workspaceCwd: root.canonicalRoot,
-      createdAt: '2026-08-24T00:00:00.000Z',
-      updatedAt: '2026-08-24T02:00:00.000Z',
-      displayName: 'live title',
-      sourceType: 'standalone',
-      context: { kind: 'standalone' },
-      clientCount: 2,
-      hasActivePrompt: true,
-      isWaitingForPermission: true,
-      isArchived: false,
-    });
-  });
+      await expect(harness.service.get(sessionId)).resolves.toMatchObject({
+        sessionId,
+        workspaceCwd: root.canonicalRoot,
+        createdAt: '2026-08-24T00:00:00.000Z',
+        updatedAt: '2026-08-24T02:00:00.000Z',
+        recencyAt: expectedRecency,
+        displayName: 'live title',
+        sourceType: 'standalone',
+        context: { kind: 'standalone' },
+        clientCount: 2,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        isArchived: false,
+      });
+    },
+  );
 
   it('rejects a live worktree collision during exact lookup', async () => {
     vi.spyOn(

@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import WebSocket from 'ws';
 import { escapeAnsiCtrlCodes } from '../utils/textUtils.js';
+import type { ProviderUsage } from '@qwen-code/serve/support/services/provider-usage.js';
 
 // Streaming ASR over the DashScope realtime "task" WebSocket protocol
 // (paraformer-realtime / fun-asr-realtime). Audio is pushed as raw binary PCM
@@ -31,6 +32,8 @@ export interface VoiceStreamCallbacks {
   onInterim?: (text: string) => void;
   /** Terminal stream errors that arrive while recording, before finish(). */
   onError?: (error: Error) => void;
+  /** Billed usage of a transcribed segment, when the provider reports it. */
+  onUsage?: (usage: ProviderUsage, model: string) => void;
 }
 
 export interface VoiceStreamSession {

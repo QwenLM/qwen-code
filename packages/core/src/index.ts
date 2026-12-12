@@ -502,10 +502,21 @@ export type {
   SessionTranscriptSnapshotState,
   SessionTranscriptTurnIndexPage,
 } from './services/session-transcript-reader.js';
+export {
+  classifySessionPromptReconciliation,
+  isSessionPromptReconciliationResult,
+  isSessionPromptReconciliationTarget,
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+} from './services/session-prompt-reconciliation.js';
+export type {
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
+} from './services/session-prompt-reconciliation.js';
 export * from './utils/conversation-chain.js';
 export * from './utils/transcript-records.js';
 export * from './utils/conversation-branches.js';
 export * from './services/sessionTitle.js';
+export * from './services/session-title-inputs.js';
 export * from './services/sleepInhibitor.js';
 // Named exports keep @internal test helpers out of the barrel.
 export {

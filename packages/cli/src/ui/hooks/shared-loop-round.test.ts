@@ -5,15 +5,31 @@
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ApprovalMode,
+  BaseDeclarativeTool,
+  BaseToolInvocation,
+  Config,
+  CoreToolScheduler,
+  FileReadCache,
+  Kind,
   SendMessageType,
-  type Config,
+  ToolNames,
+  ToolRegistry,
   type LlmClient,
   type ToolCallRequestInfo,
+  type ToolInvocation,
+  type ToolResult,
 } from '@qwen-code/qwen-code-core';
 import { getToolCallFingerprint } from '@qwen-code/qwen-code-core/core/toolCallIdUtils.js';
-import type { AgentLoopToolExecutor } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import {
+  createSchedulerExecutor,
+  type AgentLoopToolExecutor,
+} from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import {
   startSharedLoopRound,
   type SharedLoopRoundOptions,
@@ -227,5 +243,247 @@ describe.each([false, true])('startSharedLoopRound (kernel=%s)', (kernel) => {
         onToolResult: () => {},
       }),
     ).resolves.toEqual({ parts: [] });
+  });
+});
+
+describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close cleanup)', () => {
+  class CountingReadTool extends BaseDeclarativeTool<
+    { file_path: string },
+    ToolResult
+  > {
+    constructor(
+      private readonly cfg: Config,
+      private readonly onExecute: (
+        filePath: string,
+        signal: AbortSignal,
+      ) => Promise<ToolResult>,
+    ) {
+      super(ToolNames.READ_FILE, 'ReadFile', 'Counting read tool', Kind.Read, {
+        type: 'object',
+        properties: { file_path: { type: 'string' } },
+        required: ['file_path'],
+      });
+    }
+
+    protected createInvocation(params: {
+      file_path: string;
+    }): ToolInvocation<{ file_path: string }, ToolResult> {
+      const { cfg, onExecute } = this;
+      return new (class extends BaseToolInvocation<
+        { file_path: string },
+        ToolResult
+      > {
+        override getDescription(): string {
+          return params.file_path;
+        }
+        override async getDefaultPermission() {
+          return 'allow' as const;
+        }
+        async execute(signal: AbortSignal): Promise<ToolResult> {
+          const result = await onExecute(params.file_path, signal);
+          if (!signal.aborted && !result.error) {
+            cfg
+              .getFileReadCache()
+              .recordRead(params.file_path, statSync(params.file_path), {
+                full: true,
+                cacheable: true,
+              });
+          }
+          return result;
+        }
+      })(params);
+    }
+  }
+
+  function makeRealConfig(dir: string, cache: FileReadCache): Config {
+    const cfg = new Config({
+      sessionId: 'shared-loop-stream-test',
+      targetDir: dir,
+      cwd: dir,
+      debugMode: false,
+      approvalMode: ApprovalMode.DEFAULT,
+      chatRecording: false,
+      streamingToolDispatch: true,
+    });
+    vi.spyOn(cfg, 'getFileReadCache').mockReturnValue(cache);
+    return cfg;
+  }
+
+  it('preserves streaming dispatch context across runBatch AsyncLocalStorage.snapshot so CoreToolScheduler claims the early read without re-running', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-shared-loop-stream-'));
+    try {
+      const fileA = join(dir, 'a.txt');
+      writeFileSync(fileA, 'hello', 'utf8');
+      const cache = new FileReadCache();
+      const realConfig = makeRealConfig(dir, cache);
+      let execCount = 0;
+      let streamDone = false;
+      let startedBeforeStreamDone = false;
+
+      const registry = new ToolRegistry(realConfig);
+      registry.registerTool(
+        new CountingReadTool(realConfig, async () => {
+          execCount++;
+          if (!streamDone) startedBeforeStreamDone = true;
+          return { llmContent: 'early-payload', returnDisplay: 'early' };
+        }),
+      );
+      vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+      const client = {
+        sendMessageStream: vi.fn(async function* () {
+          yield {
+            type: 'tool_call_request',
+            value: {
+              callId: 'c1',
+              providerCallId: 'c1',
+              name: ToolNames.READ_FILE,
+              args: { file_path: fileA },
+              isClientInitiated: false,
+              prompt_id: 'p1',
+              streamingReady: true,
+            },
+          };
+          await vi.waitFor(() => {
+            expect(execCount).toBe(1);
+          });
+          // Shared cache stays untouched until runBatch accepts the call.
+          expect(cache.check(statSync(fileA)).state).toBe('unknown');
+          streamDone = true;
+        }),
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
+      } as unknown as LlmClient;
+
+      const turnContext = new AsyncLocalStorage<string>();
+      const shared = startSharedLoopRound(
+        client,
+        {
+          parts: [{ text: 'hi' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        {
+          config: realConfig,
+          signal: new AbortController().signal,
+          deferRecording: true,
+          useEventBus: true,
+          streamingToolDispatch: true,
+          onModelEvent: () => {},
+        },
+      );
+
+      await shared.model;
+      expect(startedBeforeStreamDone).toBe(true);
+      expect(execCount).toBe(1);
+
+      let seenTurnCtx: string | undefined;
+      const baseExecutor = createSchedulerExecutor(realConfig, {
+        onToolCallsUpdate: () => {
+          seenTurnCtx ??= turnContext.getStore();
+        },
+      });
+      const batch = await turnContext.run('acp-turn', () =>
+        shared.runBatch({
+          executor: baseExecutor,
+          handled: new Map(),
+          responded: new Set(),
+          onToolResult: () => {},
+        }),
+      );
+
+      // Both the turn ALS context AND the streaming dispatch context survived.
+      expect(seenTurnCtx).toBe('acp-turn');
+      expect(execCount).toBe(1);
+      expect(JSON.stringify(batch.parts)).toContain('early-payload');
+      expect(cache.check(statSync(fileA)).state).toBe('fresh');
+      // Sanity check CoreToolScheduler symbol was exercised.
+      expect(CoreToolScheduler).toBeDefined();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('aborts in-flight early reads and discards staged cache when close() ends the round without runBatch', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'qwen-shared-loop-close-'));
+    try {
+      const fileA = join(dir, 'a.txt');
+      writeFileSync(fileA, 'hello', 'utf8');
+      const cache = new FileReadCache();
+      const realConfig = makeRealConfig(dir, cache);
+      let execStarted = false;
+      let aborted = false;
+
+      const registry = new ToolRegistry(realConfig);
+      registry.registerTool(
+        new CountingReadTool(realConfig, async (_fp, signal) => {
+          execStarted = true;
+          await new Promise<void>((resolve) => {
+            if (signal.aborted) {
+              aborted = true;
+              resolve();
+              return;
+            }
+            signal.addEventListener(
+              'abort',
+              () => {
+                aborted = true;
+                resolve();
+              },
+              { once: true },
+            );
+          });
+          return { llmContent: 'abandoned', returnDisplay: 'abandoned' };
+        }),
+      );
+      vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+      const client = {
+        sendMessageStream: vi.fn(async function* () {
+          yield {
+            type: 'tool_call_request',
+            value: {
+              callId: 'c-close',
+              providerCallId: 'c-close',
+              name: ToolNames.READ_FILE,
+              args: { file_path: fileA },
+              isClientInitiated: false,
+              prompt_id: 'p1',
+              streamingReady: true,
+            },
+          };
+          await vi.waitFor(() => {
+            expect(execStarted).toBe(true);
+          });
+        }),
+        getHistoryToolCallFingerprints: () => new Map<string, string>(),
+        recordCompletedToolCall: vi.fn(),
+      } as unknown as LlmClient;
+
+      const shared = startSharedLoopRound(
+        client,
+        {
+          parts: [{ text: 'hi' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        {
+          config: realConfig,
+          signal: new AbortController().signal,
+          deferRecording: true,
+          useEventBus: true,
+          streamingToolDispatch: true,
+          onModelEvent: () => {},
+        },
+      );
+
+      await shared.model;
+      await shared.close();
+
+      expect(aborted).toBe(true);
+      expect(cache.check(statSync(fileA)).state).toBe('unknown');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -338,7 +338,14 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/session\/([^/]+)\/artifacts$/,
     mapping: {
       method: '_qwen/session/artifacts',
-      extractParams: (segs) => ({ sessionId: segs[0] }),
+      extractParams: (segs, _body, _method, q) => {
+        const turnIds = q?.getAll('turnIds');
+        return {
+          sessionId: segs[0],
+          ...strParam(q, 'turnId'),
+          ...(turnIds?.length ? { turnIds } : {}),
+        };
+      },
     },
   },
   // GET /session/:id/attachments → _qwen/session/attachments

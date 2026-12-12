@@ -194,6 +194,13 @@ export class AsyncHookRegistry {
   }
 
   /**
+   * Remove a pending hook without queueing a user- or model-visible message.
+   */
+  discard(hookId: string): void {
+    this.pendingHooks.delete(hookId);
+  }
+
+  /**
    * Mark a hook as timed out and terminate the process if running
    */
   timeout(hookId: string): void {

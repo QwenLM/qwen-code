@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ChatContextHeader } from './ChatContextHeader';
+import styles from './ChatContextHeader.module.css';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -70,6 +71,17 @@ describe('ChatContextHeader', () => {
 
     expect(view.textContent).toContain('Custom header');
     expect(view.querySelectorAll('button')).toHaveLength(1);
+  });
+
+  it('renders secondary content beside the title when provided', () => {
+    const view = mount({
+      secondaryContent: <span data-testid="secondary">PR status</span>,
+    });
+    const secondary = view.querySelector('[data-testid="secondary"]')!;
+    const content = secondary.parentElement!.parentElement!;
+
+    expect(secondary.textContent).toBe('PR status');
+    expect(content.className).toContain(styles.contentWithSecondary);
   });
 
   it('renders the location slot only when provided', () => {
@@ -447,5 +459,76 @@ describe('ChatContextHeader', () => {
     expect(
       empty.querySelector('[data-web-shell-scheduled-tasks-entry]'),
     ).toBeNull();
+  });
+
+  it('renders a clickable parent session breadcrumb when parentSession and content are present', () => {
+    const onOpen = vi.fn();
+    const view = mount({
+      content: 'Child task',
+      parentSession: { label: 'Main session', onOpen },
+    });
+
+    const breadcrumb = view.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-parent-session"]',
+    );
+    expect(breadcrumb).not.toBeNull();
+    expect(breadcrumb?.textContent).toContain('Main session');
+    expect(breadcrumb?.getAttribute('aria-label')).toBe(
+      'Back to parent session: Main session',
+    );
+    expect(view.textContent).toContain('Child task');
+    act(() => breadcrumb?.click());
+    expect(onOpen).toHaveBeenCalledOnce();
+
+    // Hidden when the header suppresses its content (e.g. empty state).
+    const noContent = mount({
+      content: null,
+      parentSession: { label: 'Main session', onOpen },
+    });
+    expect(
+      noContent.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+  });
+
+  it('renders a read-only parent label when navigation is refused and avoids double-prefix fallback aria-label', () => {
+    const readOnlyView = mount({
+      content: 'Child task',
+      parentSession: { label: 'Parent in another workspace' },
+    });
+    expect(
+      readOnlyView.querySelector('[data-testid="chat-header-parent-session"]'),
+    ).toBeNull();
+    const readOnly = readOnlyView.querySelector(
+      '[data-testid="chat-header-parent-session-readonly"]',
+    );
+    expect(readOnly?.tagName).toBe('SPAN');
+    expect(readOnly?.textContent).toContain('Parent in another workspace');
+
+    const fallbackView = mount({
+      content: 'Orphan child',
+      parentSession: {
+        label: 'Parent session',
+        hasResolvedName: false,
+        onOpen: vi.fn(),
+      },
+    });
+    const fallbackButton = fallbackView.querySelector(
+      '[data-testid="chat-header-parent-session"]',
+    );
+    expect(fallbackButton?.getAttribute('aria-label')).toBe('Parent session');
+  });
+
+  it('paints the breadcrumb focus ring inward so .content overflow: hidden does not clip it', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const css = readFileSync(
+      resolve(__dirname, 'ChatContextHeader.module.css'),
+      'utf8',
+    );
+    const focusMatch = css.match(
+      /\.parentBreadcrumb:focus-visible\s*\{[^}]*outline-offset:\s*(-?\d+(?:\.\d+)?)px;/,
+    );
+    expect(focusMatch).not.toBeNull();
+    expect(Number(focusMatch![1])).toBeLessThanOrEqual(0);
   });
 });

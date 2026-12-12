@@ -100,6 +100,7 @@ import type {
 } from '@google/genai';
 import { LlmChat } from '../../core/llm-chat.js';
 import { toolCallArgumentsWereIncomplete } from '../../core/incomplete-tool-call-args.js';
+import { isFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
 import { assembleSystemPrompt } from '../../core/prompts.js';
 import { getProviderToolCallId } from '../../core/toolCallIdUtils.js';
 import type {
@@ -324,6 +325,8 @@ interface SharedToolStep {
     | 'deferRecording'
     | 'executor'
     | 'waitForCancelledToolBatch'
+    | 'streamingToolDispatch'
+    | 'canDispatchToolEarly'
   >;
   host: Pick<AgentLoopHost, 'endsOnTerminateTurn' | 'onToolResult'>;
   finish(batch: AgentLoopResult): ToolStepResult;
@@ -365,7 +368,12 @@ async function* withAgentRequests(
           args: event.value.args,
         },
       );
-      if (request) yield { ...event, value: request };
+      if (request) {
+        if (event.value.streamingReady && !request.hadIncompleteArguments) {
+          request.streamingReady = true;
+        }
+        yield { ...event, value: request };
+      }
     }
   } finally {
     if (!done) await stream.return?.(undefined);
@@ -1835,6 +1843,19 @@ export class AgentCore {
         deferRecording: true,
         waitForCancelledToolBatch:
           this.runtimeContext.requiresAgentToolSettlement?.(),
+        streamingToolDispatch: true,
+        canDispatchToolEarly: (request) => {
+          if (!refusals.has(request)) {
+            refusals.set(
+              request,
+              this.toolCallRefusal(
+                declaredNames.get(request),
+                declaredToolNames,
+              ),
+            );
+          }
+          return refusals.get(request) === undefined;
+        },
         executor: {
           run: async (calls, _signal, hooks) => {
             const settled = new Map<string, AgentLoopSettledCall>();
@@ -3012,7 +3033,9 @@ export class AgentCore {
       // output token limit was what cut them (QwenLM/qwen-code#12970).
       ...(toolCallArgumentsWereIncomplete(fc)
         ? { hadIncompleteArguments: true }
-        : {}),
+        : isFunctionCallStreamingReady(fc)
+          ? { streamingReady: true }
+          : {}),
       ...(toolName === ToolNames.EXEC &&
       this.runtimeContext.getToolMode?.() === ToolMode.CodeModeOnly
         ? {

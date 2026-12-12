@@ -42,6 +42,15 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
     },
     [workspaceActions, workspaceClient],
   );
+  const unsetValue = useCallback<typeof workspaceActions.unsetWorkspaceSetting>(
+    (scope, key) => {
+      if (scope === 'workspace' && workspaceClient) {
+        return workspaceClient.unsetWorkspaceSetting('workspace', key);
+      }
+      return workspaceActions.unsetWorkspaceSetting(scope, key);
+    },
+    [workspaceActions, workspaceClient],
+  );
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(
     signals?.settingsVersion,
@@ -53,5 +62,6 @@ export function useDaemonSettings(options: DaemonSettingsOptions = {}) {
     status: result.data,
     settings: result.data?.settings ?? [],
     setValue,
+    unsetValue,
   };
 }

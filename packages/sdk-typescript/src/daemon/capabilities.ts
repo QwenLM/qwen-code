@@ -36,6 +36,8 @@ export interface ServeCapabilityDescriptor {
   modes?: readonly string[];
 }
 
+export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
+
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
@@ -57,6 +59,7 @@ export const SERVE_CAPABILITY_REGISTRY = {
   unstable_session_resume: { since: 'v1' },
   session_list: { since: 'v1' },
   session_last_user_prompt_sort: { since: 'v1' },
+  session_recency_sort: { since: 'v1' },
   session_catalog_batch: { since: 'v1' },
   // Aggregate persisted session counts via
   // `GET /workspace/:id/session-info` (and the plural
@@ -397,6 +400,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auto-recorded from admitted prompts, mid-turn messages, and shell runs so
   // desktop and mobile Web Shell sessions share history per workspace.
   workspace_input_history: { since: 'v1' },
+  // Prompt history usage metadata (count, lastUsedAt, pinned) plus `PATCH`
+  // (pin/unpin) and `DELETE` management on workspace input-history routes.
+  workspace_input_history_metadata: { since: 'v1' },
   // `POST /workspace/mcp/:server/restart` performs
   // a single-server MCP restart (disconnect + reconnect + rediscover)
   // through the ACP child's `McpClientManager`. Pre-checks the live
@@ -417,6 +423,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // may be `null` for too-short histories or transient model failures
   // (best-effort, never throws). SDK helper: `DaemonClient.recapSession`.
   session_recap: { since: 'v1' },
+  // Daemon hosts `POST /session/:id/title/suggest`,
+  // `POST /workspaces/:workspace/session/:id/title/suggest`, and
+  // `POST /standalone/sessions/:id/title/suggest` to generate a suggested
+  // title for live, cold, or archived sessions without mutating state.
+  // Prefers the fast model and falls back to the workspace/session main model.
+  session_title_suggestion: { since: 'v1' },
   // `POST /session/:id/mod-row` asks the session's Mods for a transcript row
   // the client draws (Mod row sites on the `desktop` surface). Returns
   // `{status:'unhooked'|'unanswered'}` or `{status:'answered', props?}`.
@@ -642,6 +654,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Workspace-qualified metadata updates for active, inactive, and archived
   // persisted sessions.
   workspace_session_metadata: { since: 'v1' },
+  // Workspace-qualified on-demand refresh for a single bound pull request
+  // (`POST /workspaces/:workspace/session/:id/prs/:number/refresh`).
+  // Independent from `workspace_qualified_rest_core`: released daemons can
+  // advertise that tag without implementing this route or with PR refresh
+  // disabled, so clients must pre-flight `session_pr_refresh` directly.
+  session_pr_refresh: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },

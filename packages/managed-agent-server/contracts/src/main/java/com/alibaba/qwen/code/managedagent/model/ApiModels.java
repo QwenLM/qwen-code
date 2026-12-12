@@ -166,13 +166,8 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean rename, boolean contextCompression,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean childAgents, boolean btw, boolean recap,
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
+            @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("userShell") Boolean userShell,
             boolean clientFiles) {
-        @JsonProperty("userShell")
-        @JsonInclude(JsonInclude.Include.NON_NULL)
-        public Boolean userShell() {
-            return terminal;
-        }
-
         @JsonProperty("diagnostics")
         public boolean diagnostics() {
             return tasks;

@@ -56,6 +56,7 @@ const EMPTY: DaemonSessionSummary[] = [];
 export function useOtherWorkspaceSessions(
   enabled = true,
   pollIntervalMs?: number,
+  shouldPollWorkspace?: (workspaceCwd: string) => boolean,
 ): OtherWorkspaceSessionsResult {
   const workspace = useWorkspace();
   const client = workspace.client;
@@ -83,6 +84,11 @@ export function useOtherWorkspaceSessions(
     autoLoad: true,
     enabled,
     ...(pollIntervalMs !== undefined ? { pollIntervalMs } : {}),
+    ...(shouldPollWorkspace
+      ? {
+          pollQueries: (query) => shouldPollWorkspace(query.workspaceCwd),
+        }
+      : {}),
   });
   const reportedErrors = useRef(new Map<string, Error>());
 

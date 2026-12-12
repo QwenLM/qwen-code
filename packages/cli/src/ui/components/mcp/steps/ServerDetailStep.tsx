@@ -226,13 +226,15 @@ export const ServerDetailStep: React.FC<ServerDetailStepProps> = ({
           </Box>
         </Box>
 
-        {server.config.cwd && (
+        {(server.displayConfig ?? server.config).cwd && (
           <Box>
             <Box width={LABEL_WIDTH}>
               <Text color={theme.text.primary}>{t('Working Directory:')}</Text>
             </Box>
             <Box>
-              <Text wrap="truncate">{server.config.cwd}</Text>
+              <Text wrap="truncate">
+                {(server.displayConfig ?? server.config).cwd}
+              </Text>
             </Box>
           </Box>
         )}

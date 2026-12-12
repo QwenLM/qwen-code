@@ -88,6 +88,7 @@ public class ManagedAgentProperties
     private final Automation automation = new Automation();
     private final Channels channels = new Channels();
     private final EventTransport eventTransport = new EventTransport();
+    private final Telemetry telemetry = new Telemetry();
     private String agentRevision = "1";
     private boolean sideQueriesEnabled;
     // The tool profiles a stored AgentDefinition may select (D8c-1).
@@ -407,6 +408,12 @@ public class ManagedAgentProperties
         runtimeBroker.getRetention().validate();
         runtimeBroker.getMcpParking().validate();
         extensions.validate();
+        telemetry.validate();
+        Duration deltaDelay = events.getDeltaMaterializeDelay();
+        if (deltaDelay == null || deltaDelay.isNegative()) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.events.delta-materialize-delay must be zero or positive");
+        }
         long timeout = harness.getApprovalTimeout().toMillis();
         if (timeout < 1000 || timeout > 86400000) {
             throw new IllegalStateException("Hosted approval timeout must be between 1s and 24h;"
@@ -1046,6 +1053,13 @@ public class ManagedAgentProperties
         private Duration batchInterval = Duration.ofMillis(75);
         @DurationUnit(ChronoUnit.MILLIS)
         private Duration materializeInterval = Duration.ofMillis(100);
+        /**
+         * How long the background materializer waits before folding continuing
+         * text or reasoning deltas of an already-open assistant content part;
+         * 0s disables pacing.
+         */
+        @DurationUnit(ChronoUnit.SECONDS)
+        private Duration deltaMaterializeDelay = Duration.ofSeconds(2);
         private int batchMaxEvents = 64;
         private int batchMaxBytes = 65536;
         /**
@@ -1084,6 +1098,7 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
+        private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private boolean trustedLocalRebootRecovery = true;
@@ -1239,5 +1254,63 @@ public class ManagedAgentProperties
         // Unit-less operator overrides must bind in the annotated unit.
         @DurationUnit(ChronoUnit.SECONDS)
         private Duration ownerReconcileInterval = Duration.ofSeconds(1);
+    }
+
+    /** Built-in optional OpenTelemetry tracing configuration (Phase 1: traces only). */
+    @Getter
+    @Setter
+    public static class Telemetry {
+        private boolean enabled;
+        private String serviceName = "qwen-managed-agent-server";
+        private String otlpEndpoint = "http://127.0.0.1:4318";
+        private String otlpProtocol = "http/protobuf";
+        private String otlpTracesEndpoint = "";
+        private Map<String, String> otlpHeaders = new LinkedHashMap<>();
+        private double samplingRatio = 1.0;
+        private boolean inboundForceSampled = true;
+        private Map<String, String> resourceAttributes = new LinkedHashMap<>();
+
+        public String normalizedProtocol() {
+            String raw = otlpProtocol == null ? "" : otlpProtocol.trim().toLowerCase(Locale.ROOT);
+            if ("http".equals(raw) || "http/protobuf".equals(raw) || raw.isEmpty()) {
+                return "http/protobuf";
+            }
+            if ("grpc".equals(raw)) {
+                return "grpc";
+            }
+            throw new IllegalStateException(
+                    "Invalid qwen.managed-agent.telemetry.otlp-protocol: " + otlpProtocol
+                            + " (expected http/protobuf, http, or grpc)");
+        }
+
+        public void validate() {
+            if (!enabled) {
+                return;
+            }
+            normalizedProtocol();
+            if (!Double.isFinite(samplingRatio) || samplingRatio < 0.0 || samplingRatio > 1.0) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.telemetry.sampling-ratio must be between 0.0 and 1.0");
+            }
+            validateEndpoint("qwen.managed-agent.telemetry.otlp-endpoint", otlpEndpoint);
+            validateEndpoint("qwen.managed-agent.telemetry.otlp-traces-endpoint", otlpTracesEndpoint);
+        }
+
+        private static void validateEndpoint(String name, String value) {
+            if (StringUtils.isBlank(value)) {
+                return;
+            }
+            java.net.URI parsed;
+            try {
+                parsed = java.net.URI.create(value.trim());
+            } catch (IllegalArgumentException error) {
+                throw new IllegalStateException(name + " must be a valid HTTP(S) URI", error);
+            }
+            String scheme = parsed.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)
+                    || StringUtils.isBlank(parsed.getHost())) {
+                throw new IllegalStateException(name + " must use http or https with a host");
+            }
+        }
     }
 }

@@ -74,7 +74,7 @@ export class QwenDaemonProcess {
     const token = randomBytes(32).toString('hex');
     this.startup = new Promise<QwenDaemonRuntime>((resolve, reject) => {
       const child = spawn(
-        getCliNodeExecutable(),
+        getCliNodeExecutable(workspaceCwd),
         [
           cliEntryPath,
           'serve',

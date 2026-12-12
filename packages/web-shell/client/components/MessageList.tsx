@@ -135,6 +135,7 @@ export interface MessageListProps {
   messages: Message[];
   frozenViewport?: boolean;
   hookStatisticsSessionId?: string;
+  activeHookPromptBlockId?: string;
   terminalBackgroundShellTaskIds?: ReadonlySet<string>;
   pendingApproval: PermissionRequest | null;
   /** Run /context detail, exactly like typing it (context-usage panels). */
@@ -3748,6 +3749,7 @@ export const MessageList = memo(
       deletion,
       frozenViewport = false,
       hookStatisticsSessionId,
+      activeHookPromptBlockId: activeHookPrompt,
       sessionKey,
       terminalBackgroundShellTaskIds,
       pendingApproval,
@@ -4478,17 +4480,16 @@ export const MessageList = memo(
       }
       return heads;
     }, [messages]);
-    const hookTurns = useMemo<ReadonlyMap<string, HookStatisticsTurn>>(() => {
-      const sessionId = hookStatisticsSessionId ?? sourceSessionId;
-      return sessionId && transcriptRenderMode !== 'document'
-        ? collectHookStatisticsTurns(messages, sessionId)
-        : new Map();
-    }, [
-      messages,
-      hookStatisticsSessionId,
-      sourceSessionId,
-      transcriptRenderMode,
-    ]);
+    const hookSession = hookStatisticsSessionId ?? sourceSessionId;
+    const hookTurns = useMemo(() => {
+      if (!hookSession || transcriptRenderMode === 'document')
+        return new Map<string, HookStatisticsTurn>();
+      return collectHookStatisticsTurns(
+        messages,
+        hookSession,
+        activeHookPrompt,
+      );
+    }, [messages, hookSession, transcriptRenderMode, activeHookPrompt]);
     const assistantFeedbackEnabled = shouldOfferAssistantFeedback({
       renderMode: transcriptRenderMode,
       sessionId: sourceSessionId,

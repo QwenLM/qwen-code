@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Stats } from 'node:fs';
 import {
   FileReadCache,
+  FileReadCacheStage,
+  runWithStagedFileReadCache,
   type FileReadEntry,
   type FileReadRecordOpts,
 } from './fileReadCache.js';
@@ -778,6 +780,78 @@ describe('FileReadCache', () => {
       expect(cache.evictNotAccessedSince(-30)).toBe(0);
       expect(cache.evictNotAccessedSince(0.0000001)).toBe(0);
       expect(cache.size()).toBe(1);
+    });
+  });
+
+  describe('FileReadCacheStage (speculative read isolation)', () => {
+    it('isolates staged reads until commit and does not affect another FileReadCache instance', () => {
+      const stats = makeStats({ ino: 501 });
+      const otherCache = new FileReadCache();
+      const stage = new FileReadCacheStage(cache);
+
+      runWithStagedFileReadCache(stage, () => {
+        cache.recordRead('/proj/a.ts', stats, { full: true, cacheable: true });
+        otherCache.recordRead('/proj/a.ts', stats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+
+      expect(cache.check(stats).state).toBe('unknown');
+      expect(otherCache.check(stats).state).toBe('fresh');
+
+      expect(stage.commit()).toBe(true);
+      expect(cache.check(stats).state).toBe('fresh');
+    });
+
+    it('drops staged reads on discard without mutating the underlying cache', () => {
+      const stats = makeStats({ ino: 502 });
+      const stage = new FileReadCacheStage(cache);
+
+      runWithStagedFileReadCache(stage, () => {
+        cache.recordRead('/proj/b.ts', stats, { full: true, cacheable: true });
+      });
+
+      stage.discard();
+      expect(stage.commit()).toBe(false);
+      expect(cache.check(stats).state).toBe('unknown');
+    });
+
+    it('refuses to commit when the underlying cache was invalidated, evicted, written, or cleared during staging', () => {
+      const mutators: Array<[string, (c: FileReadCache, s: Stats) => void]> = [
+        ['invalidate', (c, s) => c.invalidate(s)],
+        ['invalidateByPath', (c) => c.invalidateByPath('/proj/c.ts')],
+        ['recordWrite', (c, s) => c.recordWrite('/proj/c.ts', s)],
+        [
+          'markAllReadsEvictedFromHistory',
+          (c) => c.markAllReadsEvictedFromHistory(),
+        ],
+        [
+          'markReadEvictedFromHistory',
+          (c, s) => c.markReadEvictedFromHistory(s),
+        ],
+        ['clear', (c) => c.clear()],
+      ];
+
+      for (const [label, mutate] of mutators) {
+        const localCache = new FileReadCache();
+        const stats = makeStats({ ino: 600 });
+        const stage = new FileReadCacheStage(localCache);
+
+        runWithStagedFileReadCache(stage, () => {
+          localCache.recordRead('/proj/c.ts', stats, {
+            full: true,
+            cacheable: true,
+          });
+        });
+
+        mutate(localCache, stats);
+        expect(stage.isValid(), `${label} should invalidate stage`).toBe(false);
+        expect(stage.commit(), `${label} should prevent commit`).toBe(false);
+        if (label !== 'recordWrite') {
+          expect(localCache.check(stats).state).toBe('unknown');
+        }
+      }
     });
   });
 });

@@ -984,6 +984,7 @@ export class SkillManager {
             hook['async'] === true && hook['onFailure'] === 'block'
               ? undefined
               : (hook['onFailure'] as HookOnFailure | undefined),
+          if: hook['if'] as string | undefined,
         };
         hooks.push(commandHook);
       } else if (hookType === 'http') {
@@ -995,6 +996,7 @@ export class SkillManager {
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           onFailure: hook['onFailure'] as HookOnFailure | undefined,
+          if: hook['if'] as string | undefined,
         };
         hooks.push(httpHook);
       } else {

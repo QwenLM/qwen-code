@@ -54,22 +54,27 @@ vi.mock('../review/lib/gh.js', async (importOriginal) => ({
   ensureAuthenticated: () => {},
 }));
 
-vi.mock('../review/lib/remote-match.js', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('../review/lib/remote-match.js')>();
-  return {
-    ...original,
-    matchRemotes: (
-      remoteV: string,
-      input: Parameters<typeof original.matchRemotes>[1],
-    ) => {
-      const steered = mocks.matched(input.owner, remoteV);
-      return steered === null
-        ? original.matchRemotes(remoteV, input)
-        : { matched: steered };
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/review/lib/remote-match.js',
+  async (importOriginal) => {
+    const original =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/review/lib/remote-match.js')
+      >();
+    return {
+      ...original,
+      matchRemotes: (
+        remoteV: string,
+        input: Parameters<typeof original.matchRemotes>[1],
+      ) => {
+        const steered = mocks.matched(input.owner, remoteV);
+        return steered === null
+          ? original.matchRemotes(remoteV, input)
+          : { matched: steered };
+      },
+    };
+  },
+);
 
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,

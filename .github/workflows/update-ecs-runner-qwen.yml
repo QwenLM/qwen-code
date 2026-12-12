@@ -93,8 +93,7 @@ jobs:
         # dedicated ecs-update-hz-N label on one of its runners (added via
         # the labels API — no re-registration, pool labels intact). The
         # static array keeps every label visible to actionlint. The fleet
-        # is hz7-hz14 and hz16 (hz7-hz13 general/review/release + hz14/hz16
-        # dedicated ecs-verify-pr); the former hk, hz1-hz6 and hz15 hosts
+        # includes hz7-hz14 and hz16-hz18; the former hk, hz1-hz6 and hz15 hosts
         # have no registered runners left — hz15 was repurposed to ephemeral
         # container runners, which install qwen per run and so have no host
         # CLI to update. A leg whose label matches no registered runner
@@ -112,6 +111,8 @@ jobs:
           - 'ecs-update-hz-13'
           - 'ecs-update-hz-14'
           - 'ecs-update-hz-16'
+          - 'ecs-update-hz-17'
+          - 'ecs-update-hz-18'
       fail-fast: false
     # Single-label routing: the dedicated per-host label already pins the
     # exact machine, and the hz14/hz16 verify pool runners were registered

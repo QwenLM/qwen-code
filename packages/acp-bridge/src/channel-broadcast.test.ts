@@ -1,0 +1,82 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  fanOutWorkspaceCommandToShards,
+  type ShardBroadcastContext,
+  type ShardBroadcastTarget,
+} from './channel-broadcast.js';
+import type { HarnessChannel } from './channel-lifecycle.js';
+import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+
+function makeTarget(
+  id: string,
+  respond: () => Promise<Record<string, unknown>>,
+): ShardBroadcastTarget {
+  return {
+    id,
+    harness: { id, isDying: false } as unknown as HarnessChannel,
+    connection: { extMethod: () => respond() },
+  };
+}
+
+function makeContext(
+  targets: ShardBroadcastTarget[],
+): ShardBroadcastContext<ShardBroadcastTarget> {
+  return {
+    boundWorkspace: '/ws',
+    liveChannels: () => targets,
+    withWorkspaceControl: async (_channel, fn) => fn(),
+    invokeChannel: (target) => target.connection.extMethod('', {}),
+    onWarning: () => {},
+  };
+}
+
+describe('shard broadcast result merging', () => {
+  it('concatenates sibling sessionsRefreshed ids for the array-valued reload shape', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    const sibling = makeTarget('sibling', async () => ({
+      sessionsRefreshed: ['b1', 'b2', 'b3'],
+    }));
+    const merged = (await fanOutWorkspaceCommandToShards(
+      makeContext([primary, sibling]),
+      primary,
+      { sessionsRefreshed: ['a1', 'a2'] },
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      {},
+      1000,
+    )) as { sessionsRefreshed: string[] };
+    // The numeric merge skips arrays, so a hand-listed key set that omits this
+    // one would report only the primary's ids.
+    expect(merged.sessionsRefreshed).toEqual(['a1', 'a2', 'b1', 'b2', 'b3']);
+  });
+
+  it('counts a rejected sibling as a failure in the skills-refresh result', async () => {
+    const primary = makeTarget('primary', async () => ({}));
+    const sibling = makeTarget('sibling', async () => {
+      throw new Error('sibling refused the refresh');
+    });
+    const merged = (await fanOutWorkspaceCommandToShards(
+      makeContext([primary, sibling]),
+      primary,
+      {
+        sessionsRefreshed: 2,
+        sessionsFailed: 0,
+        configsRefreshed: 1,
+        configsFailed: 0,
+        reason: 'all',
+      },
+      SERVE_CONTROL_EXT_METHODS.workspaceSkillsRefresh,
+      {},
+      1000,
+    )) as { sessionsFailed: number; configsFailed: number };
+    // Without the increment the coordinator sees a fully applied refresh and
+    // advances skillsUserSettingsApplied for a shard that never refreshed.
+    expect(merged.sessionsFailed).toBe(1);
+    expect(merged.configsFailed).toBe(1);
+  });
+});

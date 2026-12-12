@@ -1,0 +1,45 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/** Severity level reported for a monitored filesystem or the aggregate daemon disk snapshot. */
+export type DaemonDiskSpaceLevel = 'ok' | 'warning' | 'critical';
+
+/** Per-filesystem cached reading emitted on `runtime.diskSpace.mounts`. */
+export interface DaemonDiskSpaceMountSnapshot {
+  deviceKey: string;
+  probePath: string;
+  paths: readonly string[];
+  roles: readonly string[];
+  level: DaemonDiskSpaceLevel;
+  /** `'bytes'`, `'inodes'`, `'both'`, or `null` when healthy (widened to string per SDK wire convention). */
+  reason: string | null;
+  freeBytes: number;
+  totalBytes: number;
+  freeRatio: number;
+  freeInodes: number | null;
+  totalInodes: number | null;
+  freeInodeRatio: number | null;
+  warnEnterBytes: number;
+  warnExitBytes: number;
+  critEnterBytes: number;
+  critExitBytes: number;
+  warnEnterInodes: number | null;
+  warnExitInodes: number | null;
+  critEnterInodes: number | null;
+  critExitInodes: number | null;
+}
+
+/**
+ * Cached daemon disk-space health snapshot (`GET /daemon/status` `runtime.diskSpace`).
+ * Additive and advisory-only; older daemons omit this field.
+ */
+export interface DaemonDiskSpaceSnapshot {
+  enabled: boolean;
+  level: DaemonDiskSpaceLevel;
+  /** Epoch ms of last completed sample; 0 while the initial sample is in flight. */
+  sampledAtMs: number;
+  mounts: readonly DaemonDiskSpaceMountSnapshot[];
+}

@@ -4,10 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { I18nProvider } from '../../i18n';
+import { SIDEBAR_NESTED_OVERLAY_SELECTOR } from './sidebar-drawer-overlays';
 import {
   SessionSortMenu,
   readSessionGroupBy,
   readSessionSort,
+  resolveSessionSort,
   readWorkspaceFilter,
   writeSessionGroupBy,
   writeSessionSort,
@@ -76,6 +78,7 @@ async function renderMenu({
   onWorkspaceChange = vi.fn(),
   onGroupChange = vi.fn(),
   sortEnabled = true,
+  recencyEnabled = false,
   groupEnabled = true,
 }: {
   value?: SessionSort;
@@ -85,6 +88,7 @@ async function renderMenu({
   onWorkspaceChange?: (value: WorkspaceFilter) => void;
   onGroupChange?: (value: SessionGroupBy) => void;
   sortEnabled?: boolean;
+  recencyEnabled?: boolean;
   groupEnabled?: boolean;
 } = {}) {
   await act(async () =>
@@ -100,6 +104,7 @@ async function renderMenu({
           groupEnabled={groupEnabled}
           workspaces={workspaces}
           sortEnabled={sortEnabled}
+          recencyEnabled={recencyEnabled}
         />
       </I18nProvider>,
     ),
@@ -205,6 +210,24 @@ describe('SessionSortMenu', () => {
     expect(radioItems()[1]!.getAttribute('aria-checked')).toBe('true');
   });
 
+  it('emits a submenu slot the sidebar nested-overlay selector matches', async () => {
+    // The sidebar's hover-close guard and its interact-outside guard both ask
+    // SIDEBAR_NESTED_OVERLAY_SELECTOR whether the pointer is in a nested
+    // overlay. Pin that contract against a real Radix submenu: if the slot name
+    // drifts on either side, moving into an open sort submenu would classify as
+    // outside and close the surface under the cursor.
+    await renderMenu();
+    await openMenu();
+    await openSubmenu('Group by');
+    const subContent = document.body.querySelector(
+      '[data-slot="dropdown-menu-sub-content"]',
+    );
+    expect(subContent).not.toBeNull();
+    const item = radioItems()[0]!;
+    expect(subContent!.contains(item)).toBe(true);
+    expect(item.closest(SIDEBAR_NESTED_OVERLAY_SELECTOR)).toBe(subContent);
+  });
+
   it('pushes every submenu value label to the inline end', async () => {
     await renderMenu();
     await openMenu();
@@ -283,24 +306,52 @@ describe('SessionSortMenu', () => {
     expect(onGroupChange).toHaveBeenCalledWith('workspace');
   });
 
-  it('restores the default workspace filter, grouping, and session sort', async () => {
-    const onChange = vi.fn();
-    const onWorkspaceChange = vi.fn();
-    const onGroupChange = vi.fn();
-    await renderMenu({
-      value: 'lastUserPromptAt',
-      workspaceValue: 'standalone',
-      groupValue: 'activityDate',
-      onChange,
-      onWorkspaceChange,
-      onGroupChange,
-    });
-    await openMenu();
-    const restore = menuItem('Restore defaults');
-    expect(restore).toBeDefined();
-    await act(async () => click(restore!));
-    expect(onWorkspaceChange).toHaveBeenCalledWith('all');
-    expect(onChange).toHaveBeenCalledWith('updatedAt');
-    expect(onGroupChange).toHaveBeenCalledWith('workspace');
+  it.each([false, true])(
+    'restores defaults for recency capability %s',
+    async (recencyEnabled) => {
+      const onChange = vi.fn();
+      const onWorkspaceChange = vi.fn();
+      const onGroupChange = vi.fn();
+      await renderMenu({
+        value: 'lastUserPromptAt',
+        recencyEnabled,
+        workspaceValue: 'standalone',
+        groupValue: 'activityDate',
+        onChange,
+        onWorkspaceChange,
+        onGroupChange,
+      });
+      await openMenu();
+      const restore = menuItem('Restore defaults');
+      expect(restore).toBeDefined();
+      await act(async () => click(restore!));
+      expect(onWorkspaceChange).toHaveBeenCalledWith('all');
+      expect(onChange).toHaveBeenCalledWith(
+        recencyEnabled ? 'recencyAt' : 'updatedAt',
+      );
+      expect(onGroupChange).toHaveBeenCalledWith('workspace');
+    },
+  );
+});
+
+describe('recency sorting compatibility', () => {
+  it('defaults capable hosts to recency and leaves older hosts on updatedAt', () => {
+    expect(resolveSessionSort('new', ['session_recency_sort'])).toBe(
+      'recencyAt',
+    );
+    expect(resolveSessionSort('old', [])).toBe('updatedAt');
+    writeSessionSort('new', 'updatedAt');
+    expect(resolveSessionSort('new', ['session_recency_sort'])).toBe(
+      'updatedAt',
+    );
+    writeSessionSort('new', 'lastUserPromptAt');
+    expect(
+      resolveSessionSort('new', [
+        'session_recency_sort',
+        'session_last_user_prompt_sort',
+      ]),
+    ).toBe('lastUserPromptAt');
+    writeSessionSort('old', 'recencyAt');
+    expect(resolveSessionSort('old', [])).toBe('updatedAt');
   });
 });

@@ -131,6 +131,7 @@ function buildVsCodeSlashCommands(
     {
       name: 'account',
       description: t('cmd.account.description'),
+      source: 'custom-command',
       completionLabel: t('cmd.account.label'),
       completionSection: t('cmd.section.account'),
       completionPriority: -100,
@@ -139,6 +140,7 @@ function buildVsCodeSlashCommands(
     {
       name: 'export',
       description: t('cmd.export.description'),
+      source: 'custom-command',
       completionSection: t('cmd.section.session'),
       completionPriority: -90,
       subcommands: ['html', 'md', 'json', 'jsonl'],

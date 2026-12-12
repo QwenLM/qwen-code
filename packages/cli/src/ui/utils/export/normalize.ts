@@ -107,7 +107,7 @@ export function normalizeSessionData(
 /**
  * Merges incoming tool call data into existing tool call.
  */
-function mergeToolCallData(
+export function mergeToolCallData(
   existing: NonNullable<ExportMessage['toolCall']>,
   incoming: NonNullable<ExportMessage['toolCall']>,
 ): void {
@@ -141,7 +141,7 @@ function mergeToolCallData(
 /**
  * Builds a tool call message from a tool_result ChatRecord.
  */
-function buildToolCallMessageFromResult(
+export function buildToolCallMessageFromResult(
   record: ChatRecord,
   config: ExportConfig,
 ): ExportMessage | null {

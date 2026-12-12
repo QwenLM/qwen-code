@@ -1633,23 +1633,22 @@ describe('loadCliConfig', () => {
   });
 
   it.each([
-    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled'],
-    ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled'],
+    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled', true],
+    ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled', false],
   ] as const)(
     'derives %s from settings with the override variable unset',
-    async (setting, getter) => {
+    async (setting, getter, enabledByDefault) => {
       process.argv = ['node', 'script.js'];
       const argv = await parseArguments();
       vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
       vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-      // The Hosted Harness is off by default for both switches.
       const defaults = await loadCliConfig({}, argv);
-      expect(defaults[getter]('hosted')).toBe(false);
-      const enabled = await loadCliConfig(
-        { experimental: { [setting]: true } },
+      expect(defaults[getter]('hosted')).toBe(enabledByDefault);
+      const overridden = await loadCliConfig(
+        { experimental: { [setting]: !enabledByDefault } },
         argv,
       );
-      expect(enabled[getter]('hosted')).toBe(true);
+      expect(overridden[getter]('hosted')).toBe(!enabledByDefault);
     },
   );
 

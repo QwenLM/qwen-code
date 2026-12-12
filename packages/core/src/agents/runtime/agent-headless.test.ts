@@ -40,6 +40,7 @@ import {
 } from '../../core/contentGenerator.js';
 import { LlmChat } from '../../core/llm-chat.js';
 import { LlmEventType, Turn } from '../../core/turn.js';
+import { markFunctionCallStreamingReady } from '../../core/streaming-tool-call-boundary.js';
 import { CoreToolScheduler } from '../../core/coreToolScheduler.js';
 import { MessageBus } from '../../confirmation-bus/message-bus.js';
 import {
@@ -54,9 +55,11 @@ import { executeToolCall } from '../../core/nonInteractiveToolExecutor.js';
 import { getInitialChatHistory } from '../../core/environmentContext.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
 import {
+  Kind,
   ToolConfirmationOutcome,
   type AnyDeclarativeTool,
 } from '../../tools/tools.js';
+import { MockTool } from '../../test-utils/mock-tool.js';
 import {
   ContextState,
   AgentHeadless,
@@ -3802,6 +3805,210 @@ describe('subagent.ts', () => {
           JSON.stringify(outcome.requests[1]).match(/call_\w+/g);
         expect(sentIds(shared)).toEqual(['call_1']);
         expect(kernel).toEqual(shared);
+      });
+
+      describe('streaming tool dispatch on AgentCore', () => {
+        const streamingCall = (
+          name: string,
+          args: Record<string, unknown>,
+          id: string,
+        ): FunctionCall => {
+          const fc: FunctionCall = { id, name, args };
+          markFunctionCallStreamingReady(fc);
+          return fc;
+        };
+
+        it('starts a declared read-only tool early, runs it once, and keeps undeclared/disallowed tools off streaming dispatch with transcript parity', async () => {
+          vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', '1');
+          vi.stubEnv('QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH', '1');
+          try {
+            let streamEnded = false;
+            let readExecs = 0;
+            let readStartedBeforeEnd = false;
+            const readTool = new MockTool({
+              name: 'read_file',
+              kind: Kind.Read,
+              params: {
+                type: 'object',
+                properties: { file_path: { type: 'string' } },
+              },
+              execute: async () => {
+                readExecs++;
+                if (!streamEnded) readStartedBeforeEnd = true;
+                return { llmContent: 'read-body', returnDisplay: 'read-body' };
+              },
+            });
+            const listDecl = decl('list_files', 'Lists files');
+            const makeAgentConfig = async (
+              declaredNames: string[],
+            ): Promise<Config> => {
+              const allDecls = [readTool.schema, listDecl];
+              const { config } = await createMockConfig({
+                getFunctionDeclarationsFiltered: vi.fn((names?: string[]) =>
+                  names
+                    ? allDecls.filter((d) => names.includes(d.name!))
+                    : allDecls.filter((d) => declaredNames.includes(d.name!)),
+                ),
+                getAllTools: vi.fn().mockReturnValue([readTool]),
+                getTool: vi.fn((n: string) =>
+                  n === 'read_file' ? readTool : undefined,
+                ),
+                ensureTool: vi.fn(async (n: string) =>
+                  n === 'read_file' ? readTool : undefined,
+                ),
+              });
+              return config;
+            };
+
+            // 1. Declared read_file starts early and runs exactly once.
+            const config1 = await makeAgentConfig(['read_file']);
+            mockSendMessageStream.mockReset();
+            mockSendMessageStream
+              .mockImplementationOnce(async () =>
+                (async function* () {
+                  yield callsChunk([
+                    streamingCall('read_file', { file_path: 'a.txt' }, 's_ok'),
+                  ]);
+                  await vi.waitFor(() => {
+                    expect(readExecs).toBe(1);
+                  });
+                  streamEnded = true;
+                })(),
+              )
+              .mockImplementation(async () => streamOf(answer));
+
+            const emitter1 = new AgentEventEmitter();
+            const toolEvents1: Array<[string, string]> = [];
+            emitter1.on(AgentEventType.TOOL_CALL, (e: { callId: string }) =>
+              toolEvents1.push(['call', e.callId]),
+            );
+            emitter1.on(AgentEventType.TOOL_RESULT, (e: { callId: string }) =>
+              toolEvents1.push(['result', e.callId]),
+            );
+            const scope1 = await createAgent(config1, {
+              tools: { tools: ['read_file'] },
+              emitter: emitter1,
+            });
+            await scope1.execute(
+              new ContextState(),
+              new AbortController().signal,
+            );
+            expect(readStartedBeforeEnd).toBe(true);
+            expect(readExecs).toBe(1);
+            expect(toolEvents1).toEqual([
+              ['call', 's_ok'],
+              ['result', 's_ok'],
+            ]);
+
+            // 2. Undeclared read_file (agent only declares list_files) never starts early.
+            readExecs = 0;
+            streamEnded = false;
+            readStartedBeforeEnd = false;
+            const config2 = await makeAgentConfig(['list_files']);
+            mockSendMessageStream.mockReset();
+            mockSendMessageStream
+              .mockImplementationOnce(async () =>
+                (async function* () {
+                  yield callsChunk([
+                    streamingCall('read_file', { file_path: 'a.txt' }, 's_und'),
+                  ]);
+                  await new Promise((r) => setTimeout(r, 30));
+                  streamEnded = true;
+                })(),
+              )
+              .mockImplementation(async () => streamOf(answer));
+
+            const scope2 = await createAgent(config2, {
+              tools: { tools: ['list_files'] },
+            });
+            await scope2.execute(
+              new ContextState(),
+              new AbortController().signal,
+            );
+            expect(readStartedBeforeEnd).toBe(false);
+            expect(readExecs).toBe(0);
+
+            // 3. Disallowed read_file never starts early.
+            readExecs = 0;
+            streamEnded = false;
+            readStartedBeforeEnd = false;
+            const config3 = await makeAgentConfig(['read_file', 'list_files']);
+            mockSendMessageStream.mockReset();
+            mockSendMessageStream
+              .mockImplementationOnce(async () =>
+                (async function* () {
+                  yield callsChunk([
+                    streamingCall('read_file', { file_path: 'a.txt' }, 's_dis'),
+                  ]);
+                  await new Promise((r) => setTimeout(r, 30));
+                  streamEnded = true;
+                })(),
+              )
+              .mockImplementation(async () => streamOf(answer));
+
+            const scope3 = await createAgent(config3, {
+              tools: { tools: ['*'], disallowedTools: ['read_file'] },
+            });
+            await scope3.execute(
+              new ContextState(),
+              new AbortController().signal,
+            );
+            expect(readStartedBeforeEnd).toBe(false);
+            expect(readExecs).toBe(0);
+
+            // 4. Retried early read_file never emits TOOL_CALL/TOOL_RESULT for the dropped attempt.
+            readExecs = 0;
+            const config4 = await makeAgentConfig(['read_file']);
+            mockSendMessageStream.mockReset();
+            mockSendMessageStream
+              .mockImplementationOnce(async () =>
+                (async function* () {
+                  yield callsChunk([
+                    streamingCall(
+                      'read_file',
+                      { file_path: 'a.txt' },
+                      's_drop',
+                    ),
+                  ]);
+                  await vi.waitFor(() => {
+                    expect(readExecs).toBe(1);
+                  });
+                  yield { type: 'retry' };
+                  yield callsChunk([
+                    streamingCall(
+                      'read_file',
+                      { file_path: 'b.txt' },
+                      's_keep',
+                    ),
+                  ]);
+                })(),
+              )
+              .mockImplementation(async () => streamOf(answer));
+
+            const emitter4 = new AgentEventEmitter();
+            const toolEvents4: Array<[string, string]> = [];
+            emitter4.on(AgentEventType.TOOL_CALL, (e: { callId: string }) =>
+              toolEvents4.push(['call', e.callId]),
+            );
+            emitter4.on(AgentEventType.TOOL_RESULT, (e: { callId: string }) =>
+              toolEvents4.push(['result', e.callId]),
+            );
+            const scope4 = await createAgent(config4, {
+              tools: { tools: ['read_file'] },
+              emitter: emitter4,
+            });
+            await scope4.execute(
+              new ContextState(),
+              new AbortController().signal,
+            );
+            expect(toolEvents4).toEqual([
+              ['call', 's_keep'],
+              ['result', 's_keep'],
+            ]);
+          } finally {
+            vi.unstubAllEnvs();
+          }
+        });
       });
     });
   });

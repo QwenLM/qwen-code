@@ -1054,6 +1054,7 @@ export default {
     '擴展 "{{name}}" 沒有可配置的設置。',
   'Settings for "{{name}}":': '"{{name}}" 的設置：',
   '(workspace)': '（工作區）',
+  '(workspace default)': '（工作區預設）',
   '(user)': '（用戶）',
   '[not set]': '［未設置］',
   '[value stored in keychain]': '［值存儲在鑰匙串中］',

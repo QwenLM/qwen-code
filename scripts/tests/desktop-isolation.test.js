@@ -130,6 +130,23 @@ describe('desktop rpm build-root dependencies', () => {
     );
   });
 
+  it('pins the RHEL 10 build root to the clean-container image', () => {
+    const buildLeg = release.jobs.build.strategy.matrix.include.find(
+      (leg) => leg.artifact_suffix === 'linux-x64-rpm-rhel10',
+    );
+    const verifyLeg =
+      release.jobs.verify_rpm_install.strategy.matrix.include.find(
+        (leg) => leg.artifact === 'desktop-linux-x64-rpm-rhel10',
+      );
+    expect(buildLeg).toBeDefined();
+    expect(verifyLeg).toBeDefined();
+    // The build root and the clean-container install image are the same CentOS
+    // Stream 10 snapshot; the Fedora pair intentionally differs, so only this
+    // leg must agree. A partial re-pin that edits one site only would build and
+    // install-test against different digests while the suite stays green.
+    expect(buildLeg.container).toBe(verifyLeg.image);
+  });
+
   it('keeps the smoke runnable on rpm roots without Xvfb', () => {
     const install = release.jobs.build.steps.find(
       (step) => step.name === 'Install rpm build-root dependencies',
@@ -347,7 +364,7 @@ describe('desktop rpm clean-container installation', () => {
         target: 'CentOS Stream 10',
         artifact: 'desktop-linux-x64-rpm-rhel10',
         image:
-          'quay.io/centos/centos@sha256:7425e78c14220527a40d90423349b45de4eeec3edfa42e02c96b2aabbd71f37e',
+          'quay.io/centos/centos@sha256:fa5985a9820c44fa81a329a8c0d5fbe2dcc38b82ae9baeb38e7eeaaee68b14fe',
         enableCrb: 'true',
         enableEpel: 'true',
       },

@@ -1,4 +1,6 @@
 .sessionPrBadge {
+  appearance: none;
+  border: 0;
   flex-shrink: 0;
   align-self: center;
   margin-inline-start: 6px;
@@ -18,11 +20,13 @@
     var(--muted-foreground, #6b7280) 75%,
     var(--foreground)
   );
+  font-family: inherit;
   font-size: 11px;
   font-weight: 500;
   line-height: 18px;
   white-space: nowrap;
   text-decoration: none;
+  cursor: pointer;
 }
 
 .sessionPrBadge:hover {
@@ -256,6 +260,51 @@
 }
 
 .attentionMetaLine {
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--muted-foreground);
+}
+
+.prTooltipOtherSection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.prTooltipOtherHeading {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+}
+
+.prTooltipOtherRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--popover-foreground);
+}
+
+.prTooltipOtherRow svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 12px;
+  margin-top: 1px;
+}
+
+.prTooltipOtherNumber {
+  flex-shrink: 0;
+  font-weight: 500;
+}
+
+.prTooltipOtherStatus {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.prTooltipOtherSummary {
   font-size: 11px;
   line-height: 1.35;
   color: var(--muted-foreground);

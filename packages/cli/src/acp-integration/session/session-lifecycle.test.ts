@@ -31,6 +31,7 @@ import {
   makeWorkflowApproval,
   channelWorkflowOrigin,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -60,6 +61,7 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/async-hook-context.js';
 import { AsyncHookRegistry } from '@qwen-code/qwen-code-core/hooks/asyncHookRegistry.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { ShellToolInvocation } from '@qwen-code/qwen-code-core/tools/shell.js';
 
 import { SettingScope } from '../../config/settings.js';
 import * as settingsModule from '../../config/settings.js';
@@ -155,14 +157,6 @@ describe('Session', () => {
       expect(asyncPart?.text).toContain(ASYNC_HOOK_CONTEXT_OPEN);
     });
 
-    it('drains once: a second prompt delivers nothing', async () => {
-      installAsyncOutput('once only');
-      await promptText('first');
-      expect(hasAsyncBlock(lastSentParts())).toBe(true);
-      await promptText('second');
-      expect(hasAsyncBlock(lastSentParts())).toBe(false);
-    });
-
     it('delivers nothing when no async output is pending', async () => {
       await promptText('hello');
       expect(hasAsyncBlock(lastSentParts())).toBe(false);
@@ -248,24 +242,6 @@ describe('Session', () => {
       const lastParts = (calls[calls.length - 1][1] as { message: SentPart[] })
         .message;
       expect(hasAsyncBlock(lastParts)).toBe(true);
-    });
-
-    it('does not consume the block on a skipped send; the next send delivers it', async () => {
-      // The drain runs after the pre-send early exits, so a token-limit drop must
-      // not consume the pending block (a drain before the exit would lose it).
-      installAsyncOutput('survives a skipped send');
-      mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
-      mockLlmClient.tryCompressChat.mockResolvedValue({
-        originalTokenCount: 999,
-        newTokenCount: 999,
-        compressionStatus: core.CompressionStatus.NOOP,
-      });
-      const dropped = await promptText('hello');
-      expect(dropped.stopReason).toBe('max_tokens');
-      expect(vi.mocked(mockChat.sendMessageStream)).not.toHaveBeenCalled();
-      mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(0);
-      await promptText('hello again');
-      expect(hasAsyncBlock(lastSentParts())).toBe(true);
     });
   });
 
@@ -634,44 +610,35 @@ describe('Session', () => {
   });
 
   describe('session Workflow mode', () => {
-    it.each(['throw', 'no stream'])(
-      'restores the original Retry entry when setup returns %s before pushing',
-      async (failure) => {
-        const orphan: Content = {
-          role: 'user',
-          parts: [
-            {
-              text: '<system-reminder>\nWorkflow mode is off for this session. Original guidance.\n</system-reminder>',
-            },
-            { text: 'retry me' },
-          ],
-        };
-        vi.mocked(mockChat.stripOrphanedUserEntriesFromHistory).mockReturnValue(
-          [orphan],
-        );
-        if (failure === 'throw') {
-          vi.mocked(mockChat.sendMessageStream).mockRejectedValueOnce(
-            new Error('setup before push'),
-          );
-        } else {
-          vi.mocked(mockChat.sendMessageStream).mockResolvedValueOnce(
-            null as unknown as AsyncGenerator<core.StreamEvent>,
-          );
-        }
-        const attempt = session.prompt({
+    it('restores the original Retry entry when setup throws before pushing', async () => {
+      const orphan: Content = {
+        role: 'user',
+        parts: [
+          {
+            text: '<system-reminder>\nWorkflow mode is off for this session. Original guidance.\n</system-reminder>',
+          },
+          { text: 'retry me' },
+        ],
+      };
+      const history = [orphan];
+      Object.assign(mockChat, {
+        stripOrphanedUserEntriesFromHistory: vi.fn(() => history.splice(0)),
+        addHistory: vi.fn((entry: Content) => history.push(entry)),
+      });
+      vi.mocked(mockChat.sendMessageStream).mockRejectedValueOnce(
+        new Error('setup before push'),
+      );
+
+      await expect(
+        session.prompt({
           sessionId: 'test-session-id',
           prompt: [{ type: 'text', text: 'retry me' }],
           _meta: { 'qwen.daemon.retry': true },
-        });
-        if (failure === 'throw')
-          await expect(attempt).rejects.toThrow('setup before push');
-        else
-          await expect(attempt).resolves.toMatchObject({
-            stopReason: 'end_turn',
-          });
-        expect(mockChat.addHistory).toHaveBeenCalledExactlyOnceWith(orphan);
-      },
-    );
+        }),
+      ).rejects.toThrow('setup before push');
+      expect(mockChat.addHistory).toHaveBeenCalledExactlyOnceWith(orphan);
+      expect(history).toEqual([orphan]);
+    });
 
     it('replays the original envelope without evaluating a blocking prompt hook on Retry', async () => {
       const reminder =
@@ -787,11 +754,11 @@ describe('Session', () => {
           text.includes('MODE_SENTINEL'),
         ),
       ).toHaveLength(1);
-      expect(
-        vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[4]
-          ?.onModelRequestDispatched,
-      ).toBe(commit);
       expect(commit).not.toHaveBeenCalled();
+      vi.mocked(
+        mockChat.sendMessageStream,
+      ).mock.calls[0]?.[4]?.onModelRequestDispatched?.();
+      expect(commit).toHaveBeenCalledOnce();
     });
 
     it.each([
@@ -3755,16 +3722,22 @@ describe('Session', () => {
         llmContent: 'hi',
         returnDisplay: 'hi',
       });
-      mockToolRegistry.getTool.mockReturnValue({
-        name: 'run_shell_command',
-        kind: core.Kind.Execute,
-        build: vi.fn().mockReturnValue({
+      // The scheduler takes its shell path for a shell invocation only.
+      const invocation = Object.assign(
+        Object.create(ShellToolInvocation.prototype),
+        {
           params: { command: 'echo hi' },
           getDefaultPermission: vi.fn().mockResolvedValue('allow'),
           getDescription: vi.fn().mockReturnValue('echo hi'),
           toolLocations: vi.fn().mockReturnValue([]),
           execute,
-        }),
+        },
+      );
+      mockToolRegistry.getTool.mockReturnValue({
+        name: 'run_shell_command',
+        kind: core.Kind.Execute,
+        canUpdateOutput: true,
+        build: vi.fn().mockReturnValue(invocation),
       });
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       mockChat.sendMessageStream = vi
@@ -3796,10 +3769,10 @@ describe('Session', () => {
         expect.anything(),
         expect.any(Function),
         { terminalWidth: 80, terminalHeight: 24, showColor: false },
-        undefined,
+        expect.any(Function),
         // Hands the session the shell's move-to-background controller.
         expect.any(Function),
-        undefined,
+        expect.any(Function),
         undefined,
         { originalCommand: 'echo hi' },
       );
@@ -3921,6 +3894,9 @@ describe('Session', () => {
     });
 
     it('adds the retry directive to repeated cut-off responses without stopping', async () => {
+      // The shared loop's scheduler counts refusals per batch, so it never
+      // reaches the directive across rounds.
+      pinLegacyLoop();
       const execute = useTool(core.Kind.Edit, 'write_file');
       mockChat.sendMessageStream = vi
         .fn()

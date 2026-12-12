@@ -9,8 +9,12 @@ import { SUPPORTED_LANGUAGES } from '../../i18n/index.js';
 import { hasConfiguredBatchVoiceTranscriptionModel } from '../../services/voice-service.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
-import { getAdvertisedServeFeatures } from '../capabilities.js';
+import {
+  getAdvertisedServeFeatures,
+  isSessionPrRefreshEnabledByEnv,
+} from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
+import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import type { ServeOptions } from '../types.js';
 
 // Keep in sync with acp-bridge bridge.ts and SDK DaemonClient.ts.
@@ -61,8 +65,11 @@ interface CreateServeFeaturesDeps {
   persistentWorkspaceRegistrationAvailable: boolean;
   scratchWorkspaceRegistrationAvailable: () => boolean;
   gitWorkspaceCloneAvailable?: boolean;
-  realtimeVoiceEnabled: () => boolean;
+  realtimeVoiceEnabled?: () => boolean;
   realtimeVoiceWebEnabled?: () => boolean;
+  appLocals?: Record<string, unknown>;
+  liveNativeHostAvailable?: boolean;
+  sessionPrRefreshAvailable?: () => boolean;
   standaloneSessionsAvailable?: () => boolean;
   acpHttpEnabled?: boolean;
   workspaceRuntimeRemovalAvailable?: boolean;
@@ -113,6 +120,9 @@ export function createServeFeatures(
     gitWorkspaceCloneAvailable,
     realtimeVoiceEnabled,
     realtimeVoiceWebEnabled,
+    appLocals,
+    liveNativeHostAvailable,
+    sessionPrRefreshAvailable,
     standaloneSessionsAvailable,
     acpHttpEnabled,
     workspaceRuntimeRemovalAvailable,
@@ -128,6 +138,7 @@ export function createServeFeatures(
   let cachedVoiceTranscriptionAvailable: boolean | undefined;
   const invalidateServeFeaturesCache = () => {
     cachedVoiceTranscriptionAvailable = undefined;
+    invalidateDaemonUpdateSettingsCache();
   };
   const getCachedVoiceTranscriptionAvailable = () => {
     cachedVoiceTranscriptionAvailable ??=
@@ -196,8 +207,32 @@ export function createServeFeatures(
         localTerminalOpenAvailable,
         workspaceTrustHotReloadAvailable,
         acpHttpEnabled: currentAcpHttpEnabled,
-        realtimeVoiceEnabled: realtimeVoiceEnabled(),
-        realtimeVoiceWebEnabled: realtimeVoiceWebEnabled?.() === true,
+        realtimeVoiceEnabled:
+          realtimeVoiceEnabled !== undefined
+            ? realtimeVoiceEnabled()
+            : liveNativeHostAvailable === true &&
+              appLocals?.['liveVoiceEnabled'] === true,
+        realtimeVoiceWebEnabled:
+          realtimeVoiceWebEnabled !== undefined
+            ? realtimeVoiceWebEnabled() === true
+            : appLocals?.['liveVoiceEnabled'] === true,
+        sessionPrRefreshAvailable:
+          sessionPrRefreshAvailable !== undefined
+            ? sessionPrRefreshAvailable() === true
+            : (() => {
+                const bound = appLocals?.['sessionPrRefreshBound'] as
+                  | (((...args: unknown[]) => unknown) & {
+                      isAvailable?: () => boolean;
+                    })
+                  | undefined;
+                if (bound) {
+                  return bound.isAvailable ? bound.isAvailable() : true;
+                }
+                if (appLocals?.['sessionPrRefreshBoot'] !== undefined) {
+                  return isSessionPrRefreshEnabledByEnv(env);
+                }
+                return false;
+              })(),
         standaloneSessionsAvailable: standaloneSessionsAvailable?.() === true,
         clientMcpOverWsEnabled: opts.clientMcpOverWs === true,
         cdpTunnelOverWsEnabled: opts.cdpTunnelOverWs === true,

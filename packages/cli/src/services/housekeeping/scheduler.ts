@@ -15,6 +15,10 @@ import {
   resolveOpenAILogDir,
   sessionIdContext,
 } from '@qwen-code/qwen-code-core';
+import {
+  cleanupEmptyProjectDirs,
+  DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+} from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { isValidSessionId } from '../../config/session-id.js';
 import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '../../config/settingsSchema.js';
@@ -51,6 +55,7 @@ const FILE_HISTORY_MARKER = '.file-history-cleanup';
 const SUBAGENT_MARKER = '.subagent-cleanup';
 const OPENAI_LOGS_MARKER = '.openai-logs-cleanup';
 const DEBUG_LOGS_MARKER = '.debug-logs-cleanup';
+const EMPTY_PROJECTS_MARKER = '.empty-projects-cleanup';
 
 // ACP binds two fixed non-UUID session-id contexts whose debug logs land in
 // the same sweep directory: sessionIdContext.run('workspace-mcp-discovery')
@@ -118,6 +123,7 @@ async function getFirstPassDelay(
   const markerPaths = [
     join(qwenDir, FILE_HISTORY_MARKER),
     getDebugLogsMarkerPath(qwenDir, Storage.getGlobalDebugDir()),
+    getEmptyProjectsMarkerPath(qwenDir, Storage.getProjectsDir()),
   ];
   const openaiTarget = getOpenAILogCleanupTarget(config, settings);
   if (openaiTarget) {
@@ -163,6 +169,17 @@ function getDebugLogsMarkerPath(qwenDir: string, debugDir: string): string {
     .digest('hex')
     .slice(0, 16);
   return join(qwenDir, `${DEBUG_LOGS_MARKER}-${debugDirKey}`);
+}
+
+function getEmptyProjectsMarkerPath(
+  qwenDir: string,
+  projectsDir: string,
+): string {
+  const projectsDirKey = createHash('sha256')
+    .update(projectsDir)
+    .digest('hex')
+    .slice(0, 16);
+  return join(qwenDir, `${EMPTY_PROJECTS_MARKER}-${projectsDirKey}`);
 }
 
 interface OpenAILogCleanupTarget {
@@ -559,6 +576,55 @@ async function runHousekeeping(
       getOpenAILogsMarkerPath(qwenDir, openaiTarget.logDir),
     );
   }
+
+  // Interactive sessions only (same scope as file-history, debug-logs, and
+  // subagents above): the sole caller startBackgroundHousekeeping is gated on
+  // config.isInteractive(), so headless/ACP/serve-only hosts do not sweep here
+  // (non-interactive coverage is a follow-up). Reclaims zero-file empty project
+  // shells under <runtime>/projects/ using a 24h ceiling (clamped to 1h when
+  // cleanupPeriodDays=0) while excluding the current project and registered
+  // sessions.
+  const projectsDir = Storage.getProjectsDir();
+  const emptyProjectsMarkerPath = getEmptyProjectsMarkerPath(
+    qwenDir,
+    projectsDir,
+  );
+  const emptyProjectCutoff = new Date(
+    Math.max(
+      cutoff.getTime(),
+      Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
+    ),
+  );
+  const excludeProjectDirs = projectDir ? [projectDir] : [];
+  const excludeProjectRoots = [
+    ...new Set(
+      [config.getProjectRoot?.(), config.getWorkingDir?.()].filter(
+        (v): v is string => Boolean(v),
+      ),
+    ),
+  ];
+  await runThrottledOnce(
+    {
+      name: 'empty-projects-cleanup',
+      markerPath: emptyProjectsMarkerPath,
+      lockPath: emptyProjectsMarkerPath + '.lock',
+    },
+    async () => {
+      const r = await cleanupEmptyProjectDirs({
+        projectsDir,
+        cutoffDate: emptyProjectCutoff,
+        excludeProjectDirs,
+        excludeProjectRoots,
+      });
+      debugLogger.debug(
+        `empty-projects: scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
+      );
+      if (!r.completed) {
+        return false;
+      }
+      return undefined;
+    },
+  );
 }
 
 // Test-only exports — individual underscore-prefixed names matching the
@@ -592,3 +658,4 @@ export const _FILE_HISTORY_MARKER_FOR_TESTING = FILE_HISTORY_MARKER;
 export const _getDebugLogsMarkerPathForTesting = getDebugLogsMarkerPath;
 export const _getSubagentMarkerPathForTesting = getSubagentMarkerPath;
 export const _getOpenAILogsMarkerPathForTesting = getOpenAILogsMarkerPath;
+export const _getEmptyProjectsMarkerPathForTesting = getEmptyProjectsMarkerPath;

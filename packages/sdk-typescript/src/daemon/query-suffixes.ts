@@ -6,9 +6,63 @@
 
 import type {
   DaemonChannelEventsQuery,
+  DaemonSessionListPageOptions,
   DaemonSessionTranscriptPageOptions,
   DaemonSessionTurnIndexPageOptions,
+  DaemonStatusReportDetail,
 } from './types.js';
+
+/** Request options accepted by `GET /daemon/status`. */
+export interface DaemonStatusRequestOptions {
+  /** Include `runtime.metrics` (`series` and `slowRoutes`). Defaults to `true`. */
+  includeMetrics?: boolean;
+}
+
+export function sessionListPageSuffix(
+  options: DaemonSessionListPageOptions | undefined,
+  defaultPageSize: number,
+): string {
+  const requestedPageSize = options?.pageSize ?? defaultPageSize;
+  const pageSize = Math.max(
+    1,
+    Math.min(
+      1000,
+      Math.round(
+        Number.isFinite(requestedPageSize)
+          ? requestedPageSize
+          : defaultPageSize,
+      ),
+    ),
+  );
+  const query = new URLSearchParams({ size: String(pageSize) });
+  if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
+  if (options?.cursor !== undefined) query.set('cursor', options.cursor);
+  if (options?.archiveState !== undefined) {
+    query.set('archiveState', options.archiveState);
+  }
+  if (options?.view !== undefined) query.set('view', options.view);
+  if (options?.group !== undefined) query.set('group', options.group);
+  if (options?.parentSessionId !== undefined) {
+    query.set('parentSessionId', options.parentSessionId);
+  }
+  if (options?.sourceType !== undefined) {
+    query.set('sourceType', options.sourceType);
+  }
+  if (options?.sourceId !== undefined) query.set('sourceId', options.sourceId);
+  if (options?.liveOnly === true) query.set('liveOnly', '1');
+  return `?${query.toString()}`;
+}
+
+export function daemonStatusQuerySuffix(
+  detail: DaemonStatusReportDetail = 'summary',
+  options?: DaemonStatusRequestOptions,
+): string {
+  const params = new URLSearchParams();
+  if (detail !== 'summary') params.set('detail', detail);
+  if (options?.includeMetrics === false) params.set('metrics', '0');
+  const query = params.toString();
+  return query ? `?${query}` : '';
+}
 
 export function channelEventsQuerySuffix(
   query: DaemonChannelEventsQuery | undefined,

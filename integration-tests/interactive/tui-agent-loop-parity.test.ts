@@ -8,11 +8,8 @@
  * The TUI that `QWEN_E2E_RENDERER` selects, Ink or OpenTUI, runs each
  * scripted scenario on the shared loop and again with
  * `QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP` set, and the kernel run must send
- * the model the same requests and record the same session. OpenTUI, which
- * still has its own loop, runs each scenario a third time with
- * `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` forced to `0`, which must match the
- * run on the shared loop; the Ink TUI always runs the shared loop. Every
- * arm pins the switches explicitly because the nightly legs export them and
+ * the model the same requests and record the same session. Every arm pins
+ * the switches explicitly because the nightly legs export them and
  * InteractiveSession forwards them into the isolated child env. Scenarios
  * with an expected screen message check for it in each run. Full screens
  * repaint on timers and are not compared.
@@ -115,11 +112,6 @@ interface Scenario {
   /** Text both runs' model requests must contain. */
   sent?: string;
   /**
-   * An intended difference on OpenTUI, listed in the design doc: text only
-   * the run with the setting on sends, in place of comparing the runs.
-   */
-  openTuiSends?: string;
-  /**
    * The model's reply to a streaming request, from its message history;
    * `index` counts this run's streaming requests, retries included.
    */
@@ -158,7 +150,7 @@ interface Run {
  * The root config's `retry: 2` would rerun both TUI sessions after a stall,
  * tripling its cost in the required gate. A starved shared host stretches
  * every mocked turn several-fold — the teammate case measured ~395s under
- * contention (#18119) — so the ceiling leaves room for three arms of the
+ * contention (#18119) — so the ceiling leaves room for both arms of the
  * later-turns chain below.
  */
 const PARITY_CASE_OPTIONS = { retry: 0, timeout: 600_000 };
@@ -652,17 +644,10 @@ const hooks = (event: string, script: string) => ({
 
 const renderer = pickE2eRenderer();
 const describeTui = IS_CONTAINER_SANDBOX ? describe.skip : describe;
-const SUITE =
-  renderer === 'ink'
-    ? 'Ink TUI agent loop parity (experimental.eventBusAgentLoop)'
-    : 'OpenTUI TUI agent loop parity (experimental.unifiedAgentLoop)';
+const SUITE = `${renderer === 'ink' ? 'Ink' : 'OpenTUI'} TUI agent loop parity (experimental.eventBusAgentLoop)`;
 
 describeTui(SUITE, () => {
-  async function run(
-    scenario: Scenario,
-    shared: boolean,
-    kernel = false,
-  ): Promise<Run> {
+  async function run(scenario: Scenario, kernel = false): Promise<Run> {
     const scratch = mkdtempSync(join(tmpdir(), 'qwen-tui-agent-loop-parity-'));
     let server: FakeOpenAIServer | undefined;
     let session: InteractiveSession | undefined;
@@ -747,8 +732,8 @@ describeTui(SUITE, () => {
           ...scenario.env,
           // Force every arm explicitly: the nightly legs export these switches
           // and InteractiveSession forwards them into the isolated env, so the
-          // control arm must pin them off rather than rely on an empty env.
-          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
+          // shared arm must pin the kernel off rather than rely on an empty env.
+          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '1',
           QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP: kernel ? '1' : '0',
         },
         args: [
@@ -876,9 +861,9 @@ describeTui(SUITE, () => {
             async () =>
               (await session!.viewport()).includes(scenario.cancelOn!),
             'the tool starts',
+            30_000,
+            () => session!.viewport(),
           );
-          // Let the tool start before Esc reaches it.
-          await sleep(1_500);
           session.pressKey('\x1b');
         }
         if (scenario.queue) {
@@ -886,8 +871,9 @@ describeTui(SUITE, () => {
             async () =>
               (await session!.viewport()).includes(scenario.queue!.on),
             'the tool starts',
+            30_000,
+            () => session!.viewport(),
           );
-          await sleep(1_000);
           await session.send(scenario.queue.input);
         }
         const expectedAfterPrompt =
@@ -1073,8 +1059,7 @@ describeTui(SUITE, () => {
       // The second response repeats the first call's provider id and
       // arguments next to a fresh call, so the batch answers the replay.
       name: 'a replayed call next to a fresh one',
-      // OpenTUI's current path runs the replay again; the batch answers it.
-      openTuiSends: 'was already handled',
+      sent: 'was already handled',
       requests: 3,
       rounds: 3,
       batches: 2,
@@ -1176,8 +1161,10 @@ describeTui(SUITE, () => {
           fakeToolCall(
             'run_shell_command',
             {
+              // Split the sentinel so the TUI tool header does not satisfy
+              // `cancelOn` before the shell starts executing and prints it.
               command:
-                'echo waiting-for-esc && node -e "setTimeout(() => {}, 60000)"',
+                "node -e \"console.log('waiting' + '-for-esc'); setTimeout(() => {}, 60000)\"",
               is_background: false,
             },
             'call_slow',
@@ -1301,8 +1288,10 @@ describeTui(SUITE, () => {
                 fakeToolCall(
                   'run_shell_command',
                   {
+                    // Split the sentinel so the TUI tool header does not
+                    // satisfy `queue.on` before the shell starts executing.
                     command:
-                      'echo queue-now && node -e "setTimeout(() => {}, 5000)"',
+                      "node -e \"console.log('queue' + '-now'); setTimeout(() => {}, 5000)\"",
                     is_background: false,
                   },
                   'call_slow',
@@ -1562,6 +1551,27 @@ describeTui(SUITE, () => {
     expect(queued?.volatile).toBe(FOREGROUND_SHELL_VOLATILE);
   });
 
+  // The TUI prints the shell command in the tool header before execution
+  // begins; a literal sentinel in the command lets `cancelOn` / `queue.on`
+  // fire while the tool is still not started.
+  it('keeps mid-execution triggers out of shell command text', async () => {
+    let checked = 0;
+    for (const scenario of allScenarios) {
+      const triggers = [scenario.cancelOn, scenario.queue?.on].filter(
+        (trigger): trigger is string => Boolean(trigger),
+      );
+      if (triggers.length === 0) continue;
+      checked++;
+      const firstReply = await scenario.reply([], '/workspace', 0);
+      expect(firstReply.toolCalls?.length ?? 0).toBeGreaterThan(0);
+      const argsText = JSON.stringify(firstReply.toolCalls);
+      for (const trigger of triggers) {
+        expect(argsText).not.toContain(trigger);
+      }
+    }
+    expect(checked).toBeGreaterThanOrEqual(2);
+  });
+
   // Both edges of the ceiling: a trim lets a stalled leader expire the gate
   // into the 500-and-retry the parity count rejects, and no ceiling at all
   // lets a wedged leader hang the case to its timeout. The literal pin keeps
@@ -1570,11 +1580,11 @@ describeTui(SUITE, () => {
     expect(HELPER_GATE_BUDGET).toBe(90_000);
     expect(TURN_BUDGET).toBeGreaterThan(HELPER_GATE_BUDGET);
     // The later-turns wait runs once per arm, and the case ceiling has to
-    // cover all three arms plus the rest of the case.
+    // cover both arms plus the rest of the case.
     expect(LATER_TURN_BUDGET).toBe(150_000);
     expect(PARITY_CASE_OPTIONS.timeout).toBe(600_000);
     expect(PARITY_CASE_OPTIONS.timeout).toBeGreaterThanOrEqual(
-      3 * LATER_TURN_BUDGET,
+      2 * LATER_TURN_BUDGET,
     );
     const scenario = allScenarios.find(
       (candidate) =>
@@ -1639,19 +1649,9 @@ describeTui(SUITE, () => {
       if (scenario.sent)
         expect(JSON.stringify(result.requests)).toContain(scenario.sent);
     };
-    // Settle all arms so one rejection doesn't skip the others' cleanup.
-    // The Ink TUI always runs the shared loop; OpenTUI still has its own
-    // current arm to compare against.
-    const armPromises =
-      renderer === 'ink'
-        ? [run(scenario, true), run(scenario, true, true)]
-        : [
-            run(scenario, true),
-            run(scenario, true, true),
-            run(scenario, false),
-          ];
-    const [shared, kernel, current] = (
-      await Promise.allSettled(armPromises)
+    // Settle both arms so one rejection doesn't skip the other's cleanup.
+    const [shared, kernel] = (
+      await Promise.allSettled([run(scenario), run(scenario, true)])
     ).map((result) => {
       if (result.status === 'rejected') throw result.reason;
       return result.value;
@@ -1670,22 +1670,5 @@ describeTui(SUITE, () => {
     expect(kernel.records).toEqual(shared.records);
     checkRun(shared);
     checkRun(kernel);
-    if (renderer === 'ink') return;
-    expect(current.sharedRounds).toBe(0);
-    expect(current.sharedBatches).toBe(0);
-    // Subagents always run the shared loop, whatever the TUI runs.
-    expect(current.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
-    expect(current.kernelRounds).toBe(0);
-    checkRun(current);
-    if (scenario.openTuiSends) {
-      expect(JSON.stringify(shared.requests)).toContain(scenario.openTuiSends);
-      expect(JSON.stringify(current.requests)).not.toContain(
-        scenario.openTuiSends,
-      );
-      return;
-    }
-    expect(shared.requests).toEqual(current.requests);
-    expect(shared.sideRequests).toEqual(current.sideRequests);
-    expect(shared.records).toEqual(current.records);
   });
 });

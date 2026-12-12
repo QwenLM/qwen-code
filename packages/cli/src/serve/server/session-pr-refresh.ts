@@ -18,6 +18,8 @@ import {
   fetchGitHubPullRequests,
   isGhRepoUnresolvedMessage,
   readSessionPrsDetailed,
+  sameSessionPrActivity,
+  toSessionPrInfo,
   updateSessionPrStates,
   type FetchGitHubPullRequestIssuesResult,
   type FetchGitHubPullRequestsResult,
@@ -71,6 +73,7 @@ import {
 } from './pr-watch-store.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import {
+  observeWorkspacePrBindings,
   runPrWatchObservationTick,
   type PrWatchObservationTickDeps,
   prWatchIdentityFromUrl,
@@ -93,6 +96,7 @@ import {
 
 export const DEFAULT_SESSION_PR_REFRESH_INTERVAL_MS = 5 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 60_000;
+type SessionPrInfo = ReturnType<typeof toSessionPrInfo>;
 
 /**
  * Aggregate deadline for one workspace's capped `mr view` loop. The
@@ -473,8 +477,20 @@ function activityFromWatchState(
     ...(state.failingChecksTotal !== undefined
       ? { failingChecksTotal: state.failingChecksTotal }
       : {}),
+    ...(state.pendingChecks !== undefined
+      ? { pendingChecks: [...state.pendingChecks] }
+      : {}),
+    ...(state.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: state.pendingChecksTotal }
+      : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
+      : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
       : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
@@ -500,11 +516,17 @@ interface WatchBindingProjection {
  * view failed is not re-observed on the switch tick), and publishing it would
  * regress `activity.observedAt`, the latest comment and the head — which the
  * badge then reads as an unacknowledgeable remote update.
+ *
+ * `previousActivity` is the sidecar's own snapshot: a snapshot that never
+ * learned the approvers keeps theirs. With `preserveUnobservedComments` the
+ * comment-derived fields this refresh did not observe are kept as well.
  */
 async function watchProjectionForBinding(
   url: string,
   prWatch: SessionPrRefreshOptions['prWatch'] | undefined,
   sidecarObservedAt?: string,
+  previousActivity?: SessionPrActivity,
+  preserveUnobservedComments = false,
 ): Promise<WatchBindingProjection | undefined> {
   if (!prWatch) return undefined;
   const identity = prWatchIdentityFromUrl(url);
@@ -523,6 +545,39 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
+      if (activity && previousActivity) {
+        // Approvers ride the comment query. A snapshot that never learned
+        // them (a fresh watch directory, comment reads failing since, or a
+        // file written before the field existed) must not erase what the
+        // sidecar last stored; one that observed none carries `[]`.
+        if (activity.approvedBy === undefined) {
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          }
+          if (
+            activity.approvedByTotal === undefined &&
+            previousActivity.approvedByTotal !== undefined
+          ) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          }
+        }
+      }
+      if (activity && previousActivity && preserveUnobservedComments) {
+        if (activity.commentsObservedAt === undefined) {
+          activity.commentsObservedAt = previousActivity.commentsObservedAt;
+        }
+        if (activity.latestComment === undefined) {
+          activity.latestComment = previousActivity.latestComment;
+        }
+        if (activity.unresolvedReviewThreads === undefined) {
+          activity.unresolvedReviewThreads =
+            previousActivity.unresolvedReviewThreads;
+        }
+        if (activity.unresolvedReviewThreadsTruncated === undefined) {
+          activity.unresolvedReviewThreadsTruncated =
+            previousActivity.unresolvedReviewThreadsTruncated;
+        }
+      }
       return {
         ...(read.state.state !== undefined ? { state: read.state.state } : {}),
         ...(activity ? { activity } : {}),
@@ -702,8 +757,11 @@ export async function refreshWorkspaceSessionPrStates(
        * closing-issues lookup, so its converge branch retires the entry anyway.
        */
       issuesDropped?: boolean;
-      /** The sidecar's own snapshot time, so a watch projection never regresses it. */
-      activity?: { observedAt: string };
+      /**
+       * The sidecar's own snapshot: a watch projection never regresses its
+       * time, and keeps the approvers the snapshot never learned.
+       */
+      activity?: SessionPrActivity;
     }>;
   }> = [];
   let scanned = 0;
@@ -761,9 +819,7 @@ export async function refreshWorkspaceSessionPrStates(
           // Read from the entry, not from this read's drop list: the marker is
           // persisted, so it survives a sibling entry's whole-list write.
           ...(issuesDropped ? { issuesDropped: true } : {}),
-          ...(activity?.observedAt
-            ? { activity: { observedAt: activity.observedAt } }
-            : {}),
+          ...(activity ? { activity } : {}),
         }));
       if (pending.length > 0 || issueEntries.length > 0) {
         const urls = new Map<number, string[]>();
@@ -1285,6 +1341,7 @@ export async function refreshWorkspaceSessionPrStates(
               entry.url,
               options.prWatch,
               entry.activity?.observedAt,
+              entry.activity,
             )
           : undefined;
         const resolvedState = fetched.state ?? watchProjection?.state;
@@ -1348,6 +1405,7 @@ export async function refreshWorkspaceSessionPrStates(
           entry.url,
           options.prWatch,
           entry.activity?.observedAt,
+          entry.activity,
         );
         if (
           watchProjection &&
@@ -1453,6 +1511,271 @@ export async function refreshWorkspaceSessionPrStates(
   };
 }
 
+export type RefreshBoundSessionPrResult =
+  | { kind: 'ok'; pr: SessionPrInfo }
+  | {
+      kind: 'error';
+      status: 400 | 403 | 404 | 409 | 503;
+      code: string;
+      message: string;
+      retryable: boolean;
+    };
+
+function sessionPrRefreshError(
+  status: 400 | 403 | 404 | 409 | 503,
+  code: string,
+  message: string,
+): RefreshBoundSessionPrResult {
+  return {
+    kind: 'error',
+    status,
+    code,
+    message,
+    retryable: status === 503,
+  };
+}
+
+/**
+ * Observe and publish exactly one persisted binding. The caller serializes
+ * this with periodic work and owns any in-flight request coalescing.
+ */
+export async function refreshBoundSessionPr(
+  runtime: WorkspaceRuntime,
+  sessionId: string,
+  prNumber: number,
+  options: {
+    archiveCoordinator?: SessionPrArchiveLane;
+    prWatch: PrWatchObservationTickDeps;
+    onClaimed: () => void;
+    signal?: AbortSignal;
+    suppressTransitionFiles?: Set<string>;
+    viewFailures?: Map<string, PrWatchViewFailureStreak>;
+    now?: () => number;
+  },
+): Promise<RefreshBoundSessionPrResult> {
+  const service = createWorkspaceRuntimeSessionService(runtime);
+  const location = await service.getSessionLocation(sessionId);
+  if (location === 'conflict' || location === undefined) {
+    return sessionPrRefreshError(
+      404,
+      'session_not_found',
+      'The session does not exist in the selected workspace.',
+    );
+  }
+  const prPath = service.getPrSessionPathForArchiveState(sessionId, location);
+  const sidecar = await readSessionPrsDetailed(prPath);
+  if (sidecar.status === 'absent') {
+    return sessionPrRefreshError(
+      404,
+      'pr_not_bound',
+      'The session does not have this pull request binding.',
+    );
+  }
+  if (sidecar.status !== 'ok') {
+    return sessionPrRefreshError(
+      503,
+      'session_pr_sidecar_unavailable',
+      'The session PR bindings could not be read; the previous snapshot was kept.',
+    );
+  }
+  const candidates = sidecar.prs.filter((pr) => pr.number === prNumber);
+  if (candidates.length !== 1) {
+    return sessionPrRefreshError(
+      404,
+      'pr_not_bound',
+      'Pull request number is not bound to this session.',
+    );
+  }
+  const binding = candidates[0]!;
+  const identity = prWatchIdentityFromUrl(binding.url);
+  if (!identity) {
+    return sessionPrRefreshError(
+      400,
+      'pr_refresh_unsupported',
+      'Only GitHub pull request bindings support on-demand refresh.',
+    );
+  }
+  if (!options.prWatch.allowedHosts.has(normalizeWatchHost(identity.host))) {
+    return sessionPrRefreshError(
+      403,
+      'pr_host_not_allowed',
+      'The pull request host is not allowed for daemon GitHub access.',
+    );
+  }
+  if (binding.state === 'merged') {
+    return sessionPrRefreshError(
+      409,
+      'pr_terminal',
+      'Merged pull requests are terminal and are not refreshed on demand.',
+    );
+  }
+
+  const claim = await claimPrWatchOwnership(
+    options.prWatch.watchDir,
+    options.prWatch.log,
+  );
+  if (claim.kind === 'blocked') {
+    return sessionPrRefreshError(
+      503,
+      'pr_watch_owner_blocked',
+      'The PR watch is owned by another daemon; try again later.',
+    );
+  }
+  options.onClaimed();
+  if (options.signal?.aborted) {
+    return sessionPrRefreshError(
+      503,
+      'pr_refresh_stopped',
+      'The daemon is stopping; the previous snapshot was kept.',
+    );
+  }
+
+  const now = options.now ?? Date.now;
+  let commentsObserved = false;
+  const observation = await observeWorkspacePrBindings(
+    [
+      {
+        sessionId,
+        workspaceCwd: runtime.workspaceCwd,
+        prs: [binding],
+      },
+    ],
+    {
+      watchDir: options.prWatch.watchDir,
+      locks: options.prWatch.locks,
+      allowedHosts: options.prWatch.allowedHosts,
+      eventsForHost: options.prWatch.eventsForHost,
+      env: runtime.env.effectiveEnv,
+      viewPullRequest: options.prWatch.viewPullRequest,
+      ...(options.prWatch.viewCommentActivity
+        ? { viewCommentActivity: options.prWatch.viewCommentActivity }
+        : {}),
+      ...(options.prWatch.language
+        ? { language: options.prWatch.language }
+        : {}),
+      assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+      now,
+      log: options.prWatch.log,
+    },
+    {
+      ...(options.suppressTransitionFiles
+        ? { suppressTransitionFiles: options.suppressTransitionFiles }
+        : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
+      onCommentsObserved: () => {
+        commentsObserved = true;
+      },
+    },
+  );
+  let terminalWatchProjection: WatchBindingProjection | undefined;
+  if (observation.observed !== 1) {
+    if (observation.failed === 0 && !options.signal?.aborted) {
+      const existingWatch = await readPrWatchState(
+        options.prWatch.watchDir,
+        identity,
+      );
+      if (
+        existingWatch.kind === 'state' &&
+        existingWatch.state.state === 'merged'
+      ) {
+        terminalWatchProjection = { state: 'merged' };
+      }
+    }
+    if (!terminalWatchProjection) {
+      return sessionPrRefreshError(
+        503,
+        'pr_view_unavailable',
+        'A fresh pull request view could not be observed; the previous snapshot was kept.',
+      );
+    }
+  }
+  // An explicit user refresh that succeeded clears any periodic backoff streak
+  // so subsequent background sweeps also resume immediately.
+  options.viewFailures?.delete(prWatchFileKey(identity));
+
+  const projection =
+    terminalWatchProjection ??
+    (await watchProjectionForBinding(
+      binding.url,
+      options.prWatch,
+      binding.activity?.observedAt,
+      binding.activity,
+      !commentsObserved,
+    ));
+  const nextState = projection?.state ?? binding.state ?? 'open';
+  if (!projection?.state || (nextState === 'open' && !projection.activity)) {
+    return sessionPrRefreshError(
+      503,
+      'pr_projection_unavailable',
+      'The observed pull request snapshot could not be safely projected.',
+    );
+  }
+  const assertCanCommit = (): void => {
+    runtime.generationGuard?.assertOpen();
+    if (!existsSync(prPath)) {
+      throw new Error('session PR sidecar vanished during refresh');
+    }
+  };
+  const commit = async (): Promise<number> =>
+    updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          prNumber,
+          {
+            url: binding.url,
+            state: nextState,
+            activity: nextState === 'open' ? projection.activity : null,
+          },
+        ],
+      ]),
+      { assertCanCommit },
+    );
+  const updated = options.archiveCoordinator
+    ? await options.archiveCoordinator.runSharedMany([sessionId], commit)
+    : await commit();
+  const committed = await readSessionPrsDetailed(prPath);
+  const pr =
+    committed.status === 'ok'
+      ? committed.prs.find(
+          (candidate) =>
+            candidate.number === prNumber &&
+            samePullRequest(candidate.url, binding.url),
+        )
+      : undefined;
+  const alreadyCommitted =
+    pr !== undefined &&
+    (nextState === 'open'
+      ? pr.state === 'open' &&
+        sameSessionPrActivity(pr.activity, projection.activity)
+      : pr.state === nextState && !pr.activity);
+  if (updated !== 1 && !alreadyCommitted) {
+    return sessionPrRefreshError(
+      503,
+      'pr_refresh_not_committed',
+      'The fresh pull request snapshot was not committed; the previous snapshot was kept.',
+    );
+  }
+
+  if (updated === 1) {
+    runtime.generationGuard?.assertOpen();
+    invalidateWorkspaceSessionListCache({
+      runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+      workspaceCwd: runtime.workspaceCwd,
+      archiveStates: ['active', 'archived'],
+    });
+    runtime.bridge.markSessionCatalogChanged();
+  }
+  if (!pr) {
+    return sessionPrRefreshError(
+      503,
+      'pr_refresh_readback_failed',
+      'The committed pull request snapshot could not be read back.',
+    );
+  }
+  return { kind: 'ok', pr: toSessionPrInfo(pr) };
+}
+
 /**
  * Low-frequency daemon sweep that keeps bound PR states fresh. Runs off the
  * session-list polling path (its own timer), unref'd so it never keeps the
@@ -1513,6 +1836,12 @@ export function startSessionPrRefreshTimer(deps: {
       stopWatch(): Promise<void>;
       whenIdle(): Promise<void>;
       drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
+      isRefreshAvailable(): boolean;
+      refreshNow(
+        runtime: WorkspaceRuntime,
+        sessionId: string,
+        prNumber: number,
+      ): Promise<RefreshBoundSessionPrResult>;
     }
   | undefined {
   const intervalMs = resolveSessionPrRefreshIntervalMs(deps.env ?? process.env);
@@ -1573,9 +1902,14 @@ export function startSessionPrRefreshTimer(deps: {
   /** The directory `pendingSwitchFiles` was computed for; undefined = unbound. */
   let pendingSwitchDir: string | undefined;
   let running = false;
+  const inFlightRefreshes = new Map<
+    WorkspaceRuntime,
+    Map<string, Promise<RefreshBoundSessionPrResult>>
+  >();
   // Latched by stopWatch so an on-demand drain cannot claim the watch
   // directory after the owner record has been handed back.
   let stopped = false;
+  let disposed = false;
   let stopWatchPromise: Promise<void> | undefined;
   const shutdownController = new AbortController();
   // The observation holds the owner record for the whole tick, and the drain
@@ -1904,6 +2238,7 @@ export function startSessionPrRefreshTimer(deps: {
     clearInterval(timer);
   };
   const dispose = (): void => {
+    disposed = true;
     stopTimers();
   };
   return {
@@ -1951,6 +2286,96 @@ export function startSessionPrRefreshTimer(deps: {
         await terminateAndReapActiveGhSubprocesses();
       })();
       return stopWatchPromise;
+    },
+    isRefreshAvailable(): boolean {
+      return (
+        deps.observationEnabled !== false &&
+        !disposed &&
+        !stopped &&
+        !shutdownController.signal.aborted &&
+        Boolean(deps.getPrWatchDeps?.())
+      );
+    },
+    async refreshNow(
+      runtime: WorkspaceRuntime,
+      sessionId: string,
+      prNumber: number,
+    ): Promise<RefreshBoundSessionPrResult> {
+      const disabled = (): RefreshBoundSessionPrResult =>
+        sessionPrRefreshError(
+          503,
+          'pr_refresh_disabled',
+          'On-demand PR refresh is unavailable in this daemon configuration.',
+        );
+      if (
+        deps.observationEnabled === false ||
+        disposed ||
+        stopped ||
+        shutdownController.signal.aborted
+      ) {
+        return disabled();
+      }
+      let forRuntime = inFlightRefreshes.get(runtime);
+      if (!forRuntime) {
+        forRuntime = new Map();
+        inFlightRefreshes.set(runtime, forRuntime);
+      }
+      const key = `${sessionId}\0${prNumber}`;
+      const existing = forRuntime.get(key);
+      if (existing) return existing;
+      const target = forRuntime;
+      const promise = (async (): Promise<RefreshBoundSessionPrResult> => {
+        while (running) await tickIdle();
+        if (disposed || stopped || shutdownController.signal.aborted) {
+          return disabled();
+        }
+        const watchDeps = deps.getPrWatchDeps?.();
+        if (!watchDeps || deps.observationEnabled === false) {
+          return disabled();
+        }
+        if (
+          (lastWatchDir !== undefined && lastWatchDir !== watchDeps.watchDir) ||
+          (activeWatchDir !== undefined &&
+            activeWatchDir !== watchDeps.watchDir)
+        ) {
+          return sessionPrRefreshError(
+            503,
+            'pr_watch_dir_changing',
+            'The PR watch directory is changing; retry after the next observation tick.',
+          );
+        }
+        running = true;
+        const endTask = deps.trackBackgroundTask?.('pr-refresh-manual');
+        try {
+          return await refreshBoundSessionPr(runtime, sessionId, prNumber, {
+            archiveCoordinator: deps.getArchiveCoordinator?.(),
+            prWatch: watchDeps,
+            onClaimed: () => {
+              activeWatchDir = watchDeps.watchDir;
+            },
+            signal: shutdownController.signal,
+            ...(pendingSwitchFiles
+              ? { suppressTransitionFiles: pendingSwitchFiles }
+              : {}),
+            viewFailures: prWatchViewFailures,
+            now: deps.now,
+          });
+        } finally {
+          endTask?.();
+          running = false;
+          for (const resolve of tickWaiters) resolve();
+          tickWaiters.clear();
+        }
+      })();
+      target.set(key, promise);
+      try {
+        return await promise;
+      } finally {
+        if (target.get(key) === promise) {
+          target.delete(key);
+          if (target.size === 0) inFlightRefreshes.delete(runtime);
+        }
+      }
     },
     /**
      * Deliver a just-restored session's pending transitions without waiting for
@@ -2025,4 +2450,39 @@ export function startSessionPrRefreshTimer(deps: {
       }
     },
   };
+}
+
+export function installSessionPrRefreshLocals(
+  locals: Record<string, unknown>,
+  options: {
+    getTimer: () => ReturnType<typeof startSessionPrRefreshTimer>;
+    handle: ReturnType<typeof startSessionPrRefreshTimer>;
+    daemonLog?: Pick<DaemonLogger, 'warn'>;
+    depsReady: Promise<void>;
+    isCurrentGeneration: () => boolean;
+  },
+): Promise<void> {
+  locals['prWatchDrainNow'] = (workspaceCwd: string, sessionId?: string) => {
+    void options
+      .getTimer()
+      ?.drainNow(workspaceCwd, sessionId)
+      .catch((error: unknown) => {
+        options.daemonLog?.warn(
+          `PR watch resume drain failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  };
+  return options.depsReady.then(() => {
+    if (!options.isCurrentGeneration()) return;
+    Object.assign(locals, {
+      sessionPrRefreshBoot: undefined,
+      sessionPrRefreshBound: options.handle
+        ? Object.assign(
+            (r: WorkspaceRuntime, id: string, n: number) =>
+              options.handle!.refreshNow(r, id, n),
+            { isAvailable: () => options.handle!.isRefreshAvailable() },
+          )
+        : undefined,
+    });
+  });
 }

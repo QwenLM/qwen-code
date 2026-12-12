@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 const firstModel =
   'qwen3.5-max-preview-thinking-2026-05-01-1630-extended-context';

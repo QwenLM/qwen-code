@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.harness;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HolderRequestCredentials;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore.Holder;
@@ -57,10 +59,69 @@ final class HarnessRequestChannel extends HttpClient {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(30);
     private static final Pattern SESSION_PATH = Pattern.compile("^/session/([^/]+)(?:/.*)?$");
     private static final String CAPABILITIES = "/capabilities";
+    private static final List<RouteTemplate> ROUTE_TEMPLATES = List.of(
+            "/capabilities",
+            "/session",
+            "/side-queries",
+            "/side-queries/:id/status",
+            "/side-queries/:id/cancel",
+            "/internal/hosted-harness/v1/instance",
+            "/internal/hosted-harness/v1/instance:drain",
+            "/internal/hosted-harness/v1/managed-packages/prepare",
+            "/internal/hosted-harness/v1/managed-packages/inspect",
+            "/internal/hosted-harness/v1/managed-packages/preview",
+            "/internal/hosted-harness/v1/managed-packages/:id/archive",
+            "/internal/hosted-harness/v1/managed-packages/:id",
+            "/session/:id",
+            "/session/:id/load",
+            "/session/:id/prompt",
+            "/session/:id/cancel",
+            "/session/:id/status",
+            "/session/:id/events",
+            "/session/:id/events/push",
+            "/session/:id/transcript",
+            "/session/:id/lifecycle",
+            "/session/:id/detach",
+            "/session/:id/title",
+            "/session/:id/heartbeat",
+            "/session/:id/ownership:release",
+            "/session/:id/managed-runtime/continue",
+            "/session/:id/managed-runtime/cancel",
+            "/session/:id/recovery/recheck",
+            "/session/:id/actions/:requestId/resolve",
+            "/session/:id/client-files",
+            "/session/:id/context/compress",
+            "/session/:id/context/compressions/:operationId",
+            "/session/:id/automations/operations",
+            "/session/:id/children/operations",
+            "/session/:id/messages/operations",
+            "/session/:id/channels/operations",
+            "/session/:id/hooks/operations",
+            "/session/:id/hooks/operations/:operationId",
+            "/session/:id/hooks/operations/:operationId/cancel",
+            "/session/:id/hooks/registrations",
+            "/session/:id/mcp/management",
+            "/session/:id/mcp/management/operations/:operationId",
+            "/session/:id/mcp-catalog",
+            "/session/:id/mcp/configurations",
+            "/session/:id/mcp/operations",
+            "/session/:id/mcp/operations/:operationId",
+            "/session/:id/mcp/operations/:operationId/cancel",
+            "/session/:id/extensions/management",
+            "/session/:id/extensions/management/operations/:operationId",
+            "/session/:id/extensions/management/operations/:operationId/continue",
+            "/session/:id/extensions/management/operations/:operationId/recover-previous",
+            "/session/:id/extensions/skills/candidates",
+            "/session/:id/extensions/skills/snapshot",
+            "/session/:id/extensions/skills/archives/:preparationId",
+            "/session/:id/files/history",
+            "/session/:id/files/rewind")
+            .stream().map(RouteTemplate::of).toList();
     private static final BooleanSupplier UNLEASED = () -> false;
     // The headers the Harness routes read; the holder supplies its own credential.
     private static final Set<String> HEADERS = Set.of("accept", "accept-encoding", "content-type",
-            "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id");
+            "x-qwen-harness-protocol-version", "x-qwen-harness-boot-id", "x-qwen-client-id",
+            TraceContext.TRACEPARENT, TraceContext.TRACESTATE);
 
     private final String instanceId;
     private final String bootId;
@@ -69,6 +130,7 @@ final class HarnessRequestChannel extends HttpClient {
     private final HolderWaits waits;
     private final Runnable queued;
     private final Supplier<byte[]> capabilities;
+    private final ManagedTracer tracer;
     private final ExecutorService waiters = Executors.newCachedThreadPool(runnable -> {
         Thread thread = new Thread(runnable, "managed-harness-request-channel");
         thread.setDaemon(true);
@@ -80,6 +142,12 @@ final class HarnessRequestChannel extends HttpClient {
 
     HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
             HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities) {
+        this(instanceId, bootId, placements, requests, waits, queued, capabilities, ManagedTracer.NOOP);
+    }
+
+    HarnessRequestChannel(String instanceId, String bootId, HarnessPlacementStore placements,
+            HarnessRequestStore requests, HolderWaits waits, Runnable queued, Supplier<byte[]> capabilities,
+            ManagedTracer tracer) {
         this.instanceId = instanceId;
         this.bootId = bootId;
         this.placements = placements;
@@ -87,6 +155,7 @@ final class HarnessRequestChannel extends HttpClient {
         this.waits = waits;
         this.queued = queued;
         this.capabilities = capabilities;
+        this.tracer = tracer == null ? ManagedTracer.NOOP : tracer;
     }
 
     /** Runs an action whose exchanges without a Session in their path are queued on this Session. */
@@ -135,13 +204,14 @@ final class HarnessRequestChannel extends HttpClient {
         String context = session.get();
         Long deadlineNanos = deadline.get();
         BooleanSupplier leased = lease.get();
-        return CompletableFuture.supplyAsync(() -> {
+        Supplier<HttpResponse<T>> task = () -> {
             try {
                 return exchange(request, handler, context, deadlineNanos, leased);
             } catch (IOException | InterruptedException failure) {
                 throw new CompletionException(failure);
             }
-        }, waiters);
+        };
+        return CompletableFuture.supplyAsync(tracer.wrap(task), waiters);
     }
 
     @Override
@@ -178,37 +248,112 @@ final class HarnessRequestChannel extends HttpClient {
         }
         Map<String, String> headers = new LinkedHashMap<>();
         request.headers().map().forEach((name, values) -> {
-            if (HEADERS.contains(name.toLowerCase(Locale.ROOT)) && !values.isEmpty()) {
+            String lower = name.toLowerCase(Locale.ROOT);
+            if (HEADERS.contains(lower) && !values.isEmpty()) {
                 headers.put(name, values.getFirst());
             }
         });
+        String rawPath = request.uri().getRawPath();
         String query = request.uri().getRawQuery();
-        var exchange = new Exchange(request.method(), request.uri().getRawPath() + (query == null ? "" : "?" + query),
-                headers, HolderRequestCredentials.strip(request.uri().getRawPath(), body(request)));
-        Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
-        if (deadlineNanos != null) {
-            long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
-            if (remaining <= 0) {
-                throw new HttpTimeoutException("The Turn's dispatch deadline has passed");
+        String canonicalRoute = canonicalHarnessRoute(rawPath);
+        boolean turnStart = "POST".equals(request.method())
+                && rawPath.startsWith("/session/") && rawPath.endsWith("/prompt");
+        try (var span = tracer.spanBuilder("managed_agent.harness.exchange")
+                .kind(ManagedTracer.SpanKind.CLIENT)
+                .attribute("http.request.method", request.method())
+                .attribute("http.route", canonicalRoute)
+                .attribute("session.id", sessionId)
+                .attribute("managed_agent.tenant_id", placement.tenantId())
+                .attribute("managed_agent.harness.instance_id", instanceId)
+                .attribute("managed_agent.harness.boot_id", bootId)
+                .attribute("managed_agent.harness.turn_start", turnStart)
+                .start()) {
+            span.traceContext().ifPresent(trace -> {
+                headers.keySet().removeIf(key -> TraceContext.TRACEPARENT.equalsIgnoreCase(key)
+                        || TraceContext.TRACESTATE.equalsIgnoreCase(key));
+                tracer.inject(trace, headers::put);
+            });
+            var exchange = new Exchange(request.method(), rawPath + (query == null ? "" : "?" + query),
+                    headers, HolderRequestCredentials.strip(rawPath, body(request)));
+            Duration timeout = request.timeout().orElse(DEFAULT_TIMEOUT);
+            if (deadlineNanos != null) {
+                long remaining = TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime());
+                if (remaining <= 0) {
+                    var timeoutError = new HttpTimeoutException("The Turn's dispatch deadline has passed");
+                    span.recordError(timeoutError);
+                    throw timeoutError;
+                }
+                timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
             }
-            timeout = Duration.ofMillis(Math.min(timeout.toMillis(), remaining));
+            String requestId = UUID.randomUUID().toString();
+            requests.enqueue(placement, requestId, exchange, timeout.toMillis());
+            queued.run();
+            Wait wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased);
+            if (wait.document() != null) {
+                span.setAttribute("http.response.status_code", 200);
+                return response(request, new HarnessRequestStore.Reply(200,
+                        Map.of("content-type", "application/json"), wait.document()), handler);
+            }
+            if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
+                int status = wait.outcome().reply().status();
+                span.setAttribute("http.response.status_code", status);
+                if (status >= 500) {
+                    span.setError("harness_http_" + status, "Harness answered HTTP " + status);
+                }
+                return response(request, wait.outcome().reply(), handler);
+            }
+            if (!wait.timedOut() && !wait.outcome().delivered()) {
+                // A takeover expired it before any poll received it, so it never ran.
+                var changed = changed();
+                span.recordError(changed);
+                throw changed;
+            }
+            var unknown = new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
+            span.recordError(unknown);
+            throw unknown;
         }
-        String requestId = UUID.randomUUID().toString();
-        requests.enqueue(placement, requestId, exchange, timeout.toMillis());
-        queued.run();
-        Wait wait = await(placement, requestId, timeout, negotiation, deadlineNanos, leased);
-        if (wait.document() != null) {
-            return response(request, new HarnessRequestStore.Reply(200,
-                    Map.of("content-type", "application/json"), wait.document()), handler);
+    }
+
+    static List<String> routeTemplates() {
+        return ROUTE_TEMPLATES.stream().map(RouteTemplate::route).toList();
+    }
+
+    static String canonicalHarnessRoute(String rawPath) {
+        if (rawPath == null || rawPath.isEmpty()) {
+            return "";
         }
-        if (wait.outcome().state() == HarnessRequestStore.State.ANSWERED) {
-            return response(request, wait.outcome().reply(), handler);
+        String path = rawPath.length() > 1 && rawPath.endsWith("/")
+                ? rawPath.substring(0, rawPath.length() - 1) : rawPath;
+        String[] segments = path.split("/", -1);
+        for (RouteTemplate template : ROUTE_TEMPLATES) {
+            if (template.matches(segments)) {
+                return template.route();
+            }
         }
-        if (!wait.timedOut() && !wait.outcome().delivered()) {
-            // A takeover expired it before any poll received it, so it never ran.
-            throw changed();
+        return SESSION_PATH.matcher(path).matches() ? "/session/:id/*" : "/*";
+    }
+
+    private record RouteTemplate(String route, String[] segments) {
+        private static RouteTemplate of(String route) {
+            return new RouteTemplate(route, route.split("/", -1));
         }
-        throw new HttpTimeoutException("The holder answered no reply; its outcome is unknown");
+
+        private boolean matches(String[] actual) {
+            if (actual.length != segments.length) {
+                return false;
+            }
+            for (int i = 0; i < segments.length; i++) {
+                String expected = segments[i];
+                if (expected.startsWith(":")) {
+                    if (actual[i].isEmpty()) {
+                        return false;
+                    }
+                } else if (!expected.equals(actual[i])) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     /** {@code document}: the holder's polled capabilities, which answered a negotiation instead of the item. */

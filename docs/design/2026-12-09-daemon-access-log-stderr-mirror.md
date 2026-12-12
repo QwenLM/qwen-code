@@ -9,25 +9,25 @@
 
 ## Problem
 
-The access-log middleware emits one `request completed` record per HTTP request: INFO below status 400, WARN at or above it. `DaemonLogger`'s tee mirrors every `info` / `warn` / `error` record to stderr unconditionally, in every log mode.
+The access-log middleware emits one `request completed` record per HTTP request that is not excluded or aggregated: INFO below status 400, WARN at or above it. (`304` revalidations were later moved to a periodic summary — see [Access-Log 304 Poll Aggregation](2026-12-09-access-log-304-aggregation.md).) `DaemonLogger`'s tee mirrors every `info` / `warn` / `error` record to stderr unconditionally, in every log mode.
 
 The rotating file sink is bounded (10 MiB active, four archives). An external supervisor capture is not: `launchd`, `systemd`, or a shell redirection such as `qwen serve > ~/qwen-serve.log 2>&1` appends forever. On a live v0.29.7 daemon with eight registered workspaces and an open Web Shell client, that capture reached 442.3 MB, dominated by routine INFO access records.
 
-Idle polling stays below the access-log token bucket (burst 60, refill 2 records/second), so the bucket does not collapse it: roughly ten `304` responses every 10 seconds plus 5-second status polls each produce an individual record, and each record is mirrored.
+Before the follow-up aggregation, idle polling stayed below the access-log token bucket (burst 60, refill 2 records/second), so the bucket did not collapse it: roughly ten `304` responses every 10 seconds plus 5-second status polls each produced an individual record, and each record was mirrored. The aggregation design linked above supersedes that per-request `304` behavior.
 
 ## Decision
 
 The daemon logger owns the stderr mirror policy. A routine access record is file-only while the stable file sink is healthy and still accepting file records. The emitter opts in explicitly with `info(message, ctx, { accessLog: true })`; the policy reads that flag, not the message text, so an unrelated caller that logs the same words keeps its stderr copy. The file record itself is unchanged.
 
-| Record                                           | Logger state                         | stderr | file |
-| ------------------------------------------------ | ------------------------------------ | ------ | ---- |
-| INFO `request completed`                         | `stable`, health `ok`, accepting     | no     | yes  |
-| INFO `request completed`                         | `stable`, health `degraded`          | yes    | yes  |
-| INFO `request completed`                         | `stable`, after `close()`            | yes    | no   |
-| INFO `request completed`                         | `fallback`                           | yes    | yes  |
-| INFO `request completed`                         | `stderr-only` (opt-out or init fail) | yes    | no   |
-| WARN / ERROR `request completed` (status >= 400) | any                                  | yes    | yes  |
-| Any other INFO / WARN / ERROR record             | any                                  | yes    | yes  |
+| Record                                               | Logger state                         | stderr | file |
+| ---------------------------------------------------- | ------------------------------------ | ------ | ---- |
+| INFO `request completed` / `access polls aggregated` | `stable`, health `ok`, accepting     | no     | yes  |
+| INFO `request completed` / `access polls aggregated` | `stable`, health `degraded`          | yes    | yes  |
+| INFO `request completed` / `access polls aggregated` | `stable`, after `close()`            | yes    | no   |
+| INFO `request completed` / `access polls aggregated` | `fallback`                           | yes    | yes  |
+| INFO `request completed` / `access polls aggregated` | `stderr-only` (opt-out or init fail) | yes    | no   |
+| WARN / ERROR `request completed` (status >= 400)     | any                                  | yes    | yes  |
+| Any other INFO / WARN / ERROR record                 | any                                  | yes    | yes  |
 
 "Health `ok`" is the public `getStatus().health`, i.e. no logger issue at all (`init_failed`, `rotation_failed`, `retention_failed`, `queue_overflow`, `write_failed`, `lease_compromised`). An unrelated boot retention failure therefore keeps mirroring. That is deliberate: any doubt about the file copy restores the stderr copy, so the policy does not hide a loss the daemon can observe.
 
@@ -37,14 +37,14 @@ Health at emit time is not the whole guarantee. The file copy is submitted after
 
 The opt-in is an optional third argument on `info`, so `warn`, `error`, `raw`, and every existing call site keep their signatures, and a caller that does not pass it is unaffected. Because only `info` accepts it, a WARN or ERROR record cannot be suppressed at all — that guarantee is structural rather than another policy term. An earlier revision keyed the policy on the shared message literal instead; that made any `info('request completed', …)` file-only regardless of emitter, which is invisible to the next author. The flag costs one optional parameter and removes that coupling. It also made an explicit `level !== 'INFO'` term redundant — no call path can carry the flag on a non-INFO record — so that term was removed rather than left as an untestable guard.
 
-This narrows the "daemon log is additive, never substitutive" rule from the [original daemon logger design](2026-05-26-daemon-logger-design.md) for exactly one record class. Every other stderr write is preserved.
+This narrows the "daemon log is additive, never substitutive" rule from the [original daemon logger design](2026-05-26-daemon-logger-design.md) for exactly two opted-in access INFO record classes: per-request `request completed` and aggregate `access polls aggregated`. Every other stderr write is preserved.
 
 ## Scope boundaries
 
 - No change to the access-log token bucket, its exclusions (`GET /health`, `POST */heartbeat`, successful `GET */events`), the five suppression counters, or the WARN `access logs suppressed` summary.
 - No change to file format, record truncation, rotation, retention, leases, or the daemon status payload.
 - No new environment variable, setting, or CLI flag. `QWEN_DAEMON_LOG_FILE=0|false|off|no` still selects `stderr-only`, where every access record keeps its stderr copy.
-- Issue part 2 (omit or aggregate steady-state `304` records) is **not** implemented. Triage guidance on the issue keeps it out of this change: the bucket already collapses bursts, the rotating file is capped, and a `304` is the signal that a client polls correctly. A longer poll interval or an explicit per-route/status mute is a better follow-up lever.
+- Issue part 2 (omit or aggregate steady-state `304` records) was out of scope here and shipped separately as [Access-Log 304 Poll Aggregation](2026-12-09-access-log-304-aggregation.md). Dropping `304` outright was rejected during triage because it is the signal that a client polls correctly; the follow-up aggregates instead.
 
 ## Constraints and risks
 

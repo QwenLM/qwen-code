@@ -15,8 +15,6 @@ export const legacyCoreBarrelImports = [
   'packages/cli/src/acp-integration/session/Session.ts',
   'packages/cli/src/acp-integration/skill-management.ts',
   'packages/cli/src/commands/channel/daemon-worker.ts',
-  'packages/cli/src/commands/channel/pidfile.ts',
-  'packages/cli/src/commands/channel/runtime.ts',
   'packages/cli/src/commands/channel/start.ts',
   'packages/cli/src/commands/channel/stop.ts',
   'packages/cli/src/commands/extensions/enable.ts',

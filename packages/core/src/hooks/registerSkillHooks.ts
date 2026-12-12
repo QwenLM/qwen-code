@@ -13,6 +13,7 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { hookIfProblem } from './hook-if-condition.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import type { SkillHooksSettings, SkillConfig } from '../skills/types.js';
 import {
@@ -104,6 +105,17 @@ export function registerSkillHooks(
           hookConfig,
           { skillRoot: skill.skillRoot, trustGated: skill.level === 'project' },
         );
+
+        const ifProblem = hookIfProblem(hookConfig.if, eventName);
+        if (ifProblem === 'invalid') {
+          debugLogger.warn(
+            `${eventName} hook from skill '${skill.name}' has an "if" that is not a permission rule such as "Bash(git *)"; ignored.`,
+          );
+        } else if (ifProblem === 'event') {
+          debugLogger.warn(
+            `${eventName} hook from skill '${skill.name}' sets "if", which is only evaluated on tool events; this hook never runs.`,
+          );
+        }
 
         registeredCount++;
         debugLogger.debug(

@@ -7,7 +7,7 @@
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as undiciLoader from '../utils/load-undici.js';
+import * as undiciLoader from '@qwen-code/serve/support/utils/load-undici.js';
 import {
   DaemonLinkError,
   resolveLinkedWorkspace,

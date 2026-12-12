@@ -1644,6 +1644,50 @@ describe.skipIf(!hasRealBinary)(
             ]),
         },
         {
+          name: 'invalid UTF-8 bytes buried past 32 KiB inside systemPayload',
+          build: (id) => {
+            const prefix = `{"uuid":"u2","parentUuid":"u1","sessionId":"${id}","cwd":${JSON.stringify(cwd)},"timestamp":"${STAMP}","version":"0.29.5","type":"system","subtype":"attribution_snapshot","systemPayload":{"blob":"${'a'.repeat(40 * 1024)}`;
+            return Buffer.concat([
+              Buffer.from(baseRecord(id) + '\n' + prefix),
+              Buffer.from([0xed, 0xa0, 0x80]),
+              Buffer.from('"}}\n'),
+            ]);
+          },
+        },
+        {
+          name: 'overlong UTF-8 bytes buried past 32 KiB inside systemPayload',
+          build: (id) => {
+            const prefix = `{"uuid":"u2","parentUuid":"u1","sessionId":"${id}","cwd":${JSON.stringify(cwd)},"timestamp":"${STAMP}","version":"0.29.5","type":"system","subtype":"attribution_snapshot","systemPayload":{"blob":"${'a'.repeat(40 * 1024)}`;
+            return Buffer.concat([
+              Buffer.from(baseRecord(id) + '\n' + prefix),
+              Buffer.from([0xc0, 0x80]),
+              Buffer.from('"}}\n'),
+            ]);
+          },
+        },
+        {
+          name: '3-byte overlong UTF-8 bytes buried past 32 KiB inside systemPayload',
+          build: (id) => {
+            const prefix = `{"uuid":"u2","parentUuid":"u1","sessionId":"${id}","cwd":${JSON.stringify(cwd)},"timestamp":"${STAMP}","version":"0.29.5","type":"system","subtype":"attribution_snapshot","systemPayload":{"blob":"${'a'.repeat(40 * 1024)}`;
+            return Buffer.concat([
+              Buffer.from(baseRecord(id) + '\n' + prefix),
+              Buffer.from([0xe0, 0x9f, 0x80]),
+              Buffer.from('"}}\n'),
+            ]);
+          },
+        },
+        {
+          name: 'form-feed control whitespace before JSON object',
+          build: (id) => Buffer.from(`\x0c${baseRecord(id)}\n`),
+        },
+        {
+          name: 'deep nesting (>256) inside systemPayload',
+          build: (id) =>
+            Buffer.from(
+              `${baseRecord(id)}\n{"uuid":"u2","parentUuid":"u1","sessionId":"${id}","cwd":${JSON.stringify(cwd)},"timestamp":"${STAMP}","version":"0.29.5","type":"system","subtype":"attribution_snapshot","systemPayload":${'['.repeat(257)}1${']'.repeat(257)}}\n`,
+            ),
+        },
+        {
           name: 'bare CR inside artifact record JSON',
           build: (id) => {
             const art = JSON.stringify(
@@ -1892,6 +1936,49 @@ describe.skipIf(!hasRealBinary)(
       expect(lineOutcome.ok).toBe(false);
       if (!lineOutcome.ok) {
         expect(lineOutcome.dimension).toBe('line');
+      }
+
+      // 1b. Cross-64 KiB (within 256 KiB read buffer) newline-terminated line_too_large:
+      // Rust must report the exact 64 KiB boundary (131072) matching Node createReadStream,
+      // not the full physical line length (~184 KiB).
+      const cross64kId = randomUUID();
+      const cross64kFile = path.join(chatsDir, `${cross64kId}.jsonl`);
+      await fs.writeFile(
+        cross64kFile,
+        JSON.stringify({
+          uuid: 'u1',
+          parentUuid: null,
+          sessionId: cross64kId,
+          cwd,
+          timestamp: STAMP,
+          version: '0.29.5',
+          type: 'tool_result',
+          message: { role: 'user', parts: [{ text: 'g'.repeat(180 * 1024) }] },
+        }) + '\n',
+      );
+      setSessionTranscriptMaxLineBytesForTest(100 * 1024);
+      const cross64kStat = await fs.lstat(cross64kFile);
+      const rawCross64k = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: cross64kFile,
+            filePath: cross64kFile,
+            expectedSessionId: cross64kId,
+            expectedSize: cross64kStat.size,
+          },
+        ],
+        { maxLineBytes: 100 * 1024 },
+      );
+      expect(rawCross64k?.get(cross64kFile)).toEqual({
+        key: cross64kFile,
+        status: 'line_too_large',
+        measuredBytes: 128 * 1024,
+      });
+      const cross64kOutcome = await assertSingleParity(cross64kId);
+      expect(cross64kOutcome.ok).toBe(false);
+      if (!cross64kOutcome.ok) {
+        expect(cross64kOutcome.dimension).toBe('line');
+        expect(cross64kOutcome.measuredBytes).toBe(128 * 1024);
       }
       setSessionTranscriptMaxLineBytesForTest(undefined);
 
@@ -2350,6 +2437,206 @@ describe.skipIf(!hasRealBinary)(
         snapshot: undefined,
       });
       expect(rustMap.get(ids[8]!)?.status).toBe('error');
+    });
+
+    it('canonicalizes a duplicate conversation UUID to its first occurrence on both tracks', async () => {
+      const id = randomUUID();
+      const common = {
+        sessionId: id,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+      };
+      // `v` appears twice. JS keeps the first entry in its byUuid map while the leaf
+      // advances to the last conversation record, so the active chain is w -> v(first)
+      // and `u1` stays inactive. The artifact hanging off `u1` must therefore be dropped
+      // and only the artifact on the active leaf survives. Without the adjacency guard
+      // Rust would walk onto the later duplicate `v`, activate `u1`, and keep both.
+      const records = [
+        { ...common, uuid: 'v', parentUuid: null, type: 'user' },
+        { ...common, uuid: 'u1', parentUuid: 'v', type: 'assistant' },
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-abandoned',
+          parentUuid: 'u1',
+          sequence: 1,
+          workspacePath: 'abandoned.md',
+        }),
+        { ...common, uuid: 'v', parentUuid: 'u1', type: 'assistant' },
+        { ...common, uuid: 'w', parentUuid: 'v', type: 'assistant' },
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-active',
+          parentUuid: 'w',
+          sequence: 2,
+          workspacePath: 'active.md',
+        }),
+      ];
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      await fs.writeFile(
+        filePath,
+        records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      );
+
+      // assertSingleParity alone cannot enforce the cross-track claim here: a
+      // Rust `fallback` has no branch in the dual-track switch and is answered
+      // by JS, so the comparison would degenerate to JS-vs-JS. Pin the native
+      // status for this exact fixture as well.
+      const st = await fs.lstat(filePath);
+      const raw = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+            expectedDev: st.dev,
+            expectedIno: st.ino,
+          },
+        ],
+        { threads: 1 },
+      );
+      expect(raw?.get(filePath)?.status).toBe('ok');
+
+      const outcome = await assertSingleParity(id);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        const snap = outcome.value as {
+          artifacts: Array<{ workspacePath?: string }>;
+        };
+        expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([
+          'active.md',
+        ]);
+      }
+    });
+
+    it('canonicalizes a duplicate UUID that is itself the leaf, on both tracks', async () => {
+      const id = randomUUID();
+      const common = {
+        sessionId: id,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+      };
+      // The previous fixture's leaf `w` is unique, so canonicalising the leaf and
+      // taking leaf_idx are the same value there and it cannot tell them apart.
+      // Here the leaf itself repeats `v`: canonicalising walks only the first `v`,
+      // leaving `x` inactive and its artifact unselected, while taking leaf_idx
+      // walks v(dup) -> x -> v(first) and wrongly selects it.
+      const records = [
+        { ...common, uuid: 'v', parentUuid: null, type: 'user' },
+        { ...common, uuid: 'x', parentUuid: 'v', type: 'assistant' },
+        makeArtifactEventRecord(id, cwd, {
+          uuid: 'art-off-x',
+          parentUuid: 'x',
+          sequence: 1,
+          workspacePath: 'off-inactive.md',
+        }),
+        { ...common, uuid: 'v', parentUuid: 'x', type: 'assistant' },
+      ];
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      await fs.writeFile(
+        filePath,
+        records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      );
+
+      const st = await fs.lstat(filePath);
+      const raw = await scanSessionArtifactsBatchWithRust(
+        [
+          {
+            key: filePath,
+            filePath,
+            expectedSessionId: id,
+            expectedSize: st.size,
+            expectedDev: st.dev,
+            expectedIno: st.ino,
+          },
+        ],
+        { threads: 1 },
+      );
+      expect(raw?.get(filePath)?.status).toBe('ok');
+
+      const outcome = await assertSingleParity(id);
+      expect(outcome.ok).toBe(true);
+      if (outcome.ok) {
+        const snap = outcome.value as {
+          artifacts: Array<{ workspacePath?: string }>;
+        };
+        expect(snap.artifacts.map((a) => a.workspacePath)).toEqual([]);
+      }
+    });
+
+    it('reuses one batch worker scratch across files without gluing an unterminated tail into the next file', async () => {
+      const record = (id: string, uuid: string, parentUuid: string | null) =>
+        JSON.stringify({
+          uuid,
+          parentUuid,
+          sessionId: id,
+          cwd,
+          timestamp: STAMP,
+          version: '0.29.5',
+          type: 'user',
+        });
+
+      // Both files end with a complete-but-unterminated record, so whichever one the
+      // single worker scans second is the one that must not inherit the first one's
+      // `pending` tail. The invariant therefore does not depend on the batch's scheduling
+      // order: flipping the largest-first sort still exercises `reset_for_next_file`.
+      const tailId = randomUUID();
+      const tailFile = path.join(chatsDir, `${tailId}.jsonl`);
+      const tailPadding = JSON.stringify({
+        uuid: 'pad',
+        parentUuid: null,
+        sessionId: tailId,
+        cwd,
+        timestamp: STAMP,
+        version: '0.29.5',
+        type: 'tool_result',
+        message: { role: 'user', parts: [{ text: 'p'.repeat(4096) }] },
+      });
+      await fs.writeFile(
+        tailFile,
+        `${tailPadding}\n${record(tailId, 'u1', 'pad')}`,
+      );
+
+      const cleanId = randomUUID();
+      const cleanFile = path.join(chatsDir, `${cleanId}.jsonl`);
+      await fs.writeFile(
+        cleanFile,
+        `${record(cleanId, 'u1', null)}\n${record(cleanId, 'u2', 'u1')}`,
+      );
+
+      const targets = [];
+      for (const [id, filePath] of [
+        [tailId, tailFile],
+        [cleanId, cleanFile],
+      ] as const) {
+        const st = await fs.lstat(filePath);
+        targets.push({
+          key: filePath,
+          filePath,
+          expectedSessionId: id,
+          expectedSize: st.size,
+          expectedDev: st.dev,
+          expectedIno: st.ino,
+        });
+      }
+      const raw = await scanSessionArtifactsBatchWithRust(targets, {
+        threads: 1,
+      });
+      expect(raw?.get(tailFile)?.status).toBe('ok');
+      expect(raw?.get(cleanFile)?.status).toBe('ok');
+      expect(raw?.get(tailFile)).toMatchObject({
+        artifactParentUuid: 'u1',
+        artifactRecords: [],
+      });
+      expect(raw?.get(cleanFile)).toMatchObject({
+        artifactParentUuid: 'u2',
+        artifactRecords: [],
+      });
+
+      for (const id of [tailId, cleanId]) {
+        const outcome = await assertSingleParity(id);
+        expect(outcome.ok).toBe(true);
+      }
     });
 
     it('rejects oversized single-session files via SessionTranscriptTooLargeError without invoking Rust', async () => {
