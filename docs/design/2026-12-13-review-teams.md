@@ -1,0 +1,73 @@
+# Team approvals for sensitive changes
+
+[English](2026-12-13-review-teams.md) | [简体中文](2026-12-13-review-teams.zh-CN.md)
+
+## Trust and rollout
+
+The required `Approval gate` currently accepts a writer after author and bot
+exclusions. A machine account can have a human-looking login. Maintainers must
+first curate two human-only organization teams, including any nested teams.
+Keep service accounts out of both. Neither the PR branch nor its author can
+supply the policy or the team rosters. The trusted workflow checks out the
+default branch, reads repository variables, and uses the existing `CI_BOT_PAT`
+only for read access to collaborator permissions and team members. The workflow
+token still reads pull requests and posts commit statuses.
+
+Leave `APPROVAL_GATE_TEAMS` unset to retain the current gate. Before enabling it,
+verify that the token can list active members of both teams in the repository
+owner's organization. Membership may require organization Members read access.
+Set this repository variable to a JSON object with two distinct team slugs,
+`{"reviewers":"<reviewer-team>","maintainers":"<maintainer-team>"}`, replacing
+both placeholders. Review the membership with the maintainers first. No team is
+inferred from a login, repository role or PR-supplied data.
+
+## Policy and failures
+
+A current writer on either team can approve ordinary changes. Only a writer on
+the maintainer team can approve a PR with any of these conditions:
+
+- Either side of a rename, addition, deletion or edit touches
+  `.github/workflows/` (including releases and security checks), `.github/scripts/`,
+  `.github/actions/`, `.github/CODEOWNERS` or `packages/core/src/`.
+- More than 500 production lines changed, counting additions and deletions.
+  Exclude documentation, tests, generated files and schemas. For a rename,
+  count the change if either path is production. Unknown counts escalate.
+- An unresolved review thread begins with the configured review bot's
+  `**[Critical]**` comment, even on an outdated line. A quoted marker from a
+  contributor cannot escalate a PR. The bot is `REVIEW_BOT_LOGIN`, defaulting
+  to `qwen-code-review-bot`.
+
+Both tiers require one approval. Existing author, bot, dismissal, write-access,
+signal-workflow, file-list completeness and no-op sync checks still apply.
+Recheck eligibility separately for every open PR sharing the commit. The gate
+posts pending before reading policy data. Invalid configuration, unreadable
+teams and incomplete review evidence cannot grant approval. Merge groups keep
+the existing PR-stage prerequisite.
+
+Changes to a team, configuration or thread resolution alone do not emit a
+decisive review signal. Re-evaluate affected open PRs using the existing
+`Approval gate` dispatch on the default branch after these changes. Do the
+same for comment-only findings. To roll back, remove the variable and
+re-evaluate open PRs. No permission or ruleset change is part of this rollout.
+
+## Audit and acceptance
+
+Run this read-only audit privately. The first command summarizes direct
+collaborators who can push. The second identifies the merge actors in a sample
+of recently updated merged PRs. Check direct and inherited grants separately.
+Review service duties and release access with the owners before considering
+any role change. A missing merge in a short sample does not establish that
+write access is unnecessary.
+
+```bash
+gh api 'repos/QwenLM/qwen-code/collaborators?affiliation=direct&per_page=100' --paginate --slurp |
+  jq 'add | map(select(.permissions.push)) | group_by(.role_name) | map({role: .[0].role_name, count: length})'
+gh api graphql -f query='query { repository(owner:"QwenLM",name:"qwen-code") { pullRequests(states:MERGED,first:100,orderBy:{field:UPDATED_AT,direction:DESC}) { nodes { mergedBy { login } } } } }' \
+  --jq '[.data.repository.pullRequests.nodes[].mergedBy.login | select(. != null)] | unique'
+```
+
+Before rollout, use the gate fixtures to check the 500/501 boundary, renamed
+sensitive paths, unresolved and resolved bot findings, preserved approvals,
+team omissions and lookup failures. During rollout, dispatch on low-risk and
+sensitive examples and confirm that one ordinary team approval passes only
+the former. Confirm both pass with a maintainer approval.

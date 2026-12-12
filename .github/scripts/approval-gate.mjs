@@ -2,7 +2,7 @@
 // Posts the `Approval gate` commit status on a PR's head commit (or on a
 // merge_group commit, whose PRs already passed this gate before enqueueing).
 // Requires at least one current-head approval from a write-access reviewer who
-// is not an excluded bot (`qwen-*-bot` machine users or GitHub Bot accounts).
+// is not an excluded bot. Configured review teams further restrict eligibility.
 //
 // Usage: approval-gate.mjs <owner/repo> [pr-number]
 // When pr-number is omitted, resolves the event from workflow env vars
@@ -224,13 +224,13 @@ export function canonicalDiffHash(diffText, expectedFileCount) {
   return createHash('sha256').update(normalizedLines.join('\n')).digest('hex');
 }
 
-export function evaluate(logins, { preserved = false } = {}) {
+export function evaluate(logins, { preserved = false, tier = 'non-bot' } = {}) {
   const count = logins.length;
   const ok = count >= REQUIRED_APPROVALS;
   const suffix = ok && preserved ? ' (preserved across no-op sync)' : '';
   return {
     ok,
-    summary: `${count}/${REQUIRED_APPROVALS} non-bot approvals${suffix}`,
+    summary: `${count}/${REQUIRED_APPROVALS} ${tier} approvals${suffix}`,
   };
 }
 
@@ -483,10 +483,139 @@ export function runMergeGroup({
   return { skipped: false, state: 'success', description, headSha };
 }
 
+const SENSITIVE_PATH =
+  /^(?:\.github\/(?:workflows\/|scripts\/|actions\/|CODEOWNERS$)|packages\/core\/src\/)/;
+const NON_PRODUCTION =
+  /^(?:docs\/)|(?:^|\/)(?:__tests__|tests|generated)\/|\.(?:md|mdx|(?:test|spec|generated)\.[cm]?[jt]sx?|schema\.(?:ts|json))$/;
+
+export function needsMaintainer(files) {
+  let lines = 0;
+  for (const { filename, previous_filename, changes } of files) {
+    const paths = previous_filename
+      ? [filename, previous_filename]
+      : [filename];
+    if (paths.some((path) => !path || SENSITIVE_PATH.test(path))) return true;
+    if (paths.every((path) => NON_PRODUCTION.test(path))) continue;
+    if (!Number.isSafeInteger(changes) || changes < 0) return true;
+    lines += changes;
+    if (lines > 500) return true;
+  }
+  return false;
+}
+
+function readTeams({ repo, config, permissionToken, reviewBot, gh, sleep }) {
+  const { reviewers, maintainers } = JSON.parse(config);
+  if (
+    ![reviewers, maintainers].every(
+      (slug) => typeof slug === 'string' && /^[a-z0-9][a-z0-9_-]*$/.test(slug),
+    ) ||
+    reviewers === maintainers
+  ) {
+    throw new Error('APPROVAL_GATE_TEAMS requires two distinct team slugs');
+  }
+  const [owner] = repo.split('/');
+  const members = (slug) => {
+    const pages = JSON.parse(
+      retryTransient(
+        () =>
+          gh(
+            [
+              'api',
+              '--paginate',
+              '--slurp',
+              `orgs/${owner}/teams/${slug}/members?per_page=100`,
+            ],
+            permissionToken,
+          ),
+        { sleep },
+      ),
+    );
+    const logins = new Set(
+      pages
+        .flat()
+        .filter((user) => user.type === 'User' && !isExcludedBot(user))
+        .map((user) => user.login.toLowerCase()),
+    );
+    logins.delete(reviewBot);
+    if (!logins.size) throw new Error('Approval team has no eligible members');
+    return logins;
+  };
+  return {
+    reviewers: members(reviewers),
+    maintainers: members(maintainers),
+    reviewBot,
+  };
+}
+
+function hasOpenCritical({ repo, pr, headSha, reviewBot, gh, sleep }) {
+  const [owner, name] = repo.split('/');
+  const pages = JSON.parse(
+    retryTransient(
+      () =>
+        gh([
+          'api',
+          'graphql',
+          '--paginate',
+          '--slurp',
+          '-f',
+          `owner=${owner}`,
+          '-f',
+          `name=${name}`,
+          '-F',
+          `number=${pr}`,
+          '-f',
+          `query=query($owner: String!, $name: String!, $number: Int!, $endCursor: String) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              headRefOid
+              reviewThreads(first: 100, after: $endCursor) {
+                totalCount
+                pageInfo { hasNextPage endCursor }
+                nodes { isResolved comments(first: 1) { nodes { author { login } body } } }
+              }
+            }
+          }
+        }`,
+        ]),
+      { sleep },
+    ),
+  );
+  let seen = 0;
+  let expected;
+  for (const page of pages) {
+    const pull = page.data.repository.pullRequest;
+    const { nodes, totalCount } = pull.reviewThreads;
+    expected ??= totalCount;
+    if (
+      page.errors?.length ||
+      pull.headRefOid !== headSha ||
+      expected !== totalCount
+    ) {
+      throw new Error('Review thread snapshot changed');
+    }
+    for (const thread of nodes) {
+      seen++;
+      if (thread.isResolved === true) continue;
+      const root = thread.comments.nodes[0];
+      if (typeof root?.body !== 'string')
+        throw new Error('Missing thread root');
+      if (
+        root.body.trimStart().startsWith('**[Critical]**') &&
+        (!root.author || root.author.login.toLowerCase() === reviewBot)
+      )
+        return true;
+    }
+  }
+  if (seen !== expected) throw new Error('Incomplete review thread listing');
+  return false;
+}
+
 export function runGate({
   repo,
   pr,
   eventHeadSha = '',
+  teamConfig = '',
+  reviewBot = 'qwen-code-review-bot',
   permissionToken = process.env.PERMISSION_TOKEN,
   gh = defaultGh,
   sleep = defaultSleep,
@@ -549,11 +678,23 @@ export function runGate({
     );
   }
 
+  // Read the trusted rosters once, after replacing any stale green status.
+  const teams = teamConfig
+    ? readTeams({
+        repo,
+        config: teamConfig,
+        permissionToken,
+        reviewBot: reviewBot.toLowerCase(),
+        gh,
+        sleep,
+      })
+    : null;
   const evaluatePr = (number, current) =>
     evaluatePull({
       repo,
       pr: number,
       pull: current,
+      teams,
       permissionToken,
       gh,
       sleep,
@@ -614,7 +755,7 @@ export function runGate({
   return { skipped: false, headSha, ...verdict };
 }
 
-function evaluatePull({ repo, pr, pull, permissionToken, gh, sleep }) {
+function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
   const headSha = pull.head.sha;
   const files = JSON.parse(
     retryTransient(
@@ -633,7 +774,7 @@ function evaluatePull({ repo, pr, pull, permissionToken, gh, sleep }) {
   const listingIncomplete = files.length !== pull.changed_files;
   const blocked = touchesSignal || listingIncomplete;
 
-  const reviews = JSON.parse(
+  let reviews = JSON.parse(
     retryTransient(
       () =>
         gh([
@@ -645,6 +786,29 @@ function evaluatePull({ repo, pr, pull, permissionToken, gh, sleep }) {
       { sleep },
     ),
   ).flat();
+  let tier;
+  if (teams && !blocked) {
+    const restricted =
+      needsMaintainer(files) ||
+      (reviews.some((r) => r.state === 'APPROVED') &&
+        hasOpenCritical({
+          repo,
+          pr,
+          headSha,
+          reviewBot: teams.reviewBot,
+          gh,
+          sleep,
+        }));
+    tier = restricted ? 'maintainer team' : 'review team';
+    // Filter the full history before either current or preserved approvals.
+    reviews = reviews.filter(({ user }) => {
+      const login = user?.login?.toLowerCase();
+      return (
+        teams.maintainers.has(login) ||
+        (!restricted && teams.reviewers.has(login))
+      );
+    });
+  }
   const candidates = approvers(reviews, headSha, pull.user?.login ?? '');
   const countedCurrent = candidates.filter((login) =>
     WRITE_PERMISSIONS.has(
@@ -666,6 +830,7 @@ function evaluatePull({ repo, pr, pull, permissionToken, gh, sleep }) {
   const counted = [...countedCurrent, ...preserved];
 
   const { ok, summary } = evaluate(counted, {
+    tier,
     preserved:
       preserved.length > 0 && countedCurrent.length < REQUIRED_APPROVALS,
   });
@@ -692,7 +857,13 @@ function main() {
     signalTitle: process.env.SIGNAL_TITLE,
     workflowRunPr: process.env.EVENT_WORKFLOW_RUN_PR,
   });
-  runGate({ repo, pr, eventHeadSha: process.env.EVENT_HEAD_SHA });
+  runGate({
+    repo,
+    pr,
+    eventHeadSha: process.env.EVENT_HEAD_SHA,
+    teamConfig: process.env.APPROVAL_GATE_TEAMS,
+    reviewBot: process.env.REVIEW_BOT_LOGIN || 'qwen-code-review-bot',
+  });
 }
 
 if (

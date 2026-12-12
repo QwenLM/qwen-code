@@ -22,6 +22,7 @@ import {
   defaultGh,
   evaluate,
   isExcludedBot,
+  needsMaintainer,
   parseSignalTitle,
   preservedApprovers,
   readPermission,
@@ -454,6 +455,56 @@ function openHeads(...numbers) {
   );
 }
 
+function withTeams(
+  fixture,
+  {
+    teamConfig = '{"reviewers":"reviewers","maintainers":"owners"}',
+    threads = [],
+    threadCount = threads.length,
+    failTeams = false,
+  } = {},
+) {
+  return runGate({
+    repo: 'QwenLM/qwen-code',
+    pr: '123',
+    permissionToken: 'pat',
+    teamConfig,
+    reviewBot: 'automation',
+    sleep: () => {},
+    log: () => {},
+    gh(args, token) {
+      const path = args.find((arg) => arg.startsWith('orgs/QwenLM/teams/'));
+      if (path) {
+        assert.equal(token, 'pat');
+        assert.ok(args.includes('--paginate'));
+        if (failTeams) throw new Error('HTTP 403');
+        const users = path.includes('/owners/')
+          ? ['bob']
+          : ['automation', 'ALICE'];
+        return JSON.stringify(users.map((login) => [{ login, type: 'User' }]));
+      }
+      if (args.some((arg) => arg.includes('reviewThreads('))) {
+        assert.equal(token, undefined);
+        assert.ok(args.includes('--paginate'));
+        const pages = threads.length ? threads.map((thread) => [thread]) : [[]];
+        return JSON.stringify(
+          pages.map((nodes) => ({
+            data: {
+              repository: {
+                pullRequest: {
+                  headRefOid: HEAD,
+                  reviewThreads: { totalCount: threadCount, nodes },
+                },
+              },
+            },
+          })),
+        );
+      }
+      return fixture.gh(args, token);
+    },
+  });
+}
+
 describe('runGate', () => {
   function makeFixture({
     pullState = 'open',
@@ -590,6 +641,85 @@ describe('runGate', () => {
       getReviewsCalls: () => reviewsCalls,
     };
   }
+
+  it('escalates sensitive renames and more than 500 production lines', () => {
+    const files = [
+      { filename: 'src/feature.ts', changes: 500 },
+      { filename: 'src/feature.test.ts', changes: 600 },
+    ];
+    assert.equal(needsMaintainer(files), false);
+    assert.equal(
+      needsMaintainer([...files, { filename: 'src/a.ts', changes: 1 }]),
+      true,
+    );
+    assert.equal(needsMaintainer([{ filename: 'src/a.ts' }]), true);
+    assert.equal(
+      needsMaintainer([
+        {
+          filename: 'docs/example.md',
+          previous_filename: '.github/workflows/release.yml',
+          changes: 0,
+        },
+      ]),
+      true,
+    );
+  });
+
+  it('restricts both tiers to human writers on the configured teams', () => {
+    const gate = (login, filename, permission = 'write') =>
+      withTeams(
+        makeFixture({
+          files: [{ filename, changes: 1 }],
+          reviews: [review(login, 'APPROVED')],
+          permissions: { [login]: permission },
+        }),
+      );
+    assert.equal(gate('alice', 'src/helper.ts').state, 'success');
+    assert.equal(gate('alice', 'packages/core/src/helper.ts').state, 'pending');
+    assert.equal(
+      gate('bob', '.github/workflows/security-checks.yml').state,
+      'success',
+    );
+    assert.equal(gate('bob', 'src/helper.ts', 'read').state, 'pending');
+    assert.equal(gate('automation', 'src/helper.ts').state, 'pending');
+    assert.equal(gate('other-writer', 'src/helper.ts').state, 'pending');
+  });
+
+  it('escalates only open review bot Critical roots, including on later pages', () => {
+    const fx = makeFixture({
+      files: [{ filename: 'src/helper.ts', changes: 1 }],
+      reviews: [review('alice', 'APPROVED')],
+      permissions: { alice: 'write' },
+    });
+    const thread = (login, isResolved) => ({
+      isResolved,
+      comments: { nodes: [{ author: { login }, body: '**[Critical]** R1' }] },
+    });
+    const threads = [thread('someone', false), thread('automation', true)];
+    assert.equal(withTeams(fx, { threads }).state, 'success');
+    threads[1].isResolved = false;
+    assert.equal(
+      withTeams(fx, { threads }).description,
+      '0/1 maintainer team approvals',
+    );
+    assert.throws(
+      () => withTeams(fx, { threads: [], threadCount: 1 }),
+      /Incomplete/,
+    );
+    assert.equal(fx.statuses.at(-1).state, 'pending');
+  });
+
+  it('clears a prior approval before rejecting bad policy or unreadable rosters', () => {
+    const fx = makeFixture({
+      reviews: [review('bob', 'APPROVED')],
+      permissions: { bob: 'write' },
+    });
+    assert.equal(withTeams(fx).state, 'success');
+    assert.throws(() => withTeams(fx, { teamConfig: '{}' }), /team slugs/);
+    assert.equal(fx.statuses.at(-1).state, 'pending');
+    assert.throws(() => withTeams(fx, { failTeams: true }), /403/);
+    assert.equal(fx.statuses.at(-1).state, 'pending');
+  });
 
   it('posts one verdict for a shared head regardless of which PR triggers the gate', () => {
     const siblingReviews = [review('bob', 'DISMISSED')];
@@ -1416,6 +1546,11 @@ describe('workflow wiring', () => {
     assert.deepEqual(Object.keys(stepEnv).sort(), scriptEnvReads);
     assert.equal(stepEnv.GH_TOKEN, "'${{ github.token }}'");
     assert.equal(stepEnv.PERMISSION_TOKEN, "'${{ secrets.CI_BOT_PAT }}'");
+    assert.equal(
+      stepEnv.APPROVAL_GATE_TEAMS,
+      "'${{ vars.APPROVAL_GATE_TEAMS }}'",
+    );
+    assert.equal(stepEnv.REVIEW_BOT_LOGIN, "'${{ vars.REVIEW_BOT_LOGIN }}'");
     assert.equal(stepEnv.EVENT_NAME, "'${{ github.event_name }}'");
     assert.equal(stepEnv.EVENT_PR, "'${{ github.event.pull_request.number }}'");
     assert.equal(
@@ -1797,6 +1932,21 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     };
     return { gh, statuses, compareCalls, getEventCalls: () => eventCalls };
   }
+
+  it('cannot preserve a stale ordinary approval in the maintainer tier', () => {
+    const fx = makeSyncFixture({
+      files: [{ filename: 'packages/core/src/example.ts', changes: 1 }],
+      reviews: [
+        {
+          ...review('alice', 'APPROVED', OLD),
+          submitted_at: '2026-12-01T10:00:00Z',
+        },
+      ],
+      diffs: { [HEAD]: makeDiff(), [OLD]: makeDiff() },
+    });
+    assert.equal(withTeams(fx).state, 'pending');
+    assert.equal(fx.compareCalls.length, 0);
+  });
 
   it('preserves a write-access approval across a no-op main merge/rebase', () => {
     const fx = makeSyncFixture({
