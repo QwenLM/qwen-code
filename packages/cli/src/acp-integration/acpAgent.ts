@@ -253,6 +253,7 @@ import {
   ndJsonStream,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { createAcpOutput, emitAcpConfigWarnings } from './acp-output.js';
+import type { QwenHookConfig, QwenHookDefinition } from './hook-settings.js';
 import {
   ACP_EVENT_LOOP_STALL_RESTART_MS,
   CHANNEL_PROMPT_META_KEY,
@@ -1743,32 +1744,6 @@ type QwenMcpServerConfig = {
   extensionName?: string;
 };
 
-type QwenHookConfig = {
-  type: 'command' | 'http';
-  command?: string;
-  /** The settings read returns null for invalid configured args. */
-  args?: string[] | null;
-  invalidReason?: string;
-  url?: string;
-  headers?: Record<string, string>;
-  allowedEnvVars?: string[];
-  name?: string;
-  description?: string;
-  timeout?: number;
-  env?: Record<string, string>;
-  async?: boolean;
-  once?: boolean;
-  if?: string;
-  statusMessage?: string;
-  shell?: 'bash' | 'powershell';
-};
-
-type QwenHookDefinition = {
-  matcher?: string;
-  sequential?: boolean;
-  hooks: QwenHookConfig[];
-};
-
 const QWEN_CORE_SETTING_DEFINITIONS = {
   'model.name': { type: 'string' },
   fastModel: { type: 'string' },
@@ -2852,6 +2827,10 @@ function normalizeHookConfig(
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
   if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
+  const onFailure = input['onFailure'];
+  if (onFailure === 'continue' || onFailure === 'block') {
+    config.onFailure = onFailure;
+  }
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
