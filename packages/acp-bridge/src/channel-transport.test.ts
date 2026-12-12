@@ -105,7 +105,7 @@ describe('channel transport', () => {
     }
   });
 
-  it('forces a hanging teardown at the configured deadline and retains its failure', async () => {
+  it('forces a hanging teardown at the configured deadline and retries it on the next shutdown', async () => {
     vi.useFakeTimers();
     const handle = makeChannel();
     const cleanup = handle.channel.kill;
@@ -137,9 +137,13 @@ describe('channel transport', () => {
         timeoutMs: 40,
       });
       expect(killSync).toHaveBeenCalledOnce();
-      expect(bridge.shutdown()).toBe(shutdown);
+      // The failure is not cached: the next shutdown retries the teardown,
+      // and callers joining it share that attempt.
+      const retry = bridge.shutdown();
+      expect(bridge.shutdown()).toBe(retry);
+      expect(kill).toHaveBeenCalledTimes(2);
       release();
-      await expect(bridge.shutdown()).rejects.toBe(error);
+      await expect(retry).resolves.toBeUndefined();
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       release();
@@ -172,12 +176,16 @@ describe('channel transport', () => {
           .catch((reason: unknown) => reason);
         expect(kill).toHaveBeenCalledOnce();
         expect(killSync).toHaveBeenCalledOnce();
-        expect(error).toBeInstanceOf(AggregateError);
-        expect(error).toMatchObject({
+        const teardownFailure = {
           message: 'ACP channel teardown failed (bridge shutdown)',
           errors: [failure, forceFailure],
-        });
-        await expect(bridge.shutdown()).rejects.toBe(error);
+        };
+        expect(error).toBeInstanceOf(AggregateError);
+        expect(error).toMatchObject(teardownFailure);
+        // Both stages fail again, so the retried shutdown reports them again.
+        await expect(bridge.shutdown()).rejects.toMatchObject(teardownFailure);
+        expect(kill).toHaveBeenCalledTimes(2);
+        expect(killSync).toHaveBeenCalledTimes(2);
       } finally {
         await cleanup();
       }
