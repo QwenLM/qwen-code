@@ -431,6 +431,29 @@ describe('runMergeGroup', () => {
   });
 });
 
+const reconcileWorkflow = readFileSync(
+  join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
+  'utf8',
+);
+const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+const discover = new AsyncFunction(
+  'github',
+  'context',
+  reconcileWorkflow.split('script: |\n')[1].split('\n\n  reconcile:')[0],
+);
+
+function openHeads(...numbers) {
+  return JSON.stringify(
+    numbers.map((number) => ({
+      data: {
+        repository: {
+          pullRequests: { nodes: [{ number, headRefOid: HEAD }] },
+        },
+      },
+    })),
+  );
+}
+
 describe('runGate', () => {
   function makeFixture({
     pullState = 'open',
@@ -440,6 +463,7 @@ describe('runGate', () => {
     filePages,
     reviews = [],
     reviewPages,
+    siblingReviews,
     permissions = {},
     failOn = null,
     failPullTimes = 0,
@@ -459,7 +483,16 @@ describe('runGate', () => {
     let reviewsCalls = 0;
     const gh = (args, token) => {
       const endpoint = args.find((a) => a.startsWith('repos/'));
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
+      if (args[1] === 'graphql') {
+        assert.ok(args.includes('--paginate'));
+        return siblingReviews ? openHeads(123, 124) : openHeads(123);
+      }
+      if (
+        endpoint === 'repos/QwenLM/qwen-code/pulls/124/reviews?per_page=100'
+      ) {
+        return JSON.stringify([siblingReviews]);
+      }
+      if (/^repos\/QwenLM\/qwen-code\/pulls\/12[34]$/.test(endpoint)) {
         pullCalls += 1;
         if (pullCalls <= failPullTimes) {
           const err = new Error(
@@ -496,7 +529,11 @@ describe('runGate', () => {
         statusTokens.push(token);
         return '{}';
       }
-      if (endpoint === 'repos/QwenLM/qwen-code/pulls/123/files?per_page=100') {
+      if (
+        /^repos\/QwenLM\/qwen-code\/pulls\/12[34]\/files\?per_page=100$/.test(
+          endpoint,
+        )
+      ) {
         filesCalls += 1;
         if (filesCalls <= failFilesTimes) {
           throw new Error(`HTTP 502 on files attempt ${filesCalls}`);
@@ -537,6 +574,15 @@ describe('runGate', () => {
     return {
       gh,
       statuses,
+      run: (pr) =>
+        runGate({
+          repo: 'QwenLM/qwen-code',
+          pr,
+          permissionToken: 'pat',
+          gh,
+          log: () => {},
+          sleep: () => {},
+        }),
       permissionCalls,
       statusTokens,
       getPullCalls: () => pullCalls,
@@ -544,6 +590,72 @@ describe('runGate', () => {
       getReviewsCalls: () => reviewsCalls,
     };
   }
+
+  it('posts one verdict for a shared head regardless of which PR triggers the gate', () => {
+    const siblingReviews = [review('bob', 'DISMISSED')];
+    const { run, statuses } = makeFixture({
+      reviews: [review('alice', 'APPROVED')],
+      siblingReviews,
+      permissions: { alice: 'write', bob: 'write' },
+    });
+    run('124');
+    assert.equal(statuses.at(-1).state, 'pending');
+    run('123');
+    assert.equal(statuses.at(-1).state, 'pending');
+    assert.equal(statuses.at(-1).description, '#124: 0/1 non-bot approvals');
+    assert.ok(statuses.every((s) => s.state !== 'success'));
+    siblingReviews.push(review('bob', 'APPROVED'));
+    run('123');
+    assert.equal(statuses.at(-1).state, 'success');
+  });
+
+  it('recovers a held dismissal after a missed scan window and clears the prior success', async () => {
+    const reviews = [review('alice', 'APPROVED')];
+    const { run, statuses } = makeFixture({
+      reviews,
+      permissions: { alice: 'write' },
+    });
+    run('123');
+    assert.equal(statuses.at(-1).state, 'success');
+    const ago = (hours) => new Date(Date.now() - hours * 3600000).toISOString();
+    statuses[0].created_at = ago(6);
+    statuses[1].created_at = ago(5);
+    reviews[0].state = 'DISMISSED';
+    const dismissed = ago(3);
+    const github = {
+      rest: {
+        actions: {
+          listWorkflowRuns: async ({ workflow_id, status }) => {
+            assert.equal(workflow_id, 'approval-gate-reconcile.yml');
+            assert.equal(status, 'success');
+            return { data: { workflow_runs: [{ created_at: ago(4) }] } };
+          },
+        },
+        repos: {
+          listCommitStatusesForRef: async () => ({
+            data: [...statuses].reverse(),
+          }),
+        },
+      },
+      paginate: async (_, { created }) =>
+        created.slice(2) <= dismissed
+          ? [{ head_branch: 'fork', head_sha: HEAD, created_at: dismissed }]
+          : [],
+      graphql: async () => {
+        const pr = {
+          number: 123,
+          isCrossRepository: true,
+          headRefOid: HEAD,
+          reviews: { nodes: [] },
+          timelineItems: { nodes: [{ createdAt: dismissed }] },
+        };
+        return { repository: { pullRequests: { nodes: [pr] } } };
+      },
+    };
+    for (const { pr } of await discover(github, { repo: {} })) run(pr);
+    assert.equal(statuses.at(-1).state, 'pending');
+    assert.equal(statuses.at(-1).description, '0/1 non-bot approvals');
+  });
 
   it('rejects malformed repo arguments and invalid head SHAs', () => {
     assert.throws(
@@ -620,7 +732,7 @@ describe('runGate', () => {
         sha: HEAD,
         state: 'pending',
         context: CONTEXT,
-        description: 'Evaluating approvals',
+        description: 'Evaluating approvals for all PRs on this commit',
       },
       {
         sha: HEAD,
@@ -693,7 +805,7 @@ describe('runGate', () => {
         sha: HEAD,
         state: 'pending',
         context: CONTEXT,
-        description: 'Evaluating approvals',
+        description: 'Evaluating approvals for all PRs on this commit',
       },
     ]);
   });
@@ -799,7 +911,7 @@ describe('runGate', () => {
           sha: HEAD,
           state: 'pending',
           context: CONTEXT,
-          description: 'Evaluating approvals',
+          description: 'Evaluating approvals for all PRs on this commit',
         },
         {
           sha: HEAD,
@@ -931,7 +1043,9 @@ describe('CLI main() entrypoint', () => {
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({ args, token: process.env.GH_TOKEN }) + '\\n');
 const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
-if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
+if (args[1] === 'graphql') {
+  console.log(${JSON.stringify(openHeads(18877))});
+} else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877') {
   console.log(JSON.stringify({ state: 'open', head: { sha: ${JSON.stringify(HEAD)} }, user: { login: 'author' }, changed_files: 1 }));
 } else if (endpoint === 'repos/QwenLM/qwen-code/pulls/18877/files?per_page=100') {
   console.log(JSON.stringify([[{ filename: 'a.ts' }]]));
@@ -1060,21 +1174,13 @@ describe('workflow wiring', () => {
   const runsOnExpression = (yml) => /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
 
   it('recovers held fork approvals and revocations once per stale head', async () => {
-    const workflow = readFileSync(
-      join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
-      'utf8',
-    );
+    const workflow = reconcileWorkflow;
     assert.match(
       workflow,
       /uses: '\.\/\.github\/workflows\/approval-gate\.yml'/,
     );
     assert.match(workflow, /pr: '\$\{\{ matrix\.pr \}\}'/);
     assert.match(workflow, /head_sha: '\$\{\{ matrix\.sha \}\}'/);
-    const script = workflow
-      .split('script: |\n')[1]
-      .split('\n\n  reconcile:')[0];
-    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-    const discover = new AsyncFunction('github', 'context', script);
     const run = {
       head_branch: 'fix/omni',
       head_sha: HEAD,
@@ -1089,7 +1195,7 @@ describe('workflow wiring', () => {
     };
     const start = {
       context: CONTEXT,
-      description: 'Evaluating approvals',
+      description: 'Evaluating approvals for all PRs on this commit',
       created_at: '2026-12-11T06:38:55Z',
     };
     const gate = {
@@ -1106,7 +1212,10 @@ describe('workflow wiring', () => {
     };
     const github = {
       rest: {
-        actions: {},
+        actions: {
+          listWorkflowRuns: async () => ({ data: { workflow_runs: [] } }),
+          getWorkflow: async () => ({ data: { created_at: run.created_at } }),
+        },
         repos: {
           listCommitStatusesForRef: async ({ ref }) => {
             assert.equal(ref, HEAD);
@@ -1121,7 +1230,8 @@ describe('workflow wiring', () => {
       },
       graphql: async (_, { branch }) => {
         assert.equal(branch, run.head_branch);
-        return { repository: { pullRequests: { nodes: [pr] } } };
+        const nodes = [pr, { ...pr, number: 20090 }];
+        return { repository: { pullRequests: { nodes } } };
       },
     };
     const scan = () => discover(github, { repo: {} });
@@ -1142,76 +1252,11 @@ describe('workflow wiring', () => {
     start.created_at = '2026-12-12T05:38:50Z';
     gate.created_at = '2026-12-12T05:39:00Z';
     assert.deepEqual(await scan(), []);
+    start.description = 'Evaluating approvals';
+    assert.deepEqual(await scan(), expected);
+    start.description = 'Evaluating approvals for all PRs on this commit';
     gate.description = 'Evaluating approvals';
     assert.deepEqual(await scan(), expected);
-  });
-
-  it('enqueues every open PR when two share a head commit', async () => {
-    const script = readFileSync(
-      join(repoRoot, '.github/workflows/approval-gate-reconcile.yml'),
-      'utf8',
-    )
-      .split('script: |\n')[1]
-      .split('\n\n  reconcile:')[0];
-    const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
-    const discover = new AsyncFunction('github', 'context', script);
-    const fork = (number) => ({
-      number,
-      isCrossRepository: true,
-      headRefOid: HEAD,
-      reviews: {
-        nodes: [
-          {
-            submittedAt: '2026-12-12T05:38:30Z',
-            author: { login: 'maintainer', __typename: 'User' },
-            authorAssociation: 'COLLABORATOR',
-          },
-        ],
-      },
-      timelineItems: { nodes: [] },
-    });
-    let statusReads = 0;
-    const github = {
-      rest: {
-        actions: {},
-        repos: {
-          listCommitStatusesForRef: async () => {
-            statusReads += 1;
-            // A completed evaluation of the sibling PR, newer than the held
-            // signal, would push the cutoff past both PRs' reviews.
-            return {
-              data: [
-                {
-                  context: CONTEXT,
-                  description: '1/1 non-bot approvals',
-                  created_at: '2026-12-12T06:00:03Z',
-                },
-                {
-                  context: CONTEXT,
-                  description: 'Evaluating approvals',
-                  created_at: '2026-12-12T06:00:00Z',
-                },
-              ],
-            };
-          },
-        },
-      },
-      paginate: async () => [
-        {
-          head_branch: 'fix/omni',
-          head_sha: HEAD,
-          created_at: '2026-12-12T05:38:33Z',
-        },
-      ],
-      graphql: async () => ({
-        repository: { pullRequests: { nodes: [fork(19891), fork(20090)] } },
-      }),
-    };
-    assert.deepEqual(await discover(github, { repo: {} }), [
-      { pr: '19891', sha: HEAD },
-      { pr: '20090', sha: HEAD },
-    ]);
-    assert.equal(statusReads, 0);
   });
 
   it('pins the signal run-name, permissions, and whole job if expression', () => {
@@ -1353,7 +1398,7 @@ describe('workflow wiring', () => {
 
     assert.equal(
       extractFoldedScalar(gateYml, /^ {6}group:\s*>-\s*$/),
-      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || (github.event_name == 'pull_request_target' && format('Approval gate #{0}', github.event.pull_request.number) || (inputs.pr && format('Approval gate #{0}', inputs.pr) || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') && github.event.workflow_run.display_title || (github.event.workflow_run.pull_requests[0].number != null && format('Approval gate #{0}', github.event.workflow_run.pull_requests[0].number))) || format('approval-gate-ignored-{0}', github.run_id)))) }}`,
+      `\${{ github.event_name == 'merge_group' && format('Approval gate merge-group {0}', github.event.merge_group.head_sha) || format('Approval gate {0}', github.event.pull_request.head.sha || github.event.workflow_run.head_sha || inputs.head_sha || inputs.pr) }}`,
     );
     assert.equal(
       extractFoldedScalar(gateYml, /^ {4}if:\s*>-\s*$/),
@@ -1700,6 +1745,7 @@ describe('canonicalDiffHash & no-op sync approval preservation', () => {
     let eventCalls = 0;
     const gh = (args) => {
       const endpoint = args.find((a) => a.startsWith('repos/')) ?? '';
+      if (args[1] === 'graphql') return openHeads(123);
       if (endpoint === 'repos/QwenLM/qwen-code/pulls/123') {
         return JSON.stringify({
           state: 'open',

@@ -29,15 +29,22 @@ jobs:
         with:
           retries: 2
           script: |
+            // Anchor the overlap to the last successful run, so failed or missed
+            // ticks cannot advance past an unprocessed dismissal.
+            const workflow = { ...context.repo, workflow_id: 'approval-gate-reconcile.yml' }
+            const { data } = await github.rest.actions.listWorkflowRuns({
+              ...workflow, event: 'schedule', status: 'success', per_page: 1,
+            })
+            const anchor = data.workflow_runs[0] ?? (await github.rest.actions.getWorkflow(workflow)).data
+            const since = new Date(Date.parse(anchor.created_at) - 2 * 60 * 60 * 1000).toISOString()
             // Held signals can have an empty pull_requests array and a user-supplied
             // title. Resolve the branch against live PRs and require the exact head.
-            const since = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
             const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
               ...context.repo, workflow_id: 'approval-gate-signal.yml',
               event: 'pull_request_review', status: 'action_required',
               created: '>=' + since, per_page: 100,
             })
-            const candidates = []
+            const prs = new Map()
             for (const branch of new Set(runs.map(r => r.head_branch).filter(Boolean))) {
               const { repository } = await github.graphql(`
                 query($owner: String!, $repo: String!, $branch: String!) {
@@ -57,7 +64,7 @@ jobs:
                 }`, { ...context.repo, branch })
               for (const pr of repository.pullRequests.nodes) {
                 const sha = pr.headRefOid
-                if (!pr.isCrossRepository || !sha) continue
+                if (!pr.isCrossRepository || !sha || prs.has(sha)) continue
                 const signals = runs.filter(r => r.head_branch === branch && r.head_sha === sha)
                 if (!signals.length) continue
                 const reviews = pr.reviews.nodes.filter(r =>
@@ -65,34 +72,21 @@ jobs:
                   r.author?.__typename === 'User' && !/^qwen-(?:.*-)?bot$/i.test(r.author.login))
                 const dismissals = pr.timelineItems.nodes
                 if (!reviews.length && !dismissals.length) continue
-                candidates.push({ number: pr.number, sha, signals, reviews, dismissals })
-              }
-            }
-
-            // `Approval gate` statuses are commit-level and carry no PR identity,
-            // so a shared head commit makes the history unattributable. Enqueue
-            // those instead of risking a skip; the gate re-reads live state.
-            const heads = candidates.map(c => c.sha)
-            const prs = new Map()
-            for (const { number, sha, signals, reviews, dismissals } of candidates) {
-              if (heads.indexOf(sha) !== heads.lastIndexOf(sha)) {
-                prs.set(number, { pr: String(number), sha })
-                continue
-              }
-
-              // A dismissal can land after the review read but before the verdict.
-              // Only the start of a completed evaluation is a safe cutoff.
-              const { data } = await github.rest.repos.listCommitStatusesForRef({
-                ...context.repo, ref: sha, per_page: 100,
-              })
-              const [latest, start] = data.filter(s => s.context === 'Approval gate')
-              const completed = latest && !latest.description?.startsWith('Evaluating approvals')
-              const cutoff = completed && start?.description === 'Evaluating approvals'
-                ? Date.parse(start.created_at) : 0
-              if (!signals.some(r => Date.parse(r.created_at) >= cutoff)) continue
-              if (dismissals.some(e => Date.parse(e.createdAt) >= cutoff) ||
-                  reviews.some(r => Date.parse(r.submittedAt) >= cutoff)) {
-                prs.set(number, { pr: String(number), sha })
+                // A dismissal can land after the review read but before the verdict.
+                // Only the start of a completed evaluation is a safe cutoff.
+                const { data } = await github.rest.repos.listCommitStatusesForRef({
+                  ...context.repo, ref: sha, per_page: 100,
+                })
+                const [latest, start] = data.filter(s => s.context === 'Approval gate')
+                const completed = latest && !latest.description?.startsWith('Evaluating approvals')
+                // Legacy evaluations covered just one PR, even for shared heads.
+                const cutoff = completed && start?.description === 'Evaluating approvals for all PRs on this commit'
+                  ? Date.parse(start.created_at) : 0
+                if (!signals.some(r => Date.parse(r.created_at) >= cutoff)) continue
+                if (dismissals.some(e => Date.parse(e.createdAt) >= cutoff) ||
+                    reviews.some(r => Date.parse(r.submittedAt) >= cutoff)) {
+                  prs.set(sha, { pr: String(pr.number), sha })
+                }
               }
             }
             return [...prs.values()]
