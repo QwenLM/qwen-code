@@ -3,20 +3,23 @@
 
 #[cfg(unix)]
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 #[cfg(unix)]
 use std::collections::BinaryHeap;
-use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::{Arc, Condvar};
-use std::sync::Mutex;
 use std::thread;
+use std::time::Instant;
 
 use crate::json::{
-    Depth1, Depth1Step, JsonParser, SearchTextValue, contains_bytes_anchored, find_line_break, find_quote_or_backslash, has_zero_byte, is_js_whitespace, scan_string_token, trim_js_line_bytes, write_json_str,
+    contains_bytes_anchored, find_line_break, find_quote_or_backslash, has_zero_byte,
+    is_js_whitespace, scan_string_token, trim_js_line_bytes, write_json_str, Depth1, Depth1Step,
+    JsonParser, SearchTextValue,
 };
 #[cfg(unix)]
 use crate::platform::pread_at_unix;
@@ -34,6 +37,10 @@ pub(crate) const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
 const SEARCH_PROBE_BYTES: u64 = 2 * 1024 * 1024;
 #[cfg(unix)]
 const SEARCH_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// Minimum spacing between `progress` lines. A cold-cache scan of a multi-GB
+/// chats dir emits no `match`/`fallback` at all, so without these the caller's
+/// inactivity watchdog cannot tell "still reading" from "wedged".
+const SEARCH_PROGRESS_INTERVAL_MS: u128 = 200;
 const USER_PROMPT_SUBMIT_CONTEXT_OPEN: &str = "<qwen:user-prompt-submit-context>";
 const USER_PROMPT_SUBMIT_CONTEXT_CLOSE: &str = "</qwen:user-prompt-submit-context>";
 
@@ -115,7 +122,14 @@ fn find_last_line_break(b: &[u8]) -> Option<usize> {
     while i >= 8 {
         let s = i - 8;
         let chunk = u64::from_ne_bytes([
-            b[s], b[s + 1], b[s + 2], b[s + 3], b[s + 4], b[s + 5], b[s + 6], b[s + 7],
+            b[s],
+            b[s + 1],
+            b[s + 2],
+            b[s + 3],
+            b[s + 4],
+            b[s + 5],
+            b[s + 6],
+            b[s + 7],
         ]);
         if has_zero_byte(chunk ^ LF_MASK) || has_zero_byte(chunk ^ CR_MASK) {
             break;
@@ -251,7 +265,11 @@ fn prefilter_may_match_swar(
     } else {
         0
     };
-    let a1_alpha = if has_pair { is_alpha[anchor0 + 1] } else { false };
+    let a1_alpha = if has_pair {
+        is_alpha[anchor0 + 1]
+    } else {
+        false
+    };
 
     let mut prev_bs = false;
     let mut prev_a0 = false;
@@ -261,7 +279,13 @@ fn prefilter_may_match_swar(
 
     while i + 8 <= len {
         let w = u64::from_le_bytes([
-            hay[i], hay[i + 1], hay[i + 2], hay[i + 3], hay[i + 4], hay[i + 5], hay[i + 6],
+            hay[i],
+            hay[i + 1],
+            hay[i + 2],
+            hay[i + 3],
+            hay[i + 4],
+            hay[i + 5],
+            hay[i + 6],
             hay[i + 7],
         ]);
 
@@ -641,7 +665,13 @@ fn tail_may_override_or_glue_swar(tail: &[u8]) -> bool {
 
     while i + 8 <= len {
         let w = u64::from_le_bytes([
-            tail[i], tail[i + 1], tail[i + 2], tail[i + 3], tail[i + 4], tail[i + 5], tail[i + 6],
+            tail[i],
+            tail[i + 1],
+            tail[i + 2],
+            tail[i + 3],
+            tail[i + 4],
+            tail[i + 5],
+            tail[i + 6],
             tail[i + 7],
         ]);
         let m_bs = eq_byte_mask_u64(w, BS_MASK);
@@ -799,18 +829,15 @@ impl QueryPrefilter {
             return QueryPrefilter::None { use_avx2 };
         }
 
-        let is_alpha: Vec<bool> = best_bytes
-            .iter()
-            .map(|&b| b.is_ascii_lowercase())
-            .collect();
+        let is_alpha: Vec<bool> = best_bytes.iter().map(|&b| b.is_ascii_lowercase()).collect();
         let has_i = best_bytes.contains(&b'i');
         let has_k = best_bytes.contains(&b'k');
         let mut anchor0 = 0usize;
         if best_bytes.len() >= 2 {
             let mut best_pair = 0usize;
             for k in 0..best_bytes.len() - 1 {
-                let r = prefilter_byte_rarity(best_bytes[k])
-                    + prefilter_byte_rarity(best_bytes[k + 1]);
+                let r =
+                    prefilter_byte_rarity(best_bytes[k]) + prefilter_byte_rarity(best_bytes[k + 1]);
                 if r > best_pair {
                     best_pair = r;
                     anchor0 = k;
@@ -1837,7 +1864,11 @@ fn scan_search_range(
             }
             let seg_start = i;
             i = find_line_break(&scratch.read_buf[..n], i);
-            let term = if i < n { Some(scratch.read_buf[i]) } else { None };
+            let term = if i < n {
+                Some(scratch.read_buf[i])
+            } else {
+                None
+            };
             let seg = &scratch.read_buf[seg_start..i];
 
             if let Some(t) = term {
@@ -2344,10 +2375,9 @@ pub(crate) fn probe_large_search_file(
                         return LargeProbeOutcome::Immediate(FileSearchResult::NoMatch);
                     }
                     if first_found {
-                        let num_chunks = ((rem + SEARCH_CHUNK_BYTES - 1) / SEARCH_CHUNK_BYTES)
-                            .max(1) as usize;
-                        let chunk_size =
-                            ((rem + num_chunks as u64 - 1) / num_chunks as u64).max(1);
+                        let num_chunks =
+                            ((rem + SEARCH_CHUNK_BYTES - 1) / SEARCH_CHUNK_BYTES).max(1) as usize;
+                        let chunk_size = ((rem + num_chunks as u64 - 1) / num_chunks as u64).max(1);
                         let tail = Arc::new(SharedLargeTail {
                             name,
                             file,
@@ -2436,8 +2466,8 @@ pub(crate) fn run_tail_chunk_task(
         RangeScanOutcome::NoMatch
     } else {
         let nom_start = tail.probe_end + (chunk_idx as u64) * tail.chunk_size;
-        let nom_end = (tail.probe_end + ((chunk_idx as u64 + 1) * tail.chunk_size))
-            .min(tail.file_size);
+        let nom_end =
+            (tail.probe_end + ((chunk_idx as u64 + 1) * tail.chunk_size)).min(tail.file_size);
         let out = if nom_start >= tail.file_size {
             RangeScanOutcome::NoMatch
         } else {
@@ -2585,12 +2615,68 @@ fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> 
     }
 }
 
+/// Ordered stdout drain plus the throttled progress heartbeat. `scanned` counts
+/// files whose result is known (including `NoMatch`), which is not the same as
+/// `next_emit`: a large file probed first holds the ordered drain back while
+/// every other file has already finished.
+pub(crate) struct SearchOutState {
+    pub(crate) out: BufWriter<io::Stdout>,
+    pub(crate) next_emit: usize,
+    pub(crate) pending: BTreeMap<usize, FileSearchResult>,
+    pub(crate) scanned: usize,
+    pub(crate) total: usize,
+    pub(crate) last_progress: Instant,
+}
+
+impl SearchOutState {
+    fn fail(&mut self, stop: &AtomicBool, write_error: &Mutex<Option<io::Error>>, e: io::Error) {
+        stop.store(true, Ordering::Relaxed);
+        if e.kind() != io::ErrorKind::BrokenPipe {
+            let mut eg = write_error.lock().unwrap();
+            if eg.is_none() {
+                *eg = Some(e);
+            }
+        }
+    }
+
+    fn tick_progress(&mut self, stop: &AtomicBool, write_error: &Mutex<Option<io::Error>>) -> bool {
+        if stop.load(Ordering::Relaxed)
+            || self.last_progress.elapsed().as_millis() < SEARCH_PROGRESS_INTERVAL_MS
+        {
+            return false;
+        }
+        self.last_progress = Instant::now();
+        let line = format!(
+            "{{\"type\":\"progress\",\"scannedFiles\":{},\"totalFiles\":{}}}\n",
+            self.scanned, self.total
+        );
+        if let Err(e) = self
+            .out
+            .write_all(line.as_bytes())
+            .and_then(|()| self.out.flush())
+        {
+            self.fail(stop, write_error, e);
+        }
+        true
+    }
+}
+
+// Only the unix tail-chunk path needs a heartbeat between file completions;
+// the sequential not(unix) path ticks inside emit_search_file_result.
+#[cfg(unix)]
+pub(crate) fn tick_search_progress(
+    out_state: &Mutex<SearchOutState>,
+    stop: &AtomicBool,
+    write_error: &Mutex<Option<io::Error>>,
+) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    out_state.lock().unwrap().tick_progress(stop, write_error);
+}
+
 pub(crate) fn emit_search_file_result(
-    out_state: &Mutex<(
-        BufWriter<io::Stdout>,
-        usize,
-        BTreeMap<usize, FileSearchResult>,
-    )>,
+    out_state: &Mutex<SearchOutState>,
     stop: &AtomicBool,
     write_error: &Mutex<Option<io::Error>>,
     file_idx: usize,
@@ -2600,39 +2686,29 @@ pub(crate) fn emit_search_file_result(
         return;
     }
     let mut guard = out_state.lock().unwrap();
-    guard.2.insert(file_idx, res);
+    guard.scanned += 1;
+    guard.pending.insert(file_idx, res);
     let mut emitted_any = false;
     while let Some(ready) = {
-        let next_emit = guard.1;
-        guard.2.remove(&next_emit)
+        let next_emit = guard.next_emit;
+        guard.pending.remove(&next_emit)
     } {
-        guard.1 += 1;
+        guard.next_emit += 1;
         let is_visible = !matches!(ready, FileSearchResult::NoMatch);
         if is_visible {
             emitted_any = true;
         }
-        if let Err(e) = write_search_result_line(&mut guard.0, &ready) {
-            stop.store(true, Ordering::Relaxed);
-            if e.kind() != io::ErrorKind::BrokenPipe {
-                let mut eg = write_error.lock().unwrap();
-                if eg.is_none() {
-                    *eg = Some(e);
-                }
-            }
+        if let Err(e) = write_search_result_line(&mut guard.out, &ready) {
+            guard.fail(stop, write_error, e);
             break;
         }
     }
     if emitted_any && !stop.load(Ordering::Relaxed) {
-        if let Err(e) = guard.0.flush() {
-            stop.store(true, Ordering::Relaxed);
-            if e.kind() != io::ErrorKind::BrokenPipe {
-                let mut eg = write_error.lock().unwrap();
-                if eg.is_none() {
-                    *eg = Some(e);
-                }
-            }
+        if let Err(e) = guard.out.flush() {
+            guard.fail(stop, write_error, e);
         }
     }
+    guard.tick_progress(stop, write_error);
 }
 
 /// Enumerates regular session JSONL files under `chats_dir` in mtime-desc,
@@ -2708,18 +2784,22 @@ pub(crate) fn cmd_search_sessions(
         return out.flush();
     }
 
-    let out_state = Mutex::new((
-        BufWriter::with_capacity(64 * 1024, io::stdout()),
-        0usize,
-        BTreeMap::<usize, FileSearchResult>::new(),
-    ));
+    let total = candidates.len();
+    let out_state = Mutex::new(SearchOutState {
+        out: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        next_emit: 0,
+        pending: BTreeMap::new(),
+        scanned: 0,
+        total,
+        last_progress: Instant::now(),
+    });
 
     {
         let mut guard = out_state.lock().unwrap();
         if let Err(e) = guard
-            .0
+            .out
             .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
-            .and_then(|()| guard.0.flush())
+            .and_then(|()| guard.out.flush())
         {
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
@@ -2729,7 +2809,6 @@ pub(crate) fn cmd_search_sessions(
     }
 
     let prefilter = QueryPrefilter::from_folded_query(&folded_query);
-    let total = candidates.len();
     let stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
@@ -2858,6 +2937,11 @@ pub(crate) fn cmd_search_sessions(
                                     emit_search_file_result(
                                         out_ref, stop_ref, err_ref, file_idx, res,
                                     );
+                                } else {
+                                    // A single multi-GB file can hold the only
+                                    // unfinished slot for minutes; its chunks
+                                    // still have to heartbeat the caller.
+                                    tick_search_progress(out_ref, stop_ref, err_ref);
                                 }
                             }
                         }
@@ -2923,9 +3007,9 @@ pub(crate) fn cmd_search_sessions(
 
     let mut guard = out_state.lock().unwrap();
     if let Err(e) = guard
-        .0
+        .out
         .write_all(b"{\"type\":\"done\"}\n")
-        .and_then(|()| guard.0.flush())
+        .and_then(|()| guard.out.flush())
     {
         if e.kind() == io::ErrorKind::BrokenPipe {
             return Ok(());
@@ -2937,6 +3021,62 @@ pub(crate) fn cmd_search_sessions(
 
 #[cfg(test)]
 mod tests {
+    fn progress_state(total: usize) -> SearchOutState {
+        SearchOutState {
+            out: BufWriter::with_capacity(64, io::stdout()),
+            next_emit: 0,
+            pending: BTreeMap::new(),
+            scanned: 0,
+            total,
+            last_progress: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn progress_is_throttled_until_the_interval_elapses() {
+        let stop = AtomicBool::new(false);
+        let err = Mutex::new(None);
+        let mut state = progress_state(7);
+        assert!(!state.tick_progress(&stop, &err));
+        state.last_progress = Instant::now()
+            - std::time::Duration::from_millis(SEARCH_PROGRESS_INTERVAL_MS as u64 + 1);
+        assert!(state.tick_progress(&stop, &err));
+        // Emitting resets the window, so an immediate second tick is silent.
+        assert!(!state.tick_progress(&stop, &err));
+        assert!(err.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn progress_stops_once_the_stream_is_stopped() {
+        let stop = AtomicBool::new(true);
+        let err = Mutex::new(None);
+        let mut state = progress_state(3);
+        state.last_progress = Instant::now() - std::time::Duration::from_secs(60);
+        assert!(!state.tick_progress(&stop, &err));
+    }
+
+    #[test]
+    fn out_of_order_completions_count_towards_scanned_before_they_drain() {
+        let stop = AtomicBool::new(false);
+        let err = Mutex::new(None);
+        let state = Mutex::new(progress_state(3));
+        // File 2 finishes first: it counts as scanned but cannot drain past 0.
+        emit_search_file_result(&state, &stop, &err, 2, FileSearchResult::NoMatch);
+        {
+            let guard = state.lock().unwrap();
+            assert_eq!(guard.scanned, 1);
+            assert_eq!(guard.next_emit, 0);
+            assert_eq!(guard.pending.len(), 1);
+        }
+        emit_search_file_result(&state, &stop, &err, 0, FileSearchResult::NoMatch);
+        emit_search_file_result(&state, &stop, &err, 1, FileSearchResult::NoMatch);
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.scanned, 3);
+        assert_eq!(guard.next_emit, 3);
+        assert!(guard.pending.is_empty());
+        assert!(err.lock().unwrap().is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn probe_queue_claims_only_large_files_with_multiple_threads() {
@@ -3006,13 +3146,19 @@ mod tests {
     fn shared_string_scan_skips_the_escaped_byte_tail() {
         assert!(!verify_disqualified_tail(br#""subtype":"x","a\"b":1}"#, 13));
         // An escaped top-level key is rejected even when it is not `type`.
-        assert!(!verify_disqualified_tail(br#""subtype":"x","a\u0062":1}"#, 13));
+        assert!(!verify_disqualified_tail(
+            br#""subtype":"x","a\u0062":1}"#,
+            13
+        ));
     }
 
     #[test]
     fn shared_scan_callers_pin_none_mapping_and_key_consumption_tail() {
         assert!(!verify_disqualified_tail(br#""subtype":"x","x":"y}"#, 13));
-        assert!(verify_disqualified_tail(br#""subtype":"x","k":"type"}"#, 13));
+        assert!(verify_disqualified_tail(
+            br#""subtype":"x","k":"type"}"#,
+            13
+        ));
     }
 
     #[test]
@@ -3022,15 +3168,27 @@ mod tests {
         // for), a glued tail must be rejected so JS keeps the second record, and
         // a duplicate top-level `type` must be rejected as an override.
         // Offsets start right after the disqualified `"subtype":"x"` value.
-        assert!(verify_disqualified_tail(br#""subtype":"x","message":{"a":1}}"#, 13));
-        assert!(!verify_disqualified_tail(br#""subtype":"x"}{"type":"user"}"#, 13));
-        assert!(!verify_disqualified_tail(br#""subtype":"x","type":"user"}"#, 13));
+        assert!(verify_disqualified_tail(
+            br#""subtype":"x","message":{"a":1}}"#,
+            13
+        ));
+        assert!(!verify_disqualified_tail(
+            br#""subtype":"x"}{"type":"user"}"#,
+            13
+        ));
+        assert!(!verify_disqualified_tail(
+            br#""subtype":"x","type":"user"}"#,
+            13
+        ));
         // The walk starts right after a value, so `expect_key` must begin false.
         // On a malformed missing-comma tail the next string is therefore not a
         // key and the duplicate-`type` check does not fire. This pins the
         // behaviour the refactor preserves, not a claim that accepting such a
         // tail is desirable; changing it is a separate question.
-        assert!(verify_disqualified_tail(br#""subtype":"x" "type":"user"}"#, 13));
+        assert!(verify_disqualified_tail(
+            br#""subtype":"x" "type":"user"}"#,
+            13
+        ));
     }
 
     use super::*;
@@ -3052,7 +3210,9 @@ mod tests {
                 continue;
             }
             // Skip standard ASCII A..Z -> a..z.
-            if ch.is_ascii_uppercase() && folded.len() == 1 && folded.as_bytes()[0] == (ch as u8) + 32
+            if ch.is_ascii_uppercase()
+                && folded.len() == 1
+                && folded.as_bytes()[0] == (ch as u8) + 32
             {
                 continue;
             }
@@ -3100,7 +3260,13 @@ mod tests {
                     bytes
                         .iter()
                         .enumerate()
-                        .map(|(j, &b)| if is_alpha[j] { b.to_ascii_uppercase() } else { b })
+                        .map(|(j, &b)| {
+                            if is_alpha[j] {
+                                b.to_ascii_uppercase()
+                            } else {
+                                b
+                            }
+                        })
                         .collect(),
                     b"\\u".to_vec(),
                 ];
@@ -3119,8 +3285,12 @@ mod tests {
 
             // Negative control (no trigger at all).
             let neg = vec![b' '; 96];
-            assert!(!prefilter_may_match_scalar(&neg, bytes, is_alpha, has_i, has_k));
-            assert!(!prefilter_may_match_swar(&neg, bytes, is_alpha, anchor0, has_i, has_k));
+            assert!(!prefilter_may_match_scalar(
+                &neg, bytes, is_alpha, has_i, has_k
+            ));
+            assert!(!prefilter_may_match_swar(
+                &neg, bytes, is_alpha, anchor0, has_i, has_k
+            ));
             #[cfg(target_arch = "x86_64")]
             if std::is_x86_feature_detected!("avx2") {
                 assert!(!unsafe {
@@ -3168,7 +3338,9 @@ mod tests {
         }
 
         // Case-foldable non-ASCII query falls back cleanly to QueryPrefilter::None.
-        assert!(!QueryPrefilter::from_folded_query(&normalize_search_query("οδυσσευς")).is_active());
+        assert!(
+            !QueryPrefilter::from_folded_query(&normalize_search_query("οδυσσευς")).is_active()
+        );
     }
 
     #[test]
@@ -3223,12 +3395,16 @@ mod tests {
         assert!(search_record_matches(&hook_rec, "hi", &mut folded_buf).is_err());
 
         // Truncated vs complete/glued line detection.
-        assert!(!line_has_complete_top_level_object(br#"{"uuid":"1","text":"unterminated"#));
+        assert!(!line_has_complete_top_level_object(
+            br#"{"uuid":"1","text":"unterminated"#
+        ));
         assert!(!line_has_complete_top_level_object(br#"{"a":{"b":1}"#));
         assert!(!line_has_complete_top_level_object(br#""just a string""#));
         assert!(!line_has_complete_top_level_object(br#"[1, 2, 3]"#));
         assert!(line_has_complete_top_level_object(br#"{"a":1}{"b":2}"#));
-        assert!(line_has_complete_top_level_object(br#"}GARBAGE{"type":"user"}"#));
+        assert!(line_has_complete_top_level_object(
+            br#"}GARBAGE{"type":"user"}"#
+        ));
         assert!(!line_has_complete_top_level_object(br#"{"a":"}"#));
         assert!(line_has_complete_top_level_object(br#"{"a":"}"}"#));
     }
@@ -3311,23 +3487,23 @@ mod tests {
     fn projection_fold_never_loses_a_match_the_raw_fold_reports() {
         let sid = "11111111-1111-4111-8111-111111111111";
         let user = |payload: &str| {
-            format!(
-                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"user\",{payload}}}"
-            )
+            format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"user\",{payload}}}")
         };
         let assistant = |payload: &str| {
-            format!(
-                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"assistant\",{payload}}}"
-            )
+            format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"assistant\",{payload}}}")
         };
         let parts = |texts: &[&str]| {
             let inner: Vec<String> = texts
                 .iter()
                 .map(|t| format!("{{\"text\":\"{t}\"}}"))
                 .collect();
-            format!("\"message\":{{\"role\":\"user\",\"parts\":[{}]}}", inner.join(","))
+            format!(
+                "\"message\":{{\"role\":\"user\",\"parts\":[{}]}}",
+                inner.join(",")
+            )
         };
-        let hook = "<qwen:user-prompt-submit-context>\\nhook body\\n</qwen:user-prompt-submit-context>";
+        let hook =
+            "<qwen:user-prompt-submit-context>\\nhook body\\n</qwen:user-prompt-submit-context>";
         let corpus = vec![
             user(&parts(&["hello world"])),
             user(&parts(&["  a  b  ", "c\\td"])),
@@ -3350,10 +3526,32 @@ mod tests {
             format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"tool_result\",{}}}", parts(&["tool"])),
         ];
         let queries = [
-            "hello", "world", "a b", "b c", "c d", "中文搜索", "στος", "σ", "first",
-            "hook body", "shown 中文", "hidden", "fallback text", "quote \" inside",
-            "back\\slash", "surrogate", "tail", "istanbul", "kelvin k", "assistant reply",
-            "reply second", "second part", "only second", "sub", "tool", "zzz-absent",
+            "hello",
+            "world",
+            "a b",
+            "b c",
+            "c d",
+            "中文搜索",
+            "στος",
+            "σ",
+            "first",
+            "hook body",
+            "shown 中文",
+            "hidden",
+            "fallback text",
+            "quote \" inside",
+            "back\\slash",
+            "surrogate",
+            "tail",
+            "istanbul",
+            "kelvin k",
+            "assistant reply",
+            "reply second",
+            "second part",
+            "only second",
+            "sub",
+            "tool",
+            "zzz-absent",
         ];
         let mut checked = 0usize;
         let mut matched = 0usize;

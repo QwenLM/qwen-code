@@ -200,10 +200,10 @@ describe.skipIf(!hasLocalScanner)(
       );
     }
 
-    const search = (
+    const search = async (
       query: string,
       options?: Parameters<SessionService['searchSessionContent']>[1],
-    ) => service.searchSessionContent(query, options);
+    ) => (await service.searchSessionContent(query, options)).hits;
 
     it.skipIf(process.platform === 'win32')(
       'refuses symlinked cache directories and realpath escapes',
@@ -441,12 +441,14 @@ describe.skipIf(!hasLocalScanner)(
       const otherDir = sessionSearchTextCacheDir(otherBase, chatsDir());
       expect(otherDir).not.toBe(cacheDir());
 
-      const hits = await searchSessionContentInDir({
-        chatsDir: chatsDir(),
-        query: 'needle',
-        belongsToProject: async () => true,
-        runtimeBaseDir: otherBase,
-      });
+      const hits = (
+        await searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query: 'needle',
+          belongsToProject: async () => true,
+          runtimeBaseDir: otherBase,
+        })
+      ).hits;
       expect(hits.map((h) => h.sessionId)).toEqual([SID(1), SID(2)]);
       expect(fs.existsSync(otherDir)).toBe(true);
 

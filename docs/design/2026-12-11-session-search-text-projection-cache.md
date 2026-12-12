@@ -231,7 +231,7 @@ and ignores exit codes so it never gates or retires the helper binary.
   more work than a matcher that stops at the first hit. Measured on the real
   corpus, folding a common query's 200 files costs ~91 s while the legacy matcher
   answers it in ~0.7 s. Doing that work inside the search would be a severe
-  regression, so the builder runs in background, throttled and byte-bounded instead.
+  regression, so the builder runs in the background, throttled and byte-bounded instead.
 - **Folded text, not raw text.** Storing the folded form makes a warm search a
   plain substring test and keeps the sidecar small. The fold is shared with the
   matching path through a single `select_search_text` selector, so the two cannot

@@ -63,8 +63,8 @@
 
 - `search-sessions-text` 回答查询。对每个候选，它要么搜索当前投影，要么交回既有的
   `scan_one_search_file`。它不做任何写入。
-- `build-search-text` 构建与扩展投影。TypeScript 在一次成功的缓存搜索之后，以后台、
-  限流、按字节设界的后台任务触发它，绝不在请求路径上运行。
+- `build-search-text` 构建与扩展投影。TypeScript 在一次成功的缓存搜索之后，以限流、
+  按字节设界的后台任务触发它，绝不在请求路径上运行。
 
 ### 投影侧车
 
