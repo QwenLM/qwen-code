@@ -30,6 +30,18 @@ function Harness({
   return <div ref={latest.containerRef} />;
 }
 
+function makeAltKeyEvent(key: string, code: string) {
+  return {
+    key,
+    code,
+    altKey: true,
+    ctrlKey: false,
+    metaKey: false,
+    nativeEvent: { isComposing: false },
+    preventDefault: vi.fn(),
+  } as unknown as React.KeyboardEvent<HTMLInputElement>;
+}
+
 async function mount(workspaceCwd: string) {
   container = document.createElement('div');
   document.body.append(container);
@@ -50,6 +62,7 @@ async function mount(workspaceCwd: string) {
 
 afterEach(() => {
   act(() => root?.unmount());
+  vi.unstubAllGlobals();
   container?.remove();
   for (let index = localStorage.length - 1; index >= 0; index--) {
     const key = localStorage.key(index);
@@ -123,17 +136,6 @@ it('navigates history search with ArrowDown/ArrowUp, supports multi-token querie
   // Delete removes the entry immediately.
   act(() => latest!.searchState.deleteHistoryEntry!('check build output'));
   // Keyboard Alt+P pins the active row and Alt+Delete removes it.
-  const makeAltKeyEvent = (key: string, code: string) =>
-    ({
-      key,
-      code,
-      altKey: true,
-      ctrlKey: false,
-      metaKey: false,
-      nativeEvent: { isComposing: false },
-      preventDefault: vi.fn(),
-    }) as unknown as React.KeyboardEvent<HTMLInputElement>;
-
   // Unpinning the active pinned row demotes it below `summarize changes`, so
   // the second Alt+P pins `summarize changes` and Alt+Delete removes it.
   act(() =>
@@ -170,48 +172,10 @@ it('navigates history search with ArrowDown/ArrowUp, supports multi-token querie
   );
   expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
 
-  // Resolve the physical key through the real OS layout when available:
-  // QWERTY-P emits 'l' under Dvorak, so Option+that key must not pin.
-  vi.stubGlobal('keyboard', {
-    getLayoutMap: vi.fn(
-      async () =>
-        new Map([
-          ['KeyP', 'l'],
-          ['KeyR', 'p'],
-        ]),
-    ),
-  });
-  await act(async () => Promise.resolve());
+  // Without native layout data, an unrelated QWERTY-P character must not pin.
   const unrelatedChord = makeAltKeyEvent('¬', 'KeyP');
   act(() => latest!.searchState.handleSearchKeyDown(unrelatedChord));
   expect(unrelatedChord.preventDefault).not.toHaveBeenCalled();
-  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
-  const mappedPChord = makeAltKeyEvent('p', 'KeyR');
-  act(() => latest!.searchState.handleSearchKeyDown(mappedPChord));
-  expect(mappedPChord.preventDefault).toHaveBeenCalled();
-  expect(
-    latest!.searchState.searchItems?.find(
-      ({ item }) => item.text === 'summarize changes',
-    )?.item.pinned,
-  ).toBeFalsy();
-
-  // Chromium can provide an empty layout map. It must not disable the
-  // character fallback or promote an unmapped physical key to Option+P.
-  vi.stubGlobal('keyboard', {
-    getLayoutMap: vi.fn(async () => new Map()),
-  });
-  await act(async () => Promise.resolve());
-  const unmappedKeyChord = makeAltKeyEvent('¬', 'KeyP');
-  act(() => latest!.searchState.handleSearchKeyDown(unmappedKeyChord));
-  expect(unmappedKeyChord.preventDefault).not.toHaveBeenCalled();
-  expect(
-    latest!.searchState.searchItems?.find(
-      ({ item }) => item.text === 'summarize changes',
-    )?.item.pinned,
-  ).toBeFalsy();
-  const emptyLayoutPChord = makeAltKeyEvent('p', 'KeyP');
-  act(() => latest!.searchState.handleSearchKeyDown(emptyLayoutPChord));
-  expect(emptyLayoutPChord.preventDefault).toHaveBeenCalled();
   expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
 
   // While a query is being typed, Alt+Backspace is the delete-word gesture
@@ -250,4 +214,62 @@ it('navigates history search with ArrowDown/ArrowUp, supports multi-token querie
     ),
   );
   expect(latest!.searchState.searchMatches).toEqual([]);
+});
+
+it('resolves Dvorak Option+P through the layout available before mount', async () => {
+  const getLayoutMap = vi.fn(
+    async () =>
+      new Map([
+        ['KeyP', 'l'],
+        ['KeyR', 'p'],
+      ]),
+  );
+  // The hook reads the OS layout on mount, not on each key event.
+  vi.stubGlobal('navigator', { keyboard: { getLayoutMap } });
+  const workspaceCwd = '/workspace/dvorak-layout';
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify(['recent']),
+  );
+  await mount(workspaceCwd);
+  expect(getLayoutMap).toHaveBeenCalledTimes(1);
+  act(() => latest!.searchState.openHistorySearch());
+
+  const otherCharacter = makeAltKeyEvent('l', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(otherCharacter));
+  expect(otherCharacter.preventDefault).not.toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
+
+  const mappedP = makeAltKeyEvent('p', 'KeyR');
+  act(() => latest!.searchState.handleSearchKeyDown(mappedP));
+  expect(mappedP.preventDefault).toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBe(true);
+});
+
+it('uses character fallback when Chromium returns an empty layout map', async () => {
+  const getLayoutMap = vi.fn(async () => new Map());
+  vi.stubGlobal('navigator', { keyboard: { getLayoutMap } });
+  const workspaceCwd = '/workspace/empty-layout';
+  localStorage.setItem(
+    getPromptHistoryStorageKey(workspaceCwd),
+    JSON.stringify(['recent']),
+  );
+  await mount(workspaceCwd);
+  expect(getLayoutMap).toHaveBeenCalledTimes(1);
+  act(() => latest!.searchState.openHistorySearch());
+
+  const unmappedKey = makeAltKeyEvent('¬', 'KeyP');
+  act(() => latest!.searchState.handleSearchKeyDown(unmappedKey));
+  expect(unmappedKey.preventDefault).not.toHaveBeenCalled();
+  expect(latest!.searchState.searchItems?.[0]?.item.pinned).toBeFalsy();
+
+  for (const key of ['p', 'π']) {
+    const chord = makeAltKeyEvent(key, 'KeyP');
+    const wasPinned = latest!.searchState.searchItems?.[0]?.item.pinned;
+    act(() => latest!.searchState.handleSearchKeyDown(chord));
+    expect(chord.preventDefault).toHaveBeenCalled();
+    expect(Boolean(latest!.searchState.searchItems?.[0]?.item.pinned)).toBe(
+      !wasPinned,
+    );
+  }
 });
