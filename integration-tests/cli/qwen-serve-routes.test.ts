@@ -647,6 +647,9 @@ describe('qwen serve — capabilities envelope', () => {
       },
     );
     expect(standaloneBadBody.status).toBe(400);
+    expect(await standaloneBadBody.json()).toMatchObject({
+      code: 'invalid_request',
+    });
 
     const standaloneMissing = await fetch(
       `${base}/standalone/sessions/${absentId}/title/suggest`,
@@ -654,7 +657,7 @@ describe('qwen serve — capabilities envelope', () => {
     );
     expect(standaloneMissing.status).toBe(404);
     expect(await standaloneMissing.json()).toMatchObject({
-      code: expect.any(String),
+      code: 'standalone_session_not_found',
     });
   });
 });

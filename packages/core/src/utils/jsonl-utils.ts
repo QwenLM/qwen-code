@@ -26,7 +26,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { atomicWriteFileSync } from './atomicFileWrite.js';
 import readline from 'node:readline';
-import type { Readable} from 'node:stream';
+import type { Readable } from 'node:stream';
 import { addAbortSignal, pipeline, Transform } from 'node:stream';
 import { finished } from 'node:stream/promises';
 import { Mutex } from 'async-mutex';
@@ -330,7 +330,7 @@ export async function read<T = unknown>(
         : fs.createReadStream(filePath);
     fileStream = stream;
     let input: Readable = stream;
-    let budgetFailure: Promise<never> | undefined;
+    let streamDone: Promise<void> | undefined;
     if (options.maxBytes !== undefined) {
       let byteLength = 0;
       const maxBytes = options.maxBytes;
@@ -345,9 +345,10 @@ export async function read<T = unknown>(
         },
       });
       input = limiter;
-      budgetFailure = new Promise((_resolve, reject) => {
+      streamDone = new Promise<void>((resolve, reject) => {
         pipeline(stream, limiter, (error) => {
           if (error) reject(error);
+          else resolve();
         });
       });
     }
@@ -369,8 +370,9 @@ export async function read<T = unknown>(
       return results;
     };
 
-    if (budgetFailure) {
-      return await Promise.race([parseRecords(), budgetFailure]);
+    if (streamDone) {
+      const [results] = await Promise.all([parseRecords(), streamDone]);
+      return results;
     }
     return await parseRecords();
   } catch (error) {

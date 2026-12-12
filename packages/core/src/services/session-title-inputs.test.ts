@@ -246,38 +246,38 @@ describe('extractSessionTitleInputs', () => {
     ]);
   });
 
-  it('counts user prompts so a multi-step final turn keeps every prompt in the projection', () => {
-    const records: ChatRecord[] = [];
-    for (let p = 0; p < 3; p++) {
-      records.push(
+  it('ignores user records carrying agent subtypes so teammate traffic cannot evict real prompts', () => {
+    const records: ChatRecord[] = [
+      makeRecord({
+        uuid: 'u-real',
+        type: 'user',
+        message: {
+          role: 'user',
+          parts: [{ text: 'Fix sidebar rename focus' }],
+        },
+        systemPayload: {
+          displayText: 'Fix sidebar rename focus',
+          hookContext: '',
+        },
+      }),
+      ...Array.from({ length: 25 }, (_, i) =>
         makeRecord({
-          uuid: `u-${p}`,
-          parentUuid: p === 0 ? null : `a-${p - 1}-24`,
+          uuid: `agent-${i}`,
+          parentUuid: i === 0 ? 'u-real' : `agent-${i - 1}`,
           type: 'user',
-          message: { role: 'user', parts: [{ text: `prompt-${p}` }] },
-          systemPayload: { displayText: `prompt-${p}`, hookContext: '' },
+          subtype: i % 2 === 0 ? 'agent_mention' : 'agent_message',
+          message: { role: 'user', parts: [{ text: `teammate-msg-${i}` }] },
+          systemPayload: {
+            displayText: `teammate-msg-${i}`,
+            hookContext: '',
+          },
         }),
-      );
-      for (let s = 0; s < 25; s++) {
-        records.push(
-          makeRecord({
-            uuid: `a-${p}-${s}`,
-            parentUuid: s === 0 ? `u-${p}` : `a-${p}-${s - 1}`,
-            type: 'assistant',
-            message: { role: 'model', parts: [{ text: `step-${p}-${s}` }] },
-          }),
-        );
-      }
-    }
+      ),
+    ];
 
     const inputs = extractSessionTitleInputs(records);
 
-    expect(inputs.userDisplayTexts).toEqual([
-      'prompt-0',
-      'prompt-1',
-      'prompt-2',
-    ]);
-    expect(inputs.history.some((entry) => entry.role === 'user')).toBe(true);
+    expect(inputs.userDisplayTexts).toEqual(['Fix sidebar rename focus']);
   });
 
   it('keeps every prompt after a long final turn without exceeding the API-history cap', () => {

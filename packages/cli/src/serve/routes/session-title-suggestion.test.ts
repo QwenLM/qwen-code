@@ -140,13 +140,16 @@ describe('session-title-suggestion routes', () => {
     const app = express();
     app.use(express.json());
     const pass: RequestHandler = (_req, _res, next) => next();
+    const mutate = vi.fn(() => pass);
+    const archiveCoordinator = new SessionArchiveCoordinator();
+    const runSharedManySpy = vi.spyOn(archiveCoordinator, 'runSharedMany');
     registerSessionTitleSuggestionRoutes(app, {
       workspaceRegistry: registry,
-      archiveCoordinator: new SessionArchiveCoordinator(),
-      mutate: () => pass,
+      archiveCoordinator,
+      mutate,
       sendBridgeError,
     });
-    return { app, registry };
+    return { app, registry, mutate, runSharedManySpy };
   }
 
   it('rejects invalid traversal session ids with 400 invalid_session_id before runtime lookup', async () => {
@@ -197,7 +200,11 @@ describe('session-title-suggestion routes', () => {
       trusted: true,
       suggestImpl: suggestSecondary,
     });
-    const { app } = buildApp([rtA, rtB]);
+    const { app, mutate, runSharedManySpy } = buildApp([rtA, rtB]);
+
+    expect(mutate).toHaveBeenCalledTimes(2);
+    expect(mutate).toHaveBeenNthCalledWith(1, { strict: true });
+    expect(mutate).toHaveBeenNthCalledWith(2, { strict: true });
 
     const res = await request(app)
       .post(
@@ -211,6 +218,10 @@ describe('session-title-suggestion routes', () => {
       sessionId: SESSION_B,
       title: 'Archived secondary session title',
     });
+    expect(runSharedManySpy).toHaveBeenCalledWith(
+      [SESSION_B],
+      expect.any(Function),
+    );
     expect(suggestPrimary).not.toHaveBeenCalled();
     expect(suggestSecondary).toHaveBeenCalledWith(
       SESSION_B,
@@ -228,6 +239,7 @@ describe('session-title-suggestion routes', () => {
       runtimeBaseDir,
       primary: true,
       trusted: true,
+      liveSessionIds: [SESSION_B],
       suggestImpl: suggestPrimary,
     });
     const rtB = makeRuntime({

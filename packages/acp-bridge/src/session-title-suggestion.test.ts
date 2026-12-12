@@ -25,6 +25,8 @@ function createDeps(overrides?: {
   liveInfo?: TitleSuggestionChannelInfo;
   workspaceExtMethod?: ReturnType<typeof vi.fn>;
   resolveTrustedClientId?: ReturnType<typeof vi.fn>;
+  transportClosedReject?: Promise<never>;
+  channelClosedReject?: Promise<never>;
 }) {
   const workspaceExtMethod = overrides?.workspaceExtMethod ?? vi.fn();
   const workspaceConnection = {
@@ -51,10 +53,13 @@ function createDeps(overrides?: {
     channelInfoForEntry: () => overrides?.liveInfo,
     beginSideRequest,
     resolveTrustedClientId,
-    getTransportClosedReject: () => new Promise<never>(() => {}),
-    getChannelClosedReject: () => new Promise<never>(() => {}),
+    getTransportClosedReject: () =>
+      overrides?.transportClosedReject ?? new Promise<never>(() => {}),
+    getChannelClosedReject: () =>
+      overrides?.channelClosedReject ?? new Promise<never>(() => {}),
     withEnsuredWorkspaceControl,
-    raceLongLived: async (primary) => primary,
+    raceLongLived: async (primary, closedReject) =>
+      Promise.race([primary, closedReject]),
     withTimeout: async (promise, timeoutMs, label) => {
       withTimeoutCalls.push({ timeoutMs, label });
       return promise;
@@ -315,5 +320,70 @@ describe('runSuggestSessionTitle', () => {
       sessionId: 'sess-weird',
       title: null,
     });
+  });
+
+  it('routes a trusted client to workspace control when the live channel is missing or dying and rejects untrusted clients before beginSideRequest', async () => {
+    const workspaceExtMethod = vi.fn(async () => ({
+      sessionId: 'sess-live',
+      title: 'Fallback control title',
+    }));
+    const liveEntry: TitleSuggestionSessionEntry = {
+      sessionId: 'sess-live',
+      connection: { extMethod: vi.fn() } as unknown as ClientSideConnection,
+    };
+    const fallback = createDeps({
+      liveEntry,
+      liveInfo: {
+        connection: liveEntry.connection,
+        harness: { isDying: true },
+      },
+      workspaceExtMethod,
+    });
+    expect(
+      await runSuggestSessionTitle(fallback.deps, 'sess-live', undefined, {
+        clientId: 'client-1',
+      }),
+    ).toEqual({ sessionId: 'sess-live', title: 'Fallback control title' });
+    expect(fallback.resolveTrustedClientId).toHaveBeenCalledWith(
+      liveEntry,
+      'client-1',
+    );
+    expect(fallback.beginSideRequest).not.toHaveBeenCalled();
+    expect(fallback.withEnsuredWorkspaceControl).toHaveBeenCalledOnce();
+
+    const untrusted = createDeps({
+      liveEntry,
+      liveInfo: {
+        connection: liveEntry.connection,
+        harness: { isDying: false },
+      },
+      resolveTrustedClientId: vi.fn(() => {
+        throw new InvalidClientIdError('sess-live', 'client-B');
+      }),
+    });
+    await expect(
+      runSuggestSessionTitle(untrusted.deps, 'sess-live', undefined, {
+        clientId: 'client-B',
+      }),
+    ).rejects.toBeInstanceOf(InvalidClientIdError);
+    expect(untrusted.beginSideRequest).not.toHaveBeenCalled();
+  });
+
+  it('rejects in-flight title suggestion when the channel closes', async () => {
+    const channelCloseError = new Error('channel closed');
+    let triggerClose!: (err: Error) => void;
+    const channelClosedReject = new Promise<never>((_resolve, reject) => {
+      triggerClose = reject;
+    });
+    const { deps } = createDeps({
+      workspaceExtMethod: vi.fn(() => new Promise(() => {})),
+      channelClosedReject,
+    });
+
+    const pending = runSuggestSessionTitle(deps, 'sess-cold');
+    await Promise.resolve();
+    triggerClose(channelCloseError);
+
+    await expect(pending).rejects.toBe(channelCloseError);
   });
 });

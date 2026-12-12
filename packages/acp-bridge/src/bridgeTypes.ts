@@ -2049,7 +2049,6 @@ export interface BridgeTurnStatus {
   originatorClientId?: string;
 }
 
-/** A per-turn satisfied/not-satisfied mark bound for telemetry. */
 export type BridgeSessionTitleSuggestionReason =
   | 'empty_history'
   | 'no_model'
@@ -2074,6 +2073,7 @@ export interface BridgeSessionTitleSuggestionResult {
   reason?: BridgeSessionTitleSuggestionReason;
 }
 
+/** A per-turn satisfied/not-satisfied mark bound for telemetry. */
 export interface BridgeSessionFeedbackRequest {
   /** The turn's admitted prompt id — the daemon's per-turn identity. */
   promptId: string;

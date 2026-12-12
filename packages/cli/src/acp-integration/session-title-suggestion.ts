@@ -12,6 +12,7 @@ import type {
   BridgeSessionTitleSuggestionResult,
 } from '@qwen-code/acp-bridge';
 import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
+import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { extractSessionTitleInputs } from '@qwen-code/qwen-code-core/services/session-title-inputs.js';
 import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
@@ -43,12 +44,13 @@ export function abortControllerMaps(
 }
 
 export interface LiveSessionTitleContext {
+  assertHistoryContextAvailable(): void;
   getConfig(): Config;
 }
 
 export interface SessionTitleSuggestionHost {
   readonly workspaceConfig: Config;
-  readonly hostExecutionEngine: string;
+  readonly hostExecutionEngine: SessionExecutionEngine;
   readonly controllers: Map<string, AbortController>;
   getLiveSession(sessionId: string): LiveSessionTitleContext | undefined;
   runWithPinnedRuntimeBaseDir<T>(
@@ -245,6 +247,7 @@ export async function handleSessionTitleSuggest(
   try {
     const liveSession = host.getLiveSession(sessionId);
     if (liveSession) {
+      liveSession.assertHistoryContextAvailable();
       const sessionConfig = liveSession.getConfig();
       const liveHistory =
         sessionConfig.getLlmClient?.()?.getHistoryShallow() ?? [];

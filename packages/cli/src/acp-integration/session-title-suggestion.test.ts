@@ -119,10 +119,15 @@ describe('handleSessionTitleSuggest', () => {
 
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: (id) =>
-        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+        id === VALID_ID
+          ? {
+              assertHistoryContextAvailable: () => {},
+              getConfig: () => liveConfig,
+            }
+          : undefined,
       runWithPinnedRuntimeBaseDir: vi.fn(),
     };
 
@@ -137,6 +142,52 @@ describe('handleSessionTitleSuggest', () => {
     expect(generateJson).toHaveBeenCalledWith(
       expect.objectContaining({ model: 'session-main-model' }),
     );
+    expect(host.runWithPinnedRuntimeBaseDir).not.toHaveBeenCalled();
+  });
+
+  it('rejects a live session with pending history deletion before reading history or calling the model', async () => {
+    const getHistoryShallow = vi.fn(() => [
+      { role: 'user', parts: [{ text: 'Deleted secret turn' }] },
+      { role: 'model', parts: [{ text: 'Deleted reply' }] },
+    ]);
+    const generateJson = vi.fn();
+    const liveConfig = {
+      getTargetDir: () => '/tmp/workspace',
+      getFastModel: () => 'qwen-turbo',
+      getModel: () => 'qwen-plus',
+      getLlmClient: () => ({ getHistoryShallow }),
+      getBaseLlmClient: () => ({ generateJson }),
+    } as unknown as Config;
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig: liveConfig,
+      hostExecutionEngine: 'legacy',
+      controllers: new Map(),
+      getLiveSession: (id) =>
+        id === VALID_ID
+          ? {
+              assertHistoryContextAvailable: () => {
+                throw Object.assign(
+                  new Error('Reload the session before using its history'),
+                  {
+                    code: -32000,
+                    data: { errorKind: 'session_history_context_unavailable' },
+                  },
+                );
+              },
+              getConfig: () => liveConfig,
+            }
+          : undefined,
+      runWithPinnedRuntimeBaseDir: vi.fn(),
+    };
+
+    await expect(
+      handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
+    ).rejects.toMatchObject({
+      code: -32000,
+      data: { errorKind: 'session_history_context_unavailable' },
+    });
+    expect(getHistoryShallow).not.toHaveBeenCalled();
+    expect(generateJson).not.toHaveBeenCalled();
     expect(host.runWithPinnedRuntimeBaseDir).not.toHaveBeenCalled();
   });
 
@@ -173,10 +224,15 @@ describe('handleSessionTitleSuggest', () => {
       });
       const host: SessionTitleSuggestionHost = {
         workspaceConfig: config,
-        hostExecutionEngine: 'local',
+        hostExecutionEngine: 'legacy',
         controllers: new Map(),
         getLiveSession: (id) =>
-          id === VALID_ID ? { getConfig: () => config } : undefined,
+          id === VALID_ID
+            ? {
+                assertHistoryContextAvailable: () => {},
+                getConfig: () => config,
+              }
+            : undefined,
         runWithPinnedRuntimeBaseDir: vi.fn(),
       };
 
@@ -205,10 +261,15 @@ describe('handleSessionTitleSuggest', () => {
     });
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: (id) =>
-        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+        id === VALID_ID
+          ? {
+              assertHistoryContextAvailable: () => {},
+              getConfig: () => liveConfig,
+            }
+          : undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
       createSessionService: () => ({
         getSessionLocation: vi.fn(async () => 'active' as const),
@@ -237,7 +298,12 @@ describe('handleSessionTitleSuggest', () => {
       hostExecutionEngine: 'managed',
       controllers: new Map(),
       getLiveSession: (id) =>
-        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+        id === VALID_ID
+          ? {
+              assertHistoryContextAvailable: () => {},
+              getConfig: () => liveConfig,
+            }
+          : undefined,
       runWithPinnedRuntimeBaseDir: vi.fn(),
       createSessionService,
     };
@@ -298,10 +364,15 @@ describe('handleSessionTitleSuggest', () => {
     });
     const host: SessionTitleSuggestionHost = {
       workspaceConfig: liveConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: (id) =>
-        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+        id === VALID_ID
+          ? {
+              assertHistoryContextAvailable: () => {},
+              getConfig: () => liveConfig,
+            }
+          : undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
       createSessionService: () => ({
         getSessionLocation: vi.fn(async () => undefined),
@@ -328,10 +399,15 @@ describe('handleSessionTitleSuggest', () => {
     const loadSession = vi.fn();
     const host: SessionTitleSuggestionHost = {
       workspaceConfig: liveConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: (id) =>
-        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+        id === VALID_ID
+          ? {
+              assertHistoryContextAvailable: () => {},
+              getConfig: () => liveConfig,
+            }
+          : undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
       createSessionService: () => ({
         getSessionLocation: vi.fn(async () => 'active' as const),
@@ -362,7 +438,7 @@ describe('handleSessionTitleSuggest', () => {
     controllers.set('title-suggest:dup-req', new AbortController());
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers,
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: vi.fn(),
@@ -391,7 +467,7 @@ describe('handleSessionTitleSuggest', () => {
 
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) =>
@@ -427,7 +503,7 @@ describe('handleSessionTitleSuggest', () => {
     const loadArchivedSession = vi.fn(async () => makeResumedData(STORAGE_ID));
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -459,7 +535,7 @@ describe('handleSessionTitleSuggest', () => {
     const loadSession = vi.fn();
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -495,7 +571,7 @@ describe('handleSessionTitleSuggest', () => {
     const loadSession = vi.fn(async () => makeResumedData(VALID_ID));
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -525,7 +601,7 @@ describe('handleSessionTitleSuggest', () => {
     const loadSession = vi.fn(async () => makeResumedData(VALID_ID));
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -550,7 +626,7 @@ describe('handleSessionTitleSuggest', () => {
     const { config: workspaceConfig } = makeConfig();
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -620,7 +696,7 @@ describe('handleSessionTitleSuggest', () => {
         .join('\n');
       const host: SessionTitleSuggestionHost = {
         workspaceConfig,
-        hostExecutionEngine: 'local',
+        hostExecutionEngine: 'legacy',
         controllers: new Map(),
         getLiveSession: () => undefined,
         runWithPinnedRuntimeBaseDir: async (cwd, fn) =>
@@ -661,7 +737,7 @@ describe('handleSessionTitleSuggest', () => {
     }));
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -692,7 +768,7 @@ describe('handleSessionTitleSuggest', () => {
     const { config: workspaceConfig } = makeConfig();
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -720,7 +796,7 @@ describe('handleSessionTitleSuggest', () => {
     const { config: workspaceConfig } = makeConfig();
     const missingHost: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -768,7 +844,7 @@ describe('handleSessionTitleSuggest', () => {
     const controllers = new Map<string, AbortController>();
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers,
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -829,7 +905,7 @@ describe('handleSessionTitleSuggest', () => {
     const controllers = new Map<string, AbortController>();
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers,
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
@@ -876,7 +952,7 @@ describe('handleSessionTitleSuggest', () => {
     const loadSession = vi.fn(async () => makeResumedData(arenaId));
     const host: SessionTitleSuggestionHost = {
       workspaceConfig,
-      hostExecutionEngine: 'local',
+      hostExecutionEngine: 'legacy',
       controllers: new Map(),
       getLiveSession: () => undefined,
       runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),

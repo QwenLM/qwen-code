@@ -1091,22 +1091,20 @@ describe('StandaloneSessionService', () => {
   });
 
   it('suggests a title for a stored standalone session forwarding storageSessionId, archiveState, and signal', async () => {
-    mockActiveStandalone();
+    const id = '11111111-1111-4111-8111-aaaaaaaaaaaa';
+    mockActiveStandalone(id.toUpperCase());
     const harness = createHarness();
     const controller = new AbortController();
 
     await expect(
-      harness.service.suggestTitle(sessionId, 'client-1', controller.signal),
-    ).resolves.toEqual({
-      sessionId,
-      title: 'Suggested standalone title',
-    });
+      harness.service.suggestTitle(id, 'client-1', controller.signal),
+    ).resolves.toEqual({ sessionId: id, title: 'Suggested standalone title' });
 
     expect(harness.bridge.suggestSessionTitle).toHaveBeenCalledWith(
-      sessionId,
+      id,
       {
         archiveState: 'active',
-        storageSessionId: sessionId,
+        storageSessionId: id.toUpperCase(),
         signal: controller.signal,
       },
       { clientId: 'client-1' },
