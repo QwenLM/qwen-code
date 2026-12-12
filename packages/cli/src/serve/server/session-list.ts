@@ -34,6 +34,7 @@ import {
   toSessionPrInfo,
   type SessionArchiveState,
   type SessionGroupPresetColor,
+  type SessionListItem,
   type SessionPr,
 } from '@qwen-code/qwen-code-core';
 import {
@@ -940,22 +941,14 @@ async function enrichPrSidecars(
   }
 }
 
-function toSummary(item: {
-  sessionId: string;
-  cwd: string;
-  startTime: string;
-  mtime: number;
-  prompt: string;
-  customTitle?: string;
-  titleSource?: 'manual' | 'auto';
-  parentSessionId?: string;
-  sourceType?: string;
-  sourceId?: string;
-  isArchived?: boolean;
-}): BridgeSessionSummary {
+function toSummary(
+  item: SessionListItem,
+  workspaceCwd: string,
+): BridgeSessionSummary {
   return {
     sessionId: item.sessionId,
-    workspaceCwd: item.cwd,
+    // The transcript cwd can be a worktree checkout that retention removes.
+    workspaceCwd,
     createdAt: item.startTime,
     updatedAt: new Date(item.mtime).toISOString(),
     displayName: item.customTitle || item.prompt,
@@ -1503,6 +1496,7 @@ async function refreshPersistedCatalogFiles(
   if (current.truncated || !current.storageMetaById || !current.summaryById) {
     return undefined;
   }
+  const workspaceCwd = sessionService.getProjectRoot();
 
   // Key replacements by exact physical transcript filename (`meta.fileName`) so
   // case-only twin files (abc....jsonl and ABC....jsonl) are always distinct
@@ -1568,7 +1562,7 @@ async function refreshPersistedCatalogFiles(
           updates.set(fileId, null);
         } else {
           updates.set(fileId, {
-            summary: toSummary(item),
+            summary: toSummary(item, workspaceCwd),
             meta: {
               mtimeMs: item.mtime,
               fileName: path.basename(item.filePath),
@@ -1671,6 +1665,7 @@ async function loadAllPersistedSummaries(
   signal: AbortSignal,
 ): Promise<PersistedSessionListSnapshot> {
   const scanStartedAt = performance.now();
+  const workspaceCwd = sessionService.getProjectRoot();
   signal.throwIfAborted();
   // Organized view needs global pin/group ordering before pagination; v1 keeps
   // the storage API unchanged and performs that merge in memory.
@@ -1700,7 +1695,7 @@ async function loadAllPersistedSummaries(
     }
     const remaining = MAX_ORGANIZED_SESSIONS - sessions.length;
     for (const item of page.items.slice(0, remaining)) {
-      const summary = toSummary(item);
+      const summary = toSummary(item, workspaceCwd);
       sessions.push(summary);
       storageMetaById.set(summary.sessionId, {
         mtimeMs: item.mtime,
@@ -3104,7 +3099,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
   const bySessionId = new Map<string, BridgeSessionSummary>();
 
   for (const item of persisted.items) {
-    bySessionId.set(item.sessionId, toSummary(item));
+    bySessionId.set(item.sessionId, toSummary(item, workspaceCwd));
   }
 
   await enrichPersistedSummariesSidecars(
@@ -3286,7 +3281,7 @@ export async function searchWorkspaceSessionsForResponse(
         bySessionId.set(
           hit.sessionId,
           applyOrganization(
-            toSummary(item),
+            toSummary(item, workspaceCwd),
             organizationSnapshot.sessions.get(hit.sessionId),
           ),
         );

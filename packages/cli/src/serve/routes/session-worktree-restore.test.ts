@@ -173,8 +173,9 @@ function makeFixture(
   } as unknown as WorkspaceRuntime;
   const runtimes = [runtime];
   if (!runtime.primary) {
-    const primaryWorkspaceCwd = path.join(root, 'primary-workspace');
-    mkdirSync(primaryWorkspaceCwd, { recursive: true });
+    const primaryWorkspaceDir = path.join(root, 'primary-workspace');
+    mkdirSync(primaryWorkspaceDir, { recursive: true });
+    const primaryWorkspaceCwd = realpathSync(primaryWorkspaceDir);
     runtimes.unshift({
       ...runtime,
       workspaceId: randomUUID(),
@@ -423,6 +424,27 @@ describe('POST /session/:id/worktree-restore', () => {
       .send({});
     expect(response.status).toBe(409);
     expect(response.body.code).toBe('worktree_restore_active');
+    expect(restoreMocks.restore).not.toHaveBeenCalled();
+    expect(fixture.loadSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects unknown and unrelated workspaces before restoring a secondary session', async () => {
+    const fixture = makeFixture({ primary: false });
+    const id = randomUUID();
+    await fixture.seed(id);
+
+    const endpoint = `/session/${id}/worktree-restore`;
+    const unknown = await request(fixture.app)
+      .post(endpoint)
+      .send({ cwd: fixture.worktreeDir });
+    expect(unknown.status).toBe(404);
+    expect(unknown.body.code).toBe('workspace_not_found');
+
+    const unrelated = await request(fixture.app)
+      .post(endpoint)
+      .send({ cwd: path.join(realpathSync(root), 'primary-workspace') });
+    expect(unrelated.status).toBe(404);
+    expect(unrelated.body.code).toBe('session_not_found');
     expect(restoreMocks.restore).not.toHaveBeenCalled();
     expect(fixture.loadSession).not.toHaveBeenCalled();
   });
