@@ -1969,6 +1969,10 @@ describe('Session', () => {
                 expect(
                   classify.mock.calls.map(([input]) => input.toolParams),
                 ).toEqual([{ path: '/tmp/a.txt' }, { path: '/tmp/c.txt' }]);
+                // Lets the transcript skip this call's own history entry.
+                expect(
+                  classify.mock.calls.map(([input]) => input.callId),
+                ).toEqual(['call-r', 'call-r']);
                 expect(mockClient.requestPermission).not.toHaveBeenCalled();
                 expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
                 expect(hooks.inputs('PreToolUse')).toHaveLength(1);

@@ -13,6 +13,7 @@ import {
   MAX_HISTORICAL_ACTION_CHARS,
   MAX_HISTORICAL_ACTIONS_TOTAL_CHARS,
   MAX_TRANSCRIPT_MESSAGES,
+  SAME_TURN_ACTION_LABEL,
 } from './classifier-transcript.js';
 import {
   type AnyDeclarativeTool,
@@ -674,6 +675,169 @@ describe('historical action budget', () => {
       makeRegistry({ read_file: new StubTool('read_file', { path: 'a.ts' }) }),
     );
     expectText(prior, ['Prior action: read_file('], ['omitted']);
+  });
+});
+
+describe('the pending call recorded in history', () => {
+  // The scheduler reads history after the model turn that issued the pending
+  // call was recorded, so that turn already holds the call being classified.
+  const pendingDelete = (callId?: string): Pending => ({
+    ...shell('git branch -D tmp/spike'),
+    ...(callId !== undefined ? { callId } : {}),
+  });
+  const priorActions = (output: Content[]) =>
+    output.map(textOf).filter((text) => text.startsWith('Prior action:'));
+  const sameTurnActions = (output: Content[]) =>
+    output
+      .map(textOf)
+      .filter((text) => text.startsWith(`${SAME_TURN_ACTION_LABEL}:`));
+  const shellCall = (command: string, id: string) =>
+    fnCall('run_shell_command', { command }, id);
+  const shellReply = (id: string) =>
+    content('user', fnResponse('run_shell_command', { output: 'ok' }, id));
+
+  it('is not rendered as a prior action, only as the call to classify', () => {
+    const messages = [
+      userText('delete the tmp/spike branch'),
+      content('model', shellCall('git branch --list tmp/spike', 'call-1')),
+      shellReply('call-1'),
+      content('model', shellCall('git branch -D tmp/spike', 'call-2')),
+    ];
+    const before = structuredClone(messages);
+
+    const output = build(messages, pendingDelete('call-2'));
+
+    const prior = priorActions(output);
+    expect(prior).toHaveLength(1);
+    expectText(prior[0], ['git branch --list'], ['git branch -D']);
+    expectText(textOf(output.at(-1)), [
+      '## Pending tool call to classify',
+      'git branch -D tmp/spike',
+    ]);
+    expect(messages).toEqual(before);
+  });
+
+  it('keeps an earlier call with the same command, which did run', () => {
+    const output = build(
+      [
+        userText('delete the tmp/spike branch'),
+        content('model', shellCall('git branch -D tmp/spike', 'call-1')),
+        shellReply('call-1'),
+        userText('now rebase feat/login onto main'),
+        content('model', shellCall('git branch -D tmp/spike', 'call-2')),
+      ],
+      pendingDelete('call-2'),
+    );
+
+    const prior = priorActions(output);
+    expect(prior).toHaveLength(1);
+    expectText(prior[0], ['git branch -D tmp/spike']);
+  });
+
+  it('labels the other calls of the same model turn as not run, in order', () => {
+    // A batch runs only after every call in it is decided, so no call of
+    // the pending call's turn has run when it is classified. They stay in
+    // the transcript: they run in the same batch as the pending call.
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content('model', shellCall('git branch --list', 'call-0')),
+        shellReply('call-0'),
+        content(
+          'model',
+          shellCall('git stash', 'call-1'),
+          shellCall('git branch -D tmp/spike', 'call-2'),
+          shellCall('git stash list', 'call-3'),
+        ),
+      ],
+      pendingDelete('call-2'),
+    );
+
+    const texts = output.map(textOf);
+    expect(texts.slice(1, -1)).toEqual([
+      'Prior action: run_shell_command({"command":"git branch --list"})',
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash"})`,
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command({"command":"git stash list"})`,
+    ]);
+  });
+
+  it('labels the calls of a turn recorded as consecutive model entries', () => {
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content('model', shellCall('git stash', 'call-1')),
+        content('model', shellCall('git branch -D tmp/spike', 'call-2')),
+        content('model', shellCall('git stash list', 'call-3')),
+      ],
+      pendingDelete('call-2'),
+    );
+
+    expect(priorActions(output)).toHaveLength(0);
+    expect(sameTurnActions(output)).toHaveLength(2);
+  });
+
+  it('keeps user text recorded after the pending call turn', () => {
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content(
+          'model',
+          shellCall('git stash', 'call-1'),
+          shellCall('git branch -D tmp/spike', 'call-2'),
+        ),
+        userText('and keep tmp/spike'),
+      ],
+      pendingDelete('call-2'),
+    );
+
+    expect(sameTurnActions(output)).toHaveLength(1);
+    expect(output.map(textOf)).toContain('and keep tmp/spike');
+  });
+
+  it('keeps the same-turn label when the budget elides a sibling', () => {
+    const bigTool = new StubTool('run_shell_command', {
+      command: 'x'.repeat(MAX_HISTORICAL_ACTION_CHARS * 2),
+    });
+    const siblings = Array.from(
+      {
+        length:
+          Math.ceil(
+            MAX_HISTORICAL_ACTIONS_TOTAL_CHARS / MAX_HISTORICAL_ACTION_CHARS,
+          ) + 2,
+      },
+      (_, i) => shellCall(`echo ${i}`, `sibling-${i}`),
+    );
+    const output = build(
+      [
+        userText('tidy up the stash'),
+        content(
+          'model',
+          ...siblings,
+          shellCall('git branch -D tmp/spike', 'call-pending'),
+        ),
+      ],
+      pendingDelete('call-pending'),
+      makeRegistry({ run_shell_command: bigTool }),
+    );
+
+    expect(priorActions(output)).toHaveLength(0);
+    const labelled = sameTurnActions(output);
+    expect(labelled).toHaveLength(siblings.length);
+    expect(labelled[0]).toBe(
+      `${SAME_TURN_ACTION_LABEL}: run_shell_command([omitted: transcript budget exhausted])`,
+    );
+    expect(labelled.at(-1)).toContain('xxxx');
+  });
+
+  it('drops nothing when the call id is missing or not in history', () => {
+    const messages = [
+      userText('delete the tmp/spike branch'),
+      content('model', shellCall('git branch -D tmp/spike', 'call-1')),
+    ];
+
+    for (const pending of [pendingDelete(), pendingDelete('call-9')]) {
+      expect(priorActions(build(messages, pending))).toHaveLength(1);
+    }
   });
 });
 

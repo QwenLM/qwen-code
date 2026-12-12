@@ -265,7 +265,7 @@ import {
   prepareAutoModeFallback,
   isApproveOutcome,
   isDenialFallbackReason,
-  MAX_TRANSCRIPT_MESSAGES,
+  readClassifierHistory,
   formatDenialStateLog,
   recordAllow,
   recordFallbackApprove,
@@ -18766,22 +18766,14 @@ export class Session implements SessionContext {
               this.config,
               actionFingerprint,
             );
-            // `buildClassifierContents` retains only the most recent
-            // MAX_TRANSCRIPT_MESSAGES messages; ask the chat client for
-            // exactly that tail rather than triggering a `structuredClone`
-            // of the whole session on every non-fast-path AUTO call.
-            // Parallels coreToolScheduler.ts.
-            const llmClient = this.config.getLlmClient?.();
-            const messages =
-              llmClient?.getHistoryTail(MAX_TRANSCRIPT_MESSAGES, false) ?? [];
-            const trustedUserAnswers =
-              llmClient?.getTrustedUserAnswers?.() ?? [];
+            // Reads the session chat as coreToolScheduler.ts does.
+            const classifierHistory = readClassifierHistory(this.config);
             const decision = await evaluateAutoMode({
               ctx,
               pmForcedAsk: forcedAsk,
               toolParams: params,
-              messages,
-              trustedUserAnswers,
+              callId,
+              ...classifierHistory,
               config: this.config,
               signal: abortSignal,
               skipClassifierReason: fallback.fallback
