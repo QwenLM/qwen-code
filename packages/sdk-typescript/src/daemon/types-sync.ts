@@ -16,8 +16,12 @@ import type {
   BridgePendingUserQuestion,
   BridgePendingUserQuestionInteraction,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
 import type {
+  ServeHookEntry,
+  ServeWorkspaceSkillsStatus,
+} from '@qwen-code/acp-bridge/status';
+import type {
+  DaemonHookEntry,
   DaemonPendingInteractionOption,
   DaemonPendingPermissionInteraction,
   DaemonPendingUserQuestion,
@@ -77,6 +81,15 @@ export const pendingInteractionWireTypesInSync: [
   PendingUserQuestionOptionStaysInSync,
   PendingUserQuestionInteractionStaysInSync,
 ] = [true, true, true, true, true];
+
+type HookStatusFieldsStaysInSync = Assert<
+  Equal<
+    Pick<ServeHookEntry, 'hookKey' | 'health' | 'muteMessage'>,
+    Pick<DaemonHookEntry, 'hookKey' | 'health' | 'muteMessage'>
+  >
+>;
+
+export const hookStatusWireTypesInSync: [HookStatusFieldsStaysInSync] = [true];
 
 type SkillsSnapshotKeysInSync = Assert<
   Equal<
