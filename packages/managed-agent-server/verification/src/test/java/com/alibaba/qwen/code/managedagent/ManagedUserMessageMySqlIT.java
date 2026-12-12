@@ -1,6 +1,5 @@
 package com.alibaba.qwen.code.managedagent;
 
-import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
@@ -248,7 +247,7 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
                             + " gmt_create, gmt_modified) VALUES (?, ?, ?, ?, '[]', ?, 'RUNNING', 1, 1)",
                     tenant, session, "turn-" + session, "prompt-" + session, "sha256:" + "0".repeat(64))));
             var claimed = paused.atOnce("UPDATE ma_user_message SET state = 'claimed', turn_id", sessions,
-                    session -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages",
+                    session -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
                             () -> store.claim(tenant, session, "prompt-" + session, false)));
 
             assertThat(paused.rangeLocks).as("gap or next-key locks on ma_user_message before each write").isEmpty();
@@ -285,8 +284,8 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
         var claimed = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class,
-                    "claimUserMessages", () -> {
+            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class,
+                    "claimAuthorized", () -> {
                         List<Message> result = store.claim(tenant, "racing", "prompt", false);
                         claimed.countDown();
                         try {
@@ -305,7 +304,7 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             release.countDown();
             assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
             submit.get(30, TimeUnit.SECONDS);
-            assertThat(executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages",
+            assertThat(executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
                     () -> store.claim(tenant, "racing", "prompt", false))).get(30, TimeUnit.SECONDS)).singleElement()
                     .extracting(Message::state).isEqualTo("claimed");
         } finally {
@@ -344,10 +343,11 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
         var claimed = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         try (var executor = Executors.newFixedThreadPool(2)) {
-            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class,
-                    "claimUserMessages", () -> {
-                        String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
-                        List<Message> result = store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
+            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class,
+                    "claimAuthorized", () -> {
+                        List<Message> result = store.claimAuthorized(tenant, "racing-auth",
+                                () -> sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth),
+                                "prompt-auth", false);
                         claimed.countDown();
                         try {
                             release.await(30, TimeUnit.SECONDS);
@@ -366,10 +366,11 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             release.countDown();
             assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
             submit.get(30, TimeUnit.SECONDS);
-            assertThat(executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages", () -> {
-                String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
-                return store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
-            })).get(30, TimeUnit.SECONDS)).singleElement().extracting(Message::state).isEqualTo("claimed");
+            assertThat(executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "claimAuthorized",
+                    () -> store.claimAuthorized(tenant, "racing-auth",
+                            () -> sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth),
+                            "prompt-auth", false))).get(30, TimeUnit.SECONDS)).singleElement()
+                    .extracting(Message::state).isEqualTo("claimed");
         } finally {
             release.countDown();
             transactions.executeWithoutResult(transaction -> {

@@ -199,6 +199,41 @@ export function appendLocalUserTranscriptMessage(
   return trimTranscriptState(next);
 }
 
+export function updateLocalUserTranscriptMessage(
+  state: DaemonTranscriptState,
+  blockId: string,
+  patch: {
+    files?: Array<{
+      name: string;
+      mimeType: string;
+      data?: Blob;
+      text?: string;
+      attachmentId?: string;
+    }>;
+  },
+  opts: DaemonTranscriptReducerOptions = {},
+): DaemonTranscriptState {
+  const index = state.blockIndexById[blockId];
+  if (index === undefined) return state;
+  const existing = state.blocks[index];
+  if (!existing || existing.kind !== 'user') return state;
+  const next = cloneTranscriptState(state, opts);
+  const updated: DaemonTextTranscriptBlock = { ...existing };
+  if (patch.files !== undefined) {
+    if (patch.files.length > 0) {
+      updated.files = [...patch.files];
+    } else {
+      delete updated.files;
+    }
+  }
+  takeBlocksOwnership(next);
+  (next.blocks as DaemonTranscriptBlock[])[index] = updated;
+  next.retainedBytes =
+    Math.max(0, next.retainedBytes - estimateBlockBytes(existing)) +
+    estimateBlockBytes(updated);
+  return trimTranscriptState(next);
+}
+
 // Freeze retained COW collections at the dispatch boundary to catch consumers
 // that mutate a shared snapshot (see reduceDaemonTranscriptEvents). This is a
 // dev/CI safety net; the reducer's own ownership discipline does not depend on

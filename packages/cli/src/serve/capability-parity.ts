@@ -107,6 +107,7 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_catalog_batch: LEGACY_ONLY('no batched catalog route in Managed'),
   session_info: LEGACY_ONLY('aggregate counts are a legacy disk scan'),
   session_source_metadata: NO_MANAGED_EQUIVALENT(
@@ -158,6 +159,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_cancel: { standing: 'managed', evidence: 'surface:TURN_CANCEL' },
   session_events: { standing: 'managed', evidence: 'surface:TAIL_EVENTS' },
+  session_events_multiplex: LEGACY_ONLY(
+    'multiplexed REST SSE stream for local daemon HTTP/1.1 clients',
+  ),
   session_artifacts: { standing: 'managed', evidence: 'surface:ARTIFACT_LIST' },
   session_artifacts_persistence: {
     standing: 'managed',
@@ -681,6 +685,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     evidence:
       'surface:SESSION_TERMINAL_TICKET,docs:docs/design/2026-11-10-managed-web-terminal.md',
   },
+  session_search_stream: LEGACY_ONLY(
+    'scans the legacy daemon local chats dir; Managed has no local transcript store to search',
+  ),
 };
 
 export interface CapabilityParityMatrix {

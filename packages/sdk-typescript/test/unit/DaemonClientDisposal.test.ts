@@ -34,6 +34,10 @@ const operations: Array<[string, (client: DaemonClient) => Promise<unknown>]> =
       'non-blocking prompt',
       (client) => client.promptNonBlocking('s', { prompt: [] }),
     ],
+    [
+      'session search stream',
+      (client) => client.searchSessionsStream({ q: 'hello' }).next(),
+    ],
     ['events', (client) => client.subscribeEvents('s').next()],
     [
       'native REST',
@@ -226,6 +230,7 @@ describe('DaemonClient disposal', () => {
         transport: {
           type: 'rest',
           fetch,
+          restFetch: fetch,
           dispose: vi.fn(),
           subscribeEvents,
           connected: true,

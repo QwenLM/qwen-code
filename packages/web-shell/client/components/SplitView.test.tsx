@@ -113,10 +113,18 @@ let primaryPageMeta: {
 } = {};
 
 vi.mock('../hooks/useScopedSessions', () => ({
-  useScopedSessions: (workspaceCwd: string | undefined) => {
+  useScopedSessions: (
+    workspaceCwd: string | undefined,
+    options?: { sourceType?: string | null },
+  ) => {
+    // SplitView mounts this twice: the default catalog and a separate
+    // scheduled_task page. The task page stays empty here so it can't mask a
+    // removal the primary page reports; the source scopes themselves are pinned
+    // in SplitView.catalog-scope.test.tsx.
+    const isTaskQuery = options?.sourceType === 'scheduled_task';
     const [settled, setSettled] = React.useState(false);
     const [sessions, setSessions] = React.useState<any[]>(() =>
-      workspaceCwd ? [] : sessionsState,
+      isTaskQuery || workspaceCwd ? [] : sessionsState,
     );
     React.useEffect(() => {
       // Mirror the catalog store: the page (and thus `data`) exists only once
@@ -125,11 +133,11 @@ vi.mock('../hooks/useScopedSessions', () => ({
       let cancelled = false;
       void Promise.resolve().then(() => {
         if (cancelled) return;
-        if (workspaceCwd) {
+        if (workspaceCwd && !isTaskQuery) {
           setSessions([...(otherWorkspaceSessions[workspaceCwd] ?? [])]);
         }
         setSettled(true);
-        if (!workspaceCwd) {
+        if (!workspaceCwd && !isTaskQuery) {
           pushSettledPrimarySessions = (next: any[]) => {
             sessionsState = next;
             setSessions([...next]);
@@ -139,15 +147,17 @@ vi.mock('../hooks/useScopedSessions', () => ({
       return () => {
         cancelled = true;
       };
-    }, [workspaceCwd]);
+    }, [workspaceCwd, isTaskQuery]);
     const reload = React.useCallback(async () => {
       reloadMock();
-      const next = workspaceCwd
-        ? (otherWorkspaceSessions[workspaceCwd] ?? [])
-        : sessionsState;
+      const next = isTaskQuery
+        ? []
+        : workspaceCwd
+          ? (otherWorkspaceSessions[workspaceCwd] ?? [])
+          : sessionsState;
       setSessions([...next]);
       return next;
-    }, [workspaceCwd]);
+    }, [workspaceCwd, isTaskQuery]);
     return {
       sessions,
       reload,
@@ -182,20 +192,31 @@ let forceOtherWorkspace: (() => void) | undefined;
 let reloadOtherMock: ReturnType<typeof vi.fn>;
 
 vi.mock('../hooks/useOtherWorkspaceSessions', () => ({
-  useOtherWorkspaceSessions: (enabled = true) => {
+  useOtherWorkspaceSessions: (
+    enabled = true,
+    _pollIntervalMs?: number,
+    _shouldPollWorkspace?: (workspaceCwd: string) => boolean,
+    sourceType?: string | null,
+  ) => {
+    // Mounted twice: the default fan-out and a scheduled_task one. Only the
+    // default instance drives `setOtherWorkspace` and reports sessions here.
+    const isTaskFanOut = sourceType === 'scheduled_task';
     const [, force] = React.useReducer((n: number) => n + 1, 0);
-    forceOtherWorkspace = force;
+    if (!isTaskFanOut) forceOtherWorkspace = force;
     const reload = React.useCallback(async () => {
       reloadOtherMock();
     }, []);
     // Stable while the test leaves `sessions` alone, like the real hook's
     // memoized list; replacing it (setOtherWorkspace) yields a new identity.
     const sessions = React.useMemo(
-      () => (enabled ? Object.values(otherWorkspaceState.sessions).flat() : []),
+      () =>
+        enabled && !isTaskFanOut
+          ? Object.values(otherWorkspaceState.sessions).flat()
+          : [],
       // eslint-disable-next-line react-hooks/exhaustive-deps -- module test state: replacing `sessions` is the change signal
-      [enabled, otherWorkspaceState.sessions],
+      [enabled, otherWorkspaceState.sessions, isTaskFanOut],
     );
-    if (!enabled) {
+    if (!enabled || isTaskFanOut) {
       // A disabled fan-out certifies nothing about the other workspaces.
       return {
         sessions,
@@ -1390,7 +1411,8 @@ describe('SplitView', () => {
     act(() =>
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
-    expect(reloadMock).toHaveBeenCalledTimes(1);
+    // Once per source-scoped page: the default catalog and the task catalog.
+    expect(reloadMock).toHaveBeenCalledTimes(2);
   });
 
   it('renders the refreshed session list on reopen — not the entry snapshot', () => {
@@ -1617,8 +1639,9 @@ describe('SplitView', () => {
     openPicker();
     await flushAsync();
     // Opening the picker reloads the other-workspace list so it never offers a
-    // stale set (mirrors the primary `reload()` on picker open).
-    expect(reloadOtherMock).toHaveBeenCalledTimes(1);
+    // stale set (mirrors the primary `reload()` on picker open) — once per
+    // source-scoped fan-out page.
+    expect(reloadOtherMock).toHaveBeenCalledTimes(2);
   });
 
   it.each([undefined, false, true])(

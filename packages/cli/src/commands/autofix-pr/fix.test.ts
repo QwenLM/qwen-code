@@ -18,6 +18,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import yargs from 'yargs';
 
 // A move that fails: the round's snapshot onto the claimed one's path.
 const failedMove = vi.hoisted(() => ({ to: null as string | null }));
@@ -41,6 +42,7 @@ import {
   FIX_FRESH_MS,
   FIX_MAX_AGE_MS,
   FIX_SNAPSHOT_MAX_AGE_MS,
+  fixEndCommand,
   fixInFlight,
   fixSnapshotPath,
   runFixEnd,
@@ -52,7 +54,12 @@ import {
   FIX_HEARTBEAT_MS,
   FIX_TIME_LIMIT_MS,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
-import { autofixPrPaths, writeState, type AutofixPrState } from './state.js';
+import {
+  autofixPrPaths,
+  readState,
+  writeState,
+  type AutofixPrState,
+} from './state.js';
 import { runCiLog } from './ci-log.js';
 import { runCleanup } from './cleanup.js';
 import { runPrepare } from './prepare.js';
@@ -152,6 +159,19 @@ describe('fix-start and fix-end', () => {
     expect(existsSync(paths.fixPath)).toBe(false);
   });
 
+  it.each(['completed', 'failed', 'cancelled'] as const)(
+    'records the claimed %s outcome, not just marker removal',
+    (outcome) => {
+      runFixStart({ pr: 7, attempt: ATTEMPT });
+      expect(readState(paths.statePath)?.activity?.lastFix).toBeUndefined();
+      runFixEnd({ pr: 7, attempt: ATTEMPT, outcome });
+      expect(readState(paths.statePath)?.activity).toMatchObject({
+        events: [{ kind: 'fixStarted' }, { kind: outcome }],
+        lastFix: { kind: outcome },
+      });
+    },
+  );
+
   it('opens an attempt on the watch task and head, and claims it once', () => {
     const opened = runFixStart({ pr: 7, attempt: ATTEMPT });
     expect(opened).toMatchObject({
@@ -248,6 +268,10 @@ describe('fix-start and fix-end', () => {
     expect(existsSync(paths.fixPath)).toBe(false);
     expect(existsSync(paths.snapshotPath)).toBe(true);
     expect(existsSync(fixSnapshotPath(paths, 7))).toBe(false);
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [{ kind: 'fixStarted' }, { kind: 'unclaimed' }],
+      lastFix: { kind: 'unclaimed' },
+    });
   });
 
   it("claims nothing whose round's snapshot is gone, saying so, the attempt left to go stale", () => {
@@ -259,10 +283,113 @@ describe('fix-start and fix-end', () => {
       lostSnapshot: true,
     });
     expect(fixInFlight(paths)?.attempt).toBe(ATTEMPT);
+    runFixEnd({ pr: 7, attempt: ATTEMPT, outcome: 'completed' });
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [{ kind: 'fixStarted' }, { kind: 'lostSnapshot' }],
+      lastFix: { kind: 'lostSnapshot' },
+    });
+    // An intervening event (e.g. gate recording `abandoned`) must not let a
+    // subsequent `fix-end` for the same attempt duplicate `lostSnapshot` or
+    // overwrite the newer `lastFix`.
+    const afterLost = readState(paths.statePath)!;
+    const abandonedAt = '2026-12-12T02:03:04.000Z';
+    writeState(paths.statePath, {
+      ...afterLost,
+      activity: {
+        events: [
+          ...(afterLost.activity?.events ?? []),
+          { kind: 'abandoned', at: abandonedAt },
+        ],
+        lastFix: { kind: 'abandoned', at: abandonedAt },
+      },
+    });
+    expect(
+      runFixEnd({ pr: 7, attempt: ATTEMPT, outcome: 'completed' }),
+    ).toEqual({
+      attempt: ATTEMPT,
+      lostSnapshot: true,
+    });
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [
+        { kind: 'fixStarted' },
+        { kind: 'lostSnapshot' },
+        { kind: 'abandoned', at: abandonedAt },
+      ],
+      lastFix: { kind: 'abandoned', at: abandonedAt },
+    });
     // Abandoned, it needs none.
     expect(runFixEnd({ pr: 7, attempt: ATTEMPT, abandon: true }).attempt).toBe(
       ATTEMPT,
     );
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [
+        { kind: 'fixStarted' },
+        { kind: 'lostSnapshot' },
+        { kind: 'abandoned', at: abandonedAt },
+        { kind: 'unclaimed' },
+      ],
+      lastFix: { kind: 'unclaimed' },
+    });
+    expect(
+      readState(paths.statePath)?.reportedLostSnapshotAttempt,
+    ).toBeUndefined();
+
+    // A later attempt that also loses its snapshot still records once, and a
+    // malformed cursor on disk is ignored without invalidating the watch.
+    writeFileSync(
+      paths.statePath,
+      JSON.stringify({
+        ...readState(paths.statePath)!,
+        reportedLostSnapshotAttempt: 'not-a-valid-attempt',
+      }),
+    );
+    expect(
+      readState(paths.statePath)?.reportedLostSnapshotAttempt,
+    ).toBeUndefined();
+    writeFileSync(paths.snapshotPath, JSON.stringify(ROUND));
+    const nextAttempt = 'fedcba987654';
+    runFixStart({ pr: 7, attempt: nextAttempt });
+    rmSync(paths.snapshotPath);
+    expect(runFixEnd({ pr: 7, attempt: nextAttempt })).toEqual({
+      attempt: nextAttempt,
+      lostSnapshot: true,
+    });
+    expect(readState(paths.statePath)?.activity?.lastFix?.kind).toBe(
+      'lostSnapshot',
+    );
+    expect(readState(paths.statePath)?.reportedLostSnapshotAttempt).toBe(
+      nextAttempt,
+    );
+  });
+
+  it('forwards --outcome through the fix-end CLI handler', async () => {
+    runFixStart({ pr: 7, attempt: ATTEMPT });
+    const stdout = vi
+      .spyOn(process.stdout, 'write')
+      .mockImplementation(() => true);
+    try {
+      await yargs()
+        .command(fixEndCommand)
+        .strict()
+        .exitProcess(false)
+        .fail((message, error) => {
+          throw error ?? new Error(message);
+        })
+        .parseAsync([
+          'fix-end',
+          '7',
+          '--attempt',
+          ATTEMPT,
+          '--outcome',
+          'completed',
+        ]);
+    } finally {
+      stdout.mockRestore();
+    }
+    expect(readState(paths.statePath)?.activity).toMatchObject({
+      events: [{ kind: 'fixStarted' }, { kind: 'completed' }],
+      lastFix: { kind: 'completed' },
+    });
   });
 
   it("keeps the attempt when the round's snapshot cannot be moved, for the next round's sync", () => {

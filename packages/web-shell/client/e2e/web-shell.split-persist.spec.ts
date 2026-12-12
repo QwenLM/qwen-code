@@ -748,3 +748,36 @@ test('supports Cmd/Ctrl+\\ toggle, searchable picker, maximized pane tabs, singl
   await expect(split).toHaveCount(0);
   await expect(page).toHaveURL(new RegExp(`/session/${SESSION_A}$`));
 });
+
+test('offers scheduled task bound sessions in the Split View picker', async ({
+  page,
+}, testInfo) => {
+  const scenario = createSplitScenario();
+  scenario.sessions = scenario.sessions.map((session) =>
+    session.sessionId === SESSION_B
+      ? { ...session, sourceType: 'scheduled_task' }
+      : session,
+  );
+  scenario.sessions.push({
+    ...scenario.sessions[0]!,
+    sessionId: 'channel-session',
+    displayName: 'Channel session',
+    sourceType: 'channel',
+  });
+  await installScenario(page, scenario, testInfo);
+  await page.goto(`/session/${MAIN_SESSION}`);
+  await expect(page.locator('[data-web-shell-composer-editor]')).toBeVisible();
+  await page.keyboard.press('Control+Backslash');
+  const split = page.getByTestId('split-view');
+  await split.getByRole('button', { name: 'Add session' }).click();
+  await expect(
+    split.getByRole('option', { name: 'Session A', exact: true }),
+  ).toBeVisible();
+  await expect(
+    split.getByRole('option', { name: 'Channel session', exact: true }),
+  ).toHaveCount(0);
+  await split.getByRole('option', { name: 'Session B', exact: true }).click();
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_B}"]`),
+  ).toBeVisible();
+});

@@ -27,12 +27,14 @@ import {
 } from './session-scanner.js';
 import {
   searchSessionContentInDir,
-  type SessionContentSearchHit,
   type SessionContentSearchOptions,
+  type SessionContentSearchResult,
 } from './session-search-scanner.js';
 export type {
   SessionContentSearchHit,
   SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
 } from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
@@ -2920,7 +2922,7 @@ export class SessionService {
   async searchSessionContent(
     query: string,
     options: SessionContentSearchOptions = {},
-  ): Promise<SessionContentSearchHit[]> {
+  ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
       query,
