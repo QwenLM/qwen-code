@@ -466,12 +466,8 @@ enum FastUsageLine {
     Forked,
 }
 
-/// Verifies a transcript JSON object line in a single SWAR-accelerated pass
-/// without building a DOM, combining raw `U+2028`/`U+2029` detection,
-/// top-level `forkedFrom` detection (for lines exceeding JS's 64 KiB UTF-16
-/// `parseLineTolerant` threshold), top-level `subtype: "ui_telemetry"` routing,
-/// glued-object (`}{`) rejection, escaped top-level key rejection, and
-/// top-level `"timestamp"` extraction.
+/// Scans a host-delimited row for a top-level timestamp and fork marker.
+/// Escaped keys and potential telemetry require the full field parser.
 fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUsageLine, ()> {
     if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
         return Err(());
@@ -1268,8 +1264,8 @@ fn parse_ui_event_object(
 
 /// Returns the top-level `timestamp`, the parsed `uiEvent` (when this is a
 /// `system/ui_telemetry` row), and `row_ts_differs` (see
-/// `scan_usage_line_fast`). Fork rows are pre-filtered by
-/// `line_fork_check`; an escaped top-level `forkedFrom` key still errs here.
+/// `scan_usage_line_fast`). Fork filtering belongs to the raw row pre-check,
+/// not the decoded key walk.
 fn parse_usage_telemetry_line(
     trimmed: &[u8],
     need_execution_id: bool,
