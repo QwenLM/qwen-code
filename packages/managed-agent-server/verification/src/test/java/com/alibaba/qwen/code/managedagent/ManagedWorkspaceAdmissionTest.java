@@ -2669,10 +2669,13 @@ class ManagedWorkspaceAdmissionTest {
         var former = new com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore.CommandRow(
                 tenant, "former", "actor-a", "digest", "schedule", "");
         assertThat(ledger.claimCommand(session, former, 1)).isTrue();
+        assertThat(ledger.claimCommand(session, former, System.currentTimeMillis())).isFalse();
         assertHandoverRefusedWithoutMutation(tenant, session, "session_context_busy");
-        assertThat(ledger.releaseCommand(tenant, "former", "digest", "actor-a")).isTrue();
+        jdbc.update("UPDATE ma_request_receipt SET gmt_modified = 1 WHERE tenant_id = ?"
+                + " AND namespace = 'AUTOMATION' AND session_id = ?", tenant, session);
 
         service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+        assertThat(ledger.findCommand(tenant, "former")).contains(former);
         assertThat(jdbc.queryForObject("SELECT resource_id FROM ma_resource WHERE tenant_id = ?"
                         + " AND session_id = ? AND kind = ?", String.class, tenant, session, InstructionTexts.WORKSPACE_KIND))
                 .isEqualTo(pinned.resourceId());
@@ -2769,6 +2772,11 @@ class ManagedWorkspaceAdmissionTest {
         }
 
         assertHandoverRefusedWithoutMutation(tenant, session, expectedCode);
+        if ("scheduled".equals(shape)) {
+            jdbc.update("UPDATE ma_schedule SET state = 'retired' WHERE tenant_id = ? AND session_id = ?", tenant, session);
+            service.handoverSession(tenant, "actor-a", "after-retirement", session, "operator2");
+            assertThat(registry.isSessionOwner(tenant, "operator2", session)).isTrue();
+        }
     }
 
     private void assertHandoverRefusedWithoutMutation(String tenant, String session, String code) {

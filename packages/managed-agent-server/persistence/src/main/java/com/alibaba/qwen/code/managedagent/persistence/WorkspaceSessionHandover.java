@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessClaimWait;
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
@@ -131,13 +132,16 @@ final class WorkspaceSessionHandover {
                 || !jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ? AND"
                         + " (parent_session_id = ? OR (session_id = ? AND parent_session_id IS NOT NULL)) LIMIT 1 FOR UPDATE",
                         tenantId, sessionId, sessionId).isEmpty()
-                || !jdbc.queryForList("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND session_id = ? LIMIT 1 FOR UPDATE",
+                || !jdbc.queryForList("SELECT 1 FROM ma_schedule s WHERE s.tenant_id = ? AND s.session_id = ?"
+                        + " AND (s.state <> 'retired' OR EXISTS (SELECT 1 FROM ma_schedule_occurrence o"
+                        + " WHERE o.tenant_id = s.tenant_id AND o.schedule_id = s.schedule_id"
+                        + " AND o.outcome = 'firing' FOR UPDATE)) LIMIT 1 FOR UPDATE",
                         tenantId, sessionId).isEmpty()) {
             throw handoverUnsupported();
         }
         if (!jdbc.queryForList("SELECT 1 FROM ma_request_receipt WHERE tenant_id = ? AND session_id = ?"
-                + " AND namespace = 'AUTOMATION' AND state = 'PENDING' LIMIT 1 FOR UPDATE",
-                tenantId, sessionId).isEmpty()) {
+                + " AND namespace = 'AUTOMATION' AND state = 'PENDING' AND gmt_modified >= ? LIMIT 1 FOR UPDATE",
+                tenantId, sessionId, storeRows.lifecycleDatabaseTime() - HarnessClaimWait.CLAIM_WAIT_MILLIS).isEmpty()) {
             throw new ManagedAgentException(409, "session_context_busy", "An automation change is still pending.");
         }
     }

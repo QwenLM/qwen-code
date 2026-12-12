@@ -158,17 +158,12 @@ public class JdbcManagedSessionStore
      * The recorded Session creator. Empty when the Session has no creator key.
      */
     public String creatorActor(String tenantId, String sessionId) {
-        return storeRows.creatorActor(tenantId, sessionId);
+        return storeRows.sessionActor(tenantId, sessionId, false);
     }
 
     @Override
     public String ownerActor(String tenantId, String sessionId) {
-        return jdbc.query("SELECT COALESCE(owner_actor_key, creator_actor_key) AS owner_actor FROM ma_session"
-                        + " WHERE tenant_id = ? AND session_id = ?",
-                (result, row) -> {
-                    String actor = result.getString("owner_actor");
-                    return actor == null ? "" : actor;
-                }, tenantId, sessionId).stream().findFirst().orElse("");
+        return storeRows.sessionActor(tenantId, sessionId, true);
     }
 
     public Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,

@@ -63,7 +63,16 @@ final class AutomationCommandReceipts {
                 throw new ManagedAgentException(403, "session_operation_forbidden",
                         "Only the Session owner manages its automations.");
             }
-            return insertCommand(sessionId, command, now, "") == 1;
+            if (insertCommand(sessionId, command, now, "") == 1) {
+                return true;
+            }
+            // A matching retry starts a fresh claim wait. Never rebind the durable idempotency key.
+            jdbc.update("UPDATE ma_request_receipt SET gmt_modified = ? WHERE receipt_key = ?"
+                            + " AND namespace = 'AUTOMATION' AND tenant_id = ? AND session_id = ?"
+                            + " AND actor_id = ? AND request_digest = ? AND state = 'PENDING'",
+                    now, receiptKey(command.tenantId(), command.idempotencyKey()), command.tenantId(),
+                    sessionId, command.actorId(), command.requestDigest());
+            return false;
         }));
     }
 
