@@ -94,6 +94,24 @@ describe('formatMediaRejectionReason', () => {
     expect(formatted.length).toBeLessThanOrEqual(400);
     expect(formatted.endsWith('...')).toBe(true);
   });
+
+  it('redacts a credential an upstream gateway echoes back in its 400 body', () => {
+    const err = Object.assign(
+      new Error(
+        '400 image is 4618x3268 (Authorization: Bearer sk-live-SECRETVALUE123456)',
+      ),
+      { status: 400 },
+    );
+    const formatted = formatMediaRejectionReason(err);
+    expect(formatted).not.toContain('SECRETVALUE123456');
+    expect(formatted).toContain('Authorization: <redacted>');
+    expect(formatted).toContain('image is 4618x3268');
+
+    const bare = formatMediaRejectionReason(
+      new Error('400 rejected key sk-live-SECRETVALUE123456'),
+    );
+    expect(bare).not.toContain('SECRETVALUE123456');
+  });
 });
 
 describe('selectRejectedMediaParts', () => {
@@ -299,6 +317,68 @@ describe('selectRejectedMediaParts', () => {
       expect(selected?.has(jpeg)).toBe(false);
       expect(selected?.has(png)).toBe(false);
     }
+  });
+
+  it('keeps the mirror-sized sibling when a width-only limit pins the reported orientation', async () => {
+    const portrait = await makeImagePart(1000, 3000, 'jpeg', 'portrait.jpg');
+    const landscape = await makeImagePart(3000, 1000, 'jpeg', 'landscape.jpg');
+    const contents: Content[] = [
+      { role: 'user', parts: [portrait, landscape] },
+    ];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image is 3000x1000; maximum width 2048 pixels'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(landscape)).toBe(true);
+    expect(selected?.has(portrait)).toBe(false);
+  });
+
+  it('still matches a transposed WxH report when the provider pins no axis', async () => {
+    const jpeg = await makeImagePart(1512, 794, 'jpeg', 'ok.jpg');
+    const oversized = await makeImagePart(4618, 3268, 'gif', 'big.gif');
+    const contents: Content[] = [{ role: 'user', parts: [jpeg, oversized] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 image is 3268x4618'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(oversized)).toBe(true);
+    expect(selected?.has(jpeg)).toBe(false);
+  });
+
+  it('attributes dimensions stated beside a named file to that file, not a same-sized sibling', async () => {
+    const bad = await makeImagePart(800, 600, 'jpeg', 'bad.jpg');
+    const good = await makeImagePart(800, 600, 'jpeg', 'good.jpg');
+    const contents: Content[] = [{ role: 'user', parts: [bad, good] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 failed to decode bad.jpg (800x600)'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(bad)).toBe(true);
+    expect(selected?.has(good)).toBe(false);
+  });
+
+  it('matches a filename containing regex metacharacters', async () => {
+    const target = await makeImagePart(100, 100, 'jpeg', 'IMG(1).jpg');
+    const other = await makeImagePart(100, 100, 'jpeg', 'IMG_2.jpg');
+    const contents: Content[] = [{ role: 'user', parts: [target, other] }];
+
+    const selected = selectRejectedMediaParts(
+      contents,
+      { image: true },
+      new Error('400 failed to decode IMG(1).jpg'),
+    );
+    expect(selected?.size).toBe(1);
+    expect(selected?.has(target)).toBe(true);
+    expect(selected?.has(other)).toBe(false);
   });
 
   it('returns undefined for whole-route errors, single-media requests, or all-matching requests', async () => {

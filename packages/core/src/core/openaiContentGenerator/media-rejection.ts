@@ -139,6 +139,21 @@ function parseBase64ImageDimensions(data: string): ImageDimensions | null {
 }
 
 /**
+ * A provider message is an arbitrary upstream string (see
+ * retryErrorClassification.ts), and a gateway that echoes request headers into
+ * its 400 body would otherwise carry the caller's own API key into the model
+ * context and the persisted transcript.
+ */
+function redactEchoedCredentials(message: string): string {
+  return message
+    .replace(
+      /\b(authorization|proxy-authorization|x-api-key|api[-_]?key)\s*[:=]\s*(?:[a-z][\w.+-]*\s+)?[^\s,;)]+/gi,
+      '$1: <redacted>',
+    )
+    .replace(/\bsk-[a-z0-9_-]{16,}\b/gi, '<redacted>');
+}
+
+/**
  * Redact and bound a provider HTTP 400 error so it can be surfaced safely in
  * an in-band placeholder without leaking credentials or flooding context.
  */
@@ -157,7 +172,7 @@ export function formatMediaRejectionReason(error: unknown): string {
         ? `${base}: ${providerMessage}`
         : providerMessage
       : base;
-  const cleaned = redactProxyCredentials(combined);
+  const cleaned = redactEchoedCredentials(redactProxyCredentials(combined));
   if (!cleaned) {
     return 'HTTP 400';
   }
@@ -420,8 +435,38 @@ export function selectRejectedMediaParts(
     }
   }
 
+  // Dimensions the provider states beside a filename it named describe that
+  // file; they must not also condemn an unrelated part of the same size.
+  const namedDims: ImageDimensions[] = [];
+  if (reportedDims.length > 0) {
+    for (const candidate of candidates) {
+      if (
+        candidate.displayName &&
+        candidate.inlineImageData &&
+        mentionsFilename(errorText, candidate.displayName)
+      ) {
+        const dims = parseBase64ImageDimensions(candidate.inlineImageData);
+        if (dims) namedDims.push(dims);
+      }
+    }
+  }
+  const unattributedDims = reportedDims.filter(
+    (reported) =>
+      !namedDims.some(
+        (named) =>
+          (named.width === reported.width &&
+            named.height === reported.height) ||
+          (named.width === reported.height && named.height === reported.width),
+      ),
+  );
+  // An explicit per-axis cap tells us which orientation the reported WxH is in,
+  // so the transposed reading must not condemn the mirror-sized sibling too.
+  const orientationPinned =
+    maxDimLimits.length > 0 ||
+    edgePixelLimits.some(({ axis }) => axis !== 'both');
+
   const needsImageDims =
-    reportedDims.length > 0 ||
+    unattributedDims.length > 0 ||
     maxDimLimits.length > 0 ||
     edgePixelLimits.length > 0 ||
     areaPixelLimits.length > 0;
@@ -453,11 +498,13 @@ export function selectRejectedMediaParts(
     if (needsImageDims && candidate.inlineImageData) {
       const dims = parseBase64ImageDimensions(candidate.inlineImageData);
       if (dims) {
-        const matchesReported = reportedDims.some(
+        const matchesReported = unattributedDims.some(
           (reported) =>
             (dims.width === reported.width &&
               dims.height === reported.height) ||
-            (dims.width === reported.height && dims.height === reported.width),
+            (!orientationPinned &&
+              dims.width === reported.height &&
+              dims.height === reported.width),
         );
         const exceedsDimLimit = maxDimLimits.some(
           (limit) => dims.width > limit.width || dims.height > limit.height,
