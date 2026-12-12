@@ -10,11 +10,16 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   MAX_EMPTY_STDOUT_LINES,
+  SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
   createSessionScanInactivityWatchdog,
   isRustSessionScanDisabled,
   recordSessionScannerOutcome,
   resolveSessionScanner,
 } from './session-scanner.js';
+import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
 
 const MAX_STDOUT_LINE_BYTES = 64 * 1024 * 1024;
 /**
@@ -125,6 +130,167 @@ export async function scanPrCommandsWithRust(
     eligible.push(filePath);
   }
   if (eligible.length === 0) return null;
+
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    const workerResults = new Map<string, RustPrCommandFileOutcome>();
+    let sawHeader = false;
+    let sawDone = false;
+    let emptyLineCount = 0;
+    let protocolError = false;
+    let pendingLine = '';
+    const abortController = new AbortController();
+
+    const handleWorkerLine = (rawLine: string): void => {
+      if (protocolError) return;
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      if (!line) {
+        emptyLineCount += 1;
+        if (emptyLineCount > MAX_EMPTY_STDOUT_LINES) {
+          protocolError = true;
+          abortController.abort();
+        }
+        return;
+      }
+      if (Buffer.byteLength(line, 'utf8') > MAX_STDOUT_LINE_BYTES) {
+        protocolError = true;
+        abortController.abort();
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        protocolError = true;
+        abortController.abort();
+        return;
+      }
+      if (
+        typeof parsed !== 'object' ||
+        parsed === null ||
+        Array.isArray(parsed)
+      ) {
+        protocolError = true;
+        abortController.abort();
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const type = obj['type'];
+      if (type === 'header') {
+        if (sawHeader || sawDone || obj['version'] !== 1) {
+          protocolError = true;
+          abortController.abort();
+          return;
+        }
+        sawHeader = true;
+        return;
+      }
+      if (type === 'done') {
+        if (!sawHeader || sawDone) {
+          protocolError = true;
+          abortController.abort();
+          return;
+        }
+        sawDone = true;
+        return;
+      }
+      if (type === 'file') {
+        if (!sawHeader || sawDone) {
+          protocolError = true;
+          abortController.abort();
+          return;
+        }
+        const idx = obj['idx'];
+        if (
+          typeof idx !== 'number' ||
+          !Number.isInteger(idx) ||
+          idx < 0 ||
+          idx >= eligible.length
+        ) {
+          protocolError = true;
+          abortController.abort();
+          return;
+        }
+        const filePath = eligible[idx]!;
+        if (workerResults.has(filePath)) {
+          protocolError = true;
+          abortController.abort();
+          return;
+        }
+        const status = obj['status'];
+        if (status === 'skip' || status === 'fallback') {
+          workerResults.set(filePath, { status });
+          return;
+        }
+        if (status === 'ok') {
+          const prompts = obj['prompts'];
+          if (
+            !Array.isArray(prompts) ||
+            !prompts.every((item) => typeof item === 'string')
+          ) {
+            protocolError = true;
+            abortController.abort();
+            return;
+          }
+          workerResults.set(filePath, { status: 'ok', prompts });
+          return;
+        }
+      }
+      protocolError = true;
+      abortController.abort();
+    };
+
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-pr-commands',
+      args: ['--files-stdin'],
+      stdin: `${eligible.join('\n')}\n`,
+      stream: true,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      signal: abortController.signal,
+      onChunk: (text) => {
+        if (protocolError) return;
+        let offset = 0;
+        while (offset < text.length && !protocolError) {
+          const nl = text.indexOf('\n', offset);
+          if (nl === -1) {
+            pendingLine += text.slice(offset);
+            if (
+              Buffer.byteLength(pendingLine, 'utf8') > MAX_STDOUT_LINE_BYTES
+            ) {
+              protocolError = true;
+              abortController.abort();
+            }
+            return;
+          }
+          const segment = text.slice(offset, nl);
+          const full = pendingLine ? pendingLine + segment : segment;
+          pendingLine = '';
+          handleWorkerLine(full);
+          offset = nl + 1;
+        }
+      },
+    });
+    if (!protocolError && pendingLine) {
+      handleWorkerLine(pendingLine);
+      pendingLine = '';
+    }
+    if (workerResult.kind === 'ok' && !protocolError && sawHeader && sawDone) {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return workerResults;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retirePrCommandBinary(binary, `exit code 2: ${workerResult.message}`);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      recordSessionScannerOutcome(binary, 'healthy');
+      return null;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+  }
 
   return new Promise<Map<string, RustPrCommandFileOutcome> | null>(
     (resolve) => {

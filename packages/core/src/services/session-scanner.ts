@@ -27,6 +27,12 @@ import {
   resetSessionScanGateForTesting,
 } from './session-scan-gate.js';
 import {
+  clearSessionScannerWorkerForBinary,
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+  type SessionScannerWorkerOp,
+} from './session-scanner-worker.js';
+import {
   firstPromptLabelText,
   type SessionTitleSidecarSource,
 } from './session-title-sidecar.js';
@@ -197,6 +203,7 @@ function retireSessionScannerBinary(binary: string, reason: string): void {
     }
   }
   clearSessionScanGateForBinary(binary);
+  clearSessionScannerWorkerForBinary(binary);
   consecutiveSigkillCounts.delete(binary);
   debugLogger.warn(
     `Retiring Rust session-scan helper ${binary} (${reason}); falling back to JS for the rest of this process.`,
@@ -350,8 +357,16 @@ export function resetSessionScannerCacheForTesting(): void {
 }
 
 export function isRustSessionScanDisabled(): boolean {
-  const value = process.env['QWEN_DISABLE_RUST_SESSION_SCAN']?.trim();
-  return value === '1' || value?.toLowerCase() === 'true';
+  for (const key of [
+    'QWEN_DISABLE_RUST_SESSION_SCAN',
+    'QWEN_SESSION_SCAN_DISABLE',
+  ]) {
+    const value = process.env[key]?.trim();
+    if (value === '1' || value?.toLowerCase() === 'true') {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isRustTranscriptIndexDisabled(): boolean {
@@ -642,7 +657,7 @@ export function terminateSessionScannerChild(
   child.once?.('close', clearGrace);
 }
 
-function runSessionScanner(
+async function runSessionScanner(
   binary: string,
   args: string[],
   signal?: AbortSignal,
@@ -651,7 +666,43 @@ function runSessionScanner(
   const subcommand = args[0] ?? '';
   const targetDir = args[1] ? path.resolve(args[1]) : '';
   const attempt = admitSessionScan(binary, subcommand, targetDir);
-  if (!attempt) return Promise.resolve(undefined);
+  if (!attempt) return undefined;
+
+  if (
+    !attempt.background &&
+    execFileImpl === execFile &&
+    isSessionScannerWorkerEnabled() &&
+    (subcommand === 'scan-catalog' || subcommand === 'scan-project-ids')
+  ) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: subcommand as SessionScannerWorkerOp,
+      args: args.slice(1),
+      timeoutMs: SCAN_TIMEOUT_MS,
+      maxOutputBytes: MAX_SCAN_STDOUT_BYTES,
+      signal,
+    });
+    if (workerResult.kind === 'ok') {
+      consecutiveSigkillCounts.delete(binary);
+      attempt.settle('healthy');
+      return workerResult.stdout;
+    }
+    if (workerResult.kind === 'aborted') {
+      attempt.release();
+      throw signal?.reason;
+    }
+    if (workerResult.kind === 'error') {
+      consecutiveSigkillCounts.delete(binary);
+      attempt.settle('unclassified', String(workerResult.exitCode));
+      return undefined;
+    }
+    if (workerResult.reason === 'timeout') {
+      attempt.settle('transient', 'worker-timeout');
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall through to one-shot.
+    signal?.throwIfAborted();
+  }
 
   // A recovery probe outlives the caller that triggered it: it must not carry
   // that caller's abort signal, or every cancelled request would leave the
@@ -1159,47 +1210,75 @@ export async function verifyTranscriptPrefixWithRust(
     Math.max(SCAN_TIMEOUT_MS, rangeMiB * PRUNE_MS_PER_MIB),
   );
 
-  const stdout = await new Promise<string | undefined>((resolve, reject) => {
-    execFileImpl(
-      binary,
-      args,
-      {
-        encoding: 'utf8',
-        maxBuffer: MAX_SCAN_STDOUT_BYTES,
-        timeout: timeoutMs,
-        signal: options.signal,
-      },
-      (error, out) => {
-        if (options.signal?.aborted) {
-          if (!error) {
-            consecutiveSigkillCounts.delete(binary);
+  let stdout: string | undefined;
+  let usedWorkerTerminalResult = false;
+  if (execFileImpl === execFile && isSessionScannerWorkerEnabled()) {
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'verify-prefix',
+      args: args.slice(1),
+      timeoutMs,
+      maxOutputBytes: MAX_SCAN_STDOUT_BYTES,
+      signal: options.signal,
+    });
+    if (workerResult.kind === 'ok') {
+      consecutiveSigkillCounts.delete(binary);
+      stdout = workerResult.stdout;
+      usedWorkerTerminalResult = true;
+    } else if (workerResult.kind === 'aborted') {
+      throw options.signal?.reason;
+    } else if (workerResult.kind === 'error') {
+      consecutiveSigkillCounts.delete(binary);
+      usedWorkerTerminalResult = true;
+    } else if (workerResult.reason === 'timeout') {
+      usedWorkerTerminalResult = true;
+    }
+  }
+
+  if (!usedWorkerTerminalResult) {
+    options.signal?.throwIfAborted();
+    stdout = await new Promise<string | undefined>((resolve, reject) => {
+      execFileImpl(
+        binary,
+        args,
+        {
+          encoding: 'utf8',
+          maxBuffer: MAX_SCAN_STDOUT_BYTES,
+          timeout: timeoutMs,
+          signal: options.signal,
+        },
+        (error, out) => {
+          if (options.signal?.aborted) {
+            if (!error) {
+              consecutiveSigkillCounts.delete(binary);
+            }
+            reject(options.signal.reason);
+            return;
           }
-          reject(options.signal.reason);
-          return;
-        }
-        if (error) {
-          const code = (error as NodeJS.ErrnoException).code as
-            | string
-            | number
-            | undefined;
-          if (isPermanentSpawnErrorCode(code)) {
-            retireSessionScannerBinary(
-              binary,
-              `permanent spawn error (${String(code)})`,
-            );
-          } else if (isEmptyOutputSigkillFailure(error, out)) {
-            recordEmptyOutputSigkill(binary, 'verify-prefix');
-          } else {
-            consecutiveSigkillCounts.delete(binary);
+          if (error) {
+            const code = (error as NodeJS.ErrnoException).code as
+              | string
+              | number
+              | undefined;
+            if (isPermanentSpawnErrorCode(code)) {
+              retireSessionScannerBinary(
+                binary,
+                `permanent spawn error (${String(code)})`,
+              );
+            } else if (isEmptyOutputSigkillFailure(error, out)) {
+              recordEmptyOutputSigkill(binary, 'verify-prefix');
+            } else {
+              consecutiveSigkillCounts.delete(binary);
+            }
+            resolve(undefined);
+            return;
           }
-          resolve(undefined);
-          return;
-        }
-        consecutiveSigkillCounts.delete(binary);
-        resolve(out);
-      },
-    );
-  });
+          consecutiveSigkillCounts.delete(binary);
+          resolve(out);
+        },
+      );
+    });
+  }
   if (stdout === undefined) return undefined;
 
   let parsed: unknown;

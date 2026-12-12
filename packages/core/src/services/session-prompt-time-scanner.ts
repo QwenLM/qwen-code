@@ -20,6 +20,10 @@ import {
   verifyTranscriptPrefixWithRust,
 } from './session-scanner.js';
 import {
+  isSessionScannerWorkerEnabled,
+  runSessionScannerWorker,
+} from './session-scanner-worker.js';
+import {
   buildPromptUuidBloom,
   decodePromptUuidBloom,
   isMetadataReanchorRecord,
@@ -680,6 +684,170 @@ export async function scanSessionPromptTimesBatchWithRust(
     args.push('--threads', String(options.threads));
   }
 
+  const encodePromptTimePayload = (
+    items: readonly RustPromptTimeScanTarget[],
+  ): string =>
+    items
+      .map((t) =>
+        JSON.stringify({
+          key: t.key,
+          path: t.filePath,
+          expectedSessionId: t.expectedSessionId,
+          expectedSize: t.expectedSize,
+          ...(t.expectedDev !== undefined
+            ? { expectedDev: t.expectedDev }
+            : {}),
+          ...(t.expectedIno !== undefined
+            ? { expectedIno: t.expectedIno }
+            : {}),
+        }),
+      )
+      .join('\n') + '\n';
+
+  let oneShotTargets = wireTargets;
+  if (spawnImpl === spawn && isSessionScannerWorkerEnabled()) {
+    let sawHeader = false;
+    let sawDone = false;
+    let protocolInvalid = false;
+    let consecutiveEmptyLines = 0;
+    let pending = '';
+    const workerAbort = new AbortController();
+    const forwardAbort = () => workerAbort.abort();
+    signal?.addEventListener('abort', forwardAbort, { once: true });
+
+    const handleWorkerLine = (rawLine: string): boolean => {
+      if (!rawLine) {
+        consecutiveEmptyLines += 1;
+        if (consecutiveEmptyLines > MAX_EMPTY_STDOUT_LINES) {
+          protocolInvalid = true;
+          workerAbort.abort();
+          return false;
+        }
+        return true;
+      }
+      consecutiveEmptyLines = 0;
+      const event = parseRustPromptTimeStreamLine(rawLine, expectedKeys);
+      if (!event) {
+        protocolInvalid = true;
+        workerAbort.abort();
+        return false;
+      }
+      if (!sawHeader) {
+        if (event.type !== 'header') {
+          protocolInvalid = true;
+          workerAbort.abort();
+          return false;
+        }
+        sawHeader = true;
+        return true;
+      }
+      if (event.type === 'header') {
+        protocolInvalid = true;
+        workerAbort.abort();
+        return false;
+      }
+      if (event.type === 'done') {
+        if (sawDone) {
+          protocolInvalid = true;
+          workerAbort.abort();
+          return false;
+        }
+        sawDone = true;
+        return true;
+      }
+      if (sawDone || seenResultKeys.has(event.key)) {
+        protocolInvalid = true;
+        workerAbort.abort();
+        return false;
+      }
+      seenResultKeys.add(event.key);
+      const { type: _type, ...fileResult } = event;
+      if (onResult) {
+        onResult(fileResult, rawLine.length);
+      } else {
+        results.set(fileResult.key, fileResult);
+      }
+      return true;
+    };
+
+    const workerResult = await runSessionScannerWorker({
+      binaryPath: binary,
+      op: 'scan-prompt-time',
+      args: args.slice(1),
+      stdin: encodePromptTimePayload(wireTargets),
+      stream: true,
+      timeoutMs: SESSION_SCAN_INACTIVITY_TIMEOUT_MS,
+      signal: workerAbort.signal,
+      onChunk: (text) => {
+        if (protocolInvalid || signal?.aborted) return;
+        let offset = 0;
+        while (offset < text.length) {
+          const nl = text.indexOf('\n', offset);
+          if (nl === -1) {
+            const tail = text.slice(offset);
+            if (pending.length + tail.length > MAX_STDOUT_LINE_CHARS) {
+              protocolInvalid = true;
+              workerAbort.abort();
+              return;
+            }
+            pending += tail;
+            return;
+          }
+          const segment = text.slice(offset, nl);
+          if (pending.length + segment.length > MAX_STDOUT_LINE_CHARS) {
+            protocolInvalid = true;
+            workerAbort.abort();
+            return;
+          }
+          const line = pending ? pending + segment : segment;
+          pending = '';
+          const clean = line.endsWith('\r') ? line.slice(0, -1) : line;
+          if (!handleWorkerLine(clean)) return;
+          offset = nl + 1;
+        }
+      },
+    });
+    signal?.removeEventListener('abort', forwardAbort);
+
+    if (pending && !protocolInvalid && !signal?.aborted) {
+      const clean = pending.endsWith('\r') ? pending.slice(0, -1) : pending;
+      pending = '';
+      handleWorkerLine(clean);
+    }
+    if (signal?.aborted) {
+      return undefined;
+    }
+    if (
+      workerResult.kind === 'ok' &&
+      !protocolInvalid &&
+      sawHeader &&
+      sawDone
+    ) {
+      return results;
+    }
+    if (workerResult.kind === 'error') {
+      if (workerResult.exitCode === 2) {
+        retirePromptTimeScanBinary(binary, `exit code 2`);
+      }
+      return undefined;
+    }
+    if (workerResult.kind === 'fallback' && workerResult.reason === 'timeout') {
+      return undefined;
+    }
+    // Worker unavailable / busy / crashed / oversized: fall back to one-shot.
+    if (onResult) {
+      oneShotTargets = wireTargets.filter((t) => !seenResultKeys.has(t.key));
+      if (oneShotTargets.length === 0) {
+        return results;
+      }
+    } else {
+      for (const t of wireTargets) {
+        seenResultKeys.delete(t.key);
+        results.delete(t.key);
+      }
+    }
+  }
+
   let child: ReturnType<SessionPromptTimeScanSpawn>;
   try {
     child = spawnImpl(binary, args, {
@@ -900,23 +1068,7 @@ export async function scanSessionPromptTimesBatchWithRust(
       finish(results);
     });
 
-    const payload =
-      wireTargets
-        .map((t) =>
-          JSON.stringify({
-            key: t.key,
-            path: t.filePath,
-            expectedSessionId: t.expectedSessionId,
-            expectedSize: t.expectedSize,
-            ...(t.expectedDev !== undefined
-              ? { expectedDev: t.expectedDev }
-              : {}),
-            ...(t.expectedIno !== undefined
-              ? { expectedIno: t.expectedIno }
-              : {}),
-          }),
-        )
-        .join('\n') + '\n';
+    const payload = encodePromptTimePayload(oneShotTargets);
     child.stdin.end(payload, 'utf8');
   });
 }

@@ -52,6 +52,11 @@ import {
 import { isWithinRoot } from '../config/path-comparison.js';
 import { readSshWorkspace } from './ssh-workspace-store.js';
 import {
+  acquireSessionScannerWorkerMode,
+  isSessionScannerWorkerEnabled,
+  shutdownSessionScannerWorkers,
+} from '@qwen-code/qwen-code-core/services/session-scanner-worker.js';
+import {
   acquireInheritedLoaderEnvScrub,
   clearLoaderKeyRejectionReporterIfCurrent,
   scrubInheritedLoaderEnv,
@@ -4580,9 +4585,14 @@ async function runQwenServeImpl(
     boundWorkspace,
     () => diskRegistry,
   );
+  const releaseScannerWorkerMode = acquireSessionScannerWorkerMode();
   serveAppLifecycle.addAppDrain(async () => {
     diskSpace.dispose();
     await stopPrWatchOnShutdown?.();
+    releaseScannerWorkerMode();
+    if (!isSessionScannerWorkerEnabled()) {
+      await shutdownSessionScannerWorkers();
+    }
   });
   let runtimeStartupError: string | undefined;
   let runtimeStarting: Promise<void> | undefined;
