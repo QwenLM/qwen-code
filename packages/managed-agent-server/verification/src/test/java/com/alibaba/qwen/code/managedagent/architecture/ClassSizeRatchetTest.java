@@ -47,11 +47,9 @@ class ClassSizeRatchetTest {
     // admission/fence extraction. #17478 lowers it again to 2483 after the
     // publication seal-manifest extraction. #18085 moved ossScope to
     // ToolPublicationContract (2482); ToolPublicationObjectKeys lowered it to
-    // 2481. #17846 lowered its branch through 2476 and 2470 to 2306 by
-    // extracting guards and the receipt predicate and merging those main-line
-    // reductions. #18325's reviewed import-only allowance added three lines,
-    // bringing the store and both ceilings to 2309; the store remains maximum.
-    private static final int GLOBAL_MAX_LINES = 2309;
+    // 2481. At main 606a27023c the store measures 2463 lines. #17846
+    // extracts guards and the receipt predicate, reducing it to 2450.
+    private static final int GLOBAL_MAX_LINES = 2450;
     private static final String PIN_RESOURCE = "/class-size-ratchet.properties";
     private static final List<String> SOURCE_ROOTS =
             List.of("persistence/src/main/java", "runtime-broker/src/main/java");
