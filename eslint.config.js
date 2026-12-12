@@ -590,6 +590,8 @@ export default tseslint.config(
       'packages/cli/src/serve/cdp-tunnel/acceptance/**/*.mjs',
       // Desktop skill helper scripts also run with `node`.
       'packages/desktop/.agents/skills/**/scripts/**/*.mjs',
+      // The real-environment Managed trajectory rig server runs with `node`.
+      'packages/web-shell/client/e2e/utils/real-managed-server.mjs',
     ],
     languageOptions: {
       globals: {
