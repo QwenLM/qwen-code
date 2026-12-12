@@ -351,7 +351,17 @@ const OUTPUT_PATTERNS: Array<[RegExp, TokenCount]> = [
   // Google Gemini
   [/^gemini-4/, LIMITS['64k']], // Gemini 4.x: 64K
   [/^gemini-3/, LIMITS['64k']], // Gemini 3.x: 64K
-  [/^gemini-/, LIMITS['8k']], // Gemini fallback: 8K
+  [/^gemini-2[.-]5-computer-use/, 64_000 as TokenCount], // Gemini 2.5 Computer Use: 64,000
+  // Gemini 2.5 Pro, Flash and Flash-Lite: 64K. The image, TTS, live and
+  // native-audio variants keep the 8K fallback below.
+  [
+    /^(?!.*-(?:image|tts|live|native-audio))gemini-2[.-]5-(?:pro|flash(?:-lite)?)(?:-|$)/,
+    LIMITS['64k'],
+  ],
+  // `gemini-flash-latest` and `gemini-flash-lite-latest` (normalized without
+  // `-latest`) point at the 2.5 generation.
+  [/^gemini-flash(?:-lite)?$/, LIMITS['64k']],
+  [/^gemini-/, LIMITS['8k']], // Gemini fallback (1.5, 2.0): 8K
 
   // OpenAI
   [/^gpt-5/, LIMITS['128k']], // GPT-5.x: 128K
