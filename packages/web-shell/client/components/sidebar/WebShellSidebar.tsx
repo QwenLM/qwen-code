@@ -172,7 +172,7 @@ import {
   type WorkspaceOverviewItem,
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
-import { isDesktopShell } from '../../utils/externalOpen';
+import { isDesktopShell, isExternalOpenUrl } from '../../utils/externalOpen';
 import {
   useSessionPrRefreshFactory,
   resolveSessionPrWorkspaceScope,
@@ -182,11 +182,7 @@ import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
-import {
-  SessionPrBadge,
-  openableSessionPrs,
-  orderSessionPrsForDisplay,
-} from '../SessionPrBadge';
+import { SessionPrBadge, orderSessionPrsForDisplay } from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
@@ -7006,8 +7002,10 @@ export function WebShellSidebar({
       // The badge is a click target of its own right before the meta slot, so
       // its row keeps the slot at the hover actions' width instead of growing
       // it on hover — growing slid `#N` left and put Pin where it had been.
+      // One openable binding is enough to know the badge renders; the badge's
+      // deduplicating helper is not needed for this boolean.
       const reserveActionsWidth =
-        openableSessionPrs(session.prs ?? []).length > 0 ||
+        Boolean(session.prs?.some((pr) => isExternalOpenUrl(pr.url))) ||
         hasGoalMarker ||
         Boolean(tree && tree.childCount > 0);
       const resolvedCwd =

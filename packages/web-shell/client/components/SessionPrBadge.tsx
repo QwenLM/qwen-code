@@ -576,8 +576,9 @@ export function openableSessionPrs(
   const newestFirst: DaemonSessionPrInfo[] = [];
   for (let i = prs.length - 1; i >= 0; i -= 1) {
     const pr = prs[i]!;
+    if (!isExternalOpenUrl(pr.url)) continue;
     const identity = canonicalSessionPrUrl(pr.url);
-    if (!isExternalOpenUrl(pr.url) || seen.has(identity)) continue;
+    if (seen.has(identity)) continue;
     seen.add(identity);
     newestFirst.push(pr);
   }

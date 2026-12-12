@@ -96,6 +96,15 @@ describe('SessionPrBadge other-PR summary', () => {
     ).toEqual([newest.url]);
   });
 
+  it('drops a binding whose url is missing instead of throwing', () => {
+    // The daemon's reader refuses such a sidecar; this guards the helper's
+    // own contract, which the openability gate upholds before any key is built.
+    const missing = { number: 601 } as unknown as DaemonSessionPrInfo;
+    expect(
+      openableSessionPrs([missing, pr(602, 'open')]).map((e) => e.number),
+    ).toEqual([602]);
+  });
+
   it('pins terminal classification for every state in the SDK union', () => {
     const expected = {
       open: false,
