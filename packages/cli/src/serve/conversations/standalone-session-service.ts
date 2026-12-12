@@ -27,6 +27,7 @@ import type {
   BridgeRestoreSessionRequest,
   BridgeSession,
   BridgeSessionSummary,
+  BridgeSessionTitleSuggestionResult,
   BridgeStandaloneRestoreSessionRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -1523,6 +1524,57 @@ export class StandaloneSessionService {
           return { sessionId, displayName };
         },
       );
+    });
+  }
+
+  async suggestTitle(
+    rawSessionId: string,
+    clientId?: string,
+    signal?: AbortSignal,
+  ): Promise<BridgeSessionTitleSuggestionResult> {
+    const { sessionId } = parseRequiredSessionId(rawSessionId);
+    const runtime = await this.options.ensureRuntime();
+    return this.options.runRuntimeActivity(runtime, async () => {
+      this.options.assertRuntimeCurrent(runtime);
+      await this.options.workspace.assertExactRoot(runtime.workspaceCwd);
+      await this.reconcilePendingDeletions(runtime);
+      return this.options.lifecycle.runSharedMany([sessionId], async () => {
+        const durable = await this.requireTopLevelStoredStandalone(
+          runtime,
+          sessionId,
+        );
+        if (await this.options.deletionJournal.hasRecord(sessionId)) {
+          throw serviceError('standalone_session_conflict', sessionId, true);
+        }
+        let live: BridgeSessionSummary | undefined;
+        try {
+          live = runtime.bridge.getSessionSummary(sessionId);
+        } catch (error) {
+          if (!(error instanceof SessionNotFoundError)) throw error;
+        }
+        if (live) {
+          this.assertMatchingLiveStandalone(live, durable, sessionId);
+        }
+        if (!runtime.bridge.suggestSessionTitle) {
+          throw serviceError(
+            'standalone_session_operation_failed',
+            sessionId,
+            false,
+            new Error(
+              'Session title suggestion is not supported by this runtime',
+            ),
+          );
+        }
+        return await runtime.bridge.suggestSessionTitle(
+          sessionId,
+          {
+            archiveState: durable.location,
+            storageSessionId: durable.storageSessionId,
+            ...(signal ? { signal } : {}),
+          },
+          clientId !== undefined ? { clientId } : undefined,
+        );
+      });
     });
   }
 

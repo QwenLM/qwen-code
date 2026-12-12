@@ -29,6 +29,7 @@ import {
   sessionExportFormatValues,
   writeSessionExportBody,
 } from '../server/session-export.js';
+import { isClientDisconnected } from '../server/client-disconnect.js';
 import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
 import { acceptsGzip } from '../gzip-response.js';
 
@@ -543,6 +544,47 @@ export function registerStandaloneSessionRoutes(
             ),
           );
       }),
+  );
+
+  app.post(
+    '/standalone/sessions/:id/title/suggest',
+    deps.mutate({ strict: true }),
+    (req, res) =>
+      handle(
+        'POST /standalone/sessions/:id/title/suggest',
+        req,
+        res,
+        async () => {
+          const body = requireExactBody(req, res, []);
+          if (!body) return;
+          const clientId = parseClientIdHeader(req, res);
+          if (clientId === null) return;
+          const suggestAbort = new AbortController();
+          const onResponseClose = (): void => {
+            if (!res.writableEnded) {
+              suggestAbort.abort();
+            }
+          };
+          res.once('close', onResponseClose);
+          if (isClientDisconnected(res)) {
+            suggestAbort.abort();
+          }
+          try {
+            const result = await deps.service.suggestTitle(
+              req.params['id'] ?? '',
+              clientId,
+              suggestAbort.signal,
+            );
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            res.status(200).json(result);
+          } catch (err) {
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            throw err;
+          } finally {
+            res.off('close', onResponseClose);
+          }
+        },
+      ),
   );
 
   app.get('/standalone/sessions/:id/export', (req, res) =>

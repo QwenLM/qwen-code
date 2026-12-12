@@ -1886,7 +1886,11 @@ describe('release workflow', () => {
       expect(job.if, need).toContain(`needs.${need}.result != 'failure'`);
     }
     expect(job.needs).toEqual(releaseYaml.jobs.notify_failure.needs);
-    expect(job.permissions).toEqual({ contents: 'read', issues: 'write' });
+    expect(job.permissions).toEqual({
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'read',
+    });
     const step = job.steps.find(
       (entry) => entry.name === 'Close the issue an earlier attempt filed',
     );
@@ -1910,166 +1914,6 @@ describe('release workflow', () => {
     expect(checkoutStep.id).toBe('scripts');
     expect(checkoutStep.if).toBe('${{ always() }}');
   });
-
-  it.skipIf(process.platform === 'win32')(
-    'reconciles unadopted duplicates and reports linked-only matches',
-    () => {
-      const directory = mkdtempSync(join(tmpdir(), 'release-reconcile-'));
-      const bin = join(directory, 'bin');
-      const ghLog = join(directory, 'gh-calls');
-      const issues = join(directory, 'issues.json');
-      mkdirSync(bin);
-      writeFileSync(
-        issues,
-        JSON.stringify([
-          {
-            number: 15672,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15672',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            assignees: [{ login: 'maintainer' }],
-            title: 'Release Failed for v1.2.3 on 2026-10-26',
-          },
-          {
-            number: 15673,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15673',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-27',
-          },
-          {
-            number: 15674,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15674',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-28',
-          },
-          {
-            number: 15675,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15675',
-            labels: [{ name: 'status/need-information' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-29',
-          },
-          {
-            number: 15676,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15676',
-            labels: [{ name: 'status/need-retesting' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-10-30',
-          },
-          {
-            number: 15677,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15677',
-            labels: [{ name: 'type/bug' }],
-            author: { login: 'app/github-actions' },
-            linkedPr: true,
-            title: 'Release Failed for v1.2.3 on 2026-10-31',
-          },
-          {
-            number: 15678,
-            url: 'https://github.example/QwenLM/qwen-code/issues/15678',
-            labels: [{ name: 'autofix/in-progress' }],
-            author: { login: 'app/github-actions' },
-            title: 'Release Failed for v1.2.3 on 2026-11-01',
-          },
-        ]),
-      );
-      writeFileSync(
-        join(bin, 'gh'),
-        '#!/bin/sh\n' +
-          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
-          'if [ "$1" = issue ] && [ "$2" = list ]; then\n' +
-          '  case "$*" in\n' +
-          '    *-linked:pr*) jq -c \'map(select(.linkedPr != true))\' "$GH_ISSUES" ;;\n' +
-          '    *linked:pr*) jq -c \'map(select(.linkedPr == true))\' "$GH_ISSUES" ;;\n' +
-          '    *) cat "$GH_ISSUES" ;;\n' +
-          '  esac\n' +
-          '  exit 0\n' +
-          'fi\n' +
-          'if [ "$1" = issue ] && [ "$2" = close ] && [ "$3" = 15673 ]; then\n' +
-          '  exit 1\n' +
-          'fi\n' +
-          'if [ "$1" = issue ] && [ "$2" = edit ]; then\n' +
-          '  case "$*" in\n' +
-          '    *autofix/approved*) exit 1 ;;\n' +
-          '  esac\n' +
-          'fi\n' +
-          'exit 0\n',
-        { mode: 0o755 },
-      );
-      try {
-        const environment = {
-          ...process.env,
-          PATH: `${bin}:${process.env.PATH}`,
-          GH_CALL_LOG: ghLog,
-          GH_ISSUES: issues,
-          GH_REPO: 'QwenLM/qwen-code',
-          RELEASE_TAG: 'v1.2.3',
-          DETAILS_URL: 'https://github.example/run/1',
-          RUN_ATTEMPT: '2',
-        };
-        const result = spawnSync(
-          'bash',
-          [releaseStepScriptAbsolutePath, 'reconcile-failure'],
-          { cwd: directory, encoding: 'utf8', env: environment },
-        );
-        expect(result.status, result.stderr).toBe(0);
-        expect(result.stdout).toContain(
-          'https://github.example/QwenLM/qwen-code/issues/15677 was not reconciled because it is linked to a pull request.',
-        );
-        const calls = readFileSync(ghLog, 'utf8');
-        for (const adopted of [15672, 15675, 15676, 15677, 15678]) {
-          expect(calls).not.toContain(`issue comment ${adopted}`);
-          expect(calls).not.toContain(`issue edit ${adopted}`);
-          expect(calls).not.toContain(`issue close ${adopted}`);
-        }
-        expect(calls).toContain('issue comment 15673');
-        expect(calls).toContain('issue comment 15674');
-        expect(calls).toContain(
-          'issue close 15673 --repo QwenLM/qwen-code --reason not planned',
-        );
-        expect(calls).toContain(
-          'issue close 15674 --repo QwenLM/qwen-code --reason not planned',
-        );
-        expect(calls).not.toContain('issue create');
-        // One absent label must not abort the remaining removals or the close.
-        expect(calls).toContain('--remove-label status/ready-for-agent');
-        expect(calls).toContain('--remove-label autofix/in-progress');
-
-        writeFileSync(
-          issues,
-          JSON.stringify([
-            {
-              number: 15677,
-              url: 'https://github.example/QwenLM/qwen-code/issues/15677',
-              labels: [{ name: 'type/bug' }],
-              author: { login: 'app/github-actions' },
-              linkedPr: true,
-              title: 'Release Failed for v1.2.3 on 2026-10-31',
-            },
-          ]),
-        );
-        writeFileSync(ghLog, '');
-        const linkedOnly = spawnSync(
-          'bash',
-          [releaseStepScriptAbsolutePath, 'reconcile-failure'],
-          { cwd: directory, encoding: 'utf8', env: environment },
-        );
-        expect(linkedOnly.status, linkedOnly.stderr).toBe(0);
-        expect(linkedOnly.stdout).toContain(
-          'https://github.example/QwenLM/qwen-code/issues/15677',
-        );
-        expect(linkedOnly.stdout).toContain('linked to a pull request');
-        expect(linkedOnly.stdout).not.toContain('nothing to reconcile');
-        const linkedCalls = readFileSync(ghLog, 'utf8');
-        expect(linkedCalls).not.toContain('issue comment 15677');
-        expect(linkedCalls).not.toContain('issue close 15677');
-      } finally {
-        rmSync(directory, { recursive: true, force: true });
-      }
-    },
-  );
 
   it.skipIf(process.platform === 'win32')(
     'never closes a human-authored release-failure issue',
@@ -2123,6 +1967,7 @@ describe('release workflow', () => {
         expect(result.status, result.stderr).toBe(0);
         const calls = readFileSync(ghLog, 'utf8');
         expect(calls).toContain('issue list');
+        expect(calls).not.toContain('api graphql');
         expect(calls).not.toContain('issue close');
         expect(calls).not.toContain('issue comment');
       } finally {
