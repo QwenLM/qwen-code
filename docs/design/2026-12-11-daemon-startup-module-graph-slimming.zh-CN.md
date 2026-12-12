@@ -270,3 +270,17 @@ Web Shell 的 generated-UI owner 改为比较 SDK 公共字段 `version`、`enab
 真实本地 WebSocket 重放已改为实际客户端取消后新 commit，不再只是为已有 active 注入一个没有 reset 的旧事件。结果仅记 B 的 `40` usage，完成 ID 为 `[resp-cancel-a, resp-cancel-b]`，匿名迟到取消只有一条 `stale_response` 忽略记录，B 的输出仍交付，协议错误为空。既有 `[11,20,40]`、全部 daemon 路由与退出场景亦保持通过。这些是本地真实 socket 的业务断言，不冒称已连接远端 Realtime 服务。
 
 双语历史段落中的 `listenToReadyMs` 与「到就绪总耗时」已分别改称 `listenToStatusAnswerMs` 与「到首次 HTTP 应答的合计（历史口径）」。现在明确界定裸 200：它可以在 `channelLive: false` 时返回，因此旧样本不再用来推导完整就绪后移或改善。没有把历史样本改写成 `channelLive: true` 的观测；新 base 的 ACP-ready 数据单独由真实 true 载荷产生，仍是当前就绪判断的权威依据。
+
+### commit 后归属守卫的复测（`4aceb0d93294`）
+
+加入最终生产守卫后，再对同一 `d5f...` 基线做了 6 轮 AB/BA，仍以 `channelLive: true` 为准，12 次退出均为 0。pre-listen 保持 1,957,198 B / 108 chunks / 357 inputs；server 为 11,449,019 B（较 `fa9a...` 增加 120 B，较不变的基线 −50.55%）。本条生产 bundle 的 SHA-256 为 `564b2b1098e1f011c760085b909c11d43b9ce7d164f00e6920584b124c6415ed`。旧表与旧哈希仍明确归属 `fa9a...`，不改写成当前代码数据。
+
+| 中位数                        |                      Base |               `4ace...` |                     差值 |
+| ----------------------------- | ------------------------: | ----------------------: | -----------------------: |
+| `processToListenMs`           |       645.5 ms（502–858） |     435.5 ms（375–549） |   **−210 ms（−32.53%）** |
+| `runQwenServeToListenMs`      |          113 ms（98–118） |     136.5 ms（101–177） |  **+23.5 ms（+20.80%）** |
+| Docker spawn → listen         |       914 ms（682–2,658） |       686 ms（556–831） |       −228 ms（−24.95%） |
+| listen → 真实 ACP ready       | 3,821.5 ms（3,219–4,537） | 3,860 ms（3,093–4,011） |   **+38.5 ms（+1.01%）** |
+| Docker spawn → 真实 ACP ready | 5,118.5 ms（3,901–6,201） | 4,596 ms（3,649–4,708） | **−522.5 ms（−10.21%）** |
+
+listen→ACP-ready 的区间重叠明显，因此保留实测 +1.01%，但不据此宣称该阶段普遍改善或普遍回退；它与上一轮高负载下的方向不同，不能抹掉这种差异。完整样本落在 `.qwen/tmp/pr19907/ab-d5f4526-4aceb0d-startup.json`，包括首个 base 冷启动的 spawn/ACP 尖峰。

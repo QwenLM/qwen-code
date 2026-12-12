@@ -471,3 +471,17 @@ A new protocol ordering test covers cancel A → commit B's input → create B �
 The real local WebSocket replay now performs a client cancellation followed by a newly committed turn, rather than only injecting a stale event with no reset. It records only B's `40` usage, done IDs `[resp-cancel-a, resp-cancel-b]`, the single anonymous-cancellation ignore with `stale_response`, B's surviving output, and no protocol errors. The existing usages `[11,20,40]` and all daemon/route shutdown cases still pass separately. These are local real-socket assertions, not a claim to have exercised a remote Realtime provider.
 
 The historical `listenToReadyMs` / “total time to ready” references have been renamed to `listenToStatusAnswerMs` / total to first HTTP answers in both languages. A bare 200 from `/workspace/acp/status` is now explicitly bounded: it can accompany `channelLive: false`, so those old first-answer samples no longer support an inference of full-readiness movement or improvement. No historical sample was rewritten into a `channelLive: true` observation. The new base's ACP-ready measurements are generated separately using the actual true-valued payload and remain the authoritative readiness data.
+
+### Re-run after the committed-turn guard (`4aceb0d93294`)
+
+The final production guard was remeasured against the same `d5f...` base in 6 new AB/BA rounds, again all code-0 exits and requiring `channelLive: true`. Pre-listen is unchanged at 1,957,198 B / 108 chunks / 357 inputs; server is now 11,449,019 B (+120 B versus `fa9a...`; −50.55% versus the unchanged base). The measured production bundle SHA-256 is `564b2b1098e1f011c760085b909c11d43b9ce7d164f00e6920584b124c6415ed`. Earlier tables and hashes remain identified with `fa9a...` rather than being overwritten.
+
+| Median                          |                     Base |              `4ace...` |                   Delta |
+| ------------------------------- | -----------------------: | ---------------------: | ----------------------: |
+| `processToListenMs`             |       645.5 ms (502–858) |     435.5 ms (375–549) |   **−210 ms (−32.53%)** |
+| `runQwenServeToListenMs`        |          113 ms (98–118) |     136.5 ms (101–177) |  **+23.5 ms (+20.80%)** |
+| Docker spawn → listen           |       914 ms (682–2,658) |       686 ms (556–831) |       −228 ms (−24.95%) |
+| Listen → actual ACP ready       | 3,821.5 ms (3,219–4,537) | 3,860 ms (3,093–4,011) |   **+38.5 ms (+1.01%)** |
+| Docker spawn → actual ACP ready | 5,118.5 ms (3,901–6,201) | 4,596 ms (3,649–4,708) | **−522.5 ms (−10.21%)** |
+
+The listen→ACP-ready range overlaps strongly. The measured +1.01% is retained, but is not used to claim either a general improvement or a general regression of that stage; it differs in direction from the prior highly loaded round and is explicitly not normalized away. This section preserves the complete sample at `.qwen/tmp/pr19907/ab-d5f4526-4aceb0d-startup.json`, including the first-base cold spawn/ACP outlier.
