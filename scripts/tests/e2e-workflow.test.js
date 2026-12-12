@@ -348,7 +348,7 @@ describe('TUI product evidence', () => {
     expect(outputs.reason).not.toContain(filename);
   });
 
-  it('fails the classifier on API errors but routes all downstream full steps even without outputs', async () => {
+  it('fails the classifier on API errors with sanitized status/message detail and routes all downstream full steps', async () => {
     const { outputs, core } = await impact(
       [],
       0,
@@ -356,7 +356,13 @@ describe('TUI product evidence', () => {
       new Error('API unavailable'),
     );
     expect(core.setFailed).toHaveBeenCalledOnce();
+    expect(core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (API unavailable); full acceptance requested',
+    );
     expect(outputs).toMatchObject(flags(lanes));
+    expect(outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
     for (const values of [outputs, {}]) {
       for (const [job, prefixes] of [
         [
@@ -382,6 +388,25 @@ describe('TUI product evidence', () => {
         condition(named('parity', 'Targeted product').if, values, 'failure'),
       ).toBe(false);
     }
+
+    const rateLimitError = Object.assign(
+      new Error('API rate limit exceeded for installation.\n\u202ESee docs'),
+      { status: 403 },
+    );
+    const rateLimited = await impact([], 0, 'pull_request', rateLimitError);
+    expect(rateLimited.core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (HTTP 403: API rate limit exceeded for installation. See docs); full acceptance requested',
+    );
+    expect(rateLimited.outputs.reason).toBe(
+      'Impact detection failed: conservative full acceptance',
+    );
+    const nonStringError = await impact([], 0, 'pull_request', {
+      status: 502,
+      message: { nested: true },
+    });
+    expect(nonStringError.core.setFailed).toHaveBeenCalledWith(
+      'Cannot classify a complete PR diff (HTTP 502); full acceptance requested',
+    );
   });
 
   it.each(['schedule', 'workflow_dispatch'])(

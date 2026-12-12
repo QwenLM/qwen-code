@@ -238,16 +238,41 @@ describe('main CI failure issue workflow', () => {
     const destination = jobs.analyze.steps.find(
       (step) => step.id === 'destination',
     );
+    const toGraphqlNode = (entry) => ({
+      number: entry.number,
+      state: entry.merged_at
+        ? 'MERGED'
+        : entry.state === 'closed'
+          ? 'CLOSED'
+          : 'OPEN',
+      mergedAt: entry.merged_at ?? null,
+      headRefOid: entry.head?.sha ?? null,
+      baseRefName: entry.base?.ref ?? null,
+      baseRepository: entry.base?.repo
+        ? { nameWithOwner: entry.base.repo.full_name }
+        : null,
+    });
     const resolve = (prs, overrides = {}, ghScript) => {
       const tmp = mkdtempSync(join(tmpdir(), 'java-ci-destination-'));
       try {
         writeFileSync(join(tmp, 'pulls.json'), JSON.stringify(prs));
         writeFileSync(
+          join(tmp, 'graphql.json'),
+          JSON.stringify({
+            data: { search: { nodes: prs.map(toGraphqlNode) } },
+          }),
+        );
+        writeFileSync(
           join(tmp, 'gh'),
           ghScript ??
             `#!/usr/bin/env bash
-printf '%s\\n' "$@" > "\${RUNNER_TEMP}/lookup-args"
-cat "\${RUNNER_TEMP}/pulls.json"
+printf '%s\\n' "$@" >> "\${RUNNER_TEMP}/lookup-args"
+printf '%s\\n' "$*" >> "\${RUNNER_TEMP}/calls.log"
+if [[ "\${1:-}" == 'api' && "\${2:-}" == 'graphql' ]]; then
+  cat "\${RUNNER_TEMP}/graphql.json"
+else
+  cat "\${RUNNER_TEMP}/pulls.json"
+fi
 `,
         );
         chmodSync(join(tmp, 'gh'), 0o755);
@@ -283,6 +308,12 @@ cat "\${RUNNER_TEMP}/pulls.json"
           args: existsSync(join(tmp, 'lookup-args'))
             ? readFileSync(join(tmp, 'lookup-args'), 'utf8')
             : '',
+          calls: existsSync(join(tmp, 'calls.log'))
+            ? readFileSync(join(tmp, 'calls.log'), 'utf8')
+                .trim()
+                .split('\n')
+                .filter(Boolean)
+            : [],
         };
       } finally {
         rmSync(tmp, { recursive: true, force: true });
@@ -296,12 +327,86 @@ cat "\${RUNNER_TEMP}/pulls.json"
       ...extra,
     });
 
-    it('reports an approval failure with no workflow_run pull_requests association', () => {
+    it('reports an approval failure with no workflow_run pull_requests association in one GraphQL lookup', () => {
       const resolved = resolve([pr()]);
       expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
       expect(resolved.stdout).not.toContain('::warning::');
-      expect(resolved.args).toContain('state=all');
-      expect(resolved.args).toContain('--paginate');
+      expect(resolved.calls).toHaveLength(1);
+      expect(resolved.calls[0]).toContain('api graphql');
+      expect(resolved.args).toContain(
+        'q=repo:QwenLM/qwen-code is:pr base:main tested-head',
+      );
+      expect(resolved.args).not.toContain('state=all');
+      expect(resolved.args).not.toContain('--paginate');
+    });
+    it('falls back to commits/{sha}/pulls when GraphQL search lags or fails and stops before listing open PRs', () => {
+      for (const gqlMode of ['empty', 'error']) {
+        const gh = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "\${RUNNER_TEMP}/calls.log"
+if [[ "\${2:-}" == 'graphql' ]]; then
+  if [[ '${gqlMode}' == 'error' ]]; then
+    echo '{"message":"API rate limit exceeded"}'
+    exit 1
+  fi
+  echo '{"data":{"search":{"nodes":[]}}}'
+elif [[ "$*" == *commits/tested-head/pulls* ]]; then
+  cat "\${RUNNER_TEMP}/pulls.json"
+else
+  echo '[]'
+fi
+`;
+        const resolved = resolve(
+          [pr({ merged_at: '2026-10-17T16:15:57Z' })],
+          {},
+          gh,
+        );
+        expect(resolved.output).toBe('pr_number=14472\nfile_issue=true\n');
+        expect(resolved.calls).toHaveLength(2);
+        expect(resolved.calls[0]).toContain('api graphql');
+        expect(resolved.calls[1]).toContain(
+          'repos/QwenLM/qwen-code/commits/tested-head/pulls?per_page=100',
+        );
+        expect(resolved.calls.join('\n')).not.toContain('--paginate');
+      }
+    });
+    it('falls back to a single page of recent open PRs for an unindexed open fork PR', () => {
+      const gh = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "\${RUNNER_TEMP}/calls.log"
+if [[ "\${2:-}" == 'graphql' ]]; then
+  echo '{"data":{"search":{"nodes":[]}}}'
+elif [[ "$*" == *commits/tested-head/pulls* ]]; then
+  echo '[]'
+elif [[ "$*" == *'pulls?state=open&sort=updated&direction=desc&per_page=100'* ]]; then
+  cat "\${RUNNER_TEMP}/pulls.json"
+else
+  exit 1
+fi
+`;
+      const resolved = resolve(
+        [
+          pr({
+            head: {
+              sha: 'tested-head',
+              repo: { full_name: 'CanReader/qwen-code' },
+            },
+          }),
+        ],
+        {},
+        gh,
+      );
+      expect(resolved.output).toBe('pr_number=14472\nfile_issue=false\n');
+      expect(resolved.calls).toHaveLength(3);
+      expect(resolved.calls[2]).toContain(
+        'repos/QwenLM/qwen-code/pulls?state=open&sort=updated&direction=desc&per_page=100',
+      );
+      expect(resolved.calls.join('\n')).not.toContain('state=all');
+      expect(resolved.calls.join('\n')).not.toContain('--paginate');
+    });
+    it('keeps file_issue boolean when gh exits zero with empty stdout', () => {
+      const gh = `#!/usr/bin/env bash\nexit 0\n`;
+      const resolved = resolve([], {}, gh);
+      expect(resolved.output).toBe('pr_number=\nfile_issue=false\n');
+      expect(resolved.stdout).toContain('::warning::');
     });
     it('resolves a fork approval run, which records the base repository as its head repository', () => {
       // On a pull_request_review run head_repository is the BASE repository
