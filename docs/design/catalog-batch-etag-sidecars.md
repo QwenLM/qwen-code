@@ -58,6 +58,8 @@ For a resolved workspace, the route first tries the existing fast record using `
 
 Callers that omit `etag` execute the same read as before, with only validator generation added. Invalid, stale, or unknown validators fall back to a full member. A member error never gains a success validator.
 
+If the final per-row check observes active work and removes `needsContinuation`, the page no longer reflects the earlier live snapshot. Both GET and batch reads discard the version observation for that response: the body still gets a validator, but cannot seed a fast record. Sampling again at insertion would miss work that had already finished.
+
 ### 2. Representation isolation and live fingerprinting
 
 Fast-record keys include `paginateMerged` and `includeGroups` in addition to the existing workspace, cursor, filter, archive, and persisted/live dimensions. `includeGroups: true` validates the organization-store stamp even when `view` is not `organized`, because groups-only changes alter the member body.

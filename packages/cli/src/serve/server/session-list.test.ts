@@ -87,6 +87,14 @@ vi.mock(
   },
 );
 
+function mockSidecarWatcher(available: boolean) {
+  vi.spyOn(fsSync, 'watch').mockImplementation(() => {
+    if (!available) throw new Error('watch unavailable');
+    return { on: vi.fn(), close: vi.fn() } as unknown as fsSync.FSWatcher;
+  });
+  return available && process.platform !== 'darwin';
+}
+
 describe('merged session catalog pagination', () => {
   let directory: string;
   let workspaceCwd: string;
@@ -163,15 +171,15 @@ describe('merged session catalog pagination', () => {
     };
   }
 
-  it.each([undefined, 'organized'] as const)(
-    'reads sidecars only for the selected page (%s)',
-    async (view) => {
-      // This case requires a settled catalog across pages. Watch invalidation
-      // is exercised by the real filesystem watcher test below.
-      vi.spyOn(fsSync, 'watch').mockReturnValue({
-        on: vi.fn(),
-        close: vi.fn(),
-      } as unknown as fsSync.FSWatcher);
+  it.each([
+    [undefined, true],
+    ['organized', true],
+    [undefined, false],
+    ['organized', false],
+  ] as const)(
+    'reads sidecars only for the selected page (%s, watch available: %s)',
+    async (view, watchAvailable) => {
+      const watched = mockSidecarWatcher(watchAvailable);
       const first = summary(2);
       const second = summary(1);
       const live = summary(0);
@@ -261,6 +269,7 @@ describe('merged session catalog pagination', () => {
       expect(ledger.mock.calls).toEqual([
         [first.sessionId],
         [second.sessionId],
+        ...(watched ? [] : [[second.sessionId]]),
       ]);
     },
   );
@@ -1664,49 +1673,54 @@ describe('merged session catalog pagination', () => {
       expect(hit?.session.artifactCount).toBe(3);
     });
 
-    it('rejects when the signal aborts during page enrichment', async () => {
-      // Seed more rows than the page sidecar concurrency (8) so at least one
-      // row finishes before the 9th read aborts and the 10th row never starts.
-      const rows = Array.from({ length: 10 }, (_, index) => summary(index));
-      await Promise.all(
-        rows.map(async (row, index) => {
-          await persist(row);
-          await writeArtifactSummarySidecar(row, sidecarBody(index + 3));
-        }),
-      );
-      const { bridge } = bridgeFor([]);
-      abortHarness.controller = new AbortController();
-      abortHarness.abortOnRead = 9;
-      abortHarness.reads = 0;
+    it.each([true, false])(
+      'rejects when the signal aborts during page enrichment (watch available: %s)',
+      async (watchAvailable) => {
+        const watched = mockSidecarWatcher(watchAvailable);
+        // Seed more rows than the page sidecar concurrency (8) so at least one
+        // row finishes before the 9th read aborts and the 10th row never starts.
+        const rows = Array.from({ length: 10 }, (_, index) => summary(index));
+        await Promise.all(
+          rows.map(async (row, index) => {
+            await persist(row);
+            await writeArtifactSummarySidecar(row, sidecarBody(index + 3));
+          }),
+        );
+        const { bridge } = bridgeFor([]);
+        abortHarness.controller = new AbortController();
+        abortHarness.abortOnRead = 9;
+        abortHarness.reads = 0;
 
-      await expect(
-        listWorkspaceSessionsForResponse(
+        await expect(
+          listWorkspaceSessionsForResponse(
+            bridge,
+            workspaceCwd,
+            { view: 'organized' },
+            { runtimeBaseDir, signal: abortHarness.controller.signal },
+          ),
+        ).rejects.toMatchObject({ name: 'AbortError' });
+        // The request stops once the 9th read aborts and never starts the 10th row.
+        expect(abortHarness.reads).toBe(9);
+
+        // Only a healthy watcher permits reuse of rows completed before abort.
+        const readsBeforeRetry = abortHarness.reads;
+        const retry = await listWorkspaceSessionsForResponse(
           bridge,
           workspaceCwd,
           { view: 'organized' },
-          { runtimeBaseDir, signal: abortHarness.controller.signal },
-        ),
-      ).rejects.toMatchObject({ name: 'AbortError' });
-      // The request stops once the 9th read aborts and never starts the 10th row.
-      expect(abortHarness.reads).toBe(9);
-
-      // Rows that already completed before cancellation stay cached so the
-      // retry does not re-read all 10 rows.
-      const readsBeforeRetry = abortHarness.reads;
-      const retry = await listWorkspaceSessionsForResponse(
-        bridge,
-        workspaceCwd,
-        { view: 'organized' },
-        { runtimeBaseDir },
-      );
-      expect(abortHarness.reads - readsBeforeRetry).toBeLessThan(rows.length);
-      expect(
-        retry.sessions
-          .map((session) => session.artifactCount)
-          .sort((a, b) => (a ?? 0) - (b ?? 0)),
-      ).toEqual(rows.map((_, index) => index + 3));
-      abortHarness.controller = undefined;
-    });
+          { runtimeBaseDir },
+        );
+        const retryReads = abortHarness.reads - readsBeforeRetry;
+        if (watched) expect(retryReads).toBeLessThan(rows.length);
+        else expect(retryReads).toBe(rows.length);
+        expect(
+          retry.sessions
+            .map((session) => session.artifactCount)
+            .sort((a, b) => (a ?? 0) - (b ?? 0)),
+        ).toEqual(rows.map((_, index) => index + 3));
+        abortHarness.controller = undefined;
+      },
+    );
   });
 
   describe('goal sidecar projection', () => {

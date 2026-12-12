@@ -58,6 +58,8 @@ OpenAPI 文件此前没有收录这条 capability-gated 路由。把它加入受
 
 未传 `etag` 的调用方执行原有读取，只增加校验器生成。无效、过期或未知的校验器回退到完整成员；失败成员不获得成功校验器。
 
+如果最后的逐行检查发现活跃任务并移除 `needsContinuation`，页面就不再对应先前的 live 快照。GET 和批量读取都会撤销本次响应的版本观察值：正文仍会生成校验器，但不能写入快速记录。仅在写入时再次采样会漏掉已经结束的任务。
+
 ### 2. 表示隔离与 live 指纹
 
 快速记录键在现有 workspace、cursor、filter、archive、persisted/live 维度之外，加入 `paginateMerged` 与 `includeGroups`。即使 `view` 不是 `organized`，`includeGroups: true` 也必须校验 organization-store 文件戳，因为只修改 groups 也会改变成员正文。

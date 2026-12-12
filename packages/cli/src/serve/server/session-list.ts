@@ -2653,6 +2653,9 @@ export async function listWorkspaceSessionsForResponse(
         const live = bridge.getSessionSummary(session.sessionId);
         if (live.workspaceCwd === workspaceCwd && hasActiveSessionWork(live)) {
           delete session.needsContinuation;
+          // This late read changed the body after the live snapshot. Even a
+          // second fingerprint could miss work that has already finished.
+          readOptions.onCatalogVersionsObserved?.(undefined);
         }
       } catch (error) {
         if (!(error instanceof SessionNotFoundError)) throw error;

@@ -320,6 +320,61 @@ describe('POST /sessions/catalog conditional ETags (real filesystem)', () => {
     expect(rebuildByCwd.body.workspaces[0].workspace).toBe(workspaceA);
   });
 
+  it.each(['catalog', 'GET'])(
+    'does not cache late continuation suppression under an idle fingerprint (%s)',
+    async (route) => {
+      await writeTranscript(chatsDirA, workspaceA, sessionA, 'interrupted');
+      await fs.writeFile(
+        path.join(chatsDirA, `${sessionA}.ledger.jsonl`),
+        JSON.stringify({ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }) +
+          '\n',
+      );
+      const idle: BridgeSessionSummary = {
+        sessionId: sessionA,
+        workspaceCwd: workspaceA,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: false,
+      };
+      liveSessions = [idle];
+      const summary = vi.fn(() => idle);
+      Object.assign(bridge, { getSessionSummary: summary });
+      const { post, get } = makePrimaryApp();
+      const read = async (etag?: string) => {
+        if (route === 'catalog') {
+          const res = await post({
+            workspaces: [{ workspace: workspaceA, etag }],
+            options: { size: 20 },
+          }).expect(200);
+          return res.body.workspaces[0];
+        }
+        const res = await get('size=20', etag);
+        return { ...res.body, status: res.status, etag: res.headers['etag'] };
+      };
+      const initial = await read();
+      expect(initial.sessions[0].needsContinuation).toBe(true);
+      await vi.waitFor(
+        async () => {
+          const before = pageReads.count;
+          expect((await read(initial.etag)).status).toBe(304);
+          expect(pageReads.count).toBe(before);
+        },
+        { timeout: 3000, interval: 100 },
+      );
+
+      // Work is visible only at the final per-row check, not at either list observation.
+      summary.mockReturnValueOnce({ ...idle, hasRunningBackgroundTasks: true });
+      const transient = await read();
+      expect(transient.sessions[0].needsContinuation).toBeUndefined();
+      expect(transient.etag).toMatch(/^W\//);
+      expect(transient.etag).not.toBe(initial.etag);
+      const refreshed = await read(transient.etag);
+      expect(refreshed.status).not.toBe(304);
+      expect(refreshed.sessions[0].needsContinuation).toBe(true);
+      expect(refreshed.etag).toBe(initial.etag);
+    },
+  );
+
   it('projects undeclared bridge properties off catalog member sessions so wire bytes match the fingerprint', async () => {
     await writeTranscript(chatsDirA, workspaceA, sessionA, 'projected member');
     liveSessions = [

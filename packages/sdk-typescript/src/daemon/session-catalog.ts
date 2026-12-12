@@ -55,7 +55,7 @@ export interface DaemonSessionCatalogError {
 }
 
 export interface DaemonSessionCatalogResult {
-  /** One page, reuse instruction, or explicit error per selected workspace. */
+  /** One page, reuse instruction, or explicit error per selected workspace, in selection order. */
   workspaces: Array<
     | DaemonSessionCatalogPage
     | DaemonSessionCatalogNotModified
